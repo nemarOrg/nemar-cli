@@ -1493,7 +1493,8 @@ async function stepAddLicense(c: ApproveStepContext): Promise<RespondOutcome | u
     // as the approval's own row.
     const recorded =
       result.outcome === "added" ||
-      result.outcome === "no_field" ||
+      (result.outcome === "no_field" &&
+        !(await licenseSkipRecorded(c.db, datasetId, result.reason))) ||
       (result.outcome === "added_earlier" && !(await licenseAddedRecorded(c.db, datasetId)));
     if (recorded) {
       try {
@@ -1529,6 +1530,21 @@ async function stepAddLicense(c: ApproveStepContext): Promise<RespondOutcome | u
     );
   }
   return undefined;
+}
+
+/** Whether a `publication_license_skipped` row already records this dataset's skip for `reason`. */
+async function licenseSkipRecorded(
+  db: D1Database,
+  datasetId: string,
+  reason: string,
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      "SELECT 1 AS hit FROM audit_log WHERE action = 'publication_license_skipped' AND resource_type = 'dataset' AND resource_id = ? AND json_extract(details, '$.outcome') = 'no_field' AND json_extract(details, '$.reason') = ? LIMIT 1",
+    )
+    .bind(datasetId, reason)
+    .first<{ hit: number }>();
+  return row !== null;
 }
 
 /** Whether a `publication_license_added` row already records this dataset's LICENSE. */

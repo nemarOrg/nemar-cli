@@ -63,40 +63,57 @@ export async function addPublicationLicense(
   const root = await getRootEntries(repo, "main", pat);
   if (root.truncated) return { outcome: "root_unlisted" };
   const desc = root.entries.find((e) => e.path === "dataset_description.json");
-  let field: unknown;
-  if (desc) {
+  /** The License field, or a reason there is none. Throws when GitHub cannot be read. */
+  const readField = async (): Promise<
+    { field: unknown } | { reason: "description_missing" | "description_invalid" }
+  > => {
+    if (!desc) return { reason: "description_missing" };
     try {
       const parsed = JSON.parse(stripBom(await getBlobContent(repo, desc.sha, pat))) as unknown;
-      field =
-        parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>).License
-          : undefined;
+      return {
+        field:
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>).License
+            : undefined,
+      };
     } catch (err) {
-      if (!(err instanceof SyntaxError)) throw err;
-      return { outcome: "no_field", reason: "description_invalid" };
+      if (err instanceof SyntaxError) return { reason: "description_invalid" };
+      throw err;
     }
-  }
-  const spdx = typeof field === "string" ? publicationLicenseIdOf(field) : null;
-  const content = spdx === null ? null : publicationLicenseFile(spdx);
+  };
 
+  // A license file is there: kept, and the description is not needed for that. Only a LICENSE
+  // that may be this step's own earlier write is compared, and any failure to read for that
+  // comparison leaves it the depositor's.
   const existing = root.entries.find((e) => isRootLicenseFile(e.path));
   if (existing) {
-    // The file this step writes, found where it writes it: an earlier attempt's write that landed.
-    if (
-      spdx !== null &&
-      content !== null &&
-      existing.path === PUBLICATION_LICENSE_PATH &&
-      existing.mode !== "120000" &&
-      (await getBlobContent(repo, existing.sha, pat)) === content
-    ) {
-      return { outcome: "added_earlier", spdx };
+    if (existing.path === PUBLICATION_LICENSE_PATH && existing.mode !== "120000") {
+      try {
+        const read = await readField();
+        const spdx = "field" in read ? publicationLicenseIdOf(read.field) : null;
+        const content = spdx === null ? null : publicationLicenseFile(spdx);
+        if (
+          spdx !== null &&
+          content !== null &&
+          (await getBlobContent(repo, existing.sha, pat)) === content
+        ) {
+          return { outcome: "added_earlier", spdx };
+        }
+      } catch {
+        // Not readable now: the file stands as found.
+      }
     }
     return { outcome: "present", path: existing.path };
   }
-  if (!desc) return { outcome: "no_field", reason: "description_missing" };
+
+  const read = await readField();
+  if (!("field" in read)) return { outcome: "no_field", reason: read.reason };
+  const field = read.field;
   if (typeof field !== "string" || field.trim() === "") {
     return { outcome: "no_field", reason: "no_license" };
   }
+  const spdx = publicationLicenseIdOf(field);
+  const content = spdx === null ? null : publicationLicenseFile(spdx);
   if (spdx === null || content === null) return { outcome: "no_text" };
 
   const written = await createFileIfAbsent(

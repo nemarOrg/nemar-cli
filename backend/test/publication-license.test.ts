@@ -70,7 +70,12 @@ interface GitHubStandIn {
    * Failures to answer with, first match wins: `where` is `root` (the commit or tree read) or `put`;
    * `lose` commits the PUT and then answers 502, as a response lost on the way back.
    */
-  failures: Array<{ where: "root" | "put"; status: number; body?: string; lose?: boolean }>;
+  failures: Array<{
+    where: "root" | "blob" | "put";
+    status: number;
+    body?: string;
+    lose?: boolean;
+  }>;
   /** How many PUTs created or replaced a file (commits). */
   commits: { n: number };
   stop(): void;
@@ -84,7 +89,7 @@ function startGitHubStandIn(): GitHubStandIn {
   const truncated = { root: false };
   const failures: GitHubStandIn["failures"] = [];
   const commits = { n: 0 };
-  const fail = (where: "root" | "put") => {
+  const fail = (where: "root" | "blob" | "put") => {
     const f = failures.find((x) => x.where === where);
     return f && !f.lose
       ? new Response(f.body ?? "fail", { status: f.status, headers: { "Retry-After": "0" } })
@@ -119,6 +124,8 @@ function startGitHubStandIn(): GitHubStandIn {
         });
       }
       if (req.method === "GET" && rest.startsWith("/git/blobs/")) {
+        const failed = fail("blob");
+        if (failed) return failed;
         const sha = rest.slice("/git/blobs/".length);
         const path = [...files.keys()].find((p) => shaOf(p) === sha);
         if (path === undefined) return new Response("not found", { status: 404 });
@@ -572,6 +579,42 @@ describe("the add_license step of an approval", () => {
       outcome: "added_earlier",
       spdx: "CC-BY-4.0",
     });
+  });
+
+  for (const [label, setup] of [
+    [
+      "an unreadable description (5xx)",
+      () => {
+        github.files.set("dataset_description.json", description("CC0"));
+        github.failures.push({ where: "blob", status: 503, body: "unavailable" });
+      },
+    ],
+    ["an invalid description", () => github.files.set("dataset_description.json", "{ not json")],
+  ] as const) {
+    test(`an existing LICENSE beside ${label} completes as present, with no skipped row`, async () => {
+      setup();
+      github.files.set("LICENSE", "The depositor's own.\n");
+      const id = seedResumed("add_license");
+      await approve();
+      expect(stepsOf(id)).toContain("add_license");
+      expect(github.puts).toEqual([]);
+      expect(github.files.get("LICENSE")).toBe("The depositor's own.\n");
+      expect(auditRows("publication_license_skipped")).toHaveLength(0);
+      expect(auditRows("publication_license_added")).toHaveLength(0);
+    });
+  }
+
+  test("a repeated no_field writes one row", async () => {
+    github.files.set("dataset_description.json", "{ not json");
+    const first = seedResumed("add_license");
+    await approve();
+    expect(stepsOf(first)).toContain("add_license");
+    db.run("UPDATE publication_requests SET steps_completed = ? WHERE id = ?", [
+      JSON.stringify(PUBLICATION_STEPS.slice(0, PUBLICATION_STEPS.indexOf("add_license"))),
+      first,
+    ]);
+    await approve();
+    expect(auditRows("publication_license_skipped")).toHaveLength(1);
   });
 
   test("an invalid description is logged and recorded as no_field", async () => {
