@@ -2523,10 +2523,26 @@ const LICENSE_URL_IN_TEXT =
 const DATA_SPDX_IN_TEXT =
   /(?<![\w-])(?:CC-BY(?:-NC)?(?:-ND|-SA)?-\d\.\d|CC0-1\.0|ODC-By-1\.0|ODbL-1\.0|PDDL-1\.0)(?![\w-])/g;
 
-/** The sentence a Creative Commons legal code ends with. */
-const CC_LEGAL_END = "Creative Commons may be contacted at creativecommons.org.";
-/** The sentence the CC0 1.0 legal code ends with. */
-const CC0_LEGAL_END = "has no duty or obligation with respect to this CC0 or use of the Work.";
+/**
+ * The SHA-256 of each official legal code NEMAR recognizes as a whole license file, its whitespace
+ * collapsed to single spaces and trimmed, by normalized license: the texts vendored in
+ * `scripts/ci/license-texts/` (#2508), which `test/license-lineage-repositories.test.ts` recomputes
+ * from those files. Only the digests are kept here, so the Worker bundles no legal text.
+ */
+export const LEGAL_CODE_DIGESTS: Readonly<Record<string, string>> = {
+  "cc-by 4.0": "1f5a529dc95849305307f0d6861169d8cae9e99807e4abcec68ef9ad19235652",
+  "cc-by-nc 4.0": "591aadf1940cd9042104e82c09410cd0d39e9f3d955526c27cac3f75963a287b",
+  "cc-by-nc-nd 4.0": "a1258dd64288a8c6d0d4989192904a5ac67984e609d5245865b1c3f100eb170c",
+  "cc-by-nc-sa 4.0": "f0eb8f7b894ce0fb975575ac2a411792a4b782ad5f82b94baf1a5cb3f8536f14",
+  "cc-by-nd 4.0": "168aaeaab12b23df3c0435ffaa54b7b3817239cec7f0c4b22fc41393561a0435",
+  "cc-by-sa 4.0": "b201beff45fc266662d8e5fba407882facbb5cdfafcd4c8aaa45108a939c01a7",
+  "cc0 1.0": "05d9f1a0af61535887a399e161c9d14d1f898043b61d05fe4854ed8c6460179c",
+};
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 /**
  * Text beyond a license statement that carves something out of it or restricts it: a person must
@@ -2542,39 +2558,18 @@ const LICENSE_NAME_TEXT =
   /(?:creative commons )?(?:attribution(?:-noncommercial)?(?:-noderivatives|-noderivs|-sharealike)?|cc[ -]by(?:-nc)?(?:-nd|-sa)?|cc0|odc-by|odbl|pddl|open data commons (?:attribution license|open database license|public domain dedication and license))(?: v?\d\.\d)?(?: international| universal)?(?: public license)?/gi;
 
 /**
- * The text of a license file outside the one Creative Commons legal code it holds, or null when it
- * holds a legal code whose start or end is not where the legal code puts them.
- */
-function outsideLegalCode(text: string): string | null {
-  const title = new RegExp(CC_LEGAL_TITLE.source, "i").exec(text);
-  if (title !== null) {
-    const start = text.toLowerCase().indexOf(`${title[1]} ${title[2]} international`.toLowerCase());
-    const end = text.lastIndexOf(CC_LEGAL_END);
-    if (start < 0 || start > title.index || end < title.index) return null;
-    return `${text.slice(0, start)} ${text.slice(end + CC_LEGAL_END.length)}`;
-  }
-  const cc0 = new RegExp(CC0_LEGAL_TITLE.source, "i").exec(text);
-  if (cc0 !== null) {
-    const lead = text.toLowerCase().lastIndexOf("creative commons legal code", cc0.index);
-    const start = lead >= 0 ? lead : cc0.index;
-    const end = text.lastIndexOf(CC0_LEGAL_END);
-    if (end < cc0.index) return null;
-    return `${text.slice(0, start)} ${text.slice(end + CC0_LEGAL_END.length)}`;
-  }
-  return text;
-}
-
-/**
  * The one license a license file states, or null (ADR 0139 decision 7, amendments of 2026-11-28).
  * Narrow on purpose, unlike the review job's ScanCode match: only an exact Creative Commons legal
  * code title (`Creative Commons Attribution-NonCommercial 4.0 International Public License`,
  * `CC0 1.0 Universal`), a Creative Commons or Open Data Commons URL with its version, or a data
- * license's SPDX id counts; every such statement in the file must name the same license and
- * version; and the text outside a whole legal code, the license's own name removed, must carry no
- * carve-out or restriction ({@link RESTRICTION_TEXT}: "not for commercial use", "except ..."). No
- * statement, two that disagree, a restriction, or anything else is null: the license is not known.
+ * license's SPDX id counts, and every such statement in the file must name the same license and
+ * version. A file holding a legal code (its title found) must be that official legal code, whole
+ * and unedited, whitespace aside ({@link LEGAL_CODE_DIGESTS}): a clause edited, added or removed
+ * anywhere makes it unknown. Any other file, the license's own name removed, must carry no carve-out
+ * or restriction ({@link RESTRICTION_TEXT}: "not for commercial use", "except ..."). No statement,
+ * two that disagree, an edit, a restriction, or anything else is null: the license is not known.
  */
-export function licenseStatedInFile(raw: string): NormalizedLicenseValue | null {
+export async function licenseStatedInFile(raw: string): Promise<NormalizedLicenseValue | null> {
   // A legal code wraps its title across lines.
   const text = raw.replace(/\s+/g, " ");
   const found: NormalizedLicenseValue[] = [];
@@ -2595,9 +2590,14 @@ export function licenseStatedInFile(raw: string): NormalizedLicenseValue | null 
   if (first.license === "other" || first.license === "none") return null;
   const agree = found.every((f) => f.license === first.license && f.version === first.version);
   if (!agree) return null;
-  const outside = outsideLegalCode(text);
-  if (outside === null) return null;
-  const rest = outside
+  const legalCode =
+    new RegExp(CC_LEGAL_TITLE.source, "i").test(text) ||
+    new RegExp(CC0_LEGAL_TITLE.source, "i").test(text);
+  if (legalCode) {
+    const expected = LEGAL_CODE_DIGESTS[`${first.license} ${first.version ?? ""}`];
+    return expected !== undefined && (await sha256Hex(text.trim())) === expected ? first : null;
+  }
+  const rest = text
     .replace(LICENSE_URL_IN_TEXT, " ")
     .replace(DATA_SPDX_IN_TEXT, " ")
     .replace(LICENSE_NAME_TEXT, " ");
@@ -2646,7 +2646,7 @@ async function osfLicenseFile(guid: string, o: FetchContext): Promise<OsfLicense
   if (got.kind === "absent") return { kind: "failed", status: "not_found", at: url };
   if (got.kind === "failed") return { kind: "failed", status: got.status, at: url };
   if (typeof got.body !== "string") return { kind: "failed", status: "unparseable", at: url };
-  const value = licenseStatedInFile(got.body);
+  const value = await licenseStatedInFile(got.body);
   if (value === null) return { kind: "unknown" };
   return { kind: "license", value, name: String(attrs.name), url };
 }

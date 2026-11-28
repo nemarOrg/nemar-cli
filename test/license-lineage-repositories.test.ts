@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  LEGAL_CODE_DIGESTS,
   type LineageInputs,
   type LineageOutcome,
   NO_RETRY,
@@ -523,6 +524,22 @@ describe("an OSF project whose license is Other", () => {
     );
   });
 
+  test("fixture 90 with clause 1 edited is unresolved; unchanged it is CC BY-NC 4.0", async () => {
+    const edited = LICENSE_TXT.replace(
+      "irrevocable license to\n          exercise the Licensed Rights",
+      "irrevocable license, for teaching only, to\n          exercise the Licensed Rights",
+    );
+    expect(edited).not.toBe(LICENSE_TXT);
+    standIn.override("osffiles /v1/resources/pd9rv", { status: 200, body: edited });
+    const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(r.outcome).toBe("unresolved");
+    expect(r.sources[0]).toMatchObject({ status: "resolved", license: null });
+    standIn.stop();
+    standIn = startStandIn();
+    const same = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(same.sources[0]).toMatchObject({ license: "cc-by-nc", license_version: "4.0" });
+  });
+
   test("a license file that states no exact license, or two, is unresolved", async () => {
     for (const body of [
       "These data may be used for research. Please cite our paper.",
@@ -581,34 +598,78 @@ describe("an OSF project whose license is Other", () => {
     expect(ok.outcome).toBe("compatible_nc");
   });
 
-  test("licenseStatedInFile recognizes only exact names, URLs and ids, all agreeing", () => {
-    expect(licenseStatedInFile(LICENSE_TXT)).toEqual({ license: "cc-by-nc", version: "4.0" });
-    expect(licenseStatedInFile("CC-BY-4.0")).toEqual({ license: "cc-by", version: "4.0" });
-    expect(licenseStatedInFile("See https://creativecommons.org/licenses/by-sa/4.0/")).toEqual({
+  test("licenseStatedInFile recognizes only exact names, URLs and ids, all agreeing", async () => {
+    expect(await licenseStatedInFile(LICENSE_TXT)).toEqual({ license: "cc-by-nc", version: "4.0" });
+    expect(await licenseStatedInFile("CC-BY-4.0")).toEqual({ license: "cc-by", version: "4.0" });
+    expect(
+      await licenseStatedInFile("See https://creativecommons.org/licenses/by-sa/4.0/"),
+    ).toEqual({
       license: "cc-by-sa",
       version: "4.0",
     });
-    expect(licenseStatedInFile("CC0-1.0")).toEqual({ license: "cc0", version: "1.0" });
+    expect(await licenseStatedInFile("CC0-1.0")).toEqual({ license: "cc0", version: "1.0" });
+    // A legal code edited anywhere, a clause inside included, is not the official text.
+    const edited = LICENSE_TXT.replace(
+      "for NonCommercial purposes only; and",
+      "for NonCommercial purposes only, except the stimuli, which may not be shared; and",
+    );
+    expect(edited).not.toBe(LICENSE_TXT);
+    expect(await licenseStatedInFile(edited)).toBeNull();
+    expect(
+      await licenseStatedInFile(LICENSE_TXT.replace("Section 1 -- Definitions.", "")),
+    ).toBeNull();
+    // Whitespace aside, it is.
+    expect(await licenseStatedInFile(`\n${LICENSE_TXT.replace(/\n/g, "\r\n  ")}\n`)).toEqual({
+      license: "cc-by-nc",
+      version: "4.0",
+    });
     // A legal-code title without the legal code's end is not a whole legal code.
-    expect(licenseStatedInFile("CC0 1.0 Universal\n...")).toBeNull();
+    expect(await licenseStatedInFile("CC0 1.0 Universal\n...")).toBeNull();
     // Any carve-out or restriction beyond the statement: a person reads it.
-    expect(licenseStatedInFile(`${LICENSE_TXT}\nNot for commercial use.`)).toBeNull();
-    expect(licenseStatedInFile("CC-BY-4.0, except the raw/ folder")).toBeNull();
-    expect(licenseStatedInFile("CC-BY-4.0. All rights reserved for the stimuli.")).toBeNull();
-    expect(licenseStatedInFile("CC-BY-4.0, no derivatives of the images")).toBeNull();
-    expect(licenseStatedInFile(`Preamble: data only for teaching.\n${LICENSE_TXT}`)).toBeNull();
+    expect(await licenseStatedInFile(`${LICENSE_TXT}\nNot for commercial use.`)).toBeNull();
+    expect(await licenseStatedInFile("CC-BY-4.0, except the raw/ folder")).toBeNull();
+    expect(await licenseStatedInFile("CC-BY-4.0. All rights reserved for the stimuli.")).toBeNull();
+    expect(await licenseStatedInFile("CC-BY-4.0, no derivatives of the images")).toBeNull();
+    expect(
+      await licenseStatedInFile(`Preamble: data only for teaching.\n${LICENSE_TXT}`),
+    ).toBeNull();
     // The license's own name is not a restriction.
     expect(
-      licenseStatedInFile(
+      await licenseStatedInFile(
         "This dataset is licensed under Creative Commons Attribution-NonCommercial 4.0 International (CC-BY-NC-4.0), https://creativecommons.org/licenses/by-nc/4.0/",
       ),
     ).toEqual({ license: "cc-by-nc", version: "4.0" });
-    expect(licenseStatedInFile("ODC-By-1.0")).toEqual({ license: "odc-by", version: "1.0" });
+    expect(await licenseStatedInFile("ODC-By-1.0")).toEqual({ license: "odc-by", version: "1.0" });
     // Free text, a name without its version, and two licenses are not recognized.
-    expect(licenseStatedInFile("Creative Commons Attribution, please cite us")).toBeNull();
-    expect(licenseStatedInFile("CC BY-NC")).toBeNull();
-    expect(licenseStatedInFile("CC-BY-4.0 for code, CC-BY-NC-4.0 for data")).toBeNull();
-    expect(licenseStatedInFile("MIT License")).toBeNull();
-    expect(licenseStatedInFile("")).toBeNull();
+    expect(await licenseStatedInFile("Creative Commons Attribution, please cite us")).toBeNull();
+    expect(await licenseStatedInFile("CC BY-NC")).toBeNull();
+    expect(await licenseStatedInFile("CC-BY-4.0 for code, CC-BY-NC-4.0 for data")).toBeNull();
+    expect(await licenseStatedInFile("MIT License")).toBeNull();
+    expect(await licenseStatedInFile("")).toBeNull();
+  });
+
+  test("the legal-code digests are those of the official texts vendored in scripts/ci/license-texts", async () => {
+    const dir = join(import.meta.dir, "..", "scripts", "ci", "license-texts");
+    const files: Record<string, string> = {
+      "cc-by 4.0": "cc-by-4.0.txt",
+      "cc-by-nc 4.0": "cc-by-nc-4.0.txt",
+      "cc-by-nc-nd 4.0": "cc-by-nc-nd-4.0.txt",
+      "cc-by-nc-sa 4.0": "cc-by-nc-sa-4.0.txt",
+      "cc-by-nd 4.0": "cc-by-nd-4.0.txt",
+      "cc-by-sa 4.0": "cc-by-sa-4.0.txt",
+      "cc0 1.0": "cc0-1.0.txt",
+    };
+    expect(Object.keys(LEGAL_CODE_DIGESTS).sort()).toEqual(Object.keys(files).sort());
+    for (const [key, file] of Object.entries(files)) {
+      const text = readFileSync(join(dir, file), "utf-8").replace(/\s+/g, " ").trim();
+      const hex = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+      expect(hex).toBe(LEGAL_CODE_DIGESTS[key]);
+      // Each official text, as a license file, reads as its own license.
+      const [license, version] = key.split(" ");
+      expect(await licenseStatedInFile(readFileSync(join(dir, file), "utf-8"))).toEqual({
+        license,
+        version,
+      });
+    }
   });
 });
