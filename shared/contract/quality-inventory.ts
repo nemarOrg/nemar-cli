@@ -88,7 +88,12 @@ export const QUALITY_COPY_PLACEHOLDERS = [
   "recorded",
 ] as const;
 
-/** Key prefixes a reader (the website, the CLI) reads by name; any other key must be referenced by an element or a reason. */
+/**
+ * Key prefixes a reader (the website, the CLI) reads by name; any other key must be referenced by an
+ * element or a reason. A `{datatype}` placeholder is filled with the `datatype.<word>` sentence (MEG,
+ * iEEG), never the raw word; a not-computable sentence is chosen by the element's `count_unit`
+ * (`not_computable.<unit>`, `not_computable.blocked_by.<unit>`).
+ */
 export const QUALITY_COPY_READ_PREFIXES = [
   "state.",
   "state_word.",
@@ -105,6 +110,7 @@ export const QUALITY_COPY_READ_PREFIXES = [
   "axis.",
   "heading.",
   "legend.",
+  "datatype.",
   "fix.mirror",
   "fix.docs_link",
 ] as const;
@@ -213,13 +219,35 @@ export type QualityProfile = z.infer<typeof QualityProfileSchema>;
 export type QualityReason = z.infer<typeof QualityReasonSchema>;
 export type QualityElement = z.infer<typeof QualityElementSchema>;
 export type QualityInventory = z.infer<typeof QualityInventorySchema>;
+/** A value with every nested object and array read-only. */
+export type DeepReadonly<T> = T extends readonly (infer U)[]
+  ? readonly DeepReadonly<U>[]
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;
+export type ReadonlyQualityElement = DeepReadonly<QualityElement>;
+export type ReadonlyQualityInventory = DeepReadonly<QualityInventory>;
 export type QualityState = (typeof QUALITY_STATES)[number];
 export type QualityAxis = (typeof QUALITY_AXES)[number];
 export type QualityElementAxis = (typeof QUALITY_ELEMENT_AXES)[number];
 export type QualityDatatype = (typeof QUALITY_DATATYPES)[number];
 
-/** The committed inventory, parsed at import: a malformed file fails every importer at once. */
-export const QUALITY_INVENTORY: QualityInventory = QualityInventorySchema.parse(inventoryDocument);
+/** Freeze a parsed document and everything in it, so a shared value cannot be changed by one reader. */
+function deepFreeze<T>(value: T): DeepReadonly<T> {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const member of Object.values(value)) deepFreeze(member);
+    Object.freeze(value);
+  }
+  return value as DeepReadonly<T>;
+}
+
+/**
+ * The committed inventory, parsed at import (a malformed file fails every importer at once) and
+ * deep-frozen: every reader shares it, so a push or an assignment throws.
+ */
+export const QUALITY_INVENTORY: ReadonlyQualityInventory = deepFreeze(
+  QualityInventorySchema.parse(inventoryDocument),
+);
 /** The committed sentences, by dotted key. */
 export const QUALITY_COPY: Readonly<Record<string, string>> = Object.freeze(
   QualityCopySchema.parse(copyDocument).copy,
@@ -283,7 +311,7 @@ function hasCycle(edges: ReadonlyMap<string, readonly string[]>): boolean {
  * (or it is that fix's `.href`) or a reason names it as its `copy`.
  */
 export function qualityInventoryProblem(
-  inventory: QualityInventory,
+  inventory: ReadonlyQualityInventory,
   copy: Readonly<Record<string, string>>,
 ): QualityInventoryProblem | null {
   const { elements, reasons, profiles, producers } = inventory;
@@ -300,7 +328,8 @@ export function qualityInventoryProblem(
   if (elements.some((e) => e.supported_for.some((d) => !e.applies_to.includes(d)))) {
     return "supported_outside_applies";
   }
-  const allSix = (e: QualityElement) => QUALITY_DATATYPES.every((d) => e.applies_to.includes(d));
+  const allSix = (e: ReadonlyQualityElement) =>
+    QUALITY_DATATYPES.every((d) => e.applies_to.includes(d));
   if (elements.some((e) => (e.not_applicable_reason === null) !== allSix(e))) {
     return "not_applicable_reason_mismatch";
   }
@@ -351,7 +380,8 @@ export function qualityInventoryProblem(
 
 /** How one element applies to a dataset's datatypes. */
 export interface QualityElementApplication {
-  element: QualityElement;
+  /** The inventory's own element, frozen. */
+  element: ReadonlyQualityElement;
   /** Datatypes the element applies to and NEMAR has a producer for. */
   applies: QualityDatatype[];
   /** Datatypes a declared rule says the element does not apply to. */
