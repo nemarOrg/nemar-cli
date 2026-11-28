@@ -34,7 +34,7 @@ import {
   REVIEW_DOCUMENTS,
   type ReviewDocument,
   effectiveVersionOf,
-  isRecommendationCode,
+  isRecommendation,
   reproducibilityLines,
 } from "../../shared/publication-review.js";
 import {
@@ -331,7 +331,7 @@ export function findingLines(findings: PublicationReviewRecord["findings"]): str
         : ` (${(DOCUMENT_LABEL as Record<string, string | undefined>)[f.document] ?? plain(f.document)})`;
     const note = plain(f.note);
     // A recommendation is not a finding against the dataset (ADR 0139, amendment of 2026-11-28).
-    const severity = isRecommendationCode(f.code) ? "recommended" : plain(f.severity);
+    const severity = isRecommendation(f) ? "recommended" : plain(f.severity);
     return `    ${(SEVERITY_COLOR[severity] ?? chalk.yellow)(`[${severity}]`)} ${what}${doc}${
       note === "" ? "" : `: ${note}`
     }`;

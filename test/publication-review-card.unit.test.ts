@@ -129,7 +129,8 @@ const FAILING = detail(
         "Recordings were not all read.",
       ),
       finding("complete_and_honest", "concern", "changes_inconsistent", "changes", NOTES.changes),
-      finding("meets_standards", "concern", "ethics_statement_inadequate", "readme", NOTES.ethics),
+      // A recommendation as the Worker files it (at note, where a statement exists).
+      finding("meets_standards", "note", "ethics_statement_inadequate", "readme", NOTES.ethics),
       finding("meets_standards", "concern", "provenance_unclear", "readme", NOTES.provenance),
       finding(
         "authors_and_license",
@@ -196,8 +197,8 @@ describe("the short card, golden", () => {
         `        ${NOTES.provenance}`,
         "    ? License     missing",
         `        ${NOTES.license}`,
-        // An incomplete ethics statement is a recommendation (ADR 0139, amended 2026-11-28), even
-        // at the concern a Worker from before it sends: its own line, not missing or wrong.
+        // An incomplete ethics statement is a recommendation (ADR 0139, amended 2026-11-28): its
+        // own line, not missing or wrong.
         `  Recommended: ${RECOMMENDATION_TEXT.ethics_statement_inadequate}`,
         "  Holds approval:  identifier screen not acknowledged · BIDS validation not concluded",
       ].join("\n"),

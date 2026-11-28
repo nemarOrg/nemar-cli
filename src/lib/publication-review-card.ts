@@ -19,7 +19,7 @@ import {
   REASON_CODES,
   type ReasonCode,
   type ReviewDocument,
-  isRecommendationCode,
+  isRecommendation,
 } from "../../shared/publication-review.js";
 import { plain } from "./terminal-text.js";
 
@@ -228,7 +228,7 @@ export function missingItems(detail: PublicationReviewDetail, unicode = true): M
     if (f.severity !== "blocker" && f.severity !== "concern") continue;
     // A recommendation is never missing or wrong (ADR 0139, amendment of 2026-11-28), whatever
     // severity a Worker from before it sent; the card says it on its own "Recommended" line.
-    if (isRecommendationCode(f.code)) continue;
+    if (isRecommendation(f)) continue;
     const key = `${f.code}|${f.document ?? ""}`;
     const answer = answers[f.question];
     const mark = answer === "fail" ? "fail" : answer === "pass" ? "noted" : "unknown";
@@ -253,7 +253,7 @@ export function missingItems(detail: PublicationReviewDetail, unicode = true): M
     review.findings
       .filter(
         (f: Findings[number]) =>
-          (f.severity === "blocker" || f.severity === "concern") && !isRecommendationCode(f.code),
+          (f.severity === "blocker" || f.severity === "concern") && !isRecommendation(f),
       )
       .map((f: Findings[number]) => f.question),
   );

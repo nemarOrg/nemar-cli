@@ -264,9 +264,22 @@ export function ethicsStatementFact(
   return "present";
 }
 
+/**
+ * A finding that is a recommendation: its code is one of {@link RECOMMENDATION_CODES} and the parser
+ * filed it at `note`, which it does only where `ethicsStatementFact` says a statement exists. The
+ * same code at another severity is an ordinary finding a person reads.
+ */
+export function isRecommendation(f: { code: unknown; severity: unknown }): boolean {
+  return isRecommendationCode(f.code) && f.severity === "note";
+}
+
 /** The recommendations among `findings`, each once, in {@link RECOMMENDATION_CODES} order. */
-export function recommendationsOf(findings: readonly { code: unknown }[]): RecommendationCode[] {
-  return RECOMMENDATION_CODES.filter((c) => findings.some((f) => f.code === c));
+export function recommendationsOf(
+  findings: readonly { code: unknown; severity: unknown }[],
+): RecommendationCode[] {
+  return RECOMMENDATION_CODES.filter((c) =>
+    findings.some((f) => f.code === c && isRecommendation(f)),
+  );
 }
 
 export const MAX_PUBLICATION_FINDINGS = 8;
@@ -1679,17 +1692,20 @@ export function parsePublicationReviewReport(
     .filter((f) => !PLATFORM_FINDING_CODES.includes(f.code))
     .map((f): PublicationFinding => {
       if (!isRecommendationCode(f.code)) return f;
-      return ethics === "present"
-        ? { ...f, severity: "note" }
-        : { ...f, code: "ethics_statement_missing" };
+      // Present: a recommendation, at note. Absent: no statement at all, so it is the missing one.
+      // Unknown (a document could not be read): an ordinary concern, never eligible for an
+      // automatic denial, and never a recommendation; a person decides.
+      if (ethics === "present") return { ...f, severity: "note" };
+      if (ethics === "absent") return { ...f, code: "ethics_statement_missing" };
+      return { ...f, severity: "concern" };
     })
     .filter((f) => {
-      if (!isRecommendationCode(f.code)) return true;
+      if (!isRecommendation(f)) return true;
       if (seenRecommendation.has(f.code)) return false;
       seenRecommendation.add(f.code);
       return true;
     });
-  if (findings.filter((f) => !isRecommendationCode(f.code)).length > MAX_PUBLICATION_FINDINGS) {
+  if (findings.filter((f) => !isRecommendation(f)).length > MAX_PUBLICATION_FINDINGS) {
     throw new PublicationReviewReportError("bad_findings");
   }
   // A version-2 or version-3 report is about the widened inputs, and a version-1 report never saw
@@ -1733,8 +1749,8 @@ export function parsePublicationReviewReport(
   for (const q of QUESTIONS) {
     if (questions[q] === "pass") continue;
     const on = findings.filter((f) => f.question === q);
-    if (!on.some((f) => isRecommendationCode(f.code))) continue;
-    const others = on.filter((f) => !isRecommendationCode(f.code));
+    if (!on.some((f) => isRecommendation(f))) continue;
+    const others = on.filter((f) => !isRecommendation(f));
     if (others.some((f) => f.severity === "blocker")) continue;
     questions[q] = questions[q] === "unknown" && others.length === 0 ? "pass" : "unknown";
   }
@@ -1761,13 +1777,13 @@ export function parsePublicationReviewReport(
     if (questions[q] === "fail" && first !== undefined) explains.add(first);
   }
   // A recommendation is outside the cap: it neither counts toward it nor is ever cut.
-  const capped = () => findings.filter((f) => !isRecommendationCode(f.code)).length;
+  const capped = () => findings.filter((f) => !isRecommendation(f)).length;
   for (
     let i = findings.length - 1;
     i >= 0 && capped() + unexplained.length + platform.length > MAX_PUBLICATION_FINDINGS;
     i--
   ) {
-    if (!explains.has(findings[i]) && !isRecommendationCode(findings[i].code)) {
+    if (!explains.has(findings[i]) && !isRecommendation(findings[i])) {
       findings.splice(i, 1);
     }
   }

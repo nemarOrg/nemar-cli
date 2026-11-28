@@ -66,6 +66,7 @@ import {
   REVIEW_INPUTS,
   answersOf,
   ethicsStatementFact,
+  isRecommendation,
   isRecommendationCode,
   parsePublicationReviewReport,
   previousDenialReasonsOf,
@@ -1011,6 +1012,13 @@ describe("CHANGES and README mismatches deny, each only about its own document",
     expect(codesOf(full)).toContain("readme_mismatch");
   });
 
+  test("a dataset with no data sidecars is not read in full", () => {
+    const base = readInFull("nm000777").summary as Record<string, unknown>;
+    const none = scoped("nm000777", { summary: { ...base, sidecars_read: 0, sidecars_total: 0 } });
+    expect(structureReadInFull(none)).toBe(false);
+    expect(codesOf(none)).not.toContain("readme_mismatch");
+  });
+
   test("a list of distinct values at its cap, or a README sent cut, is not read in full", () => {
     const base = readInFull("nm000777").summary as Record<string, unknown>;
     const capped = scoped("nm000777", {
@@ -1152,12 +1160,29 @@ describe("an incomplete ethics statement is a recommendation only where a statem
     expect(r.findings[0]).toMatchObject({ code: "ethics_statement_missing", severity: "blocker" });
     expect(r.questions.meets_standards).toBe("fail");
     expect(eligibleCodesOf(r).codes).toEqual(["ethics_statement_missing"]);
-    // Unknown (the README could not be read) is not a recommendation either.
-    const unread = report(
-      { questions: { ...PASSED, meets_standards: "fail" }, findings: [ethics("blocker")] },
+    // Unknown (a document could not be read): neither a recommendation nor the missing one, but
+    // an ordinary concern, never eligible for an automatic denial; a person decides.
+    for (const over of [
       { documents: { ...ALL_SENT_DOCUMENTS, readme: "withheld_annexed" } },
-    );
-    expect(unread.findings[0]?.code).toBe("ethics_statement_missing");
+      { documents: { ...ALL_SENT_DOCUMENTS, readme: "withheld_not_utf8" } },
+      { minimums: "failed", minimum_failures: ["description_not_json"] },
+    ]) {
+      const unread = report(
+        { questions: { ...PASSED, meets_standards: "fail" }, findings: [ethics("blocker")] },
+        over,
+      );
+      expect(unread.findings[0]).toMatchObject({
+        code: "ethics_statement_inadequate",
+        severity: "concern",
+      });
+      expect(isRecommendation(unread.findings[0] as never)).toBe(false);
+      expect(unread.questions.meets_standards).toBe("fail");
+      expect(eligibleCodesOf(unread).codes).toEqual([]);
+      expect(autoDenyEligibility(input({ report: unread }))).toEqual({
+        eligible: false,
+        why: "no_eligible_reason",
+      });
+    }
   });
 
   test("ethics_statement_missing stays a finding that fails and may deny", () => {

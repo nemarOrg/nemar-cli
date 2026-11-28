@@ -242,8 +242,8 @@ export function nameFromUpstream(report: PublicationReviewReport): boolean {
 
 /**
  * The platform read the dataset's structure in full, so a README that disagrees with it disagrees
- * with the files (the lead's call of 2026-11-28, ADR 0139 as amended that day): every data sidecar
- * was read (`sidecars_read` equals `sidecars_total`), neither list of distinct values reached its
+ * with the files (the lead's call of 2026-11-28, ADR 0139 as amended that day): there are data
+ * sidecars and every one was read (`sidecars_read` equals `sidecars_total`, which is not 0), neither list of distinct values reached its
  * cap of {@link MAX_SUMMARY_VALUES} (a full list may have been cut), and the README was sent whole.
  * Otherwise the counts are a sample, and a person decides a `readme_mismatch`.
  */
@@ -251,6 +251,7 @@ export function structureReadInFull(report: PublicationReviewReport): boolean {
   const e = report.evidence;
   const s = e.summary;
   return (
+    s.sidecars_total > 0 &&
     s.sidecars_read === s.sidecars_total &&
     s.sampling_rates_hz.length < MAX_SUMMARY_VALUES &&
     s.channel_counts.length < MAX_SUMMARY_VALUES &&

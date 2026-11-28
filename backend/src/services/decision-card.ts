@@ -87,7 +87,7 @@ import {
   RECOMMENDATION_TEXT,
   type ReasonCode,
   effectiveVersionOf,
-  isRecommendationCode,
+  isRecommendation,
   recommendationsOf,
 } from "../../../shared/publication-review.js";
 import { isPlaceholderAuthor } from "../../../shared/submission-minimums.js";
@@ -859,10 +859,7 @@ export function strongestFindingOf(
     };
   }
   const ranked = review.findings
-    .filter(
-      (f) =>
-        f.question === question && f.severity in SEVERITY_RANK && !isRecommendationCode(f.code),
-    )
+    .filter((f) => f.question === question && f.severity in SEVERITY_RANK && !isRecommendation(f))
     .map((f, i) => ({ f, i, rank: (isPlatformFinding(f) ? 0 : 10) + SEVERITY_RANK[f.severity] }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i);
   const top = ranked[0]?.f;
