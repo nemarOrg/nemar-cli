@@ -1070,7 +1070,12 @@ describe("LICENSE is optional beside a recognized License field (prompt version 
       "The License field of the description is the dataset's license, and a LICENSE file is optional.",
     );
     expect(q3).toContain('When license_file is "absent" there is no LICENSE file');
-    expect(q3).toContain("NEMAR adds a LICENSE file with that license's official text");
+    expect(q3).toContain(
+      "NEMAR adds a LICENSE file with that license's official text if it holds that text (the Creative Commons 4.0 licenses and CC0 today)",
+    );
+    expect(q3).toContain(
+      "for any other license the License field still stands and no file is added",
+    );
     expect(q3).toContain(
       'do not add a "license_missing" finding, or any other finding about the LICENSE file, for its absence',
     );
