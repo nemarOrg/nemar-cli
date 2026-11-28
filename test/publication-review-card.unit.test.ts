@@ -14,7 +14,12 @@ import { describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 import { buildDecisionCard } from "../backend/src/services/decision-card";
 import type { PublicationReviewDetail } from "../shared/contract/publication-review-admin";
-import { REASONS, REASON_CODES, type ReasonCode } from "../shared/publication-review";
+import {
+  REASONS,
+  REASON_CODES,
+  RECOMMENDATION_TEXT,
+  type ReasonCode,
+} from "../shared/publication-review";
 import { detailsLines } from "../src/commands/admin-publish-next";
 import { LineReader } from "../src/lib/prompt-lines";
 import { type ReviewRead, reasonViewLine } from "../src/lib/publication-review-approve";
@@ -187,12 +192,13 @@ describe("the short card, golden", () => {
         `        ${NOTES.description}`,
         "    ✗ CHANGES     inconsistent",
         `        ${NOTES.changes}`,
-        "    ? Ethics      statement inadequate",
-        `        ${NOTES.ethics}`,
         "    ? Provenance  unclear",
         `        ${NOTES.provenance}`,
         "    ? License     missing",
         `        ${NOTES.license}`,
+        // An incomplete ethics statement is a recommendation (ADR 0139, amended 2026-11-28), even
+        // at the concern a Worker from before it sends: its own line, not missing or wrong.
+        `  Recommended: ${RECOMMENDATION_TEXT.ethics_statement_inadequate}`,
         "  Holds approval:  identifier screen not acknowledged · BIDS validation not concluded",
       ].join("\n"),
     );
@@ -201,7 +207,7 @@ describe("the short card, golden", () => {
   test("the same card without a terminal: x for the cross, semicolons for the dot, no escape sequences", () => {
     const text = render(FAILING, false);
     expect(text).toContain("    x README      description incomplete");
-    expect(text).toContain("    ? Ethics      statement inadequate");
+    expect(text).not.toContain("Ethics      statement inadequate");
     expect(text).toContain(
       "  Holds approval:  identifier screen not acknowledged; BIDS validation not concluded",
     );
@@ -569,13 +575,14 @@ describe("the draft of a denial reason", () => {
         "Please address the following before this dataset can be published.",
         `README: description incomplete. ${NOTES.description}`,
         `CHANGES: inconsistent. ${NOTES.changes}`,
-        `Ethics: statement inadequate. ${NOTES.ethics}`,
         `Provenance: unclear. ${NOTES.provenance}`,
         `License: missing. ${NOTES.license}`,
       ].join(" "),
     );
     expect(draft).not.toContain("\n");
     expect(draft).not.toContain("identifier screen");
+    // A recommendation is never a reason to deny.
+    expect(draft).not.toContain(NOTES.ethics);
   });
 
   test("whatever the finding, the draft has nothing an administrator reads: no pointer to d, no command, no key", () => {
