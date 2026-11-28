@@ -828,6 +828,7 @@
     "test/key-registration.test.ts": 6369,
     "test/license-file-fact.unit.test.ts": 60,
     "test/license-lineage-reliability.test.ts": 200,
+    "test/license-lineage-repositories.test.ts": 400,
     "test/license-lineage.test.ts": 255,
     "test/license-permission.unit.test.ts": 34,
     "test/license-provenance.test.ts": 37,
