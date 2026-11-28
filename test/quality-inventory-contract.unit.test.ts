@@ -9,14 +9,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import {
-  copyFileSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020";
@@ -267,12 +260,15 @@ describe("producers", () => {
     });
   });
 
-  test("the rest are declared with their kinds; the unbuilt and unversioned ones say null", () => {
+  test("the rest are declared with their kinds; the unbuilt ones and the curator say null", () => {
     expect(QUALITY_INVENTORY.producers).toMatchObject({
-      "nemar-metadata": { kind: "checker", current_version: "1.0.0" },
+      // Unbuilt until phase 1a, which sets the checker's version here and deletes its exception below.
+      "nemar-metadata": { kind: "checker", current_version: null },
       "nemar-annotation": { kind: "checker", current_version: null },
       "nemar-annotations": { kind: "recipe", current_version: null },
-      "nemar-data-plane": { kind: "platform", current_version: null },
+      // 1.0.0 is today's integrity rule (data_complete and bytes_present, ADR 0005 and ADR 0064): a pull
+      // request that changes the rule bumps this version, so results under the old rule read as stale.
+      "nemar-data-plane": { kind: "platform", current_version: "1.0.0" },
       curator: { kind: "person", current_version: null },
     });
     expect(Object.keys(QUALITY_INVENTORY.producers)).toHaveLength(9);
@@ -303,24 +299,18 @@ describe("producers", () => {
 });
 
 /**
- * Producers an element with a non-empty `supported_for` names that are not built yet, each with the file
- * its phase ships (the ADR index's TOLERATED_GAPS pattern). Every producer of a supported element must
- * have a non-null `current_version`, or a reader cannot say the result is stale; these are the
- * exceptions while the epic builds them. The pull request that ships a producer deletes its entry, and
- * an entry whose file exists fails below. The epic-to-dev seam review checks that this set is empty:
- * an element whose producer is still unbuilt then gets `supported_for: []` (lead ruling, 2026-11-28).
- * If a producer lands at another path, its pull request deletes the entry all the same.
+ * Producers an element with a non-empty `supported_for` names that are not built yet (the ADR index's
+ * TOLERATED_GAPS pattern). Every producer of a supported element must have a non-null
+ * `current_version`, or a reader cannot say a result is stale; these are the exceptions while the epic
+ * builds them, each with a null version in inventory.json. The pull request that ships a producer sets
+ * its version and deletes its entry; an entry whose producer is versioned, undeclared or names no
+ * supported element fails below. The epic-to-dev seam review checks that this set is empty: an element
+ * whose producer is still unbuilt then gets `supported_for: []` (lead ruling, 2026-11-28).
  */
-const PRODUCERS_IN_THIS_EPIC: ReadonlyMap<string, string> = new Map([
-  ["nemar-metadata", "shared/metadata-quality/index.ts"], // phase 1a, #2526
-  ["nemar-annotation", "shared/annotation-quality/index.ts"], // phase 7, #2529
+const PRODUCERS_IN_THIS_EPIC: ReadonlySet<string> = new Set([
+  "nemar-metadata", // phase 1a, #2526
+  "nemar-annotation", // phase 7, #2529
 ]);
-/**
- * Built producers that have no version, by design: the data plane's integrity audit
- * (backend/src/services/import-integrity.ts) is unversioned, so a reader derives no checker-version
- * staleness for precondition.integrity. Not an epic exception: it stays when the epic merges.
- */
-const UNVERSIONED_BY_DESIGN: ReadonlySet<string> = new Set(["nemar-data-plane"]);
 
 /** The producers of supported elements that have no current version and no declared exception. */
 function unversionedProducers(
@@ -335,42 +325,71 @@ function unversionedProducers(
     .sort();
 }
 
+/** Why each exception is left behind, read from the inventory alone: empty when every entry is due. */
+function staleExceptions(
+  inventory: ReadonlyQualityInventory,
+  excepted: ReadonlySet<string>,
+): string[] {
+  const stale: string[] = [];
+  for (const producer of [...excepted].sort()) {
+    const declared = Object.hasOwn(inventory.producers, producer)
+      ? inventory.producers[producer]
+      : undefined;
+    if (declared === undefined) {
+      stale.push(`${producer} is not declared: delete its entry`);
+    } else if (declared.current_version !== null) {
+      stale.push(`${producer} is versioned: delete its entry`);
+    }
+    if (
+      !inventory.elements.some((e) => e.supported_for.length > 0 && e.producers.includes(producer))
+    ) {
+      stale.push(`${producer} names no supported element: delete its entry`);
+    }
+  }
+  return stale;
+}
+
 describe("every supported element's producer is versioned, or a declared exception", () => {
-  const excepted = new Set([...PRODUCERS_IN_THIS_EPIC.keys(), ...UNVERSIONED_BY_DESIGN]);
-
   test("no producer of a supported element lacks a current version outside the exceptions", () => {
-    expect(unversionedProducers(QUALITY_INVENTORY, excepted)).toEqual([]);
+    expect(unversionedProducers(QUALITY_INVENTORY, PRODUCERS_IN_THIS_EPIC)).toEqual([]);
   });
 
-  test("no exception is left behind: each is still declared and named, and its producer has not shipped", () => {
-    for (const [producer, ships] of PRODUCERS_IN_THIS_EPIC) {
-      expect(QUALITY_INVENTORY.producers[producer], producer).toBeDefined();
-      expect(
-        QUALITY_INVENTORY.elements.some(
-          (e) => e.supported_for.length > 0 && e.producers.includes(producer),
-        ),
-        `${producer} names no supported element: delete its entry`,
-      ).toBe(true);
-      expect(
-        existsSync(join(ROOT, ships)),
-        `${producer} has shipped (${ships}): delete its entry`,
-      ).toBe(false);
-    }
-    for (const producer of UNVERSIONED_BY_DESIGN) {
-      expect(QUALITY_INVENTORY.producers[producer]?.current_version, producer).toBeNull();
-    }
+  test("no exception is left behind: each is declared, unversioned and names a supported element", () => {
+    expect(PRODUCERS_IN_THIS_EPIC.size).toBeGreaterThan(0);
+    expect(staleExceptions(QUALITY_INVENTORY, PRODUCERS_IN_THIS_EPIC)).toEqual([]);
   });
 
-  test("the check reports a producer outside the exceptions, and not one inside them", () => {
-    const { inventory } = committed();
+  test("the checks report a missing version and every kind of stale entry", () => {
+    let { inventory } = committed();
     expect(unversionedProducers(inventory, new Set())).toEqual([
       "nemar-annotation",
-      "nemar-data-plane",
+      "nemar-metadata",
     ]);
     inventory.producers["nemar-zarr"] = { kind: "reader", current_version: null };
-    expect(unversionedProducers(inventory, excepted)).toEqual(["nemar-zarr"]);
-    // A producer of unsupported elements only (curator, nemar-annotations) needs no version.
-    expect(unversionedProducers(inventory, excepted)).not.toContain("curator");
+    expect(unversionedProducers(inventory, PRODUCERS_IN_THIS_EPIC)).toEqual(["nemar-zarr"]);
+    // The curator produces only unsupported elements, so it needs no version; give it a supported one
+    // and its missing version is reported.
+    expect(unversionedProducers(inventory, PRODUCERS_IN_THIS_EPIC)).not.toContain("curator");
+    elementOf(inventory, "annotation.c6_annotation_checked").supported_for = ["eeg"];
+    expect(unversionedProducers(inventory, PRODUCERS_IN_THIS_EPIC)).toEqual([
+      "curator",
+      "nemar-zarr",
+    ]);
+
+    ({ inventory } = committed());
+    inventory.producers["nemar-metadata"] = { kind: "checker", current_version: "1.0.0" };
+    expect(staleExceptions(inventory, PRODUCERS_IN_THIS_EPIC)).toEqual([
+      "nemar-metadata is versioned: delete its entry",
+    ]);
+    ({ inventory } = committed());
+    expect(staleExceptions(inventory, new Set(["nobody"]))).toEqual([
+      "nobody is not declared: delete its entry",
+      "nobody names no supported element: delete its entry",
+    ]);
+    // nemar-annotations is declared and unversioned, but every element it produces is unsupported.
+    expect(staleExceptions(inventory, new Set(["nemar-annotations"]))).toEqual([
+      "nemar-annotations names no supported element: delete its entry",
+    ]);
   });
 });
 
