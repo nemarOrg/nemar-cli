@@ -13,7 +13,7 @@
     },
     "nemar-metadata": {
       "kind": "checker",
-      "current_version": null
+      "current_version": "1.0.0"
     },
     "nemar-annotation": {
       "kind": "checker",
@@ -141,6 +141,38 @@
         "unknown"
       ],
       "copy": "reason.file_unreadable",
+      "blocks_on": null
+    },
+    {
+      "word": "invalid_tsv",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.invalid_tsv",
+      "blocks_on": null
+    },
+    {
+      "word": "ambiguous_inheritance",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.ambiguous_inheritance",
+      "blocks_on": null
+    },
+    {
+      "word": "reader_pending",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.reader_pending",
+      "blocks_on": null
+    },
+    {
+      "word": "no_recordings",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.no_recordings",
       "blocks_on": null
     },
     {
@@ -620,7 +652,7 @@
       "display_precision": null,
       "display_scale": null,
       "count_unit": "dataset",
-      "definition": "A README file at the dataset root, any extension; placeholder when it is empty or a known template.",
+      "definition": "A README file at the dataset root, any extension; placeholder when it is empty.",
       "exported_variable": null,
       "producers": [
         "nemar-metadata"
@@ -1008,10 +1040,11 @@
       "display_precision": null,
       "display_scale": null,
       "count_unit": "dataset",
-      "definition": "Whether the recordings NEMAR's reader converted share one set of channel labels, read from the serving copy's index.",
+      "definition": "Whether the recordings NEMAR's reader converted share one set of channel counts per channel group, read from the serving copy's index; channel names are not compared, since the index carries counts only.",
       "exported_variable": null,
       "producers": [
-        "nemar-zarr"
+        "nemar-zarr",
+        "nemar-metadata"
       ],
       "fix": null,
       "prerequisites": [
@@ -1085,7 +1118,8 @@
       "definition": "Whether NEMAR's reader converted the recording to the serving copy; the result names the reader's engine and version.",
       "exported_variable": null,
       "producers": [
-        "nemar-zarr"
+        "nemar-zarr",
+        "nemar-metadata"
       ],
       "fix": null,
       "prerequisites": [],

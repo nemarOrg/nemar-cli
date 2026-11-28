@@ -8,13 +8,13 @@
   "files": [
     {
       "path": "copy.json",
-      "size": 10673,
-      "sha256": "268f5022cf298acf111481c673df91c495a45ab05828f7539c62a048730f6e40"
+      "size": 11000,
+      "sha256": "f2fe0c4d166eb323a0106ca1c40ee8cae7bd3b46ec2fa927a2f349d61f45500e"
     },
     {
       "path": "inventory.json",
-      "size": 36154,
-      "sha256": "12756abcccca49fb5be018b3deb5f6ea8d377ce5d691d572379aaba523fb8dec"
+      "size": 36894,
+      "sha256": "d7b3274adcc4a5abf939ee3c53d8734939089ff408561e5b60651f555bba47b8"
     },
     {
       "path": "inventory.schema.json",

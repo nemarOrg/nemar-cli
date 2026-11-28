@@ -48,6 +48,7 @@ import {
 // @ts-expect-error: a plain ES module script, no declaration file
 import * as sumsScript from "../shared/contract/quality/build-sums.mjs";
 import inventorySchema from "../shared/contract/quality/inventory.schema.json";
+import { METADATA_CHECKER } from "../shared/metadata-quality/version";
 
 const ROOT = join(import.meta.dir, "..");
 const QUALITY_DIR = join(ROOT, "shared/contract/quality");
@@ -185,7 +186,7 @@ describe("the words and numbers are the contract's", () => {
     ]);
   });
 
-  test("item set 1.0.0: 11 signal, 13 metadata, 7 annotation and 2 precondition elements, 21 reasons", () => {
+  test("item set 1.0.0: 11 signal, 13 metadata, 7 annotation and 2 precondition elements, 25 reasons", () => {
     expect(QUALITY_INVENTORY.item_set_version).toBe("1.0.0");
     const byAxis = Object.fromEntries(
       QUALITY_ELEMENT_AXES.map((axis) => [
@@ -194,7 +195,7 @@ describe("the words and numbers are the contract's", () => {
       ]),
     );
     expect(byAxis).toEqual({ signal: 11, metadata: 13, annotation: 7, precondition: 2 });
-    expect(QUALITY_INVENTORY.reasons).toHaveLength(21);
+    expect(QUALITY_INVENTORY.reasons).toHaveLength(25);
     // The legacy profile names the 13 rows of the renewal proposal's table.
     expect(
       QUALITY_INVENTORY.elements.filter((e) => e.profiles.includes("eeg-bids-metadata-stats-2024")),
@@ -260,10 +261,16 @@ describe("producers", () => {
     });
   });
 
+  test("nemar-metadata carries the metadata checker's version (shared/metadata-quality/version.ts)", () => {
+    expect(QUALITY_INVENTORY.producers["nemar-metadata"]).toEqual({
+      kind: "checker",
+      current_version: METADATA_CHECKER.version,
+    });
+    expect(METADATA_CHECKER.name).toBe("nemar-metadata");
+  });
+
   test("the rest are declared with their kinds; the unbuilt ones and the curator say null", () => {
     expect(QUALITY_INVENTORY.producers).toMatchObject({
-      // Unbuilt until phase 1a, which sets the checker's version here and deletes its exception below.
-      "nemar-metadata": { kind: "checker", current_version: null },
       "nemar-annotation": { kind: "checker", current_version: null },
       "nemar-annotations": { kind: "recipe", current_version: null },
       // 1.0.0 is today's integrity rule (data_complete and bytes_present, ADR 0005 and ADR 0064): a pull
@@ -308,7 +315,6 @@ describe("producers", () => {
  * whose producer is still unbuilt then gets `supported_for: []` (lead ruling, 2026-11-28).
  */
 const PRODUCERS_IN_THIS_EPIC: ReadonlySet<string> = new Set([
-  "nemar-metadata", // phase 1a, #2526
   "nemar-annotation", // phase 7, #2529
 ]);
 
@@ -361,10 +367,7 @@ describe("every supported element's producer is versioned, or a declared excepti
 
   test("the checks report a missing version and every kind of stale entry", () => {
     let { inventory } = committed();
-    expect(unversionedProducers(inventory, new Set())).toEqual([
-      "nemar-annotation",
-      "nemar-metadata",
-    ]);
+    expect(unversionedProducers(inventory, new Set())).toEqual(["nemar-annotation"]);
     inventory.producers["nemar-zarr"] = { kind: "reader", current_version: null };
     expect(unversionedProducers(inventory, PRODUCERS_IN_THIS_EPIC)).toEqual(["nemar-zarr"]);
     // The curator produces only unsupported elements, so it needs no version; give it a supported one
@@ -377,9 +380,9 @@ describe("every supported element's producer is versioned, or a declared excepti
     ]);
 
     ({ inventory } = committed());
-    inventory.producers["nemar-metadata"] = { kind: "checker", current_version: "1.0.0" };
+    inventory.producers["nemar-annotation"] = { kind: "checker", current_version: "1.0.0" };
     expect(staleExceptions(inventory, PRODUCERS_IN_THIS_EPIC)).toEqual([
-      "nemar-metadata is versioned: delete its entry",
+      "nemar-annotation is versioned: delete its entry",
     ]);
     ({ inventory } = committed());
     expect(staleExceptions(inventory, new Set(["nobody"]))).toEqual([
