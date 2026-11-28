@@ -259,6 +259,12 @@ export interface PublicationReviewDetail {
   dataset_id: string;
   request_id: number;
   request_status: string;
+  /**
+   * `license_evidence_needed` when this is the dataset's newest request, closed because its license
+   * lineage needs evidence no recorded permission covers (ADR 0139, decision 7, amendment of
+   * 2026-11-28), shown by `show` (`?closed=1`) when no request is active. Absent otherwise.
+   */
+  closed_outcome?: string;
   anonymous: boolean;
   /** The request's screen, so `approve` and `next` show it from the one read they make. */
   identifier_screen: PublicationReviewScreenView;

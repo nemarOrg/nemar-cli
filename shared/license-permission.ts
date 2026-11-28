@@ -2,11 +2,17 @@
  * License permission evidence (epic #2182, card B6; ADR 0139 decision 7 and its amendment of
  * 2026-11-25).
  *
- * When a publication request's license lineage cannot be confirmed, the depositor is told what to
- * send and where ({@link licensePermissionRequest}, from `LINEAGE_PERMISSION_REQUEST`): evidence
- * from the original authors (or, for `redistribution_prohibited`, from the source repository) sent
- * to support@nemar.org, where it becomes a support ticket (ADR 0112). An administrator records that
- * evidence against the request (`license_permissions`, migration 0154), linked to the ticket.
+ * When a dataset's license lineage needs evidence, the depositor is told what to send and where
+ * ({@link licensePermissionRequest}, from `LINEAGE_PERMISSION_REQUEST`): evidence from the original
+ * authors (or, for `redistribution_prohibited`, from the source repository) sent to
+ * support@nemar.org, where it becomes a support ticket (ADR 0112). An administrator records that
+ * evidence (`license_permissions`, migration 0154) against the dataset's open request, or, with
+ * none open, against the dataset and the basis computed for it then, linked to the ticket.
+ *
+ * **Send first, then request (ADR 0139 decision 7, amendment of 2026-11-28).** A publication
+ * request whose lineage needs evidence ({@link DEPOSITOR_NOTICE_OUTCOMES}) and that no recorded
+ * permission covers is refused before anything is written ({@link LICENSE_EVIDENCE_NEEDED}); one
+ * already open is closed by its review with the same word, never as a quality denial.
  *
  * **What a permission covers.** The Worker stores, on each review, the lineage it served the job
  * (the review's {@link PermissionBasis}: the combined outcome, the target license and the sources
@@ -339,17 +345,46 @@ export function licensePermissionRecordedForDepositor(p: RecordedPermission): st
 // ---------------------------------------------------------------------------------------------
 
 export function licenseNoticeSubject(datasetId: string): string {
-  return `Publication request needs license evidence: ${datasetId}`;
+  return `Publication request closed, license evidence needed: ${datasetId}`;
 }
 
 export const LICENSE_NOTICE_HEADLINE = "License evidence needed";
 
 export function licenseNoticeOpening(datasetId: string): string {
-  return `The automated review of the publication request for ${datasetId} could not confirm that the upstream data's license allows this copy.`;
+  return `The publication request for ${datasetId} was closed: the upstream data's license does not allow this copy without evidence, and none is recorded. This is not a denial, and it is not counted as one.`;
 }
 
 export const LICENSE_NOTICE_CLOSING =
   "Send the evidence to support@nemar.org, where it opens a support ticket that an administrator answers.";
+
+// ---------------------------------------------------------------------------------------------
+// Send first, then request (ADR 0139 decision 7, amendment of 2026-11-28)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The closed word for a request that needs license evidence first: the refusal code of a
+ * publication request refused for it, and the outcome a review closes an open request with
+ * (`publication_requests.closed_outcome`, migration 0165). Not a quality denial: it never counts
+ * toward the automatic denial's daily cap or the dataset's two automatic denials, and an
+ * administrator restores it like a denial.
+ */
+export const LICENSE_EVIDENCE_NEEDED = "license_evidence_needed";
+
+/** How `publish show`, the decision card and the depositor's status name a request closed for it. */
+export const LICENSE_EVIDENCE_CLOSED_LINE = "closed: license evidence needed";
+
+/**
+ * `nemar dataset publish request`'s exit code when the request was refused for license evidence
+ * (nothing was recorded): 2, the code `nemar dataset license-check` exits with for a lineage that
+ * needs action.
+ */
+export const LICENSE_EVIDENCE_EXIT_CODE = 2;
+
+/** The first line of a refusal for license evidence; the outcome's message follows it. */
+export function licenseEvidenceRefusalHeadline(datasetId: string): string {
+  const dataset = PUBLICATION_DATASET_ID_RE.test(datasetId) ? datasetId : "This dataset";
+  return `${dataset} needs license evidence before publication can be requested. Nothing was recorded.`;
+}
 
 /** The closed words a notice's mail can end in (`license_permission_notices.mail_state`). */
 export const LICENSE_NOTICE_MAIL_STATES = ["sent", "fenced", "failed", "no_recipient"] as const;
@@ -358,6 +393,9 @@ export type LicenseNoticeMailState = (typeof LICENSE_NOTICE_MAIL_STATES)[number]
 /** Why `POST /admin/publish/:id/license-permission` refused, one closed word each. */
 export const LICENSE_PERMISSION_REFUSALS = [
   "no_active_request",
+  "dataset_not_found",
+  "lineage_unavailable",
+  "no_evidence_needed",
   "request_mismatch",
   "no_lineage_reason",
   "basis_unrecorded",
@@ -371,6 +409,11 @@ export type LicensePermissionRefusal = (typeof LICENSE_PERMISSION_REFUSALS)[numb
 /** Each refusal's sentence: what is true and what to do. A `Record`, so a word without one fails the build. */
 export const LICENSE_PERMISSION_REFUSAL_TEXT: Record<LicensePermissionRefusal, string> = {
   no_active_request: "The dataset has no publication request waiting for a decision.",
+  dataset_not_found: "No dataset with that id is on record.",
+  lineage_unavailable:
+    "The dataset has no open publication request, and its license lineage could not be computed now (no repository, or a read that failed); try again later.",
+  no_evidence_needed:
+    "The dataset has no open publication request, and its license lineage, computed now, needs no evidence, so there is nothing for a permission to clear.",
   request_mismatch:
     "The request named is not the dataset's active request; read it again with nemar admin dataset publish show.",
   no_lineage_reason:
@@ -391,8 +434,14 @@ export function licenseRecordedSubject(datasetId: string): string {
   return `License evidence recorded: ${datasetId}`;
 }
 
-export function licenseRecordedNotice(datasetId: string): string {
-  return `Your evidence for ${datasetId} was recorded by an administrator; the review continues.`;
+/**
+ * The depositor's sentence once a permission is recorded: against an open request its review
+ * continues; with none open, the depositor requests publication again (the send-first flow).
+ */
+export function licenseRecordedNotice(datasetId: string, requestOpen = true): string {
+  return requestOpen
+    ? `Your evidence for ${datasetId} was recorded by an administrator; the review continues.`
+    : `Your evidence for ${datasetId} was recorded by an administrator. Request publication again: nemar dataset publish request ${datasetId}`;
 }
 
 export const LICENSE_RECORDED_HEADLINE = "License evidence recorded";
@@ -455,6 +504,10 @@ export const TICKET_SENDER_WARNING =
 
 export const LICENSE_PERMISSION_RECORDED =
   "License permission recorded. The license lineage reason is cleared for this request and for later requests with the same sources; every other reason still stands, and approval is still yours.";
+
+/** The same, for a permission recorded with no open request (against the dataset). */
+export const LICENSE_PERMISSION_RECORDED_FOR_DATASET =
+  "License permission recorded against the dataset. Its next publication request with the same sources and license is not refused for license evidence, and its review does not report the license lineage reason; every other reason still stands, and approval is still yours.";
 
 export const LICENSE_PERMISSION_DRY_RUN =
   "Dry run: nothing was recorded. Run again with --apply to record the permission.";

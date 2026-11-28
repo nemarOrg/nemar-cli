@@ -374,9 +374,11 @@ export const SOURCE_STATUS_COPY: Record<SourceStatus, Copy> = {
 };
 
 /**
- * The lineage outcomes that need action before a release (ADR 0139, decision 7, and its amendment of
- * 2026-11-25): each is the review reason `license_lineage_unconfirmed`, never denies automatically,
- * and is cleared by a recorded license permission (`shared/license-permission.ts`) or an override.
+ * The lineage outcomes that need action before a release (ADR 0139, decision 7, and its amendments
+ * of 2026-11-25 and 2026-11-28): each is the review reason `license_lineage_unconfirmed`, is never
+ * a quality denial, and is cleared by a recorded license permission (`shared/license-permission.ts`)
+ * or an override. All but `unresolved` also refuse a publication request with no permission that
+ * covers it, and close an open one (`license_evidence_needed`).
  */
 export const ACTION_REQUIRED_OUTCOMES = [
   "needs_permission",
@@ -390,12 +392,19 @@ export type ActionRequiredOutcome = (typeof ACTION_REQUIRED_OUTCOMES)[number];
 /** Where a depositor sends license evidence; inbound mail there becomes a support ticket (ADR 0112). */
 export const LICENSE_EVIDENCE_ADDRESS = "support@nemar.org";
 
+/** What every message that asks for evidence ends with (owner's decision of 2026-11-28). */
+const REQUEST_AGAIN =
+  "Once an administrator has recorded it (you will get a reply on the ticket), request publication again.";
+
 /**
  * What the depositor is asked to send, one entry per outcome that needs action, worded from the
  * owner's decision of 2026-11-25 ("the license does not agree; please provide supporting evidence
  * or supporting documents from the original authors that they accept this specific license on the
- * copy that we are publishing"). Printed wherever the outcome is shown to the depositor: the
- * publication status, the notice mail and the CLI.
+ * copy that we are publishing") and the send-first flow of 2026-11-28 (ADR 0139 decision 7,
+ * amendment of 2026-11-28): the evidence is sent BEFORE a request, and the request is made again
+ * once it is recorded. Printed wherever the outcome is shown to the depositor: the refusal of a
+ * publication request, the mail of a request closed for license evidence, the publication status
+ * and the CLI.
  *
  * The placeholders are `{sources}` (each source's identifier and license), `{target}` (the
  * dataset's License as it declares it, `CC-BY-4.0`, when that is a license identifier that reads
@@ -407,10 +416,10 @@ export const LICENSE_EVIDENCE_ADDRESS = "support@nemar.org";
  * conflict, and the first remedy is to name the dataset instead.
  */
 export const LINEAGE_PERMISSION_REQUEST: Record<ActionRequiredOutcome, string> = {
-  needs_permission: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
-  share_alike_mismatch: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
-  source_is_publication: `The upstream source you named ({sources}) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL), or send evidence that the original authors accept this copy under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}.`,
-  redistribution_prohibited: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}; its data use agreement may bind the original authors too, so their permission alone may not be enough. An administrator will record it and the review will continue.`,
+  needs_permission: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  share_alike_mismatch: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  source_is_publication: `The upstream source you named ({sources}) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL) and request publication again, or send evidence that the original authors accept this copy under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  redistribution_prohibited: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}; its data use agreement may bind the original authors too, so their permission alone may not be enough. ${REQUEST_AGAIN}`,
   unresolved: `NEMAR could not read the upstream license ({sources}); reply to ${LICENSE_EVIDENCE_ADDRESS} with a link to it, quoting {dataset}, or wait for the next check.`,
 };
 

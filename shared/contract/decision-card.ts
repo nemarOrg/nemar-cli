@@ -262,5 +262,10 @@ export interface DecisionCard {
   upstream_name: CardUpstreamName;
   /** Null when the automatic denial has not acted on the review in force. */
   auto_deny: CardAutoDeny | null;
+  /**
+   * Present only on a request closed for license evidence (ADR 0139, decision 7, amendment of
+   * 2026-11-28): the closed word and "closed: license evidence needed".
+   */
+  closed?: { outcome: "license_evidence_needed"; line: string };
   next_action: CardNextAction;
 }
