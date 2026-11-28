@@ -185,7 +185,9 @@ const electrodePositions: RecordingRule = (f) => {
 
 /**
  * More than half of the recording's EEG channel labels (rows typed EEG) are standard labels, by the
- * legacy list; not computable without channel types (the inventory's prerequisite).
+ * legacy list; not computable without channel types (the inventory's prerequisite,
+ * `metadata.channel_types`): no channels file, no type or name column, or no row whose type is a
+ * real value. Channels typed, but none EEG, is absent.
  */
 const labels1020: RecordingRule = (f) => {
   if (f.channels.kind === "unknown") return unknownOf(f.channels.reason);
@@ -194,6 +196,7 @@ const labels1020: RecordingRule = (f) => {
   const type = columnOf(table, "type");
   const name = columnOf(table, "name");
   if (type === -1 || name === -1) return NOT_COMPUTABLE;
+  if (table.rows.every((row) => isPlaceholderCell(row[type]))) return NOT_COMPUTABLE;
   const labels = table.rows
     .filter((row) => row[type].trim().toUpperCase() === "EEG")
     .map((row) => row[name].trim().toLowerCase());

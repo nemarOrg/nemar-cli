@@ -336,6 +336,19 @@ describe("the dataset rule", () => {
     expect(item(noReadme, "readme")).toMatchObject({ value: "absent", with: 1, of: 1 });
   });
 
+  test("10-20 labels: not computable when no channel has a real type, absent when none is EEG", async () => {
+    const channels = (rows: string) =>
+      eeg(6, (s) => ({ [`${s}/eeg/${s}_task-rest_channels.tsv`]: `name\ttype\n${rows}` }));
+    const untyped = await check(channels("Fz\tn/a\nCz\tn/a\n"));
+    expect(item(untyped, "labels_1020")).toMatchObject({
+      state: "not_computable",
+      reason: "prerequisite_absent",
+    });
+    expect(item(untyped, "channel_types")).toMatchObject({ value: "placeholder", with: 6, of: 6 });
+    const notEeg = await check(channels("Fz\tEOG\nCz\tn/a\n"));
+    expect(item(notEeg, "labels_1020")).toMatchObject({ value: "absent", with: 6, of: 6 });
+  });
+
   test("ethics: a listed approval is present, n/a is a placeholder, a README statement is pattern evidence", async () => {
     const desc = (v: unknown) => JSON.stringify({ Name: "x", EthicsApprovals: v });
     const field = async (v: unknown) =>
