@@ -668,6 +668,9 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
     "compute-local-launch.ts",
     "compute-recipe-progress.ts",
     "compute-results-report.ts",
+    // The quality inventory (ADR 0146): a declared document NEMAR authors; an unknown key is a bug to
+    // refuse. It has no response.
+    "quality-inventory.ts",
   ]);
 
   const HEX = "a".repeat(64);
@@ -1141,9 +1144,23 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
     "ResultsReportCheckpointsSchema",
   ];
 
+  /** The strict schemas of `quality-inventory.ts` (ADR 0146), not in CLASSIFIED. */
+  const QUALITY_INVENTORY_NAMES = [
+    "QualityInventorySchema",
+    "QualityElementSchema",
+    "QualityProducerSchema",
+    "QualityReasonSchema",
+    "QualityProfileSchema",
+    "QualityCopySchema",
+  ];
+
   test("every listed strict request name is a schema exported by shared/contract/index", async () => {
     const index = (await import("../shared/contract/index")) as Record<string, unknown>;
-    for (const name of [...RUNNER_REQUEST_NAMES, ...PROGRESS_REQUEST_NAMES]) {
+    for (const name of [
+      ...RUNNER_REQUEST_NAMES,
+      ...PROGRESS_REQUEST_NAMES,
+      ...QUALITY_INVENTORY_NAMES,
+    ]) {
       expect(index[name], name).toBeInstanceOf(z.ZodType);
     }
   });
@@ -1155,6 +1172,7 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       .map(([name]) => name),
     ...RUNNER_REQUEST_NAMES,
     ...PROGRESS_REQUEST_NAMES,
+    ...QUALITY_INVENTORY_NAMES,
   ];
 
   /**
@@ -1496,7 +1514,7 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
   ];
 
   test("the import guard flags every shape of taking a strict compute schema, and only those", () => {
-    expect(STRICT_NAMES).toHaveLength(35);
+    expect(STRICT_NAMES).toHaveLength(41);
     expect(IMPORT_PROBES.length).toBeGreaterThan(55);
     for (const [label, file, text, offends] of IMPORT_PROBES) {
       const found = strictComputeTakes(CONTRACT_DIR, file, text, STRICT_NAMES);
