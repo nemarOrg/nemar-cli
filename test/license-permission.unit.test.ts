@@ -17,6 +17,7 @@ import {
 import {
   type PermissionBasis,
   type PermissionScope,
+  coverageSourcesOf,
   licensePermissionRecordedLine,
   licensePermissionRequest,
   mailNotSentLines,
@@ -164,6 +165,24 @@ describe("the depositor's message", () => {
         target_license_declared: "CC-BY-4.0",
       }),
     ).toContain("accept this copy under CC-BY-4.0, to support@nemar.org");
+  });
+
+  test("an unresolved co-source is never named, only the sources the permission must cover", () => {
+    const GITHUB = "https://github.com/someone/code-repo";
+    const mixed: PermissionBasis = {
+      outcome: "needs_permission",
+      target_license: "cc-by",
+      sources: [
+        { id: SOURCE, license: "cc-by-nc-nd", license_version: "4.0", outcome: "needs_permission" },
+        { id: GITHUB, license: null, license_version: null, outcome: "unresolved" },
+      ],
+    };
+    const text = licensePermissionRequest(DS, "needs_permission", mixed);
+    expect(text).toContain(`(${SOURCE}, cc-by-nc-nd 4.0)`);
+    expect(text).not.toContain("a source given as a link or text");
+    expect(text).not.toContain("a license NEMAR could not read)");
+    // The same rule the permission's coverage reads.
+    expect(coverageSourcesOf(mixed).map((s) => s.id)).toEqual([SOURCE]);
   });
 
   test("without a basis, or with one of another outcome, the sources are left out", () => {

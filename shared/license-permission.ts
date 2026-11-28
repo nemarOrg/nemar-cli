@@ -322,7 +322,8 @@ export function licensePermissionRequest(
   flow: LicenseEvidenceFlow = "send_first",
 ): string {
   const usable = basis !== null && basis.outcome === outcome;
-  const sources = usable ? basis.sources.map(sourceWords).join("; ") : "";
+  // Only the sources the permission must cover: an unresolved co-source is never named.
+  const sources = usable ? coverageSourcesOf(basis).map(sourceWords).join("; ") : "";
   // The target as the dataset declares it (`CC-BY-4.0`), checked again here, else its closed word.
   const target =
     usable && basis.target_license !== null
