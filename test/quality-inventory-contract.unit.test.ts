@@ -411,12 +411,16 @@ describe("the keys the website reads (website#625)", () => {
     "qualifier.stale_checker",
     "qualifier.stale_both",
     "qualifier.not_supported_part",
+    // For an element whose supported_for is empty: names no modality (website#625 review).
+    "qualifier.not_supported_any",
     "info.direction.higher_better",
     "info.direction.lower_better",
     "info.direction.none",
     "info.exported",
     "info.evidence.pattern",
     "precondition.integrity.present",
+    // The catalog stores byte sizes, so the website fills this one with two sizes (website#625 review).
+    "precondition.integrity.present_bytes",
     "precondition.integrity.complete",
     "precondition.integrity.incomplete",
     "precondition.integrity.not_audited",
@@ -447,6 +451,25 @@ describe("the keys the website reads (website#625)", () => {
     const { copy } = committed();
     Reflect.deleteProperty(copy, "legend.title");
     expect(WEBSITE_KEYS.filter((key) => !Object.hasOwn(copy, key))).toEqual(["legend.title"]);
+  });
+
+  test("the bytes integrity sentence and the modality-free not_supported sentence (website#625 review)", () => {
+    expect(
+      fillQualityCopy("precondition.integrity.present_bytes", {
+        present: "1.2 GB",
+        total: "1.5 GB",
+      }),
+    ).toBe("1.2 GB of 1.5 GB of data are present.");
+    // The file-count sentence stays: the website's integrity line still reads it.
+    expect(Object.hasOwn(QUALITY_COPY, "precondition.integrity.present")).toBe(true);
+    // An element with an empty supported_for has no modality to name, so the sentence takes no value.
+    // A qualifier, not a state.* key: state.* holds exactly the eight state words.
+    expect(QUALITY_COPY["qualifier.not_supported_any"]).not.toContain("{");
+    expect(fillQualityCopy("qualifier.not_supported_any")).toBe(
+      "Not supported yet. This is not a pending run.",
+    );
+    expect(QUALITY_COPY["state.not_supported"]).toContain("{datatype}");
+    expect(QUALITY_INVENTORY.elements.some((e) => e.supported_for.length === 0)).toBe(true);
   });
 
   test("every fix.* has an absolute docs.nemar.org .href with no placeholder", () => {

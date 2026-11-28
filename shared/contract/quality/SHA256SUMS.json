@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "copy.json",
-      "size": 11000,
-      "sha256": "f2fe0c4d166eb323a0106ca1c40ee8cae7bd3b46ec2fa927a2f349d61f45500e"
+      "size": 11173,
+      "sha256": "605d22ea4816c61a45450b69ee157e6c1bc44df723f51d1a3e8afde0efb26230"
     },
     {
       "path": "inventory.json",
