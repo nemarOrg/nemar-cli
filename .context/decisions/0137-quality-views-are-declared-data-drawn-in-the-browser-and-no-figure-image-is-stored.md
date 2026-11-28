@@ -13,6 +13,10 @@ the word "figures" in its decision 1 now reads "views".
 Every other part of ADR 0134 stands.
 Refines [ADR 0123](0123-derivatives-live-in-a-keyed-store-named-by-what-they-read.md) with the first route that serves a derivative's product files, and by adding channel types to what a derivative is keyed by.
 
+Partially superseded by [ADR 0146](0146-quality-is-three-axes-over-one-declared-inventory-and-nemar-computes-no-composite-score.md) (proposed) in decision 9's first sentence only, which placed the per-recording views in a Quality panel on the dataset page:
+dataset-level quality is the dataset page's Data quality tab, with three axes, and file-level quality is added minimally to the signal viewer.
+Every other part of decision 9 and of this record stands, and its text below is unchanged.
+
 ## Context
 
 ADR 0134 decided that quality plugins draw figures (Portable Network Graphics (PNG), Scalable Vector Graphics (SVG) or WebP under a size cap, a time series raster only) at a `figures` checkpoint, and rejected plugins that return arrays because "derived signals could leave through plugins".
