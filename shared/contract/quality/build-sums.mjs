@@ -84,7 +84,13 @@ function main() {
     process.exit(1);
   };
   const dir = import.meta.dir;
-  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: 1 << 26 });
+  // GIT_OPTIONAL_LOCKS=0: `git status` does not take the index lock to refresh it, so a run beside
+  // another git process (a test runner, an editor) neither waits on nor fails over the lock.
+  const git = (...args) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      maxBuffer: 1 << 26,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
   const top = git("rev-parse", "--show-toplevel").toString("utf8").trim();
   const paths = QUALITY_CONTRACT_FILES.map((name) =>
     relative(top, join(dir, name)).split("\\").join("/"),
