@@ -96,6 +96,7 @@ import { checkApprovalScreenGate } from "./identifier-screen";
 import { generateManifest } from "./manifest";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
+import { addPublicationLicense } from "./publication-license";
 import {
   evaluateApprovalReviewGate,
   recordApprovalOverride,
@@ -1463,6 +1464,64 @@ async function stepUpdateReadme(c: ApproveStepContext): Promise<RespondOutcome |
   return undefined;
 }
 
+/**
+ * Step: add_license (ADR 0142, owner amendment of 2026-11-28). The License field is the dataset's
+ * license and a LICENSE file is optional; when there is none and NEMAR holds the field's official
+ * text, LICENSE is added to `main` here, before `create_tag`, so the published version holds it.
+ * Never replaces a file (`addPublicationLicense`). A run resumed after its tag was made adds
+ * nothing: the file would land after the version it belongs to.
+ */
+async function stepAddLicense(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
+  const { stepsToRun, datasetId, repoName, pat } = c;
+  const { startStep, updateProgress, completed, stepResults } = c.recorder;
+
+  if (!stepsToRun.includes("add_license")) return undefined;
+  if (completed.includes("create_tag")) {
+    console.log(
+      `[publish] add_license skipped for ${datasetId}: the version tag was made before this step existed`,
+    );
+    await updateProgress("add_license");
+    return undefined;
+  }
+  try {
+    await startStep("add_license");
+    const result = await addPublicationLicense(repoName, pat);
+    console.log(`[publish] add_license for ${datasetId}: ${JSON.stringify(result)}`);
+    if (result.outcome === "added") {
+      // Recorded on its own row, like the skipped CI check: a file NEMAR wrote into a published
+      // version is said where it happened. Best effort, as the approval's own row.
+      try {
+        await auditLogStatement(c.db, {
+          userId: c.approver.id,
+          action: "publication_license_added",
+          resourceType: "dataset",
+          resourceId: datasetId,
+          details: JSON.stringify({ request_id: c.requestId, spdx: result.spdx }),
+        }).run();
+      } catch (auditError) {
+        console.error(
+          `[publish] audit write for the added LICENSE on ${datasetId} failed: ${errorMessage(auditError)}`,
+        );
+      }
+    }
+    await updateProgress("add_license");
+  } catch (err) {
+    const msg = errorMessage(err);
+    console.error(`[publish] add_license failed for dataset ${datasetId}:`, err);
+    await updateProgress("add_license", msg);
+    return c.json(
+      {
+        error: `LICENSE addition failed: ${msg}`,
+        step: "add_license",
+        steps_completed: completed,
+        step_results: stepResults,
+      },
+      500,
+    );
+  }
+  return undefined;
+}
+
 async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
   const stepsToRun = c.stepsToRun;
   const datasetId = c.datasetId;
@@ -2129,6 +2188,7 @@ const STEP_FUNCTIONS: Record<PublicationStep, StepFn> = {
   doi_create: stepDoiCreate,
   update_metadata: stepUpdateMetadata,
   update_readme: stepUpdateReadme,
+  add_license: stepAddLicense,
   create_tag: stepCreateTag,
   create_release: stepCreateRelease,
   upload_to_zenodo: stepUploadToZenodo,

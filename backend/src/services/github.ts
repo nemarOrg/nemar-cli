@@ -100,6 +100,7 @@ export type {
 export {
   commitEnrichmentWithBidsignore,
   commitFilesAsTree,
+  createFileIfAbsent,
   createOrUpdateFile,
   createRelease,
   createTag,

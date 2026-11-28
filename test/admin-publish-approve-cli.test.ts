@@ -139,7 +139,7 @@ describe("the command decides: a pass", () => {
     expect(r.stdout).toContain("Gate: enforced");
     expect(r.stdout).toContain(NOT_ASSESSED_LINE);
     // The banner is still the step list the request will run.
-    expect(r.stdout).toContain("This will run the following 16-step orchestrator:");
+    expect(r.stdout).toContain("This will run the following 17-step orchestrator:");
   });
 
   test("--force over a pass sends nothing: there is nothing to override", async () => {
@@ -714,7 +714,7 @@ describe("the command decides: the banner names the kind of request from the rev
 
     const r = await approve(["--resume"]);
 
-    expect(r.stdout).toContain("This will run the following 16-step orchestrator:");
+    expect(r.stdout).toContain("This will run the following 17-step orchestrator:");
     expect(h.requests.some((c) => c.path === STATUS_PATH)).toBe(false);
   });
 
@@ -745,7 +745,7 @@ describe("the command decides: the banner names the kind of request from the rev
     });
     const neither = await approve(["--resume"]);
     expect(neither.stdout).toContain(UNKNOWN_BANNER);
-    expect(neither.stdout).toContain("lists all 16 steps; an anonymous release runs fewer");
+    expect(neither.stdout).toContain("lists all 17 steps; an anonymous release runs fewer");
   });
 });
 
