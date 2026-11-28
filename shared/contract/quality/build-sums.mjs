@@ -89,7 +89,8 @@ function main() {
   const paths = QUALITY_CONTRACT_FILES.map((name) =>
     relative(top, join(dir, name)).split("\\").join("/"),
   );
-  const dirty = git("status", "--porcelain", "--", ...paths)
+  // Pathspecs are relative to `-C dir`; the blob specs below are relative to the top.
+  const dirty = git("status", "--porcelain", "--", ...QUALITY_CONTRACT_FILES)
     .toString("utf8")
     .trim();
   if (dirty) fail(`refusing: uncommitted changes to the quality contract files:\n${dirty}`);
