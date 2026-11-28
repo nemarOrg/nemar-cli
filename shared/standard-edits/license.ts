@@ -16,7 +16,7 @@
  *
  * Pure: no I/O, and no import from Node or the Worker runtime. The texts are text-module imports,
  * which Bun and the Worker's bundler (wrangler's default Text rule for `.txt` files) both resolve to the
- * file's text; `test/publication-license.unit.test.ts` holds each one to `manifest.json`'s SHA-256.
+ * file's text; `backend/test/publication-license.test.ts` holds each one to `manifest.json`'s SHA-256.
  */
 
 import ccBy from "../../scripts/ci/license-texts/cc-by-4.0.txt";
