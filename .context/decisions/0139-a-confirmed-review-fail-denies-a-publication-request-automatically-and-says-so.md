@@ -274,3 +274,34 @@ On 0.10.58, 40 queue requests were reviewed and every finding and source an inde
 On 0.10.59 the 15 candidates were reviewed again: every agreed code was `readme_missing_or_stub` on a converter template README, and its mail sentence is true of each.
 The cap counts shadow agreements too, per UTC day; a request over it waits with "Recommended: deny" for a person.
 To pause, the owner sets the mode back to `shadow` and releases.
+
+## Amendment 2026-11-28 (owner, support ticket #280): repository licenses and papers that hold the data
+
+A depositor reported twelve datasets whose lineage did not read a license their upstream states.
+The owner's rule stands: anything the resolver cannot determine is `unresolved` (an administrator's decision, no mail), nothing is guessed, and a failed read never moves an outcome toward permission.
+Decision 7's lineage becomes resolver `license-lineage/7` (DOI cache key `doi4:`); every rule below was measured on the ticket's datasets with one live read of each registry (fixtures 69 to 92 in `test/fixtures/license-lineage/`).
+
+- **A DataCite Dataset with no rights is completed from its repository**, as OpenNeuro and PhysioNet already were:
+  - Kaggle (`10.34740/kaggle/ds/<id>`): `/ds/<id>` redirects to the dataset, and Kaggle's API gives its license name (nm000543: "Attribution 4.0 International (CC BY 4.0)").
+    "Other (specified in description)" points at text NEMAR does not read and is `unresolved`.
+  - Dataverse installations, followed only from a DataCite landing page on a listed host (Recherche Data Gouv, the DANS Data Stations, DataverseNL, Harvard Dataverse; `DATAVERSE_HOSTS`): the latest version's license name and URI (nm000704 and nm000749: etalab 2.0; nm000819: CC0 1.0).
+    Custom terms of use with no license, or a restricted file, are `unresolved`.
+  - Curtin University (`10.25917`) registers Research Data Australia (RDA) as the landing page, and Curtin's own repository has no public API; RDA's record of the licence (`/api/registry/object/<id>/rights`) is read (nm000926: `CC-BY`, no version, which binds no version).
+  A repository that states no license leaves the DataCite record as before (a Dataset with none, `needs_permission`); one that cannot be read leaves the source `unresolved`, never the empty-rights record.
+- **A GitHub repository URL in SourceDatasets is a source**: its license is the one GitHub detects (`license.spdx_id`; nm001046's `neurotechcenter/CHO` is MIT).
+  A repository with no detected license (nm001045's `arasdar/BCI`) or one GitHub cannot name (`NOASSERTION`) is `unresolved`, and so is a rate-limited or failed read.
+  These resolvers are not in `OWN_RECORD_RESOLVERS`, so they never make a request eligible for the bulk upstream acknowledgment.
+- **An OSF project whose license is Other** is read from the one license file (`license`, `licence` or `copying`, bare or `.txt`/`.md`, at most 64 KiB) in its OSF Storage root.
+  Narrow on purpose: the file's license is recognized only from an exact Creative Commons legal-code title, a Creative Commons or Open Data Commons URL with its version, or a data license's SPDX id, and every such statement must agree (nm000714's license.txt is the CC BY-NC 4.0 legal code).
+  A file that states none, or two, is `unresolved`, as is a file that cannot be read; a project with no license file stays as before (`other`).
+- **ODC-By and the Etalab Open Licence 2.0 are recognized**: `ODC-By v1.0` and the Open Data Commons URLs with a hyphenated version (nm001048), and `etalab-2.0` in its SPDX id, French and English names and SPDX or Etalab URL.
+  Etalab 2.0's only condition is attribution (the source and the date of its last update), and its own compatibility article names CC BY 2.0 and later and ODC-By as compatible; it is read in the attribution class, as `permissive-attribution`: compatible with any target, the duty to credit persisting.
+  Licence Ouverte 1.0, and a name with no version, stay unrecognized.
+  An SPDX license-list URL reads as its identifier, and a COAR access-rights entry (Science Data Bank's `open access`) is an access statement, not a license.
+- **A paper-typed record whose files are data is a dataset under its license**, superseding the 2026-11-27 rule that it stays a publication:
+  a Zenodo record Zenodo types as a publication, or a figshare journal contribution, whose files with a data extension (`DATA_FILE_EXTENSIONS`) hold at least 90% of its bytes and at least 1 MiB, every size known (nm000568's two journal articles of 35 and 14 `.mat` files, nm000661's one 822 MB zip, nm001028's `Data.zip`).
+  A record with only its PDF, figures and documents, one whose data files are not most of its bytes, one whose sizes are not all given, and any other type (software, a poster) stay publications.
+  The repository's record is now read with the lineage's retries, and a failed read is `unresolved`: whether the record holds the data is then not known.
+- **A SourceDatasets DOI equal to the dataset's DatasetDOI is dropped only when that DOI is NEMAR's own** (`10.82901`).
+  nm000337 gives ScienceDB's `10.57760/sciencedb.34326` as both, so its only source was dropped as the dataset's own DOI and the lineage read `no_upstream_declared`; another registrant's DatasetDOI is the upstream's DOI copied, and the depositor declared it as the source.
+  Any other input naming the DatasetDOI is still not a source.

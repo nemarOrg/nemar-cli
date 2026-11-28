@@ -13,6 +13,18 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Fixed
+
+- **The license lineage reads repository licenses, GitHub repositories and papers that hold the data (support ticket #280; ADR 0139 and 0142, amendments of 2026-11-28; resolver `license-lineage/7`).**
+  A DataCite dataset with no rights is completed from its repository: Kaggle's license name (nm000543, CC BY 4.0), a Dataverse installation's license (Recherche Data Gouv's etalab 2.0 for nm000704 and nm000749, DANS's CC0 for nm000819), and Research Data Australia's licence for Curtin University's records (nm000926, CC-BY); a repository that states no license leaves the record as before, and one that cannot be read leaves the source `unresolved`.
+  A GitHub repository in SourceDatasets is read for the license GitHub detects (nm001046, MIT); one with none (nm001045) is `unresolved`.
+  An OSF project whose license is Other is read from the license file in its storage root when that file states one exact license (nm000714's license.txt is the CC BY-NC 4.0 legal code); anything else is `unresolved`.
+  `ODC-By v1.0` (nm001048) and the Etalab Open Licence 2.0 are recognized, the latter in the attribution class with CC BY.
+  A Zenodo journal article or a figshare journal contribution whose files are data (data extensions holding at least 90% of its bytes) is read as a dataset under its license (nm000568, nm000661, nm001028); a paper with only its PDF and figures stays a publication, and the card's note says which.
+  nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read (it was dropped as the dataset's own DOI), and a COAR access-rights entry is no longer read as a license.
+
 ## 0.10.60 - 2026-11-28
 
 ### Changed
