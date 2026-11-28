@@ -1074,7 +1074,7 @@
       "display_precision": null,
       "display_scale": null,
       "count_unit": "recordings",
-      "definition": "Whether more than half of the recording's EEG channel labels in channels.tsv, after BIDS inheritance, are labels of the 10-20 system.",
+      "definition": "Whether the recording's EEG channel labels in channels.tsv, after BIDS inheritance, hold more distinct standard electrode names than half their number. The standard names are the 345 sccn/EEG-BIDS compares with: the 10-05 system plus T3 to T6, M1, M2, A1, A2, O9 and O10. Not computable when no channel has a type.",
       "exported_variable": null,
       "producers": [
         "nemar-metadata"

@@ -13,8 +13,8 @@
     },
     {
       "path": "inventory.json",
-      "size": 36894,
-      "sha256": "d7b3274adcc4a5abf939ee3c53d8734939089ff408561e5b60651f555bba47b8"
+      "size": 37075,
+      "sha256": "9aff3106205fad5d32a425d9f4f5e98d35327483563ba20abad4cc13469fe578"
     },
     {
       "path": "inventory.schema.json",
