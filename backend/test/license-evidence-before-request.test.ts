@@ -17,6 +17,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_BASES } from "../../shared/license-lineage";
+import { LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST } from "../../shared/license-permission";
 import { PUBLICATION_PROMPT_VERSION, REVIEW_INPUTS } from "../../shared/publication-review";
 import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
 import { previousDenialOf } from "../src/services/publication-review-inputs";
@@ -457,7 +458,12 @@ describe("review of #2523: an open request with no reviewed lineage is recorded 
       record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true }),
     );
     expect(applied.status).toBe(200);
-    expect(applied.body).toMatchObject({ against: "dataset", open_request_id: requestId });
+    expect(applied.body).toMatchObject({
+      against: "dataset",
+      open_request_id: requestId,
+      message: LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST,
+    });
+    expect(String(applied.body.message)).not.toContain("next publication request");
     expect(h.db.query("SELECT request_id FROM license_permissions").all()).toEqual([
       { request_id: requestId },
     ]);

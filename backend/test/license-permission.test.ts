@@ -610,6 +610,65 @@ describe("the depositor's notice", () => {
   });
 });
 
+describe("with the owner's switch off: the notice exactly as before 2026-11-28", () => {
+  const OLD_SUBJECT = `Publication request needs license evidence: ${PROD_DATASET}`;
+  const OLD_SENTENCE = `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${PROD_DATASET}. An administrator will record it and the review will continue.`;
+  const off = () => {
+    h.envOverrides = { ...h.envOverrides, LICENSE_EVIDENCE_GATE: undefined };
+  };
+
+  test("the request stays open and the requester is mailed the old notice once per request and outcome", async () => {
+    await accounts();
+    off();
+    await withFakeResend(async (calls) => {
+      const { requestId, reviewId } = await reviewed(basisOf([SOURCE]));
+      expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
+      const sends = calls.filter((c) => c.path === "/emails").map(asSend);
+      const old = sends.filter((m) => m.subject === OLD_SUBJECT);
+      expect(old).toHaveLength(1);
+      expect(sends.filter((m) => m.subject === NOTICE_SUBJECT)).toHaveLength(0);
+      const text = textOf(old[0]?.html ?? "");
+      expect(text).toContain(OLD_SENTENCE);
+      expect(text).toContain(
+        `The automated review of the publication request for ${PROD_DATASET} could not confirm that the upstream data's license allows this copy.`,
+      );
+      expect(
+        h.db.query("SELECT * FROM license_permission_notices WHERE request_id = ?").get(requestId),
+      ).toMatchObject({ outcome: "needs_permission", review_id: reviewId, mail_state: "sent" });
+      // A second review of the same request with the same outcome sends nothing more.
+      h.db.run("UPDATE publication_reviews SET head_sha = ? WHERE id = ?", [
+        "f".repeat(40),
+        reviewId,
+      ]);
+      const second = seedPublicationReview(h.db, {
+        requestId,
+        datasetId: PROD_DATASET,
+        state: "dispatched",
+        claimed: true,
+      });
+      const res = await h.result(second, {
+        outcome: "reported",
+        report: reportBody("needs_permission"),
+      });
+      expect(res.status).toBe(200);
+      expect(
+        calls
+          .filter((c) => c.path === "/emails")
+          .map(asSend)
+          .filter((m) => m.subject === OLD_SUBJECT),
+      ).toHaveLength(1);
+      expect(h.requestRow(requestId).status).toBe("requested");
+    });
+    // The depositor's status prints the old sentences too (of the newest review, which was served
+    // no basis, so its sources are not named: as before).
+    const st = await status();
+    const lines = st.body.license_permission_lines as string[];
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toEndWith("An administrator will record it and the review will continue.");
+    expect(st.body.closed_outcome).toBeNull();
+  });
+});
+
 describe("recording a permission", () => {
   test("the dry run records nothing; --apply records the permission with its audit row", async () => {
     await accounts();

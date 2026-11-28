@@ -38,6 +38,7 @@
  * the global handler would print the whole error, whose text can carry SQL.
  */
 
+import { licenseEvidenceGateOn } from "../../../../shared/license-permission.js";
 import { CONFIRMING_MODELS } from "../../../../shared/publication-auto-deny.js";
 import { parsePublicationCallbackOutcome } from "../../../../shared/publication-review.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -125,8 +126,19 @@ async function verify(c: WebhookContext, route: string): Promise<Verified | Resp
  * and is never denied for quality as well. The license step never throws.
  */
 async function afterReviewStored(env: Bindings, reviewId: number): Promise<void> {
-  await licenseNoticeAfterStore(env, reviewId);
-  await afterPublicationReviewStored(env, reviewId);
+  if (licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)) {
+    await licenseNoticeAfterStore(env, reviewId);
+    await afterPublicationReviewStored(env, reviewId);
+    return;
+  }
+  // The switch off: exactly as before 2026-11-28. The automatic denial's step first, then the
+  // notice, which reads the request's status after it, so a request the step denied is not told
+  // that its review will continue.
+  try {
+    await afterPublicationReviewStored(env, reviewId);
+  } finally {
+    await licenseNoticeAfterStore(env, reviewId);
+  }
 }
 
 export function registerPublicationReviewRoutes(webhooks: WebhookRouter): void {

@@ -35,6 +35,7 @@ import {
   COMPATIBLE_OUTCOMES,
   LINEAGE_OUTCOMES,
   LINEAGE_PERMISSION_REQUEST,
+  LINEAGE_PERMISSION_REQUEST_REVIEW_CONTINUES,
   type LineageOutcome,
   type LineageResult,
   NORMALIZED_LICENSES,
@@ -314,6 +315,11 @@ export function licensePermissionRequest(
   datasetId: string,
   outcome: ActionRequiredOutcome,
   basis: PermissionBasis | null,
+  /**
+   * `send_first` (the switch on, the default): send the evidence, then request again.
+   * `review_continues` (the switch off): the request stays open, as before 2026-11-28.
+   */
+  flow: LicenseEvidenceFlow = "send_first",
 ): string {
   const usable = basis !== null && basis.outcome === outcome;
   const sources = usable ? basis.sources.map(sourceWords).join("; ") : "";
@@ -324,7 +330,9 @@ export function licensePermissionRequest(
         licenseWords(basis.target_license, null))
       : "a license NEMAR could not read";
   const dataset = PUBLICATION_DATASET_ID_RE.test(datasetId) ? datasetId : "your dataset's id";
-  let text = LINEAGE_PERMISSION_REQUEST[outcome];
+  let text = (
+    flow === "send_first" ? LINEAGE_PERMISSION_REQUEST : LINEAGE_PERMISSION_REQUEST_REVIEW_CONTINUES
+  )[outcome];
   text = sources === "" ? text.replace(" ({sources})", "") : text.replace("{sources}", sources);
   return text.replaceAll("{target}", target).replaceAll("{dataset}", dataset);
 }
@@ -372,6 +380,15 @@ export function licenseNoticeOpening(datasetId: string): string {
   return `The publication request for ${datasetId} was closed: the upstream data's license does not allow this copy without evidence, and none is recorded. This is not a denial, and it is not counted as one.`;
 }
 
+/** The notice of an open request whose review continues (the switch off), as before 2026-11-28. */
+export function licenseNoticeOpenSubject(datasetId: string): string {
+  return `Publication request needs license evidence: ${datasetId}`;
+}
+
+export function licenseNoticeOpenOpening(datasetId: string): string {
+  return `The automated review of the publication request for ${datasetId} could not confirm that the upstream data's license allows this copy.`;
+}
+
 export const LICENSE_NOTICE_CLOSING =
   "Send the evidence to support@nemar.org, where it opens a support ticket that an administrator answers.";
 
@@ -397,6 +414,14 @@ export const LICENSE_EVIDENCE_NEEDED = "license_evidence_needed";
  */
 export function licenseEvidenceGateOn(value: unknown): boolean {
   return value === "on";
+}
+
+/** Which flow the depositor's sentences describe: send first (switch on), or the review continues. */
+export type LicenseEvidenceFlow = "send_first" | "review_continues";
+
+/** The flow as the switch reads now. */
+export function licenseEvidenceFlowOf(value: unknown): LicenseEvidenceFlow {
+  return licenseEvidenceGateOn(value) ? "send_first" : "review_continues";
 }
 
 /** How `publish show`, the decision card and the depositor's status name a request closed for it. */
@@ -533,6 +558,10 @@ export const TICKET_SENDER_WARNING =
 
 export const LICENSE_PERMISSION_RECORDED =
   "License permission recorded. The license lineage reason is cleared for this request and for later requests with the same sources; every other reason still stands, and approval is still yours.";
+
+/** The same, for a permission recorded against the dataset while a request not yet reviewed is open. */
+export const LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST =
+  "License permission recorded against the dataset. It covers the open request, which had no reviewed lineage yet: its review continues without the license lineage reason when it reads the same sources and license; every other reason still stands, and approval is still yours.";
 
 /** The same, for a permission recorded with no open request (against the dataset). */
 export const LICENSE_PERMISSION_RECORDED_FOR_DATASET =

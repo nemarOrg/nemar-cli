@@ -20,7 +20,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { licenseEvidenceGateOn } from "../../shared/license-permission";
 import { licenseEvidenceGate } from "../src/services/license-evidence";
-import { licenseNoticeAfterStore } from "../src/services/license-notice";
 import type { Bindings } from "../src/types/bindings";
 
 const config = Bun.TOML.parse(
@@ -69,10 +68,10 @@ describe("the switch as the Worker reads it", () => {
     }
   });
 
-  test("off, the gate and the close read nothing and act on nothing", async () => {
-    // No DB binding at all: off must return before any read.
+  test("off, the request gate reads nothing and refuses nothing", async () => {
+    // No DB binding at all: off must return before any read. (The review's side, off, is the
+    // notice as before; backend/test/license-permission.test.ts drives it.)
     const env = { ENVIRONMENT: "production" } as unknown as Bindings;
     expect(await licenseEvidenceGate(env, "nm000480")).toEqual({ kind: "pass", why: "off" });
-    expect(await licenseNoticeAfterStore(env, 1)).toBe("off");
   });
 });

@@ -16,6 +16,8 @@ import {
   LICENSE_NOTICE_CLOSING,
   LICENSE_NOTICE_HEADLINE,
   LICENSE_RECORDED_HEADLINE,
+  licenseNoticeOpenOpening,
+  licenseNoticeOpenSubject,
   licenseNoticeOpening,
   licenseNoticeSubject,
   licenseRecordedSubject,
@@ -2672,6 +2674,8 @@ export async function sendLicenseNoticeEmail(
   username: string,
   datasetId: string,
   lines: readonly string[],
+  /** `closed` (the switch on): the request was closed; `open`: its review continues, as before. */
+  variant: "closed" | "open",
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2691,7 +2695,7 @@ export async function sendLicenseNoticeEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseNoticeOpening(datasetId))}</p>
+  <p>${escapeHtml(variant === "closed" ? licenseNoticeOpening(datasetId) : licenseNoticeOpenOpening(datasetId))}</p>
 
   ${body}
 
@@ -2706,7 +2710,7 @@ export async function sendLicenseNoticeEmail(
   `;
   await sendEmail(
     to,
-    licenseNoticeSubject(datasetId),
+    variant === "closed" ? licenseNoticeSubject(datasetId) : licenseNoticeOpenSubject(datasetId),
     html,
     resendApiKey,
     fromEmail,

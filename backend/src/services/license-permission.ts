@@ -15,6 +15,7 @@
  */
 
 import {
+  type LicenseEvidenceFlow,
   type PermissionBasis,
   type RecordedPermission,
   isActionRequiredOutcome,
@@ -116,8 +117,9 @@ export function licenseNoticeLines(
   datasetId: string,
   row: Pick<PublicationReviewRow, "lineageBasis">,
   report: PublicationReviewReport | null,
+  flow: LicenseEvidenceFlow = "send_first",
 ): string[] {
   const outcome = report?.evidence.lineage?.outcome ?? null;
   if (!isActionRequiredOutcome(outcome)) return [];
-  return [licensePermissionRequest(datasetId, outcome, reviewBasisOf(row, report))];
+  return [licensePermissionRequest(datasetId, outcome, reviewBasisOf(row, report), flow)];
 }

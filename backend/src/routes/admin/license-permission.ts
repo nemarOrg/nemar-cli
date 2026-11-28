@@ -57,6 +57,7 @@ import {
   LICENSE_PERMISSION_EVIDENCE_MAX,
   LICENSE_PERMISSION_RECORDED,
   LICENSE_PERMISSION_RECORDED_FOR_DATASET,
+  LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST,
   LICENSE_PERMISSION_REFUSAL_TEXT,
   type LicensePermissionRefusal,
   type PermissionBasis,
@@ -269,7 +270,10 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
           : await afterPermissionRecorded(c.env, openRequestId);
       return c.json({
         applied: true,
-        message: LICENSE_PERMISSION_RECORDED_FOR_DATASET,
+        message:
+          openRequestId === null
+            ? LICENSE_PERMISSION_RECORDED_FOR_DATASET
+            : LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST,
         permission_id: written.permissionId,
         line: recorded === null ? null : licensePermissionRecordedLine(recorded),
         mail,

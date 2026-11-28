@@ -423,6 +423,19 @@ export const LINEAGE_PERMISSION_REQUEST: Record<ActionRequiredOutcome, string> =
   unresolved: `NEMAR could not read the upstream license ({sources}); reply to ${LICENSE_EVIDENCE_ADDRESS} with a link to it, quoting {dataset}, or wait for the next check.`,
 };
 
+/**
+ * The same sentences as they were before the send-first flow (amendment of 2026-11-25), for when the
+ * owner's switch `LICENSE_EVIDENCE_GATE` is off: a request stays open and its review continues once
+ * the evidence is recorded, so the depositor is told exactly what they were told before.
+ */
+export const LINEAGE_PERMISSION_REQUEST_REVIEW_CONTINUES: Record<ActionRequiredOutcome, string> = {
+  needs_permission: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
+  share_alike_mismatch: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
+  source_is_publication: `The upstream source you named ({sources}) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL), or send evidence that the original authors accept this copy under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}.`,
+  redistribution_prohibited: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}; its data use agreement may bind the original authors too, so their permission alone may not be enough. An administrator will record it and the review will continue.`,
+  unresolved: `NEMAR could not read the upstream license ({sources}); reply to ${LICENSE_EVIDENCE_ADDRESS} with a link to it, quoting {dataset}, or wait for the next check.`,
+};
+
 /** Sentences the upload prompt prints from the same vocabulary. */
 export const LICENSE_NOTE_COPY = {
   unrecognized:

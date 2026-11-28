@@ -17,6 +17,7 @@ import {
 import { publicationRequestNotice } from "../../../../shared/identifier-screen-report.js";
 import {
   LICENSE_EVIDENCE_NEEDED,
+  licenseEvidenceFlowOf,
   licenseEvidenceRefusalHeadline,
   licensePermissionRecordedForDepositor,
 } from "../../../../shared/license-permission.js";
@@ -1008,7 +1009,12 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
           licenseLines =
             permission !== null
               ? [licensePermissionRecordedForDepositor(permission)]
-              : licenseNoticeLines(datasetId, reviewRow, report);
+              : licenseNoticeLines(
+                  datasetId,
+                  reviewRow,
+                  report,
+                  licenseEvidenceFlowOf(c.env.LICENSE_EVIDENCE_GATE),
+                );
         } catch (err) {
           console.error(
             `[publish-status] could not read the license permission of request ${request.id}: ${errorWords(err)}`,

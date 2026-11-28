@@ -32,11 +32,11 @@ import {
 } from "./email.js";
 import { isNonProductionEnv } from "./environment.js";
 import { mailPublicationRequest, screenEmailSection } from "./identifier-screen.js";
-import { coveringPermission } from "./license-permission.js";
+import { coveringPermission, licenseNoticeLines, permissionFactOf } from "./license-permission.js";
 import { SERVICE_ACCOUNT_USERNAME } from "./publication-auto-deny.js";
 import { denyPublicationRequest } from "./publication-deny.js";
 import { errorWords } from "./publication-review-log.js";
-import { readReview, screenedHeadSql } from "./publication-review-rows.js";
+import { readReview, rowViewOf, screenedHeadSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection } from "./publication-review-view.js";
 
 export type LicenseNoticeOutcome =
@@ -45,9 +45,9 @@ export type LicenseNoticeOutcome =
   | "unresolved_not_mailed"
   | "not_waiting"
   | "covered"
+  | "already_sent"
   | "not_closed"
   | "no_service_account"
-  | "off"
   | LicenseNoticeMailState;
 
 /** The audit action of a request closed for license evidence, written with the close. */
@@ -76,7 +76,10 @@ export async function licenseNoticeAfterStore(
   reviewId: number,
 ): Promise<LicenseNoticeOutcome> {
   try {
-    return await closeForEvidence(env, reviewId);
+    // The owner's switch: on, the send-first close; off, the notice as it was before.
+    return licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)
+      ? await closeForEvidence(env, reviewId)
+      : await openNotice(env, reviewId);
   } catch (err) {
     console.error(`[license-notice] review ${reviewId}: not closed (${errorWords(err)})`);
     return "failed";
@@ -84,8 +87,6 @@ export async function licenseNoticeAfterStore(
 }
 
 async function closeForEvidence(env: Bindings, reviewId: number): Promise<LicenseNoticeOutcome> {
-  // The owner's switch (`LICENSE_EVIDENCE_GATE`): off, no request is closed and nothing is mailed.
-  if (!licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)) return "off";
   const db = env.DB;
   const row = await readReview(db, reviewId);
   if (!row || row.confirmOf !== null) return "no_row";
@@ -212,6 +213,96 @@ async function closeForEvidence(env: Bindings, reviewId: number): Promise<Licens
           user.username,
           row.datasetId,
           [message],
+          "closed",
+          env.RESEND_API_KEY ?? "",
+          fromEmail,
+          reply,
+          isDev,
+          env,
+        );
+        state = "sent";
+      } catch (err) {
+        state = err instanceof DevEmailFenceError ? "fenced" : "failed";
+        console.error(`[license-notice] request ${request.id}: mail not sent (${errorWords(err)})`);
+      }
+    } else {
+      state = "no_recipient";
+      console.warn(
+        `[license-notice] request ${request.id}: requester ${request.requested_by} has no address to mail`,
+      );
+    }
+  } finally {
+    await db
+      .prepare(
+        "UPDATE license_permission_notices SET mail_state = ? WHERE request_id = ? AND outcome = ?",
+      )
+      .bind(state, request.id, outcome)
+      .run();
+  }
+  return state;
+}
+
+/**
+ * The switch off (`LICENSE_EVIDENCE_GATE` not `on`): exactly the notice before 2026-11-28. When a
+ * first run reported a lineage the depositor can act on, and its request is still waiting and not
+ * covered, the requester is mailed once per request and outcome that the review continues once the
+ * evidence is recorded; nothing is closed. Read after the automatic denial's step, as before.
+ */
+async function openNotice(env: Bindings, reviewId: number): Promise<LicenseNoticeOutcome> {
+  const db = env.DB;
+  const row = await readReview(db, reviewId);
+  if (!row || row.confirmOf !== null) return "no_row";
+  const view = rowViewOf(row, Date.now());
+  const report = view.kind === "reported" ? view.report : null;
+  const outcome = report?.evidence.lineage?.outcome ?? null;
+  if (report === null || !isActionRequiredOutcome(outcome)) return "not_needed";
+  if (!isDepositorNoticeOutcome(outcome)) {
+    // `unresolved` is NEMAR's failure to read a registry, not the depositor's to fix: no mail.
+    // The administrators still see the outcome on the review card and in publish show.
+    console.log(
+      `[license-notice] review ${reviewId}: lineage ${outcome}, no depositor mail (NEMAR could not read an upstream record)`,
+    );
+    return "unresolved_not_mailed";
+  }
+  const request = await db
+    .prepare("SELECT id, dataset_id, status, requested_by FROM publication_requests WHERE id = ?")
+    .bind(row.requestId)
+    .first<{ id: number; dataset_id: string; status: string; requested_by: number }>();
+  if (!request || request.dataset_id !== row.datasetId || request.status !== "requested") {
+    return "not_waiting";
+  }
+  if ((await permissionFactOf(db, request, row, report)) !== null) return "covered";
+
+  const claimed = await db
+    .prepare(
+      `INSERT INTO license_permission_notices (request_id, outcome, review_id) VALUES (?, ?, ?)
+       ON CONFLICT (request_id, outcome) DO NOTHING`,
+    )
+    .bind(request.id, outcome, row.id)
+    .run();
+  if ((claimed.meta.changes ?? 0) !== 1) return "already_sent";
+
+  let state: LicenseNoticeMailState = "failed";
+  try {
+    const user = await db
+      .prepare(
+        "SELECT email, username FROM users WHERE id = ? AND deleted_at IS NULL AND email IS NOT NULL",
+      )
+      .bind(request.requested_by)
+      .first<{ email: string; username: string }>();
+    if (user) {
+      const { fromEmail, replyTo, isDev } = resolveEmailConfig(env);
+      // In production a reply reaches support, where it becomes the ticket the evidence is recorded
+      // against. Elsewhere the Worker's own reply-to stays: a staging reply to support@ would open a
+      // production ticket.
+      const reply = isNonProductionEnv(env) ? replyTo : LICENSE_EVIDENCE_ADDRESS;
+      try {
+        await sendLicenseNoticeEmail(
+          user.email,
+          user.username,
+          row.datasetId,
+          licenseNoticeLines(row.datasetId, row, report, "review_continues"),
+          "open",
           env.RESEND_API_KEY ?? "",
           fromEmail,
           reply,
