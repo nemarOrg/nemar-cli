@@ -20,7 +20,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PluginManifestSchema } from "../shared/contract/plugin-manifest";
-import { QUALITY_INVENTORY, type QualityElement } from "../shared/contract/quality-inventory";
+import {
+  QUALITY_INVENTORY,
+  type ReadonlyQualityElement,
+} from "../shared/contract/quality-inventory";
 
 const PRODUCT = join(import.meta.dir, "fixtures/quality/ica-views/product");
 const RECORD = join(
@@ -62,7 +65,7 @@ const byVariable = new Map(
  * How a stored unit reads in the inventory: a recipe's `count` is a number of components, iterations
  * or channels; a `fraction` is shown as % with display_scale 100; a `nat` is shown as nats.
  */
-function storedUnitMatches(stored: string, element: QualityElement): boolean {
+function storedUnitMatches(stored: string, element: ReadonlyQualityElement): boolean {
   switch (stored) {
     case "%":
     case "dB":

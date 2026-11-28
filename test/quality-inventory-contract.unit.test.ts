@@ -9,7 +9,14 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020";
@@ -39,6 +46,7 @@ import {
   QualityCopySchema,
   type QualityInventory,
   QualityInventorySchema,
+  type ReadonlyQualityInventory,
   fillQualityCopy,
   qualityElementsFor,
   qualityInventoryProblem,
@@ -72,10 +80,10 @@ const ajvInventory = ajv.compile(inventorySchema);
 
 /** A deep copy of the committed inventory and copy, to break one thing in. */
 const committed = (): { inventory: QualityInventory; copy: Record<string, string> } => ({
-  inventory: structuredClone(QUALITY_INVENTORY),
+  inventory: structuredClone(QUALITY_INVENTORY) as QualityInventory,
   copy: { ...QUALITY_COPY },
 });
-const elementOf = (inventory: QualityInventory, id: string) => {
+const elementOf = <I extends ReadonlyQualityInventory>(inventory: I, id: string) => {
   const found = inventory.elements.find((e) => e.id === id);
   if (!found) throw new Error(`no element ${id}`);
   return found;
@@ -159,6 +167,7 @@ describe("the words and numbers are the contract's", () => {
       "axis.",
       "heading.",
       "legend.",
+      "datatype.",
       "fix.mirror",
       "fix.docs_link",
     ]);
@@ -293,6 +302,78 @@ describe("producers", () => {
   });
 });
 
+/**
+ * Producers an element with a non-empty `supported_for` names that are not built yet, each with the file
+ * its phase ships (the ADR index's TOLERATED_GAPS pattern). Every producer of a supported element must
+ * have a non-null `current_version`, or a reader cannot say the result is stale; these are the
+ * exceptions while the epic builds them. The pull request that ships a producer deletes its entry, and
+ * an entry whose file exists fails below. The epic-to-dev seam review checks that this set is empty:
+ * an element whose producer is still unbuilt then gets `supported_for: []` (lead ruling, 2026-11-28).
+ * If a producer lands at another path, its pull request deletes the entry all the same.
+ */
+const PRODUCERS_IN_THIS_EPIC: ReadonlyMap<string, string> = new Map([
+  ["nemar-metadata", "shared/metadata-quality/index.ts"], // phase 1a, #2526
+  ["nemar-annotation", "shared/annotation-quality/index.ts"], // phase 7, #2529
+]);
+/**
+ * Built producers that have no version, by design: the data plane's integrity audit
+ * (backend/src/services/import-integrity.ts) is unversioned, so a reader derives no checker-version
+ * staleness for precondition.integrity. Not an epic exception: it stays when the epic merges.
+ */
+const UNVERSIONED_BY_DESIGN: ReadonlySet<string> = new Set(["nemar-data-plane"]);
+
+/** The producers of supported elements that have no current version and no declared exception. */
+function unversionedProducers(
+  inventory: ReadonlyQualityInventory,
+  excepted: ReadonlySet<string>,
+): string[] {
+  const named = new Set(
+    inventory.elements.filter((e) => e.supported_for.length > 0).flatMap((e) => e.producers),
+  );
+  return [...named]
+    .filter((p) => inventory.producers[p]?.current_version === null && !excepted.has(p))
+    .sort();
+}
+
+describe("every supported element's producer is versioned, or a declared exception", () => {
+  const excepted = new Set([...PRODUCERS_IN_THIS_EPIC.keys(), ...UNVERSIONED_BY_DESIGN]);
+
+  test("no producer of a supported element lacks a current version outside the exceptions", () => {
+    expect(unversionedProducers(QUALITY_INVENTORY, excepted)).toEqual([]);
+  });
+
+  test("no exception is left behind: each is still declared and named, and its producer has not shipped", () => {
+    for (const [producer, ships] of PRODUCERS_IN_THIS_EPIC) {
+      expect(QUALITY_INVENTORY.producers[producer], producer).toBeDefined();
+      expect(
+        QUALITY_INVENTORY.elements.some(
+          (e) => e.supported_for.length > 0 && e.producers.includes(producer),
+        ),
+        `${producer} names no supported element: delete its entry`,
+      ).toBe(true);
+      expect(
+        existsSync(join(ROOT, ships)),
+        `${producer} has shipped (${ships}): delete its entry`,
+      ).toBe(false);
+    }
+    for (const producer of UNVERSIONED_BY_DESIGN) {
+      expect(QUALITY_INVENTORY.producers[producer]?.current_version, producer).toBeNull();
+    }
+  });
+
+  test("the check reports a producer outside the exceptions, and not one inside them", () => {
+    const { inventory } = committed();
+    expect(unversionedProducers(inventory, new Set())).toEqual([
+      "nemar-annotation",
+      "nemar-data-plane",
+    ]);
+    inventory.producers["nemar-zarr"] = { kind: "reader", current_version: null };
+    expect(unversionedProducers(inventory, excepted)).toEqual(["nemar-zarr"]);
+    // A producer of unsupported elements only (curator, nemar-annotations) needs no version.
+    expect(unversionedProducers(inventory, excepted)).not.toContain("curator");
+  });
+});
+
 describe("the keys the website reads (website#625)", () => {
   // Literal on purpose: deleting any one of these from copy.json must fail here, naming it.
   const WEBSITE_KEYS = [
@@ -328,7 +409,9 @@ describe("the keys the website reads (website#625)", () => {
     "coverage.participants",
     "coverage.summary_caption",
     "coverage.rest_not_applicable",
-    "not_computable.blocked_by",
+    ...QUALITY_COUNT_UNITS.map((u) => `not_computable.${u}`),
+    ...QUALITY_COUNT_UNITS.map((u) => `not_computable.blocked_by.${u}`),
+    ...QUALITY_DATATYPES.map((d) => `datatype.${d}`),
     "proxy.label",
     "fix.mirror",
     "fix.mirror_with",
@@ -745,16 +828,14 @@ describe("copy", () => {
   });
 
   test("fillQualityCopy fills, and throws on an unknown key and on a missing value", () => {
-    expect(fillQualityCopy("state.not_computable", { count: 3, total: 40, reason: "x" })).toBe(
-      "Not computable for 3 of 40 recordings: x.",
-    );
+    expect(fillQualityCopy("state.not_computable", { reason: "x" })).toBe("Not computable: x.");
     expect(fillQualityCopy("state.measured")).toBe("Measured");
     expect(fillQualityCopy("coverage.recordings", { count: 0, total: 1 })).toBe(
       "0 of 1 recordings",
     );
     expect(() => fillQualityCopy("state.stale")).toThrow(/not declared/);
     expect(() => fillQualityCopy("toString")).toThrow(/not declared/);
-    expect(() => fillQualityCopy("state.not_computable", { count: 3, total: 40 })).toThrow(
+    expect(() => fillQualityCopy("not_computable.recordings", { count: 3, total: 40 })).toThrow(
       /\{reason\}/,
     );
     // A value that looks like a placeholder is not filled again.
@@ -809,6 +890,102 @@ describe("qualityElementsFor", () => {
   });
 });
 
+describe("display names and count units in the sentences", () => {
+  test("every datatype has a display name in BIDS casing, and callers fill {datatype} with it", () => {
+    expect(QUALITY_DATATYPES.map((d) => QUALITY_COPY[`datatype.${d}`])).toEqual([
+      "EEG",
+      "MEG",
+      "iEEG",
+      "EMG",
+      "NIRS",
+      "motion",
+    ]);
+    expect(
+      Object.keys(QUALITY_COPY)
+        .filter((k) => k.startsWith("datatype."))
+        .sort(),
+    ).toEqual(QUALITY_DATATYPES.map((d) => `datatype.${d}`).sort());
+    expect(
+      fillQualityCopy("banner.metadata.not_supported", {
+        datatype: fillQualityCopy("datatype.meg"),
+      }),
+    ).toBe("Metadata completeness is not available for MEG yet: NEMAR has no checker for it.");
+  });
+
+  test("not_supported banners say nothing is pending, on every axis", () => {
+    expect(QUALITY_COPY["banner.signal.not_supported"]).toContain("NEMAR assesses EEG today");
+    for (const axis of ["metadata", "annotation"]) {
+      expect(QUALITY_COPY[`banner.${axis}.not_supported`], axis).toEndWith(
+        ": NEMAR has no checker for it.",
+      );
+    }
+  });
+
+  test("not-computable sentences come per count unit: a dataset element never reads 1 of 1 recordings", () => {
+    for (const unit of QUALITY_COUNT_UNITS) {
+      expect(Object.hasOwn(QUALITY_COPY, `not_computable.${unit}`), unit).toBe(true);
+      expect(Object.hasOwn(QUALITY_COPY, `not_computable.blocked_by.${unit}`), unit).toBe(true);
+    }
+    expect(QUALITY_COPY["state.not_computable"]).not.toContain("recordings");
+    const values = { count: 3, total: 40, reason: "x", display: "Brain components", blocking: "y" };
+    expect(fillQualityCopy("not_computable.recordings", values)).toBe(
+      "Not computable for 3 of 40 recordings: x.",
+    );
+    expect(fillQualityCopy("not_computable.blocked_by.recordings", values)).toBe(
+      "Brain components not computable for 3 recordings: no y.",
+    );
+    expect(fillQualityCopy("not_computable.dataset", values)).toBe(
+      "Not computable for this dataset: x.",
+    );
+    expect(fillQualityCopy("not_computable.blocked_by.dataset", values)).toBe(
+      "Brain components not computable for this dataset: no y.",
+    );
+    for (const unit of ["participants", "dataset"]) {
+      expect(QUALITY_COPY[`not_computable.${unit}`], unit).not.toContain("recordings");
+      expect(QUALITY_COPY[`not_computable.blocked_by.${unit}`], unit).not.toContain("recordings");
+    }
+    // The six dataset-level elements with prerequisites, which a hard-coded "recordings" would misread.
+    expect(
+      QUALITY_INVENTORY.elements
+        .filter((e) => e.count_unit === "dataset" && e.prerequisites.length > 0)
+        .map((e) => e.id),
+    ).toEqual([
+      "metadata.ethics_statement",
+      "metadata.channel_consistency",
+      "annotation.c2_hed_declared",
+      "annotation.c3_hed_valid",
+      "annotation.c5_hed_richness",
+      "annotation.c6_annotation_checked",
+    ]);
+  });
+});
+
+describe("the shared inventory is frozen", () => {
+  test("a push or an assignment on the inventory or a returned element throws", () => {
+    expect(Object.isFrozen(QUALITY_INVENTORY)).toBe(true);
+    expect(Object.isFrozen(QUALITY_COPY)).toBe(true);
+    const element = qualityElementsFor("signal", ["eeg"])[0]?.element;
+    expect(element).toBe(QUALITY_INVENTORY.elements[0]);
+    // The types refuse these too (readonly); the casts are for the runtime check.
+    expect(() => (QUALITY_INVENTORY.elements as unknown as unknown[]).push({})).toThrow(TypeError);
+    expect(() => {
+      (element as { display_name: string }).display_name = "x";
+    }).toThrow(TypeError);
+    expect(() => (element?.applies_to as unknown as string[]).push("x")).toThrow(TypeError);
+    expect(() => {
+      (QUALITY_INVENTORY.producers as Record<string, unknown>).nobody = {};
+    }).toThrow(TypeError);
+    expect(() => {
+      (QUALITY_COPY as Record<string, string>)["state.measured"] = "x";
+    }).toThrow(TypeError);
+    expect(QUALITY_INVENTORY.elements[0]?.display_name).toBe("Good channels");
+    // A copy for a test to break is a plain, writable clone.
+    const { inventory } = committed();
+    inventory.elements.push(structuredClone(inventory.elements[0]));
+    expect(inventory.elements).toHaveLength(QUALITY_INVENTORY.elements.length + 1);
+  });
+});
+
 describe("SHA256SUMS.json, the list the website copies by", () => {
   const sumsBytes = readFileSync(join(QUALITY_DIR, "SHA256SUMS.json"));
   const sums = JSON.parse(sumsBytes.toString("utf8"));
@@ -860,6 +1037,8 @@ describe("SHA256SUMS.json, the list the website copies by", () => {
     }
   });
 
+  // A generous timeout: the spawn starts bun and git cold, which right after `bun install` can take
+  // longer than the default five seconds.
   test("build-sums.mjs --check exits 0 on the committed files", () => {
     const r = Bun.spawnSync(["bun", join(QUALITY_DIR, "build-sums.mjs"), "--check"], {
       cwd: ROOT,
@@ -867,5 +1046,5 @@ describe("SHA256SUMS.json, the list the website copies by", () => {
       stderr: "pipe",
     });
     expect(r.exitCode, r.stderr.toString()).toBe(0);
-  });
+  }, 30_000);
 });
