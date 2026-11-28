@@ -373,7 +373,7 @@ The owner calls an ethics statement that exists but does not name the approving 
   A review's stored verdict is not rewritten: the derived outcome is still the stricter of the stored and the re-derived one, so a request reviewed before this change keeps its stored fail until it is reviewed again.
 - `ethics_statement_missing`, no statement at all, stays a finding and stays eligible for the automatic denial.
 - Prompt version 4 (`publication-review-prompt/4`) tells the model so.
-- The decision card shows it as `recommendations`, one line each, never as a question's strongest finding; `nemar admin dataset publish next` shows it under "Recommended", apart from the reasons; `show` prints the finding as `[recommended]`.
+- The decision card shows it as `recommendations`, one line each, never as a question's strongest finding; `nemar admin dataset publish next` shows it on a "Recommended" line, never under "Missing or wrong" and never in the drafted denial reason, whatever severity an older Worker sends; `show` prints the finding as `[recommended]`.
 - **At approval, not at review.**
   When a request whose review in force carries it is approved, the approval's `notify_user` step (`services/ethics-recommendation.ts`) mails the dataset's owner a short recommendation and opens one issue, "Complete the ethics statement", on the dataset's repository in `nemarDatasets`, with the same text and what is missing (the board or committee and the approval number).
   At approval, so a request reviewed again and again mails nobody until it is decided.
