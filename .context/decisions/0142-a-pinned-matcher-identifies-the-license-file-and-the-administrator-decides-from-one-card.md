@@ -353,6 +353,42 @@ ADR 0139's amendment of the same date settles the automatic denial's mail reason
 - **Decision 4: authors.** The placeholder count is the larger of the review's count and the names the card flags now, so it never says fewer placeholders than the names it lists (a review made before a placeholder form was recognized counted none).
 - **Decision 4: the automatic-denial line carries the agreed codes** (`auto_deny.codes`, and the mail's sentence for each in `auto_deny.reasons`), read from migration 0164's column; empty for a state that records no agreement and for one recorded before the column.
 
+## Amendment 2026-11-28 (owner): the License field is the license, LICENSE is optional, and NEMAR adds it at publication
+
+The owner's decision of 2026-11-28: the dataset's license is the `License` field in `dataset_description.json` ("we are relying on the license field in the dataset_description"); a LICENSE file is optional;
+at publication NEMAR adds a LICENSE file with the official text of the declared license;
+and docs.nemar.org states, as a contract, that NEMAR may add generated files to a published dataset that the depositor did not upload, for findability and usability.
+Decisions 1, 2 and 4 change as follows, and the publication gains a step.
+
+- **Decision 4: no LICENSE beside a recognized field is green.**
+  The amber reason "LICENSE absent beside a recognized field" is withdrawn.
+  The green sentence then says the License field declares the license and that NEMAR adds LICENSE at publication (`ABSENT_FILE_GREEN_REASON`), or, for a recognized license whose text NEMAR does not hold, that the file is optional (`ABSENT_FILE_NO_TEXT_GREEN_REASON`).
+  Every other cue stands: no `License` field is red; `matches_other` is red and never denies automatically; LICENSE absent beside a field that does not normalize stays amber, and so does LICENSE absent beside a field that was not read (`license_file_absent_field_unread`).
+- **Decision 2: prompt version 4** (`publication-review-prompt/4`).
+  The facts say `absent` for no LICENSE file instead of `not_identified`, and question 3 says the License field is the license, a LICENSE file is optional, and NEMAR adds it at publication only when it holds that license's official text (the Creative Commons 4.0 family and CC0 today; for any other license the field still stands and no file is added), so the model files no `license_missing` (or any finding about the LICENSE file) for a missing file beside a recognized field, and does not fail or lower the question for it.
+  The report version stays 3; reports made with prompt version 3 still parse.
+- **A platform guard, for every prompt version.**
+  When the evidence records a `License` field and no LICENSE file (`license_file.state` `absent`; before report version 3, a LICENSE document that is `absent`), the parser drops every `license_missing` finding (`licenseFileIsOptional`), so a stored version-3 report and a model's slip alike never show it in the detail, `publish next` or the mail.
+  A question the model failed with nothing left against it becomes `unknown`, never `pass`: a person reads it.
+  The evidence records whether a field exists, not whether it normalizes, so the guard keys on its presence; a field that does not normalize stays amber on the card.
+  The automatic denial's `license_missing` remedy now says the LICENSE file is optional and NEMAR adds it.
+- **Decision 1: the file NEMAR adds is NEMAR's own.**
+  A LICENSE that is byte for byte the publication's file for the field's license (below) is `matches` with no additions, as the upload's generated notice is.
+- **The publication's `add_license` step**, after `update_readme` and before `create_tag`, so the tagged commit, the version DOI's manifest made from it and the published version hold the file.
+  When the root of `main`, listed without recursion so a truncated recursive listing cannot hide a root file, has no license file (a name that starts with `licence`, `license` or `copying`, any case, followed by its end, an extension or a separator: `LICENSE-CC0.txt`, `LICENSE_data`, `COPYING.LESSER`) and the `License` field names, in one of the closed spellings of decision 1's comparison, exactly one license whose official text is vendored in `scripts/ci/license-texts/` (the Creative Commons 4.0 family and CC0 1.0; no Open Data Commons text is vendored, and a bare family other than `CC0` names no version), the step writes `LICENSE`: one line, "License: <SPDX id>, as declared in dataset_description.json; text added by NEMAR at publication.", a blank line, then the official text byte for byte (`shared/standard-edits/license.ts`).
+  It never replaces a file: the write is create-only, so a LICENSE pushed between the read and the write is kept.
+  A license without vendored text gets nothing.
+  An added file writes an audit row, `publication_license_added`, with the request and the SPDX identifier, and every outcome a log line.
+  A LICENSE found byte for byte equal to the file the step writes (an earlier attempt's write whose answer was lost) is recorded then, once per dataset (`added_earlier`).
+  A description that is missing, not JSON or has no License writes `publication_license_skipped` with outcome `no_field` and its reason; a leading byte-order mark is stripped before parsing.
+  A root listing GitHub marks truncated writes nothing and completes the step (`root_unlisted`): the file is optional, so not writing is the safe direction.
+  A root read or a write that fails (a 5xx, 403 or 429 the transport's retries did not outlast, or a 422 that is not "a file is there") fails the step before the tag, like its siblings, and a resumed run tries again.
+  A run resumed after its tag was made adds nothing, since the file would land after the version it belongs to.
+  An anonymous release runs the step: the file names no one.
+- **ADR 0111: the re-pull planner recognizes the file** as a standard edit (`license-generated`, planner version 4): a LICENSE upstream does not ship, whose bytes are the publication's file for an upstream side's `License`, is explained, and N.0.0 gets the file its new `License` names (none when it names no vendored text; upstream's own LICENSE when upstream adds one).
+  An edited copy is NEMAR's own change, a correction.
+- Datasets published before this amendment are not changed; they gain LICENSE only if they are published again through the step.
+
 ## Amendment 2026-11-28 (owner, support ticket #280): which records decision 3 reads, and what the card says of papers
 
 ADR 0139's amendment of the same date settles the rules; decisions 3 and 4 gain these parts (resolver `license-lineage/7`).

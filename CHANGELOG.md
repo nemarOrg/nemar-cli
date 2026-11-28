@@ -19,8 +19,13 @@ earlier releases are described only by their generated notes.
 
 - **CHANGES and README mismatches can be denied automatically (owner, 2026-11-28; ADR 0139 amendment).**
   `changes_inconsistent` (about CHANGES only) and `readme_mismatch` (about the README, and only when NEMAR read every data sidecar and the whole README, so the counts are not a sample) are eligible for the automatic denial under the same rules as the other codes: the model's own fail on the question, a confirming run that agrees, and the document the code is about. The mail asks the depositor to update the document and request publication again, and links to the new submission standards anchors.
-- **An incomplete ethics statement is a recommendation, not a fail (owner, 2026-11-28; ADR 0139 amendment; prompt version 4).**
+- **An incomplete ethics statement is a recommendation, not a fail (owner, 2026-11-28; ADR 0139 amendment; prompt version 5).**
   Where NEMAR's own ethics check finds a statement (a non-empty `EthicsApprovals`, or an ethics, IRB or committee phrase in the README), `ethics_statement_inadequate` no longer fails or blocks the review: alone on a question the model could not settle it passes, and a model that failed the question for it alone leaves it for a person; where no statement is found it is `ethics_statement_missing` as before. It is kept outside the cap of eight findings, the decision card shows it as a recommendation, and `nemar admin dataset publish next` prints it on a "Recommended" line, not under "Missing or wrong" or in the drafted denial reason. A missing ethics statement is still a finding. When such a request is approved, NEMAR mails the owner a short recommendation and opens one "Complete the ethics statement" issue (labeled `ethics-statement`) on the dataset's repository, once per dataset (migration 0166); neither names the depositor, a claim that stopped half way is retried without a second issue, and deleting or resetting a dataset clears it. Reviews stored before this keep their stored verdict until they are reviewed again.
+- **A LICENSE file is optional; NEMAR adds it at publication (owner, 2026-11-28; ADR 0142 amendment).**
+  The dataset's license is the `License` field in `dataset_description.json`.
+  The decision card's license cue is green for a recognized field with no LICENSE file, and its reason says NEMAR adds the file at publication (or, for a license whose text NEMAR does not hold, that the file is optional).
+  The publication review's prompt is version 4: the model is told the file is optional and files no `license_missing` for a missing file beside a License field, and the parser drops such a finding from any stored report, so it never reaches `publish next` or the mail.
+  The automatic denial's `license_missing` remedy no longer asks for a LICENSE file.
 - **`nemar admin dataset publish next` prints a short card: what is missing or wrong, and what holds the approval (owner request, 2026-11-28).**
   Each request is now a few lines: who asked and for which version, the review's outcome with the suggested next action, one line per blocker or concern finding (a cross when its question failed, `?` when it could not be confirmed) with the review model's note under it as plain text (cut to 160 characters), and a "Holds approval" line for what is not a question (identifier screen acknowledgment, BIDS validation, license lineage, name against upstream).
   The words come from one table of closed fields, never from free model text; without a terminal or with `NO_COLOR` the cross prints as `x`.
@@ -35,6 +40,13 @@ earlier releases are described only by their generated notes.
   Decided from the lineage the Worker served the review, never from the model's report; not a quality denial (it never counts toward the automatic denial's daily cap or a dataset's two automatic denials); the depositor is mailed the same message once; an administrator restores it like a denial; a recorded permission prevents it. `publish show`, the decision card and `publish status` say "closed: license evidence needed". Migration 0165 adds `publication_requests.closed_outcome` and widens the permissions' unique index to the dataset and the sources.
 - The license evidence sentences and the notice mail are reworded for the send-first flow.
 - Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production; unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
+
+### Added
+
+- **The publication adds LICENSE (`add_license` step, before the version tag).**
+  When the dataset has no root license file and its `License` field names a Creative Commons 4.0 license or CC0 1.0, `main` gains `LICENSE`: a header line naming the SPDX identifier and that NEMAR added it, then the license's official text byte for byte.
+  An existing license file is never replaced, a license without vendored text gets nothing, and each added file writes a `publication_license_added` audit row.
+  The upstream re-pull planner (version 4) recognizes the file as NEMAR's standard edit.
 
 ### Fixed
 

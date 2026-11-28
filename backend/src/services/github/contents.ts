@@ -150,6 +150,60 @@ export async function createOrUpdateFile(
 }
 
 /**
+ * Create a file on `branch` only if no file is at `path`: one Contents API PUT with no `sha`, which
+ * GitHub refuses (422, `"sha" wasn't supplied`) when a file is already there, so an existing file
+ * is never replaced, even one written between the caller's read and this write. `exists` is that
+ * refusal; any other failure throws.
+ */
+export async function createFileIfAbsent(
+  repo: string,
+  path: string,
+  content: string,
+  message: string,
+  pat: string,
+  branch = "main",
+): Promise<"created" | "exists"> {
+  const encoded = btoa(
+    Array.from(new TextEncoder().encode(content), (b) => String.fromCharCode(b)).join(""),
+  );
+  let response: Response;
+  try {
+    response = await fetch(`${GITHUB_API()}/repos/${ORG_NAME}/${repo}/contents/${path}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${pat}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "NEMAR-API",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message,
+        content: encoded,
+        branch,
+        committer: NEMAR_COMMITTER,
+        author: NEMAR_COMMITTER,
+      }),
+    });
+  } catch (err) {
+    throw new Error(
+      `Network error committing ${path}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (response.status === 201 || response.ok) return "created";
+  const body = await response.text().catch(() => "");
+  if (response.status === 422) {
+    let message = body;
+    try {
+      message = (JSON.parse(body) as { message?: string }).message ?? body;
+    } catch {
+      // Not JSON: match the text as it is.
+    }
+    if (/"sha" wasn't supplied/i.test(message)) return "exists";
+  }
+  throw new Error(`GitHub API error ${response.status} committing ${path}: ${body}`);
+}
+
+/**
  * Delete a file from a repository via the GitHub Contents API.
  */
 export async function deleteRepoFile(
@@ -257,6 +311,48 @@ export async function getTreeAtRef(
   }
 
   return tree.tree.filter((entry) => entry.type === "blob");
+}
+
+/**
+ * The ROOT of `ref`'s tree, listed without `recursive`, so a large repository's truncated recursive
+ * listing can never hide a root file. `truncated` is GitHub's own flag for this one listing (a root
+ * of tens of thousands of entries); a caller that must see every root file treats it as unread.
+ * Blobs only (a symlink is a blob of mode 120000).
+ */
+export async function getRootEntries(
+  repo: string,
+  ref: string,
+  pat: string,
+): Promise<{ entries: TreeEntry[]; truncated: boolean }> {
+  const headers = {
+    Authorization: `Bearer ${pat}`,
+    Accept: "application/vnd.github.v3+json",
+    "User-Agent": "NEMAR-API",
+  };
+  const refResponse = await githubFetchWithRetry(
+    `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/commits/${ref}`,
+    { headers },
+    { retryOn404: true },
+  );
+  if (!refResponse.ok) {
+    throw new HttpError(
+      `Failed to resolve ref '${ref}': HTTP ${refResponse.status}`,
+      refResponse.status,
+    );
+  }
+  const commit = await refResponse.json<{ commit: { tree: { sha: string } } }>();
+  const treeResponse = await githubFetchWithRetry(
+    `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/git/trees/${commit.commit.tree.sha}`,
+    { headers },
+  );
+  if (!treeResponse.ok) {
+    throw new HttpError(`Failed to get tree: HTTP ${treeResponse.status}`, treeResponse.status);
+  }
+  const tree = await treeResponse.json<{ tree: TreeEntry[]; truncated?: boolean }>();
+  return {
+    entries: tree.tree.filter((e) => e.type === "blob"),
+    truncated: tree.truncated === true,
+  };
 }
 
 /**

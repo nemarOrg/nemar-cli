@@ -34,6 +34,8 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  ABSENT_FILE_GREEN_REASON,
+  ABSENT_FILE_NO_TEXT_GREEN_REASON,
   ACTION_COMMAND,
   ACTION_SENTENCE,
   type CardDetail,
@@ -217,10 +219,10 @@ describe("the license cue, rule by rule", () => {
       "license_file_unreadable",
     ],
     [
-      "no LICENSE beside a recognized field is amber",
-      { file: file("absent") },
+      "no LICENSE beside a field that was not read is amber",
+      { file: file("absent"), field: null },
       "amber",
-      "license_file_absent_recognized",
+      "license_file_absent_field_unread",
     ],
     [
       "no LICENSE beside a field that does not normalize is amber",
@@ -276,6 +278,49 @@ describe("the license cue, rule by rule", () => {
   test("every rule of the table is exercised above, so none is dead", () => {
     const named = new Set(cases.map(([, , , code]) => code));
     expect(LICENSE_CUE_RULES.map((r) => r.code).filter((c) => !named.has(c))).toEqual([]);
+  });
+
+  test("no LICENSE beside a recognized field is green: the field declares it, NEMAR adds the file (owner, 2026-11-28)", () => {
+    expect(licenseCueOf({ ...GREEN, file: file("absent") })).toEqual({
+      cue: "green",
+      reason: ABSENT_FILE_GREEN_REASON,
+      reasons: [],
+    });
+    // Every spelling the publication adds a file for says so.
+    for (const field of ["CC BY 4.0", "CC0", "https://creativecommons.org/licenses/by-nc/4.0/"]) {
+      const got = licenseCueOf({ ...GREEN, field, enrichmentLicense: null, file: file("absent") });
+      expect(got.reason).toBe(ABSENT_FILE_GREEN_REASON);
+    }
+  });
+
+  test("no LICENSE beside a recognized license NEMAR holds no text for is green, and promises no file", () => {
+    for (const field of ["PDDL-1.0", "ODbL-1.0", "CC-BY"]) {
+      const got = licenseCueOf({ ...GREEN, field, enrichmentLicense: null, file: file("absent") });
+      expect(got).toEqual({ cue: "green", reason: ABSENT_FILE_NO_TEXT_GREEN_REASON, reasons: [] });
+    }
+  });
+
+  test("no LICENSE leaves the other cues as they were", () => {
+    // No field stays red, and an unrecognized field stays amber.
+    expect(
+      licenseCueOf({ ...GREEN, fieldPresent: false, field: null, file: file("absent") }).cue,
+    ).toBe("red");
+    expect(
+      licenseCueOf({
+        ...GREEN,
+        field: "Ask the authors",
+        enrichmentLicense: null,
+        file: file("absent"),
+      }).reason,
+    ).toBe(reasonOf("license_file_absent_unrecognized"));
+    // A lineage reason still stands beside a missing file.
+    expect(
+      licenseCueOf({
+        ...GREEN,
+        file: file("absent"),
+        lineages: [{ outcome: "unresolved", covered: false }],
+      }).reason,
+    ).toBe(reasonOf("lineage_unresolved"));
   });
 
   test("redistribution stays red even with a recorded permission (lead ruling)", () => {

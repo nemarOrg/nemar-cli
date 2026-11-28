@@ -52,6 +52,7 @@ import {
 } from "../shared/license-file";
 import { RECOMMENDED_LICENSES, generateLicenseText } from "../shared/license-text";
 import { LICENSE_EXPRESSION_RE } from "../shared/publication-review";
+import { publicationLicenseFile } from "../shared/standard-edits/license";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "license-scan");
 const UID = process.getuid?.() ?? 0;
@@ -860,6 +861,19 @@ describe("NEMAR's own notice", () => {
   test("the notice of another license than the field's is not the exception", () => {
     const id = identify(n.text, "CC-BY-SA-4.0", scanOf(n));
     expect(id.fact.state).not.toBe("matches");
+  });
+
+  test("the LICENSE the publication adds is NEMAR's own file too (owner, 2026-11-28)", () => {
+    const added = publicationLicenseFile("CC-BY-4.0") as string;
+    const id = identify(added, "CC BY 4.0", scanOf(n));
+    expect(id.fact).toEqual({
+      state: "matches",
+      spdx: "CC-BY-4.0",
+      additions: false,
+      expression: null,
+    });
+    // Beside another field it is not the exception.
+    expect(identify(added, "CC-BY-SA-4.0", scanOf(n)).fact.state).not.toBe("matches");
   });
 
   test("only the recommended licenses' notices count, not the generic fallback", () => {

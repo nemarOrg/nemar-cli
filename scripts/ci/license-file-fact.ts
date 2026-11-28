@@ -52,6 +52,13 @@ import {
 import { normalizeLicense } from "../../shared/license-lineage";
 import { RECOMMENDED_LICENSES, generateLicenseText } from "../../shared/license-text";
 import { LICENSE_EXPRESSION_RE, SPDX_ID_RE } from "../../shared/publication-review";
+import {
+  CC_FAMILIES,
+  FIELD_EXPRESSION,
+  PUBLICATION_LICENSE_TEXTS,
+  canonicalLicenseSpelling,
+  publicationLicenseFile,
+} from "../../shared/standard-edits/license";
 
 /** The uid the sandboxed scan runs as (`nobody`), and so the owner its output must have. */
 export const SCAN_UID = 65534;
@@ -325,53 +332,11 @@ const COMPARABLE = new Set([
   "cc-by-nc-nd",
 ]);
 
-/** An SPDX operator in the field: the field is an expression, not one license. */
-const FIELD_EXPRESSION = /\s(AND|OR|WITH)\s/i;
-
-/** The Creative Commons families a field may name with no version, as SPDX spells them. */
-const CC_FAMILIES = [
-  "CC-BY",
-  "CC-BY-SA",
-  "CC-BY-NC",
-  "CC-BY-NC-SA",
-  "CC-BY-ND",
-  "CC-BY-NC-ND",
-  "CC0",
-];
-
-/** An exact Creative Commons URL, `legalcode` optional: the license's code and version. */
-const CC_URL =
-  /^https?:\/\/(?:www\.)?creativecommons\.org\/licenses\/(by(?:-nc)?(?:-nd|-sa)?)\/(\d\.\d)\/?(?:legalcode(?:\.txt)?\/?)?$/i;
-const CC0_URL =
-  /^https?:\/\/(?:www\.)?creativecommons\.org\/publicdomain\/zero\/1\.0\/?(?:legalcode(?:\.txt)?\/?)?$/i;
-
-/**
- * The one SPDX identifier or bare family a field's spelling stands for, from a closed list of
- * spellings, or null. The identifier itself (case aside); for a Creative Commons license, spaces
- * or underscores for its hyphens and an optional trailing `International` (`CC BY 4.0`,
- * `CC_BY_4.0`, `CC BY 4.0 International`), or its exact URL; a bare family in the same spellings
- * (`CC-BY`, `CC BY-NC`, `CC0`). Any other word makes it null: the field says something more.
- */
-function canonicalSpelling(field: string, spdx: string): string | null {
-  const t = field.trim().replace(/\s+/g, " ");
-  if (t.toLowerCase() === spdx.toLowerCase()) return spdx;
-  const url = CC_URL.exec(t);
-  if (url) return `CC-${(url[1] as string).toUpperCase()}-${url[2]}`;
-  if (CC0_URL.test(t)) return "CC0-1.0";
-  const token = t
-    .toUpperCase()
-    .replace(/[ _]+/g, "-")
-    .replace(/-INTERNATIONAL$/, "");
-  if (/^CC-BY(?:-NC)?(?:-ND|-SA)?-\d\.\d$/.test(token) || token === "CC0-1.0") return token;
-  if (CC_FAMILIES.includes(token)) return token;
-  return null;
-}
-
 /**
  * Whether a `License` field and a file's SPDX identifier name the same license.
  * - `incomparable`: the field does not normalize (absent, free text, restricted, unknown), or it
  *   is an expression (`CC-BY-4.0 AND MIT`): the file cannot be judged against one license.
- * - `match`: the field is one of the closed spellings of {@link canonicalSpelling} and stands for
+ * - `match`: the field is one of the closed spellings of {@link canonicalLicenseSpelling} and stands for
  *   the identifier, or for its bare family (`CC-BY` and `CC-BY-4.0`, `CC0` and `CC0-1.0`).
  * - `differ`: anything else, including a field with words beyond a spelling (`CC-BY, no commercial
  *   use`, `CC0 but cite us`, `CC-BY-4.0-NC`): a person reads the difference.
@@ -384,7 +349,7 @@ export function compareLicenseField(
   const trimmed = field.trim();
   if (FIELD_EXPRESSION.test(trimmed)) return "incomparable";
   if (!COMPARABLE.has(normalizeLicense(trimmed).license)) return "incomparable";
-  const canonical = canonicalSpelling(trimmed, spdx);
+  const canonical = canonicalLicenseSpelling(trimmed, spdx);
   if (canonical === null) return "differ";
   if (canonical.toUpperCase() === spdx.toUpperCase()) return "match";
   if (canonical === "CC0") return spdx === "CC0-1.0" ? "match" : "differ";
@@ -947,7 +912,10 @@ function longestMatch(matches: ScanMatch[]): ScanMatch | null {
   return best;
 }
 
-/** NEMAR's own generated notice for the field's license, byte for byte, line endings normalized. */
+/**
+ * NEMAR's own file for the field's license, byte for byte, line endings normalized: the upload's
+ * generated notice, or the LICENSE the publication adds.
+ */
 function nemarNoticeOf(text: string, field: string | null): string | null {
   const normalized = text.replace(/\r\n|\r/g, "\n");
   for (const info of RECOMMENDED_LICENSES) {
@@ -956,6 +924,16 @@ function nemarNoticeOf(text: string, field: string | null): string | null {
       normalized === generateLicenseText(info.spdxId)
     ) {
       return info.spdxId;
+    }
+  }
+  // The file the publication adds (ADR 0142, owner amendment of 2026-11-28): its header line names
+  // the license and is not license text, so ScanCode would leave it outside every match.
+  for (const spdx of Object.keys(PUBLICATION_LICENSE_TEXTS)) {
+    if (
+      compareLicenseField(field, spdx) === "match" &&
+      normalized === publicationLicenseFile(spdx)
+    ) {
+      return spdx;
     }
   }
   return null;
