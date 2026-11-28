@@ -13,6 +13,13 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Changed
+
+- **Automatic denial is on in production, at most 100 a day (owner, 2026-11-28; ADR 0139 amendment).**
+  A publication request whose review and confirming run agree on an eligible blocker is denied as nemarAdmin, and the depositor is mailed the agreed reasons; over 100 in a UTC day, the request waits with "Recommended: deny" for a person. It was in shadow mode from 2026-11-27.
+
 ## 0.10.59 - 2026-11-27
 
 ### Fixed

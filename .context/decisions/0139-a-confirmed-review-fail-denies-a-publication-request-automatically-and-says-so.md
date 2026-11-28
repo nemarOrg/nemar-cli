@@ -266,3 +266,11 @@ Before the owner switches `PUBLICATION_AUTO_DENY_MODE` from `shadow` to `on`, de
   `nemar admin dataset publish show` and the decision card's automatic-denial line print each code with its mail sentence; the digest and the mail's retry read them, and recompute from the reports only for a row recorded before the column.
 - **An OSF source declared as a URL is named by its URL unless DataCite confirms its DOI** (ADR 0142's amendment of this date): decision 7's lineage never presents `10.17605/osf.io/<guid>` as a registered DOI when it is NEMAR's construction from `https://osf.io/<guid>` and DataCite does not hold it or could not be asked (nm001019's `10.17605/osf.io/fx4ud` does not exist), and the review's registry records name the URL too.
 - **A Zenodo record typed as a paper that holds data files** keeps decision 7's classification: it is a publication for the lineage, its outcome is unchanged and nothing automatic widens; the resolver records Zenodo's type and files on the source, and the decision card says so (ADR 0142's amendment of this date).
+
+## Amendment 2026-11-28 (owner): automatic denial is on, at most 100 a day
+
+The owner switched `PUBLICATION_AUTO_DENY_MODE` from `shadow` to `on` and set `PUBLICATION_AUTO_DENY_DAILY_CAP` to 100, both in production `[vars]` only, after two shadow runs on production.
+On 0.10.58, 40 queue requests were reviewed and every finding and source an independent check could reach was verified against the datasets; the false or misdirected mail reasons it found were fixed in 0.10.59 (the amendment above).
+On 0.10.59 the 15 candidates were reviewed again: every agreed code was `readme_missing_or_stub` on a converter template README, and its mail sentence is true of each.
+The cap counts shadow agreements too, per UTC day; a request over it waits with "Recommended: deny" for a person.
+To pause, the owner sets the mode back to `shadow` and releases.

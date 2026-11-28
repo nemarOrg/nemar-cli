@@ -1,8 +1,9 @@
 /**
  * The automatic denial's owner switch and cap, and where they are NOT set (ADR 0139, decision 3).
  *
- * `PUBLICATION_AUTO_DENY_MODE` is `shadow` in production `[vars]` since the owner's decision of
- * 2026-11-27, and appears in no other table; `PUBLICATION_AUTO_DENY_DAILY_CAP` appears in none. The
+ * `PUBLICATION_AUTO_DENY_MODE` is `on` and `PUBLICATION_AUTO_DENY_DAILY_CAP` is `100` in production
+ * `[vars]` since the owner's decision of 2026-11-28 (shadow from 2026-11-27), and neither appears in
+ * any other table. The
  * owner changes either in a reviewed change that edits this test; a line added by any other change
  * would let an automated agent deny depositors' requests somewhere nobody decided it should, and
  * that is what this test refuses.
@@ -65,12 +66,21 @@ describe("backend/wrangler-sccn.toml and the automatic denial's switches", () =>
     ]);
   });
 
-  test("the mode is set only in production [vars], to shadow; the cap is set nowhere (owner, 2026-11-27)", () => {
-    expect(pathsOfNames(SWITCH_NAMES, config)).toEqual(["vars.PUBLICATION_AUTO_DENY_MODE"]);
-    expect(config.vars?.PUBLICATION_AUTO_DENY_MODE).toBe("shadow");
+  test("the mode is on and the cap 100, set only in production [vars] (owner, 2026-11-28)", () => {
+    expect(pathsOfNames(SWITCH_NAMES, config)).toEqual([
+      "vars.PUBLICATION_AUTO_DENY_MODE",
+      "vars.PUBLICATION_AUTO_DENY_DAILY_CAP",
+    ]);
+    expect(config.vars?.PUBLICATION_AUTO_DENY_MODE).toBe("on");
     expect(
       autoDenyMode(env({ PUBLICATION_AUTO_DENY_MODE: config.vars?.PUBLICATION_AUTO_DENY_MODE })),
-    ).toBe("shadow");
+    ).toBe("on");
+    expect(config.vars?.PUBLICATION_AUTO_DENY_DAILY_CAP).toBe("100");
+    expect(
+      autoDenyDailyCap(
+        env({ PUBLICATION_AUTO_DENY_DAILY_CAP: config.vars?.PUBLICATION_AUTO_DENY_DAILY_CAP }),
+      ),
+    ).toBe(100);
   });
 
   test("the same walk finds a name that is there", () => {
