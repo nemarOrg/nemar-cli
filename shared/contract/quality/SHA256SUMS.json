@@ -1,0 +1,25 @@
+{
+  "format": "nemar.contract-files.v1",
+  "description": "The quality contract files NEMAR authors in shared/contract/quality/, for a copy by digest: each file's path here, its size and its SHA-256.",
+  "generated_by": "shared/contract/quality/build-sums.mjs",
+  "note": "Do not hand-edit; rerun the script.",
+  "item_set_version": "1.0.0",
+  "neuroschema_version": "0.7.0",
+  "files": [
+    {
+      "path": "copy.json",
+      "size": 9977,
+      "sha256": "03291ce5a17fb44830b0586e7f94533ce96908621479b20677144ab5bf63fe43"
+    },
+    {
+      "path": "inventory.json",
+      "size": 36154,
+      "sha256": "4e8dd55c5e181403b472b3d9b916abbbc65fd5abbd0ab60d3cf057288b4ae950"
+    },
+    {
+      "path": "inventory.schema.json",
+      "size": 9145,
+      "sha256": "71164b0af5739ed2ae90afc63dbbc83446a3e75be181a49bb20c9e693e21f1a8"
+    }
+  ]
+}
