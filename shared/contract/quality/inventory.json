@@ -13,7 +13,7 @@
     },
     "nemar-metadata": {
       "kind": "checker",
-      "current_version": "1.0.0"
+      "current_version": null
     },
     "nemar-annotation": {
       "kind": "checker",
@@ -33,7 +33,7 @@
     },
     "nemar-data-plane": {
       "kind": "platform",
-      "current_version": null
+      "current_version": "1.0.0"
     },
     "curator": {
       "kind": "person",
