@@ -16,10 +16,13 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { DEFAULT_BASES } from "../../shared/license-lineage";
 import { LICENSE_PERMISSION_RECORDED_FOR_OPEN_REQUEST } from "../../shared/license-permission";
 import { PUBLICATION_PROMPT_VERSION, REVIEW_INPUTS } from "../../shared/publication-review";
-import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
+import {
+  type StandIn,
+  standInUrlFor,
+  startStandIn,
+} from "../../test/fixtures/license-lineage/stand-in";
 import { previousDenialOf } from "../src/services/publication-review-inputs";
 import { realD1 } from "./helpers/d1";
 import {
@@ -59,12 +62,8 @@ beforeAll(() => {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url);
-    for (const [name, base] of Object.entries(DEFAULT_BASES)) {
-      if (url.origin === new URL(base).origin) {
-        const target = `${registries.bases[name as keyof typeof DEFAULT_BASES]}${url.pathname}${url.search}`;
-        return realFetch(new Request(target, req));
-      }
-    }
+    const target = standInUrlFor(url, registries.bases);
+    if (target !== null) return realFetch(new Request(target, req));
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return realFetch(req);
     refused.push(url.hostname);
     return Promise.reject(new Error(`this test file does not reach ${url.hostname}`));
