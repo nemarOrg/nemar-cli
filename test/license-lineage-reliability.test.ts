@@ -1217,7 +1217,7 @@ describe("data containers are data; publications stay publications", () => {
       contents: "publication",
     });
     expect(paperWithDataFilesLine(r.sources[0])).toBe(
-      "10.5281/zenodo.6529724: the registry types this record as a journal article and it holds data files (2 of 5 files, such as table.csv, sub-01_eeg.edf), but they are not most of its content; it is read as a publication for the license lineage, and an administrator decides.",
+      "10.5281/zenodo.6529724: the registry types this record as a journal article and it holds data files (2 of 5 files, such as table.csv, sub-01_eeg.edf), but they are not most of its content; it is read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.",
     );
   });
 

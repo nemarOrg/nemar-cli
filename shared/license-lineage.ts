@@ -1628,7 +1628,7 @@ export function sourceLabelOf(s: Pick<SourceRecord, "id" | "doi_registered">): s
  * The card's line for a paper-typed record with data files ({@link SourceRecord.registry_files}),
  * or null for any other source. Its words are the repository's type and file names (registry text).
  * A record whose files are data was read as a dataset under its license; one whose data files are
- * not most of its content is still a publication, and an administrator decides.
+ * not most of its content is still a publication, and the depositor is asked to name the dataset or send evidence.
  */
 export function paperWithDataFilesLine(
   s: Pick<SourceRecord, "id" | "doi_registered" | "status" | "registry_files">,
@@ -1649,9 +1649,9 @@ export function paperWithDataFilesLine(
   if (s.status !== "publication") return null;
   // A record of resolver version 6 did not weigh its files: every such paper was a publication.
   if (f.contents === undefined) {
-    return `${what} but it holds data files (${counted}); it is still read as a publication for the license lineage, and an administrator decides.`;
+    return `${what} but it holds data files (${counted}); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.`;
   }
-  return `${what} and it holds data files (${counted}), but they are not most of its content; it is read as a publication for the license lineage, and an administrator decides.`;
+  return `${what} and it holds data files (${counted}), but they are not most of its content; it is read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.`;
 }
 
 /** The most creators' names a record keeps. */

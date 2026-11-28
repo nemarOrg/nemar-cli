@@ -843,7 +843,7 @@ describe("the served snapshot", () => {
     // The name rule's own titles are datasets' alone.
     expect(lineage.upstream_titles).toEqual(["fNIRS mother-infant"]);
     expect(lineage.paper_with_data_files).toEqual([
-      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and an administrator decides.",
+      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.",
     ]);
     // The OSF node DataCite does not hold is named by its URL, never by the DOI NEMAR made.
     expect(lineage.declared_licenses).toEqual([

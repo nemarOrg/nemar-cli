@@ -169,7 +169,7 @@ describe("the decision card in show", () => {
   test("a publication that holds data files is said under the registry label", () => {
     const card = fixtureCard() as unknown as { license: { lineage: Record<string, unknown> } };
     const line =
-      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and an administrator decides.";
+      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.";
     card.license.lineage = {
       ...card.license.lineage,
       paper_with_data_files: { label: "as the source's registry declares it", lines: [line] },
