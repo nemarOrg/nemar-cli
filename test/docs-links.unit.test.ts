@@ -116,6 +116,28 @@ const NON_PAGE_EXACT = new Set([
 ]);
 
 /**
+ * Pages a pointer here names before the docs repository has written them, each with the docs issue
+ * that writes it and the one file allowed to point at it (the ADR index's TOLERATED_GAPS pattern).
+ * The quality fix links (`fix.*.href` in shared/contract/quality/copy.json, ADR 0146) are declared in
+ * phase 0a of epic #2524 and drawn by the website only from phase 1b, which needs the pages first.
+ * When the docs pull request publishes a page, its entry here is stale and fails below: delete it.
+ */
+const PENDING_PAGES: ReadonlyMap<string, { issue: string; from: string }> = new Map([
+  ["/quality/metadata", { issue: "nemarOrg/docs#151", from: "shared/contract/quality/copy.json" }],
+  [
+    "/quality/annotation",
+    { issue: "nemarOrg/docs#151", from: "shared/contract/quality/copy.json" },
+  ],
+  [
+    "/quality/conformance",
+    { issue: "nemarOrg/docs#151", from: "shared/contract/quality/copy.json" },
+  ],
+]);
+
+/** A pending page's path in the lookup's form, with or without its trailing slash. */
+const pendingEntry = (pathname: string) => PENDING_PAGES.get(pathname.replace(/\/+$/, ""));
+
+/**
  * Every `docs.nemar.org` reference in a source file, as a URL pathname.
  *
  * A BARE HOSTNAME IS NOT A POINTER. All three of today's mentions are prose
@@ -517,6 +539,8 @@ describe.skipIf(NO_CHECKOUT)("docs pointers resolve", () => {
       for (const pathname of extractDocsPaths(readFileSync(file, "utf8"))) {
         if (NON_PAGE_EXACT.has(pathname)) continue;
         if (NON_PAGE_PREFIXES.some((p) => pathname.startsWith(p))) continue;
+        const pending = pendingEntry(pathname);
+        if (pending !== undefined && file.slice(REPO_ROOT.length + 1) === pending.from) continue;
         checked += 1;
         // NOTE for phase 3: once the admin content moves to a private repo,
         // `/admin/*` will stop resolving in this public checkout and that will
@@ -533,5 +557,19 @@ describe.skipIf(NO_CHECKOUT)("docs pointers resolve", () => {
     // side is guarded against above.
     expect(checked).toBeGreaterThan(0);
     expect(missing).toEqual([]);
+  });
+
+  test("no pending page is left behind: each is still unpublished and still pointed at", () => {
+    const published_ = [...PENDING_PAGES.keys()].filter((path) => slugs.has(pathToSlug(path)));
+    expect(published_, "published by the docs repository: delete its PENDING_PAGES entry").toEqual(
+      [],
+    );
+    for (const [path, { from }] of PENDING_PAGES) {
+      const text = readFileSync(join(REPO_ROOT, from), "utf8");
+      expect(
+        extractDocsPaths(text).some((p) => pendingEntry(p) !== undefined && p.startsWith(path)),
+        `${from} no longer points at ${path}: delete its PENDING_PAGES entry`,
+      ).toBe(true);
+    }
   });
 });
