@@ -2264,4 +2264,28 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
     expect(h.requestRow(readme.requestId)).toMatchObject({ status: "denied", auto_denied: 1 });
     notResumed(sample, "rules_changed");
   });
+
+  test("a stored changes_inconsistent whose finding is about dataset_description.json, not CHANGES, is rules_changed and never denied", async () => {
+    await accounts();
+    const run = await cappedRun("nm000481", {
+      blockers: ["changes_inconsistent"],
+      document: "changes",
+    });
+    // The stored code stays; the reports now say the finding is about dataset_description.json,
+    // which today's rule does not let changes_inconsistent name.
+    h.db.run(
+      `UPDATE publication_reviews
+          SET report = json_set(report, '$.findings[0].document', 'dataset_description')
+        WHERE request_id = ?`,
+      [run.requestId],
+    );
+    expect(h.review(run.firstId).auto_deny_codes).toBe("changes_inconsistent");
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls, "nm000481")).toHaveLength(0);
+    });
+    notResumed(run, "rules_changed");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
 });
