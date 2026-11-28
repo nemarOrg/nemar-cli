@@ -472,7 +472,7 @@ describe("show", () => {
       "Platform facts that lowered an answer:",
       `complete_and_honest: ${QUESTION_FACT_TEXT.readme_absent}`,
       "Findings (written by the model; the depositor's text can steer them):",
-      `[concern] ${PUBLICATION_FINDING_LABEL.ethics_statement_inadequate} (dataset_description.json): ${NOTE_SENTINEL}`,
+      `[recommended] ${PUBLICATION_FINDING_LABEL.ethics_statement_inadequate} (dataset_description.json): ${NOTE_SENTINEL}`,
       "Summary (written by the model; the depositor's text can steer it):",
       SUMMARY_SENTINEL,
       "Evidence: version 1.2.0 (tag absent), BIDS pass, minimums met, 4 subjects, 0 sessions, 4 recordings (.edf 4), datatypes eeg, sampling rates 256 Hz, channel counts 32, sidecars read 4 of 4",

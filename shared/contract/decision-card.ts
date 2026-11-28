@@ -247,6 +247,12 @@ export interface DecisionCard {
   /** The four questions, in the vocabulary's order; empty without a readable report. */
   questions: CardQuestion[];
   /**
+   * What the depositor is recommended to complete (ADR 0139, amendment of 2026-11-28), one web-safe
+   * sentence each (`RECOMMENDATION_TEXT`): never a reason the review fails or the request waits.
+   * Empty when there is none; absent from a Worker before them.
+   */
+  recommendations?: string[];
+  /**
    * The identifier screen's headline and tone, as `describeScreen` words them, and whether the
    * screened commit is still `main` (`verifyScreenHead`, the approval's own check): `current`,
    * `stale`, `unverified` (the check could not be made) or `exempt`; `head_line` says the last

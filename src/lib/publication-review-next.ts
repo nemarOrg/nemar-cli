@@ -31,8 +31,10 @@ import type {
 } from "../../shared/contract/publication-review-admin.js";
 import {
   type PublicationReviewEvidence,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   effectiveVersionOf,
+  recommendationsOf,
 } from "../../shared/publication-review.js";
 import type { PublishRequestsResponse } from "./api/publish.js";
 import { type ReviewRead, decideApproval, reasonViewLine } from "./publication-review-approve.js";
@@ -261,6 +263,15 @@ export function cardLines(input: CardInput): string[] {
   } else if (Array.isArray(row.publication_review?.reasons)) {
     const codes = row.publication_review.reasons.map(plain).join(", ");
     if (codes !== "") out.push(`${indent}${chalk.dim(codes)}`);
+  }
+
+  // A recommendation is not a reason (ADR 0139, amendment of 2026-11-28): it has its own line,
+  // apart from what is missing or wrong, so it never reads as grounds for a denial.
+  const findings = detail?.review?.findings;
+  if (Array.isArray(findings)) {
+    for (const code of recommendationsOf(findings)) {
+      out.push(`  Recommended: ${chalk.cyan(RECOMMENDATION_TEXT[code])}`);
+    }
   }
 
   const size = detail === null ? null : sizeLine(detail.total_files);

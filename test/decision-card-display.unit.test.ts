@@ -198,6 +198,18 @@ describe("the decision card in show", () => {
     ]);
   });
 
+  test("a recommendation is printed on its own line, apart from the questions", () => {
+    // ADR 0139, amendment of 2026-11-28: an incomplete ethics statement is not a fail.
+    const card = fixtureCard() as unknown as { recommendations: unknown };
+    card.recommendations = ["Complete the ethics statement.", RLO];
+    const lines = decisionCardLines(card);
+    const at = lines.findIndex((l) => l.startsWith("  Identifier screen:"));
+    expect(lines[at - 1]).toBe("  Recommended: Complete the ethics statement.");
+    expect(lines.filter((l) => l.includes("Recommended"))).toHaveLength(1);
+    // A card from a Worker before recommendations has none, and prints none.
+    expect(decisionCardLines(fixtureCard()).some((l) => l.includes("Recommended"))).toBe(false);
+  });
+
   test("the card keeps the resolver's count of skipped stale relations", () => {
     const base = {
       outcome: "unresolved" as const,
