@@ -7,12 +7,14 @@
 Epic #2524, phase 0a (#2525).
 This Architecture Decision Record (ADR) sets the model every NEMAR quality surface follows.
 Partially supersedes [ADR 0137](0137-quality-views-are-declared-data-drawn-in-the-browser-and-no-figure-image-is-stored.md) decision 9,
-only where its first sentence places the per-recording views ("The dataset page gets a Quality panel (Spectrum, Components, Activations and Signal)");
-every other part of decision 9 and of ADR 0137 stands.
+only where its first sentence places the per-recording views in "a Quality panel (Spectrum, Components, Activations and Signal)" on the dataset page.
+The server-drawn dataset summary and the administrators' drill-down from the pipeline run page, which the same sentence names, stand,
+as does every other part of decision 9 and of ADR 0137.
 For the website, it supersedes the "Where it lives" item of website ADR 0035's addendum of 2026-11-25 (the per-recording panel, phase W6);
 the website records the pointer in its own repository.
 It names the quality results of [ADR 0134](0134-pipelines-report-checkpoints-live-and-quality-metrics-are-reviewed-plugins.md) and ADR 0137 the signal axis, and changes nothing else in them.
-It applies principles P4 (declare once), P5 (unknown is never clean), P6 (honest status) and P7 (keep the history) of [ADR 0136](0136-nemars-design-principles-and-what-a-third-party-must-do-to-connect.md).
+It applies principles P4 (declare once), P5 (unknown is never clean), P6 (honest status),
+P7 (keep the history) and P8 (take what owns the semantics) of [ADR 0136](0136-nemars-design-principles-and-what-a-third-party-must-do-to-connect.md).
 
 ## Context
 
@@ -49,13 +51,16 @@ A new axis needs a new ADR.
 No score, index, completeness percentage, grade or dataset-wide medal exists in any NEMAR surface, application programming interface (API) or export,
 and no signal grade exists.
 A tally of states ("7 present, 2 absent, 3 not applicable") is a count, not a score, and may be shown.
+A criterion-referenced attainment (decision 16) is not a grade either: it names the declared criteria a dataset meets on one axis, ranks no dataset and combines no axes.
+A search filter on a declared metric is the visitor's own threshold, not a grade;
+it follows ADR 0032, reports what it excluded, and counts datasets that are `not_processed`, `not_supported` or `unknown` apart, never as failing it.
 
 **3. Every element is declared once, in an inventory.**
 `shared/contract/quality/inventory.json` declares every element a quality surface can show, before any dataset is measured,
 with its JavaScript Object Notation (JSON) Schema, a typed reader and a digest list beside it.
 Each element has an id, an axis, a level (dataset, recording, channel, component or event),
 the BIDS datatypes it applies to and the ones NEMAR has a checker for,
-its evidence (`file_fact`, `validator`, `pipeline`, `model_judged`, `curated`),
+its evidence (`file_fact`, `validator`, `pipeline`, `model_judged`, `curated`; a `model_judged` element says "judged by a model" wherever it is shown),
 its fixability (`author`, `curator`, `upstream`, `intrinsic`),
 a direction for a metric (`higher_better`, `lower_better`, `none`),
 a display name with its unit, display precision and definition, the exported variable it is stored as,
@@ -111,8 +116,9 @@ An `intrinsic` element carries no fix.
 A pure checker reads the git-tracked files of the version tag's commit with BIDS inheritance resolved and reads no data bytes,
 so it runs for every dataset and every modality.
 It counts each item per recording as `present`, `placeholder` or `absent`, and the dataset result is k of n recordings, never "any recording has it".
-The first public item set is one item per category of the renewal proposal's table,
-with HED moved to the annotation axis and "importable in EEGLAB" replaced by readability by NEMAR's reader.
+The item set is NEMAR's own: its first version is one item per category of the renewal proposal's table,
+with HED moved to the annotation axis and "importable in EEGLAB" replaced by readability by NEMAR's reader,
+and NEMAR changes it through reviewed pull requests to the inventory, a new item with its measured omission rate.
 Ethical approval is two facts: the `EthicsApprovals` field, and a statement found in the README by pattern, labeled as pattern evidence.
 For BIDS REQUIRED and RECOMMENDED keys the pinned validator's issue codes are the authority (P8);
 the checker covers what the validator does not judge, such as `n/a` content and RECOMMENDED columns.
@@ -135,10 +141,11 @@ A dataset without events by design is `not_applicable` at C0 to C5, never "missi
 **10. The signal axis is `dataQuality`, unchanged in meaning.**
 neuroschema `dataQuality` stays the projection of the signalJourney record (ADR 0134, ADR 0137) and is documented as the signal axis.
 Recordings of a datatype no recipe reads (MEG, iEEG, EMG, NIRS and motion today) are `not_supported`, not `not_processed`.
-`direction` on `qualityMetric` and coverage on each dataset distribution join neuroschema in an additive release.
+`direction` on `qualityMetric` and coverage on each dataset distribution join neuroschema in 0.8.0, an additive release.
+Every signal result names the copy it describes (`profile`: the archive or the serving copy), and no comparison mixes the two.
 The plugin manifest's next version declares each metric's axis, level, direction and interpretation (`descriptive`, `normed` or `criterion`);
 a new plugin metric enters as `descriptive`, and only an ADR or the attainment Request for Comment (RFC) makes one `criterion`.
-A metadata item is proposed by a pull request to the inventory with a measured omission rate.
+How additional metrics proposed by others enter an axis is decided by that RFC (decision 16).
 A metric from a run outside NEMAR's pipeline is shown apart, if at all, and never enters a reference set or an attainment.
 
 **11. Each axis has its own home, and none is a `datasets` column.**
@@ -190,6 +197,9 @@ It is context, never a verdict, and none is built yet.
 
 **16. Attainments come later, per axis, through an RFC.**
 Per-axis attainments are decided by an RFC under ADR 0130, calibrated on catalog-wide results; until one is accepted, no badge is shown.
+That RFC also decides what constitutes each attainment and how additional metrics proposed by others enter an axis;
+NEMAR's own item set is not part of it and changes through reviewed pull requests (decision 8).
+An attainment is not a grade (decision 2).
 This ADR binds that RFC:
 
 - an attainment's name is criterion-referenced and says what was met;
@@ -197,10 +207,12 @@ This ADR binds that RFC:
 - a `placeholder` does not satisfy it unless BIDS defines `n/a` as the true answer;
 - there is no signal attainment;
 - "not graded", with its first reason, is shown when an element the rule reads is `not_processed`, `unknown`, `failed` or stale,
-  when coverage is partial, when the modality has no calibrated rule, or when the element is model-judged or curated;
+  when coverage is partial, when the modality has no calibrated rule, when the rule's version is newer than the record (until the recompute lands),
+  or when the element is model-judged or curated;
+- an unpublished, private or anonymous dataset shows no attainment on a public page (ADR 0065, ADR 0126); its owner sees it in their own view;
+- an attainment is never removed silently: when a new version loses one, the page says since which version;
 - on a mirror an attainment is shown as maintained upstream and is never addressed to the depositor.
 
-A change to the public metadata item set goes through an RFC the same way.
 Subject-level rollups of signal quality stay off public pages until a small-cell rule decides them.
 
 ## Consequences
@@ -214,6 +226,8 @@ Subject-level rollups of signal quality stay off public pages until a small-cell
   the renewal proposal's table becomes a regenerated profile.
 - Much of the archive shows `not_supported` on the signal axis until MEG and iEEG recipes exist; the page says so.
 - Signal metrics favor data cleaned before deposit; showing no signal grade, and stating what each metric measured, is the guard.
+  Open: a descriptor of the recording's declared preprocessing state (for example `SoftwareFilters`, or a rank below the channel count) shown beside the signal metrics;
+  it needs an inventory element and a producer, and no phase builds it yet.
 - Depositors get fix pointers, and a mirror's page says the fix belongs upstream.
 - The Recording quality tab, its picker and its `#quality/...` deep links are retired and redirected to the viewer.
 - Once metadata completeness ships, EEGDash is asked to read NEMAR's axis documents or to label its percentage as its own catalog completeness.
@@ -236,7 +250,7 @@ Subject-level rollups of signal quality stay off public pages until a small-cell
 ## Receipts
 
 - Epic #2524; phase issues #2525 to #2530, nemarOrg/website#625 to #631, nemarOrg/neuroschema#41 and #42, nemarOrg/nemar-process#117.
-- ADRs 0005, 0020, 0026, 0034, 0045, 0054, 0064, 0108, 0111, 0123, 0130, 0134, 0136 and 0137; website ADRs 0007 and 0035; the website's `.rules/ui-data-display.md`.
+- ADRs 0005, 0020, 0026, 0032, 0034, 0045, 0054, 0064, 0065, 0108, 0111, 0123, 0126, 0130, 0134, 0136 and 0137; website ADRs 0007 and 0035; the website's `.rules/ui-data-display.md`.
 - `.context/research-bids-quality-guidelines.md` and its `.json`; `shared/contract/data-quality.ts`; `shared/submission-minimums.ts`; `backend/src/services/dataset-metadata-columns.ts`.
 - neuroschema 0.6.1: `dataQuality`, `qualityMetric` and the `nemar` extension; nemar-process `common/io.py`.
 - sccn/EEG-BIDS `bids_metadata_stats.m`; "Tools for importing and evaluating BIDS-EEG formatted data" (2021); the 13-row metadata table of NEMAR's renewal grant proposal.
