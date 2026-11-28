@@ -69,8 +69,10 @@ import {
 import {
   AUTO_DENY_CODE_COPY,
   AUTO_DENY_STATES,
-  AUTO_DENY_STATE_COPY,
+  type AutoDenyState,
   autoDenyCodesOf,
+  autoDenyResumeWhyOf,
+  autoDenyStateStatement,
 } from "../../../shared/publication-auto-deny.js";
 import {
   COMMAND_ACKNOWLEDGE,
@@ -912,6 +914,13 @@ export interface DecisionCardInput {
    * agreement named. Optional, so a card built without it shows the state alone.
    */
   autoDenyCodes?: string | null;
+  /**
+   * The review in force's `auto_deny_resume_why` (migration 0167), as stored, or null: why a capped
+   * request was not denied when the limit had room.
+   */
+  autoDenyResumeWhy?: string | null;
+  /** The automatic-denial limit the Worker reads now (in 24 hours), for the capped line; null leaves it out. */
+  autoDenyCap?: number | null;
   /** The snapshot the review's serve wrote, or null (none written, or it does not read). */
   snapshot: ServedMetadata | null;
   /** What NEMAR holds now, for a review without a snapshot; null when not read. */
@@ -1093,13 +1102,18 @@ function authorsOf(detail: CardDetail, metadata: CardMetadata): CardAuthors {
  * the sentences the depositor's mail says, or would say in shadow mode. No reasons for a state that
  * records no agreement, or for one recorded before the codes were kept.
  */
-function autoDenyOf(state: string | null, rawCodes: string | null): DecisionCard["auto_deny"] {
+function autoDenyOf(
+  state: string | null,
+  rawCodes: string | null,
+  rawWhy: string | null,
+  cap: number | null,
+): DecisionCard["auto_deny"] {
   if (state === null || state === "none") return null;
   if (!(AUTO_DENY_STATES as readonly string[]).includes(state)) return null;
   const codes = autoDenyCodesOf(rawCodes) ?? [];
   return {
     state,
-    line: AUTO_DENY_STATE_COPY[state as keyof typeof AUTO_DENY_STATE_COPY].statement,
+    line: autoDenyStateStatement(state as AutoDenyState, cap, autoDenyResumeWhyOf(rawWhy)),
     codes,
     reasons: codes.map((c) => AUTO_DENY_CODE_COPY[c].statement),
   };
@@ -1165,7 +1179,12 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
       head_line: HEAD_LINE[input.gate.head],
     },
     upstream_name: upstreamNameOf(input),
-    auto_deny: autoDenyOf(input.autoDenyState, input.autoDenyCodes ?? null),
+    auto_deny: autoDenyOf(
+      input.autoDenyState,
+      input.autoDenyCodes ?? null,
+      input.autoDenyResumeWhy ?? null,
+      input.autoDenyCap ?? null,
+    ),
     ...(detail.closed_outcome === LICENSE_EVIDENCE_NEEDED
       ? { closed: { outcome: LICENSE_EVIDENCE_NEEDED, line: LICENSE_EVIDENCE_CLOSED_LINE } }
       : {}),

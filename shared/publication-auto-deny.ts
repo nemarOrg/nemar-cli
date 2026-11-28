@@ -69,7 +69,11 @@ export function autoDenyModeOf(raw: unknown): AutoDenyMode {
   return isOneOf(AUTO_DENY_MODES, raw) ? raw : "off";
 }
 
-/** The daily cap when `PUBLICATION_AUTO_DENY_DAILY_CAP` is unset or not a count. */
+/**
+ * The cap when `PUBLICATION_AUTO_DENY_DAILY_CAP` is unset or not a count. Despite the variable's
+ * name, the cap counts the previous 24 hours, a rolling window, not a UTC day (ADR 0139, as
+ * corrected on 2026-11-28).
+ */
 export const AUTO_DENY_DEFAULT_DAILY_CAP = 25;
 
 /** The largest cap the Worker accepts; a larger value is read as the default. */
@@ -442,15 +446,67 @@ export const DIGEST_STATES = [
 ] as const satisfies readonly AutoDenyState[];
 
 /**
- * The states the daily cap counts: a denial, one that would have been one, and a denial an
- * administrator restored since (its place under the day's cap was taken, and a restore does not give
- * it back, so restoring cannot buy a further denial the same day).
+ * The states the cap counts over the previous 24 hours: a denial, one that would have been one, and
+ * a denial an administrator restored since (its place under the cap was taken, and a restore does
+ * not give it back, so restoring cannot buy a further denial inside the window).
  */
 export const CAPPED_STATES = [
   "denied",
   "would_deny",
   "restored",
 ] as const satisfies readonly AutoDenyState[];
+
+// ---------------------------------------------------------------------------------------------
+// The resume of a capped request (ADR 0139, as amended by the owner on 2026-11-28)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The most capped requests one cron tick denies, whatever room the window has, so the depositors'
+ * mail is paced: at most this many every 30 minutes.
+ */
+export const AUTO_DENY_RESUME_BATCH = 10;
+
+/** The modes a `capped` row records it was capped in (migration 0167, `auto_deny_capped_mode`). */
+export const AUTO_DENY_CAPPED_MODES = ["shadow", "on"] as const;
+
+/**
+ * Why a capped request was not denied when the window had room, one closed word each (migration
+ * 0167, `auto_deny_resume_why`): recorded with `not_eligible`, and a person decides.
+ */
+export const AUTO_DENY_RESUME_WHY = [
+  "not_requested",
+  "not_current",
+  "anonymous",
+  "earlier_auto_denials",
+  "review_changed",
+  "rules_changed",
+  "decided",
+] as const;
+export type AutoDenyResumeWhy = (typeof AUTO_DENY_RESUME_WHY)[number];
+
+/** What each word says, finishing "When the limit had room, ...". A `Record`, so a word without one fails the build. */
+export const AUTO_DENY_RESUME_WHY_COPY: Record<AutoDenyResumeWhy, string> = {
+  not_requested:
+    "the request was no longer waiting for its decision (it was approved, denied, withdrawn or moved)",
+  not_current:
+    "the review was no longer the one in force (another commit was screened, or the review was run again)",
+  anonymous: "the request asked for an anonymous release",
+  earlier_auto_denials: "the dataset had two earlier automatic denials",
+  review_changed:
+    "the confirming review on record no longer matched the review it confirmed (its input digest or its result)",
+  rules_changed: "the agreed reasons were no longer all eligible under the current rules",
+  decided: "an administrator had acted on the request (it was denied and then restored)",
+};
+
+/** The statement of a capped request that was not denied when the limit had room. */
+export function autoDenyResumeWhyStatement(why: AutoDenyResumeWhy): string {
+  return `Not denied automatically: a confirming run agreed and the request waited for the automatic-denial limit, but when the limit had room ${AUTO_DENY_RESUME_WHY_COPY[why]}.`;
+}
+
+/** The stored word read back: null for NULL and for anything that is not one of the words. */
+export function autoDenyResumeWhyOf(raw: unknown): AutoDenyResumeWhy | null {
+  return isOneOf(AUTO_DENY_RESUME_WHY, raw) ? raw : null;
+}
 
 /** What became of a denial mail (migration 0153, `denial_mail_state`). */
 export const DENIAL_MAIL_STATES = ["sent", "failed", "fenced"] as const;
@@ -474,7 +530,9 @@ export interface AutoDenyCopy {
   anchor: string;
 }
 
-const anchor = (slug: string) => `${AUTO_DENY_DOCS_URL}#automatic-denial-${slug}`;
+function anchor(slug: string): string {
+  return `${AUTO_DENY_DOCS_URL}#automatic-denial-${slug}`;
+}
 
 const READ_README = "The README at the requested commit, after the platform's pre-send check.";
 const READ_DESCRIPTION =
@@ -572,9 +630,8 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
     anchor: anchor("denied"),
   },
   capped: {
-    statement:
-      "Recommended: deny. A confirming run agreed that this request fails, but today's automatic-denial cap was reached, so a person decides.",
-    read: "Both reviews' reasons, their input digests and the count of today's automatic denials.",
+    statement: cappedStatement(null),
+    read: "Both reviews' reasons, their input digests and the count of automatic denials in the previous 24 hours.",
     remedy: "Deny the request with the reasons below, or approve it over them.",
     anchor: anchor("capped"),
   },
@@ -616,11 +673,44 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
   },
 };
 
-/** The administrators' line for a state, or null when the state says nothing (`none`). */
-export function autoDenyStateLine(state: AutoDenyState): string | null {
+/**
+ * The capped statement. The limit counts the previous 24 hours, a rolling window, so a capped
+ * request is denied by the next cron tick that finds room (unless a person decides first). `cap`
+ * is the limit the Worker reads now; null leaves the number out.
+ */
+function cappedStatement(cap: number | null): string {
+  const limit =
+    cap === null ? "the automatic-denial limit" : `the automatic-denial limit of ${cap}`;
+  return `Recommended: deny. A confirming run agreed that this request fails, but ${limit} in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first.`;
+}
+
+/**
+ * A state's statement as every surface says it: the copy table's, with the limit's number in the
+ * capped one, and why for a capped row the resume ended. `cap` is `PUBLICATION_AUTO_DENY_DAILY_CAP`
+ * as the Worker reads it now.
+ */
+export function autoDenyStateStatement(
+  state: AutoDenyState,
+  cap: number | null,
+  resumeWhy: AutoDenyResumeWhy | null = null,
+): string {
+  if (state === "capped") return cappedStatement(cap);
+  if (state === "not_eligible" && resumeWhy !== null) return autoDenyResumeWhyStatement(resumeWhy);
+  return AUTO_DENY_STATE_COPY[state].statement;
+}
+
+/**
+ * The administrators' line for a state, or null when the state says nothing (`none`). A row the
+ * resume marked `not_eligible` says why ({@link autoDenyResumeWhyStatement}).
+ */
+export function autoDenyStateLine(
+  state: AutoDenyState,
+  cap: number | null,
+  resumeWhy: AutoDenyResumeWhy | null = null,
+): string | null {
   if (state === "none") return null;
   const c = AUTO_DENY_STATE_COPY[state];
-  return `${c.statement} ${c.remedy} (${c.anchor})`;
+  return `${autoDenyStateStatement(state, cap, resumeWhy)} ${c.remedy} (${c.anchor})`;
 }
 
 /** The docs anchors this file links to; the docs page creates exactly these. */
@@ -701,7 +791,7 @@ export const AUTO_DENY_DIGEST_INTRO =
 export const DIGEST_STATE_HEADING: Record<(typeof DIGEST_STATES)[number], string> = {
   denied: "Denied",
   would_deny: "Would deny (shadow mode)",
-  capped: "Recommended: deny (cap reached)",
+  capped: "Recommended: deny (24-hour limit reached)",
   disagreed: "Automated review disagreed",
   confirm_failed: "Confirming run did not finish",
   no_service_account: "Service account missing; nothing was denied",
@@ -719,8 +809,14 @@ export function digestMoreNotShown(n: number): string {
 }
 
 export function autoDenyDigestMode(mode: AutoDenyMode, cap: number): string {
-  return `Mode: ${mode}. Daily cap: ${cap}.`;
+  return `Mode: ${mode}. Limit: ${cap} automatic denials in any 24 hours.`;
 }
+
+/** The digest's section of capped requests the resume did not deny, so a person decides. */
+export const DIGEST_NOT_RESUMED_HEADING = "Waited for the limit, not denied; a person decides";
+
+export const DIGEST_NOT_RESUMED_INTRO =
+  "These requests were capped, and when the limit had room the re-check found they could no longer be denied automatically. Each line says why.";
 
 export const AUTO_DENY_DIGEST_RESTORE =
   "An administrator can reverse a denial: nemar admin dataset publish restore <dataset>.";

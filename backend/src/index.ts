@@ -121,7 +121,7 @@ import {
 import { getActiveNotices } from "./services/notices";
 import { logoutTickLogLine, runOidcLogoutRetryTick } from "./services/oidc-logout";
 import { sweepStalePrReviews } from "./services/pr-review";
-import { sendAutoDenyDigest } from "./services/publication-auto-deny";
+import { resumeCappedDenials, sendAutoDenyDigest } from "./services/publication-auto-deny";
 import { sweepPublicationReviews } from "./services/publication-review";
 import { sweepBlockedBidsValidationRequests } from "./services/publication-sweep";
 import { runRecordingStatsSweepCron } from "./services/recording-stats-sweep";
@@ -1125,6 +1125,30 @@ export default {
             .catch((err) =>
               console.error(
                 "[publication-review-sweep] sweep failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+        // ADR 0139, as amended by the owner on 2026-11-28: the resume of capped automatic
+        // denials. A request whose confirming run agreed while the 24-hour limit had no room is
+        // denied by the tick that finds room, oldest first, at most AUTO_DENY_RESUME_BATCH a tick
+        // to pace the depositors' mail, after a re-check with no model call. PRODUCTION-ONLY, by
+        // AGENTS.md's default for a new cron job: it denies requests and mails depositors, and the
+        // dev worker shares the `users` table with production. It is therefore not in
+        // DEV_CRON_ALLOWLIST, and the resume also refuses outside production, and in any mode but
+        // exactly `on`, on its own. D1 and the mail only: no GitHub call.
+        ctx.waitUntil(
+          resumeCappedDenials(env)
+            .then((r) => {
+              if (r.denied + r.ended > 0) {
+                console.log(
+                  `[auto-deny-resume] room=${r.room} read=${r.read} denied=${r.denied} ended=${r.ended}`,
+                );
+              }
+            })
+            .catch((err) =>
+              console.error(
+                "[auto-deny-resume] failed:",
                 err instanceof Error ? (err.stack ?? err.message) : err,
               ),
             ),

@@ -109,6 +109,11 @@ export interface PublicationReviewRow {
   supersededAt: string | null;
   /** The row that replaced it; set only with `supersededAt` (the column's CHECK). */
   supersededBy: number | null;
+  /**
+   * Why a capped first run was not denied when the limit had room (migration 0167), unparsed;
+   * null otherwise.
+   */
+  autoDenyResumeWhy: string | null;
 }
 
 /** Every column but `nonce`, which never leaves the callback module. */
@@ -117,7 +122,8 @@ export const ROW_COLUMNS =
   "detail, report, claimed_at, attempts, override_by, override_at, override_reasons, " +
   "created_at, decided_at, scanner_id, reader_versions, resolver_version, models, " +
   "prompt_version, input_digest, enrichment_source, confirm_of, auto_deny_state, auto_deny_at, " +
-  "lineage_basis, superseded_at, superseded_by, license_matcher, auto_deny_codes";
+  "lineage_basis, superseded_at, superseded_by, license_matcher, auto_deny_codes, " +
+  "auto_deny_resume_why";
 
 const num = (v: unknown): number => Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -159,6 +165,7 @@ export function toRow(raw: Record<string, unknown>): PublicationReviewRow {
     lineageBasis: strOrNull(raw.lineage_basis),
     supersededAt: strOrNull(raw.superseded_at),
     supersededBy: numOrNull(raw.superseded_by),
+    autoDenyResumeWhy: strOrNull(raw.auto_deny_resume_why),
   };
 }
 

@@ -12,9 +12,10 @@
  *     first run is marked `disagreed` and the request goes to the administrators as before. A
  *     request that changed since (no longer waiting, the review no longer in force, anonymous, two
  *     earlier automatic denials) is `not_eligible`.
- *  3. A confirmation claims a place under the daily cap, atomically, BEFORE anything is recorded
- *     as denied or as would-deny. Past the cap the first run is `capped`, and the administrators'
- *     mail says "recommended: deny".
+ *  3. A confirmation claims a place under the cap, atomically, BEFORE anything is recorded as
+ *     denied or as would-deny. The cap counts the previous 24 hours, a rolling window, not a UTC
+ *     day. Past it the first run is `capped`, with the mode it was capped in, and the
+ *     administrators' mail says "recommended: deny".
  *  4. In `shadow`, the claim records `would_deny` and nothing else happens. In `on`, and only in
  *     exactly `on`, the shared deny function (`denyPublicationRequest`) denies the request as the
  *     nemarAdmin service account, with the claim, the write, `auto_denied = 1` and the audit row in
@@ -26,6 +27,11 @@
  * already running from denying anything. Nothing here throws to its caller but a database fault,
  * which the store logs; the mail follows whatever happened.
  *
+ * A request capped in `on` is resumed by the publication cron tick ({@link resumeCappedDenials}):
+ * oldest first, while the window has room, it is checked again without a new model call and
+ * denied exactly as a confirmed agreement is, or marked `not_eligible` with the reason a person
+ * decides (ADR 0139, as amended by the owner on 2026-11-28).
+ *
  * The administrators' daily digest ({@link sendAutoDenyDigest}) and the reversal
  * ({@link restorePublicationRequest}) are here too.
  */
@@ -33,9 +39,12 @@
 import { nameFollowsAnySourceTitle } from "../../../shared/name-follows-upstream.js";
 import { isOneOf } from "../../../shared/pr-review.js";
 import {
+  AUTO_DENY_REASON_CODES,
+  AUTO_DENY_RESUME_BATCH,
   type AutoDenyCode,
   type AutoDenyMode,
   type AutoDenyReasonCode,
+  type AutoDenyResumeWhy,
   type AutoDenyState,
   CAPPED_STATES,
   CONFIRMING_MODEL,
@@ -50,9 +59,11 @@ import {
   autoDenyDailyCapOf,
   autoDenyEligibility,
   autoDenyModeOf,
+  autoDenyResumeWhyOf,
   confirmationOf,
   deniedReasonOf,
   eligibleCodesOf,
+  reasonOfCode,
 } from "../../../shared/publication-auto-deny.js";
 import {
   type PublicationReviewReproducibility,
@@ -95,7 +106,10 @@ export function autoDenyMode(env: Pick<Bindings, "PUBLICATION_AUTO_DENY_MODE">):
   return autoDenyModeOf(env.PUBLICATION_AUTO_DENY_MODE);
 }
 
-/** The daily cap, as the Worker reads `PUBLICATION_AUTO_DENY_DAILY_CAP` now. */
+/**
+ * The cap, as the Worker reads `PUBLICATION_AUTO_DENY_DAILY_CAP` now: the most automatic denials
+ * (and shadow agreements) in the previous 24 hours, a rolling window, whatever the variable's name.
+ */
 export function autoDenyDailyCap(env: Pick<Bindings, "PUBLICATION_AUTO_DENY_DAILY_CAP">): number {
   return autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP);
 }
@@ -217,6 +231,8 @@ export type AfterStoreOutcome =
   | "not_eligible"
   | "confirming"
   | "confirm_not_started"
+  /** A resumed claim found the row already denied by another tick: nothing was done here. */
+  | "taken"
   | AutoDenyState;
 
 /**
@@ -280,31 +296,44 @@ async function markFirst(
   firstId: number,
   state: AutoDenyState,
   codes: readonly AutoDenyCode[] | null = null,
+  cappedMode: "shadow" | "on" | null = null,
 ): Promise<boolean> {
   const r = await db
     .prepare(
       `UPDATE publication_reviews SET auto_deny_state = ?, auto_deny_codes = ?,
-              auto_deny_at = datetime('now')
+              auto_deny_capped_mode = ?, auto_deny_at = datetime('now')
         WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = 'none'`,
     )
-    .bind(state, codes === null ? null : autoDenyCodesColumn(codes), firstId)
+    .bind(
+      state,
+      codes === null ? null : autoDenyCodesColumn(codes),
+      state === "capped" ? cappedMode : null,
+      firstId,
+    )
     .run();
   return (r.meta.changes ?? 0) === 1;
 }
 
 /**
- * The cap's claim: one conditional write that records `state` and the agreement's codes on the
- * first run only while fewer than `cap` first runs were recorded `denied` or `would_deny` in the
- * last day. One statement, so two claims that race cannot both take the last place. Binds: the
- * state, the codes (`autoDenyCodesColumn`), the id and the cap.
+ * The first runs the cap counts now: every one recorded {@link CAPPED_STATES} in the previous 24
+ * hours, a rolling window (not a UTC day).
  */
-function claimSql(): string {
+const IN_CAP_WINDOW_SQL = `SELECT COUNT(*) FROM publication_reviews AS c
+             WHERE c.auto_deny_state IN (${sqlList(CAPPED_STATES)})
+               AND c.auto_deny_at >= datetime('now', '-1 day')`;
+
+/**
+ * The cap's claim: one conditional write that records `state` and the agreement's codes on the
+ * first run only while it still holds `from` and fewer than `cap` first runs were counted in the
+ * window ({@link IN_CAP_WINDOW_SQL}). One statement, so two claims that race cannot both take the
+ * last place, and two resumes of the same capped row cannot both take it. Binds: the state, the
+ * codes (`autoDenyCodesColumn`), the id and the cap.
+ */
+function claimSql(from: "none" | "capped" = "none"): string {
   return `UPDATE publication_reviews SET auto_deny_state = ?, auto_deny_codes = ?,
             auto_deny_at = datetime('now')
-     WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = 'none'
-       AND (SELECT COUNT(*) FROM publication_reviews AS c
-             WHERE c.auto_deny_state IN (${sqlList(CAPPED_STATES)})
-               AND c.auto_deny_at >= datetime('now', '-1 day')) < ?`;
+     WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = '${from}'
+       AND (${IN_CAP_WINDOW_SQL}) < ?`;
 }
 
 async function stateOf(db: Db, id: number): Promise<string | null> {
@@ -356,13 +385,17 @@ async function decide(
       .bind("would_deny", autoDenyCodesColumn(agreement.codes), first.id, cap)
       .run();
     if ((claimed.meta.changes ?? 0) === 1) return "would_deny";
-    if (await markFirst(db, first.id, "capped", agreement.codes)) return "capped";
+    if (await markFirst(db, first.id, "capped", agreement.codes, "shadow")) return "capped";
     return ((await stateOf(db, first.id)) ?? "none") as AutoDenyState;
   }
   return denyAutomatically(env, first, confirm, agreement.codes, agreement.reasons, cap);
 }
 
-/** Mode `on`: claim, deny, mark and audit in one batch, then mail. */
+/**
+ * Mode `on`: claim, deny, mark and audit in one batch, then mail. `from` is the word the claim
+ * takes the first run from: `none` for an agreement just made, `capped` for one the resume takes
+ * up ({@link resumeCappedDenials}); the denial, its audit row and its mail are the same.
+ */
 async function denyAutomatically(
   env: Bindings,
   first: PublicationReviewRow,
@@ -370,6 +403,7 @@ async function denyAutomatically(
   codes: AutoDenyCode[],
   reasons: AutoDenyReasonCode[],
   cap: number,
+  from: "none" | "capped" = "none",
 ): Promise<AfterStoreOutcome> {
   const db = env.DB;
   const service = await db
@@ -429,7 +463,7 @@ async function denyAutomatically(
     },
     before: () => {
       batched = true;
-      return [db.prepare(claimSql()).bind("denied", autoDenyCodesColumn(codes), first.id, cap)];
+      return [db.prepare(claimSql(from)).bind("denied", autoDenyCodesColumn(codes), first.id, cap)];
     },
     after: (requestId) => [
       db
@@ -455,16 +489,186 @@ async function denyAutomatically(
   // claim was made, and the request changed. Refused by the batch: a claim that took a place was
   // taken back in the same transaction (`not_eligible`, a lost race), and one that took none was
   // past the cap (`none` still).
+  if (from === "capped") return resumeRefused(db, first.id, batched);
   if (!batched) {
     await markFirst(db, first.id, "not_eligible");
     return "not_eligible";
   }
   const state = await stateOf(db, first.id);
   if (state === "none") {
-    await markFirst(db, first.id, "capped", codes);
+    await markFirst(db, first.id, "capped", codes, "on");
     return "capped";
   }
   return (state ?? "none") as AutoDenyState;
+}
+
+/**
+ * A resumed denial the deny function refused. Before its batch: the request moved (it is no longer
+ * waiting, an approval runs, it started publishing), so the row ends `not_eligible`. In the batch:
+ * a claim that took the place and lost the write was taken back to `not_eligible` in the same
+ * transaction and is given its word here; a claim that took no place leaves the row `capped` (the
+ * window is full); a row another tick denied first is `taken`.
+ */
+async function resumeRefused(db: Db, id: number, batched: boolean): Promise<AfterStoreOutcome> {
+  if (!batched) {
+    await endResume(db, id, "not_requested");
+    return "not_eligible";
+  }
+  const state = await stateOf(db, id);
+  if (state === "not_eligible") {
+    await db
+      .prepare(
+        `UPDATE publication_reviews SET auto_deny_resume_why = 'not_requested'
+          WHERE id = ? AND auto_deny_state = 'not_eligible' AND auto_deny_resume_why IS NULL`,
+      )
+      .bind(id)
+      .run();
+    return "not_eligible";
+  }
+  if (state === "denied") return "taken";
+  return (state ?? "none") as AutoDenyState;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The resume of a capped request (ADR 0139, as amended by the owner on 2026-11-28)
+// ---------------------------------------------------------------------------------------------
+
+/** How many capped rows one tick reads at most; rows it ends without a denial cost no room. */
+const RESUME_SCAN_LIMIT = 50;
+
+/** End a capped row's wait: `not_eligible`, with why, while it is still `capped`. */
+async function endResume(db: Db, id: number, why: AutoDenyResumeWhy): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `UPDATE publication_reviews SET auto_deny_state = 'not_eligible', auto_deny_resume_why = ?,
+              auto_deny_at = datetime('now')
+        WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = 'capped'`,
+    )
+    .bind(why, id)
+    .run();
+  return (r.meta.changes ?? 0) === 1;
+}
+
+/** The eligibility words that say what changed, as the resume records them. */
+const RESUME_WHY_OF_INELIGIBLE: Readonly<Record<string, AutoDenyResumeWhy>> = {
+  not_current: "not_current",
+  not_requested: "not_requested",
+  anonymous: "anonymous",
+  earlier_auto_denials: "earlier_auto_denials",
+};
+
+export interface ResumeResult {
+  /** Not production, or the mode is not exactly `on`: nothing was read. */
+  skipped: boolean;
+  /** The free places in the window when the tick began. */
+  room: number;
+  /** Capped rows read. */
+  read: number;
+  denied: number;
+  /** Rows ended `not_eligible`, a person to decide. */
+  ended: number;
+}
+
+/**
+ * The resume of capped requests. PRODUCTION-ONLY (AGENTS.md's default for a new cron job: it
+ * denies requests and mails depositors, and the dev database shares real users), and only in mode
+ * exactly `on`: in `shadow` a capped row is never resumed into a denial, and only rows capped in
+ * `on` (`auto_deny_capped_mode`) are read.
+ *
+ * Oldest first (by when they were capped), it denies at most the window's free places and at most
+ * {@link AUTO_DENY_RESUME_BATCH} a tick, to pace the mail. Each row is checked again without a new
+ * model call ({@link resumeOne}); one that no longer holds ends `not_eligible` with why. The claim
+ * of each denial is the cap's own guarded write from `capped`, so concurrent ticks deny a row once
+ * and never past the cap.
+ */
+export async function resumeCappedDenials(
+  env: Bindings,
+  batch: number = AUTO_DENY_RESUME_BATCH,
+): Promise<ResumeResult> {
+  const result: ResumeResult = { skipped: true, room: 0, read: 0, denied: 0, ended: 0 };
+  if (isNonProductionEnv(env) || autoDenyMode(env) !== "on") return result;
+  result.skipped = false;
+  const db = env.DB;
+  const cap = autoDenyDailyCap(env);
+  const counted = await db.prepare(`SELECT (${IN_CAP_WINDOW_SQL}) AS n`).first<{ n: number }>();
+  result.room = Math.max(0, cap - Number(counted?.n ?? 0));
+  const most = Math.min(result.room, batch);
+  if (most === 0) return result;
+  const { results } = await db
+    .prepare(
+      `SELECT ${ROW_COLUMNS} FROM publication_reviews
+        WHERE confirm_of IS NULL AND auto_deny_state = 'capped' AND auto_deny_capped_mode = 'on'
+        ORDER BY auto_deny_at, id LIMIT ?`,
+    )
+    .bind(RESUME_SCAN_LIMIT)
+    .all<Record<string, unknown>>();
+  for (const raw of results ?? []) {
+    if (result.denied >= most) break;
+    result.read++;
+    const outcome = await resumeOne(env, toRow(raw), cap);
+    if (outcome === "denied") result.denied++;
+    else if (outcome === "not_eligible") result.ended++;
+    // The window filled (another denial took the place), the mode changed, or the service account
+    // is missing: nothing more this tick.
+    else if (outcome === "capped" || outcome === "off" || outcome === "no_service_account") break;
+  }
+  return result;
+}
+
+/**
+ * One capped row, checked again now, without a new model call: the confirming row is still the one
+ * on record, reported over the first run's input digest; the request is still `requested`, named,
+ * on the reviewed commit, with fewer than two earlier automatic denials, and this review is still
+ * the one in force (`eligibilityOf`, the rule a confirmation is decided by); both reports, read by
+ * today's rules, still agree; and every stored agreed code is still among the codes they agree on.
+ * Then it is denied as {@link decide} denies, with the stored codes; otherwise it ends
+ * `not_eligible` with why.
+ */
+async function resumeOne(
+  env: Bindings,
+  first: PublicationReviewRow,
+  cap: number,
+): Promise<AfterStoreOutcome> {
+  const db = env.DB;
+  const confirm = toRowOrNull(
+    await db
+      .prepare(`SELECT ${ROW_COLUMNS} FROM publication_reviews WHERE confirm_of = ?`)
+      .bind(first.id)
+      .first<Record<string, unknown>>(),
+  );
+  const end = async (why: AutoDenyResumeWhy): Promise<AfterStoreOutcome> => {
+    await endResume(db, first.id, why);
+    return "not_eligible";
+  };
+  if (
+    confirm === null ||
+    confirm.state !== "reported" ||
+    first.inputDigest === null ||
+    confirm.inputDigest !== first.inputDigest
+  ) {
+    return end("review_changed");
+  }
+  const stored = autoDenyCodesOf(first.autoDenyCodes);
+  if (stored === null) return end("rules_changed");
+  const now = await requestNow(db, first);
+  if (!now) return end("not_requested");
+  const a = await eligibilityOf(db, first, first, now);
+  const b = await eligibilityOf(db, confirm, first, now);
+  for (const e of [a, b]) {
+    if (!e.eligible) return end(RESUME_WHY_OF_INELIGIBLE[e.why] ?? "rules_changed");
+  }
+  const agreement = confirmationOf(
+    { eligibility: a, inputDigest: first.inputDigest, promptVersion: first.promptVersion },
+    { eligibility: b, inputDigest: confirm.inputDigest, promptVersion: confirm.promptVersion },
+  );
+  if (!agreement.agrees || !stored.every((c) => agreement.codes.includes(c))) {
+    return end("rules_changed");
+  }
+  // Read again at the moment of acting: only exactly `on` denies.
+  if (autoDenyMode(env) !== "on") return "off";
+  const under = new Set(stored.map(reasonOfCode));
+  const reasons = AUTO_DENY_REASON_CODES.filter((r) => under.has(r));
+  return denyAutomatically(env, first, confirm, stored, reasons, cap, "capped");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -687,7 +891,14 @@ export async function sendAutoDenyDigest(env: Bindings): Promise<AutoDenyDigestR
   return result;
 }
 
-const IN_WINDOW = `confirm_of IS NULL AND auto_deny_state IN (${sqlList(DIGEST_STATES)})
+/**
+ * The digest's rows: every word of `DIGEST_STATES`, and the capped rows the resume ended
+ * `not_eligible` (with a `auto_deny_resume_why`), whose administrators were told NEMAR would deny
+ * them and must now be told a person decides.
+ */
+const IN_WINDOW = `confirm_of IS NULL
+  AND (auto_deny_state IN (${sqlList(DIGEST_STATES)})
+       OR (auto_deny_state = 'not_eligible' AND auto_deny_resume_why IS NOT NULL))
   AND auto_deny_at > ? AND auto_deny_at <= ?`;
 
 async function digestAfterClaim(
@@ -738,14 +949,19 @@ async function digestAfterClaim(
   const rows: AutoDenyDigestRow[] = [];
   for (const raw of results ?? []) {
     const review = toRow(raw);
-    const state = review.autoDenyState;
-    if (!isOneOf(DIGEST_STATES, state)) continue;
+    const why = autoDenyResumeWhyOf(review.autoDenyResumeWhy);
+    const state =
+      review.autoDenyState === "not_eligible" && why !== null
+        ? ("not_resumed" as const)
+        : review.autoDenyState;
+    if (state !== "not_resumed" && !isOneOf(DIGEST_STATES, state)) continue;
     const view = rowViewOf(review, Date.now());
     const report = view.kind === "reported" ? view.report : null;
     rows.push({
       state,
       datasetId: review.datasetId,
       requestId: review.requestId,
+      why,
       // An agreement's codes as recorded with it; a row without them (one that did not agree, or
       // one recorded before migration 0164) shows what its first run's report gives now.
       codes:
@@ -899,6 +1115,18 @@ export async function restorePublicationRequest(
       .prepare(
         `UPDATE publication_reviews SET auto_deny_state = 'restored'
           WHERE request_id = ? AND confirm_of IS NULL AND auto_deny_state = 'denied'
+            AND EXISTS (SELECT 1 FROM publication_requests
+                         WHERE id = ? AND status = 'requested' AND denied_at IS NULL)`,
+      )
+      .bind(newest.id, newest.id),
+    // An administrator's decision wins over the resume (ADR 0139, as amended on 2026-11-28): a
+    // capped review of the request, denied by a person and now restored, is never resumed into an
+    // automatic denial; a person decides it.
+    db
+      .prepare(
+        `UPDATE publication_reviews SET auto_deny_state = 'not_eligible',
+                auto_deny_resume_why = 'decided', auto_deny_at = datetime('now')
+          WHERE request_id = ? AND confirm_of IS NULL AND auto_deny_state = 'capped'
             AND EXISTS (SELECT 1 FROM publication_requests
                          WHERE id = ? AND status = 'requested' AND denied_at IS NULL)`,
       )
