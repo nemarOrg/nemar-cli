@@ -188,6 +188,9 @@ const electrodePositions: RecordingRule = (f) => {
  * legacy list; not computable without channel types (the inventory's prerequisite,
  * `metadata.channel_types`): no channels file, no type or name column, or no row whose type is a
  * real value. Channels typed, but none EEG, is absent.
+ *
+ * The more-than-half rule stands in for the `nemar.sensor-labels.v1` inference (names placed on a
+ * montage family), whose port to `shared/sensor-labels/` is tracked in nemarOrg/nemar-cli#2546.
  */
 const labels1020: RecordingRule = (f) => {
   if (f.channels.kind === "unknown") return unknownOf(f.channels.reason);
