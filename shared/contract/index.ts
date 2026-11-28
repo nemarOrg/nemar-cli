@@ -69,3 +69,6 @@ export * from "./plugin-manifest.js";
 export * from "./compute-local-launch.js";
 export * from "./compute-recipe-progress.js";
 export * from "./compute-results-report.js";
+// The quality inventory, its sentences and the reader (ADR 0146): every quality element and sentence,
+// declared once in quality/ and copied by digest by the website.
+export * from "./quality-inventory.js";
