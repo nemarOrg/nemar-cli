@@ -80,7 +80,7 @@ Description:
   missing or wrong (one line per finding, the model's note under it), what else
   holds the approval (the identifier screen, BIDS validation, the license lineage)
   and, for a large dataset, what locking its files will take, then waits for one
-  answer. A cross marks a failed question and ? one that could not be confirmed;
+  answer. A cross marks a failed question, ? one that could not be confirmed and a dot one on a question that passed;
   without a terminal, or with NO_COLOR, they print as x and ?.
 
     y   approve it from this terminal: the loop 'approve' runs, a stopped run
@@ -497,7 +497,7 @@ async function deny(step: Step, card: Card): Promise<Outcome> {
   // pipe's line is the script's own.
   const draft =
     step.reader.editable && card.read.kind === "detail"
-      ? denialDraft(missingItems(card.read.detail), DENIAL_REASON_MAX_LENGTH)
+      ? denialDraft(missingItems(card.read.detail, false), DENIAL_REASON_MAX_LENGTH)
       : "";
   const got = await askLine(
     step.reader,

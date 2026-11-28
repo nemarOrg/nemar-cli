@@ -20,7 +20,7 @@ import {
   type ReasonCode,
   type ReviewDocument,
 } from "../../shared/publication-review.js";
-import { clip, plain } from "./terminal-text.js";
+import { plain } from "./terminal-text.js";
 
 // ---------------------------------------------------------------------------------------------
 // The words
@@ -39,13 +39,13 @@ export const DOCUMENT_SHORT: Record<ReviewDocument, string> = {
  * A finding's code as a subject and a few words. `subject` is what the finding is about; where it
  * is `null` the finding's own document names it (and `fallback` is said when it names none).
  */
-interface FindingWords {
+export interface FindingWords {
   subject: string | null;
   fallback: string;
   words: string;
 }
 
-const FINDING_WORDS: Record<string, FindingWords> = {
+export const FINDING_WORDS: Record<string, FindingWords> = {
   readme_missing_or_stub: { subject: "README", fallback: "README", words: "missing or a stub" },
   readme_mismatch: { subject: "README", fallback: "README", words: "does not match the dataset" },
   description_incomplete: {
@@ -172,15 +172,25 @@ export const NOTE_MAX = 160;
  * bidirectional characters are removed, and the result is cut to `max` with an ellipsis. Empty
  * when there is nothing to say.
  */
-export function noteText(note: unknown, max: number = NOTE_MAX): string {
+export function noteText(note: unknown, max: number = NOTE_MAX, unicode = true): string {
   if (typeof note !== "string") return "";
-  return clip(plain(note.replace(/\s+/gu, " ")).trim(), max).trim();
+  const text = plain(note.replace(/\s+/gu, " ")).trim();
+  if (text.length <= max) return text;
+  const mark = unicode ? "\u2026" : "...";
+  return `${text.slice(0, Math.max(0, max - mark.length)).trimEnd()}${mark}`;
 }
+
+const RANK: Record<"fail" | "unknown" | "noted", number> = { fail: 0, unknown: 1, noted: 2 };
 
 /** One line of "Missing or wrong". */
 export interface MissingItem {
-  /** `fail`: its question failed (shown as a cross). `unknown`: it could not be confirmed (a question mark). */
-  mark: "fail" | "unknown";
+  /**
+   * `fail`: its question failed (a cross). `unknown`: it could not be confirmed (a question mark).
+   * `noted`: the question passed and the review still raised it (a middle dot).
+   */
+  mark: "fail" | "unknown" | "noted";
+  /** The finding's code, or null for a line that stands for a question with no finding. */
+  code: string | null;
   subject: string;
   words: string;
   /** The model's notes for this item, deduplicated, joined and cut; empty when there is none. */
@@ -207,7 +217,7 @@ function wordsOfFinding(code: string, document: string | null): { subject: strin
  * failed or is unknown with no finding to say why is one line of its own, so no failed question
  * reads as nothing wrong. Empty for a review that passed, and for a detail with no review.
  */
-export function missingItems(detail: PublicationReviewDetail): MissingItem[] {
+export function missingItems(detail: PublicationReviewDetail, unicode = true): MissingItem[] {
   const review = detail.review;
   if (review === null || review === undefined) return [];
   const answers = (review.questions ?? {}) as Record<string, string>;
@@ -216,16 +226,18 @@ export function missingItems(detail: PublicationReviewDetail): MissingItem[] {
   for (const f of review.findings) {
     if (f.severity !== "blocker" && f.severity !== "concern") continue;
     const key = `${f.code}|${f.document ?? ""}`;
-    const mark = answers[f.question] === "fail" ? "fail" : "unknown";
+    const answer = answers[f.question];
+    const mark = answer === "fail" ? "fail" : answer === "pass" ? "noted" : "unknown";
     const note = noteText(f.note, Number.POSITIVE_INFINITY);
     const have = byKey.get(key);
     if (have !== undefined) {
-      if (mark === "fail") have.mark = "fail";
+      if (RANK[mark] < RANK[have.mark]) have.mark = mark;
       if (note !== "" && !have.notes.includes(note)) have.notes.push(note);
       continue;
     }
     byKey.set(key, {
       mark,
+      code: f.code,
       ...wordsOfFinding(f.code, f.document),
       detail: "",
       notes: note === "" ? [] : [note],
@@ -248,6 +260,7 @@ export function missingItems(detail: PublicationReviewDetail): MissingItem[] {
       .join(", ");
     byKey.set(`question|${q}`, {
       mark: answer,
+      code: null,
       subject: QUESTION_SHORT[q] ?? words(q),
       words: why === "" ? (answer === "fail" ? "failed" : "not confirmed") : why,
       detail: "",
@@ -257,10 +270,10 @@ export function missingItems(detail: PublicationReviewDetail): MissingItem[] {
 
   const items = [...byKey.values()].map(({ notes, ...item }) => ({
     ...item,
-    detail: noteText(notes.join(" ")),
+    detail: noteText(notes.join(" "), NOTE_MAX, unicode),
   }));
-  // A cross before a question mark; the sort is stable, so the review's order holds within each.
-  return items.sort((a, b) => Number(a.mark === "unknown") - Number(b.mark === "unknown"));
+  // A cross, a question mark, then a noted one; the sort is stable, so the review's order holds within each.
+  return items.sort((a, b) => RANK[a.mark] - RANK[b.mark]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -297,30 +310,45 @@ export function holdsOfCodes(codes: readonly string[], items: readonly MissingIt
 // The denial reason
 // ---------------------------------------------------------------------------------------------
 
-const endsSentence = (s: string): boolean => /[.!?]$/u.test(s);
+const endsSentence = (s: string): boolean => /[.!?\u2026]$|\.\.\.$/u.test(s);
 const sentence = (s: string): string => (endsSentence(s) ? s : `${s}.`);
+
+/**
+ * The words of one item in a denial reason, or null when it has none for a depositor. The mail goes
+ * to the depositor, so nothing for an administrator is in it: `other` is said by its note alone
+ * (its table words point to `d`) and dropped without one; a finding that the text tried to instruct
+ * the reviewer, a line that stands for a question the review gave no finding for, and a finding on
+ * a question that passed are not said at all.
+ */
+function draftSentence(item: MissingItem, withNote: boolean): string | null {
+  if (item.mark === "noted" || item.code === null || item.code === "steering_attempt") return null;
+  if (item.code === "other") {
+    return item.detail === "" ? null : `${item.subject}: ${sentence(item.detail)}`;
+  }
+  const head = `${item.subject}: ${item.words}.`;
+  return withNote && item.detail !== "" ? `${head} ${sentence(item.detail)}` : head;
+}
 
 /**
  * The reason `n` offers to send, from the "Missing or wrong" list: plain sentences the depositor
  * can act on, one line (a denial reason is one line), each item as "Subject: words." followed by
  * the review's note for it. The administrator edits it before it is sent. Empty when nothing is
- * missing or wrong. Kept within `max` characters: the notes are dropped first, then whole items.
+ * left to say. Kept within `max` characters: the notes are dropped first, then whole items.
  */
 export function denialDraft(items: readonly MissingItem[], max: number): string {
-  if (items.length === 0) return "";
   const lead = "Please address the following before this dataset can be published.";
-  const compose = (withNotes: boolean, list: readonly MissingItem[]): string => {
-    const parts = list.map((i) => {
-      const head = `${i.subject}: ${i.words}.`;
-      return withNotes && i.detail !== "" ? `${head} ${sentence(i.detail)}` : head;
-    });
-    return [lead, ...parts].join(" ");
+  const compose = (withNotes: boolean, list: readonly MissingItem[]): string | null => {
+    const parts = list
+      .map((i) => draftSentence(i, withNotes))
+      .filter((p): p is string => p !== null);
+    return parts.length === 0 ? null : [lead, ...parts].join(" ");
   };
-  for (const withNotes of [true, false]) {
-    const text = compose(withNotes, items);
-    if (text.length <= max) return text;
-  }
+  const full = compose(true, items);
+  if (full === null) return "";
+  if (full.length <= max) return full;
+  const bare = compose(false, items);
+  if (bare !== null && bare.length <= max) return bare;
   let list = [...items];
-  while (list.length > 1 && compose(false, list).length > max) list = list.slice(0, -1);
-  return compose(false, list).slice(0, max);
+  while (list.length > 1 && (compose(false, list) ?? "").length > max) list = list.slice(0, -1);
+  return (compose(false, list) ?? "").slice(0, max);
 }

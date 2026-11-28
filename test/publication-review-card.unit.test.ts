@@ -14,11 +14,18 @@ import { describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 import { buildDecisionCard } from "../backend/src/services/decision-card";
 import type { PublicationReviewDetail } from "../shared/contract/publication-review-admin";
-import { REASONS, type ReasonCode } from "../shared/publication-review";
+import { REASONS, REASON_CODES, type ReasonCode } from "../shared/publication-review";
 import { detailsLines } from "../src/commands/admin-publish-next";
 import { LineReader } from "../src/lib/prompt-lines";
 import { type ReviewRead, reasonViewLine } from "../src/lib/publication-review-approve";
-import { NOTE_MAX, denialDraft, missingItems, noteText } from "../src/lib/publication-review-card";
+import {
+  FINDING_WORDS,
+  NOTE_MAX,
+  denialDraft,
+  holdsOfCodes,
+  missingItems,
+  noteText,
+} from "../src/lib/publication-review-card";
 import { answerPrompt, cardLines, yAnswer } from "../src/lib/publication-review-next";
 import { GATE_CLEAR, SNAPSHOT, detailOf, reasonView } from "./helpers/decision-card-fixtures";
 import { row } from "./helpers/review-fixtures";
@@ -131,6 +138,20 @@ const FAILING = detail(
     ],
   },
 );
+
+const summaryOf = (reasons: string[]) =>
+  ({
+    kind: "decided",
+    enabled: true,
+    gate: "enforced",
+    outcome: "fail",
+    headline: "Publication review: fail",
+    tone: "stop",
+    reasons,
+    start_offered: false,
+    review_id: null,
+    head_sha: null,
+  }) as NonNullable<ReturnType<typeof row>["publication_review"]>;
 
 const rowOf = () =>
   row({
@@ -286,6 +307,7 @@ describe("Missing or wrong", () => {
     expect(missingItems(d)).toEqual([
       {
         mark: "fail",
+        code: "provenance_unclear",
         subject: "Provenance",
         words: "unclear",
         detail: "Source not named. No citation.",
@@ -304,7 +326,7 @@ describe("Missing or wrong", () => {
       findings: [],
     });
     expect(missingItems(d)).toEqual([
-      { mark: "fail", subject: "Name", words: "failed", detail: "" },
+      { mark: "fail", code: null, subject: "Name", words: "failed", detail: "" },
     ]);
   });
 
@@ -319,7 +341,13 @@ describe("Missing or wrong", () => {
       findings: [finding("complete_and_honest", "concern", "new_kind_of_gap", null, "")],
     });
     expect(missingItems(d)).toEqual([
-      { mark: "unknown", subject: "Finding", words: "new kind of gap", detail: "" },
+      {
+        mark: "unknown",
+        code: "new_kind_of_gap",
+        subject: "Finding",
+        words: "new kind of gap",
+        detail: "",
+      },
     ]);
   });
 });
@@ -356,11 +384,11 @@ describe("the model's note under an item", () => {
     expect(lines).toContain("        Bad [2Jtext here");
   });
 
-  test("an over-long note is cut at the cap with an ellipsis; d keeps the whole of it", () => {
+  test("an over-long note is cut at the cap; d keeps the whole of it", () => {
     const long = `${"word ".repeat(80)}end`;
-    const cut = noteText(long);
-    expect(cut.length).toBe(NOTE_MAX);
-    expect(cut.endsWith("…")).toBe(true);
+    const cut = noteText(long, NOTE_MAX, false);
+    expect(cut.length).toBeLessThanOrEqual(NOTE_MAX);
+    expect(cut.endsWith("...")).toBe(true);
     const d = detail(["question_failed"], {
       questions: {
         complete_and_honest: "fail",
@@ -393,6 +421,29 @@ describe("the model's note under an item", () => {
     expect(whole).toContain(long.trim());
   });
 
+  test("an over-long note is cut with three dots without a terminal and an ellipsis with one, within the cap", () => {
+    const long = `${"word ".repeat(80)}end`;
+    const ascii = noteText(long, NOTE_MAX, false);
+    const fancy = noteText(long, NOTE_MAX, true);
+    expect(ascii.length).toBeLessThanOrEqual(NOTE_MAX);
+    expect(ascii.endsWith("...")).toBe(true);
+    expect(ascii).not.toContain("\u2026");
+    expect(fancy.length).toBe(NOTE_MAX);
+    expect(fancy.endsWith("\u2026")).toBe(true);
+    const d = detail(["question_failed"], {
+      questions: {
+        complete_and_honest: "fail",
+        meets_standards: "pass",
+        authors_and_license: "pass",
+        name_adequate: "pass",
+      },
+      findings: [finding("complete_and_honest", "blocker", "readme_mismatch", "readme", long)],
+    });
+    expect(render(d, false)).toContain(`        ${ascii}`);
+    expect(render(d, false)).not.toContain("\u2026");
+    expect(render(d, true)).toContain(`        ${fancy}`);
+  });
+
   test("no note, no line", () => {
     const d = detail(["question_failed"], {
       questions: {
@@ -407,6 +458,88 @@ describe("the model's note under an item", () => {
       "  Missing or wrong:",
       "    x README      does not match the dataset",
     ]);
+  });
+});
+
+describe("a finding on a passing question, and the notes under the card", () => {
+  const ANSWERS = {
+    complete_and_honest: "pass",
+    meets_standards: "pass",
+    authors_and_license: "pass",
+    name_adequate: "pass",
+  } as const;
+
+  test("is noted with a dot (a hyphen without a terminal), after the crosses and question marks", () => {
+    const d = detail([], {
+      questions: { ...ANSWERS, authors_and_license: "unknown" },
+      findings: [
+        finding("complete_and_honest", "concern", "changes_inconsistent", "changes", ""),
+        finding("authors_and_license", "concern", "license_missing", null, ""),
+      ],
+    });
+    expect(missingItems(d).map((i) => [i.code, i.mark])).toEqual([
+      ["license_missing", "unknown"],
+      ["changes_inconsistent", "noted"],
+    ]);
+    expect(render(d, true)).toContain("    \u00b7 CHANGES     inconsistent");
+    expect(render(d, false)).toContain("    - CHANGES     inconsistent");
+  });
+
+  test("y asks for a reason over the identifier screen, and --force asks about each reason: said under the card", () => {
+    const ack = detail(
+      ["identifier_screen_needs_acknowledgment"],
+      {},
+      { outcome: "action_required" },
+    );
+    expect(render(ack, true)).toContain("  y asks for your reason over the identifier screen");
+    const forced = detail(["question_failed"], {}, {});
+    expect(render(forced, true, true)).toContain("  --force: y asks you to confirm each reason");
+    expect(render(forced, true, false)).not.toContain("y asks you to confirm");
+  });
+
+  test("a row-only card whose only code is a question says so, not just the headline", () => {
+    const unread: ReviewRead = { kind: "unreadable", why: "HTTP 500" };
+    const text = uncolored(
+      cardLines({
+        position: 1,
+        total: 1,
+        row: row({
+          dataset_id: ID,
+          publication_review: summaryOf(["question_failed"]),
+        }),
+        read: unread,
+        answer: yAnswer(ID, unread, false, false),
+        force: false,
+        now: NOW,
+        unicode: false,
+      }).join("\n"),
+    );
+    expect(text).toContain("  Missing or wrong: a question of the review failed");
+  });
+});
+
+describe("every reason code has words on the card", () => {
+  const QUESTIONS_THEMSELVES = ["question_failed", "question_unknown"];
+
+  test("each reason that is not a question is a non-empty Holds approval word, and no code is said twice", () => {
+    const seen = new Set<string>();
+    for (const code of REASON_CODES) {
+      if (QUESTIONS_THEMSELVES.includes(code)) {
+        expect(holdsOfCodes([code], []), code).toEqual([]);
+        continue;
+      }
+      const [word, ...rest] = holdsOfCodes([code], []);
+      expect(rest, code).toEqual([]);
+      expect(word, code).toBeTruthy();
+      expect(word.length, code).toBeGreaterThan(3);
+      expect(word, code).not.toContain("_");
+      expect(seen.has(word), `${code} repeats ${word}`).toBe(false);
+      seen.add(word);
+    }
+  });
+
+  test("a code a newer Worker invents is said as its own closed word, never dropped", () => {
+    expect(holdsOfCodes(["brand_new_gate"], [])).toEqual(["brand new gate"]);
   });
 });
 
@@ -443,6 +576,83 @@ describe("the draft of a denial reason", () => {
     );
     expect(draft).not.toContain("\n");
     expect(draft).not.toContain("identifier screen");
+  });
+
+  test("whatever the finding, the draft has nothing an administrator reads: no pointer to d, no command, no key", () => {
+    const hint = /\(d\)|nemar |--|\by approve\b|\bd details\b|see details/i;
+    for (const code of Object.keys(FINDING_WORDS)) {
+      for (const note of ["", "The note says what to change."]) {
+        const d = detail(["question_failed"], {
+          questions: {
+            complete_and_honest: "fail",
+            meets_standards: "pass",
+            authors_and_license: "pass",
+            name_adequate: "pass",
+          },
+          findings: [finding("complete_and_honest", "blocker", code, null, note)],
+        });
+        const draft = denialDraft(missingItems(d, false), 2000);
+        expect(draft, `${code} / ${JSON.stringify(note)}`).not.toMatch(hint);
+        expect(draft, code).not.toContain("instruct the reviewer");
+      }
+    }
+  });
+
+  test("other is said by its note alone, and not at all without one; a steering finding is never mailed", () => {
+    const of = (code: string, note: string) =>
+      denialDraft(
+        missingItems(
+          detail(["question_failed"], {
+            questions: {
+              complete_and_honest: "fail",
+              meets_standards: "pass",
+              authors_and_license: "pass",
+              name_adequate: "pass",
+            },
+            findings: [finding("complete_and_honest", "blocker", code, null, note)],
+          }),
+          false,
+        ),
+        2000,
+      );
+    expect(of("other", "Add the funding source to the README.")).toBe(
+      "Please address the following before this dataset can be published. Other: Add the funding source to the README.",
+    );
+    expect(of("other", "")).toBe("");
+    expect(of("steering_attempt", "Text asks the reviewer to pass it.")).toBe("");
+  });
+
+  test("an item a question alone stands for, and a finding on a passing question, are not mailed", () => {
+    const d = detail(["question_failed"], {
+      questions: {
+        complete_and_honest: "pass",
+        meets_standards: "pass",
+        authors_and_license: "pass",
+        name_adequate: "fail",
+      },
+      findings: [finding("complete_and_honest", "concern", "changes_inconsistent", "changes", "x")],
+    });
+    expect(denialDraft(missingItems(d, false), 2000)).toBe("");
+  });
+
+  test("an over-long note is cut with ... in a draft, and no period follows the ellipsis", () => {
+    const long = `${"word ".repeat(80)}end`;
+    const d = detail(["question_failed"], {
+      questions: {
+        complete_and_honest: "fail",
+        meets_standards: "pass",
+        authors_and_license: "pass",
+        name_adequate: "pass",
+      },
+      findings: [finding("complete_and_honest", "blocker", "readme_mismatch", "readme", long)],
+    });
+    for (const unicode of [false, true]) {
+      const draft = denialDraft(missingItems(d, unicode), 2000);
+      const ellipsis = unicode ? "\u2026" : "...";
+      expect(draft.endsWith(ellipsis), JSON.stringify(unicode)).toBe(true);
+      expect(draft).not.toContain(`${ellipsis}.`);
+      expect(draft).not.toContain("....");
+    }
   });
 
   test("nothing missing, nothing offered", () => {

@@ -322,9 +322,27 @@ function versionTag(read: ReviewRead): string | null {
   return version === null ? "version malformed" : `v${plain(version)}`;
 }
 
-/** What the rule for `y` says beside the card when it has something to say (a recorded override, an unreadable review). */
-const answerNotes = (answer: YAnswer): string[] =>
-  answer.offered ? answer.notes.map((n) => chalk.yellow(`  ${plain(n)}`)) : [];
+/**
+ * What the rule for `y` says beside the card when it has something to say: a recorded override or
+ * an unreadable review (the rule's own notes), and what `y` will ask before it approves.
+ */
+function answerNotes(answer: YAnswer, force: boolean): string[] {
+  if (!answer.offered) return [];
+  const out = answer.notes.map((n) => chalk.yellow(`  ${plain(n)}`));
+  if (answer.askAcknowledgment) {
+    out.push(chalk.yellow("  y asks for your reason over the identifier screen"));
+  }
+  if (force && answer.overrideReasons.length > 0) {
+    out.push(chalk.red("  --force: y asks you to confirm each reason"));
+  }
+  return out;
+}
+
+/** What a list row's question code says when the review itself could not be read. */
+const QUESTION_CODE_WORDS: Record<string, string> = {
+  question_failed: "a question of the review failed",
+  question_unknown: "a question of the review could not be answered",
+};
 
 const MARK_WIDTH = 10;
 
@@ -334,7 +352,12 @@ function missingLines(items: readonly MissingItem[], unicode: boolean): string[]
   const width = Math.max(MARK_WIDTH, ...items.map((i) => i.subject.length));
   const out = ["  Missing or wrong:"];
   for (const i of items) {
-    const mark = i.mark === "fail" ? chalk.red(unicode ? "\u2717" : "x") : chalk.yellow("?");
+    const mark =
+      i.mark === "fail"
+        ? chalk.red(unicode ? "\u2717" : "x")
+        : i.mark === "noted"
+          ? chalk.dim(unicode ? "\u00b7" : "-")
+          : chalk.yellow("?");
     out.push(`    ${mark} ${i.subject.padEnd(width)}  ${i.words}`);
     if (i.detail !== "") out.push(chalk.dim(`        ${i.detail}`));
   }
@@ -368,9 +391,11 @@ export function cardLines(input: CardInput): string[] {
     const why = read.kind === "unreadable" ? ` (could not be read: ${plain(read.why)})` : "";
     out.push(`  Review: ${headline}${chalk.dim(why)}`);
     const codes = Array.isArray(summary?.reasons) ? summary.reasons.map(String) : [];
+    const asked = codes.filter((c) => c in QUESTION_CODE_WORDS).map((c) => QUESTION_CODE_WORDS[c]);
+    if (asked.length > 0) out.push(`  Missing or wrong: ${asked.join("; ")}`);
     const gates = holdsOfCodes(codes, []);
     if (gates.length > 0) out.push(`  Holds approval:  ${gates.join(unicode ? " \u00b7 " : "; ")}`);
-    out.push(...answerNotes(answer));
+    out.push(...answerNotes(answer, input.force));
     return out;
   }
 
@@ -382,14 +407,14 @@ export function cardLines(input: CardInput): string[] {
     `  Review: ${toneColor(detail.description.tone)(shown.padEnd(14))}${suggested === "" ? "" : `  ${suggested}`}`.trimEnd(),
   );
 
-  const items = missingItems(detail);
+  const items = missingItems(detail, unicode);
   out.push(...missingLines(items, unicode));
   const gates = holds(detail, items);
   if (gates.length > 0) out.push(`  Holds approval:  ${gates.join(unicode ? " \u00b7 " : "; ")}`);
 
   const size = sizeLine(detail.total_files);
   if (size !== null) out.push(`  Size: ${size}`);
-  out.push(...answerNotes(answer));
+  out.push(...answerNotes(answer, input.force));
   return out;
 }
 

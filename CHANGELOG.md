@@ -21,7 +21,7 @@ earlier releases are described only by their generated notes.
   Each request is now a few lines: who asked and for which version, the review's outcome with the suggested next action, one line per blocker or concern finding (a cross when its question failed, `?` when it could not be confirmed) with the review model's note under it as plain text (cut to 160 characters), and a "Holds approval" line for what is not a question (identifier screen acknowledgment, BIDS validation, license lineage, name against upstream).
   The words come from one table of closed fields, never from free model text; without a terminal or with `NO_COLOR` the cross prints as `x`.
   `d` prints everything the card used to say (every reason's statement, cure and command, the decision card, the notes in full).
-  On a terminal, `n` starts the denial reason as the "Missing or wrong" list with each note, as one line of sentences to edit before Enter sends it; a piped answer is sent as piped.
+  On a terminal, `n` starts the denial reason as the "Missing or wrong" list with each note, as one line of sentences to edit before Enter sends it (only what a depositor can act on: no pointer to `d`, no text-steering finding, no finding on a question that passed); a piped answer is sent as piped.
   `--json` of `publish show` and every other command are unchanged.
 
 ## 0.10.60 - 2026-11-28
