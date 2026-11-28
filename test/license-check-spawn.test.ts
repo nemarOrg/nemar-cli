@@ -82,6 +82,11 @@ async function cli(args: string[]) {
     NEMAR_LICENSE_OSF_URL: standIn.bases.osf,
     NEMAR_LICENSE_FIGSHARE_URL: standIn.bases.figshare,
     NEMAR_LICENSE_ZENODO_URL: standIn.bases.zenodo,
+    NEMAR_LICENSE_KAGGLE_URL: standIn.bases.kaggle,
+    NEMAR_LICENSE_DATAVERSE_URL: standIn.bases.dataverse,
+    NEMAR_LICENSE_RDA_URL: standIn.bases.rda,
+    NEMAR_LICENSE_GITHUB_URL: standIn.bases.github,
+    NEMAR_LICENSE_OSF_FILES_URL: standIn.bases.osfFiles,
   };
   const proc = spawn({
     cmd: [process.execPath, "run", CLI_ENTRY, ...args],

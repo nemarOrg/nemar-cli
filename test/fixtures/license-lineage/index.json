@@ -667,5 +667,250 @@
     "status": 200,
     "file": "68-zenodo-zenodo-journal-article-6529724.json",
     "fetched_at": "2026-11-28T07:08:03Z"
+  },
+  {
+    "case": "kaggle-repository-license",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.34740%2Fkaggle%2Fds%2F12882200",
+    "url": "https://api.datacite.org/dois/10.34740%2Fkaggle%2Fds%2F12882200",
+    "status": 200,
+    "file": "69-datacite-kaggle-12882200.json",
+    "fetched_at": "2026-11-28T16:57:40Z"
+  },
+  {
+    "case": "kaggle-repository-license",
+    "registry": "kaggle",
+    "method": "GET",
+    "path": "/ds/12882200",
+    "url": "https://www.kaggle.com/ds/12882200",
+    "status": 302,
+    "file": "70-kaggle-ds-12882200.txt",
+    "fetched_at": "2026-11-28T16:57:40Z",
+    "headers": {
+      "Location": "/datasets/jemmaknig/tkrm-fatigue-multimodal-cognitive-fatigue-dataset"
+    }
+  },
+  {
+    "case": "kaggle-repository-license",
+    "registry": "kaggle",
+    "method": "GET",
+    "path": "/api/v1/datasets/view/jemmaknig/tkrm-fatigue-multimodal-cognitive-fatigue-dataset",
+    "url": "https://www.kaggle.com/api/v1/datasets/view/jemmaknig/tkrm-fatigue-multimodal-cognitive-fatigue-dataset",
+    "status": 200,
+    "file": "71-kaggle-view-12882200.json",
+    "fetched_at": "2026-11-28T16:57:41Z"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.57745%2Fhnzbv9",
+    "url": "https://api.datacite.org/dois/10.57745%2Fhnzbv9",
+    "status": 200,
+    "file": "72-datacite-rdg-hnzbv9.json",
+    "fetched_at": "2026-11-28T16:57:41Z"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "dataverse",
+    "method": "GET",
+    "path": "/entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/HNZBV9",
+    "url": "https://entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/HNZBV9",
+    "status": 200,
+    "file": "73-dataverse-rdg-hnzbv9.json",
+    "fetched_at": "2026-11-28T16:57:42Z",
+    "edited": "the dataset contact's email address (datasetContactEmail) replaced by redacted@example.org"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.57745%2Fxoaxc6",
+    "url": "https://api.datacite.org/dois/10.57745%2Fxoaxc6",
+    "status": 200,
+    "file": "74-datacite-rdg-xoaxc6.json",
+    "fetched_at": "2026-11-28T16:57:43Z"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "dataverse",
+    "method": "GET",
+    "path": "/entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/XOAXC6",
+    "url": "https://entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/XOAXC6",
+    "status": 200,
+    "file": "75-dataverse-rdg-xoaxc6.json",
+    "fetched_at": "2026-11-28T16:57:43Z",
+    "edited": "the dataset contact's email address (datasetContactEmail) replaced by redacted@example.org"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.17026%2Fdans-zym-vewk",
+    "url": "https://api.datacite.org/dois/10.17026%2Fdans-zym-vewk",
+    "status": 200,
+    "file": "76-datacite-dans-zym-vewk.json",
+    "fetched_at": "2026-11-28T16:57:44Z"
+  },
+  {
+    "case": "dataverse-repository-license",
+    "registry": "dataverse",
+    "method": "GET",
+    "path": "/lifesciences.datastations.nl/api/datasets/:persistentId/?persistentId=doi:10.17026/dans-zym-vewk",
+    "url": "https://lifesciences.datastations.nl/api/datasets/:persistentId/?persistentId=doi:10.17026/dans-zym-vewk",
+    "status": 200,
+    "file": "77-dataverse-dans-zym-vewk.json",
+    "fetched_at": "2026-11-28T16:57:47Z"
+  },
+  {
+    "case": "rda-repository-license",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.25917%2Ftvw4-am97",
+    "url": "https://api.datacite.org/dois/10.25917%2Ftvw4-am97",
+    "status": 200,
+    "file": "78-datacite-curtin-tvw4-am97.json",
+    "fetched_at": "2026-11-28T16:57:47Z"
+  },
+  {
+    "case": "rda-repository-license",
+    "registry": "rda",
+    "method": "GET",
+    "path": "/api/registry/object/4067385/rights",
+    "url": "https://researchdata.edu.au/api/registry/object/4067385/rights",
+    "status": 200,
+    "file": "79-rda-rights-4067385.json",
+    "fetched_at": "2026-11-28T16:57:48Z"
+  },
+  {
+    "case": "odc-by-spelling",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.23668%2Fpsycharchives.12527",
+    "url": "https://api.datacite.org/dois/10.23668%2Fpsycharchives.12527",
+    "status": 200,
+    "file": "80-datacite-psycharchives-12527.json",
+    "fetched_at": "2026-11-28T16:57:49Z"
+  },
+  {
+    "case": "paper-holding-data",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5281%2Fzenodo.6532325",
+    "url": "https://api.datacite.org/dois/10.5281%2Fzenodo.6532325",
+    "status": 200,
+    "file": "81-datacite-zenodo-6532325.json",
+    "fetched_at": "2026-11-28T16:57:49Z"
+  },
+  {
+    "case": "paper-holding-data",
+    "registry": "zenodo",
+    "method": "GET",
+    "path": "/records/6532325",
+    "url": "https://zenodo.org/api/records/6532325",
+    "status": 200,
+    "file": "82-zenodo-zenodo-6532325.json",
+    "fetched_at": "2026-11-28T16:57:50Z"
+  },
+  {
+    "case": "paper-holding-data",
+    "registry": "figshare",
+    "method": "GET",
+    "path": "/v2/articles/28309157",
+    "url": "https://api.figshare.com/v2/articles/28309157",
+    "status": 200,
+    "file": "83-figshare-article-28309157.json",
+    "fetched_at": "2026-11-28T16:57:51Z"
+  },
+  {
+    "case": "github-repository-license",
+    "registry": "github",
+    "method": "GET",
+    "path": "/repos/arasdar/BCI",
+    "url": "https://api.github.com/repos/arasdar/BCI",
+    "status": 200,
+    "file": "84-github-arasdar-bci.json",
+    "fetched_at": "2026-11-28T16:57:51Z"
+  },
+  {
+    "case": "github-repository-license",
+    "registry": "github",
+    "method": "GET",
+    "path": "/repos/neurotechcenter/CHO",
+    "url": "https://api.github.com/repos/neurotechcenter/CHO",
+    "status": 200,
+    "file": "85-github-neurotechcenter-cho.json",
+    "fetched_at": "2026-11-28T16:57:51Z"
+  },
+  {
+    "case": "osf-license-file",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.17605%2Fosf.io%2Fpd9rv",
+    "url": "https://api.datacite.org/dois/10.17605%2Fosf.io%2Fpd9rv",
+    "status": 404,
+    "file": "86-datacite-osf-pd9rv.json",
+    "fetched_at": "2026-11-28T16:57:52Z"
+  },
+  {
+    "case": "osf-license-file",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/pd9rv/?embed=license",
+    "url": "https://api.osf.io/v2/nodes/pd9rv/?embed=license",
+    "status": 200,
+    "file": "87-osf-osf-pd9rv.json",
+    "fetched_at": "2026-11-28T16:57:52Z"
+  },
+  {
+    "case": "osf-license-file",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/pd9rv/children/?embed=license&page[size]=50&related_counts=children",
+    "url": "https://api.osf.io/v2/nodes/pd9rv/children/?embed=license&page[size]=50&related_counts=children",
+    "status": 200,
+    "file": "88-osf-children-pd9rv.json",
+    "fetched_at": "2026-11-28T16:57:52Z"
+  },
+  {
+    "case": "osf-license-file",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/pd9rv/files/osfstorage/?page[size]=100",
+    "url": "https://api.osf.io/v2/nodes/pd9rv/files/osfstorage/?page[size]=100",
+    "status": 200,
+    "file": "89-osf-files-pd9rv.json",
+    "fetched_at": "2026-11-28T16:57:53Z"
+  },
+  {
+    "case": "osf-license-file",
+    "registry": "osffiles",
+    "method": "GET",
+    "path": "/v1/resources/pd9rv/providers/osfstorage/6393087a4cc86c00b3115a94",
+    "url": "https://files.osf.io/v1/resources/pd9rv/providers/osfstorage/6393087a4cc86c00b3115a94",
+    "status": 200,
+    "file": "90-osffiles-license-pd9rv.txt",
+    "fetched_at": "2026-11-28T16:57:55Z"
+  },
+  {
+    "case": "sciencedb-own-doi",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.57760%2Fsciencedb.34326",
+    "url": "https://api.datacite.org/dois/10.57760%2Fsciencedb.34326",
+    "status": 200,
+    "file": "91-datacite-sciencedb-34326.json",
+    "fetched_at": "2026-11-28T16:57:56Z"
+  },
+  {
+    "case": "paper-holding-data",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5281%2Fzenodo.6451900",
+    "url": "https://api.datacite.org/dois/10.5281%2Fzenodo.6451900",
+    "status": 200,
+    "file": "92-datacite-zenodo-6451900.json",
+    "fetched_at": "2026-11-28T17:06:50Z"
   }
 ]

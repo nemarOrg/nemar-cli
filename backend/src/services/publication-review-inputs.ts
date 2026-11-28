@@ -269,7 +269,7 @@ export async function previousDenialOf(
   if (previousRequestId === null) return null;
   const previous = await db
     .prepare(
-      `SELECT id, status, withdrawn_at, denied_reason FROM publication_requests
+      `SELECT id, status, withdrawn_at, denied_reason, closed_outcome FROM publication_requests
         WHERE id = ? AND dataset_id = ?`,
     )
     .bind(previousRequestId, datasetId)
@@ -278,8 +278,11 @@ export async function previousDenialOf(
       status: string;
       withdrawn_at: string | null;
       denied_reason: string | null;
+      closed_outcome: string | null;
     }>();
   if (!previous || previous.status !== "denied" || previous.withdrawn_at !== null) return null;
+  // A request closed for license evidence (migration 0165) was not denied: no previous denial.
+  if (previous.closed_outcome !== null) return null;
   // `json_valid` guards `json_extract`, which throws on an audit payload that is not JSON.
   const agent = await db
     .prepare(

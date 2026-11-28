@@ -274,3 +274,81 @@ On 0.10.58, 40 queue requests were reviewed and every finding and source an inde
 On 0.10.59 the 15 candidates were reviewed again: every agreed code was `readme_missing_or_stub` on a converter template README, and its mail sentence is true of each.
 The cap counts shadow agreements too, per UTC day; a request over it waits with "Recommended: deny" for a person.
 To pause, the owner sets the mode back to `shadow` and releases.
+
+## Amendment 2026-11-28 (owner, support ticket #280): repository licenses and papers that hold the data
+
+A depositor reported twelve datasets whose lineage did not read a license their upstream states.
+The owner's rule stands: anything the resolver cannot determine is `unresolved` (an administrator's decision, no mail), nothing is guessed, and a failed read never moves an outcome toward permission.
+Decision 7's lineage becomes resolver `license-lineage/7` (DOI cache key `doi4:`); every rule below was measured on the ticket's datasets with one live read of each registry (fixtures 69 to 92 in `test/fixtures/license-lineage/`).
+
+- **A DataCite Dataset with no rights is completed from its repository**, as OpenNeuro and PhysioNet already were:
+  - Kaggle (`10.34740/kaggle/ds/<id>`): `/ds/<id>` redirects to the dataset, and Kaggle's API gives its license name (nm000543: "Attribution 4.0 International (CC BY 4.0)").
+    "Other (specified in description)" points at text NEMAR does not read and is `unresolved`;
+    so is a database license whose contents are not licensed ("Database: Open Database, Contents: © Original Authors") or any name carrying a copyright notice.
+    Only ODbL with the Database Contents License on the contents is read, as ODbL.
+  - Dataverse installations, followed only from a DataCite landing page on a listed host (Recherche Data Gouv, the DANS Data Stations, DataverseNL, Harvard Dataverse; `DATAVERSE_HOSTS`): the latest version's license name and URI (nm000704 and nm000749: etalab 2.0; nm000819: CC0 1.0).
+    Custom terms of use with no license, or a restricted file, are `unresolved`.
+  - Curtin University (`10.25917`) registers Research Data Australia (RDA) as the landing page, and Curtin's own repository has no public API; RDA's record of the licence (`/api/registry/object/<id>/rights`) is read (nm000926: `CC-BY`, no version, which binds no version).
+  A repository that states no license leaves the DataCite record as before (a Dataset with none, `needs_permission`); one that cannot be read leaves the source `unresolved`, never the empty-rights record.
+- **A GitHub repository URL in SourceDatasets is a source**, read for the license GitHub detects (`license.spdx_id`), and only a data license counts: the Creative Commons family, CC0, the Open Data Commons family and Etalab 2.0.
+  A code license (MIT, BSD, Apache, GPL, the Unlicense) licenses the repository's code and is not shown to be the data's, so it is `unresolved`, the license still shown; nm001046's `neurotechcenter/CHO` is MIT and is `unresolved`.
+  A repository with no detected license (nm001045's `arasdar/BCI`) or one GitHub cannot name (`NOASSERTION`) is `unresolved`, and so is a rate-limited or failed read.
+  These resolvers are not in `OWN_RECORD_RESOLVERS`, so they never make a request eligible for the bulk upstream acknowledgment.
+- **An OSF project whose license is Other** is read from the one license file (`license`, `licence` or `copying`, bare or `.txt`/`.md`, at most 64 KiB) in its OSF Storage root.
+  Narrow on purpose: the file's license is recognized only from an exact Creative Commons legal-code title, a Creative Commons or Open Data Commons URL with its version, or a data license's SPDX id, and every such statement must agree (nm000714's license.txt is the CC BY-NC 4.0 legal code).
+  A file holding a legal code (its title found) must be the official text, whole and unedited, whitespace aside: its SHA-256 must equal that of the text vendored in `scripts/ci/license-texts/` (#2508), kept in `shared/` as digests only (`LEGAL_CODE_DIGESTS`) so the Worker bundles no legal text; a clause edited, added or removed anywhere makes it unknown. (The word-level comparison with the web-copy list was not shared into `shared/`, since it needs the texts themselves in the Worker.)
+  Any other file, with the license's own name removed, must carry no carve-out or restriction ("not for commercial use", "except ...", "all rights reserved", "no derivatives", "only ..."): a person reads it.
+  A file that states none, or two, or adds such text, is `unresolved`, as is a file that cannot be read or is larger than 64 KiB (the cap holds while reading, with or without a Content-Length); a project with no license file stays as before (`other`).
+- **ODC-By and the Etalab Open Licence 2.0 are recognized**: `ODC-By v1.0` and the Open Data Commons URLs with a hyphenated version (nm001048), and `etalab-2.0` in its SPDX id, French and English names and SPDX or Etalab URL.
+  Etalab 2.0's only condition is attribution (the source and the date of its last update), and its own compatibility article names CC BY 2.0 and later and ODC-By as compatible; it is read in the attribution class, as `permissive-attribution`: compatible with any target, the duty to credit persisting.
+  Licence Ouverte 1.0, and a name with no version, stay unrecognized.
+  An SPDX license-list URL reads as its identifier, and a COAR access-rights entry (Science Data Bank's `open access`) is an access statement, not a license.
+- **A paper-typed record whose files are data is a dataset under its license**, superseding the 2026-11-27 rule that it stays a publication.
+  A Zenodo record Zenodo types as a publication, or a figshare journal contribution, is read three ways from its files (`paperContents`):
+  - data, when files of a recognized data format (`PAPER_DATA_EXTENSIONS`: recordings such as `.mat`, `.edf`, `.bdf`, `.set`/`.fdt`, `.vhdr`/`.eeg`, `.fif`, `.snirf`, `.nirs`, `.nwb`, `.h5`/`.hdf5`, and `.csv`/`.tsv`) hold at least 90% of its bytes and at least 1 MiB, every size known (nm000568's two journal articles of 35 and 14 `.mat` files): a dataset under its license;
+  - undetermined, when that is not so and files of `DATA_FILE_EXTENSIONS` hold at least half its bytes, or a size is not given beside such a file. Archives (`.zip`, `.tar`, `.gz`, `.7z`, ...) may hold anything, figures or a paper's sources included, and generic formats (`.json`, `.xlsx`, ...) do not show what they hold, so they never count as data: the record's license is shown, but the source is `unresolved` and an administrator decides, never a dataset and never a publication (nm000661's one 822 MB zip and nm001028's `Data.zip` are `unresolved`);
+  - a publication otherwise: a record of its PDF, figures and documents, with data-like files a minority, and any other type (software, a poster).
+  Such a record read as data is never an own-record public upstream for the bulk acknowledgment (`lineageEligibility` skips a source with `registry_files`).
+  The repository's record is now read with the lineage's retries, and a failed read is `unresolved`: whether the record holds the data is then not known.
+- **A DOI equal to the dataset's DatasetDOI is dropped only when that DOI is NEMAR's own** (`10.82901`), from every input: SourceDatasets, the related identifiers, the attestation and the README.
+  nm000337 gives ScienceDB's `10.57760/sciencedb.34326` as both, so its only source was dropped as the dataset's own DOI and the lineage read `no_upstream_declared`; another registrant's DatasetDOI is the upstream's DOI copied, so it stays a source wherever it is named.
+
+## Amendment 2026-11-28 (owner): license evidence before the request
+
+The license permission amendment of 2026-11-25 let a request be created and then wait, or be denied, for license evidence that was missing all along.
+The owner reverses the order: a depositor sends the evidence first, and requests publication once it is recorded.
+Decision 7's outcomes and what a permission covers are unchanged.
+
+- **The request is refused, and nothing is written.**
+  When a depositor requests publication (`POST /datasets/:id/publish/request`), the Worker computes the dataset's license lineage (`services/license-evidence.ts`) over the inputs a review is served: `dataset_description.json` and the README at `main`, D1's copy of `.nemar/metadata.json` and the attestation's upstream source, by the one resolver with its timeouts, retries and fetch budget, under a 20-second deadline.
+  When the outcome is one the depositor can act on (`DEPOSITOR_NOTICE_OUTCOMES`: `needs_permission`, `share_alike_mismatch`, `redistribution_prohibited`, `source_is_publication`) and no recorded permission of the dataset covers that basis, the request is refused with 422 `license_evidence_needed`: no row, no review, no screen, no mail.
+  The refusal carries the outcome's sentence (`LINEAGE_PERMISSION_REQUEST`): what to send, from whom (the original authors; for `redistribution_prohibited` the repository), to support@nemar.org quoting the dataset id, and "Once an administrator has recorded it (you will get a reply on the ticket), request publication again"; for `source_is_publication` also to name the dataset in `SourceDatasets` instead.
+  `nemar dataset publish request` prints it and exits 2 (`LICENSE_EVIDENCE_EXIT_CODE`, the code `nemar dataset license-check` uses for a lineage that needs action).
+  `unresolved`, a lineage that cannot be computed in time, a repository read that fails and any other fault let the request through as before: an administrator decides, and a failure never refuses.
+  The datasets the review does not apply to (OpenNeuro mirrors, exemplars) are not asked.
+- **Evidence is recorded with no request open.**
+  `nemar admin dataset publish license-permission` records against the dataset's open request as before; with none open it records against the dataset, with the basis computed on demand by the same function, so the basis is the one the next request's review is served.
+  The row's `request_id` is the dataset's latest request id, or 0 when it has none, so it covers the next request (a larger id) and never reaches back.
+  The owner is mailed that the evidence was recorded and to request publication again; no administrators' mail is due.
+  Every other refusal stays; three are added for this path (`dataset_not_found`, `lineage_unavailable`, `no_evidence_needed`).
+  Migration 0165 replaces the permissions' unique index with one over the dataset, the request, the outcome, the target license and the sources, so two datasets with no request do not collide and two applies of the same permission still write one row.
+- **A request already open is closed by its review.**
+  After a first run's result is stored, a request still waiting on the reviewed commit, whose served lineage (the basis the Worker stored, never the report a model wrote) is a `DEPOSITOR_NOTICE_OUTCOMES` outcome that no permission covers, is closed: `status = 'denied'` with `closed_outcome = 'license_evidence_needed'` (migration 0165), as the nemarAdmin service account, through the shared deny path, with a `publication_closed_license_evidence` audit row in the same batch.
+  It is not a quality denial: `auto_denied` stays 0 and the review's `auto_deny_state` stays `none`, so it never counts toward the daily cap or the dataset's two automatic denials.
+  The close runs before the automatic denial's step, so a closed request never starts a confirming run.
+  The requester is mailed the outcome's sentence once, with the close; the notice row records what became of the mail.
+  An administrator restores it like a denial (`restore` clears `closed_outcome`); a recorded permission that covers the basis prevents the close.
+  `nemar admin dataset publish show` (which now also reads a newest request closed this way), the decision card (next action: record the license permission) and `nemar dataset publish status` say "closed: license evidence needed".
+- Requests that are open and were reviewed before this change are closed only when they are reviewed again; nothing sweeps them.
+- **The owner's switch.**
+  `LICENSE_EVIDENCE_GATE`, exactly the word `on`, turns on the request-time refusal and the review's close together; unset or any other value turns both off, and requests go through and stay open as before.
+  It is `on` in production `[vars]` only, set by this amendment; `backend/test/license-evidence-switch-flag.test.ts` fails a change that sets it anywhere else or to another value.
+  The owner pauses the flow by removing the line or changing it, and releasing; no code change is needed.
+  Recording evidence and showing a request already closed are not switched.
+- **An `unresolved` co-source does not count against a permission** (`coverageSourcesOf`, `shared/license-permission.ts`, the one rule the gate, the close and the recording read).
+  Unless the basis outcome is itself `unresolved`, a permission must name every source behind the outcome except those whose own outcome is `unresolved`, and it is recorded naming only those; a registry that fails on a co-source never makes a covered request refused or closed.
+- **An open request with no reviewed lineage** (blocked, or waiting for its first review) takes the evidence against the dataset, with the basis computed now, and its review is then covered.
+- **A closed request is not a denial.**
+  The next request does not link to it as the denial it answers (`previous_request_id`), its review is told of no previous denial, the status names no author of a denial, and `nemar dataset publish request` asks for no resubmission note.
+- **The close cannot outrun a permission.**
+  The close's guarded write also requires that no permission of the dataset was recorded after the coverage was read, in the same statement, so a permission recorded in between prevents the close (it fails open).
