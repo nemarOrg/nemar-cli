@@ -62,6 +62,15 @@ const PLACEHOLDER_AUTHOR =
 const ETHICS_IN_README =
   /\b(ethic(s|al)?\s+(approval|committee|board|review|statement|clearance|exemption)|IRB|REB|HREC|institutional\s+review\s+board|informed\s+consent|research\s+ethics)\b/i;
 
+/**
+ * Does this README text state an ethics approval, by {@link ETHICS_IN_README}? One regex for two
+ * callers: the submission gate below and the metadata checker's `metadata.ethics_statement`
+ * (`shared/metadata-quality/`), which reports it as pattern evidence, never as an approval.
+ */
+export function readmeStatesEthics(text: string): boolean {
+  return ETHICS_IN_README.test(text);
+}
+
 /** Which submission this is, which changes what the Authors rule demands. */
 export interface SubmissionMinimumsOptions {
   /**
@@ -263,7 +272,7 @@ function evaluateMinimums(
     reasons.push(fixed("authors_missing"));
   }
 
-  const ethicsInReadme = readme !== null && ETHICS_IN_README.test(readme);
+  const ethicsInReadme = readme !== null && readmeStatesEthics(readme);
   if (!listsEthicsApproval(desc) && !ethicsInReadme) {
     reasons.push(fixed("ethics_statement_missing"));
   }
