@@ -436,6 +436,22 @@ describe("the dataset rule", () => {
     expect(await field("n/a")).toBe("placeholder");
     expect(await field(12)).toBe("placeholder");
     expect(await field({ board: "x" })).toBe("placeholder");
+    // Negations state no approval, as a string or a list, whatever the case, spaces or punctuation.
+    for (const v of [
+      "none",
+      " None. ",
+      "not applicable",
+      "Not Applicable",
+      "unknown",
+      "-",
+      "n.a.",
+    ]) {
+      expect(await field(v), JSON.stringify(v)).toBe("placeholder");
+      expect(await field([v]), JSON.stringify([v])).toBe("placeholder");
+    }
+    expect(await field(["none", "not applicable"])).toBe("placeholder");
+    expect(await field(["none", "Board 1"])).toBe("present");
+    expect(await field("Approved; no adverse events")).toBe("present");
     const bad = await check({ ...eeg(6), "dataset_description.json": "{" });
     expect(item(bad, "ethics_approval_field")).toMatchObject({
       state: "unknown",

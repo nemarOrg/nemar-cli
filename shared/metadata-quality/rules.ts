@@ -29,7 +29,7 @@ import {
   columnOf,
 } from "./facts";
 import { LEGACY_STANDARD_LABELS_LOWER } from "./legacy-standard-labels";
-import { classifyKey, isPlaceholderCell, isPlaceholderValue } from "./placeholders";
+import { classifyKey, isEthicsPlaceholder, isPlaceholderCell } from "./placeholders";
 import type { ItemCounts, MeasuredValue, MetadataItemResult, RecordingClass } from "./types";
 
 /** Fewer participants than this and a participant element is withheld (ADR 0146's small-cell rule). */
@@ -246,10 +246,10 @@ function readmeClass(facts: CheckerFacts): Classified {
 const readme: ElementRule = (element, facts) => aggregate(element.id, [readmeClass(facts)], true);
 
 /**
- * `EthicsApprovals`: a listed non-placeholder approval is present, and so is a non-placeholder string
+ * `EthicsApprovals`: a listed approval is present, and so is a string
  * (BIDS asks for a list, but "Approved by IRB 2020-01" still states an approval); a key holding only
- * placeholders, or a value of another shape (a number, an object), is a placeholder; a missing key or
- * file is absent.
+ * placeholders or negations ("none", "not applicable", `isEthicsPlaceholder`), or a value of another
+ * shape (a number, an object), is a placeholder; a missing key or file is absent.
  */
 const ethicsApprovalField: ElementRule = (element, facts) => {
   const d = facts.description;
@@ -261,7 +261,7 @@ const ethicsApprovalField: ElementRule = (element, facts) => {
     const value = d.value.EthicsApprovals;
     const listed = describesEthicsApproval(JSON.stringify({ EthicsApprovals: value }));
     const stated = listed || typeof value === "string";
-    c = { cls: stated && !isPlaceholderValue(value) ? "present" : "placeholder" };
+    c = { cls: stated && !isEthicsPlaceholder(value) ? "present" : "placeholder" };
   }
   return aggregate(element.id, [c], true);
 };
