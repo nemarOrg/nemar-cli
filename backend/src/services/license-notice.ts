@@ -1,19 +1,27 @@
 /**
- * The depositor's license notice (ADR 0139, decision 7, amendment of 2026-11-25; epic #2182, card
- * B6): after a first run's result is stored, once per request and outcome, through the dev mail
- * fence. Apart from `license-permission.ts` so that the review's view, which reads permissions,
- * never imports the mail code.
+ * The depositor's license notice (ADR 0139, decision 7, amendments of 2026-11-25 and 2026-11-28;
+ * epic #2182, card B6): after a first run's result is stored, a request whose lineage needs the
+ * depositor's evidence, which no recorded permission covers, is closed as `license_evidence_needed`
+ * and the requester mailed once, through the dev mail fence; and after a permission is recorded,
+ * the mails that follow. Apart from `license-permission.ts` so that the review's view, which reads
+ * permissions, never imports the mail code.
  */
 
 import { LICENSE_EVIDENCE_ADDRESS } from "../../../shared/license-lineage.js";
 import {
+  DATASET_OWN_FILE_IDS,
+  LICENSE_EVIDENCE_NEEDED,
   type LicenseNoticeMailState,
   type ReadyMailOutcome,
   type RecordedMail,
   isActionRequiredOutcome,
   isDepositorNoticeOutcome,
+  licensePermissionRequest,
+  licenseRecordedNotice,
+  parsePermissionBasis,
 } from "../../../shared/license-permission.js";
 import { READY_TO_APPROVE_HEADLINE } from "../../../shared/publication-auto-deny.js";
+import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import {
   DevEmailFenceError,
@@ -23,9 +31,11 @@ import {
 } from "./email.js";
 import { isNonProductionEnv } from "./environment.js";
 import { mailPublicationRequest, screenEmailSection } from "./identifier-screen.js";
-import { licenseNoticeLines, permissionFactOf } from "./license-permission.js";
+import { coveringPermission } from "./license-permission.js";
+import { SERVICE_ACCOUNT_USERNAME } from "./publication-auto-deny.js";
+import { denyPublicationRequest } from "./publication-deny.js";
 import { errorWords } from "./publication-review-log.js";
-import { readReview, rowViewOf } from "./publication-review-rows.js";
+import { readReview, screenedHeadSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection } from "./publication-review-view.js";
 
 export type LicenseNoticeOutcome =
@@ -34,45 +44,63 @@ export type LicenseNoticeOutcome =
   | "unresolved_not_mailed"
   | "not_waiting"
   | "covered"
-  | "already_sent"
+  | "not_closed"
+  | "no_service_account"
   | LicenseNoticeMailState;
 
+/** The audit action of a request closed for license evidence, written with the close. */
+export const LICENSE_EVIDENCE_CLOSE_AUDIT_ACTION = "publication_closed_license_evidence";
+
 /**
- * After a review's result is stored: when a first run reported a lineage the depositor can act on
+ * After a review's result is stored (ADR 0139, decision 7, amendments of 2026-11-27 and
+ * 2026-11-28): when a first run was served a lineage the depositor can act on
  * ({@link isDepositorNoticeOutcome}: every outcome that needs action except `unresolved`, which is
- * NEMAR's failure to read a registry and is not mailed; ADR 0139 decision 7, amendment of
- * 2026-11-27), and its request is still waiting for its decision and is not covered by a recorded
- * permission, mail the requester the message once for the request and that outcome. The notice row is claimed before the
- * send, so a repeat sends nothing; what became of the mail is recorded on it. Never throws: a fault
- * is logged with ids and an error class only, and the mail it would have sent is not retried.
+ * NEMAR's failure to read a registry and is neither closed nor mailed), its request is still
+ * waiting for its decision on the reviewed commit, and no recorded permission covers that lineage,
+ * the request is CLOSED as `license_evidence_needed` and the requester is mailed the outcome's
+ * message once, for that close.
+ *
+ * Only the deterministic lineage fact decides: the basis the Worker itself stored when it served
+ * the review its inputs (`publication_reviews.lineage_basis`), never the report, which a model
+ * wrote. The close is the shared deny path (`denyPublicationRequest`) as the nemarAdmin service
+ * account, with `closed_outcome = 'license_evidence_needed'` and `auto_denied` left 0, and its audit
+ * row in the same batch: not a quality denial, never counted toward the automatic denial's cap or
+ * the dataset's two automatic denials, and restorable like a denial. The notice row is recorded with
+ * the mail, so what became of the one mail is on record. Never throws: a fault is logged with ids
+ * and an error class only, and the mail it would have sent is not retried.
  */
 export async function licenseNoticeAfterStore(
   env: Bindings,
   reviewId: number,
 ): Promise<LicenseNoticeOutcome> {
   try {
-    return await notice(env, reviewId);
+    return await closeForEvidence(env, reviewId);
   } catch (err) {
-    console.error(`[license-notice] review ${reviewId}: not sent (${errorWords(err)})`);
+    console.error(`[license-notice] review ${reviewId}: not closed (${errorWords(err)})`);
     return "failed";
   }
 }
 
-async function notice(env: Bindings, reviewId: number): Promise<LicenseNoticeOutcome> {
+async function closeForEvidence(env: Bindings, reviewId: number): Promise<LicenseNoticeOutcome> {
   const db = env.DB;
   const row = await readReview(db, reviewId);
   if (!row || row.confirmOf !== null) return "no_row";
-  const view = rowViewOf(row, Date.now());
-  const report = view.kind === "reported" ? view.report : null;
-  const outcome = report?.evidence.lineage?.outcome ?? null;
-  if (report === null || !isActionRequiredOutcome(outcome)) return "not_needed";
+  const basis = parsePermissionBasis(row.lineageBasis);
+  const outcome = basis?.outcome ?? null;
+  if (basis === null || !isActionRequiredOutcome(outcome)) return "not_needed";
   if (!isDepositorNoticeOutcome(outcome)) {
-    // `unresolved` is NEMAR's failure to read a registry, not the depositor's to fix: no mail.
-    // The administrators still see the outcome on the review card and in publish show.
+    // `unresolved` is NEMAR's failure to read a registry, not the depositor's to fix: no close and
+    // no mail. The administrators still see the outcome on the review card and in publish show.
     console.log(
       `[license-notice] review ${reviewId}: lineage ${outcome}, no depositor mail (NEMAR could not read an upstream record)`,
     );
     return "unresolved_not_mailed";
+  }
+  if (
+    basis.sources.length === 0 ||
+    basis.sources.some((s) => DATASET_OWN_FILE_IDS.includes(s.id))
+  ) {
+    return "not_needed";
   }
   const request = await db
     .prepare("SELECT id, dataset_id, status, requested_by FROM publication_requests WHERE id = ?")
@@ -81,16 +109,73 @@ async function notice(env: Bindings, reviewId: number): Promise<LicenseNoticeOut
   if (!request || request.dataset_id !== row.datasetId || request.status !== "requested") {
     return "not_waiting";
   }
-  if ((await permissionFactOf(db, request, row, report)) !== null) return "covered";
+  if ((await coveringPermission(db, request.dataset_id, request.id, basis)) !== null) {
+    return "covered";
+  }
+  const service = await db
+    .prepare("SELECT id FROM users WHERE username = ? AND deleted_at IS NULL")
+    .bind(SERVICE_ACCOUNT_USERNAME)
+    .first<{ id: number }>();
+  if (!service) {
+    // Nobody to close as: a configuration fault, which leaves the request to a person.
+    console.error(
+      `[license-notice] review ${reviewId}: the service account is missing; not closed`,
+    );
+    return "no_service_account";
+  }
 
-  const claimed = await db
+  const message = licensePermissionRequest(row.datasetId, outcome, basis);
+  const [userId, action, resourceType, resourceId, details] = auditLogParams({
+    userId: service.id,
+    action: LICENSE_EVIDENCE_CLOSE_AUDIT_ACTION,
+    resourceType: "dataset",
+    resourceId: row.datasetId,
+    // Ids and closed words only.
+    details: JSON.stringify({
+      request_id: request.id,
+      review_id: row.id,
+      head: row.headSha,
+      outcome,
+      target_license: basis.target_license,
+      source_ids: basis.sources.map((s) => s.id),
+    }),
+  });
+  const closed = await denyPublicationRequest(db, {
+    datasetId: row.datasetId,
+    requestId: request.id,
+    deniedBy: service.id,
+    reason: message,
+    set: `closed_outcome = '${LICENSE_EVIDENCE_NEEDED}'`,
+    // Still waiting, on the reviewed commit and release kind: a request that moved since the
+    // review was served is not closed on a lineage of another commit.
+    guard: {
+      sql: `status = 'requested' AND anonymous = ? AND ${screenedHeadSql("publication_requests")} = ?`,
+      binds: [row.anonymous ? 1 : 0, row.headSha],
+    },
+    after: () => [
+      db
+        .prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL)
+        .bind(userId, action, resourceType, resourceId, details),
+    ],
+  });
+  if (closed.kind !== "denied") {
+    console.log(`[license-notice] review ${reviewId}: request ${request.id} not closed (it moved)`);
+    return "not_closed";
+  }
+  console.log(
+    `[license-notice] review ${reviewId}: request ${request.id} closed (${LICENSE_EVIDENCE_NEEDED}, ${outcome})`,
+  );
+
+  // One mail per close: only the write that closed the request reaches here. The notice row says
+  // what became of it (a request restored and closed again replaces its row).
+  await db
     .prepare(
       `INSERT INTO license_permission_notices (request_id, outcome, review_id) VALUES (?, ?, ?)
-       ON CONFLICT (request_id, outcome) DO NOTHING`,
+       ON CONFLICT (request_id, outcome) DO UPDATE
+         SET review_id = excluded.review_id, mail_state = NULL, created_at = datetime('now')`,
     )
     .bind(request.id, outcome, row.id)
     .run();
-  if ((claimed.meta.changes ?? 0) !== 1) return "already_sent";
 
   let state: LicenseNoticeMailState = "failed";
   try {
@@ -111,7 +196,7 @@ async function notice(env: Bindings, reviewId: number): Promise<LicenseNoticeOut
           user.email,
           user.username,
           row.datasetId,
-          licenseNoticeLines(row.datasetId, row, report),
+          [message],
           env.RESEND_API_KEY ?? "",
           fromEmail,
           reply,
@@ -215,6 +300,7 @@ export async function afterPermissionRecorded(
           request.email,
           request.username,
           request.dataset_id,
+          licenseRecordedNotice(request.dataset_id, true),
           env.RESEND_API_KEY ?? "",
           fromEmail,
           isNonProductionEnv(env) ? replyTo : LICENSE_EVIDENCE_ADDRESS,
@@ -240,4 +326,54 @@ export async function afterPermissionRecorded(
     );
   }
   return { administrators, depositor };
+}
+
+/**
+ * What a permission recorded with no open request sends (the send-first flow, ADR 0139 decision 7,
+ * amendment of 2026-11-28): no administrators' mail, as there is no request to approve, and the
+ * dataset's owner, who requests publication, is told the evidence was recorded and to request
+ * again, in one fixed sentence, through the delivery fence. Never throws.
+ */
+export async function afterPermissionRecordedForDataset(
+  env: Bindings,
+  datasetId: string,
+): Promise<RecordedMail> {
+  let depositor: LicenseNoticeMailState = "failed";
+  try {
+    const owner = await env.DB.prepare(
+      `SELECT u.email, u.username FROM datasets d
+         JOIN users u ON u.id = d.owner_user_id AND u.deleted_at IS NULL AND u.email IS NOT NULL
+        WHERE d.dataset_id = ?`,
+    )
+      .bind(datasetId)
+      .first<{ email: string; username: string }>();
+    if (!owner) {
+      depositor = "no_recipient";
+      console.warn(`[license-permission] ${datasetId}: the owner has no address to mail`);
+    } else {
+      const { fromEmail, replyTo, isDev } = resolveEmailConfig(env);
+      try {
+        await sendLicenseRecordedEmail(
+          owner.email,
+          owner.username,
+          datasetId,
+          licenseRecordedNotice(datasetId, false),
+          env.RESEND_API_KEY ?? "",
+          fromEmail,
+          isNonProductionEnv(env) ? replyTo : LICENSE_EVIDENCE_ADDRESS,
+          isDev,
+          env,
+        );
+        depositor = "sent";
+      } catch (err) {
+        depositor = err instanceof DevEmailFenceError ? "fenced" : "failed";
+        console.error(
+          `[license-permission] ${datasetId}: depositor mail not sent (${errorWords(err)})`,
+        );
+      }
+    }
+  } catch (err) {
+    console.error(`[license-permission] ${datasetId}: mail step failed (${errorWords(err)})`);
+  }
+  return { administrators: "not_ready", depositor };
 }

@@ -501,7 +501,14 @@ describe("the request route checks the minimums while CI is pending", () => {
     readmeMode = "forbidden";
     const { body } = await requestPublication();
     expect(body.block_reason).toBe("bids_validation_pending");
-    expect(contentReads).toEqual(["dataset_description.json"]);
+    // The license lineage reads first (ADR 0139 decision 7, amendment of 2026-11-28): the
+    // description, then the README, whose refusal ends the lineage's reads (and lets the request
+    // through). The minimums then read the description alone.
+    expect(contentReads).toEqual([
+      "dataset_description.json",
+      "README.md",
+      "dataset_description.json",
+    ]);
   });
 
   test("when the description lists no approval, the README candidates are tried in order", async () => {
@@ -509,14 +516,10 @@ describe("the request route checks the minimums while CI is pending", () => {
     readmeMode = "missing";
     await requestPublication();
     // The order of the one shared list (ADR 0102, shared/readme-candidates.ts),
-    // which the publication review reads too: `.rst` comes before `.txt`.
-    expect(contentReads).toEqual([
-      "dataset_description.json",
-      "README.md",
-      "README",
-      "README.rst",
-      "README.txt",
-    ]);
+    // which the publication review reads too: `.rst` comes before `.txt`. The license lineage
+    // reads the same files first (ADR 0139 decision 7, amendment of 2026-11-28), then the minimums.
+    const reads = ["dataset_description.json", "README.md", "README", "README.rst", "README.txt"];
+    expect(contentReads).toEqual([...reads, ...reads]);
   });
 
   test("re-requesting while CI runs keeps the minimums verdict instead of erasing it", async () => {

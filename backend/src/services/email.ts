@@ -18,7 +18,6 @@ import {
   LICENSE_RECORDED_HEADLINE,
   licenseNoticeOpening,
   licenseNoticeSubject,
-  licenseRecordedNotice,
   licenseRecordedSubject,
 } from "../../../shared/license-permission.js";
 import {
@@ -2719,12 +2718,14 @@ export async function sendLicenseNoticeEmail(
 
 /**
  * Tell a depositor that an administrator recorded their license evidence (card B6). One fixed
- * sentence and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
+ * sentence (`licenseRecordedNotice`: the review continues, or request again when no request was
+ * open) and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
  */
 export async function sendLicenseRecordedEmail(
   to: string,
   username: string,
   datasetId: string,
+  sentence: string,
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2743,7 +2744,7 @@ export async function sendLicenseRecordedEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseRecordedNotice(datasetId))}</p>
+  <p>${escapeHtml(sentence)}</p>
 
   <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
   <p style="color: #999; font-size: 12px;">

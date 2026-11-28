@@ -118,16 +118,15 @@ async function verify(c: WebhookContext, route: string): Promise<Verified | Resp
 }
 
 /**
- * After a result is stored: the automatic denial's step (ADR 0139), then the depositor's license
- * notice (card B6), which reads the request's status after that step, so a request the step denied
- * is not told that its review will continue. The notice never throws.
+ * After a result is stored: first the license evidence step (ADR 0139, decision 7, amendment of
+ * 2026-11-28), which closes a waiting request whose lineage needs evidence that no permission
+ * covers, from the lineage fact alone; then the automatic denial's step (ADR 0139), which reads the
+ * request's status after it, so a request closed for license evidence never starts a confirming run
+ * and is never denied for quality as well. The license step never throws.
  */
 async function afterReviewStored(env: Bindings, reviewId: number): Promise<void> {
-  try {
-    await afterPublicationReviewStored(env, reviewId);
-  } finally {
-    await licenseNoticeAfterStore(env, reviewId);
-  }
+  await licenseNoticeAfterStore(env, reviewId);
+  await afterPublicationReviewStored(env, reviewId);
 }
 
 export function registerPublicationReviewRoutes(webhooks: WebhookRouter): void {

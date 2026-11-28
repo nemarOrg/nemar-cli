@@ -56,6 +56,10 @@ import {
   sourceLabelOf,
 } from "../../../shared/license-lineage.js";
 import {
+  LICENSE_EVIDENCE_CLOSED_LINE,
+  LICENSE_EVIDENCE_NEEDED,
+} from "../../../shared/license-permission.js";
+import {
   NAME_UPSTREAM_RESULTS,
   type NameUpstreamResult,
   declaredSourceTitles,
@@ -634,7 +638,7 @@ export const ACTION_SENTENCE: Record<DecisionAction, string> = {
   review_again:
     "Review the request again: the upstream data's license resolves now, and the review read it unresolved.",
   record_license_permission:
-    "Record the license permission when the evidence from the original authors arrives at support; until then the request waits.",
+    "Record the license permission when the evidence from the original authors arrives at support; a request still open then continues, and a closed one is requested again by the depositor.",
   ask_depositor: "Ask the depositor to fix what the reasons name: only the depositor can cure it.",
   administrator_reads:
     "Read the review and the dataset and decide: no rule settles what the reasons leave open, and the depositor cannot cure it alone.",
@@ -768,6 +772,9 @@ export function nextActionOf(
     unresolved: boolean;
   } & GateFacts,
 ): DecisionAction {
+  // Closed for license evidence (ADR 0139, decision 7, amendment of 2026-11-28): nothing but the
+  // evidence moves it, so the administrator's next act is to record it when it arrives.
+  if (d.closed_outcome === LICENSE_EVIDENCE_NEEDED) return "record_license_permission";
   const codes = new Set(d.reasons.map((r) => r.code));
   const any = (list: readonly ReasonCode[]) => list.some((c) => codes.has(c));
   if (
@@ -1140,6 +1147,9 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
     },
     upstream_name: upstreamNameOf(input),
     auto_deny: autoDenyOf(input.autoDenyState, input.autoDenyCodes ?? null),
+    ...(detail.closed_outcome === LICENSE_EVIDENCE_NEEDED
+      ? { closed: { outcome: LICENSE_EVIDENCE_NEEDED, line: LICENSE_EVIDENCE_CLOSED_LINE } }
+      : {}),
     next_action: next,
   };
 }

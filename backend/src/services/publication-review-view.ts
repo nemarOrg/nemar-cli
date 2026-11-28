@@ -63,7 +63,10 @@ import type {
   ReasonView,
 } from "../../../shared/contract/publication-review-admin.js";
 import { type ScreenGate, screenGate } from "../../../shared/identifier-screen-report.js";
-import { licensePermissionRecordedLine } from "../../../shared/license-permission.js";
+import {
+  LICENSE_EVIDENCE_NEEDED,
+  licensePermissionRecordedLine,
+} from "../../../shared/license-permission.js";
 import { isOneOf } from "../../../shared/pr-review.js";
 import {
   AUTO_DENY_STATES,
@@ -917,10 +920,27 @@ export async function publicationReviewDetail(
   env: Bindings,
   datasetId: string,
   nowMs: number = Date.now(),
+  o: { closed?: boolean } = {},
 ): Promise<PublicationReviewDetail | null> {
-  const active = await env.DB.prepare(`SELECT id ${ACTIVE_REQUEST_TAIL_SQL}`)
+  let active = await env.DB.prepare(`SELECT id ${ACTIVE_REQUEST_TAIL_SQL}`)
     .bind(datasetId)
     .first<{ id: number }>();
+  // `show` asks for the dataset's newest request when it was closed for license evidence (ADR 0139,
+  // decision 7, amendment of 2026-11-28) and none is active, so the administrator reads why. The
+  // approval's own read never asks: a closed request is not one to approve.
+  let closedOutcome: string | null = null;
+  if (!active && o.closed === true) {
+    const newest = await env.DB.prepare(
+      `SELECT id, closed_outcome FROM publication_requests WHERE dataset_id = ?
+        ORDER BY requested_at DESC, id DESC LIMIT 1`,
+    )
+      .bind(datasetId)
+      .first<{ id: number; closed_outcome: string | null }>();
+    if (newest && newest.closed_outcome === LICENSE_EVIDENCE_NEEDED) {
+      active = { id: Number(newest.id) };
+      closedOutcome = LICENSE_EVIDENCE_NEEDED;
+    }
+  }
   if (!active) return null;
   const ctx = await readReviewContext(env, active.id);
   if (!ctx) return null;
@@ -940,6 +960,8 @@ export async function publicationReviewDetail(
     dataset_id: ctx.request.dataset_id,
     request_id: ctx.request.id,
     request_status: ctx.request.status,
+    // Only on a request closed for license evidence, shown when no request is active.
+    ...(closedOutcome === null ? {} : { closed_outcome: closedOutcome }),
     anonymous: ctx.request.anonymous === 1,
     // The same reading of the screen the list row carries (`screenView`), so the two cannot say
     // different things about one request.
