@@ -917,6 +917,7 @@
     "test/publication-review-callback-token.test.ts": 67,
     "test/publication-review-contract.test.ts": 3424,
     "test/publication-review-copy-parity.test.ts": 15,
+    "test/publication-review-card.unit.test.ts": 130,
     "test/publication-review-cure-split.unit.test.ts": 11,
     "test/publication-review-display.unit.test.ts": 22,
     "test/publication-review-e2e.test.ts": 607,
