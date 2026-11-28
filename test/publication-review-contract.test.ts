@@ -1649,7 +1649,7 @@ const REPORTS: Array<{ name: string; body: Record<string, unknown>; own: Reason[
     name: "a failed question",
     body: reportBody({
       questions: { ...ALL_PASS, meets_standards: "fail" },
-      findings: [finding("meets_standards", "blocker", "ethics_statement_inadequate", "readme")],
+      findings: [finding("meets_standards", "blocker", "provenance_unclear", "readme")],
     }),
     own: [R("question_failed", "meets_standards")],
   },
@@ -2050,9 +2050,7 @@ describe("describePublicationReview", () => {
     reportBody({
       summary: hostile,
       questions: { ...ALL_PASS, meets_standards: "fail" },
-      findings: [
-        finding("meets_standards", "blocker", "ethics_statement_inadequate", null, hostile),
-      ],
+      findings: [finding("meets_standards", "blocker", "provenance_unclear", null, hostile)],
     }),
   );
   const rows: ReviewRowView[] = ROWS.map((r) => r.row).concat([
@@ -2203,7 +2201,7 @@ describe("describePublicationReview", () => {
     expect(text).not.toContain("evil.example");
     expect(text).not.toContain("script");
     // The question's line names its finding by its closed label, not by the model's note.
-    expect(text).toContain("Ethics statement inadequate");
+    expect(text).toContain("Provenance unclear");
   });
 
   test("a review that could not be read has its own fixed words, from this module, and is never a pass", () => {

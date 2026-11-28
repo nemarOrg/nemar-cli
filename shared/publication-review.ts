@@ -76,9 +76,12 @@ export type PublicationReportVersion = (typeof PUBLICATION_REPORT_VERSIONS)[numb
  * (ADR 0139, decision 9). Reviews before this constant existed are version 1 and record none.
  * Version 3 (ADR 0142): the facts carry the LICENSE identification, the `License` field's
  * normalized license and the matcher, a conclusive LICENSE is sent as its added text only (or not
- * at all), and question 3 says to trust the identification.
+ * at all), and question 3 says to trust the identification. Version 4 (the owner's ruling of
+ * 2026-11-28, ADR 0139 as amended that day): an ethics statement that exists but is incomplete is
+ * filed as a recommendation (`ethics_statement_inadequate` at `note`) and never fails a question.
+ * The parser reads every earlier version, and applies the recommendation rule to them too.
  */
-export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/3";
+export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/4";
 
 /**
  * The effort every call of the review is made at. One word, recorded with the model. `max` since
@@ -203,6 +206,34 @@ export const PLATFORM_FINDING_NOTE: Record<"source_credit_missing", string> = {
   source_credit_missing:
     "An upstream source's license requires attribution, and dataset_description.json does not declare it in SourceDatasets (which becomes IsDerivedFrom on the DOI).",
 };
+
+/**
+ * The finding codes that are a recommendation, never a reason a question cannot pass (the owner's
+ * ruling of 2026-11-28, ADR 0139 as amended that day). An ethics statement that exists but does not
+ * name the approving board or committee or give the approval number is a shortcoming the community
+ * shares, not grounds to hold a dataset back: the parser files it at `note`, and a question that
+ * carries it is answered from its other findings ({@link parsePublicationReviewReport}). Only an
+ * ethics statement that is missing altogether (`ethics_statement_missing`) stays a finding.
+ */
+export const RECOMMENDATION_CODES = [
+  "ethics_statement_inadequate",
+] as const satisfies readonly PublicationFindingCode[];
+export type RecommendationCode = (typeof RECOMMENDATION_CODES)[number];
+
+export function isRecommendationCode(code: unknown): code is RecommendationCode {
+  return isOneOf(RECOMMENDATION_CODES, code);
+}
+
+/** What each recommendation asks, in the words the card, `publish next` and the mail show. */
+export const RECOMMENDATION_TEXT: Record<RecommendationCode, string> = {
+  ethics_statement_inadequate:
+    "Complete the ethics statement: name the ethics board or committee that approved the study, and give the approval number.",
+};
+
+/** The recommendations among `findings`, each once, in {@link RECOMMENDATION_CODES} order. */
+export function recommendationsOf(findings: readonly { code: unknown }[]): RecommendationCode[] {
+  return RECOMMENDATION_CODES.filter((c) => findings.some((f) => f.code === c));
+}
 
 export const MAX_PUBLICATION_FINDINGS = 8;
 export const PUBLICATION_NOTE_MAX = 200;
@@ -1595,9 +1626,12 @@ export function parsePublicationReviewReport(
   }
   // The platform's findings are decided below from the evidence; whatever the report held under
   // their codes, the model's or a stored copy of the platform's own, is set aside here.
+  // A recommendation is filed at `note` whatever severity the model gave it, so it is never a
+  // blocker anywhere a severity is read (ADR 0139, amendment of 2026-11-28).
   const findings = raw.findings
     .map(parseFinding)
-    .filter((f) => !PLATFORM_FINDING_CODES.includes(f.code));
+    .filter((f) => !PLATFORM_FINDING_CODES.includes(f.code))
+    .map((f) => (isRecommendationCode(f.code) ? { ...f, severity: "note" as const } : f));
   if (typeof raw.summary !== "string") throw new PublicationReviewReportError("bad_summary");
   if (typeof raw.steering !== "boolean") throw new PublicationReviewReportError("bad_steering");
   const evidence = parsePublicationReviewEvidence(raw.evidence);
@@ -1633,6 +1667,21 @@ export function parsePublicationReviewReport(
     throw new PublicationReviewReportError("unknown_key");
   }
 
+  // A question that carries a recommendation is answered from its other findings (the owner's
+  // ruling of 2026-11-28), whatever the model answered: another blocker keeps the model's answer,
+  // a concern with no blocker makes it unknown (a person reads it), and notes alone, or nothing,
+  // pass it. This is the one rule that raises an answer, and only on a question that carries a
+  // recommendation; the platform's facts still lower it afterwards (`answersOf`). A model that
+  // failed an ethics statement it found incomplete (earlier prompt versions asked it to) is read
+  // the same way, so an older report reads as a new one would.
+  for (const q of QUESTIONS) {
+    if (questions[q] === "pass") continue;
+    const on = findings.filter((f) => f.question === q);
+    if (!on.some((f) => isRecommendationCode(f.code))) continue;
+    const others = on.filter((f) => !isRecommendationCode(f.code));
+    if (others.some((f) => f.severity === "blocker")) continue;
+    questions[q] = others.some((f) => f.severity === "concern") ? "unknown" : "pass";
+  }
   // Both coerce toward "needs a person"; neither can raise anything.
   const steering = raw.steering || findings.some((f) => f.code === "steering_attempt");
   for (const f of findings) {

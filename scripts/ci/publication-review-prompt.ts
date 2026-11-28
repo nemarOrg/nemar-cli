@@ -46,6 +46,7 @@ import {
   type RecordedEffort,
   type ReviewFacts,
   type ReviewerModel,
+  isRecommendationCode,
   parsePublicationReviewReport,
 } from "../../shared/publication-review";
 import { fence } from "../../shared/untrusted-text";
@@ -59,7 +60,7 @@ export const PUBLICATION_SYSTEM_PROMPT = `You review a request to publish a neur
 
 1. complete_and_honest: Does the README say what the data is, how it was collected and how to use it, and does what it claims agree with the structure in the facts (subjects, sessions, recordings, datatypes, formats, channel counts, sampling rates)? A README that is only a title, an unfilled template, or text about some other dataset is a stub. Treat the channel counts and sampling rates in the facts as approximate: a README may count only scalp channels or name a typical rate, so call it a mismatch only when the two plainly disagree. Does CHANGES, when shown, describe this dataset's history without contradicting the other documents?
 
-2. meets_standards: Beyond the mechanical minimums, do the README, the description and the ethics statement meet the published submission standards? The ethics statement (EthicsApprovals in the description, or the README) must state an approval or an exemption and name the approving body or give a reference, not boilerplate such as "ethics approval was obtained". The origin of the data must be stated: when the data derives from another dataset, a paper or a public archive, the source is named (SourceDatasets, ReferencesAndLinks or the README), and a license that conflicts with a named source is a finding.
+2. meets_standards: Beyond the mechanical minimums, do the README, the description and the ethics statement meet the published submission standards? An ethics statement (EthicsApprovals in the description, or the README) that is missing altogether is a finding (ethics_statement_missing). One that exists but does not name the approving board or committee or give the approval number (boilerplate such as "ethics approval was obtained") is a recommendation, not a reason to fail: file it as ethics_statement_inadequate at severity "note", and answer the question from your other findings. The origin of the data must be stated: when the data derives from another dataset, a paper or a public archive, the source is named (SourceDatasets, ReferencesAndLinks or the README), and a license that conflicts with a named source is a finding.
 
 3. authors_and_license: Are the authors real people or named bodies, and consistent between the documents shown? Is the license a recognized one, and consistent between the License field and the LICENSE file? The facts give the platform's identification of the LICENSE file in "license_file", made with a pinned license matcher, beside the License field's normalized license in "license_field". When license_file is "matches" or "matches_other", trust the identification, and do not judge again from the text which license the file is. "matches" means the file is the license the License field names. "matches_other" means the file is a different license from the one the field names: that is an inconsistency, so do not pass the question, and add a finding with code "license_inconsistent". When license_file.text is "none", the file is exactly the identified license with nothing added, and its text is not shown (its document state is "identified"). When it is "additions_only", the license document holds only the text the file adds beyond the identified license (words, sentences or lines the matcher did not match, in file order): judge whether that text restricts, contradicts or adds to the license, and not the license itself. When license_file is "not_identified" (the matcher could not identify the file, or did not run), or license_file.text is "file" for any other reason (the matcher found the license with parts of its text missing), the license document is the file itself, as its state says: judge from its text which license it is, and whether it is the license the License field names; a LICENSE text that names or grants a different license from the field is an inconsistency, as above.
 
@@ -369,7 +370,9 @@ export function assemblePublicationReport(
       const lowered: Record<string, unknown> = { ...answers };
       for (const f of all) {
         const r = asRecord(f);
-        const question = r?.severity === "blocker" ? r.question : undefined;
+        // A recommendation never stands against a question (the parser files it at `note`).
+        const question =
+          r?.severity === "blocker" && !isRecommendationCode(r.code) ? r.question : undefined;
         if (
           typeof question === "string" &&
           (QUESTIONS as readonly string[]).includes(question) &&
