@@ -1,0 +1,448 @@
+{
+  "format": "nemar.quality-conformance-checks.v1",
+  "spec": "docs/quality-axes.md",
+  "description": "The rule of a conformance document that JSON Schema cannot state: its issues add up to its counts. For each case, run the conformance checks on document and compare the findings: each {word, at}, the issues in order, then counts/error, then counts/warning, then issues_truncated; an empty list passes. Every document is schema-valid.",
+  "cases": [
+    {
+      "name": "example",
+      "covers": "The example: 0 errors, 5 warnings over two codes.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "findings": []
+    },
+    {
+      "name": "failed",
+      "covers": "Two errors listed and counted, passed false.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": false,
+        "counts": {
+          "error": 2,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "JSON_INVALID",
+            "sub_code": null,
+            "severity": "error",
+            "count": 2
+          },
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "findings": []
+    },
+    {
+      "name": "finding_error_issue_when_passed",
+      "covers": "An error issue in a document that says it passed, with counts.error 0: the issue, then the error count it does not add up to.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          },
+          {
+            "code": "JSON_INVALID",
+            "sub_code": null,
+            "severity": "error",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "findings": [
+        {
+          "word": "error_issue_when_passed",
+          "at": "issues/2"
+        },
+        {
+          "word": "issue_counts_mismatch",
+          "at": "counts/error"
+        }
+      ]
+    },
+    {
+      "name": "finding_issue_counts_mismatch",
+      "covers": "Listed warnings sum to 5, counts.warning says 6, nothing left out.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 6
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "findings": [
+        {
+          "word": "issue_counts_mismatch",
+          "at": "counts/warning"
+        }
+      ]
+    },
+    {
+      "name": "truncated_under",
+      "covers": "Issues left out: listed warnings (5) under counts.warning (9) pass.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 9
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 3
+      },
+      "findings": []
+    },
+    {
+      "name": "truncated_equal_counts",
+      "covers": "Issues left out, yet the listed issues already explain every count: a code left out occurred at least once, so this cannot happen.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 1
+      },
+      "findings": [
+        {
+          "word": "issue_counts_mismatch",
+          "at": "issues_truncated"
+        }
+      ]
+    },
+    {
+      "name": "truncated_room_short",
+      "covers": "Three codes left out, but the counts leave room for two occurrences.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 7
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 3
+      },
+      "findings": [
+        {
+          "word": "issue_counts_mismatch",
+          "at": "issues_truncated"
+        }
+      ]
+    },
+    {
+      "name": "truncated_room_exact",
+      "covers": "Two codes left out and room for exactly two occurrences.",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 7
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 2
+      },
+      "findings": []
+    },
+    {
+      "name": "truncated_over",
+      "covers": "Issues left out, yet listed warnings (5) exceed counts.warning (4).",
+      "document": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 4
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 1
+      },
+      "findings": [
+        {
+          "word": "issue_counts_mismatch",
+          "at": "counts/warning"
+        },
+        {
+          "word": "issue_counts_mismatch",
+          "at": "issues_truncated"
+        }
+      ]
+    }
+  ]
+}

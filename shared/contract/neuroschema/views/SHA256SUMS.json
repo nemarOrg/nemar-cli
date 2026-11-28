@@ -3,8 +3,8 @@
   "description": "The neuroschema view files vendored beside dataset.bundle.json, byte for byte: each copy's path under views/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
   "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
   "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-  "neuroschema_version": "0.6.1",
-  "source_commit": "86f28d186ade3bad5250e112812f79a5133f9f36",
+  "neuroschema_version": "0.7.0",
+  "source_commit": "c3ea2c066e7045f8074e3d2644ff543501c2b06e",
   "files": [
     {
       "path": "examples/dataquality-record-nemar-ica.json",

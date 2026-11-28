@@ -1,0 +1,463 @@
+{
+  "format": "nemar.quality-item-checks.v1",
+  "spec": "docs/quality-axes.md",
+  "description": "The rules of a quality namespace's items that JSON Schema cannot state. For each case, run the item checks on items at level and compare the findings: each {word, at}, at = items/<index>, the rows in order and each row's words in the order the spec lists them; an empty list passes. Every row is schema-valid.",
+  "cases": [
+    {
+      "name": "clean_dataset",
+      "covers": "A clean dataset row with counts: 30 of 124.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "clean_dataset_no_counts",
+      "covers": "A clean dataset row without counts.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "clean_record",
+      "covers": "A clean record-level list.",
+      "level": "record",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": null,
+          "of": null,
+          "reason": null
+        },
+        {
+          "id": "signal.lineNoiseAfterDb",
+          "state": "not_supported",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": null
+        },
+        {
+          "id": "annotation.c0_events",
+          "state": "not_applicable",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": "no_events"
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "finding_row_repeated",
+      "covers": "Two rows for one element.",
+      "level": "record",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": null,
+          "of": null,
+          "reason": null
+        },
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "absent",
+          "with": null,
+          "of": null,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "row_repeated",
+          "at": "items/1"
+        }
+      ]
+    },
+    {
+      "name": "finding_counts_at_record_level",
+      "covers": "A record-level row with with and of.",
+      "level": "record",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 1,
+          "of": 1,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "counts_at_record_level",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "record_counts",
+      "covers": "A record-level row with counts.",
+      "level": "record",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": null,
+          "of": null,
+          "reason": null,
+          "counts": {
+            "present": 1,
+            "placeholder": 0,
+            "absent": 0,
+            "unknown": 0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "word": "counts_at_record_level",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "finding_with_exceeds_of",
+      "covers": "with greater than of.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 125,
+          "of": 124,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "with_exceeds_of",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "with_without_of",
+      "covers": "with set and of null.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": null,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "with_exceeds_of",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "finding_counts_exceed_of",
+      "covers": "Counts summing to 125 of 124.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 89,
+            "unknown": 2
+          }
+        }
+      ],
+      "findings": [
+        {
+          "word": "counts_exceed_of",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "counts_without_of",
+      "covers": "Counts with with and of null.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": null,
+          "of": null,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        }
+      ],
+      "findings": [
+        {
+          "word": "coverage_missing",
+          "at": "items/0"
+        },
+        {
+          "word": "counts_exceed_of",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "finding_coverage_missing",
+      "covers": "A measured dataset row with with and of both null.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": null,
+          "of": null,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "coverage_missing",
+          "at": "items/0"
+        }
+      ]
+    },
+    {
+      "name": "dataset_scoped_element",
+      "covers": "An element counted once per dataset states 1 of 1.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 1,
+          "of": 1,
+          "reason": null
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "dataset_unmeasured_rows",
+      "covers": "not_supported, not_applicable, not_processed and withheld rows at dataset level, with null with and of: no finding.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "signal.lineNoiseAfterDb",
+          "state": "not_supported",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": null
+        },
+        {
+          "id": "annotation.c0_events",
+          "state": "not_applicable",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": "no_events"
+        },
+        {
+          "id": "metadata.readability",
+          "state": "not_processed",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": null
+        },
+        {
+          "id": "metadata.ethicsApproval",
+          "state": "withheld",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": "no_events"
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "measured_counts_beside_failed",
+      "covers": "A measured row with counts beside a failed row without: no finding.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        },
+        {
+          "id": "metadata.participants",
+          "state": "failed",
+          "value": null,
+          "with": null,
+          "of": null,
+          "reason": "no_events"
+        }
+      ],
+      "findings": []
+    },
+    {
+      "name": "repeated_and_with_exceeds_of",
+      "covers": "A repeated row whose with also exceeds of: row_repeated first.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        },
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 125,
+          "of": 124,
+          "reason": null
+        }
+      ],
+      "findings": [
+        {
+          "word": "row_repeated",
+          "at": "items/1"
+        },
+        {
+          "word": "with_exceeds_of",
+          "at": "items/1"
+        }
+      ]
+    },
+    {
+      "name": "every_finding_in_order",
+      "covers": "Rows in order, each row's words in order.",
+      "level": "dataset",
+      "items": [
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        },
+        {
+          "id": "metadata.participants",
+          "state": "measured",
+          "value": "present",
+          "with": 200,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 200,
+            "unknown": 2
+          }
+        },
+        {
+          "id": "metadata.readme",
+          "state": "measured",
+          "value": "present",
+          "with": 30,
+          "of": 124,
+          "reason": null,
+          "counts": {
+            "present": 30,
+            "placeholder": 4,
+            "absent": 88,
+            "unknown": 2
+          }
+        }
+      ],
+      "findings": [
+        {
+          "word": "with_exceeds_of",
+          "at": "items/1"
+        },
+        {
+          "word": "counts_exceed_of",
+          "at": "items/1"
+        },
+        {
+          "word": "row_repeated",
+          "at": "items/2"
+        }
+      ]
+    }
+  ]
+}

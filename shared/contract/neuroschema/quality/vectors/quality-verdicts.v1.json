@@ -1,0 +1,6592 @@
+{
+  "format": "nemar.quality-verdicts.v1",
+  "spec": "docs/quality-axes.md",
+  "description": "Quality states, item results, provenance blocks and quality namespaces with jsonschema's verdicts, for an implementation that checks them with another engine. schema is a path under schema/. Each verdict is on the binary64 reading of the instance, as JSON.parse reads it. Only valid binds an implementation; errors list each failing keyword and instance path jsonschema reports.",
+  "cases": [
+    {
+      "name": "state_measured",
+      "covers": "The state word measured.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "measured",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_not_applicable",
+      "covers": "The state word not_applicable.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "not_applicable",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_not_supported",
+      "covers": "The state word not_supported.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "not_supported",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_not_processed",
+      "covers": "The state word not_processed.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "not_processed",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_not_computable",
+      "covers": "The state word not_computable.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "not_computable",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_failed",
+      "covers": "The state word failed.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "failed",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_unknown",
+      "covers": "The state word unknown.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "unknown",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_withheld",
+      "covers": "The state word withheld.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "withheld",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "state_stale",
+      "covers": "stale is derived on read, never a state.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "stale",
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "state_partial",
+      "covers": "partial is measured with low coverage.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "partial",
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "state_capitalized",
+      "covers": "The words are lowercase.",
+      "schema": "definitions/qualityState.schema.json",
+      "instance": "Measured",
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_measured_present",
+      "covers": "measured with value present.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_measured_placeholder",
+      "covers": "measured with value placeholder.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "placeholder",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_measured_absent",
+      "covers": "measured with value absent.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "absent",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_not_applicable",
+      "covers": "not_applicable with a reason and no value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_applicable",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_not_computable",
+      "covers": "not_computable with a reason and no value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_computable",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_failed",
+      "covers": "failed with a reason and no value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "failed",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_unknown",
+      "covers": "unknown with a reason and no value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "unknown",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_withheld",
+      "covers": "withheld with a reason and no value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_not_processed",
+      "covers": "not_processed: no value, no reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_processed",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_not_supported_no_reason",
+      "covers": "not_supported with no reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_supported",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_not_supported_datatype",
+      "covers": "not_supported with a datatype word.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_supported",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "meg"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_value_unmeasured",
+      "covers": "A value with a state other than measured.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_processed",
+        "value": "absent",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "value"
+        ]
+      ]
+    },
+    {
+      "name": "item_measured_no_value",
+      "covers": "measured with a null value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "value"
+        ]
+      ]
+    },
+    {
+      "name": "item_value_word",
+      "covers": "A value outside the three classes.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "n/a",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          "value"
+        ]
+      ]
+    },
+    {
+      "name": "item_failed_no_reason",
+      "covers": "failed with a null reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "failed",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "reason"
+        ]
+      ]
+    },
+    {
+      "name": "item_withheld_no_reason",
+      "covers": "withheld with a null reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "reason"
+        ]
+      ]
+    },
+    {
+      "name": "item_measured_reason",
+      "covers": "measured with a reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": "load_failed"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "reason"
+        ]
+      ]
+    },
+    {
+      "name": "item_not_processed_reason",
+      "covers": "not_processed with a reason.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_processed",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "queued"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "reason"
+        ]
+      ]
+    },
+    {
+      "name": "item_unknown_member",
+      "covers": "A member the shape does not define.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null,
+        "stale": true
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_missing_reason",
+      "covers": "reason is required, even when null.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "required",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_with_negative",
+      "covers": "A negative with.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": -1,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88,
+          "unknown": 2
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "minimum",
+          "with"
+        ]
+      ]
+    },
+    {
+      "name": "item_with_beyond_2_53",
+      "covers": "A with above 2^53 - 1.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 9007199254740992,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88,
+          "unknown": 2
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "maximum",
+          "with"
+        ]
+      ]
+    },
+    {
+      "name": "item_with_fraction",
+      "covers": "A fractional with.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 1.5,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88,
+          "unknown": 2
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "with"
+        ]
+      ]
+    },
+    {
+      "name": "item_id_trailing_newline",
+      "covers": "An id with a trailing newline.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme\n",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "id"
+        ]
+      ]
+    },
+    {
+      "name": "item_id_uppercase_axis",
+      "covers": "An id whose first segment is uppercase.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "Metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "id"
+        ]
+      ]
+    },
+    {
+      "name": "item_id_dollar",
+      "covers": "An id with a $, unsafe as a document key.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.read$me",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "id"
+        ]
+      ]
+    },
+    {
+      "name": "item_id_one_segment",
+      "covers": "An id with no element segment.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata",
+        "state": "measured",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": null
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "id"
+        ]
+      ]
+    },
+    {
+      "name": "item_dataset_counts",
+      "covers": "A dataset row with all four counts.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 30,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88,
+          "unknown": 2
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "item_counts_three",
+      "covers": "counts with three members.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 30,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "required",
+          "counts"
+        ]
+      ]
+    },
+    {
+      "name": "item_counts_fifth",
+      "covers": "counts with a fifth member.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 30,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 88,
+          "unknown": 2,
+          "not_computable": 0
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          "counts"
+        ]
+      ]
+    },
+    {
+      "name": "item_counts_negative",
+      "covers": "A negative count.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 30,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": -1,
+          "unknown": 2
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "minimum",
+          "counts/absent"
+        ]
+      ]
+    },
+    {
+      "name": "item_record_unmeasured_counts",
+      "covers": "A record-level not_processed row with counts: only measured rows carry counts.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_processed",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": null,
+        "counts": {
+          "present": 0,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 1
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_not_applicable_counts",
+      "covers": "Counts on a not_applicable row.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_applicable",
+        "value": null,
+        "with": 0,
+        "of": 124,
+        "reason": "no_events",
+        "counts": {
+          "present": 0,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 124
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_not_supported_counts",
+      "covers": "Counts on a not_supported row.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "not_supported",
+        "value": null,
+        "with": 0,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 0,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 124
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_failed_counts",
+      "covers": "Counts on a failed row.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "failed",
+        "value": null,
+        "with": 0,
+        "of": 124,
+        "reason": "no_events",
+        "counts": {
+          "present": 0,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 124
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_withheld_with",
+      "covers": "A withheld row with with: nothing kept off the page is counted.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": null,
+        "with": 3,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "with"
+        ]
+      ]
+    },
+    {
+      "name": "item_withheld_of",
+      "covers": "A withheld row with of.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": null,
+        "with": null,
+        "of": 124,
+        "reason": "no_events"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "of"
+        ]
+      ]
+    },
+    {
+      "name": "item_withheld_counts",
+      "covers": "A withheld row with counts.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": null,
+        "with": null,
+        "of": null,
+        "reason": "no_events",
+        "counts": {
+          "present": 3,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "not",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "item_withheld_value",
+      "covers": "A withheld row with a value.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "withheld",
+        "value": "present",
+        "with": null,
+        "of": null,
+        "reason": "no_events"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "value"
+        ]
+      ]
+    },
+    {
+      "name": "item_counts_fraction",
+      "covers": "A fractional count.",
+      "schema": "definitions/qualityItemResult.schema.json",
+      "instance": {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 30,
+        "of": 124,
+        "reason": null,
+        "counts": {
+          "present": 30,
+          "placeholder": 4,
+          "absent": 0.5,
+          "unknown": 2
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "counts/absent"
+        ]
+      ]
+    },
+    {
+      "name": "provenance",
+      "covers": "A full provenance block.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2.0.6"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00Z"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "provenance_nulls",
+      "covers": "Every nullable member null.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": null,
+        "dataset_version": null,
+        "source_commit": null,
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": null,
+        "bids_schema_version": null,
+        "computed_at": "2026-11-28T12:00:00Z"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "provenance_nanoseconds",
+      "covers": "computed_at with nine digits.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2.0.6"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00.123456789Z"
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "provenance_no_z",
+      "covers": "computed_at without Z.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2.0.6"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "computed_at"
+        ]
+      ]
+    },
+    {
+      "name": "provenance_commit_39",
+      "covers": "source_commit of 39 hex digits.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "000000000000000000000000000000000000000",
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2.0.6"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00Z"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "pattern",
+          "source_commit"
+        ]
+      ]
+    },
+    {
+      "name": "provenance_no_input_sha256",
+      "covers": "input_sha256 missing.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2.0.6"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00Z"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "required",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "provenance_validator_member",
+      "covers": "A validator with a path.",
+      "schema": "definitions/qualityProvenance.schema.json",
+      "instance": {
+        "checker": {
+          "name": "nemar-metadata",
+          "version": "1.0.0"
+        },
+        "item_set_version": "1",
+        "dataset_version": "1.0.0",
+        "source_commit": "0123456789abcdef0123456789abcdef01234567",
+        "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "validator": {
+          "name": "@bids/validator",
+          "version": "2",
+          "path": "/x"
+        },
+        "bids_schema_version": "1.10.0",
+        "computed_at": "2026-11-28T12:00:00Z"
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          "validator"
+        ]
+      ]
+    },
+    {
+      "name": "metadata_dataset",
+      "covers": "The example's dataset entry.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ]
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metadata_record",
+      "covers": "The example's record entry.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "record",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "placeholder",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          }
+        ]
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metadata_record_dataset_shape",
+      "covers": "level record with the dataset shape: identical in 0.7.0.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "record",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ]
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metadata_unknown_level",
+      "covers": "A level that is neither.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "recording",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          "level"
+        ]
+      ]
+    },
+    {
+      "name": "metadata_stray_member",
+      "covers": "A member beside the three.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ],
+        "score": 0.9
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "metadata_item_set_null",
+      "covers": "item_set_version null.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "provenance/item_set_version"
+        ]
+      ]
+    },
+    {
+      "name": "metadata_items_257",
+      "covers": "257 rows.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.item0",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item1",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item2",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item3",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item4",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item5",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item6",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item7",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item8",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item9",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item10",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item11",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item12",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item13",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item14",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item15",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item16",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item17",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item18",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item19",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item20",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item21",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item22",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item23",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item24",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item25",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item26",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item27",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item28",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item29",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item30",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item31",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item32",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item33",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item34",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item35",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item36",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item37",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item38",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item39",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item40",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item41",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item42",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item43",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item44",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item45",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item46",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item47",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item48",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item49",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item50",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item51",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item52",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item53",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item54",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item55",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item56",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item57",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item58",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item59",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item60",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item61",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item62",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item63",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item64",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item65",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item66",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item67",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item68",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item69",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item70",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item71",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item72",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item73",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item74",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item75",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item76",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item77",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item78",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item79",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item80",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item81",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item82",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item83",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item84",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item85",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item86",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item87",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item88",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item89",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item90",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item91",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item92",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item93",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item94",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item95",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item96",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item97",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item98",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item99",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item100",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item101",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item102",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item103",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item104",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item105",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item106",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item107",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item108",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item109",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item110",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item111",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item112",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item113",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item114",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item115",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item116",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item117",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item118",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item119",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item120",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item121",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item122",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item123",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item124",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item125",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item126",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item127",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item128",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item129",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item130",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item131",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item132",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item133",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item134",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item135",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item136",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item137",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item138",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item139",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item140",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item141",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item142",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item143",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item144",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item145",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item146",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item147",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item148",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item149",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item150",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item151",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item152",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item153",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item154",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item155",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item156",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item157",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item158",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item159",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item160",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item161",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item162",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item163",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item164",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item165",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item166",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item167",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item168",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item169",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item170",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item171",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item172",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item173",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item174",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item175",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item176",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item177",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item178",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item179",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item180",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item181",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item182",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item183",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item184",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item185",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item186",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item187",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item188",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item189",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item190",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item191",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item192",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item193",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item194",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item195",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item196",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item197",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item198",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item199",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item200",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item201",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item202",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item203",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item204",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item205",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item206",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item207",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item208",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item209",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item210",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item211",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item212",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item213",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item214",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item215",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item216",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item217",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item218",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item219",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item220",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item221",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item222",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item223",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item224",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item225",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item226",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item227",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item228",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item229",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item230",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item231",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item232",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item233",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item234",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item235",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item236",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item237",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item238",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item239",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item240",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item241",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item242",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item243",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item244",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item245",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item246",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item247",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item248",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item249",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item250",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item251",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item252",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item253",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item254",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item255",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item256",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        [
+          "maxItems",
+          "items"
+        ]
+      ]
+    },
+    {
+      "name": "metadata_items_256",
+      "covers": "256 rows.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.item0",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item1",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item2",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item3",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item4",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item5",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item6",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item7",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item8",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item9",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item10",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item11",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item12",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item13",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item14",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item15",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item16",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item17",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item18",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item19",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item20",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item21",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item22",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item23",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item24",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item25",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item26",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item27",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item28",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item29",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item30",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item31",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item32",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item33",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item34",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item35",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item36",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item37",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item38",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item39",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item40",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item41",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item42",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item43",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item44",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item45",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item46",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item47",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item48",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item49",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item50",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item51",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item52",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item53",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item54",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item55",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item56",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item57",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item58",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item59",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item60",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item61",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item62",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item63",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item64",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item65",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item66",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item67",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item68",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item69",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item70",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item71",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item72",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item73",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item74",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item75",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item76",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item77",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item78",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item79",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item80",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item81",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item82",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item83",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item84",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item85",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item86",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item87",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item88",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item89",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item90",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item91",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item92",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item93",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item94",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item95",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item96",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item97",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item98",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item99",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item100",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item101",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item102",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item103",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item104",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item105",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item106",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item107",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item108",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item109",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item110",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item111",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item112",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item113",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item114",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item115",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item116",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item117",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item118",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item119",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item120",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item121",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item122",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item123",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item124",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item125",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item126",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item127",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item128",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item129",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item130",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item131",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item132",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item133",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item134",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item135",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item136",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item137",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item138",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item139",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item140",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item141",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item142",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item143",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item144",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item145",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item146",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item147",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item148",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item149",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item150",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item151",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item152",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item153",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item154",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item155",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item156",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item157",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item158",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item159",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item160",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item161",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item162",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item163",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item164",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item165",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item166",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item167",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item168",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item169",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item170",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item171",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item172",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item173",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item174",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item175",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item176",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item177",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item178",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item179",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item180",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item181",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item182",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item183",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item184",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item185",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item186",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item187",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item188",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item189",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item190",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item191",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item192",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item193",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item194",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item195",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item196",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item197",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item198",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item199",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item200",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item201",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item202",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item203",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item204",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item205",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item206",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item207",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item208",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item209",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item210",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item211",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item212",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item213",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item214",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item215",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item216",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item217",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item218",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item219",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item220",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item221",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item222",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item223",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item224",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item225",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item226",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item227",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item228",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item229",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item230",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item231",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item232",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item233",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item234",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item235",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item236",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item237",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item238",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item239",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item240",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item241",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item242",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item243",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item244",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item245",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item246",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item247",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item248",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item249",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item250",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item251",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item252",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item253",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item254",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.item255",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          }
+        ]
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "metadata_hed",
+      "covers": "A hed block, which is annotationQuality's.",
+      "schema": "extensions/metadataQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-metadata",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "metadata.readme",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "metadata.participantsAge",
+            "state": "measured",
+            "value": "present",
+            "with": 30,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 30,
+              "placeholder": 4,
+              "absent": 88,
+              "unknown": 2
+            }
+          },
+          {
+            "id": "metadata.powerLineFrequency",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 124,
+              "placeholder": 0,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.electrodePositions",
+            "state": "measured",
+            "value": "absent",
+            "with": 120,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 4,
+              "placeholder": 0,
+              "absent": 120,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "metadata.readability",
+            "state": "not_processed",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "metadata.ethicsApproval",
+            "state": "withheld",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "small_cell"
+          }
+        ],
+        "hed": {
+          "validator_version": null,
+          "schema_versions": []
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          ""
+        ]
+      ]
+    },
+    {
+      "name": "annotation_dataset",
+      "covers": "The example's dataset entry.",
+      "schema": "extensions/annotationQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-annotation",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "annotation.c0_events",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "annotation.c1_event_codes",
+            "state": "measured",
+            "value": "placeholder",
+            "with": 80,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 44,
+              "placeholder": 80,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c2_hed_present",
+            "state": "measured",
+            "value": "absent",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 0,
+              "placeholder": 0,
+              "absent": 124,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c3_hed_valid",
+            "state": "not_computable",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "hed_absent"
+          }
+        ],
+        "hed": {
+          "validator_version": null,
+          "schema_versions": []
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "annotation_record",
+      "covers": "The example's record entry.",
+      "schema": "extensions/annotationQuality.schema.json",
+      "instance": {
+        "level": "record",
+        "provenance": {
+          "checker": {
+            "name": "nemar-annotation",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "annotation.c0_events",
+            "state": "measured",
+            "value": "present",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "annotation.c1_event_codes",
+            "state": "measured",
+            "value": "placeholder",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "annotation.c2_hed_present",
+            "state": "measured",
+            "value": "absent",
+            "with": null,
+            "of": null,
+            "reason": null
+          },
+          {
+            "id": "annotation.c3_hed_valid",
+            "state": "not_computable",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "hed_absent"
+          }
+        ]
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "annotation_hed_versions",
+      "covers": "A hed block with two schemas.",
+      "schema": "extensions/annotationQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-annotation",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "annotation.c0_events",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "annotation.c1_event_codes",
+            "state": "measured",
+            "value": "placeholder",
+            "with": 80,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 44,
+              "placeholder": 80,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c2_hed_present",
+            "state": "measured",
+            "value": "absent",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 0,
+              "placeholder": 0,
+              "absent": 124,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c3_hed_valid",
+            "state": "not_computable",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "hed_absent"
+          }
+        ],
+        "hed": {
+          "validator_version": "0.6.0",
+          "schema_versions": [
+            "8.3.0",
+            "sc:1.0.0"
+          ]
+        }
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "annotation_hed_17",
+      "covers": "17 HED schema versions.",
+      "schema": "extensions/annotationQuality.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-annotation",
+            "version": "1.0.0"
+          },
+          "item_set_version": "1",
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": null,
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "items": [
+          {
+            "id": "annotation.c0_events",
+            "state": "measured",
+            "value": "present",
+            "with": 124,
+            "of": 124,
+            "reason": null
+          },
+          {
+            "id": "annotation.c1_event_codes",
+            "state": "measured",
+            "value": "placeholder",
+            "with": 80,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 44,
+              "placeholder": 80,
+              "absent": 0,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c2_hed_present",
+            "state": "measured",
+            "value": "absent",
+            "with": 124,
+            "of": 124,
+            "reason": null,
+            "counts": {
+              "present": 0,
+              "placeholder": 0,
+              "absent": 124,
+              "unknown": 0
+            }
+          },
+          {
+            "id": "annotation.c3_hed_valid",
+            "state": "not_computable",
+            "value": null,
+            "with": null,
+            "of": null,
+            "reason": "hed_absent"
+          }
+        ],
+        "hed": {
+          "validator_version": null,
+          "schema_versions": [
+            "8.0.0",
+            "8.1.0",
+            "8.2.0",
+            "8.3.0",
+            "8.4.0",
+            "8.5.0",
+            "8.6.0",
+            "8.7.0",
+            "8.8.0",
+            "8.9.0",
+            "8.10.0",
+            "8.11.0",
+            "8.12.0",
+            "8.13.0",
+            "8.14.0",
+            "8.15.0",
+            "8.16.0"
+          ]
+        }
+      },
+      "valid": false,
+      "errors": [
+        [
+          "maxItems",
+          "hed/schema_versions"
+        ]
+      ]
+    },
+    {
+      "name": "conformance",
+      "covers": "The example's entry.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "conformance_failed",
+      "covers": "Errors and passed false.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": false,
+        "counts": {
+          "error": 2,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": true,
+      "errors": []
+    },
+    {
+      "name": "conformance_passed_with_errors",
+      "covers": "Errors and passed true.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 2,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "const",
+          "passed"
+        ]
+      ]
+    },
+    {
+      "name": "conformance_issue_path",
+      "covers": "An issue with a path.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4,
+            "path": "sub-01/eeg"
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          "issues/0"
+        ]
+      ]
+    },
+    {
+      "name": "conformance_issue_message",
+      "covers": "An issue with its text.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4,
+            "message": "text"
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "additionalProperties",
+          "issues/0"
+        ]
+      ]
+    },
+    {
+      "name": "conformance_severity_info",
+      "covers": "Severity info.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "info",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "enum",
+          "issues/0/severity"
+        ]
+      ]
+    },
+    {
+      "name": "conformance_level_record",
+      "covers": "level record.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "record",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": {
+            "name": "@bids/validator",
+            "version": "2.0.6"
+          },
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "const",
+          "level"
+        ]
+      ]
+    },
+    {
+      "name": "conformance_no_validator",
+      "covers": "provenance.validator null.",
+      "schema": "extensions/conformance.schema.json",
+      "instance": {
+        "level": "dataset",
+        "provenance": {
+          "checker": {
+            "name": "nemar-conformance",
+            "version": "1.0.0"
+          },
+          "item_set_version": null,
+          "dataset_version": "1.0.0",
+          "source_commit": "0123456789abcdef0123456789abcdef01234567",
+          "input_sha256": "3f2a9c1e7b6d4a0f8e5c2b1d9a7f6e4c3b2a1d0e9f8c7b6a5d4e3f2a1b0c9d8e",
+          "validator": null,
+          "bids_schema_version": "1.10.0",
+          "computed_at": "2026-11-28T12:00:00Z"
+        },
+        "passed": true,
+        "counts": {
+          "error": 0,
+          "warning": 5
+        },
+        "issues": [
+          {
+            "code": "SIDECAR_KEY_RECOMMENDED",
+            "sub_code": "PowerLineFrequency",
+            "severity": "warning",
+            "count": 4
+          },
+          {
+            "code": "README_FILE_SMALL",
+            "sub_code": null,
+            "severity": "warning",
+            "count": 1
+          }
+        ],
+        "issues_truncated": 0
+      },
+      "valid": false,
+      "errors": [
+        [
+          "type",
+          "provenance/validator"
+        ]
+      ]
+    }
+  ]
+}

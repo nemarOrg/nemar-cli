@@ -1,0 +1,28 @@
+{
+  "format": "nemar.vendored-files.v1",
+  "description": "The neuroschema quality vectors vendored beside dataset.bundle.json, byte for byte: each copy's path under quality/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
+  "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
+  "note": "Do not hand-edit; regenerate from the neuroschema repo.",
+  "neuroschema_version": "0.7.0",
+  "source_commit": "c3ea2c066e7045f8074e3d2644ff543501c2b06e",
+  "files": [
+    {
+      "path": "vectors/conformance-checks.v1.json",
+      "source": "quality/vectors/conformance-checks.v1.json",
+      "size": 13099,
+      "sha256": "4af45ce4519a3e5a6d5470cf9ae37d73a6d5ab065884a0b0f18b36fb82bd4856"
+    },
+    {
+      "path": "vectors/item-checks.v1.json",
+      "source": "quality/vectors/item-checks.v1.json",
+      "size": 10858,
+      "sha256": "899763307c6dfae1d01c8eee756185583c60271cf77eb7ad9f7d7727e5b3fd43"
+    },
+    {
+      "path": "vectors/quality-verdicts.v1.json",
+      "source": "quality/vectors/quality-verdicts.v1.json",
+      "size": 169286,
+      "sha256": "c21e52151a75fd9739b1d25f26ef4db5237137d8e75a8d6d5debc5f05af0a0a4"
+    }
+  ]
+}
