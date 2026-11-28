@@ -352,3 +352,20 @@ ADR 0139's amendment of the same date settles the automatic denial's mail reason
   The cue is unchanged: `source_is_publication` stays amber.
 - **Decision 4: authors.** The placeholder count is the larger of the review's count and the names the card flags now, so it never says fewer placeholders than the names it lists (a review made before a placeholder form was recognized counted none).
 - **Decision 4: the automatic-denial line carries the agreed codes** (`auto_deny.codes`, and the mail's sentence for each in `auto_deny.reasons`), read from migration 0164's column; empty for a state that records no agreement and for one recorded before the column.
+
+## Amendment 2026-11-28 (owner, support ticket #280): which records decision 3 reads, and what the card says of papers
+
+ADR 0139's amendment of the same date settles the rules; decisions 3 and 4 gain these parts (resolver `license-lineage/7`).
+
+- **Decision 3: repository records.**
+  A DataCite Dataset with no rights is completed from Kaggle's API, a listed Dataverse installation's API or Research Data Australia's rights record; a GitHub repository URL is read through GitHub's API; an OSF project whose license is Other is read from its license file.
+  Each new read counts against the lineage's fetch budget and retries like any other; a failed one is `unresolved`, never cached.
+  No host is ever fetched from a record's URL unless it is on the resolver's list, so a landing page elsewhere is not followed.
+- **Decision 3: the Zenodo record of a paper decides its outcome.**
+  The read of the 2026-11-27 amendment (one attempt, a note only) is now retried, because a paper whose files are data is a dataset under its license; `registry_files` gains `contents` (`data`, `undetermined` or `publication`), and the DOI cache key becomes `doi4:` (a one-time refetch of every cached DOI after deploy).
+  figshare items a DataCite record types as papers are read the same way, from figshare's API.
+- **Decision 4: the card's note says which reading applies.**
+  A paper whose files are data: "the registry types this record as a journal article but its files are data (N of M files, such as ...); it is read as a dataset under its license".
+  A paper whose content is mostly archives or generic formats: "... and most of its content is archives or files whose format does not show they are data (...); its license is not read as the data's, and an administrator decides" (the source is `unresolved`).
+  A paper whose data files are not most of its content: "... and it holds data files (...), but they are not most of its content; it is read as a publication for the license lineage, and an administrator decides".
+  A source recorded by resolver version 6 keeps the 0.10.59 sentence, since that version did not weigh the files.

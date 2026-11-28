@@ -15,7 +15,6 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { type ScreenReport, parseScreenReport } from "../../shared/identifier-screen-report";
-import { DEFAULT_BASES } from "../../shared/license-lineage";
 import {
   type AckBatchRequest,
   type AckBatchResponse,
@@ -23,7 +22,11 @@ import {
   UPSTREAM_ACK_COPY,
 } from "../../shared/upstream-ack";
 import { applyEligible, dryRun, parseIdsFile } from "../../src/lib/upstream-ack-batch";
-import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
+import {
+  type StandIn,
+  standInUrlFor,
+  startStandIn,
+} from "../../test/fixtures/license-lineage/stand-in";
 import { adminRoutes } from "../src/routes/admin";
 import { screenStateGate } from "../src/services/identifier-screen";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -107,12 +110,8 @@ beforeAll(() => {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url);
-    for (const [name, base] of Object.entries(DEFAULT_BASES)) {
-      if (url.origin === new URL(base).origin) {
-        const target = `${registries.bases[name as keyof typeof DEFAULT_BASES]}${url.pathname}${url.search}`;
-        return realFetch(new Request(target, req));
-      }
-    }
+    const target = standInUrlFor(url, registries.bases);
+    if (target !== null) return realFetch(new Request(target, req));
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return realFetch(req);
     refused.push(url.hostname);
     return Promise.reject(new Error(`this test file does not reach ${url.hostname}`));

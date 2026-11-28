@@ -32,6 +32,7 @@ import {
   mapCache,
   normalizeLicense,
   osfDoiOfUrl,
+  paperContents,
   paperWithDataFilesLine,
   resolveLicenseLineage,
   sourceLabelOf,
@@ -75,8 +76,8 @@ const ZENODO_BY_KEY = "datacite /dois/10.5281/zenodo.24539621";
 const count = (part: string) => standIn.requests.filter((k) => k.includes(part)).length;
 
 describe("resolver version", () => {
-  test("is 5, since outcomes change", () => {
-    expect(RESOLVER_VERSION).toBe("license-lineage/6");
+  test("is 7, since outcomes change", () => {
+    expect(RESOLVER_VERSION).toBe("license-lineage/7");
   });
 });
 
@@ -1082,87 +1083,198 @@ describe("data containers are data; publications stay publications", () => {
   });
 
   test.each([
-    // nm000661: a journal article deposited on Zenodo.
-    ["10.5281/zenodo.6529724"],
-    ["10.6084/m9.figshare.28309157"],
-  ])("%s, a JournalArticle, stays source_is_publication", async (doi) => {
+    // nm000568's two sources (35 and 14 .mat files): journal articles whose files are recordings
+    // are datasets under their license (resolver version 7).
+    ["10.5281/zenodo.6529724", 35],
+    ["10.5281/zenodo.6532325", 14],
+  ])("%s, a JournalArticle of .mat files, is a dataset under its license", async (doi, n) => {
     const r = await run(inputs("CC-BY-4.0", [{ DOI: doi }]));
-    expect(r.outcome).toBe("source_is_publication");
+    expect(r.outcome).toBe("compatible_attribution");
     expect(r.sources[0]).toMatchObject({
       resolver: "datacite",
       resource_type: "JournalArticle",
-      status: "publication",
+      status: "resolved",
+      license: "cc-by",
+      license_version: "4.0",
+      registry_files: { type: "Journal article", files: n, data_files: n, contents: "data" },
     });
+    expect(paperWithDataFilesLine(r.sources[0])).toContain("but its files are data");
     expect(standIn.misses).toEqual([]);
   });
 
-  test("a Zenodo journal article that holds data files says so, and stays a publication (nm001028)", async () => {
-    const r = await run(inputs("CC-BY-4.0", [{ DOI: "doi:10.5281/zenodo.3648065" }]));
-    expect(r.outcome).toBe("source_is_publication");
+  test("nm000568: both Zenodo journal articles are read as data, CC BY 4.0", async () => {
+    const r = await run(
+      inputs("CC-BY-4.0", [
+        { DOI: "doi:10.5281/zenodo.6529724", URL: "https://zenodo.org/records/6529724" },
+        { DOI: "doi:10.5281/zenodo.6532325", URL: "https://zenodo.org/records/6532325" },
+      ]),
+    );
+    expect(r.outcome).toBe("compatible_attribution");
+    expect(r.sources.map((s) => s.status)).toEqual(["resolved", "resolved"]);
+    expect(standIn.misses).toEqual([]);
+  });
+
+  test.each([
+    // nm000661's figshare journal contribution is one 822 MB zip; nm001028's Zenodo journal
+    // article is one Data.zip: an archive does not show it holds the data, so an administrator
+    // decides (unresolved), never a dataset and never a publication.
+    ["10.6084/m9.figshare.28309157", "journal contribution", "tACS and Sham Data.zip"],
+    ["10.5281/zenodo.3648065", "Journal article", "Data.zip"],
+  ])("%s, a paper whose bytes are an archive, is unresolved", async (doi, type, name) => {
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: doi }]));
+    expect(r.outcome).toBe("unresolved");
     const s = r.sources[0];
     expect(s).toMatchObject({
-      id: "10.5281/zenodo.3648065",
       resolver: "datacite",
-      resource_type: "Text",
-      status: "publication",
-      outcome: "source_is_publication",
-      registry_files: { type: "Journal article", files: 1, data_files: 1, examples: ["Data.zip"] },
+      status: "resolved",
+      license: null,
+      registry_files: { type, files: 1, data_files: 1, examples: [name], contents: "undetermined" },
     });
+    // The registry's declared license is still shown.
+    expect(s.declared_licenses.length).toBeGreaterThan(0);
     expect(paperWithDataFilesLine(s)).toBe(
-      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and an administrator decides.",
+      `${doi}: the registry types this record as ${type.toLowerCase().startsWith("j") ? "a" : "an"} ${type.toLowerCase()} and most of its content is archives or files whose format does not show they are data (1 of 1 files, such as ${name}); its license is not read as the data's, and an administrator decides.`,
     );
-    expect(lineageLines(r).join("\n")).toContain("but it holds data files");
-    // nm000661's source holds 35 .mat files; the outcome is the same.
-    const other = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
-    expect(other.outcome).toBe("source_is_publication");
-    expect(other.sources[0].registry_files).toMatchObject({ files: 35, data_files: 35 });
-    expect(other.sources[0].registry_files?.examples).toHaveLength(3);
+    // Never cached: the next run reads it again.
     expect(standIn.misses).toEqual([]);
   });
 
-  test("a Zenodo record that cannot be read records nothing and changes nothing", async () => {
-    // Once only, and with the lineage's own retries on: the read is one attempt, never retried.
-    standIn.override("zenodo /records/3648065", { status: 503, times: 1 });
-    const r = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.3648065" }]));
-    expect(count("zenodo /records/3648065")).toBe(1);
-    expect(r.outcome).toBe("source_is_publication");
-    expect(r.sources[0].status).toBe("publication");
+  test("a Zenodo record that cannot be read is unresolved: whether it holds the data is not known", async () => {
+    standIn.override("zenodo /records/6529724", { status: 503 });
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
+    // Retried like a license read, then unresolved, never a publication or a dataset by default.
+    expect(count("zenodo /records/6529724")).toBe(LINEAGE_RETRY.attempts);
+    expect(r.outcome).toBe("unresolved");
+    expect(r.sources[0].status).toBe("fetch_failed");
     expect(r.sources[0]).not.toHaveProperty("registry_files");
     expect(paperWithDataFilesLine(r.sources[0])).toBeNull();
+    // A transient failure is asked again, and the record decides.
+    standIn.stop();
+    standIn = startStandIn();
+    standIn.override("zenodo /records/6529724", { status: 503, times: 1 });
+    const again = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
+    expect(again.outcome).toBe("compatible_attribution");
   });
 
-  test("only data extensions count as data files: a paper's PDF, figures and documents do not", async () => {
-    standIn.override("zenodo /records/3648065", {
+  const zenodoBody = (type: string, files: Array<{ key: string; size?: number }>) =>
+    JSON.stringify({ metadata: { resource_type: { title: type, type: "publication" } }, files });
+  const MB = 1024 * 1024;
+  const withFiles = async (files: Array<{ key: string; size?: number }>) => {
+    standIn.stop();
+    standIn = startStandIn();
+    standIn.override("zenodo /records/6529724", {
       status: 200,
-      body: JSON.stringify({
-        metadata: { resource_type: { title: "Journal article", type: "publication" } },
-        files: [
-          { key: "paper.pdf" },
-          { key: "figure1.png" },
-          { key: "supplement.docx" },
-          { key: "README" },
-          { key: "recordings.zip" },
-          { key: "sub-01_eeg.edf" },
-        ],
-      }),
+      body: zenodoBody("Journal article", files),
     });
-    const r = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.3648065" }]));
+    return run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
+  };
+
+  test("a paper whose files are only a PDF, figures and documents stays a publication", async () => {
+    const docs = await withFiles([
+      { key: "paper.pdf", size: 4 * MB },
+      { key: "fig.tiff", size: 20 * MB },
+      { key: "supplement.docx", size: MB },
+    ]);
+    expect(docs.outcome).toBe("source_is_publication");
+    expect(docs.sources[0]).toMatchObject({
+      status: "publication",
+      registry_files: { data_files: 0, contents: "publication" },
+    });
+    expect(paperWithDataFilesLine(docs.sources[0])).toBeNull();
+  });
+
+  test("a supplementary archive, or figures.zip beside the PDF, is unresolved", async () => {
+    for (const files of [
+      [{ key: "supplementary.zip", size: 300 * MB }],
+      [
+        { key: "paper.pdf", size: 3 * MB },
+        { key: "figures.zip", size: 40 * MB },
+      ],
+      // Generic formats do not show what they hold either.
+      [{ key: "results.json", size: 30 * MB }],
+      [{ key: "tables.xlsx", size: 30 * MB }],
+    ]) {
+      const r = await withFiles(files);
+      expect(r.outcome).toBe("unresolved");
+      expect(r.sources[0].registry_files?.contents).toBe("undetermined");
+    }
+  });
+
+  test("a paper whose data files are not most of its bytes stays a publication, and the card says so", async () => {
+    const r = await withFiles([
+      { key: "paper.pdf", size: 30 * MB },
+      { key: "figure1.png", size: 5 * MB },
+      { key: "README", size: 1_000 },
+      { key: "table.csv", size: 2 * MB },
+      { key: "sub-01_eeg.edf", size: 3 * MB },
+    ]);
+    expect(r.outcome).toBe("source_is_publication");
     expect(r.sources[0].registry_files).toEqual({
       type: "Journal article",
-      files: 6,
+      files: 5,
       data_files: 2,
-      examples: ["recordings.zip", "sub-01_eeg.edf"],
+      examples: ["table.csv", "sub-01_eeg.edf"],
+      contents: "publication",
     });
+    expect(paperWithDataFilesLine(r.sources[0])).toBe(
+      "10.5281/zenodo.6529724: the registry types this record as a journal article and it holds data files (2 of 5 files, such as table.csv, sub-01_eeg.edf), but they are not most of its content; it is read as a publication for the license lineage, and an administrator decides.",
+    );
+  });
+
+  test("files without sizes are unresolved; tiny data files and a non-publication Zenodo type stay publications", async () => {
+    const nosize = await withFiles([{ key: "recordings.mat" }]);
+    expect(nosize.outcome).toBe("unresolved");
+    const tiny = await withFiles([{ key: "values.csv", size: 2_000 }]);
+    expect(tiny.outcome).toBe("unresolved");
+    const pdfNoSize = await withFiles([{ key: "paper.pdf" }]);
+    expect(pdfNoSize.outcome).toBe("source_is_publication");
+    standIn.stop();
+    standIn = startStandIn();
     standIn.override("zenodo /records/6529724", {
       status: 200,
       body: JSON.stringify({
-        metadata: { resource_type: { title: "Journal article" } },
-        files: [{ key: "paper.pdf" }, { key: "fig.tiff" }],
+        metadata: { resource_type: { title: "Software", type: "software" } },
+        files: [{ key: "code.zip", size: 50 * MB }],
       }),
     });
-    const docs = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
-    expect(docs.sources[0].registry_files?.data_files).toBe(0);
-    expect(paperWithDataFilesLine(docs.sources[0])).toBeNull();
+    const sw = await run(inputs("CC-BY-4.0", [{ DOI: "10.5281/zenodo.6529724" }]));
+    expect(sw.outcome).toBe("source_is_publication");
+    expect(sw.sources[0].registry_files?.contents).toBe("publication");
+  });
+
+  test("paperContents: recognized data formats, a share of the bytes and a floor", () => {
+    expect(paperContents([])).toBe("publication");
+    expect(paperContents([{ name: "a.mat", size: 2 * MB }])).toBe("data");
+    expect(
+      paperContents([
+        { name: "a.snirf", size: 9 * MB },
+        { name: "a.pdf", size: MB },
+      ]),
+    ).toBe("data");
+    // Recognized data, but not 90% of the bytes: in doubt.
+    expect(
+      paperContents([
+        { name: "a.mat", size: 2 * MB },
+        { name: "a.pdf", size: MB },
+      ]),
+    ).toBe("undetermined");
+    expect(paperContents([{ name: "a.mat", size: MB - 1 }])).toBe("undetermined");
+    expect(
+      paperContents([
+        { name: "a.mat", size: 9 * MB },
+        { name: "a.pdf", size: null },
+      ]),
+    ).toBe("undetermined");
+    expect(paperContents([{ name: "a.zip", size: 900 * MB }])).toBe("undetermined");
+    expect(paperContents([{ name: "a.tar.gz", size: 900 * MB }])).toBe("undetermined");
+    expect(paperContents([{ name: "a.7z", size: 900 * MB }])).toBe("undetermined");
+    expect(paperContents([{ name: "paper.pdf", size: 900 * MB }])).toBe("publication");
+    expect(
+      paperContents([
+        { name: "paper.pdf", size: 9 * MB },
+        { name: "s1.xlsx", size: MB },
+      ]),
+    ).toBe("publication");
   });
 
   test("an OSF URL whose DataCite lookup fails is named by its URL, never the DOI NEMAR made", async () => {
@@ -1180,12 +1292,13 @@ describe("data containers are data; publications stay publications", () => {
     expect(sourceLabelOf(declared.sources[0])).toBe("10.17605/osf.io/wpkrz");
   });
 
-  test("a paper whose files are all documents, and a dataset, are not called papers with data", () => {
+  test("a paper whose files are all documents, and a record with no files, are not called papers with data", () => {
     const base = { id: "10.5281/zenodo.1", doi_registered: undefined } as const;
     const docs = { type: "Journal article", files: 2, data_files: 0, examples: [] };
     expect(
       paperWithDataFilesLine({ ...base, status: "publication", registry_files: docs }),
     ).toBeNull();
+    // A record of resolver version 6 (no contents) that was resolved is not a paper read as data.
     const data = { ...docs, data_files: 1, examples: ["a.zip"] };
     expect(
       paperWithDataFilesLine({ ...base, status: "resolved", registry_files: data }),
@@ -1305,10 +1418,35 @@ describe("figshare article URLs are read from figshare", () => {
   });
 
   test("a paper-like type is a publication; any other type, or a dataset with no license, is unresolved", async () => {
+    // A journal contribution of .xlsx tables (a generic format) does not show it holds the data:
+    // unresolved. One of .mat recordings is a dataset; one whose only file is its PDF is a
+    // publication; a poster holding the same recordings is too.
     await withType("journal contribution");
-    expect((await run(inputs("CC-BY-4.0", [{ URL: NM000830_URL }]))).outcome).toBe(
-      "source_is_publication",
-    );
+    const xlsx = await run(inputs("CC-BY-4.0", [{ URL: NM000830_URL }]));
+    expect(xlsx.outcome).toBe("unresolved");
+    expect(xlsx.sources[0].registry_files).toMatchObject({ contents: "undetermined" });
+    const a = await Bun.file(ARTICLE_FIXTURE).json();
+    const mats = [{ name: "sub-01.mat", size: 40_000_000 }];
+    for (const [type, files, outcome, contents] of [
+      ["journal contribution", mats, "compatible_attribution", "data"],
+      [
+        "journal contribution",
+        [{ name: "article.pdf", size: 3_000_000 }],
+        "source_is_publication",
+        "publication",
+      ],
+      ["poster", mats, "source_is_publication", "publication"],
+    ] as const) {
+      standIn.stop();
+      standIn = startStandIn();
+      standIn.override("figshare /v2/articles/7708514?", {
+        status: 200,
+        body: JSON.stringify({ ...a, defined_type_name: type, files }),
+      });
+      const paper = await run(inputs("CC-BY-4.0", [{ URL: NM000830_URL }]));
+      expect(paper.outcome).toBe(outcome);
+      expect(paper.sources[0].registry_files?.contents).toBe(contents);
+    }
     for (const [type, license] of [
       ["figure", undefined],
       ["software", undefined],
