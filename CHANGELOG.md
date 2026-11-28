@@ -35,7 +35,7 @@ earlier releases are described only by their generated notes.
 - **An open request whose lineage needs evidence is closed by its review as `license_evidence_needed`.**
   Decided from the lineage the Worker served the review, never from the model's report; not a quality denial (it never counts toward the automatic denial's daily cap or a dataset's two automatic denials); the depositor is mailed the same message once; an administrator restores it like a denial; a recorded permission prevents it. `publish show`, the decision card and `publish status` say "closed: license evidence needed". Migration 0165 adds `publication_requests.closed_outcome` and widens the permissions' unique index to the dataset and the sources.
 - The license evidence sentences and the notice mail are reworded for the send-first flow.
-- Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production; unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
+- Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production and staging (staging mail is fenced by `DEV_EMAIL_ALLOWLIST`); unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
 
 ### Added
 
@@ -43,6 +43,8 @@ earlier releases are described only by their generated notes.
   When the dataset has no root license file and its `License` field names a Creative Commons 4.0 license or CC0 1.0, `main` gains `LICENSE`: a header line naming the SPDX identifier and that NEMAR added it, then the license's official text byte for byte.
   An existing license file is never replaced, a license without vendored text gets nothing, and each added file writes a `publication_license_added` audit row.
   The upstream re-pull planner (version 4) recognizes the file as NEMAR's standard edit.
+  The audit actions are `publication_license_skipped` (the step wrote nothing, with the reason) and `publication_closed_license_evidence` (a review closed a request for license evidence).
+  Re-pull planner version 4: plans made by planner 3 are refused after the release and must be planned again; during the deploy gap, a version 4 CLI plan is refused by the version 3 Worker and retries on the next tick.
 
 ### Fixed
 
@@ -54,6 +56,9 @@ earlier releases are described only by their generated notes.
   A Zenodo journal article or a figshare journal contribution whose files are recognized data formats (recordings, `.mat`, `.nwb`, `.h5`, `.csv`, holding at least 90% of its bytes) is read as a dataset under its license (nm000568); one mostly of archives or generic formats is `unresolved`, for an administrator (nm000661's zip, nm001028's `Data.zip`); a paper with only its PDF and figures stays a publication, and the card's note says which.
   Kaggle's database licenses with unlicensed contents are `unresolved`.
   nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read: only a NEMAR DatasetDOI is dropped as the dataset's own, from any input. A COAR access-rights entry is no longer read as a license.
+- A paper read as data (its recognized data files hold the bytes) no longer counts as the repository's own record for the public-upstream acknowledgment (`shared/upstream-ack.ts`): only a registry record NEMAR read as a dataset does.
+- The depositor message for a license that needs evidence names only the sources the permission must cover, never a co-source NEMAR could not read.
+- The card's note for a paper that holds data files, but not most of its bytes, says what happens: the depositor is asked to name the dataset in `SourceDatasets` or send evidence.
 
 ## 0.10.60 - 2026-11-28
 
