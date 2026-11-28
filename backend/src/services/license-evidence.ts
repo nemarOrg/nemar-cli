@@ -25,6 +25,7 @@ import {
   DATASET_OWN_FILE_IDS,
   type PermissionBasis,
   isDepositorNoticeOutcome,
+  licenseEvidenceGateOn,
   licensePermissionRequest,
   permissionBasisOf,
 } from "../../../shared/license-permission.js";
@@ -154,6 +155,7 @@ export type LicenseGate =
   | {
       kind: "pass";
       why:
+        | "off"
         | "no_evidence_needed"
         | "unresolved"
         | "covered"
@@ -168,6 +170,9 @@ export type LicenseGate =
  * permission could name, that no permission recorded for the dataset covers. Never throws.
  */
 export async function licenseEvidenceGate(env: Bindings, datasetId: string): Promise<LicenseGate> {
+  // The owner's switch (`LICENSE_EVIDENCE_GATE`): off, the request goes through as before and
+  // nothing is read.
+  if (!licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)) return { kind: "pass", why: "off" };
   try {
     const lineage = await currentDatasetLineage(env, datasetId);
     if (lineage.kind !== "ok") {

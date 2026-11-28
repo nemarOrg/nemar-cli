@@ -421,6 +421,8 @@ export interface LicensePermissionAnswer {
    * none, and always records against a request.
    */
   against?: "request" | "dataset";
+  /** Against the dataset: the open request it will cover, when one is open but not yet reviewed. */
+  open_request_id?: number | null;
   /** Null when recorded against the dataset. */
   request_id: number | null;
   review_id: number | null;

@@ -122,6 +122,8 @@ let depositorId = 0;
 let serviceId = 0;
 
 async function accounts(): Promise<void> {
+  // The owner's switch, on as in production [vars] (ADR 0139 decision 7, amendment of 2026-11-28).
+  h.envOverrides = { ...h.envOverrides, LICENSE_EVIDENCE_GATE: "on" };
   adminId = await seedUser(h.db, "licpermadmin", "admin", ADMIN_KEY, {
     email: "licpermadmin@example.org",
   });
@@ -375,7 +377,7 @@ describe("the depositor's notice", () => {
 
   test("closed first: an automatic denial never starts on a request closed for license evidence", async () => {
     await accounts();
-    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+    h.envOverrides = { ...h.envOverrides, PUBLICATION_AUTO_DENY_MODE: "on" };
     const confirming = () =>
       h.reviews().filter((r) => r.confirm_of !== null && r.confirm_of !== undefined);
     // Control: the same failed review with no lineage to act on starts its confirming run.
@@ -470,7 +472,7 @@ describe("the depositor's notice", () => {
 
   test("the dev Worker fences the notice: nothing reaches the provider, and the notice says fenced", async () => {
     await accounts();
-    h.envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
+    h.envOverrides = { ...h.envOverrides, ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
     await withFakeResend(async (calls) => {
       const { requestId } = await reviewed(basisOf([SOURCE]));
       expect(noticesTo(calls)).toHaveLength(0);
@@ -699,6 +701,7 @@ describe("recording a permission", () => {
     let arrivals = 0;
     let release: (() => void) | null = null;
     h.envOverrides = {
+      ...h.envOverrides,
       DB: hookedD1(h.env().DB, {
         batch: async (sqls) => {
           if (!sqls.some((q) => /INSERT INTO license_permissions/.test(q))) return;
@@ -897,7 +900,7 @@ describe("what a permission clears", () => {
   test("on the dev Worker both mails are fenced: nothing reaches the provider", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    h.envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
+    h.envOverrides = { ...h.envOverrides, ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
     reviewedOpen(basisOf([SOURCE]));
     await withFakeResend(async (calls) => {
       const res = await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });

@@ -61,6 +61,7 @@ import {
   type LicensePermissionRefusal,
   type PermissionBasis,
   TICKET_SENDER_WARNING,
+  coverageSourcesOf,
   isActionRequiredOutcome,
   licensePermissionRecordedLine,
   licensePermissionRequest,
@@ -184,7 +185,7 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
             requestId,
             outcome,
             basis.target_license,
-            JSON.stringify(basis.sources.map((s) => s.id)),
+            JSON.stringify(coverageSourcesOf(basis).map((s) => s.id)),
             body.ticket_id,
             body.evidence,
             admin.id,
@@ -200,7 +201,7 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
     };
 
     /** No open request: record against the dataset, with its basis computed now. */
-    const recordForDataset = async () => {
+    const recordForDataset = async (openRequestId: number | null = null) => {
       const dataset = await db
         .prepare(
           `SELECT u.email FROM datasets d LEFT JOIN users u ON u.id = d.owner_user_id
@@ -238,7 +239,9 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
         review_id: null,
         outcome,
         target_license: basis.target_license,
-        sources: basis.sources,
+        // What the permission names: the sources behind the outcome, less an unresolved co-source.
+        sources: coverageSourcesOf(basis),
+        open_request_id: openRequestId,
         ...t,
         request_line: licensePermissionRequest(datasetId, outcome, basis),
       };
@@ -251,14 +254,19 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
         review_id: null,
         outcome,
         target_license: basis.target_license,
-        source_ids: basis.sources.map((s) => s.id),
+        source_ids: coverageSourcesOf(basis).map((s) => s.id),
+        open_request_id: openRequestId,
         ticket_id: body.ticket_id,
         ticket_sender: t.ticket_sender,
         ticket_subject: t.ticket_subject,
       });
       if (!written.written) return refuse("already_covered");
       const recorded = await coveringPermission(db, datasetId, Number.MAX_SAFE_INTEGER, basis);
-      const mail = await afterPermissionRecordedForDataset(c.env, datasetId);
+      // An open request continues (its review is covered); with none, the owner requests again.
+      const mail =
+        openRequestId === null
+          ? await afterPermissionRecordedForDataset(c.env, datasetId)
+          : await afterPermissionRecorded(c.env, openRequestId);
       return c.json({
         applied: true,
         message: LICENSE_PERMISSION_RECORDED_FOR_DATASET,
@@ -286,10 +294,14 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
     const d = await derivePublicationReview({ env: c.env, nowMs: Date.now(), ...ctx });
 
     const report = reportOf(d.rowView);
-    const outcome = report?.evidence.lineage?.outcome ?? null;
-    if (d.row === null || report === null || !isActionRequiredOutcome(outcome)) {
-      return refuse("no_lineage_reason");
+    // An open request with no reviewed lineage yet (blocked, or waiting for its first review) is
+    // recorded against the dataset with the basis computed now, as with none open, so the
+    // send-first flow never dead-ends on it (review of #2523); its review is then covered.
+    if (d.row === null || report === null || report.evidence.lineage == null) {
+      return recordForDataset(active.id);
     }
+    const outcome = report.evidence.lineage.outcome ?? null;
+    if (!isActionRequiredOutcome(outcome)) return refuse("no_lineage_reason");
     if (d.permission !== null) {
       return refuse("already_covered", { line: licensePermissionRecordedLine(d.permission) });
     }
@@ -313,7 +325,7 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
     const t = await ticketView(depositor?.email ?? null);
     if (t === null) return refuse("ticket_not_found");
 
-    const sourceIds = basis.sources.map((s) => s.id);
+    const sourceIds = coverageSourcesOf(basis).map((s) => s.id);
     const preview = {
       dataset_id: datasetId,
       against: "request" as const,
@@ -321,7 +333,7 @@ export function registerLicensePermissionRoutes(admin: AdminRouter): void {
       review_id: d.row.id,
       outcome,
       target_license: basis.target_license,
-      sources: basis.sources,
+      sources: coverageSourcesOf(basis),
       ...t,
       // What the depositor was asked for, so the administrator checks the evidence against it.
       request_line: licensePermissionRequest(datasetId, outcome, basis),

@@ -19,6 +19,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { DEFAULT_BASES } from "../../shared/license-lineage";
 import { PUBLICATION_PROMPT_VERSION, REVIEW_INPUTS } from "../../shared/publication-review";
 import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
+import { previousDenialOf } from "../src/services/publication-review-inputs";
+import { realD1 } from "./helpers/d1";
 import {
   SCREENED_HEAD,
   evidenceFor,
@@ -27,7 +29,7 @@ import {
   seedUser,
   textOf,
 } from "./helpers/publication-review";
-import { PROD_DATASET, createHarness } from "./helpers/publication-review-harness";
+import { PROD_DATASET, createHarness, hookedD1 } from "./helpers/publication-review-harness";
 import { asSend, withFakeResend } from "./helpers/resend";
 
 const h = createHarness();
@@ -46,6 +48,7 @@ const PN_CRED = "10.13026/5ntk-km72"; // PhysioNet credentialed: redistribution_
 const ARTICLE = "10.1038/s41597-019-0027-4"; // a journal article: source_is_publication
 const ZENODO_BY = "10.5281/zenodo.24539621"; // CC-BY: compatible_attribution
 const UNRECORDED = "10.5281/zenodo.99999999"; // answered 404 everywhere: unresolved
+const FAILING = "10.5281/zenodo.88888888"; // answered 503 everywhere: fetch_failed, unresolved
 
 let registries: StandIn;
 const refused: string[] = [];
@@ -76,7 +79,10 @@ let adminId = 0;
 
 beforeEach(async () => {
   registries = startStandIn();
+  // The owner's switch, on as in production [vars].
+  h.envOverrides = { LICENSE_EVIDENCE_GATE: "on" };
   registries.override(UNRECORDED.slice(3), { status: 404 });
+  registries.override(FAILING.slice(3), { status: 503 });
   refused.length = 0;
   adminId = await seedUser(h.db, "licevadmin", "admin", ADMIN_KEY, {
     email: "licevadmin@example.org",
@@ -98,18 +104,79 @@ afterEach(() => {
 });
 
 /** The repository's description declares `License` and one SourceDatasets DOI. */
-function declares(doi: string, license = "CC-BY-4.0"): void {
+function declares(doi: string | string[], license = "CC-BY-4.0"): void {
   const description = JSON.stringify({
     Name: "A sufficiently descriptive dataset title",
     Authors: ["Ada Lovelace"],
     EthicsApprovals: ["Approved by an institutional review board"],
     License: license,
-    SourceDatasets: [{ DOI: doi }],
+    SourceDatasets: (Array.isArray(doi) ? doi : [doi]).map((d) => ({ DOI: d })),
   });
   h.githubAnswer = (req, path) =>
     req.method === "GET" && /\/contents\/dataset_description\.json$/.test(path)
       ? Response.json({ encoding: "base64", content: btoa(description) })
       : null;
+}
+
+/**
+ * Run a request's first review through the real callbacks: the Worker serves its inputs (and stores
+ * the lineage it served as the basis), then the job's report is stored and the after-store steps
+ * run. Returns the basis outcome served and how many close mails went out.
+ */
+async function reviewThrough(
+  requestId: number,
+): Promise<{ basisOutcome: string; closeMails: number }> {
+  const reviewId = seedPublicationReview(h.db, {
+    requestId,
+    datasetId: PROD_DATASET,
+    state: "dispatched",
+    claimed: true,
+  });
+  h.db.run(
+    "UPDATE publication_requests SET identifier_screen_status = 'clean', identifier_screen_report = ? WHERE id = ?",
+    [JSON.stringify({ version: 1, head: SCREENED_HEAD }), requestId],
+  );
+  const inputs = await h.app.request(
+    "/webhooks/publication-review-inputs",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Webhook-Token": await h.tokenFor(reviewId),
+      },
+      body: JSON.stringify({ review_id: reviewId, dataset_id: PROD_DATASET }),
+    },
+    h.env(),
+  );
+  expect(inputs.status).toBe(200);
+  const basisOutcome = JSON.parse(String(h.review(reviewId).lineage_basis)).outcome as string;
+  return withFakeResend(async (calls) => {
+    const res = await h.result(reviewId, {
+      outcome: "reported",
+      report: goodPublicationReport({
+        v: 2,
+        evidence: {
+          ...evidenceFor(SCREENED_HEAD, false),
+          inputs: Object.fromEntries(REVIEW_INPUTS.map((i) => [i, "absent"])),
+          lineage: { outcome: basisOutcome, credited: true },
+        },
+        note_answer: "not_asked",
+        record: {
+          prompt_version: PUBLICATION_PROMPT_VERSION,
+          models: [{ model: "claude-haiku-5-5", effort: "high" }],
+          input_digest: "cd".repeat(32),
+          resolver_version: null,
+          enrichment_source: null,
+        },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const closeMails = calls
+      .filter((c) => c.path === "/emails")
+      .map(asSend)
+      .filter((m) => m.subject.startsWith("Publication request closed")).length;
+    return { basisOutcome, closeMails };
+  });
 }
 
 async function requestPublication(key = DEPOSITOR_KEY) {
@@ -217,7 +284,7 @@ describe("never refused on a failure: an administrator decides", () => {
     declares(ZENODO_NC);
     // The registry answers well after the request's deadline.
     registries.override("zenodo.22967622", { delayMs: 3_000 });
-    h.envOverrides = { LICENSE_GATE_DEADLINE_MS: "300" };
+    h.envOverrides = { ...h.envOverrides, LICENSE_GATE_DEADLINE_MS: "300" };
     await withFakeResend(async () => {
       const started = Date.now();
       const { status } = await requestPublication();
@@ -300,59 +367,10 @@ describe("evidence recorded with no open request covers the next request", () =>
     const requestId = Number(row?.id);
 
     // Its review is served the same lineage and covered by the permission: it is not closed.
-    const reviewId = seedPublicationReview(h.db, {
-      requestId,
-      datasetId: PROD_DATASET,
-      state: "dispatched",
-      claimed: true,
-    });
-    h.db.run(
-      "UPDATE publication_requests SET identifier_screen_status = 'clean', identifier_screen_report = ? WHERE id = ?",
-      [JSON.stringify({ version: 1, head: SCREENED_HEAD }), requestId],
-    );
-    const inputs = await h.app.request(
-      "/webhooks/publication-review-inputs",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Webhook-Token": await h.tokenFor(reviewId),
-        },
-        body: JSON.stringify({ review_id: reviewId, dataset_id: PROD_DATASET }),
-      },
-      h.env(),
-    );
-    expect(inputs.status).toBe(200);
-    expect(JSON.parse(String(h.review(reviewId).lineage_basis)).outcome).toBe("needs_permission");
-    await withFakeResend(async (calls) => {
-      const res = await h.result(reviewId, {
-        outcome: "reported",
-        report: goodPublicationReport({
-          v: 2,
-          evidence: {
-            ...evidenceFor(SCREENED_HEAD, false),
-            inputs: Object.fromEntries(REVIEW_INPUTS.map((i) => [i, "absent"])),
-            lineage: { outcome: "needs_permission", credited: true },
-          },
-          note_answer: "not_asked",
-          record: {
-            prompt_version: PUBLICATION_PROMPT_VERSION,
-            models: [{ model: "claude-haiku-5-5", effort: "high" }],
-            input_digest: "cd".repeat(32),
-            resolver_version: null,
-            enrichment_source: null,
-          },
-        }),
-      });
-      expect(res.status).toBe(200);
-      expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
-      expect(
-        calls
-          .filter((c) => c.path === "/emails")
-          .map(asSend)
-          .filter((m) => m.subject.startsWith("Publication request closed")),
-      ).toHaveLength(0);
-    });
+    const review = await reviewThrough(requestId);
+    expect(review.basisOutcome).toBe("needs_permission");
+    expect(review.closeMails).toBe(0);
+    expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
   });
 
   test("with no open request: a lineage that needs nothing, and an unknown dataset, are refused", async () => {
@@ -385,5 +403,132 @@ describe("evidence recorded with no open request covers the next request", () =>
     const res = await requestPublication();
     expect(res.status).toBe(422);
     expect(res.body.lineage_outcome).toBe("share_alike_mismatch");
+  });
+});
+
+describe("review of #2523: an unresolved co-source never refuses or closes a covered request", () => {
+  test("a registry 5xx alone lets the request through", async () => {
+    declares(FAILING);
+    await withFakeResend(async () => {
+      const { status } = await requestPublication();
+      expect(status).toBe(200);
+      expect(requestRows()).toHaveLength(1);
+    });
+  });
+
+  test("a covered blocker with a co-source whose registry fails: through at the request, not closed by the review", async () => {
+    declares(ZENODO_NC);
+    const ticketId = ticket();
+    expect(
+      (await withFakeResend(() => record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })))
+        .status,
+    ).toBe(200);
+    // The same blocker, and a second source whose registry answers 503 this time.
+    declares([ZENODO_NC, FAILING]);
+    const accepted = await withFakeResend(() => requestPublication());
+    expect(accepted.status).toBe(200);
+    const requestId = Number(requestRows()[0]?.id);
+    const review = await reviewThrough(requestId);
+    expect(review.basisOutcome).toBe("needs_permission");
+    expect(review.closeMails).toBe(0);
+    expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
+  });
+
+  test("a permission recorded with a failing co-source names only the blocker", async () => {
+    declares([ZENODO_NC, FAILING]);
+    const ticketId = ticket();
+    const dry = await record({ ticket_id: ticketId, evidence: EVIDENCE });
+    expect(dry.body.outcome).toBe("needs_permission");
+    expect((dry.body.sources as { id: string }[]).map((x) => x.id)).toEqual([ZENODO_NC]);
+  });
+});
+
+describe("review of #2523: an open request with no reviewed lineage is recorded against the dataset", () => {
+  test("an open request not yet reviewed takes the evidence, and its review is then covered", async () => {
+    // A request recorded before the gate existed (or while it was off), not yet reviewed.
+    declares(ZENODO_NC);
+    h.envOverrides = {};
+    const recorded = await withFakeResend(() => requestPublication());
+    expect(recorded.status).toBe(200);
+    h.envOverrides = { LICENSE_EVIDENCE_GATE: "on" };
+    const requestId = Number(requestRows()[0]?.id);
+    const ticketId = ticket();
+    const applied = await withFakeResend(() =>
+      record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true }),
+    );
+    expect(applied.status).toBe(200);
+    expect(applied.body).toMatchObject({ against: "dataset", open_request_id: requestId });
+    expect(h.db.query("SELECT request_id FROM license_permissions").all()).toEqual([
+      { request_id: requestId },
+    ]);
+    const review = await reviewThrough(requestId);
+    expect(review.closeMails).toBe(0);
+    expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
+  });
+});
+
+describe("review of #2523: a closed request is not a denial for a resubmission", () => {
+  test("the next request does not link to it, and its review is told of no previous denial", async () => {
+    declares(ZENODO_NC);
+    h.envOverrides = {};
+    await withFakeResend(() => requestPublication());
+    h.envOverrides = { LICENSE_EVIDENCE_GATE: "on" };
+    const first = Number(requestRows()[0]?.id);
+    const closed = await reviewThrough(first);
+    expect(closed.closeMails).toBe(1);
+    expect(h.requestRow(first)).toMatchObject({
+      status: "denied",
+      closed_outcome: "license_evidence_needed",
+    });
+    const status = await h.app.request(
+      `/datasets/${PROD_DATASET}/publish/status`,
+      { headers: { Authorization: `Bearer ${DEPOSITOR_KEY}` } },
+      h.env(),
+    );
+    expect(((await status.json()) as Record<string, unknown>).denied_by_kind).toBeNull();
+    // Evidence recorded, the depositor requests again: not a resubmission of a denial.
+    const ticketId = ticket();
+    await withFakeResend(() => record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true }));
+    expect((await withFakeResend(() => requestPublication())).status).toBe(200);
+    const second = requestRows()[1];
+    expect(second?.previous_request_id).toBeNull();
+    // Even a link set by hand is no previous denial for the review.
+    h.db.run("UPDATE publication_requests SET previous_request_id = ? WHERE id = ?", [
+      first,
+      second?.id,
+    ]);
+    expect(await previousDenialOf(h.env().DB, PROD_DATASET, first)).toBeNull();
+  });
+});
+
+describe("review of #2523: a permission recorded during the close prevents it", () => {
+  test("recorded between the coverage read and the guarded write: not closed, no mail", async () => {
+    declares(ZENODO_NC);
+    h.envOverrides = {};
+    await withFakeResend(() => requestPublication());
+    const requestId = Number(requestRows()[0]?.id);
+    // The permission lands inside the close's batch, just before it runs.
+    let landed = false;
+    h.envOverrides = {
+      LICENSE_EVIDENCE_GATE: "on",
+      DB: hookedD1(realD1(h.db), {
+        batch: async (sqls) => {
+          if (landed || !sqls.some((q) => /closed_outcome = 'license_evidence_needed'/.test(q))) {
+            return;
+          }
+          landed = true;
+          h.db.run(
+            `INSERT INTO license_permissions
+               (dataset_id, request_id, outcome, target_license, source_ids, ticket_id, evidence, recorded_by)
+             VALUES (?, ?, 'needs_permission', 'cc-by', ?, 1, 'x', ?)`,
+            [PROD_DATASET, requestId, JSON.stringify([ZENODO_NC]), adminId],
+          );
+        },
+      }),
+    };
+    const review = await reviewThrough(requestId);
+    expect(landed).toBe(true);
+    expect(review.closeMails).toBe(0);
+    expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
   });
 });

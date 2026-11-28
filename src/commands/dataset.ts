@@ -4646,6 +4646,9 @@ async function settleResubmissionNote(
     return undefined;
   }
   if (previous.status !== "denied" || previous.withdrawn === true) return undefined;
+  // A request closed for license evidence was not denied (ADR 0139 decision 7, amendment of
+  // 2026-11-28): there is no decision to answer, so no note is asked for.
+  if (previous.closed_outcome === LICENSE_EVIDENCE_NEEDED) return undefined;
   if (process.stdin.isTTY !== true) {
     console.log(chalk.dim(`  ${RESUBMISSION_NOTE_OFFER}`));
     return undefined;

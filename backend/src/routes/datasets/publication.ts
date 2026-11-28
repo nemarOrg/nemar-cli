@@ -592,12 +592,24 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       // too (ADR 0104) and is not one: it is never linked, as it never prompts for a note.
       const last = await db
         .prepare(
-          "SELECT id, status, withdrawn_at FROM publication_requests WHERE dataset_id = ? ORDER BY requested_at DESC, id DESC LIMIT 1",
+          "SELECT id, status, withdrawn_at, closed_outcome FROM publication_requests WHERE dataset_id = ? ORDER BY requested_at DESC, id DESC LIMIT 1",
         )
         .bind(datasetId)
-        .first<{ id: number; status: string; withdrawn_at: string | null }>();
+        .first<{
+          id: number;
+          status: string;
+          withdrawn_at: string | null;
+          closed_outcome: string | null;
+        }>();
+      // A request closed for license evidence (migration 0165) is not a denial either: nothing to
+      // answer, so it is never linked.
       const previousRequestId =
-        last && last.status === "denied" && last.withdrawn_at === null ? last.id : null;
+        last &&
+        last.status === "denied" &&
+        last.withdrawn_at === null &&
+        last.closed_outcome === null
+          ? last.id
+          : null;
       const inserted = await db
         .prepare(
           "INSERT INTO publication_requests (dataset_id, requested_by, status, block_reason, min_requirements_reasons, anonymous, resubmission_note, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -907,8 +919,8 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
     // rather than a failed status: the question is then asked without the date's author.
     let deniedByKind: PreviousDenialBy | null = null;
     if (request.status === "denied" && request.closed_outcome === LICENSE_EVIDENCE_NEEDED) {
-      // Closed by NEMAR for license evidence (migration 0165), from the lineage fact alone.
-      deniedByKind = "agent";
+      // Closed by NEMAR for license evidence (migration 0165): not a denial, so no author of one.
+      deniedByKind = null;
     } else if (request.status === "denied" && request.withdrawn_at === null) {
       deniedByKind = "administrator";
       try {

@@ -22,7 +22,14 @@ import {
   licenseEvidenceRefusalHeadline,
   licensePermissionRequest,
 } from "../shared/license-permission";
-import { DATASET_ID, MINIMUMS_BODY, all, usePendingCliHarness } from "./helpers/pending-cli";
+import { RESUBMISSION_NOTE_OFFER } from "../shared/resubmission-note";
+import {
+  DATASET_ID,
+  MINIMUMS_BODY,
+  all,
+  statusBody,
+  usePendingCliHarness,
+} from "./helpers/pending-cli";
 
 const { standIn, run } = usePendingCliHarness();
 
@@ -75,5 +82,35 @@ describe("a request refused for license evidence", () => {
     expect(r.stdout).toContain(
       `${LICENSE_EVIDENCE_EXIT_CODE}  refused: license evidence is needed first (nothing was recorded)`,
     );
+  });
+});
+
+describe("a request closed for license evidence is not a denial to answer", () => {
+  const denied = {
+    status: "denied",
+    denied_at: "2026-11-28 10:00:00",
+    denied_reason: "x",
+    denied_by_kind: "agent",
+  };
+
+  test("the next request offers no resubmission note", async () => {
+    standIn.statusReply = {
+      status: 200,
+      body: statusBody({
+        ...denied,
+        denied_by_kind: null,
+        closed_outcome: LICENSE_EVIDENCE_NEEDED,
+      }),
+    };
+    const r = await run(["dataset", "publish", "request", DATASET_ID]);
+    expect(r.exitCode).toBe(0);
+    expect(all(r)).not.toContain(RESUBMISSION_NOTE_OFFER);
+  });
+
+  test("control: after a denial the note is offered", async () => {
+    standIn.statusReply = { status: 200, body: statusBody(denied) };
+    const r = await run(["dataset", "publish", "request", DATASET_ID]);
+    expect(r.exitCode).toBe(0);
+    expect(all(r)).toContain(RESUBMISSION_NOTE_OFFER);
   });
 });

@@ -16,6 +16,7 @@ import {
   type RecordedMail,
   isActionRequiredOutcome,
   isDepositorNoticeOutcome,
+  licenseEvidenceGateOn,
   licensePermissionRequest,
   licenseRecordedNotice,
   parsePermissionBasis,
@@ -46,6 +47,7 @@ export type LicenseNoticeOutcome =
   | "covered"
   | "not_closed"
   | "no_service_account"
+  | "off"
   | LicenseNoticeMailState;
 
 /** The audit action of a request closed for license evidence, written with the close. */
@@ -82,6 +84,8 @@ export async function licenseNoticeAfterStore(
 }
 
 async function closeForEvidence(env: Bindings, reviewId: number): Promise<LicenseNoticeOutcome> {
+  // The owner's switch (`LICENSE_EVIDENCE_GATE`): off, no request is closed and nothing is mailed.
+  if (!licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)) return "off";
   const db = env.DB;
   const row = await readReview(db, reviewId);
   if (!row || row.confirmOf !== null) return "no_row";
@@ -109,6 +113,15 @@ async function closeForEvidence(env: Bindings, reviewId: number): Promise<Licens
   if (!request || request.dataset_id !== row.datasetId || request.status !== "requested") {
     return "not_waiting";
   }
+  // The newest permission of the dataset when coverage is read: the close below is guarded on no
+  // permission newer than it, in its own statement, so one recorded between this read and the write
+  // prevents the close (it fails open: any new permission of the dataset, covering or not, leaves
+  // the request to its next review or a person).
+  const seen = await db
+    .prepare("SELECT COALESCE(MAX(id), 0) AS id FROM license_permissions WHERE dataset_id = ?")
+    .bind(request.dataset_id)
+    .first<{ id: number }>();
+  const seenPermissionId = Number(seen?.id ?? 0);
   if ((await coveringPermission(db, request.dataset_id, request.id, basis)) !== null) {
     return "covered";
   }
@@ -149,8 +162,10 @@ async function closeForEvidence(env: Bindings, reviewId: number): Promise<Licens
     // Still waiting, on the reviewed commit and release kind: a request that moved since the
     // review was served is not closed on a lineage of another commit.
     guard: {
-      sql: `status = 'requested' AND anonymous = ? AND ${screenedHeadSql("publication_requests")} = ?`,
-      binds: [row.anonymous ? 1 : 0, row.headSha],
+      sql: `status = 'requested' AND anonymous = ? AND ${screenedHeadSql("publication_requests")} = ?
+        AND NOT EXISTS (SELECT 1 FROM license_permissions AS lp
+                         WHERE lp.dataset_id = publication_requests.dataset_id AND lp.id > ?)`,
+      binds: [row.anonymous ? 1 : 0, row.headSha, seenPermissionId],
     },
     after: () => [
       db

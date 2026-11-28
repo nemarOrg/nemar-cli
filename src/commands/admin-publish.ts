@@ -719,7 +719,9 @@ Examples:
         }
         console.log(
           out.request_id === null
-            ? `${chalk.bold(plain(out.dataset_id))}  no open request: recorded against the dataset, its lineage computed now, for its next request`
+            ? typeof out.open_request_id === "number"
+              ? `${chalk.bold(plain(out.dataset_id))}  request ${plain(String(out.open_request_id))} has no reviewed lineage yet: recorded against the dataset, its lineage computed now, which that request's review reads`
+              : `${chalk.bold(plain(out.dataset_id))}  no open request: recorded against the dataset, its lineage computed now, for its next request`
             : `${chalk.bold(plain(out.dataset_id))}  request ${plain(String(out.request_id))}, review ${plain(String(out.review_id))}`,
         );
         console.log(`  License lineage: ${plain(out.outcome)}`);

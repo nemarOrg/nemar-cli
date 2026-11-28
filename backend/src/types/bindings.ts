@@ -464,6 +464,11 @@ export interface Bindings {
   // anything else reads 20000. Unset in every wrangler-sccn.toml block; the tests set it to prove a
   // lineage that cannot be computed in time lets the request through.
   LICENSE_GATE_DEADLINE_MS?: string;
+  // The owner's switch for license evidence before the request (same amendment): exactly "on"
+  // turns on the request-time refusal and the review's close together; unset or anything else is
+  // off. Set to "on" in production [vars] only; backend/test/license-evidence-switch-flag.test.ts
+  // fails a change that sets it anywhere else or to another value.
+  LICENSE_EVIDENCE_GATE?: string;
 
   // Upstream re-pull merges a day (ADR 0111, decision 6). Every merge a NEMAR tool makes of a
   // re-pull pull request claims one unit first, N.0.0's and N.0.1's alike, in a fixed UTC day, and

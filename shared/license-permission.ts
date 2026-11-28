@@ -232,17 +232,35 @@ export function storedTargetLicense(raw: unknown): NormalizedLicense | null | un
 }
 
 /**
+ * The sources of a basis that a permission names and must name to cover it: every source behind
+ * the outcome, less those whose own outcome is `unresolved` when the basis outcome is not itself
+ * `unresolved` (review of #2523). An `unresolved` co-source is a registry NEMAR could not read this
+ * time, not a license the authors' evidence answers, so a registry failure on it never makes a
+ * covered request refused or closed, and a permission is never recorded naming it. A basis whose
+ * outcome is `unresolved` keeps every source (an administrator records for exactly those).
+ * The one rule the request gate, the review's close and the admin recording all read.
+ */
+export function coverageSourcesOf(
+  basis: Pick<PermissionBasis, "outcome" | "sources">,
+): BasisSource[] {
+  if (basis.outcome === "unresolved") return basis.sources;
+  return basis.sources.filter((s) => s.outcome !== "unresolved");
+}
+
+/**
  * Whether a recorded permission covers a review's basis: the outcome needs action and is the same,
  * the target license is the same, no source is one of the dataset's own files, and the permission
- * names every source behind the outcome. One source it does not name, and it covers nothing.
+ * names every source of {@link coverageSourcesOf}. One such source it does not name, and it covers
+ * nothing.
  */
 export function permissionCovers(permission: PermissionScope, basis: PermissionBasis): boolean {
   if (!isActionRequiredOutcome(basis.outcome) || permission.outcome !== basis.outcome) return false;
   if (permission.target_license !== basis.target_license) return false;
-  if (basis.sources.length === 0) return false;
   if (basis.sources.some((s) => DATASET_OWN_FILE_IDS.includes(s.id))) return false;
+  const needed = coverageSourcesOf(basis);
+  if (needed.length === 0) return false;
   const named = new Set(permission.source_ids);
-  return basis.sources.every((s) => named.has(s.id));
+  return needed.every((s) => named.has(s.id));
 }
 
 /** A stored `source_ids` column (a JSON array of strings), or null when it is not one. */
@@ -369,6 +387,17 @@ export const LICENSE_NOTICE_CLOSING =
  * administrator restores it like a denial.
  */
 export const LICENSE_EVIDENCE_NEEDED = "license_evidence_needed";
+
+/**
+ * The owner's switch for the send-first flow (ADR 0139 decision 7, amendment of 2026-11-28):
+ * `LICENSE_EVIDENCE_GATE` set to exactly `on` turns on both the request-time refusal and the
+ * review's close; unset or any other value leaves both off (a request goes through as before and
+ * no open request is closed). Recording evidence and showing a request already closed are not
+ * switched.
+ */
+export function licenseEvidenceGateOn(value: unknown): boolean {
+  return value === "on";
+}
 
 /** How `publish show`, the decision card and the depositor's status name a request closed for it. */
 export const LICENSE_EVIDENCE_CLOSED_LINE = "closed: license evidence needed";
