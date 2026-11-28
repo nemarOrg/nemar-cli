@@ -7,13 +7,16 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
+import {
+  ETHICS_CLAIM_SQL,
+  ETHICS_CLAIM_STALE_MINUTES,
+} from "../src/services/ethics-recommendation";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 
 let mf: Miniflare;
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
-const CLAIM =
-  "INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES (?, ?) ON CONFLICT (dataset_id) DO NOTHING";
+const CLAIM = ETHICS_CLAIM_SQL;
 
 async function refusal(sql: string, ...binds: unknown[]): Promise<string | null> {
   try {
@@ -53,6 +56,30 @@ describe("0166 on D1", () => {
       .first<Record<string, unknown>>();
     expect(row).toMatchObject({ request_id: 1, mail_state: null, issue_url: null });
     expect(typeof row?.claimed_at).toBe("string");
+  });
+
+  test("a stale claim that recorded nothing is taken over once; one that recorded anything never is", async () => {
+    const stale = `-${ETHICS_CLAIM_STALE_MINUTES + 1} minutes`;
+    await d1
+      .prepare(
+        "INSERT INTO ethics_recommendations (dataset_id, request_id, claimed_at) VALUES ('nm000903', 1, datetime('now', ?))",
+      )
+      .bind(stale)
+      .run();
+    const first = await d1.prepare(CLAIM).bind("nm000903", 2).run();
+    const second = await d1.prepare(CLAIM).bind("nm000903", 3).run();
+    expect([first.meta.changes, second.meta.changes]).toEqual([1, 0]);
+    const row = await d1
+      .prepare("SELECT request_id FROM ethics_recommendations WHERE dataset_id = 'nm000903'")
+      .first<{ request_id: number }>();
+    expect(row?.request_id).toBe(2);
+    await d1
+      .prepare(
+        "INSERT INTO ethics_recommendations (dataset_id, request_id, claimed_at, mail_state) VALUES ('nm000904', 1, datetime('now', ?), 'failed')",
+      )
+      .bind(stale)
+      .run();
+    expect((await d1.prepare(CLAIM).bind("nm000904", 2).run()).meta.changes).toBe(0);
   });
 
   test("the mail state is a closed word and the issue an https URL", async () => {

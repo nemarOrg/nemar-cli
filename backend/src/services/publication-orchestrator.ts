@@ -2116,7 +2116,7 @@ async function stepNotifyUser(c: ApproveStepContext): Promise<RespondOutcome | u
       datasetId,
       repoName: c.repoName,
       pat: c.pat,
-      owner: { email: dataset.owner_email, username: dataset.owner_username },
+      owner: { email: dataset.owner_email },
       approverId: c.approver.id,
     });
   }

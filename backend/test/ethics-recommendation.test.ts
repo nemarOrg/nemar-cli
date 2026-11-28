@@ -16,14 +16,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { Server } from "bun";
 import { Hono } from "hono";
 import {
+  ETHICS_ISSUE_LABEL,
   ETHICS_ISSUE_TITLE,
   ethicsRecommendationSubject,
 } from "../../shared/ethics-recommendation";
 import { RECOMMENDATION_TEXT } from "../../shared/publication-review";
 import { PUBLICATION_STEPS } from "../../shared/publication-steps.js";
 import { adminRoutes } from "../src/routes/admin";
+import { deleteDatasetCascade } from "../src/services/deletion";
 import {
+  ETHICS_CLAIM_STALE_MINUTES,
   ETHICS_RECOMMENDATION_AUDIT_ACTION,
+  type EthicsRecommendationArgs,
   recommendEthicsAtApproval,
 } from "../src/services/ethics-recommendation";
 import { hashApiKey } from "../src/services/token";
@@ -49,7 +53,9 @@ const DONE_BUT_NOTIFY = PUBLICATION_STEPS.filter(
 );
 
 let server: Server;
-let issues: { path: string; title: string; body: string }[] = [];
+let issues: { path: string; title: string; body: string; labels: string[] }[] = [];
+let listings = 0;
+let failedPosts = 0;
 let issueStatus = 201;
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
@@ -62,10 +68,36 @@ beforeAll(() => {
       const ref = mainRefAnswer(req);
       if (ref) return ref;
       const url = new URL(req.url);
+      // The label listing a retry asks first: the issues opened here, open and labeled.
+      if (req.method === "GET" && /^\/repos\/nemarDatasets\/[^/]+\/issues$/.test(url.pathname)) {
+        listings += 1;
+        const label = url.searchParams.get("labels");
+        return Response.json(
+          issueStatus >= 400
+            ? []
+            : issues
+                .map((i, n) => ({ ...i, n: n + 1 }))
+                .filter((i) => i.path === url.pathname && i.labels.includes(label ?? ""))
+                .map((i) => ({
+                  number: i.n,
+                  html_url: `https://github.com${url.pathname.replace("/repos", "")}/${i.n}`,
+                  state: "open",
+                  title: i.title,
+                })),
+        );
+      }
       if (req.method === "POST" && /^\/repos\/nemarDatasets\/[^/]+\/issues$/.test(url.pathname)) {
-        const body = (await req.json()) as { title: string; body: string };
-        issues.push({ path: url.pathname, title: body.title, body: body.body });
-        if (issueStatus >= 400) return new Response("simulated failure", { status: issueStatus });
+        const body = (await req.json()) as { title: string; body: string; labels: string[] };
+        if (issueStatus >= 400) {
+          failedPosts += 1;
+          return new Response("simulated failure", { status: issueStatus });
+        }
+        issues.push({
+          path: url.pathname,
+          title: body.title,
+          body: body.body,
+          labels: body.labels,
+        });
         return Response.json(
           {
             number: issues.length,
@@ -75,6 +107,10 @@ beforeAll(() => {
           },
           { status: 201 },
         );
+      }
+      // The dataset cascade deletes the repository first, and the reset recreates it.
+      if (/^\/repos\/nemarDatasets\/[^/]+$/.test(url.pathname) && req.method === "DELETE") {
+        return new Response(null, { status: 204 });
       }
       return new Response("not found", { status: 404 });
     },
@@ -111,12 +147,18 @@ const PASSED = {
   name_adequate: "pass",
 };
 
-/** A v1 report whose `meets_standards` the model failed, with `findings` on it. */
-function reportWith(findings: Record<string, unknown>[]): Record<string, unknown> {
+/**
+ * A v1 report whose `meets_standards` the model could not settle, with `findings` on it: with the
+ * recommendation alone it passes (ADR 0139, amended 2026-11-28, review round 1).
+ */
+function reportWith(
+  findings: Record<string, unknown>[],
+  anonymous = false,
+): Record<string, unknown> {
   return goodPublicationReport({
-    questions: { ...PASSED, meets_standards: "fail" },
+    questions: { ...PASSED, meets_standards: "unknown" },
     findings,
-    evidence: evidenceFor(SCREENED_HEAD, false),
+    evidence: evidenceFor(SCREENED_HEAD, anonymous),
   });
 }
 
@@ -130,6 +172,8 @@ const ETHICS = {
 
 beforeEach(async () => {
   issues = [];
+  listings = 0;
+  failedPosts = 0;
   issueStatus = 201;
   db = freshDb();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -150,8 +194,8 @@ beforeEach(async () => {
 });
 
 /** A request for DATASET at its notification step, whose review in force has `findings`. */
-function seedReviewed(findings: Record<string, unknown>[]): number {
-  const { requestId } = seedScreenedRequest(db, { datasetId: DATASET });
+function seedReviewed(findings: Record<string, unknown>[], anonymous = false): number {
+  const { requestId } = seedScreenedRequest(db, { datasetId: DATASET, anonymous });
   db.run("UPDATE publication_requests SET steps_completed = ? WHERE id = ?", [
     JSON.stringify(DONE_BUT_NOTIFY),
     requestId,
@@ -160,7 +204,8 @@ function seedReviewed(findings: Record<string, unknown>[]): number {
     requestId,
     datasetId: DATASET,
     state: "reported",
-    report: reportWith(findings),
+    anonymous,
+    report: reportWith(findings, anonymous),
   });
   return requestId;
 }
@@ -228,7 +273,7 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
       datasetId: DATASET,
       repoName: DATASET,
       pat: "ghp_ethics_recommendation_test",
-      owner: { email: OWNER_EMAIL, username: "owner" },
+      owner: { email: OWNER_EMAIL },
       approverId: adminId,
     };
     await withFakeResend(async (calls) => {
@@ -253,7 +298,7 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
         datasetId: DATASET,
         repoName: DATASET,
         pat: "ghp_ethics_recommendation_test",
-        owner: { email: OWNER_EMAIL, username: "owner" },
+        owner: { email: OWNER_EMAIL },
         approverId: adminId,
       });
       expect(outcome).toEqual({ kind: "none" });
@@ -270,7 +315,7 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
       datasetId: DATASET,
       repoName: DATASET,
       pat: "ghp_ethics_recommendation_test",
-      owner: { email: OWNER_EMAIL, username: "owner" },
+      owner: { email: OWNER_EMAIL },
       approverId: adminId,
     });
     expect(outcome).toEqual({ kind: "none" });
@@ -285,7 +330,7 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
       datasetId: DATASET,
       repoName: DATASET,
       pat: "ghp_ethics_recommendation_test",
-      owner: { email: OWNER_EMAIL, username: "owner" },
+      owner: { email: OWNER_EMAIL },
       approverId: adminId,
     };
     await withFakeResend(
@@ -314,7 +359,7 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
         datasetId: DATASET,
         repoName: DATASET,
         pat: "ghp_ethics_recommendation_test",
-        owner: { email: OWNER_EMAIL, username: "owner" },
+        owner: { email: OWNER_EMAIL },
         approverId: adminId,
       });
       expect(outcome).toMatchObject({ kind: "sent", mail: "fenced" });
@@ -323,4 +368,135 @@ describe("at approval, an incomplete ethics statement is recommended, once per d
     expect(told()?.mail_state).toBe("fenced");
     expect(issues).toHaveLength(1);
   });
+
+  test("an anonymous release: the mail and the issue name nobody", async () => {
+    const requestId = seedReviewed([ETHICS], true);
+    const owner = db
+      .query<
+        { username: string; email: string; given_name: string; family_name: string },
+        [string]
+      >(
+        `SELECT u.username, u.email, u.given_name, u.family_name FROM users u
+           JOIN datasets d ON d.owner_user_id = u.id WHERE d.dataset_id = ?`,
+      )
+      .get(DATASET);
+    if (!owner) throw new Error("no owner");
+    await withFakeResend(async (calls) => {
+      const outcome = await recommendEthicsAtApproval(env(), argsOf(requestId));
+      expect(outcome).toMatchObject({ kind: "sent", mail: "sent" });
+      const mail = sendsTo(calls, OWNER_EMAIL);
+      expect(mail).toHaveLength(1);
+      const words = [
+        textOf(mail[0]?.html ?? ""),
+        mail[0]?.subject ?? "",
+        issues[0]?.title ?? "",
+        issues[0]?.body ?? "",
+      ].join("\n");
+      for (const who of [owner.username, owner.email, owner.given_name, owner.family_name]) {
+        expect(words).not.toContain(who);
+      }
+      expect(issues).toHaveLength(1);
+    });
+  });
+
+  test("two claims at once send one mail and open one issue", async () => {
+    const requestId = seedReviewed([ETHICS]);
+    await withFakeResend(async (calls) => {
+      const outcomes = await Promise.all([
+        recommendEthicsAtApproval(env(), argsOf(requestId)),
+        recommendEthicsAtApproval(env(), argsOf(requestId)),
+      ]);
+      expect(outcomes.filter((o) => o.kind === "sent")).toHaveLength(1);
+      expect(outcomes.filter((o) => o.kind === "already")).toHaveLength(1);
+      expect(sendsTo(calls, OWNER_EMAIL)).toHaveLength(1);
+    });
+    expect(issues).toHaveLength(1);
+  });
+
+  test("a stale claim that recorded nothing is retried, and finds the issue it had opened", async () => {
+    const requestId = seedReviewed([ETHICS]);
+    // A run that opened the issue and stopped before recording anything.
+    issues.push({
+      path: `/repos/nemarDatasets/${DATASET}/issues`,
+      title: ETHICS_ISSUE_TITLE,
+      body: "opened by the stopped run",
+      labels: [ETHICS_ISSUE_LABEL],
+    });
+    db.run(
+      `INSERT INTO ethics_recommendations (dataset_id, request_id, claimed_at)
+       VALUES (?, ?, datetime('now', ?))`,
+      [DATASET, requestId, `-${ETHICS_CLAIM_STALE_MINUTES + 1} minutes`],
+    );
+    await withFakeResend(async (calls) => {
+      const outcome = await recommendEthicsAtApproval(env(), argsOf(requestId));
+      expect(outcome).toEqual({
+        kind: "sent",
+        mail: "sent",
+        issueUrl: `https://github.com/nemarDatasets/${DATASET}/issues/1`,
+      });
+      expect(sendsTo(calls, OWNER_EMAIL)).toHaveLength(1);
+    });
+    // Looked up, and not opened again.
+    expect(listings).toBe(1);
+    expect(issues).toHaveLength(1);
+    expect(told()?.issue_url).toBe(`https://github.com/nemarDatasets/${DATASET}/issues/1`);
+  });
+
+  test("a fresh claim that recorded nothing is another run's, still sending: nothing is sent", async () => {
+    const requestId = seedReviewed([ETHICS]);
+    db.run("INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES (?, ?)", [
+      DATASET,
+      requestId,
+    ]);
+    await withFakeResend(async (calls) => {
+      expect(await recommendEthicsAtApproval(env(), argsOf(requestId))).toEqual({
+        kind: "already",
+      });
+      expect(calls).toHaveLength(0);
+    });
+    expect(issues).toHaveLength(0);
+  });
+
+  test("deleting the dataset removes its recommendation, and no other dataset's", async () => {
+    const requestId = seedReviewed([ETHICS]);
+    await withFakeResend(async () => {
+      await recommendEthicsAtApproval(env(), argsOf(requestId));
+    });
+    db.run("INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES ('nm000494', 1)");
+    const result = await deleteDatasetCascade(realD1(db), env(), DATASET, { skipS3: true });
+    expect(result.steps.d1.success).toBe(true);
+    expect(told()).toBeNull();
+    expect(db.query("SELECT dataset_id FROM ethics_recommendations").all()).toEqual([
+      { dataset_id: "nm000494" },
+    ]);
+  });
+
+  test("resetting nm099999 removes its recommendation, so the recreated repository is told again", async () => {
+    db.run(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, visibility)
+       VALUES ('nm099999', 'E2E Test Dataset', ?, 'nemarDatasets/nm099999', 'private')`,
+      [adminId],
+    );
+    db.run("INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES ('nm099999', 1)");
+    const res = await app.request(
+      "/admin/datasets/nm099999/reset",
+      { method: "POST", headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      env(),
+    );
+    expect(res.status).toBeLessThan(600);
+    expect(
+      db.query("SELECT 1 FROM ethics_recommendations WHERE dataset_id = 'nm099999'").get(),
+    ).toBeNull();
+  });
 });
+
+function argsOf(requestId: number): EthicsRecommendationArgs {
+  return {
+    requestId,
+    datasetId: DATASET,
+    repoName: DATASET,
+    pat: "ghp_ethics_recommendation_test",
+    owner: { email: OWNER_EMAIL },
+    approverId: adminId,
+  };
+}

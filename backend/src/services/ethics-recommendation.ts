@@ -10,19 +10,26 @@
  *
  * - **Once per dataset.** The claim is the insert of the dataset's `ethics_recommendations` row
  *   (migration 0166); a second approval, or two at once, finds it and does nothing. When neither the
- *   mail nor the issue went out, the row is deleted again so the next approval tries again.
+ *   mail nor the issue went out, the row is deleted again so the next approval tries again; a
+ *   claim that recorded nothing at all (its run stopped in between) is taken over once it is stale
+ *   ({@link ETHICS_CLAIM_SQL}), and the issue is looked up by its label and title before one is
+ *   opened, so the retry opens no second issue.
  * - **Never in the way.** Every failure is logged and recorded, and nothing here throws: the
  *   dataset is already published when this runs.
  * - **The review in force decides**, read through the same derivation the approval gate reads
  *   (`derivePublicationReview`), so a recommendation on a superseded review sends nothing.
  */
 
-import { ETHICS_ISSUE_TITLE, ethicsIssueBody } from "../../../shared/ethics-recommendation.js";
+import {
+  ETHICS_ISSUE_LABEL,
+  ETHICS_ISSUE_TITLE,
+  ethicsIssueBody,
+} from "../../../shared/ethics-recommendation.js";
 import { recommendationsOf } from "../../../shared/publication-review.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import { DevEmailFenceError, resolveEmailConfig, sendEthicsRecommendationEmail } from "./email.js";
-import { createIssue } from "./github/issues.js";
+import { createIssue, listOpenIssuesByLabel } from "./github/issues.js";
 import { ORG_NAME } from "./github/shared.js";
 import { errorWords } from "./publication-review-log.js";
 import { derivePublicationReview, readReviewContext, reportOf } from "./publication-review-view.js";
@@ -37,7 +44,8 @@ export interface EthicsRecommendationArgs {
   repoName: string;
   /** A token that may open an issue on the repository. */
   pat: string;
-  owner: { email: string; username: string };
+  /** Where the mail goes; nothing else of the owner is sent. */
+  owner: { email: string };
   /** The approver, for the audit row. */
   approverId: number;
 }
@@ -45,7 +53,22 @@ export interface EthicsRecommendationArgs {
 /** Transport only, so a test can point the issue at a stand-in; the rule runs for real. */
 export interface EthicsRecommendationDeps {
   createIssue?: typeof createIssue;
+  listOpenIssues?: typeof listOpenIssuesByLabel;
 }
+
+/** How old a claim with nothing recorded must be before another approval takes it over. */
+export const ETHICS_CLAIM_STALE_MINUTES = 15;
+
+/**
+ * The claim: the dataset's row is inserted, or, when a claim recorded nothing (no mail state and no
+ * issue: the run that made it stopped between the claim and the record) and is older than
+ * {@link ETHICS_CLAIM_STALE_MINUTES}, taken over. A run still sending holds a fresh claim, so two
+ * approvals at once still send once. `changes` is 1 exactly when this call holds the claim.
+ */
+export const ETHICS_CLAIM_SQL = `INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES (?, ?)
+  ON CONFLICT (dataset_id) DO UPDATE SET claimed_at = datetime('now'), request_id = excluded.request_id
+  WHERE ethics_recommendations.mail_state IS NULL AND ethics_recommendations.issue_url IS NULL
+    AND ethics_recommendations.claimed_at < datetime('now', '-${ETHICS_CLAIM_STALE_MINUTES} minutes')`;
 
 export type EthicsRecommendationOutcome =
   /** The review in force carries no recommendation, or none could be read. */
@@ -82,6 +105,7 @@ export async function recommendEthicsAtApproval(
   deps: EthicsRecommendationDeps = {},
 ): Promise<EthicsRecommendationOutcome> {
   const create = deps.createIssue ?? createIssue;
+  const list = deps.listOpenIssues ?? listOpenIssuesByLabel;
   const db = env.DB;
   const tag = `[ethics-recommendation] ${args.datasetId}`;
   try {
@@ -93,12 +117,7 @@ export async function recommendEthicsAtApproval(
 
   let claimed = false;
   try {
-    const r = await db
-      .prepare(
-        "INSERT INTO ethics_recommendations (dataset_id, request_id) VALUES (?, ?) ON CONFLICT (dataset_id) DO NOTHING",
-      )
-      .bind(args.datasetId, args.requestId)
-      .run();
+    const r = await db.prepare(ETHICS_CLAIM_SQL).bind(args.datasetId, args.requestId).run();
     claimed = (r.meta?.changes ?? 0) === 1;
   } catch (err) {
     console.error(`${tag}: the recommendation could not be claimed (${errorWords(err)})`);
@@ -111,7 +130,6 @@ export async function recommendEthicsAtApproval(
     const { fromEmail, replyTo, isDev } = resolveEmailConfig(env);
     await sendEthicsRecommendationEmail(
       args.owner.email,
-      args.owner.username,
       args.datasetId,
       env.RESEND_API_KEY ?? "",
       fromEmail,
@@ -127,13 +145,20 @@ export async function recommendEthicsAtApproval(
 
   let issueUrl: string | null = null;
   try {
-    const issue = await create(
-      `${ORG_NAME}/${args.repoName}`,
-      ETHICS_ISSUE_TITLE,
-      ethicsIssueBody(args.datasetId),
-      [],
-      args.pat,
-    );
+    // Idempotent: an open issue of this title under the label (one a claim retried after a crash
+    // may already have opened) is the issue, and none is opened beside it.
+    const repo = `${ORG_NAME}/${args.repoName}`;
+    const open = await list(repo, ETHICS_ISSUE_LABEL, args.pat);
+    const existing = open.find((i) => i.title === ETHICS_ISSUE_TITLE);
+    const issue =
+      existing ??
+      (await create(
+        repo,
+        ETHICS_ISSUE_TITLE,
+        ethicsIssueBody(args.datasetId),
+        [ETHICS_ISSUE_LABEL],
+        args.pat,
+      ));
     issueUrl = typeof issue.html_url === "string" ? issue.html_url : null;
   } catch (err) {
     console.error(`${tag}: issue not opened (${errorWords(err)})`);

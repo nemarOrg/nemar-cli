@@ -16,6 +16,9 @@ import { RECOMMENDATION_TEXT } from "./publication-review.js";
 export const ETHICS_RECOMMENDATION_DOCS_URL =
   "https://docs.nemar.org/policies/submission-standards/#recommendation-ethics-statement";
 
+/** The label the issue carries, so a retry finds an issue it already opened. */
+export const ETHICS_ISSUE_LABEL = "ethics-statement";
+
 /** The title of the one issue opened on the dataset's repository. */
 export const ETHICS_ISSUE_TITLE = "Complete the ethics statement";
 

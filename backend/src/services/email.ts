@@ -2938,12 +2938,12 @@ export async function sendAutoDeniedEmail(
 /**
  * Recommend that a dataset's owner complete its ethics statement (ADR 0139, amendment of
  * 2026-11-28), sent when a request whose review carries the recommendation is approved. Every
- * sentence comes from `shared/ethics-recommendation.ts`; the mail adds the dataset id and nothing a
- * model or a depositor wrote. Through `sendEmail`'s delivery fence like every sender here.
+ * sentence comes from `shared/ethics-recommendation.ts`; the mail adds the dataset id and nothing
+ * else: no name, so it says nothing about who deposited an anonymous release, and nothing a model
+ * or a depositor wrote. Through `sendEmail`'s delivery fence like every sender here.
  */
 export async function sendEthicsRecommendationEmail(
   to: string,
-  username: string,
   datasetId: string,
   resendApiKey: string,
   fromEmail: string,
@@ -2962,7 +2962,7 @@ export async function sendEthicsRecommendationEmail(
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
   <h1 style="color: #2563eb;">${escapeHtml(ETHICS_RECOMMENDATION_HEADLINE)}</h1>
 
-  <p>Hello ${escapeHtml(username)},</p>
+  <p>Hello,</p>
 
   <p>${escapeHtml(ethicsRecommendationOpening(datasetId))}</p>
 
