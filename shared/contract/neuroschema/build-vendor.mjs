@@ -27,6 +27,11 @@
  * lists each copy's source path, size and SHA-256 with the release's version and commit;
  * test/contract-neuroschema.test.ts holds every copy to it.
  *
+ * The quality vectors are vendored the same way (ADR 0146): neuroschema's `quality/vectors/*` (the
+ * state verdict corpus and the item and conformance check vectors) are copied into `quality/vectors/`
+ * with their own `quality/SHA256SUMS.json` in the same format. A commit with no file under
+ * `quality/vectors/` is refused.
+ *
  * Every byte comes from git, never from the working tree: the version, each schema and each view
  * file are read as blobs of the checked-out commit (`git cat-file blob <commit>:<path>`), and the
  * file list is that commit's tree (`git ls-tree`), so a skip-worktree or assume-unchanged file, a
@@ -39,11 +44,11 @@
  * Usage (from the nemar-cli repo root, with the neuroschema repo checked out
  * as a sibling, at the release tag):
  *   bun shared/contract/neuroschema/build-vendor.mjs ../neuroschema
- *     rewrites dataset.bundle.json and views/; commit both (the provenance is
+ *     rewrites dataset.bundle.json, views/ and quality/; commit them (the provenance is
  *     stamped from the commit).
  *   bun shared/contract/neuroschema/build-vendor.mjs ../neuroschema --check
- *     writes nothing: rebuilds in memory and compares with dataset.bundle.json
- *     and views/ (every file, and no file more or less), prints each difference,
+ *     writes nothing: rebuilds in memory and compares with dataset.bundle.json,
+ *     views/ and quality/ (every file, and no file more or less), prints each difference,
  *     and exits 1 on any, 0 when the vendored tree is exact.
  */
 
@@ -82,7 +87,7 @@ const blob = (path) =>
     maxBuffer: 1 << 28,
   });
 
-const VENDORED_SOURCES = ["pyproject.toml", "schema", "views", "examples/views"];
+const VENDORED_SOURCES = ["pyproject.toml", "schema", "views", "examples/views", "quality"];
 const dirty = git("status", "--porcelain", "--", ...VENDORED_SOURCES).trim();
 if (dirty) {
   fail(`refusing: ${nscRepo} has uncommitted changes under the vendored paths:\n${dirty}`);
@@ -156,70 +161,99 @@ const out = {
 };
 const bundleBytes = Buffer.from(`${JSON.stringify(out, null, 2)}\n`);
 
-// The view vocabulary's data files (ADR 0137): the stamped commit's tree, copied byte for byte.
-const VIEW_SOURCES = [
-  { from: "views/registry.json", to: "registry.json" },
-  { from: "views/vectors/", to: "vectors/" },
-  { from: "views/montages/", to: "montages/" },
-  { from: "examples/views/", to: "examples/" },
-];
-const tree = git("ls-tree", "-r", "-z", "--name-only", nscCommit, "--", "views", "examples/views")
-  .split("\0")
-  .filter(Boolean)
-  .sort();
-const viewFiles = new Map(); // vendored path -> bytes
-const files = [];
-for (const source of tree) {
-  const rule = VIEW_SOURCES.find((r) =>
-    r.from.endsWith("/") ? source.startsWith(r.from) : source === r.from,
-  );
-  if (!rule) continue;
-  const path = rule.to + source.slice(rule.from.length);
-  const bytes = blob(source);
-  viewFiles.set(path, bytes);
-  files.push({
-    path,
-    source,
-    size: bytes.length,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  });
-}
-for (const rule of VIEW_SOURCES) {
-  if (!files.some((f) => f.source.startsWith(rule.from))) {
-    fail(`no file at ${nscCommit} in ${nscRepo} matches ${rule.from}`);
+/**
+ * One vendored file set: every file of the stamped commit's tree that a rule names, copied byte for
+ * byte to `<dest>/<rule.to + rest>`, plus `<dest>/SHA256SUMS.json` (format `nemar.vendored-files.v1`)
+ * listing each copy's path under `dest`, its source path, size and SHA-256. A rule that matches no
+ * file at the commit is refused. Returns the vendored path -> bytes map, SHA256SUMS.json included.
+ */
+function vendoredFiles({ sourceRoots, rules, dest, description }) {
+  const tree = git("ls-tree", "-r", "-z", "--name-only", nscCommit, "--", ...sourceRoots)
+    .split("\0")
+    .filter(Boolean)
+    .sort();
+  const copies = new Map(); // vendored path -> bytes
+  const files = [];
+  for (const source of tree) {
+    const rule = rules.find((r) =>
+      r.from.endsWith("/") ? source.startsWith(r.from) : source === r.from,
+    );
+    if (!rule) continue;
+    const path = rule.to + source.slice(rule.from.length);
+    const bytes = blob(source);
+    copies.set(path, bytes);
+    files.push({
+      path,
+      source,
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
   }
+  for (const rule of rules) {
+    if (!files.some((f) => f.source.startsWith(rule.from))) {
+      fail(`no file at ${nscCommit} in ${nscRepo} matches ${rule.from} (for ${dest}/)`);
+    }
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const sums = {
+    format: "nemar.vendored-files.v1",
+    description,
+    generated_by: "shared/contract/neuroschema/build-vendor.mjs",
+    note: "Do not hand-edit; regenerate from the neuroschema repo.",
+    neuroschema_version: nscVersion,
+    source_commit: nscCommit,
+    files,
+  };
+  copies.set("SHA256SUMS.json", Buffer.from(`${JSON.stringify(sums, null, 2)}\n`));
+  return { dest, copies, count: files.length };
 }
-files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-const sums = {
-  format: "nemar.vendored-files.v1",
-  description:
-    "The neuroschema view files vendored beside dataset.bundle.json, byte for byte: each copy's path under views/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
-  generated_by: "shared/contract/neuroschema/build-vendor.mjs",
-  note: "Do not hand-edit; regenerate from the neuroschema repo.",
-  neuroschema_version: nscVersion,
-  source_commit: nscCommit,
-  files,
-};
-viewFiles.set("SHA256SUMS.json", Buffer.from(`${JSON.stringify(sums, null, 2)}\n`));
+
+const fileSets = [
+  // The view vocabulary's data files (ADR 0137).
+  vendoredFiles({
+    sourceRoots: ["views", "examples/views"],
+    rules: [
+      { from: "views/registry.json", to: "registry.json" },
+      { from: "views/vectors/", to: "vectors/" },
+      { from: "views/montages/", to: "montages/" },
+      { from: "examples/views/", to: "examples/" },
+    ],
+    dest: "views",
+    description:
+      "The neuroschema view files vendored beside dataset.bundle.json, byte for byte: each copy's path under views/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
+  }),
+  // The quality state vectors (ADR 0146): the verdict corpus and the item and conformance checks.
+  vendoredFiles({
+    sourceRoots: ["quality"],
+    rules: [{ from: "quality/vectors/", to: "vectors/" }],
+    dest: "quality",
+    description:
+      "The neuroschema quality vectors vendored beside dataset.bundle.json, byte for byte: each copy's path under quality/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
+  }),
+];
 
 const bundleDest = join(import.meta.dir, "dataset.bundle.json");
-const viewsDest = join(import.meta.dir, "views");
 
 if (check) {
   const differences = [];
   if (!existsSync(bundleDest) || !readFileSync(bundleDest).equals(bundleBytes)) {
     differences.push("dataset.bundle.json differs");
   }
-  const onDisk = existsSync(viewsDest)
-    ? readdirSync(viewsDest, { recursive: true })
-        .map((p) => p.split(sep).join("/"))
-        .filter((p) => statSync(join(viewsDest, p)).isFile())
-    : [];
-  for (const p of onDisk) if (!viewFiles.has(p)) differences.push(`views/${p} is not in the build`);
-  for (const [p, bytes] of viewFiles) {
-    const target = join(viewsDest, p);
-    if (!existsSync(target)) differences.push(`views/${p} is missing`);
-    else if (!readFileSync(target).equals(bytes)) differences.push(`views/${p} differs`);
+  for (const { dest, copies } of fileSets) {
+    const destDir = join(import.meta.dir, dest);
+    const onDisk = existsSync(destDir)
+      ? readdirSync(destDir, { recursive: true })
+          .map((p) => p.split(sep).join("/"))
+          .filter((p) => statSync(join(destDir, p)).isFile())
+      : [];
+    for (const p of onDisk) {
+      if (!copies.has(p)) differences.push(`${dest}/${p} is not in the build`);
+    }
+    for (const [p, bytes] of copies) {
+      const target = join(destDir, p);
+      if (!existsSync(target)) differences.push(`${dest}/${p} is missing`);
+      else if (!readFileSync(target).equals(bytes)) differences.push(`${dest}/${p} differs`);
+    }
   }
   if (differences.length > 0) {
     fail(`vendored tree differs from ${nscCommit} (${nscVersion}):\n${differences.join("\n")}`);
@@ -230,11 +264,14 @@ if (check) {
 
 writeFileSync(bundleDest, bundleBytes);
 console.log(`wrote ${bundleDest}: ${out.schemas.length} schemas, root ${out.root}`);
-// Emptied first so a file neuroschema removed does not linger here.
-rmSync(viewsDest, { recursive: true, force: true });
-for (const [p, bytes] of viewFiles) {
-  const target = join(viewsDest, p);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, bytes);
+for (const { dest, copies, count } of fileSets) {
+  const destDir = join(import.meta.dir, dest);
+  // Emptied first so a file neuroschema removed does not linger here.
+  rmSync(destDir, { recursive: true, force: true });
+  for (const [p, bytes] of copies) {
+    const target = join(destDir, p);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+  }
+  console.log(`wrote ${destDir}: ${count} files and SHA256SUMS.json`);
 }
-console.log(`wrote ${viewsDest}: ${files.length} files and SHA256SUMS.json`);

@@ -1,7 +1,8 @@
 /**
  * shared/contract/neuroschema/build-vendor.mjs reads every vendored byte from git at the stamped
  * commit, never from the working tree, refuses a dirty checkout before writing anything, and its
- * `--check` mode writes nothing and fails on any difference (ADR 0137, epic #2324 phase N1a).
+ * `--check` mode writes nothing and fails on any difference (ADR 0137, epic #2324 phase N1a). The
+ * quality vectors (ADR 0146) are a second vendored set under the same rules.
  *
  * Each test builds a small neuroschema-shaped git repository in a temporary directory and runs a
  * copy of the real script there (the script writes beside itself), so nothing touches the vendored
@@ -39,6 +40,7 @@ const COMMITTED: Record<string, string> = {
   "views/vectors/v.json": '{"cases": [1, 2]}\n',
   "views/montages/PROVENANCE.json": '{"source": "committed"}\n',
   "examples/views/product/a.tsv": "x\ty\n1\t2\n",
+  "quality/vectors/q.json": '{"cases": ["committed"]}\n',
 };
 
 function run(cmd: string[], cwd: string) {
@@ -52,7 +54,7 @@ function git(repo: string, ...args: string[]) {
 }
 
 /** A committed fake neuroschema repo and a directory holding a copy of the script. */
-function setup() {
+function setup(omit: readonly string[] = []) {
   const root = mkdtempSync(join(tmpdir(), "nemar-build-vendor-"));
   roots.push(root);
   const repo = join(root, "neuroschema");
@@ -60,6 +62,7 @@ function setup() {
   mkdirSync(repo);
   mkdirSync(vendor);
   for (const [p, text] of Object.entries(COMMITTED)) {
+    if (omit.includes(p)) continue;
     mkdirSync(dirname(join(repo, p)), { recursive: true });
     writeFileSync(join(repo, p), text);
   }
@@ -163,5 +166,81 @@ describe("build-vendor.mjs --check", () => {
 
     writeFileSync(join(vendor, "dataset.bundle.json"), "{}\n");
     expect(vendorRun("--check").err).toContain("dataset.bundle.json differs");
+  });
+});
+
+describe("build-vendor.mjs vendors the quality vectors (ADR 0146)", () => {
+  test("quality/vectors/ is copied byte for byte from git, with its own SHA256SUMS.json", () => {
+    const { repo, vendor, vendorRun } = setup();
+    git(repo, "update-index", "--skip-worktree", "quality/vectors/q.json");
+    writeFileSync(join(repo, "quality/vectors/q.json"), '{"cases": ["TAMPERED"]}\n');
+    expect(git(repo, "status", "--porcelain")).toBe("");
+
+    const r = vendorRun();
+    expect(r.code, r.err).toBe(0);
+    expect(readFileSync(join(vendor, "quality/vectors/q.json"), "utf8")).toBe(
+      COMMITTED["quality/vectors/q.json"],
+    );
+    const sums = JSON.parse(readFileSync(join(vendor, "quality/SHA256SUMS.json"), "utf8"));
+    expect(sums.format).toBe("nemar.vendored-files.v1");
+    expect(sums.neuroschema_version).toBe("9.8.7");
+    expect(sums.source_commit).toBe(git(repo, "rev-parse", "HEAD").trim());
+    expect(sums.files).toEqual([
+      {
+        path: "vectors/q.json",
+        source: "quality/vectors/q.json",
+        size: Buffer.byteLength(COMMITTED["quality/vectors/q.json"] as string),
+        sha256: new Bun.CryptoHasher("sha256")
+          .update(COMMITTED["quality/vectors/q.json"] as string)
+          .digest("hex"),
+      },
+    ]);
+  });
+
+  test("an uncommitted change under quality/ is refused, writing nothing", () => {
+    const { repo, vendor, vendorRun } = setup();
+    writeFileSync(join(repo, "quality/vectors/new.json"), "{}\n");
+    const r = vendorRun();
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("uncommitted changes");
+    expect(r.err).toContain("quality/vectors/new.json");
+    expect(existsSync(join(vendor, "quality"))).toBe(false);
+    expect(existsSync(join(vendor, "dataset.bundle.json"))).toBe(false);
+  });
+
+  test("a commit with no quality/vectors/ file is refused, writing nothing", () => {
+    const { vendor, vendorRun } = setup(["quality/vectors/q.json"]);
+    const r = vendorRun();
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("matches quality/vectors/");
+    expect(existsSync(join(vendor, "quality"))).toBe(false);
+    expect(existsSync(join(vendor, "dataset.bundle.json"))).toBe(false);
+  });
+
+  test("--check reports a missing, an extra and a changed quality/ file", () => {
+    const { vendor, vendorRun } = setup();
+    expect(vendorRun().code).toBe(0);
+    expect(vendorRun("--check").code).toBe(0);
+
+    const target = join(vendor, "quality/vectors/q.json");
+    const bytes = readFileSync(target);
+    const flipped = Buffer.from(bytes);
+    flipped[3] ^= 1;
+    writeFileSync(target, flipped);
+    const changed = vendorRun("--check");
+    expect(changed.code).toBe(1);
+    expect(changed.err).toContain("quality/vectors/q.json differs");
+    expect(readFileSync(target).equals(flipped)).toBe(true);
+
+    rmSync(target);
+    const missing = vendorRun("--check");
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("quality/vectors/q.json is missing");
+    writeFileSync(target, bytes);
+
+    writeFileSync(join(vendor, "quality/vectors/stale.json"), "{}\n");
+    const extra = vendorRun("--check");
+    expect(extra.code).toBe(1);
+    expect(extra.err).toContain("quality/vectors/stale.json is not in the build");
   });
 });
