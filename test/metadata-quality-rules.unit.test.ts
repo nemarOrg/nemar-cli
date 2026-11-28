@@ -218,6 +218,69 @@ describe("the dataset rule", () => {
     expect(item(five, "participant_age_sex")).toMatchObject({ state: "measured", with: 5, of: 5 });
   });
 
+  test("small cells count participants with a recording, not participants.tsv rows", async () => {
+    const r = await check({ ...eeg(4), "participants.tsv": participantsTsv(8) });
+    expect(item(r, "participant_age_sex")).toMatchObject({
+      state: "withheld",
+      reason: "small_cell",
+    });
+  });
+
+  test("a mixed dataset: unsupported datatypes stay out of of for the reader rows", async () => {
+    const files: Record<string, string> = { ...eeg(6) };
+    for (let i = 1; i <= 6; i++) files[`sub-0${i}/nirs/sub-0${i}_task-rest_nirs.snirf`] = "";
+    const eegPath = "sub-01/eeg/sub-01_task-rest_eeg.edf";
+    const r = await check(files, {
+      readerIndex: {
+        format: "nemar-zarr-index",
+        format_version: 3,
+        dataset_id: "xx099990",
+        contract_base: "https://data.example.org/x/",
+        data_base: "https://data.example.org/x/",
+        data_base_kind: "s3-public",
+        s3_uri: "s3://example/x/",
+        s3_region: "us-east-2",
+        s3_anonymous: true,
+        source_commit: "0123456789abcdef0123456789abcdef01234567",
+        engine_version: "3",
+        updated_utc: "2026-11-30T00:00:00Z",
+        discovered_count: 6,
+        store_count: 1,
+        n_recordings: 1,
+        errors: 0,
+        failure_count: 0,
+        pending_count: 0,
+        stores: [
+          {
+            path: eegPath,
+            zarr: "sub-01/eeg/sub-01_task-rest_eeg.zarr",
+            source_tree: "raw",
+            derived: false,
+            groups: [{ name: "eeg_250hz", n_channels: 8 }],
+          },
+        ],
+        failures: [],
+        pending: [],
+        layout: {
+          level0: "<zarr>/<group>/0",
+          view: "<zarr>/<group>/view/<L>",
+          view_levels: "1..n_view_levels from the group attrs",
+          scale_offset:
+            "level-0 array attrs scale[] and offset[]; physical = digital * scale + offset",
+        },
+      },
+    });
+    // Twelve recordings apply to power line frequency; only the six EEG ones to the reader rows.
+    expect(item(r, "power_line_frequency")).toMatchObject({ of: 12 });
+    expect(item(r, "readability")).toMatchObject({
+      state: "measured",
+      value: "present",
+      with: 1,
+      of: 6,
+    });
+    expect(item(r, "channel_consistency")).toMatchObject({ value: "present", with: 1, of: 1 });
+  });
+
   test("participants: root file only, gender stands in for sex, a missing row or column is absent", async () => {
     const files = {
       ...eeg(6),
@@ -354,7 +417,10 @@ describe("the dataset rule", () => {
       eeg(6, (s) => ({ [`${s}/eeg/${s}_task-rest_eeg.json`]: '\uFEFF{"PowerLineFrequency": 50}' })),
     );
     expect(item(r, "power_line_frequency")).toMatchObject({ value: "present", with: 6, of: 6 });
-    const desc = await check({ ...eeg(6), "dataset_description.json": '\uFEFF{"EthicsApprovals": ["B"]}' });
+    const desc = await check({
+      ...eeg(6),
+      "dataset_description.json": '\uFEFF{"EthicsApprovals": ["B"]}',
+    });
     expect(item(desc, "ethics_approval_field").value).toBe("present");
   });
 

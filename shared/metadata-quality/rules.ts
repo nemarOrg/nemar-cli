@@ -104,7 +104,14 @@ export function aggregate(
   };
 }
 
-/** Rules 1 and 2: the recordings an element is measured over, or the row that says why there are none. */
+/**
+ * Rules 1 and 2: the recordings an element is measured over, or the row that says why there are none.
+ * In a mixed dataset the recordings of a datatype the element applies to but has no producer for (NIRS
+ * and motion for readability and channel consistency) are left out of `of` rather than counted: a row
+ * has one state, so the measured row covers the supported datatypes, and a reader shows the rest as
+ * the not-supported part from the inventory's `supported_for` and the dataset's datatypes
+ * (`qualityElementsFor`, the `qualifier.not_supported_part` sentence).
+ */
 function applicable(
   element: ReadonlyQualityElement,
   facts: CheckerFacts,
