@@ -912,6 +912,50 @@ describe("the enrichment's generated participants.tsv is a standard edit", () =>
   });
 });
 
+describe("the publication's LICENSE is a standard edit (ADR 0142, owner 2026-11-28)", () => {
+  test("explained from upstream's description, kept as it is, and no correction for the ledger rule", async () => {
+    // A recorded correction makes any unexplained path refuse the plan, so this also shows the
+    // added file is not counted as one.
+    const fx = await buildRepullFixture({
+      publicationLicense: true,
+      noContributorEdits: true,
+      recordedCorrection: true,
+    });
+    try {
+      const body = (await plan(fx)).body as Body;
+      expect(row(body, "LICENSE")).toMatchObject({
+        class: "keep-ours",
+        explained_by_base: "license-generated",
+        explained_by_theirs: "license-generated",
+        decision: "ours",
+        delta: false,
+        deleted: false,
+      });
+      expect(counts(body).unexplained).toBe(0);
+      expect(body.refusals).toEqual([]);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test("the file edited afterwards is NEMAR's own addition, a correction", async () => {
+    const fx = await buildRepullFixture({ publicationLicense: "edited", noContributorEdits: true });
+    try {
+      const p = row((await plan(fx)).body as Body, "LICENSE");
+      expect(p).toMatchObject({
+        class: "correction",
+        subtype: "nemar-added",
+        explained_by_base: null,
+        explained_by_theirs: null,
+        deleted: true,
+      });
+      expect(p.target).toEqual({ kind: "absent" });
+    } finally {
+      fx.cleanup();
+    }
+  });
+});
+
 describe("the import's in-place edits are explained, and their near misses are not", () => {
   test("a scrubbed git-held recording, a blanked sidecar, a scans table, the provenance pair and .bidsignore", async () => {
     const fx = await buildRepullFixture({
