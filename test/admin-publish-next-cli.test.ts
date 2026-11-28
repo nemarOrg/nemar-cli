@@ -75,7 +75,7 @@ beforeEach(async () => {
 
 const NEXT = ["admin", "dataset", "publish", "next"];
 /** The prompt of a card that offers every answer but `y`. */
-const PROMPT = "n deny, c comment, d details, s skip, q quit >";
+const PROMPT = "n deny, d details, c comment, s skip, q quit";
 const WHY_ACK = "Read the recording formats by hand, nothing to remove";
 
 /** Run the walk with `input` piped in, one answer per line. */
@@ -296,7 +296,7 @@ describe("a review that is not a pass needs --force", () => {
 
     expect(r.exitCode).toBe(0);
     expect(r.stdout).not.toContain("y approve, ");
-    expect(r.stdout).toContain("y is not offered:");
+    expect(r.stdout).toContain("q quit   (y needs --force) > ");
     expect(r.stdout).toContain("Not approved: this review is not a pass.");
     expect(r.stdout).toContain("nemar admin dataset publish next --force");
     expect(r.stdout).toContain(`nemar admin dataset publish approve ${A} --resume --force`);
@@ -305,34 +305,38 @@ describe("a review that is not a pass needs --force", () => {
     expect(requestRow(requestId)?.status).toBe("requested");
   });
 
-  test("the card names every reason with the Worker's sentence, and none of what the model wrote", async () => {
+  test("the card names what holds the approval in a few words, the Worker's sentences are in d, and the model's summary is not on the card", async () => {
     seed(A, twoReasons());
 
     const r = await next("q\n");
-
-    expect(r.stdout).toContain(REASONS.question_failed.sentence.replace(/\.$/, ""));
-    expect(r.stdout).toContain(REASONS.version_missing.sentence);
+    expect(r.stdout).toContain("Holds approval:  no Version set");
+    expect(r.stdout).not.toContain(REASONS.version_missing.sentence);
     expect(r.stdout).not.toContain(SUMMARY_SENTINEL);
-    expect(r.stdout).not.toContain(NOTE_SENTINEL);
+
+    const d = await next("d\nq\n");
+    expect(d.stdout).toContain(REASONS.question_failed.sentence.replace(/\.$/, ""));
+    expect(d.stdout).toContain(REASONS.version_missing.sentence);
   });
 
-  test("a reason with closed words reads on the card as the Worker's line, in words for a person", async () => {
+  test("a reason with closed words reads in d as the Worker's line, in words for a person", async () => {
     seed(A, withheldReport());
 
-    const r = await next("q\n");
+    const r = await next("d\nq\n");
 
+    expect(r.stdout).toContain("some text withheld from the reviewer");
     expect(r.stdout).toContain("(README, participants.json)");
     expect(r.stdout).not.toContain("(readme, participants_json)");
     expect(r.stdout).not.toContain("participants_json");
   });
 
-  test("with --force y is offered, and the card says it will ask about each reason", async () => {
+  test("with --force y is offered, and d says it will ask about each reason", async () => {
     seed(A, twoReasons());
 
-    const r = await next("q\n", ["--force"]);
+    const r = await next("d\nq\n", ["--force"]);
 
     expect(r.stdout).toContain("y approve, ");
     expect(r.stdout).toContain("--force: y will ask you to confirm each reason");
+    expect(r.stdout).not.toContain("(y needs --force)");
     expect(r.stdout).not.toContain("y is not offered");
   });
 
@@ -418,7 +422,7 @@ describe("a review that is not a pass needs --force", () => {
     seed(A, null);
 
     const refused = await next("y\nq\n");
-    expect(refused.stdout).toContain("y is not offered:");
+    expect(refused.stdout).toContain("(y needs --force)");
     expect(h.posted).toEqual([]);
 
     const r = await next("y\ny\n", ["--force"]);
@@ -438,7 +442,7 @@ describe("a reason nothing clears is never offered", () => {
 
     expect(r.exitCode).toBe(0);
     expect(r.stdout).not.toContain("y approve, ");
-    expect(r.stdout).toContain("y is not offered:");
+    expect(r.stdout).toContain("(y not offered)");
     expect(r.stdout).toContain("Not approved:");
     expect(r.stdout).toContain(cureOf("submission_minimum_failed", A, true));
     expect(h.posted).toEqual([]);
@@ -457,9 +461,7 @@ describe("the screen's acknowledgment is asked for, not assumed", () => {
     const r = await next(`y\nshort\n${WHY_ACK}\n`);
 
     expect(r.exitCode).toBe(0);
-    expect(r.stdout).toContain(
-      "y will ask for your reason for approving over the identifier screen.",
-    );
+    expect(r.stdout).toContain("y approve, ");
     expect(
       count(
         r.stdout,
@@ -497,7 +499,7 @@ describe("the screen's acknowledgment is asked for, not assumed", () => {
     const { reviewId } = seed(A, twoReasons(), { status: "unchecked" });
 
     const without = await next("y\nq\n");
-    expect(without.stdout).toContain("y is not offered:");
+    expect(without.stdout).toContain("(y needs --force)");
     expect(h.posted).toEqual([]);
 
     const r = await next(`y\n${WHY_ACK}\ny\n`, ["--force"]);
@@ -707,8 +709,46 @@ describe("c mails the depositor a message and leaves the request open", () => {
 // 8. d
 // ---------------------------------------------------------------------------------------------
 
+describe("the card without a terminal", () => {
+  test("is plain: x for the cross, no escape sequences, the note under its item, nothing of the summary", async () => {
+    seed(A, failingReport());
+
+    const r = await next("q\n");
+
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("  Missing or wrong:\n    x README");
+    expect(r.stdout).toContain("does not match the dataset");
+    expect(r.stdout).toContain(`\n        ${NOTE_SENTINEL}\n`);
+    expect(r.stdout).not.toContain("\u2717");
+    expect(r.stdout).not.toContain("\u00b7");
+    expect(r.stdout).not.toContain(SUMMARY_SENTINEL);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the point of the check.
+    expect(r.stdout).not.toMatch(/\u001b/);
+  });
+
+  test("a review that passed says nothing is missing, and offers y", async () => {
+    seed(A);
+
+    const r = await next("q\n");
+
+    expect(r.stdout).toContain("Missing or wrong: nothing");
+    expect(r.stdout).not.toContain("Holds approval");
+    expect(r.stdout).toContain("y approve, n deny, d details, c comment, s skip, q quit > ");
+  });
+
+  test("with a piped answer, n sends the line that was piped, not the draft", async () => {
+    const { requestId } = seed(A, failingReport());
+    notStarted(requestId);
+
+    const r = await next("n\nOnly this.\n");
+
+    expect(r.exitCode).toBe(0);
+    expect(posted("/deny")[0]?.body?.reason).toBe("Only this.");
+  });
+});
+
 describe("d shows the whole review, then asks again", () => {
-  test("with the model's words under their labels and the standing line; the card itself has none of them", async () => {
+  test("with the model's words under their labels and the standing line; the card has the note as plain text and never the summary", async () => {
     seed(A, failingReport());
 
     const r = await next("d\nq\n");
@@ -716,7 +756,8 @@ describe("d shows the whole review, then asks again", () => {
     expect(r.exitCode).toBe(0);
     const [card] = r.stdout.split(PROMPT);
     expect(card).not.toContain(SUMMARY_SENTINEL);
-    expect(card).not.toContain(NOTE_SENTINEL);
+    expect(card).toContain("Missing or wrong:");
+    expect(card).toContain("README");
     const afterD = r.stdout.slice(r.stdout.indexOf("> d"));
     expect(afterD).toContain("written by the model; the depositor's text can steer it");
     expect(afterD).toContain("written by the model; the depositor's text can steer them");
@@ -913,7 +954,7 @@ describe("a large dataset says what the lock will take, before the answer", () =
 
     const r = await next("q\n");
 
-    const line = "Size:     about 12,400 files; locking them takes about 124 calls to the API";
+    const line = "Size: about 12,400 files; locking them takes about 124 calls to the API";
     expect(r.stdout).toContain(line);
     expect(r.stdout.indexOf(line)).toBeLessThan(r.stdout.indexOf(PROMPT));
   });
@@ -1286,6 +1327,36 @@ describe.skipIf(process.platform === "win32")("on a terminal", () => {
       expect(requestRow(requestId)?.status).toBe("requested");
     });
   }
+
+  test("n on a review with findings starts the reason as the card's list, to edit; Enter sends it", async () => {
+    // failingReport: a blocker on the README (the question failed) with the model's note. The
+    // line editor holds the draft, the administrator appends a sentence, and what is sent is both.
+    const { requestId } = seed(A, failingReport());
+    notStarted(requestId);
+
+    const r = await h.cli(NEXT, {
+      terminal: async (t) => {
+        const first = await t.waitFor(PROMPT);
+        t.type("n\n");
+        await t.waitFor("(edit it; empty cancels): ", { after: first });
+        await t.waitFor("README: does not match the dataset.");
+        t.type(" Thank you.\n");
+        await t.waitFor("Denied", { after: first });
+        await t.waitFor("Done:", { after: first });
+      },
+    });
+
+    expect(r.exitCode).toBe(0);
+    const reason = String(posted("/deny")[0]?.body?.reason);
+    expect(reason).toStartWith(
+      "Please address the following before this dataset can be published.",
+    );
+    expect(reason).toContain("README: does not match the dataset.");
+    expect(reason).toContain(NOTE_SENTINEL);
+    expect(reason).toEndWith(" Thank you.");
+    expect(reason).not.toContain("\n");
+    expect(requestRow(requestId)?.denied_reason).toBe(reason);
+  });
 
   test("an approval does not leave the terminal deaf: the next card still hears its answer", async () => {
     // The approval's spinner puts the terminal's input back in line mode and pauses it when it
