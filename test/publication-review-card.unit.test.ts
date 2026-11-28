@@ -197,7 +197,6 @@ describe("the short card, golden", () => {
       now: NOW,
       unicode: false,
     }).join("\n");
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: the point of the check.
     expect(uncolored(raw)).not.toMatch(/[^\n\x20-\x7e]/);
   });
 
@@ -327,7 +326,8 @@ describe("Missing or wrong", () => {
 
 describe("the model's note under an item", () => {
   test("whitespace is collapsed, control, format and separator characters are gone, nothing moves the cursor", () => {
-    const hostile = `Line one\n line two\t\u001b[2Jstill here‮ rtl​ zero\r\nend  `;
+    const hostile =
+      "Line one\n\u2028line\u2029two\t\u001b[2Jstill here\u202e rtl\u200b zero\r\nend  ";
     const text = noteText(hostile);
     expect(text).toBe("Line one line two [2Jstill here rtl zero end");
     expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
@@ -347,7 +347,7 @@ describe("the model's note under an item", () => {
           "blocker",
           "readme_mismatch",
           "readme",
-          "Bad\n\u001b[2J‮text here",
+          `Bad\n${String.fromCharCode(0x1b)}[2J${String.fromCharCode(0x202e)}text${String.fromCharCode(0x2028)}here`,
         ),
       ],
     });
