@@ -661,16 +661,20 @@ describe("the copy", () => {
     expect(autoDenyStateLine("restored", { cap: 100 })).toContain("restored by an administrator");
   });
 
-  test("capped: the limit is N in 24 hours, a rolling window, and NEMAR denies it when there is room (owner, 2026-11-28)", () => {
+  test("capped: the limit is N in 24 hours, a rolling window, and NEMAR checks it again when there is room (owner, 2026-11-28)", () => {
     expect(autoDenyStateStatement("capped", { cap: 100, cappedMode: "on" })).toBe(
-      "Recommended: deny. A confirming run agreed that this request fails, but the automatic-denial limit of 100 in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first.",
+      "Recommended: deny. The automatic-denial limit (100 in 24 hours) was reached. This request is still pending; NEMAR checks it again when the limit has room.",
     );
     expect(autoDenyStateLine("capped", { cap: 7, cappedMode: "on" })).toContain(
-      "the automatic-denial limit of 7 in 24 hours",
+      "The automatic-denial limit (7 in 24 hours) was reached.",
     );
     // Without a number, the sentence still reads, and never says "today" or a day.
-    expect(autoDenyStateStatement("capped", { cap: null, cappedMode: "on" })).toContain(
-      "the automatic-denial limit in 24 hours was reached",
+    expect(autoDenyStateStatement("capped", { cap: null, cappedMode: "on" })).toBe(
+      "Recommended: deny. The automatic-denial limit was reached. This request is still pending; NEMAR checks it again when the limit has room.",
+    );
+    // It promises the check, never the denial.
+    expect(autoDenyStateStatement("capped", { cap: 100, cappedMode: "on" })).not.toMatch(
+      /denies it/,
     );
     const every = [
       ...AUTO_DENY_STATES.map((st) => autoDenyStateStatement(st, { cap: 100 })),
@@ -710,11 +714,13 @@ describe("the copy", () => {
     for (const cappedMode of ["shadow", null, undefined, "junk"]) {
       const line = autoDenyStateStatement("capped", { cap: 100, cappedMode });
       expect(line).toBe(
-        "Recommended: deny. A confirming run agreed that this request fails, but the automatic-denial limit of 100 in 24 hours was reached, so a person decides.",
+        "Recommended: deny. The automatic-denial limit (100 in 24 hours) was reached. This request is still pending; a person decides.",
       );
-      expect(line).not.toContain("NEMAR denies it");
+      expect(line).not.toContain("NEMAR checks it again");
     }
-    expect(AUTO_DENY_STATE_COPY.capped.statement).toContain("so a person decides");
+    expect(AUTO_DENY_STATE_COPY.capped.statement).toBe(
+      "Recommended: deny. The automatic-denial limit was reached. This request is still pending; a person decides.",
+    );
   });
 
   test("a capped row the resume ended says why, and a not_eligible row without a why says what it always did", () => {

@@ -27,7 +27,7 @@ earlier releases are described only by their generated notes.
 ### Fixed
 
 - The 0.10.60 entry said automatic denial is limited to 100 "a UTC day"; the limit has always counted the previous 24 hours, a rolling window.
-  The administrators' mail, the decision card, `publish show`, the digest and the `wrangler-sccn.toml` comment now say "the automatic-denial limit of 100 in 24 hours".
+  The administrators' mail, the decision card, `publish show`, the digest and the `wrangler-sccn.toml` comment now say "The automatic-denial limit (100 in 24 hours) was reached", and that a request capped in `on` is still pending and checked again when the limit has room.
 
 ## 0.10.62 - 2026-11-28
 

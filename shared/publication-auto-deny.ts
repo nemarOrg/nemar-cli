@@ -749,18 +749,17 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
 
 /**
  * The capped statement. The limit counts the previous 24 hours, a rolling window. A row capped in
- * `on` is denied by the next cron tick that finds room, unless a person decides first; a row capped
- * in `shadow`, or before migration 0167 recorded the mode (null), is never resumed, so a person
- * decides it. `cap` is the limit the Worker reads now; null leaves the number out.
+ * `on` is checked again by the next cron tick that finds room, and denied only if the re-check
+ * still holds, so the copy promises the check, never the denial. A row capped in `shadow`, or
+ * before migration 0167 recorded the mode (null), is never resumed, so a person decides it. `cap`
+ * is the limit the Worker reads now; null leaves "(N in 24 hours)" out.
  */
 function cappedStatement(cap: number | null, cappedMode: string | null): string {
   const limit =
-    cap === null ? "the automatic-denial limit" : `the automatic-denial limit of ${cap}`;
+    cap === null ? "The automatic-denial limit" : `The automatic-denial limit (${cap} in 24 hours)`;
   const then =
-    cappedMode === "on"
-      ? "; NEMAR denies it when the limit has room, unless a person decides first"
-      : ", so a person decides";
-  return `Recommended: deny. A confirming run agreed that this request fails, but ${limit} in 24 hours was reached${then}.`;
+    cappedMode === "on" ? "NEMAR checks it again when the limit has room" : "a person decides";
+  return `Recommended: deny. ${limit} was reached. This request is still pending; ${then}.`;
 }
 
 /** What a state's line reads beside the state, all as the Worker has them now. */

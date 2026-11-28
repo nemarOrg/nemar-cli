@@ -1998,7 +1998,7 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       await confirmRun(run.firstId, confirmingBody());
       const text = textOf(adminMails(calls)[0]?.html ?? "");
       expect(text).toContain(
-        "the automatic-denial limit of 0 in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first.",
+        "Recommended: deny. The automatic-denial limit (0 in 24 hours) was reached. This request is still pending; NEMAR checks it again when the limit has room.",
       );
       expect(text).not.toContain("today");
     });
@@ -2197,8 +2197,10 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       });
       // The administrators' mail of a row capped in shadow says a person decides.
       const text = textOf(adminMails(calls)[0]?.html ?? "");
-      expect(text).toContain("in 24 hours was reached, so a person decides.");
-      expect(text).not.toContain("NEMAR denies it when the limit has room");
+      expect(text).toContain(
+        "(0 in 24 hours) was reached. This request is still pending; a person decides.",
+      );
+      expect(text).not.toContain("NEMAR checks it again when the limit has room");
     });
     // A row from before migration 0167 has no mode.
     const before = await cappedRun("nm000483");
@@ -2216,10 +2218,10 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       return body.decision_card?.auto_deny?.line ?? "";
     };
     limit("0");
-    expect(await card("nm000481")).toContain("NEMAR denies it when the limit has room");
-    expect(await card("nm000482")).toContain("so a person decides");
-    expect(await card("nm000483")).toContain("so a person decides");
-    expect(await card("nm000483")).not.toContain("NEMAR denies it");
+    expect(await card("nm000481")).toContain("NEMAR checks it again when the limit has room");
+    expect(await card("nm000482")).toContain("This request is still pending; a person decides.");
+    expect(await card("nm000483")).toContain("This request is still pending; a person decides.");
+    expect(await card("nm000483")).not.toContain("NEMAR checks it again");
     h.db.run(
       "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 minute') WHERE auto_deny_at IS NOT NULL",
     );
@@ -2227,8 +2229,8 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       await sendAutoDenyDigest(h.env());
       const text = textOf(sendsTo(calls, ADMIN_EMAIL)[0]?.html ?? "");
       expect(text).toContain("Recommended: deny (24-hour limit reached) (3)");
-      expect(text).toContain("NEMAR denies it when the limit has room");
-      expect(text).toContain("so a person decides");
+      expect(text).toContain("NEMAR checks it again when the limit has room");
+      expect(text).toContain("This request is still pending; a person decides.");
     });
     expect(on.firstId).toBeGreaterThan(0);
   });
