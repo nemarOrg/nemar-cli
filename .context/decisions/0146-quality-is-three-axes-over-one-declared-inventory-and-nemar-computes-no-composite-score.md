@@ -153,7 +153,8 @@ A metric from a run outside NEMAR's pipeline is shown apart, if at all, and neve
 | Inventory and sentences | nemar-cli `shared/contract/quality/` |
 | A later attainment rule | nemar-cli `shared/contract/`, one versioned pure function, derived and never stored |
 
-The metadata, annotation (C0 to C3) and conformance documents are stored append-only in D1, one per dataset version, namespace and checker version, each under a byte cap.
+The metadata, annotation (C0 to C3) and conformance documents are stored append-only in D1,
+one per dataset version, namespace, checker version and input digest, each under a byte cap.
 They are never `datasets` columns (ADR 0034), and never files in the dataset repository, where a recompute would commit to every repository (ADR 0020).
 They are built into `metadata.json`'s extensions on read, and every axis document is served under the gate of ADR 0137 decision 7.
 
