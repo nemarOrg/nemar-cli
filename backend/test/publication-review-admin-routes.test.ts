@@ -37,6 +37,7 @@ import {
   REVIEW_OVERDUE_VIEW_MINUTES,
   REVIEW_UNREADABLE_HEADLINE,
   type ReasonCode,
+  isRecommendationCode,
   neutralCureOf,
   reasonStatement,
   shownBlockReason,
@@ -1334,17 +1335,20 @@ describe("GET /admin/publish/:id/review", () => {
   test("every finding code and every document reaches the detail with the shared label", async () => {
     const documents = [...REVIEW_DOCUMENTS, null] as const;
     // The platform's own codes are decided from the evidence, never taken from a report.
-    const all = PUBLICATION_FINDING_CODES.filter(
-      (c) => !PLATFORM_FINDING_CODES.includes(c),
-    ).flatMap((code) =>
-      documents.map((document, i) => ({
-        question: "authors_and_license" as const,
-        severity: "note" as const,
-        code,
-        document,
-        note: `${code}-${i}`,
-      })),
-    );
+    const all = PUBLICATION_FINDING_CODES.filter((c) => !PLATFORM_FINDING_CODES.includes(c))
+      .flatMap((code) =>
+        documents.map((document, i) => ({
+          question: "authors_and_license" as const,
+          severity: "note" as const,
+          code,
+          document,
+          note: `${code}-${i}`,
+        })),
+      )
+      // A recommendation is kept once per report (ADR 0139, amended 2026-11-28), so one of it.
+      .filter(
+        (f, i, xs) => !isRecommendationCode(f.code) || xs.findIndex((g) => g.code === f.code) === i,
+      );
     // A report holds a bounded number of findings, so one request carries one slice of the pairs.
     const got: NonNullable<PublicationReviewDetail["review"]>["findings"] = [];
     for (let at = 0; at < all.length; at += MAX_PUBLICATION_FINDINGS) {

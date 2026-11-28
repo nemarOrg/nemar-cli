@@ -71,7 +71,7 @@ import {
   AUTO_DENY_STATES,
   AUTO_DENY_STATE_COPY,
 } from "../shared/publication-auto-deny";
-import { REASON_CODES, type ReasonCode } from "../shared/publication-review";
+import { REASON_CODES, RECOMMENDATION_TEXT, type ReasonCode } from "../shared/publication-review";
 import { GATE_CLEAR, ID, SNAPSHOT, detailOf, reasonView } from "./helpers/decision-card-fixtures";
 
 /** nm001028's source as the resolver records it: a Zenodo journal article that holds data. */
@@ -676,6 +676,21 @@ describe("each question's strongest finding", () => {
     });
     const concernNote = card(detailOf({}, {}, { findings: findings.slice(0, 2) }));
     expect(concernNote.questions[0].strongest?.severity).toBe("concern");
+  });
+
+  test("a recommendation is never a question's strongest finding; it is the card's own line", () => {
+    // ADR 0139, amendment of 2026-11-28: an incomplete ethics statement does not fail the review.
+    const findings = [
+      finding("note", "ethics_statement_inadequate", "meets_standards"),
+      finding("note", "other", "meets_standards"),
+    ];
+    const c = card(detailOf({}, {}, { findings }));
+    expect(c.questions[1]?.strongest?.label).toBe("label of other");
+    expect(c.recommendations).toEqual([RECOMMENDATION_TEXT.ethics_statement_inadequate]);
+    const alone = card(detailOf({}, {}, { findings: findings.slice(0, 1) }));
+    expect(alone.questions[1]?.strongest).toBeNull();
+    expect(card(detailOf()).recommendations).toEqual([]);
+    expect(card(detailOf({ review: null })).recommendations).toEqual([]);
   });
 
   test("the four questions in order, each with its answer; none without a report", () => {

@@ -34,6 +34,7 @@ import {
   REVIEW_DOCUMENTS,
   type ReviewDocument,
   effectiveVersionOf,
+  isRecommendation,
   reproducibilityLines,
 } from "../../shared/publication-review.js";
 import {
@@ -316,6 +317,7 @@ const SEVERITY_COLOR: Record<string, (s: string) => string> = {
   blocker: chalk.red,
   concern: chalk.yellow,
   note: chalk.dim,
+  recommended: chalk.cyan,
 };
 
 /** One finding of the model's, `[blocker] README does not match the dataset (README): <note>`. */
@@ -328,7 +330,8 @@ export function findingLines(findings: PublicationReviewRecord["findings"]): str
         ? ""
         : ` (${(DOCUMENT_LABEL as Record<string, string | undefined>)[f.document] ?? plain(f.document)})`;
     const note = plain(f.note);
-    const severity = plain(f.severity);
+    // A recommendation is not a finding against the dataset (ADR 0139, amendment of 2026-11-28).
+    const severity = isRecommendation(f) ? "recommended" : plain(f.severity);
     return `    ${(SEVERITY_COLOR[severity] ?? chalk.yellow)(`[${severity}]`)} ${what}${doc}${
       note === "" ? "" : `: ${note}`
     }`;

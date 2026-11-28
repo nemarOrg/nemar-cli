@@ -215,6 +215,15 @@ export function decisionCardLines(card: unknown): string[] {
     }
   }
 
+  // Recommendations (ADR 0139, amendment of 2026-11-28): what the depositor is encouraged to
+  // complete, printed apart from the questions because none of them fails the review.
+  if (Array.isArray(card.recommendations)) {
+    for (const r of card.recommendations) {
+      const text = plain(r);
+      if (text !== "") out.push(`  Recommended: ${text}`);
+    }
+  }
+
   out.push(`  Identifier screen: ${plain(card.identifier_screen.headline)}`);
   const headLine = card.identifier_screen.head_line;
   if (typeof headLine === "string") out.push(`    ${chalk.yellow(plain(headLine))}`);

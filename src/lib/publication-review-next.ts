@@ -31,8 +31,10 @@ import type {
 } from "../../shared/contract/publication-review-admin.js";
 import {
   type PublicationReviewEvidence,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   effectiveVersionOf,
+  recommendationsOf,
 } from "../../shared/publication-review.js";
 import type { PublishRequestsResponse } from "./api/publish.js";
 import { type ReviewRead, decideApproval, reasonViewLine } from "./publication-review-approve.js";
@@ -281,6 +283,8 @@ export function fullCardLines(input: CardInput): string[] {
     if (codes !== "") out.push(`${indent}${chalk.dim(codes)}`);
   }
 
+  out.push(...recommendedLines(detail));
+
   const size = detail === null ? null : sizeLine(detail.total_files);
   if (size !== null) out.push(`  Size:     ${size}`);
 
@@ -346,6 +350,18 @@ const QUESTION_CODE_WORDS: Record<string, string> = {
 
 const MARK_WIDTH = 10;
 
+/**
+ * The review's recommendations, one "Recommended" line each (ADR 0139, amendment of 2026-11-28):
+ * apart from what is missing or wrong, so none reads as grounds for a denial.
+ */
+function recommendedLines(detail: PublicationReviewDetail | null): string[] {
+  const findings = detail?.review?.findings;
+  if (!Array.isArray(findings)) return [];
+  return recommendationsOf(findings).map(
+    (code) => `  Recommended: ${chalk.cyan(RECOMMENDATION_TEXT[code])}`,
+  );
+}
+
 /** The lines of "Missing or wrong": one per item, the model's note under it when there is one. */
 function missingLines(items: readonly MissingItem[], unicode: boolean): string[] {
   if (items.length === 0) return ["  Missing or wrong: nothing"];
@@ -409,6 +425,7 @@ export function cardLines(input: CardInput): string[] {
 
   const items = missingItems(detail, unicode);
   out.push(...missingLines(items, unicode));
+  out.push(...recommendedLines(detail));
   const gates = holds(detail, items);
   if (gates.length > 0) out.push(`  Holds approval:  ${gates.join(unicode ? " \u00b7 " : "; ")}`);
 

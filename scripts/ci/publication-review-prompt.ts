@@ -46,6 +46,8 @@ import {
   type RecordedEffort,
   type ReviewFacts,
   type ReviewerModel,
+  ethicsStatementFact,
+  isRecommendationCode,
   parsePublicationReviewReport,
 } from "../../shared/publication-review";
 import { fence } from "../../shared/untrusted-text";
@@ -59,7 +61,7 @@ export const PUBLICATION_SYSTEM_PROMPT = `You review a request to publish a neur
 
 1. complete_and_honest: Does the README say what the data is, how it was collected and how to use it, and does what it claims agree with the structure in the facts (subjects, sessions, recordings, datatypes, formats, channel counts, sampling rates)? A README that is only a title, an unfilled template, or text about some other dataset is a stub. Treat the channel counts and sampling rates in the facts as approximate: a README may count only scalp channels or name a typical rate, so call it a mismatch only when the two plainly disagree. Does CHANGES, when shown, describe this dataset's history without contradicting the other documents?
 
-2. meets_standards: Beyond the mechanical minimums, do the README, the description and the ethics statement meet the published submission standards? The ethics statement (EthicsApprovals in the description, or the README) must state an approval or an exemption and name the approving body or give a reference, not boilerplate such as "ethics approval was obtained". The origin of the data must be stated: when the data derives from another dataset, a paper or a public archive, the source is named (SourceDatasets, ReferencesAndLinks or the README), and a license that conflicts with a named source is a finding.
+2. meets_standards: Beyond the mechanical minimums, do the README, the description and the ethics statement meet the published submission standards? An ethics statement (EthicsApprovals in the description, or the README) that is missing altogether is a finding (ethics_statement_missing). One that exists but does not name the approving board or committee or give the approval number (boilerplate such as "ethics approval was obtained") is a recommendation, not a reason to fail: file it as ethics_statement_inadequate at severity "note", and answer the question from your other findings. The origin of the data must be stated: when the data derives from another dataset, a paper or a public archive, the source is named (SourceDatasets, ReferencesAndLinks or the README), and a license that conflicts with a named source is a finding.
 
 3. authors_and_license: Are the authors real people or named bodies, and consistent between the documents shown? Is the license a recognized one, and consistent between the License field and the LICENSE file? The facts give the platform's identification of the LICENSE file in "license_file", made with a pinned license matcher, beside the License field's normalized license in "license_field". When license_file is "matches" or "matches_other", trust the identification, and do not judge again from the text which license the file is. "matches" means the file is the license the License field names. "matches_other" means the file is a different license from the one the field names: that is an inconsistency, so do not pass the question, and add a finding with code "license_inconsistent". When license_file.text is "none", the file is exactly the identified license with nothing added, and its text is not shown (its document state is "identified"). When it is "additions_only", the license document holds only the text the file adds beyond the identified license (words, sentences or lines the matcher did not match, in file order): judge whether that text restricts, contradicts or adds to the license, and not the license itself. When license_file is "not_identified" (the matcher could not identify the file, or did not run), or license_file.text is "file" for any other reason (the matcher found the license with parts of its text missing), the license document is the file itself, as its state says: judge from its text which license it is, and whether it is the license the License field names; a LICENSE text that names or grants a different license from the field is an inconsistency, as above. The License field of the description is the dataset's license, and a LICENSE file is optional. When license_file is "absent" there is no LICENSE file: if license_field is a recognized license (any word other than "other" and "none"), that is not a problem: the License field declares the license, and when the dataset is published NEMAR adds a LICENSE file with that license's official text if it holds that text (the Creative Commons 4.0 licenses and CC0 today); for any other license the License field still stands and no file is added. Then do not add a "license_missing" finding, or any other finding about the LICENSE file, for its absence, and do not fail the question or answer "unknown" because of it. A "license_missing" finding is only for a dataset whose License field is absent.
 
@@ -368,6 +370,8 @@ export function assemblePublicationReport(
   let pastTheCap: unknown[] = [];
   if (Array.isArray(m.findings)) {
     const all = m.findings.map(unwrapDocument);
+    const outside = ethicsStatementFact(facts) === "present";
+    const isOutside = (f: unknown) => outside && isRecommendationCode(asRecord(f)?.code);
     // Only a boolean is lifted: a missing or odd value is still the parser's to refuse.
     if (
       typeof steering === "boolean" &&
@@ -380,7 +384,8 @@ export function assemblePublicationReport(
       const lowered: Record<string, unknown> = { ...answers };
       for (const f of all) {
         const r = asRecord(f);
-        const question = r?.severity === "blocker" ? r.question : undefined;
+        // A recommendation never stands against a question (the parser files it at `note`).
+        const question = r?.severity === "blocker" && !isOutside(r) ? r.question : undefined;
         if (
           typeof question === "string" &&
           (QUESTIONS as readonly string[]).includes(question) &&
@@ -391,8 +396,18 @@ export function assemblePublicationReport(
       }
       questions = lowered;
     }
-    const ordered = [...all.filter(isPriorityFinding), ...all.filter((f) => !isPriorityFinding(f))];
-    findings = ordered.slice(0, MAX_PUBLICATION_FINDINGS);
+    // A recommendation rides outside the cap, the first of each code, so a cut never drops it
+    // (ADR 0139, amendment of 2026-11-28). Only where the platform's fact says an ethics statement
+    // exists: elsewhere the parser files it as `ethics_statement_missing`, an ordinary finding.
+    const recommendations = all.filter(
+      (f, i) => isOutside(f) && all.findIndex((g) => asRecord(g)?.code === asRecord(f)?.code) === i,
+    );
+    const capped = all.filter((f) => !isOutside(f));
+    const ordered = [
+      ...capped.filter(isPriorityFinding),
+      ...capped.filter((f) => !isPriorityFinding(f)),
+    ];
+    findings = [...ordered.slice(0, MAX_PUBLICATION_FINDINGS), ...recommendations];
     // Every finding the model returned is validated, not only the ones kept: one that is invalid
     // refuses the whole output, as it would inside the first eight, instead of being dropped by the
     // cut. The parser's own rules do the checking (it has no entry point for a single finding), a

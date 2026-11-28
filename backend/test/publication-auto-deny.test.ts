@@ -1694,18 +1694,18 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
   const ADMIN_KEY = "Bearer autodeny-admin-key-0123456789abcdef01";
 
   /** An agreed fail capped in `on` (a limit of 0), through the real routes. */
-  async function cappedRun(datasetId = PROD_DATASET): Promise<FirstRun> {
+  async function cappedRun(datasetId = PROD_DATASET, body: BodyOptions = {}): Promise<FirstRun> {
     h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
     let run: FirstRun | null = null;
     await withFakeResend(async () => {
-      run = await firstRun({ datasetId });
-      await confirmRun((run as FirstRun).firstId, confirmingBody(), { datasetId });
+      run = await firstRun({ datasetId, ...body });
+      await confirmRun((run as FirstRun).firstId, confirmingBody(body), { datasetId });
     });
     const r = run as unknown as FirstRun;
     expect(h.review(r.firstId)).toMatchObject({
       auto_deny_state: "capped",
       auto_deny_capped_mode: "on",
-      auto_deny_codes: "readme_missing_or_stub",
+      auto_deny_codes: (body.blockers ?? ["readme_missing_or_stub"]).join(","),
     });
     return r;
   }
@@ -2231,5 +2231,37 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       expect(text).toContain("so a person decides");
     });
     expect(on.firstId).toBeGreaterThan(0);
+  });
+
+  test("the re-check reads today's eligible codes and their document rules: changes_inconsistent and readme_mismatch (#2536)", async () => {
+    await accounts();
+    const changes = await cappedRun("nm000481", {
+      blockers: ["changes_inconsistent"],
+      document: "changes",
+    });
+    const readme = await cappedRun("nm000482", { blockers: ["readme_mismatch"] });
+    const sample = await cappedRun("nm000483", { blockers: ["readme_mismatch"] });
+    // Since the agreement, the platform's structure read of nm000483 is a sample (one of four
+    // sidecars): under today's rule a person decides a readme_mismatch.
+    h.db.run(
+      `UPDATE publication_reviews
+          SET report = json_set(report, '$.evidence.summary.sidecars_read', 1)
+        WHERE request_id = ?`,
+      [sample.requestId],
+    );
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 2, ended: 1 });
+      expect(textOf(depositorMails(calls, "nm000481")[0]?.html ?? "")).toContain(
+        AUTO_DENY_CODE_COPY.changes_inconsistent.statement,
+      );
+      expect(textOf(depositorMails(calls, "nm000482")[0]?.html ?? "")).toContain(
+        AUTO_DENY_CODE_COPY.readme_mismatch.statement,
+      );
+      expect(depositorMails(calls, "nm000483")).toHaveLength(0);
+    });
+    expect(h.requestRow(changes.requestId)).toMatchObject({ status: "denied", auto_denied: 1 });
+    expect(h.requestRow(readme.requestId)).toMatchObject({ status: "denied", auto_denied: 1 });
+    notResumed(sample, "rules_changed");
   });
 });

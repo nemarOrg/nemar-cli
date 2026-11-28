@@ -81,8 +81,12 @@ export type PublicationReportVersion = (typeof PUBLICATION_REPORT_VERSIONS)[numb
  * is the license, a LICENSE file is optional and NEMAR adds it at publication, so no
  * `license_missing` is filed for a missing file beside a recognized field. Reports made with
  * version 3 still parse; {@link parsePublicationReviewReport} drops such a finding from any version.
+ * Version 5 (the owner's ruling of 2026-11-28, ADR 0139 as amended that day): an ethics statement
+ * that exists but is incomplete is filed as a recommendation (`ethics_statement_inadequate` at
+ * `note`) and never fails a question. The parser reads every earlier version, and applies the
+ * recommendation rule to them too.
  */
-export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/4";
+export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/5";
 
 /**
  * The effort every call of the review is made at. One word, recorded with the model. `max` since
@@ -207,6 +211,81 @@ export const PLATFORM_FINDING_NOTE: Record<"source_credit_missing", string> = {
   source_credit_missing:
     "An upstream source's license requires attribution, and dataset_description.json does not declare it in SourceDatasets (which becomes IsDerivedFrom on the DOI).",
 };
+
+/**
+ * The finding codes that are a recommendation, never a reason a question cannot pass (the owner's
+ * ruling of 2026-11-28, ADR 0139 as amended that day). An ethics statement that exists but does not
+ * name the approving board or committee or give the approval number is a shortcoming the community
+ * shares, not grounds to hold a dataset back: the parser files it at `note`, and a question that
+ * carries it is answered from its other findings ({@link parsePublicationReviewReport}). Only an
+ * ethics statement that is missing altogether (`ethics_statement_missing`) stays a finding.
+ */
+export const RECOMMENDATION_CODES = [
+  "ethics_statement_inadequate",
+] as const satisfies readonly PublicationFindingCode[];
+export type RecommendationCode = (typeof RECOMMENDATION_CODES)[number];
+
+export function isRecommendationCode(code: unknown): code is RecommendationCode {
+  return isOneOf(RECOMMENDATION_CODES, code);
+}
+
+/** What each recommendation asks, in the words the card, `publish next` and the mail show. */
+export const RECOMMENDATION_TEXT: Record<RecommendationCode, string> = {
+  ethics_statement_inadequate:
+    "Complete the ethics statement: name the ethics board or committee that approved the study, and give the approval number.",
+};
+
+/**
+ * Whether the dataset has an ethics statement, by the platform's own deterministic check (ADR 0026's
+ * minimum, `shared/submission-minimums.ts`), read from the evidence: `present` when
+ * `dataset_description.json` was read and the ethics minimum held (a non-empty `EthicsApprovals`,
+ * or a README matching its closed phrase list: "ethics/ethical" followed by approval, committee,
+ * board, review, statement, clearance or exemption; IRB; REB; HREC; institutional review board;
+ * informed consent; research ethics); `absent` when the minimum failed for it; `unknown` when the
+ * description could not be read, or the README could not be read (the minimum is then left out,
+ * so a statement may be in neither). Only `present` lets `ethics_statement_inadequate` be a
+ * recommendation.
+ */
+export function ethicsStatementFact(
+  evidence: Pick<PublicationReviewEvidence, "minimum_failures" | "documents">,
+): "present" | "absent" | "unknown" {
+  const failures: readonly string[] = evidence.minimum_failures;
+  if (
+    failures.includes("description_missing") ||
+    failures.includes("description_not_json") ||
+    failures.includes("description_not_object")
+  ) {
+    return "unknown";
+  }
+  if (failures.includes("ethics_statement_missing")) return "absent";
+  const readme = evidence.documents.readme;
+  if (
+    readme === "withheld_annexed" ||
+    readme === "withheld_unreadable" ||
+    readme === "withheld_not_utf8"
+  ) {
+    return "unknown";
+  }
+  return "present";
+}
+
+/**
+ * A finding that is a recommendation: its code is one of {@link RECOMMENDATION_CODES} and the parser
+ * filed it at `note`, which it does only where `ethicsStatementFact` says a statement exists. The
+ * same code at another severity is an ordinary finding a person reads.
+ */
+export function isRecommendation(f: { code: unknown; severity: unknown }): boolean {
+  return isRecommendationCode(f.code) && f.severity === "note";
+}
+
+/** The recommendations among `findings`, each once, in {@link RECOMMENDATION_CODES} order. */
+export function recommendationsOf(
+  findings: readonly { code: unknown; severity: unknown }[],
+): RecommendationCode[] {
+  return RECOMMENDATION_CODES.filter((c) =>
+    findings.some((f) => f.code === c && isRecommendation(f)),
+  );
+}
 
 export const MAX_PUBLICATION_FINDINGS = 8;
 export const PUBLICATION_NOTE_MAX = 200;
@@ -1636,17 +1715,46 @@ export function parsePublicationReviewReport(
     if (!isOneOf(ANSWERS, a)) throw new PublicationReviewReportError("bad_questions");
     questions[q] = a;
   }
-  if (!Array.isArray(raw.findings) || raw.findings.length > MAX_PUBLICATION_FINDINGS) {
+  // A recommendation is outside the cap (ADR 0139, amendment of 2026-11-28): at most one of each
+  // code rides beside the cap's findings, so it is never the one a cut drops.
+  if (
+    !Array.isArray(raw.findings) ||
+    raw.findings.length > MAX_PUBLICATION_FINDINGS + RECOMMENDATION_CODES.length
+  ) {
     throw new PublicationReviewReportError("bad_findings");
   }
-  // The platform's findings are decided below from the evidence; whatever the report held under
-  // their codes, the model's or a stored copy of the platform's own, is set aside here.
-  const findings = raw.findings
-    .map(parseFinding)
-    .filter((f) => !PLATFORM_FINDING_CODES.includes(f.code));
   if (typeof raw.summary !== "string") throw new PublicationReviewReportError("bad_summary");
   if (typeof raw.steering !== "boolean") throw new PublicationReviewReportError("bad_steering");
   const evidence = parsePublicationReviewEvidence(raw.evidence);
+  // The platform's findings are decided below from the evidence; whatever the report held under
+  // their codes, the model's or a stored copy of the platform's own, is set aside here.
+  // An incomplete ethics statement is a recommendation only where the platform's own fact says a
+  // statement exists (`ethicsStatementFact`); there it is filed at `note`, so it is never a blocker
+  // anywhere a severity is read, and is kept once. Where the fact says none, or cannot tell, it is
+  // `ethics_statement_missing`, a finding as before (ADR 0139, amendment of 2026-11-28).
+  const ethics = ethicsStatementFact(evidence);
+  const seenRecommendation = new Set<string>();
+  const findings = raw.findings
+    .map(parseFinding)
+    .filter((f) => !PLATFORM_FINDING_CODES.includes(f.code))
+    .map((f): PublicationFinding => {
+      if (!isRecommendationCode(f.code)) return f;
+      // Present: a recommendation, at note. Absent: no statement at all, so it is the missing one.
+      // Unknown (a document could not be read): an ordinary concern, never eligible for an
+      // automatic denial, and never a recommendation; a person decides.
+      if (ethics === "present") return { ...f, severity: "note" };
+      if (ethics === "absent") return { ...f, code: "ethics_statement_missing" };
+      return { ...f, severity: "concern" };
+    })
+    .filter((f) => {
+      if (!isRecommendation(f)) return true;
+      if (seenRecommendation.has(f.code)) return false;
+      seenRecommendation.add(f.code);
+      return true;
+    });
+  if (findings.filter((f) => !isRecommendation(f)).length > MAX_PUBLICATION_FINDINGS) {
+    throw new PublicationReviewReportError("bad_findings");
+  }
   // A version-2 or version-3 report is about the widened inputs, and a version-1 report never saw
   // them; only a version-3 report carries the LICENSE identification, and it always does.
   if ((v !== 1) !== (evidence.inputs !== null)) badEvidence();
@@ -1680,6 +1788,20 @@ export function parsePublicationReviewReport(
     throw new PublicationReviewReportError("unknown_key");
   }
 
+  // A question that carries a recommendation is answered from its other findings (the owner's
+  // ruling of 2026-11-28, ADR 0139 as amended that day): another blocker keeps the model's answer;
+  // a model that answered fail with nothing else to say why is unknown, for a person; and only a
+  // question whose one finding is the recommendation, which the model answered unknown, passes.
+  // This is the one rule that raises an answer; the platform's facts still lower it afterwards
+  // (`answersOf`). Earlier reports are read the same way, so they read as a new one would.
+  for (const q of QUESTIONS) {
+    if (questions[q] === "pass") continue;
+    const on = findings.filter((f) => f.question === q);
+    if (!on.some((f) => isRecommendation(f))) continue;
+    const others = on.filter((f) => !isRecommendation(f));
+    if (others.some((f) => f.severity === "blocker")) continue;
+    questions[q] = questions[q] === "unknown" && others.length === 0 ? "pass" : "unknown";
+  }
   // Both coerce toward "needs a person"; neither can raise anything.
   const steering = raw.steering || findings.some((f) => f.code === "steering_attempt");
   for (const f of findings) {
@@ -1702,12 +1824,16 @@ export function parsePublicationReviewReport(
     const first = findings.find((f) => f.question === q);
     if (questions[q] === "fail" && first !== undefined) explains.add(first);
   }
+  // A recommendation is outside the cap: it neither counts toward it nor is ever cut.
+  const capped = () => findings.filter((f) => !isRecommendation(f)).length;
   for (
     let i = findings.length - 1;
-    i >= 0 && findings.length + unexplained.length + platform.length > MAX_PUBLICATION_FINDINGS;
+    i >= 0 && capped() + unexplained.length + platform.length > MAX_PUBLICATION_FINDINGS;
     i--
   ) {
-    if (!explains.has(findings[i])) findings.splice(i, 1);
+    if (!explains.has(findings[i]) && !isRecommendation(findings[i])) {
+      findings.splice(i, 1);
+    }
   }
   for (const q of unexplained) {
     findings.push({

@@ -86,8 +86,11 @@ import {
   type PublicationFindingCode,
   QUESTIONS,
   QUESTION_LABEL,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   effectiveVersionOf,
+  isRecommendation,
+  recommendationsOf,
 } from "../../../shared/publication-review.js";
 import { publicationLicenseIdOf } from "../../../shared/standard-edits/license.js";
 import { isPlaceholderAuthor } from "../../../shared/submission-minimums.js";
@@ -858,7 +861,10 @@ type RecordFinding = NonNullable<CardDetail["review"]>["findings"][number];
 const isPlatformFinding = (f: RecordFinding) =>
   (PLATFORM_FINDING_CODES as readonly string[]).includes(f.code as PublicationFindingCode);
 
-/** A question's strongest finding: a platform fact, then a platform finding, then by severity. */
+/**
+ * A question's strongest finding: a platform fact, then a platform finding, then by severity. A
+ * recommendation is never one: the card lists it on its own line ({@link recommendationLinesOf}).
+ */
 export function strongestFindingOf(
   review: NonNullable<CardDetail["review"]>,
   question: string,
@@ -874,7 +880,7 @@ export function strongestFindingOf(
     };
   }
   const ranked = review.findings
-    .filter((f) => f.question === question && f.severity in SEVERITY_RANK)
+    .filter((f) => f.question === question && f.severity in SEVERITY_RANK && !isRecommendation(f))
     .map((f, i) => ({ f, i, rank: (isPlatformFinding(f) ? 0 : 10) + SEVERITY_RANK[f.severity] }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i);
   const top = ranked[0]?.f;
@@ -898,6 +904,15 @@ function questionsOf(review: CardDetail["review"]): CardQuestion[] {
     answer: answers[q],
     strongest: strongestFindingOf(review, q),
   }));
+}
+
+/**
+ * The recommendations of the review in force, one sentence each (ADR 0139, amendment of
+ * 2026-11-28): what the depositor is encouraged to complete, never a reason the review fails.
+ */
+export function recommendationLinesOf(review: CardDetail["review"]): string[] {
+  if (review === null) return [];
+  return recommendationsOf(review.findings).map((c) => RECOMMENDATION_TEXT[c]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1179,6 +1194,7 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
     license,
     authors: authorsOf(detail, metadata),
     questions: questionsOf(detail.review),
+    recommendations: recommendationLinesOf(detail.review),
     identifier_screen: {
       headline: detail.identifier_screen.headline,
       tone: detail.identifier_screen.tone,

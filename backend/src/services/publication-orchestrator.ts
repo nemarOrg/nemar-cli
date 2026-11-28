@@ -75,6 +75,7 @@ import {
 } from "./doi";
 import { resolveEmailConfig, sendPublicationApprovedEmail } from "./email";
 import { resolveDatasetLandingBase } from "./environment";
+import { recommendEthicsAtApproval } from "./ethics-recommendation.js";
 import { isExemplarPublishAllowed } from "./exemplar";
 import { conceptEzidIdentifier, makePublic as ezidMakePublic, isSandboxIdentifier } from "./ezid";
 import {
@@ -2202,6 +2203,17 @@ async function stepNotifyUser(c: ApproveStepContext): Promise<RespondOutcome | u
       }
       await updateProgress("notify_user", msg);
     }
+    // The ethics statement as a recommendation (ADR 0139, amendment of 2026-11-28): when the review
+    // in force found it incomplete, the owner is mailed and one issue is opened on the repository,
+    // once per dataset. After the published mail, and never in the way of the step: it never throws.
+    await recommendEthicsAtApproval(c.env, {
+      requestId: c.requestId,
+      datasetId,
+      repoName: c.repoName,
+      pat: c.pat,
+      owner: { email: dataset.owner_email },
+      approverId: c.approver.id,
+    });
   }
 
   return undefined;

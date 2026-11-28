@@ -609,6 +609,46 @@ describe("the output schema and the assembled report", () => {
     );
   });
 
+  test("an incomplete ethics statement is a recommendation: it neither lowers nor fails its question (prompt version 5)", () => {
+    // The prompt says so (ADR 0139, amendment of 2026-11-28).
+    const p = PUBLICATION_SYSTEM_PROMPT;
+    expect(p).toContain(
+      'file it as ethics_statement_inadequate at severity "note", and answer the question from your other findings',
+    );
+    expect(p).toContain("missing altogether is a finding (ethics_statement_missing)");
+    // A blocker of it beside a concern on a passed question: assembling it lowers nothing, so the
+    // question passes and is not read as needing a person.
+    const ethics = finding({
+      question: "meets_standards",
+      severity: "blocker",
+      code: "ethics_statement_inadequate",
+    });
+    const concern = finding({
+      question: "meets_standards",
+      code: "provenance_unclear",
+      severity: "concern",
+    });
+    const report = assemblePublicationReport(output({ findings: [ethics, concern] }), facts());
+    expect(report.questions.meets_standards).toBe("pass");
+    expect(report.findings.find((f) => f.code === "ethics_statement_inadequate")?.severity).toBe(
+      "note",
+    );
+    // Any other blocker still lowers a passed question to unknown.
+    const other = assemblePublicationReport(
+      output({ findings: [{ ...concern, severity: "blocker" }] }),
+      facts(),
+    );
+    expect(other.questions.meets_standards).toBe("unknown");
+    // Outside the cap: with more than the cap of other findings, the recommendation is kept.
+    const many = Array.from({ length: MAX_PUBLICATION_FINDINGS + 3 }, () => finding());
+    const kept = assemblePublicationReport(
+      output({ findings: [...many, ethics, ethics] }),
+      facts(),
+    );
+    expect(kept.findings).toHaveLength(MAX_PUBLICATION_FINDINGS + 1);
+    expect(kept.findings.filter((f) => f.code === "ethics_statement_inadequate")).toHaveLength(1);
+  });
+
   test("a finding about no document is the schema's none, and the report's null", () => {
     const report = assemblePublicationReport(
       output({ findings: [finding({ document: "none" })] }),
@@ -1021,7 +1061,7 @@ describe("LICENSE in prompt version 3 (ADR 0142)", () => {
       licenseMatcher: "scancode-32.5.0+spdx-3.27",
     });
     expect(report.v).toBe(3);
-    expect(report.record?.prompt_version).toBe("publication-review-prompt/4");
+    expect(report.record?.prompt_version).toBe("publication-review-prompt/5");
     expect(report.record?.license_matcher).toBe("scancode-32.5.0+spdx-3.27");
     // No matcher word is unavailable, which the parser refuses beside a scanned identification.
     let thrown: unknown;

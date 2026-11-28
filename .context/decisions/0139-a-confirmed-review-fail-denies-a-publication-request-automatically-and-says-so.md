@@ -356,6 +356,54 @@ Decision 7's outcomes and what a permission covers are unchanged.
 - **The close cannot outrun a permission.**
   The close's guarded write also requires that no permission of the dataset was recorded after the coverage was read, in the same statement, so a permission recorded in between prevents the close (it fails open).
 
+## Amendment 2026-11-28 (owner): CHANGES and README mismatches deny; an incomplete ethics statement is a recommendation
+
+**Documents that disagree.**
+`changes_inconsistent` and `readme_mismatch` join `AUTO_DENY_FINDING_CODES` under decision 1's rules as amended above: a blocker finding against a question the model itself failed, agreed by the confirming run, for a named request still waiting for its decision.
+Each is eligible only about the document its sentence names (`eligibleCodeOfFinding`):
+`changes_inconsistent` about CHANGES or `dataset_description.json` (the version history), `readme_mismatch` about the README.
+A `changes_inconsistent` finding filed against the README (nm000710) names nothing; its finding about `dataset_description.json` still does.
+Decision 4's mail asks the depositor to update the document and request publication again, and names what disagrees; the anchors `#automatic-denial-changes-inconsistent` and `#automatic-denial-readme-mismatch` are added to the submission standards page.
+Fixtures: production first runs of 2026-11-28 in `test/fixtures/auto-deny-shadow/review-scope-2026-11-28.json`.
+
+**The ethics statement.**
+The owner calls an ethics statement that exists but does not name the approving board or committee or give the approval number a shortcoming the community shares, not grounds to hold a dataset back.
+
+- `ethics_statement_inadequate` is a recommendation (`RECOMMENDATION_CODES`, `shared/publication-review.ts`), never a finding that fails or blocks the review (ADR 0102's derived verdict).
+  The parser files it at `note` whatever severity the model gave, it never lowers a passed question, and a question that carries it is answered from its other findings: another blocker keeps the model's answer, a concern with no blocker makes it `unknown`, and notes alone, or none, pass it.
+  The platform's facts still lower the answer afterwards.
+  This is the one rule that raises an answer the model gave; it reads every earlier report the same way, so a stored prompt-version-3 report re-derives as a new one would (nm000986's `meets_standards` passes).
+  A review's stored verdict is not rewritten: the derived outcome is still the stricter of the stored and the re-derived one, so a request reviewed before this change keeps its stored fail until it is reviewed again.
+- `ethics_statement_missing`, no statement at all, stays a finding and stays eligible for the automatic denial.
+- Prompt version 5 (`publication-review-prompt/5`, after ADR 0142's version 4 for the optional LICENSE) tells the model so.
+- The decision card shows it as `recommendations`, one line each, never as a question's strongest finding; `nemar admin dataset publish next` shows it on a "Recommended" line, never under "Missing or wrong" and never in the drafted denial reason, whatever severity an older Worker sends; `show` prints the finding as `[recommended]`.
+- **At approval, not at review.**
+  When a request whose review in force carries it is approved, the approval's `notify_user` step (`services/ethics-recommendation.ts`) mails the dataset's owner a short recommendation and opens one issue, "Complete the ethics statement", on the dataset's repository in `nemarDatasets`, with the same text and what is missing (the board or committee and the approval number).
+  At approval, so a request reviewed again and again mails nobody until it is decided.
+  Once per dataset: the claim is the insert of the dataset's `ethics_recommendations` row (migration 0166), and it is given back only when neither the mail nor the issue went out.
+  The words encourage (`shared/ethics-recommendation.ts`) and say the publication was not held back; nothing a model wrote is sent.
+  The mail goes through the delivery fence like every other, so the dev Worker mails only `DEV_EMAIL_ALLOWLIST`; nothing here can fail the approval.
+
+### Review round 1 of the amendment (lead, 2026-11-28)
+
+The lead narrowed the amendment above before it merged; where the two disagree, this section stands.
+
+- **`changes_inconsistent` is eligible only about CHANGES.**
+  A finding about `dataset_description.json` (nm000777's, nm000710's) is not eligible, so the mail's version-history sentence is always about the file it names.
+- **`readme_mismatch` is eligible only while the platform read the structure in full** (`structureReadInFull`): every data sidecar read (`sidecars_read` equals `sidecars_total`), neither list of distinct sampling rates or channel counts at its cap of eight, and the README sent whole.
+  On a sample a person decides: nm000777's counts come from 64 of its 941 sidecars; a dataset with no data sidecars (`sidecars_total` 0) is not read in full either (round 2).
+  Its mail sentence says what is checked: "The README disagrees with what NEMAR counted from the dataset's files (participants, sessions, recordings, data types, formats, channel counts or sampling rates)."
+- **The recommendation rests on a platform fact.**
+  `ethicsStatementFact` reads ADR 0026's ethics minimum from the evidence: `present` when `dataset_description.json` was read and the minimum held, that is a non-empty `EthicsApprovals` or a README matching the minimum's closed phrase list ("ethics" or "ethical" followed by approval, committee, board, review, statement, clearance or exemption; IRB; REB; HREC; institutional review board; informed consent; research ethics); `absent` when the minimum failed for it; `unknown` when the description or the README could not be read.
+  Only `present` makes `ethics_statement_inadequate` a recommendation (filed at `note`); `absent` files it as `ethics_statement_missing`, a finding as before; `unknown` keeps it as `ethics_statement_inadequate` at `concern`, never eligible for an automatic denial, so a person decides (round 2).
+- **A question is raised to pass only when the recommendation is its only finding and the model answered `unknown`.**
+  A model that answered `fail` with only the recommendation filed is `unknown`, for a person; another blocker keeps the model's answer; any other finding beside it leaves the question `unknown`.
+  nm000986's `meets_standards` is therefore `unknown`, not `pass`.
+- **The recommendation is outside the eight-finding cap**: the first of each code is kept beside the cap's findings by the job and the parser, and never cut.
+- **The claim is retried**: a claim that recorded nothing (no mail state, no issue) and is older than 15 minutes is taken over by the next approval, and the issue, labeled `ethics-statement`, is looked up by label and title before one is opened, so no second issue appears.
+  The mail names nobody (it greets no one by name), so an anonymous release's mail and issue carry no identity.
+  Deleting a dataset and resetting `nm099999` remove its `ethics_recommendations` row.
+
 ## Amendment 2026-11-28 (owner): a capped request is resumed when the limit has room
 
 Until now a request over the cap waited for a person.

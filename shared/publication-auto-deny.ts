@@ -30,6 +30,13 @@
  * the platform found no `License` field; a missing LICENSE file beside a License field is not "no
  * license". README codes are said only of the README and only where the evidence supports them
  * ({@link eligibleCodeOfFinding}). `steering_attempt` is eligible only from a blocker finding.
+ *
+ * **Documents that disagree** (the owner's ruling of 2026-11-28, ADR 0139 as amended that day).
+ * `changes_inconsistent` and `readme_mismatch` deny under the same rules as every other code, and
+ * each only about the document its sentence names: `changes_inconsistent` about CHANGES,
+ * `readme_mismatch` about the README and only when the structure was read in full
+ * ({@link structureReadInFull}). The mail asks the depositor to update the document and request
+ * again.
  */
 
 import {
@@ -41,6 +48,7 @@ import {
 import { isOneOf } from "./pr-review.js";
 import {
   type Answer,
+  MAX_SUMMARY_VALUES,
   type PublicationFindingCode,
   type PublicationReviewReport,
   QUESTIONS,
@@ -120,6 +128,8 @@ export const AUTO_DENY_FINDING_CODES = [
   "license_missing",
   "license_inconsistent",
   "name_not_descriptive",
+  "changes_inconsistent",
+  "readme_mismatch",
 ] as const satisfies readonly PublicationFindingCode[];
 export type AutoDenyFindingCode = (typeof AUTO_DENY_FINDING_CODES)[number];
 
@@ -234,6 +244,25 @@ export function nameFromUpstream(report: PublicationReviewReport): boolean {
   return report.evidence.name_upstream === "matches";
 }
 
+/**
+ * The platform read the dataset's structure in full, so a README that disagrees with it disagrees
+ * with the files (the lead's call of 2026-11-28, ADR 0139 as amended that day): there are data
+ * sidecars and every one was read (`sidecars_read` equals `sidecars_total`, which is not 0), neither list of distinct values reached its
+ * cap of {@link MAX_SUMMARY_VALUES} (a full list may have been cut), and the README was sent whole.
+ * Otherwise the counts are a sample, and a person decides a `readme_mismatch`.
+ */
+export function structureReadInFull(report: PublicationReviewReport): boolean {
+  const e = report.evidence;
+  const s = e.summary;
+  return (
+    s.sidecars_total > 0 &&
+    s.sidecars_read === s.sidecars_total &&
+    s.sampling_rates_hz.length < MAX_SUMMARY_VALUES &&
+    s.channel_counts.length < MAX_SUMMARY_VALUES &&
+    e.documents.readme === "sent"
+  );
+}
+
 /** What the eligibility reads besides the report: the platform's other facts about the request. */
 export interface EligibilityContext {
   /** {@link EligibilityInput.nameFollowsASource}; absent or null protects the Name. */
@@ -247,7 +276,10 @@ export interface EligibilityContext {
  * `description_incomplete` finding about the README only when the evidence records no README
  * (`documents.readme` is `absent`), named as `readme_missing_or_stub`, since the platform has no
  * fact for a README that exists but says too little; about `dataset_description.json` it is itself;
- * about any other document, or none, it is not eligible.
+ * about any other document, or none, it is not eligible. A `changes_inconsistent` finding is eligible
+ * only about CHANGES, and a `readme_mismatch` finding only about the README and only while the
+ * platform read the structure in full ({@link structureReadInFull}): the mail names that document
+ * and what NEMAR counted, and would misdirect the depositor otherwise.
  */
 export function eligibleCodeOfFinding(
   f: PublicationReviewReport["findings"][number],
@@ -256,6 +288,10 @@ export function eligibleCodeOfFinding(
   if (!isOneOf(AUTO_DENY_FINDING_CODES, f.code)) return null;
   if (f.code === "readme_missing_or_stub") {
     return f.document === "readme" || f.document === null ? f.code : null;
+  }
+  if (f.code === "changes_inconsistent") return f.document === "changes" ? f.code : null;
+  if (f.code === "readme_mismatch") {
+    return f.document === "readme" && structureReadInFull(report) ? f.code : null;
   }
   if (f.code !== "description_incomplete") return f.code;
   if (f.document === "dataset_description") return "description_incomplete";
@@ -609,6 +645,22 @@ export const AUTO_DENY_CODE_COPY: Record<AutoDenyCode, AutoDenyCopy> = {
     remedy:
       "Give the dataset a Name that says what it holds, for example the task, the modality and the population.",
     anchor: anchor("name-not-descriptive"),
+  },
+  changes_inconsistent: {
+    statement:
+      "The version history in CHANGES disagrees with this release or with the dataset's other documents.",
+    read: "CHANGES at the requested commit, with dataset_description.json and the README.",
+    remedy:
+      "Please update CHANGES so its history describes this dataset and this release, and request publication again.",
+    anchor: anchor("changes-inconsistent"),
+  },
+  readme_mismatch: {
+    statement:
+      "The README disagrees with what NEMAR counted from the dataset's files (participants, sessions, recordings, data types, formats, channel counts or sampling rates).",
+    read: `${READ_README} The dataset's structure as NEMAR counted it, with every data sidecar read.`,
+    remedy:
+      "Please update the README so it matches the files in the dataset, and request publication again.",
+    anchor: anchor("readme-mismatch"),
   },
   name_differs_from_upstream: {
     statement: "The dataset's Name is not the title of the upstream dataset it was derived from.",

@@ -17,6 +17,7 @@ import {
   OVERRIDE_REASONS,
   type PublicationReviewEvidence,
   REASONS,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   cureOf,
   parsePublicationReviewEvidence,
@@ -504,6 +505,28 @@ describe("fullCardLines (what d prints after the review)", () => {
     );
     expect(text).not.toContain("participants_json");
     expect(text).not.toContain("readme");
+  });
+
+  test("a recommendation has its own Recommended line, not a reason (ADR 0139, amended 2026-11-28)", () => {
+    const findings = [
+      {
+        question: "meets_standards" as const,
+        severity: "note" as const,
+        code: "ethics_statement_inadequate" as const,
+        label: "Ethics statement inadequate",
+        document: "dataset_description" as const,
+        document_label: "dataset_description.json",
+        note: "The model's words.",
+      },
+    ];
+    const lines = card({ reasons: [], findings }).split("\n");
+    expect(lines.filter((l) => l.startsWith("  Recommended:"))).toEqual([
+      `  Recommended: ${RECOMMENDATION_TEXT.ethics_statement_inadequate}`,
+    ]);
+    // Not among the reasons, and the model's note is not on the card.
+    expect(lines.some((l) => /^ {12}\S/.test(l))).toBe(false);
+    expect(lines.join("\n")).not.toContain("The model's words.");
+    expect(card({}).includes("Recommended")).toBe(false);
   });
 
   test("at most six reasons, then how many more", () => {
