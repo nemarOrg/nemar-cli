@@ -79,7 +79,7 @@ export function formatAjvErrors(validate: ValidateFunction): string {
  * is accepted only for the previous line named in `NEUROSCHEMA_TRANSITION_LINES`, which exists only
  * until the backend that serves the new MINOR is deployed: the deployed backend serves the 0.6 line
  * (0.6.1), and epic #2524 moves it to 0.7.0 (ADR 0146), so "0.6" stays there until that deploy and
- * the follow-up empties it. The exact version is pinned by the pure tests
+ * the follow-up (nemarOrg/nemar-cli#2535) empties it. The exact version is pinned by the pure tests
  * (`test/contract-schemas.test.ts` and the bundle stamp check in
  * `test/contract-neuroschema.test.ts`).
  */

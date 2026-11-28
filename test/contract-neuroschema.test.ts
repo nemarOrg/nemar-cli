@@ -490,7 +490,7 @@ describe("neuroschema bundle: record root and processing extensions", () => {
 // views. The bundle reaches the view schemas through dataQuality, and the view
 // vocabulary's data files (registry, parity vectors, montages, the example
 // product) are vendored beside it in views/, each held to views/SHA256SUMS.json.
-describe("neuroschema 0.6.0: views and the vendored view files", () => {
+describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const VIEWS_DIR = join(VENDOR_DIR, "views");
   // neuroschema 0.7.0 (tag v0.7.0): the quality states and namespaces (nemarOrg/neuroschema#41,

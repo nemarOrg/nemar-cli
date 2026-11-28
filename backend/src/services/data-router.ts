@@ -640,7 +640,7 @@ export function toHttpDate(value: string): string {
 // list, and (optionally) the latest version's S3 manifest. All pure: no D1,
 // S3, or network access happens here; callers in routes/data.ts wire the I/O.
 //
-// The wire format mirrors `~/Documents/git/nemar/neuroschema/schema/core/dataset.schema.json`
+// The wire format mirrors `schema/core/dataset.schema.json` in https://github.com/nemarOrg/neuroschema
 // (v0.7.0). NEMAR-specific aggregates that aren't part of the FAIR core
 // (version DOI list, derived BIDS subjects/sessions/tasks/runs tree) sit in
 // `extensions.nemar` per `schema/extensions/nemar.schema.json` which already
