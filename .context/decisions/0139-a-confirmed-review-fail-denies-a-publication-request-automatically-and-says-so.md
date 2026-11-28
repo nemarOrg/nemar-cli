@@ -352,3 +352,31 @@ Decision 7's outcomes and what a permission covers are unchanged.
   The next request does not link to it as the denial it answers (`previous_request_id`), its review is told of no previous denial, the status names no author of a denial, and `nemar dataset publish request` asks for no resubmission note.
 - **The close cannot outrun a permission.**
   The close's guarded write also requires that no permission of the dataset was recorded after the coverage was read, in the same statement, so a permission recorded in between prevents the close (it fails open).
+
+## Amendment 2026-11-28 (owner): CHANGES and README mismatches deny; an incomplete ethics statement is a recommendation
+
+**Documents that disagree.**
+`changes_inconsistent` and `readme_mismatch` join `AUTO_DENY_FINDING_CODES` under decision 1's rules as amended above: a blocker finding against a question the model itself failed, agreed by the confirming run, for a named request still waiting for its decision.
+Each is eligible only about the document its sentence names (`eligibleCodeOfFinding`):
+`changes_inconsistent` about CHANGES or `dataset_description.json` (the version history), `readme_mismatch` about the README.
+A `changes_inconsistent` finding filed against the README (nm000710) names nothing; its finding about `dataset_description.json` still does.
+Decision 4's mail asks the depositor to update the document and request publication again, and names what disagrees; the anchors `#automatic-denial-changes-inconsistent` and `#automatic-denial-readme-mismatch` are added to the submission standards page.
+Fixtures: production first runs of 2026-11-28 in `test/fixtures/auto-deny-shadow/review-scope-2026-11-28.json`.
+
+**The ethics statement.**
+The owner calls an ethics statement that exists but does not name the approving board or committee or give the approval number a shortcoming the community shares, not grounds to hold a dataset back.
+
+- `ethics_statement_inadequate` is a recommendation (`RECOMMENDATION_CODES`, `shared/publication-review.ts`), never a finding that fails or blocks the review (ADR 0102's derived verdict).
+  The parser files it at `note` whatever severity the model gave, it never lowers a passed question, and a question that carries it is answered from its other findings: another blocker keeps the model's answer, a concern with no blocker makes it `unknown`, and notes alone, or none, pass it.
+  The platform's facts still lower the answer afterwards.
+  This is the one rule that raises an answer the model gave; it reads every earlier report the same way, so a stored prompt-version-3 report re-derives as a new one would (nm000986's `meets_standards` passes).
+  A review's stored verdict is not rewritten: the derived outcome is still the stricter of the stored and the re-derived one, so a request reviewed before this change keeps its stored fail until it is reviewed again.
+- `ethics_statement_missing`, no statement at all, stays a finding and stays eligible for the automatic denial.
+- Prompt version 4 (`publication-review-prompt/4`) tells the model so.
+- The decision card shows it as `recommendations`, one line each, never as a question's strongest finding; `nemar admin dataset publish next` shows it under "Recommended", apart from the reasons; `show` prints the finding as `[recommended]`.
+- **At approval, not at review.**
+  When a request whose review in force carries it is approved, the approval's `notify_user` step (`services/ethics-recommendation.ts`) mails the dataset's owner a short recommendation and opens one issue, "Complete the ethics statement", on the dataset's repository in `nemarDatasets`, with the same text and what is missing (the board or committee and the approval number).
+  At approval, so a request reviewed again and again mails nobody until it is decided.
+  Once per dataset: the claim is the insert of the dataset's `ethics_recommendations` row (migration 0166), and it is given back only when neither the mail nor the issue went out.
+  The words encourage (`shared/ethics-recommendation.ts`) and say the publication was not held back; nothing a model wrote is sent.
+  The mail goes through the delivery fence like every other, so the dev Worker mails only `DEV_EMAIL_ALLOWLIST`; nothing here can fail the approval.
