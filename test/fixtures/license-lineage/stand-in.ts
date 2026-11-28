@@ -48,6 +48,8 @@ export interface Override {
   body?: string;
   /** Headers to answer with (with `status`), such as `Retry-After`. */
   headers?: Record<string, string>;
+  /** Send `body` as a stream, so the answer carries no Content-Length. */
+  streamed?: boolean;
   /**
    * Apply to only the first `times` matching requests, then answer with the recording: a
    * transient failure that a retry gets past. Every matching request when omitted.
@@ -104,7 +106,18 @@ export function startStandIn(): StandIn {
       if (o && o.times !== undefined) o.times--;
       if (o?.delayMs) await Bun.sleep(o.delayMs);
       if (o?.status) {
-        return new Response(o.body ?? "{}", { status: o.status, headers: o.headers });
+        const text = o.body ?? "{}";
+        const body = o.streamed
+          ? new ReadableStream<Uint8Array>({
+              start(c) {
+                const bytes = new TextEncoder().encode(text);
+                for (let at = 0; at < bytes.length; at += 4096)
+                  c.enqueue(bytes.slice(at, at + 4096));
+                c.close();
+              },
+            })
+          : text;
+        return new Response(body, { status: o.status, headers: o.headers });
       }
       const rec = table.get(key);
       if (!rec) {

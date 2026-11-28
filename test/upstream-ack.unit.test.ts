@@ -299,6 +299,32 @@ describe("lineageEligibility", () => {
     ).toEqual({ eligible: false, reason: "lineage_no_own_record" });
   });
 
+  test("a paper read as data from its files, and the new repository resolvers, are not own records", () => {
+    // nm000568's Zenodo journal articles are read as data from their .mat files (resolver 7), but
+    // DataCite types them as papers: not the repository's own dataset record.
+    const paper = source({
+      resolver: "datacite",
+      license: "cc-by",
+      outcome: "compatible_attribution",
+      registry_files: {
+        type: "Journal article",
+        files: 35,
+        data_files: 35,
+        examples: ["a.mat"],
+        contents: "data",
+      },
+    });
+    expect(lineageEligibility(lineage("compatible_attribution", [paper]))).toEqual({
+      eligible: false,
+      reason: "lineage_no_own_record",
+    });
+    for (const resolver of ["kaggle", "dataverse", "rda", "github"] as const) {
+      expect(lineageEligibility(lineage("compatible", [source({ resolver })])).eligible).toBe(
+        false,
+      );
+    }
+  });
+
   test("the first own-record source is named and the rest are counted", () => {
     const e = lineageEligibility(
       lineage("compatible", [

@@ -293,27 +293,57 @@ describe("extractSourceRefs", () => {
     expect(extractSourceRefs({ ...NO_SOURCES, readme: text })).toHaveLength(0);
   });
 
-  test("the dataset's own DOIs are not its sources", () => {
-    const own = "10.5281/zenodo.24539621";
-    const readme = `Cite this dataset: https://doi.org/${own} and 10.82901/nemar.nm000480.v1.0.0. Raw: 10.5281/zenodo.22967622`;
-    const refs = extractSourceRefs({
-      datasetDescription: { DatasetDOI: `doi:${own}` },
-      relatedIdentifiers: null,
-      attestationUpstreamSource: null,
-      readme,
-    });
-    expect(refs.map((r) => (r.kind === "doi" ? r.doi : r.kind))).toEqual([
-      "10.5281/zenodo.22967622",
-    ]);
-    // The dataset's NEMAR DOI in SourceDatasets is its own, and dropped.
+  test("only the dataset's NEMAR DOI is its own, from every input", () => {
     const nemarOwn = "10.82901/nemar.nm000480";
-    expect(
-      extractSourceRefs({
-        ...NO_SOURCES,
+    // A related identifier, the attestation and SourceDatasets naming the NEMAR DatasetDOI are
+    // dropped (a README never yields a NEMAR DOI at all).
+    for (const over of [
+      {
         datasetDescription: { DatasetDOI: `doi:${nemarOwn}`, SourceDatasets: [{ DOI: nemarOwn }] },
-      }),
-    ).toHaveLength(0);
+      },
+      {
+        datasetDescription: { DatasetDOI: `doi:${nemarOwn}` },
+        relatedIdentifiers: [
+          { relation_type: "IsIdenticalTo", identifier: nemarOwn, identifier_type: "DOI" },
+        ],
+      },
+      {
+        datasetDescription: { DatasetDOI: `doi:${nemarOwn}` },
+        attestationUpstreamSource: `Deposited as https://doi.org/${nemarOwn}`,
+      },
+    ]) {
+      expect(extractSourceRefs({ ...NO_SOURCES, ...over })).toHaveLength(0);
+    }
   });
+
+  test.each([
+    ["source_datasets", { SourceDatasets: [{ DOI: "10.5281/zenodo.24539621" }] }, {}],
+    [
+      "related_identifiers",
+      {},
+      {
+        relatedIdentifiers: [
+          {
+            relation_type: "IsDerivedFrom",
+            identifier: "10.5281/zenodo.24539621",
+            identifier_type: "DOI",
+          },
+        ],
+      },
+    ],
+    ["attestation", {}, { attestationUpstreamSource: "From 10.5281/zenodo.24539621" }],
+    ["readme", {}, { readme: "Cite this dataset: https://doi.org/10.5281/zenodo.24539621" }],
+  ] as const)(
+    "a DatasetDOI another registrant minted stays a source in %s",
+    (origin, desc, over) => {
+      const refs = extractSourceRefs({
+        ...NO_SOURCES,
+        datasetDescription: { DatasetDOI: "doi:10.5281/zenodo.24539621", ...desc },
+        ...over,
+      });
+      expect(refs).toEqual([{ kind: "doi", doi: "10.5281/zenodo.24539621", origin }]);
+    },
+  );
 
   test("a SourceDatasets DOI equal to a DatasetDOI another registrant minted is the source (nm000337)", () => {
     // nm000337 gives ScienceDB's DOI as both its DatasetDOI and its SourceDatasets DOI: the

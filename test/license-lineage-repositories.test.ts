@@ -132,7 +132,7 @@ const TICKET: Array<
     { readme: "(see the authors' separate record doi:10.5281/zenodo.6451900)" },
   ],
   [
-    "nm000661 (a figshare journal contribution holding one zip)",
+    "nm000661 (a figshare journal contribution holding one zip: an archive, unresolved)",
     "CC-BY-4.0",
     [
       {
@@ -140,7 +140,7 @@ const TICKET: Array<
         URL: "https://doi.org/10.6084/m9.figshare.28309157",
       },
     ],
-    "compatible_attribution",
+    "unresolved",
   ],
   [
     "nm001045 (a GitHub repository with no license)",
@@ -149,10 +149,10 @@ const TICKET: Array<
     "unresolved",
   ],
   [
-    "nm001046 (a GitHub repository under MIT)",
+    "nm001046 (a GitHub repository under MIT, a code license: unresolved)",
     "MIT",
     [{ URL: "https://github.com/neurotechcenter/CHO" }],
-    "compatible_attribution",
+    "unresolved",
   ],
   [
     "nm000714 (an OSF project whose license is Other, with a CC BY-NC 4.0 license.txt)",
@@ -215,6 +215,19 @@ describe("Kaggle", () => {
     const r = await run(inputs("CC-BY-4.0", KAGGLE));
     expect(r.outcome).toBe("unresolved");
     expect(r.sources[0]).toMatchObject({ resolver: "kaggle", license: null });
+  });
+
+  test.each([
+    ["Database: Open Database, Contents: © Original Authors", "unresolved"],
+    ["Database: Open Database, Contents: Original Authors", "unresolved"],
+    ["Database: Open Database, Contents: Database Contents", "share_alike_mismatch"],
+    ["Copyright (c) the authors", "unresolved"],
+  ])("Kaggle's %p is %s", async (name, outcome) => {
+    const view = JSON.parse(readFileSync(join(FIXTURES, "71-kaggle-view-12882200.json"), "utf-8"));
+    view.licenseName = name;
+    standIn.override("kaggle /api/v1/datasets/view", { status: 200, body: JSON.stringify(view) });
+    const r = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(r.outcome).toBe(outcome);
   });
 
   test("Kaggle stating no license stays as before: a dataset with none", async () => {
@@ -423,15 +436,39 @@ describe("GitHub repositories", () => {
     expect(githubRepoOfUrl("https://gist.github.com/arasdar/1")).toBeNull();
   });
 
-  test("MIT, as GitHub detects it, requires attribution", async () => {
+  test("a code license (MIT) is not read as the data's: unresolved, the license still shown", async () => {
     const r = await run(inputs("MIT", [{ URL: "https://github.com/neurotechcenter/CHO" }]));
+    expect(r.outcome).toBe("unresolved");
     expect(r.sources[0]).toMatchObject({
       id: "https://github.com/neurotechcenter/CHO",
       resolver: "github",
-      license: "permissive-attribution",
+      license: null,
       status: "resolved",
       declared_licenses: [{ text: "MIT License", url: null }],
     });
+    expect(lineageLines(r).join("\n")).toContain('declared license: "MIT License"');
+  });
+
+  test.each([
+    ["CC-BY-4.0", "Creative Commons Attribution 4.0 International", "compatible_attribution"],
+    ["CC0-1.0", "Creative Commons Zero v1.0 Universal", "compatible"],
+    ["ODbL-1.0", "Open Data Commons Open Database License v1.0", "share_alike_mismatch"],
+    ["etalab-2.0", "Etalab Open License 2.0", "compatible_attribution"],
+    ["Apache-2.0", "Apache License 2.0", "unresolved"],
+    ["BSD-3-Clause", "BSD 3-Clause", "unresolved"],
+    ["GPL-3.0", "GNU General Public License v3.0", "unresolved"],
+    ["Unlicense", "The Unlicense", "unresolved"],
+  ])("GitHub's %s is %s", async (spdx, name, outcome) => {
+    const cho = JSON.parse(
+      readFileSync(join(FIXTURES, "85-github-neurotechcenter-cho.json"), "utf-8"),
+    );
+    cho.license = { key: spdx.toLowerCase(), name, spdx_id: spdx };
+    standIn.override("github /repos/neurotechcenter/CHO", {
+      status: 200,
+      body: JSON.stringify(cho),
+    });
+    const r = await run(inputs("CC-BY-4.0", [{ URL: "https://github.com/neurotechcenter/CHO" }]));
+    expect(r.outcome).toBe(outcome);
   });
 
   test("no detected license, or one GitHub cannot name, is unresolved; so is a failure", async () => {
@@ -520,13 +557,28 @@ describe("an OSF project whose license is Other", () => {
     expect(failed.sources[0].status).toBe("fetch_failed");
   });
 
-  test("a license file larger than the cap is not read", async () => {
+  test("a license file larger than the cap is not read, with or without a Content-Length", async () => {
+    for (const streamed of [false, true]) {
+      standIn.stop();
+      standIn = startStandIn();
+      standIn.override("osffiles /v1/resources/pd9rv", {
+        status: 200,
+        body: `${LICENSE_TXT}${" ".repeat(70 * 1024)}`,
+        streamed,
+      });
+      const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+      expect(r.outcome).toBe("unresolved");
+    }
+    // A streamed file within the cap is read.
+    standIn.stop();
+    standIn = startStandIn();
     standIn.override("osffiles /v1/resources/pd9rv", {
       status: 200,
-      body: `${LICENSE_TXT}${" ".repeat(70 * 1024)}`,
+      body: LICENSE_TXT,
+      streamed: true,
     });
-    const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
-    expect(r.outcome).toBe("unresolved");
+    const ok = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(ok.outcome).toBe("compatible_nc");
   });
 
   test("licenseStatedInFile recognizes only exact names, URLs and ids, all agreeing", () => {
@@ -536,10 +588,21 @@ describe("an OSF project whose license is Other", () => {
       license: "cc-by-sa",
       version: "4.0",
     });
-    expect(licenseStatedInFile("CC0 1.0 Universal\n...")).toEqual({
-      license: "cc0",
-      version: "1.0",
-    });
+    expect(licenseStatedInFile("CC0-1.0")).toEqual({ license: "cc0", version: "1.0" });
+    // A legal-code title without the legal code's end is not a whole legal code.
+    expect(licenseStatedInFile("CC0 1.0 Universal\n...")).toBeNull();
+    // Any carve-out or restriction beyond the statement: a person reads it.
+    expect(licenseStatedInFile(`${LICENSE_TXT}\nNot for commercial use.`)).toBeNull();
+    expect(licenseStatedInFile("CC-BY-4.0, except the raw/ folder")).toBeNull();
+    expect(licenseStatedInFile("CC-BY-4.0. All rights reserved for the stimuli.")).toBeNull();
+    expect(licenseStatedInFile("CC-BY-4.0, no derivatives of the images")).toBeNull();
+    expect(licenseStatedInFile(`Preamble: data only for teaching.\n${LICENSE_TXT}`)).toBeNull();
+    // The license's own name is not a restriction.
+    expect(
+      licenseStatedInFile(
+        "This dataset is licensed under Creative Commons Attribution-NonCommercial 4.0 International (CC-BY-NC-4.0), https://creativecommons.org/licenses/by-nc/4.0/",
+      ),
+    ).toEqual({ license: "cc-by-nc", version: "4.0" });
     expect(licenseStatedInFile("ODC-By-1.0")).toEqual({ license: "odc-by", version: "1.0" });
     // Free text, a name without its version, and two licenses are not recognized.
     expect(licenseStatedInFile("Creative Commons Attribution, please cite us")).toBeNull();

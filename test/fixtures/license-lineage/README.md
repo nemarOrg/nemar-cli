@@ -81,9 +81,9 @@ Kaggle's `/ds/<id>` answer (70) is a redirect with no body; its `Location` is re
 - **GitHub repositories:** `arasdar/BCI` (nm001045) has no detected license; `neurotechcenter/CHO` (nm001046) is MIT.
 - **An OSF project whose license is Other:** `https://osf.io/pd9rv` (nm000714); DataCite answers 404, the node's license is Other ("Please see the file named license.txt in the OSF Storage of this project."), it has no children, and its storage root holds `license.txt`, the CC BY-NC 4.0 legal code.
 - **Science Data Bank:** `10.57760/sciencedb.34326` (nm000337, which also gives it as its DatasetDOI): CC BY-NC 4.0 beside a COAR `open access` entry.
-- **Papers whose files are data:** `10.5281/zenodo.6532325` (nm000568's second source, 14 `.mat` files) and figshare article 28309157 (nm000661, one 822 MB zip), with nm000568's README dataset `10.5281/zenodo.6451900` (CC BY 4.0).
+- **Papers whose files are data:** `10.5281/zenodo.6532325` (nm000568's second source, 14 `.mat` files) and figshare article 28309157 (nm000661, one 822 MB zip, an archive: unresolved), with nm000568's README dataset `10.5281/zenodo.6451900` (CC BY 4.0).
 - **Zenodo papers that hold data files:** Zenodo types `10.5281/zenodo.6529724` and `10.5281/zenodo.3648065` (nm001028's source; DataCite `Text`, resourceType `Journal article`) as journal articles, and they hold 35 `.mat` files and one `Data.zip`;
-  since resolver version 7 their files make them datasets under their license (CC BY 4.0), and the card says what they hold.
+  since resolver version 7, `zenodo.6529724`'s `.mat` files make it a dataset under its license (CC BY 4.0), while `zenodo.3648065`'s one archive leaves it unresolved; the card says what they hold.
 
 ## Recordings
 
