@@ -302,3 +302,15 @@ Decision 7's outcomes and what a permission covers are unchanged.
   An administrator restores it like a denial (`restore` clears `closed_outcome`); a recorded permission that covers the basis prevents the close.
   `nemar admin dataset publish show` (which now also reads a newest request closed this way), the decision card (next action: record the license permission) and `nemar dataset publish status` say "closed: license evidence needed".
 - Requests that are open and were reviewed before this change are closed only when they are reviewed again; nothing sweeps them.
+- **The owner's switch.**
+  `LICENSE_EVIDENCE_GATE`, exactly the word `on`, turns on the request-time refusal and the review's close together; unset or any other value turns both off, and requests go through and stay open as before.
+  It is `on` in production `[vars]` only, set by this amendment; `backend/test/license-evidence-switch-flag.test.ts` fails a change that sets it anywhere else or to another value.
+  The owner pauses the flow by removing the line or changing it, and releasing; no code change is needed.
+  Recording evidence and showing a request already closed are not switched.
+- **An `unresolved` co-source does not count against a permission** (`coverageSourcesOf`, `shared/license-permission.ts`, the one rule the gate, the close and the recording read).
+  Unless the basis outcome is itself `unresolved`, a permission must name every source behind the outcome except those whose own outcome is `unresolved`, and it is recorded naming only those; a registry that fails on a co-source never makes a covered request refused or closed.
+- **An open request with no reviewed lineage** (blocked, or waiting for its first review) takes the evidence against the dataset, with the basis computed now, and its review is then covered.
+- **A closed request is not a denial.**
+  The next request does not link to it as the denial it answers (`previous_request_id`), its review is told of no previous denial, the status names no author of a denial, and `nemar dataset publish request` asks for no resubmission note.
+- **The close cannot outrun a permission.**
+  The close's guarded write also requires that no permission of the dataset was recorded after the coverage was read, in the same statement, so a permission recorded in between prevents the close (it fails open).

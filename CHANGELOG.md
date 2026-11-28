@@ -24,6 +24,7 @@ earlier releases are described only by their generated notes.
 - **An open request whose lineage needs evidence is closed by its review as `license_evidence_needed`.**
   Decided from the lineage the Worker served the review, never from the model's report; not a quality denial (it never counts toward the automatic denial's daily cap or a dataset's two automatic denials); the depositor is mailed the same message once; an administrator restores it like a denial; a recorded permission prevents it. `publish show`, the decision card and `publish status` say "closed: license evidence needed". Migration 0165 adds `publication_requests.closed_outcome` and widens the permissions' unique index to the dataset and the sources.
 - The license evidence sentences and the notice mail are reworded for the send-first flow.
+- Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production; unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
 
 ## 0.10.60 - 2026-11-28
 
