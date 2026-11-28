@@ -6,7 +6,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import * as backendHed from "../backend/src/services/hed";
 import { eventsJsonHasHed, eventsTsvHasHed, parseHedVersion } from "../backend/src/services/hed";
+import * as sharedHed from "../shared/hed-presence";
 
 // Real nm000132 dataset_description.json (trimmed to the relevant keys).
 const REAL_DESC = `{
@@ -112,5 +114,14 @@ describe("eventsTsvHasHed", () => {
 
   test("false on empty content", () => {
     expect(eventsTsvHasHed("")).toBe(false);
+  });
+});
+
+describe("the module lives in shared/ (epic #2524 phase 1a.1)", () => {
+  test("the backend path re-exports exactly the shared functions", () => {
+    expect(Object.keys(backendHed).sort()).toEqual(Object.keys(sharedHed).sort());
+    expect(backendHed.parseHedVersion).toBe(sharedHed.parseHedVersion);
+    expect(backendHed.eventsJsonHasHed).toBe(sharedHed.eventsJsonHasHed);
+    expect(backendHed.eventsTsvHasHed).toBe(sharedHed.eventsTsvHasHed);
   });
 });
