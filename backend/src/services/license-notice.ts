@@ -24,6 +24,7 @@ import {
 import { READY_TO_APPROVE_HEADLINE } from "../../../shared/publication-auto-deny.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
+import { OWNER_USERNAME_SQL } from "./anonymity.js";
 import {
   DevEmailFenceError,
   resolveEmailConfig,
@@ -446,13 +447,15 @@ export async function afterPermissionRecordedForDataset(
 ): Promise<RecordedMail> {
   let depositor: LicenseNoticeMailState = "failed";
   try {
+    // The owner's name through the one projection rule (`OWNER_USERNAME_SQL`): an anonymous
+    // deposit's owner is greeted without it; the address is the owner's own, for the mail only.
     const owner = await env.DB.prepare(
-      `SELECT u.email, u.username FROM datasets d
+      `SELECT u.email, ${OWNER_USERNAME_SQL} FROM datasets d
          JOIN users u ON u.id = d.owner_user_id AND u.deleted_at IS NULL AND u.email IS NOT NULL
         WHERE d.dataset_id = ?`,
     )
       .bind(datasetId)
-      .first<{ email: string; username: string }>();
+      .first<{ email: string; owner_username: string | null }>();
     if (!owner) {
       depositor = "no_recipient";
       console.warn(`[license-permission] ${datasetId}: the owner has no address to mail`);
@@ -461,7 +464,7 @@ export async function afterPermissionRecordedForDataset(
       try {
         await sendLicenseRecordedEmail(
           owner.email,
-          owner.username,
+          owner.owner_username ?? "depositor",
           datasetId,
           licenseRecordedNotice(datasetId, false),
           env.RESEND_API_KEY ?? "",
