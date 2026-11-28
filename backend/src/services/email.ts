@@ -16,9 +16,10 @@ import {
   LICENSE_NOTICE_CLOSING,
   LICENSE_NOTICE_HEADLINE,
   LICENSE_RECORDED_HEADLINE,
+  licenseNoticeOpenOpening,
+  licenseNoticeOpenSubject,
   licenseNoticeOpening,
   licenseNoticeSubject,
-  licenseRecordedNotice,
   licenseRecordedSubject,
 } from "../../../shared/license-permission.js";
 import {
@@ -2673,6 +2674,8 @@ export async function sendLicenseNoticeEmail(
   username: string,
   datasetId: string,
   lines: readonly string[],
+  /** `closed` (the switch on): the request was closed; `open`: its review continues, as before. */
+  variant: "closed" | "open",
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2692,7 +2695,7 @@ export async function sendLicenseNoticeEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseNoticeOpening(datasetId))}</p>
+  <p>${escapeHtml(variant === "closed" ? licenseNoticeOpening(datasetId) : licenseNoticeOpenOpening(datasetId))}</p>
 
   ${body}
 
@@ -2707,7 +2710,7 @@ export async function sendLicenseNoticeEmail(
   `;
   await sendEmail(
     to,
-    licenseNoticeSubject(datasetId),
+    variant === "closed" ? licenseNoticeSubject(datasetId) : licenseNoticeOpenSubject(datasetId),
     html,
     resendApiKey,
     fromEmail,
@@ -2719,12 +2722,14 @@ export async function sendLicenseNoticeEmail(
 
 /**
  * Tell a depositor that an administrator recorded their license evidence (card B6). One fixed
- * sentence and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
+ * sentence (`licenseRecordedNotice`: the review continues, or request again when no request was
+ * open) and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
  */
 export async function sendLicenseRecordedEmail(
   to: string,
   username: string,
   datasetId: string,
+  sentence: string,
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2743,7 +2748,7 @@ export async function sendLicenseRecordedEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseRecordedNotice(datasetId))}</p>
+  <p>${escapeHtml(sentence)}</p>
 
   <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
   <p style="color: #999; font-size: 12px;">

@@ -22,6 +22,20 @@ earlier releases are described only by their generated notes.
   The decision card's license cue is green for a recognized field with no LICENSE file, and its reason says NEMAR adds the file at publication (or, for a license whose text NEMAR does not hold, that the file is optional).
   The publication review's prompt is version 4: the model is told the file is optional and files no `license_missing` for a missing file beside a License field, and the parser drops such a finding from any stored report, so it never reaches `publish next` or the mail.
   The automatic denial's `license_missing` remedy no longer asks for a LICENSE file.
+- **`nemar admin dataset publish next` prints a short card: what is missing or wrong, and what holds the approval (owner request, 2026-11-28).**
+  Each request is now a few lines: who asked and for which version, the review's outcome with the suggested next action, one line per blocker or concern finding (a cross when its question failed, `?` when it could not be confirmed) with the review model's note under it as plain text (cut to 160 characters), and a "Holds approval" line for what is not a question (identifier screen acknowledgment, BIDS validation, license lineage, name against upstream).
+  The words come from one table of closed fields, never from free model text; without a terminal or with `NO_COLOR` the cross prints as `x`.
+  `d` prints everything the card used to say (every reason's statement, cure and command, the decision card, the notes in full).
+  On a terminal, `n` starts the denial reason as the "Missing or wrong" list with each note, as one line of sentences to edit before Enter sends it (only what a depositor can act on: no pointer to `d`, no text-steering finding, no finding on a question that passed); a piped answer is sent as piped.
+  `--json` of `publish show` and every other command are unchanged.
+- **License evidence comes before the publication request (owner, 2026-11-28; ADR 0139 amendment).**
+  `nemar dataset publish request` now computes the dataset's license lineage first. When the upstream license needs evidence (`needs_permission`, `share_alike_mismatch`, `redistribution_prohibited`, `source_is_publication`) and no recorded license permission covers it, the request is refused and nothing is recorded: no request, no review, no mail. The command prints what evidence to send, from whom and where (support@nemar.org, quoting the dataset id), and to request publication again once an administrator has recorded it; it exits 2. An `unresolved` lineage, one that cannot be computed within 20 seconds, and any failure let the request through as before.
+- **`nemar admin dataset publish license-permission` records evidence with no request open.**
+  It then records against the dataset, with the lineage computed on demand, and the permission covers the dataset's next request; the owner is mailed to request again. Against an open request it works as before.
+- **An open request whose lineage needs evidence is closed by its review as `license_evidence_needed`.**
+  Decided from the lineage the Worker served the review, never from the model's report; not a quality denial (it never counts toward the automatic denial's daily cap or a dataset's two automatic denials); the depositor is mailed the same message once; an administrator restores it like a denial; a recorded permission prevents it. `publish show`, the decision card and `publish status` say "closed: license evidence needed". Migration 0165 adds `publication_requests.closed_outcome` and widens the permissions' unique index to the dataset and the sources.
+- The license evidence sentences and the notice mail are reworded for the send-first flow.
+- Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production; unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
 
 ### Added
 
@@ -29,6 +43,17 @@ earlier releases are described only by their generated notes.
   When the dataset has no root license file and its `License` field names a Creative Commons 4.0 license or CC0 1.0, `main` gains `LICENSE`: a header line naming the SPDX identifier and that NEMAR added it, then the license's official text byte for byte.
   An existing license file is never replaced, a license without vendored text gets nothing, and each added file writes a `publication_license_added` audit row.
   The upstream re-pull planner (version 4) recognizes the file as NEMAR's standard edit.
+
+### Fixed
+
+- **The license lineage reads repository licenses, GitHub repositories and papers that hold the data (support ticket #280; ADR 0139 and 0142, amendments of 2026-11-28; resolver `license-lineage/7`).**
+  A DataCite dataset with no rights is completed from its repository: Kaggle's license name (nm000543, CC BY 4.0), a Dataverse installation's license (Recherche Data Gouv's etalab 2.0 for nm000704 and nm000749, DANS's CC0 for nm000819), and Research Data Australia's licence for Curtin University's records (nm000926, CC-BY); a repository that states no license leaves the record as before, and one that cannot be read leaves the source `unresolved`.
+  A GitHub repository in SourceDatasets is read for the license GitHub detects, and only a data license (Creative Commons, CC0, Open Data Commons, Etalab 2.0) counts; a code license (nm001046's MIT) or none (nm001045) is `unresolved`.
+  An OSF project whose license is Other is read from the license file in its storage root when that file states one exact license and nothing more (nm000714's license.txt is the CC BY-NC 4.0 legal code); a carve-out or restriction, or anything else, is `unresolved`.
+  `ODC-By v1.0` (nm001048) and the Etalab Open Licence 2.0 are recognized, the latter in the attribution class with CC BY.
+  A Zenodo journal article or a figshare journal contribution whose files are recognized data formats (recordings, `.mat`, `.nwb`, `.h5`, `.csv`, holding at least 90% of its bytes) is read as a dataset under its license (nm000568); one mostly of archives or generic formats is `unresolved`, for an administrator (nm000661's zip, nm001028's `Data.zip`); a paper with only its PDF and figures stays a publication, and the card's note says which.
+  Kaggle's database licenses with unlicensed contents are `unresolved`.
+  nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read: only a NEMAR DatasetDOI is dropped as the dataset's own, from any input. A COAR access-rights entry is no longer read as a license.
 
 ## 0.10.60 - 2026-11-28
 

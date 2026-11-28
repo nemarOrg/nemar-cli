@@ -38,6 +38,7 @@
  * the global handler would print the whole error, whose text can carry SQL.
  */
 
+import { licenseEvidenceGateOn } from "../../../../shared/license-permission.js";
 import { CONFIRMING_MODELS } from "../../../../shared/publication-auto-deny.js";
 import { parsePublicationCallbackOutcome } from "../../../../shared/publication-review.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -118,11 +119,21 @@ async function verify(c: WebhookContext, route: string): Promise<Verified | Resp
 }
 
 /**
- * After a result is stored: the automatic denial's step (ADR 0139), then the depositor's license
- * notice (card B6), which reads the request's status after that step, so a request the step denied
- * is not told that its review will continue. The notice never throws.
+ * After a result is stored: first the license evidence step (ADR 0139, decision 7, amendment of
+ * 2026-11-28), which closes a waiting request whose lineage needs evidence that no permission
+ * covers, from the lineage fact alone; then the automatic denial's step (ADR 0139), which reads the
+ * request's status after it, so a request closed for license evidence never starts a confirming run
+ * and is never denied for quality as well. The license step never throws.
  */
 async function afterReviewStored(env: Bindings, reviewId: number): Promise<void> {
+  if (licenseEvidenceGateOn(env.LICENSE_EVIDENCE_GATE)) {
+    await licenseNoticeAfterStore(env, reviewId);
+    await afterPublicationReviewStored(env, reviewId);
+    return;
+  }
+  // The switch off: exactly as before 2026-11-28. The automatic denial's step first, then the
+  // notice, which reads the request's status after it, so a request the step denied is not told
+  // that its review will continue.
   try {
     await afterPublicationReviewStored(env, reviewId);
   } finally {

@@ -834,7 +834,9 @@ export const RESTORE_AUDIT_ACTION = "publication_restore";
  * denied and not withdrawn, with no newer request. One batch: the guarded write, an audit row that
  * exists only if the write changed the request, and the automatic denial's review marked
  * `restored` (never denied automatically again for that commit; its cap place stays counted). `auto_denied` goes back to 0, so a denial that
- * was reversed does not count toward the dataset's two.
+ * was reversed does not count toward the dataset's two. A request closed for license evidence
+ * (`closed_outcome`, migration 0165) is restored the same way, and its `closed_outcome` goes back to
+ * NULL; its next review closes it again unless a permission recorded meanwhile covers it.
  */
 export async function restorePublicationRequest(
   db: Db,
@@ -842,11 +844,17 @@ export async function restorePublicationRequest(
 ): Promise<RestoreOutcome> {
   const newest = await db
     .prepare(
-      `SELECT id, status, withdrawn_at, auto_denied FROM publication_requests
+      `SELECT id, status, withdrawn_at, auto_denied, closed_outcome FROM publication_requests
         WHERE dataset_id = ? ORDER BY requested_at DESC, id DESC LIMIT 1`,
     )
     .bind(args.datasetId)
-    .first<{ id: number; status: string; withdrawn_at: string | null; auto_denied: number }>();
+    .first<{
+      id: number;
+      status: string;
+      withdrawn_at: string | null;
+      auto_denied: number;
+      closed_outcome: string | null;
+    }>();
   if (!newest) return { kind: "refused", refusal: "not_found" };
   if (args.requestId !== undefined && args.requestId !== newest.id) {
     return { kind: "refused", refusal: "newer_request" };
@@ -854,13 +862,18 @@ export async function restorePublicationRequest(
   if (newest.status !== "denied") return { kind: "refused", refusal: "not_denied" };
   if (newest.withdrawn_at !== null) return { kind: "refused", refusal: "withdrawn" };
 
-  const details = JSON.stringify({ request_id: newest.id, auto_denied: newest.auto_denied === 1 });
+  const details = JSON.stringify({
+    request_id: newest.id,
+    auto_denied: newest.auto_denied === 1,
+    // A request closed for license evidence (migration 0165) is restored like a denial.
+    ...(newest.closed_outcome === null ? {} : { closed_outcome: newest.closed_outcome }),
+  });
   const results = await db.batch([
     db
       .prepare(
         `UPDATE publication_requests
             SET status = 'requested', denied_at = NULL, denied_by = NULL, denied_reason = NULL,
-                auto_denied = 0, updated_at = datetime('now')
+                auto_denied = 0, closed_outcome = NULL, updated_at = datetime('now')
           WHERE id = ? AND dataset_id = ? AND status = 'denied' AND withdrawn_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM publication_requests AS n
                              WHERE n.dataset_id = publication_requests.dataset_id

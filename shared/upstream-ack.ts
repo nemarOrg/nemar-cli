@@ -481,6 +481,9 @@ export function lineageEligibility(
       OWN_RECORD_RESOLVERS.has(s.resolver) &&
       s.status === "resolved" &&
       s.license !== null &&
+      // A record its registry types as a paper, read as data from its files, is not the
+      // repository's own dataset record (ADR 0139 decision 7, amendments of 2026-11-28).
+      s.registry_files === undefined &&
       ACK_LINEAGE_OUTCOMES.has(s.outcome),
   );
   if (own.length === 0) return { eligible: false, reason: "lineage_no_own_record" };

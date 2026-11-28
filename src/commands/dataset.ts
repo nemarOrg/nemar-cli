@@ -51,6 +51,12 @@ import {
   readLineageInputs,
   resolveLicenseLineage,
 } from "../../shared/license-lineage.js";
+import {
+  LICENSE_EVIDENCE_CLOSED_LINE,
+  LICENSE_EVIDENCE_EXIT_CODE,
+  LICENSE_EVIDENCE_NEEDED,
+  licenseEvidenceRefusalHeadline,
+} from "../../shared/license-permission.js";
 import { LICENSE_TIERS } from "../../shared/license-tiers.js";
 import { MODALITY_FILTER_CLI_HELP } from "../../shared/modality-filter.js";
 import { stepsForRelease } from "../../shared/publication-steps.js";
@@ -4640,6 +4646,9 @@ async function settleResubmissionNote(
     return undefined;
   }
   if (previous.status !== "denied" || previous.withdrawn === true) return undefined;
+  // A request closed for license evidence was not denied (ADR 0139 decision 7, amendment of
+  // 2026-11-28): there is no decision to answer, so no note is asked for.
+  if (previous.closed_outcome === LICENSE_EVIDENCE_NEEDED) return undefined;
   if (process.stdin.isTTY !== true) {
     console.log(chalk.dim(`  ${RESUBMISSION_NOTE_OFFER}`));
     return undefined;
@@ -4702,6 +4711,18 @@ Description:
   BIDS validation runs on GitHub after the upload. A request made before it has
   completed is recorded, and NEMAR continues it once validation passes.
   Check validation with: nemar dataset ci <dataset-id>
+
+  License evidence comes first. When the dataset's upstream data has a license
+  that does not allow this copy (see 'nemar dataset license-check'), and no
+  evidence is recorded for it, the request is refused and nothing is recorded:
+  the command says what evidence to send, from whom, to support@nemar.org.
+  Once an administrator has recorded it (you will get a reply on the ticket),
+  request publication again.
+
+Exit status:
+  0  the request was recorded (or is waiting on BIDS validation)
+  ${LICENSE_EVIDENCE_EXIT_CODE}  refused: license evidence is needed first (nothing was recorded)
+  1  any other refusal or failure
 
 Status Flow:
   requested → approving → published (or denied)
@@ -4810,6 +4831,23 @@ Examples:
           process.exit(1);
         }
         return;
+      }
+      if (error instanceof ApiError && error.code === LICENSE_EVIDENCE_NEEDED) {
+        // ADR 0139, decision 7 (amendment of 2026-11-28): license evidence comes before the
+        // request. Nothing was recorded; the server's message says what to send, from whom and
+        // where, and to request again once it is recorded. Its own exit code, so a script can tell.
+        const body = (error.rawBody ?? {}) as { evidence_request?: unknown };
+        spinner.fail(licenseEvidenceRefusalHeadline(datasetId));
+        if (typeof body.evidence_request === "string") {
+          console.log(`\n  ${chalk.yellow("License evidence:")}`);
+          console.log(`    ${plain(body.evidence_request)}`);
+        } else {
+          console.log(chalk.dim(`  ${plain(error.message)}`));
+        }
+        console.log(
+          chalk.dim("\n  Check the lineage of a local copy: nemar dataset license-check --help"),
+        );
+        process.exit(LICENSE_EVIDENCE_EXIT_CODE);
       }
       if (error instanceof ApiError) {
         spinner.fail(error.message);
@@ -4932,6 +4970,10 @@ Examples:
             `\n  You withdrew this request. Request again with: nemar dataset publish request ${datasetId}`,
           ),
         );
+      } else if (result.status === "denied" && result.closed_outcome === LICENSE_EVIDENCE_NEEDED) {
+        // Closed for license evidence (ADR 0139, decision 7, amendment of 2026-11-28), not denied:
+        // what to send is printed under "License evidence" below, in the server's words.
+        console.log(`\n  ${chalk.yellow(`The request is ${LICENSE_EVIDENCE_CLOSED_LINE}.`)}`);
       } else if (result.status === "denied" && result.denied_reason) {
         console.log(`\n  ${chalk.red("Reason:")} ${result.denied_reason}`);
       }
@@ -6460,6 +6502,11 @@ function licenseCheckBases(): RegistryBases {
     osf: env.NEMAR_LICENSE_OSF_URL || DEFAULT_BASES.osf,
     figshare: env.NEMAR_LICENSE_FIGSHARE_URL || DEFAULT_BASES.figshare,
     zenodo: env.NEMAR_LICENSE_ZENODO_URL || DEFAULT_BASES.zenodo,
+    kaggle: env.NEMAR_LICENSE_KAGGLE_URL || DEFAULT_BASES.kaggle,
+    dataverse: env.NEMAR_LICENSE_DATAVERSE_URL || DEFAULT_BASES.dataverse,
+    rda: env.NEMAR_LICENSE_RDA_URL || DEFAULT_BASES.rda,
+    github: env.NEMAR_LICENSE_GITHUB_URL || DEFAULT_BASES.github,
+    osfFiles: env.NEMAR_LICENSE_OSF_FILES_URL || DEFAULT_BASES.osfFiles,
   };
 }
 

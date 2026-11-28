@@ -319,6 +319,12 @@ PUBLICATION_REVIEW_ENABLED = "1"
 # backend/test/auto-deny-switch-flag.test.ts. To pause it: set the mode to "shadow" and release.
 PUBLICATION_AUTO_DENY_MODE = "on"
 PUBLICATION_AUTO_DENY_DAILY_CAP = "100"
+# License evidence before the request (ADR 0139 decision 7, amendment of 2026-11-28), on by the
+# owner's decision: a request whose license lineage needs evidence no recorded permission covers is
+# refused, and an open one is closed by its review as license_evidence_needed. Only the exact word
+# "on" turns both on; to pause both, remove this line (or set any other value) and release. Only the
+# owner changes it, in a reviewed change that edits backend/test/license-evidence-switch-flag.test.ts.
+LICENSE_EVIDENCE_GATE = "on"
 # Support-ticket retention (epic #1893 phase 6a, ADR 0112): days a ticket's raw record is kept
 # before the daily purge keeps only its summary. Two years in production; staging uses 30 days,
 # matching its raw-mail bucket's lifecycle rule. A missing or invalid value deletes nothing.

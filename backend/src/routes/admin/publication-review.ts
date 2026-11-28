@@ -209,7 +209,11 @@ export function registerPublicationReviewRoutes(admin: AdminRouter): void {
     if (!isValidDatasetId(datasetId))
       return refuse(c, 400, "bad_dataset", "That is not a dataset id.");
     try {
-      const detail = await publicationReviewDetail(c.env, datasetId);
+      // `?closed=1` (show's read): a request closed for license evidence is shown when none is
+      // active. The approval's read sends nothing and gets the active request or 404, as before.
+      const detail = await publicationReviewDetail(c.env, datasetId, Date.now(), {
+        closed: c.req.query("closed") === "1",
+      });
       if (detail === null) {
         return refuse(c, 404, "not_found", `${datasetId} has no active publication request.`);
       }
