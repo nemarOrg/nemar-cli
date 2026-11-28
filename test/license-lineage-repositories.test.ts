@@ -1,0 +1,551 @@
+/**
+ * License lineage, resolver version 7 (support ticket #280; ADR 0139 decision 7, amendment of
+ * 2026-11-28): repository licenses for DataCite records with empty rights (Kaggle, Dataverse
+ * installations, Research Data Australia), GitHub repositories, an OSF "Other" license read from
+ * the project's license file, ODC-By and etalab-2.0 spellings, paper-typed records whose files are
+ * data, and a ScienceDB DOI that the dataset also gives as its DatasetDOI.
+ *
+ * Real code paths only: the resolver runs its real fetches against the local stand-in serving the
+ * responses recorded from the public registries on 2026-11-28 (test/fixtures/license-lineage,
+ * files 69 to 92). Failures are HTTP conditions set on the stand-in, the HTTP-fixture pattern
+ * `.rules/testing.md` allows for error paths.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type LineageInputs,
+  type LineageOutcome,
+  NO_RETRY,
+  type ResolveOptions,
+  githubRepoOfUrl,
+  isAccessRightsUri,
+  licenseStatedInFile,
+  lineageLines,
+  refFromIdentifier,
+  resolveLicenseLineage,
+} from "../shared/license-lineage";
+import { type StandIn, startStandIn } from "./fixtures/license-lineage/stand-in";
+
+let standIn: StandIn;
+beforeEach(() => {
+  standIn = startStandIn();
+});
+afterEach(() => {
+  standIn.stop();
+});
+
+const FIXTURES = join(import.meta.dir, "fixtures", "license-lineage");
+
+function inputs(
+  license: string,
+  sources: unknown[],
+  extra: { datasetDoi?: string; readme?: string } = {},
+): LineageInputs {
+  return {
+    datasetDescription: JSON.stringify({
+      Name: "fixture",
+      License: license,
+      SourceDatasets: sources,
+      ...(extra.datasetDoi ? { DatasetDOI: extra.datasetDoi } : {}),
+    }),
+    nemarMetadata: null,
+    attestationUpstreamSource: null,
+    readme: extra.readme ?? null,
+  };
+}
+
+function run(i: LineageInputs, over: ResolveOptions = {}) {
+  return resolveLicenseLineage(i, { bases: standIn.bases, sleep: async () => {}, ...over });
+}
+
+const count = (part: string) => standIn.requests.filter((k) => k.includes(part)).length;
+
+// ---------------------------------------------------------------------------
+// The twelve datasets of the ticket, as their dataset_description.json declares them
+// (License, SourceDatasets and DatasetDOI only), from the recorded responses.
+// ---------------------------------------------------------------------------
+
+const TICKET: Array<
+  [string, string, unknown[], LineageOutcome, { datasetDoi?: string; readme?: string }?]
+> = [
+  [
+    "nm000543 (Kaggle, CC BY 4.0)",
+    "CC-BY-4.0",
+    [
+      {
+        URL: "https://www.kaggle.com/datasets/jemmaknig/tkrm-fatigue-multimodal-cognitive-fatigue-dataset",
+        DOI: "doi:10.34740/kaggle/ds/12882200",
+      },
+    ],
+    "compatible_attribution",
+  ],
+  [
+    "nm000704 (Recherche Data Gouv, etalab 2.0)",
+    "etalab-2.0",
+    [{ DOI: "doi:10.57745/hnzbv9", URL: "https://doi.org/10.57745/HNZBV9" }],
+    "compatible_attribution",
+  ],
+  [
+    "nm000749 (Recherche Data Gouv, etalab 2.0)",
+    "etalab-2.0",
+    [{ DOI: "doi:10.57745/xoaxc6", URL: "https://doi.org/10.57745/XOAXC6" }],
+    "compatible_attribution",
+  ],
+  [
+    "nm000819 (DANS Data Station, CC0)",
+    "CC0-1.0",
+    [{ DOI: "doi:10.17026/dans-zym-vewk", URL: "https://doi.org/10.17026/DANS-ZYM-VEWK" }],
+    "compatible",
+  ],
+  [
+    "nm000926 (Curtin via Research Data Australia, CC-BY)",
+    "CC-BY-4.0",
+    [
+      {
+        DOI: "doi:10.25917/tvw4-am97",
+        URL: "https://researchdata.edu.au/bimodal-eegfnirs-dataset-auditory-paradigms/4067385",
+      },
+    ],
+    "compatible_attribution",
+  ],
+  [
+    "nm001048 (PsychArchives, ODC-By v1.0)",
+    "ODC-By-1.0",
+    [
+      {
+        URL: "https://www.psycharchives.org/jspui/handle/20.500.12034/8065",
+        DOI: "doi:10.23668/psycharchives.12527",
+      },
+    ],
+    "compatible_attribution",
+  ],
+  [
+    "nm000568 (two Zenodo journal articles of .mat files, and a README dataset)",
+    "CC-BY-4.0",
+    [
+      { DOI: "doi:10.5281/zenodo.6529724", URL: "https://zenodo.org/records/6529724" },
+      { DOI: "doi:10.5281/zenodo.6532325", URL: "https://zenodo.org/records/6532325" },
+    ],
+    "compatible_attribution",
+    { readme: "(see the authors' separate record doi:10.5281/zenodo.6451900)" },
+  ],
+  [
+    "nm000661 (a figshare journal contribution holding one zip)",
+    "CC-BY-4.0",
+    [
+      {
+        DOI: "doi:10.6084/m9.figshare.28309157",
+        URL: "https://doi.org/10.6084/m9.figshare.28309157",
+      },
+    ],
+    "compatible_attribution",
+  ],
+  [
+    "nm001045 (a GitHub repository with no license)",
+    "Unlicense",
+    [{ URL: "https://github.com/arasdar/BCI" }],
+    "unresolved",
+  ],
+  [
+    "nm001046 (a GitHub repository under MIT)",
+    "MIT",
+    [{ URL: "https://github.com/neurotechcenter/CHO" }],
+    "compatible_attribution",
+  ],
+  [
+    "nm000714 (an OSF project whose license is Other, with a CC BY-NC 4.0 license.txt)",
+    "CC-BY-NC-4.0",
+    [{ URL: "https://osf.io/pd9rv" }],
+    "compatible_nc",
+  ],
+  [
+    "nm000337 (ScienceDB, CC BY-NC 4.0, also given as DatasetDOI)",
+    "CC-BY-NC-4.0",
+    [
+      {
+        DOI: "10.57760/sciencedb.34326",
+        URL: "https://www.scidb.cn/detail?dataSetId=d0f67f38c5bc4416bdcce619f33e57da",
+      },
+    ],
+    "compatible_nc",
+    { datasetDoi: "doi:10.57760/sciencedb.34326" },
+  ],
+];
+
+describe("the ticket's twelve datasets", () => {
+  // A rest parameter: a row without the optional fifth element must not read as a done callback.
+  test.each(TICKET)("%s", async (...row) => {
+    const [, license, sources, outcome, extra] = row;
+    const r = await run(inputs(license, sources, extra));
+    expect(r.outcome).toBe(outcome);
+    expect(r.resolver_version).toBe("license-lineage/7");
+    expect(standIn.misses).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (1) Repository licenses when DataCite's rights are empty
+// ---------------------------------------------------------------------------
+
+describe("Kaggle", () => {
+  const KAGGLE = [{ DOI: "doi:10.34740/kaggle/ds/12882200" }];
+
+  test("the redirect names the dataset, and Kaggle's API its license", async () => {
+    const r = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(r.sources[0]).toMatchObject({
+      id: "10.34740/kaggle/ds/12882200",
+      resolver: "kaggle",
+      status: "resolved",
+      license: "cc-by",
+      license_version: "4.0",
+      title: "TKRM-Fatigue: Multimodal Cognitive Fatigue Dataset",
+      publisher: "Kaggle",
+      declared_licenses: [{ text: "Attribution 4.0 International (CC BY 4.0)", url: null }],
+    });
+    expect(count("kaggle /ds/12882200")).toBe(1);
+    expect(lineageLines(r).join("\n")).toContain("via kaggle");
+  });
+
+  test("a license Kaggle leaves to the description is unresolved, never other", async () => {
+    const view = JSON.parse(readFileSync(join(FIXTURES, "71-kaggle-view-12882200.json"), "utf-8"));
+    view.licenseName = "Other (specified in description)";
+    standIn.override("kaggle /api/v1/datasets/view", { status: 200, body: JSON.stringify(view) });
+    const r = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(r.outcome).toBe("unresolved");
+    expect(r.sources[0]).toMatchObject({ resolver: "kaggle", license: null });
+  });
+
+  test("Kaggle stating no license stays as before: a dataset with none", async () => {
+    const view = JSON.parse(readFileSync(join(FIXTURES, "71-kaggle-view-12882200.json"), "utf-8"));
+    view.licenseName = "";
+    view.licenseNameNullable = null;
+    standIn.override("kaggle /api/v1/datasets/view", { status: 200, body: JSON.stringify(view) });
+    const r = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(r.outcome).toBe("needs_permission");
+    expect(r.sources[0]).toMatchObject({ status: "resolved", license: "none" });
+  });
+
+  test("a failed read, a redirect elsewhere, or another dataset's answer is unresolved", async () => {
+    standIn.override("kaggle /ds/12882200", { status: 503 });
+    const failed = await run(inputs("CC-BY-4.0", KAGGLE), { retry: NO_RETRY });
+    expect(failed.outcome).toBe("unresolved");
+    expect(failed.sources[0].status).toBe("fetch_failed");
+    standIn.stop();
+    standIn = startStandIn();
+    standIn.override("kaggle /ds/12882200", {
+      status: 302,
+      headers: { Location: "/account/login?returnUrl=%2Fds%2F12882200" },
+    });
+    const login = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(login.outcome).toBe("unresolved");
+    expect(login.sources[0].status).toBe("unparseable");
+    standIn.stop();
+    standIn = startStandIn();
+    const view = JSON.parse(readFileSync(join(FIXTURES, "71-kaggle-view-12882200.json"), "utf-8"));
+    view.id = 1;
+    standIn.override("kaggle /api/v1/datasets/view", { status: 200, body: JSON.stringify(view) });
+    const other = await run(inputs("CC-BY-4.0", KAGGLE));
+    expect(other.outcome).toBe("unresolved");
+  });
+});
+
+describe("Dataverse installations", () => {
+  test("Recherche Data Gouv: the API, asked with the registered persistent id, gives etalab 2.0", async () => {
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: "doi:10.57745/hnzbv9" }]));
+    // The source's attribution license allows a CC BY target.
+    expect(r.outcome).toBe("compatible_attribution");
+    expect(r.sources[0]).toMatchObject({
+      id: "10.57745/hnzbv9",
+      resolver: "dataverse",
+      license: "permissive-attribution",
+      license_version: "2.0",
+      declared_licenses: [{ text: "etalab 2.0", url: "https://spdx.org/licenses/etalab-2.0.html" }],
+    });
+    expect(standIn.requests.some((k) => k.includes("persistentId=doi:10.57745/HNZBV9"))).toBe(true);
+  });
+
+  test("DANS Data Station Life Sciences gives CC0", async () => {
+    const r = await run(inputs("CC0-1.0", [{ DOI: "10.17026/dans-zym-vewk" }]));
+    expect(r.sources[0]).toMatchObject({
+      resolver: "dataverse",
+      license: "cc0",
+      status: "resolved",
+    });
+  });
+
+  const dansBody = (edit: (v: Record<string, unknown>) => void) => {
+    const b = JSON.parse(readFileSync(join(FIXTURES, "77-dataverse-dans-zym-vewk.json"), "utf-8"));
+    edit(b.data.latestVersion);
+    return JSON.stringify(b);
+  };
+
+  test("custom terms with no license, or a restricted file, are unresolved; neither stays as before", async () => {
+    const cases: Array<[(v: Record<string, unknown>) => void, LineageOutcome]> = [
+      [
+        (v) => {
+          v.license = undefined;
+          v.termsOfUse = "Use only for non-profit research, contact the depositor.";
+        },
+        "unresolved",
+      ],
+      [
+        (v) => {
+          (v.files as Array<Record<string, unknown>>)[0].restricted = true;
+        },
+        "unresolved",
+      ],
+      [
+        (v) => {
+          v.license = undefined;
+        },
+        // The repository states no license: the DataCite record with empty rights stands.
+        "needs_permission",
+      ],
+    ];
+    for (const [edit, outcome] of cases) {
+      standIn.stop();
+      standIn = startStandIn();
+      standIn.override("dataverse /lifesciences.datastations.nl", {
+        status: 200,
+        body: dansBody(edit),
+      });
+      const r = await run(inputs("CC0-1.0", [{ DOI: "10.17026/dans-zym-vewk" }]));
+      expect(r.outcome).toBe(outcome);
+    }
+  });
+
+  test("a failed read is unresolved, never the empty-rights record", async () => {
+    standIn.override("dataverse /entrepot.recherche.data.gouv.fr", { status: 503 });
+    const r = await run(inputs("etalab-2.0", [{ DOI: "10.57745/xoaxc6" }]), { retry: NO_RETRY });
+    expect(r.outcome).toBe("unresolved");
+    expect(r.sources[0].status).toBe("fetch_failed");
+  });
+
+  test("a landing page on a host not on the list is never fetched", async () => {
+    const dc = JSON.parse(readFileSync(join(FIXTURES, "72-datacite-rdg-hnzbv9.json"), "utf-8"));
+    dc.data.attributes.url =
+      "https://dataverse.example.org/citation?persistentId=doi:10.57745/HNZBV9";
+    standIn.override("datacite /dois/10.57745/hnzbv9", { status: 200, body: JSON.stringify(dc) });
+    const r = await run(inputs("etalab-2.0", [{ DOI: "10.57745/hnzbv9" }]));
+    expect(count("dataverse")).toBe(0);
+    // As before: a Dataset with no rights.
+    expect(r.sources[0]).toMatchObject({ resolver: "datacite", license: "none" });
+  });
+});
+
+describe("Research Data Australia (Curtin University)", () => {
+  test("RDA's licence statement completes Curtin's empty DataCite rights", async () => {
+    const r = await run(inputs("CC-BY-4.0", [{ DOI: "10.25917/tvw4-am97" }]));
+    expect(r.sources[0]).toMatchObject({
+      resolver: "rda",
+      license: "cc-by",
+      license_version: null,
+      status: "resolved",
+      publisher: "Curtin University",
+      declared_licenses: [{ text: "CC-BY", url: null }],
+    });
+  });
+
+  test("no licence statement stays as before; a failed read is unresolved", async () => {
+    standIn.override("rda /api/registry/object/4067385/rights", {
+      status: 200,
+      body: JSON.stringify({
+        status: "OK",
+        data: [{ rights: [{ type: "accessRights", accessRights_type: "open" }] }],
+      }),
+    });
+    const none = await run(inputs("CC-BY-4.0", [{ DOI: "10.25917/tvw4-am97" }]));
+    expect(none.outcome).toBe("needs_permission");
+    expect(none.sources[0]).toMatchObject({ resolver: "datacite", license: "none" });
+    standIn.stop();
+    standIn = startStandIn();
+    standIn.override("rda /api/registry/object/4067385/rights", { status: 500 });
+    const failed = await run(inputs("CC-BY-4.0", [{ DOI: "10.25917/tvw4-am97" }]), {
+      retry: NO_RETRY,
+    });
+    expect(failed.outcome).toBe("unresolved");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (2) License recognition, and (6) the ScienceDB DOI
+// ---------------------------------------------------------------------------
+
+describe("ODC-By and ScienceDB", () => {
+  test("PsychArchives's ODC-By v1.0, its URL and its access word read as ODC-By 1.0", async () => {
+    const r = await run(inputs("ODC-By-1.0", [{ DOI: "doi:10.23668/psycharchives.12527" }]));
+    expect(r.sources[0]).toMatchObject({ license: "odc-by", license_version: "1.0" });
+  });
+
+  test("a SourceDatasets DOI equal to the dataset's DatasetDOI is read (nm000337), and COAR's open access is not a license", async () => {
+    const r = await run(
+      inputs("CC-BY-NC-4.0", [{ DOI: "10.57760/sciencedb.34326" }], {
+        datasetDoi: "doi:10.57760/sciencedb.34326",
+      }),
+    );
+    expect(r.sources).toHaveLength(1);
+    expect(r.sources[0]).toMatchObject({ license: "cc-by-nc", license_version: "4.0" });
+    // A target that drops NonCommercial needs permission, as for any NC source.
+    const by = await run(inputs("CC-BY-4.0", [{ DOI: "10.57760/sciencedb.34326" }]));
+    expect(by.outcome).toBe("needs_permission");
+    expect(
+      isAccessRightsUri("https://vocabularies.coar-repositories.org/access_rights/c_abf2/"),
+    ).toBe(true);
+    expect(isAccessRightsUri("open access")).toBe(true);
+    expect(isAccessRightsUri("https://creativecommons.org/licenses/by-nc/4.0/")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (4) GitHub repositories
+// ---------------------------------------------------------------------------
+
+describe("GitHub repositories", () => {
+  test("a repository URL is a source; GitHub's pages that are not repositories are not", () => {
+    expect(refFromIdentifier("https://github.com/neurotechcenter/CHO", "source_datasets")).toEqual({
+      kind: "github",
+      owner: "neurotechcenter",
+      repo: "CHO",
+      origin: "source_datasets",
+    });
+    expect(githubRepoOfUrl("https://github.com/arasdar/BCI.git")).toEqual({
+      owner: "arasdar",
+      repo: "BCI",
+    });
+    expect(githubRepoOfUrl("https://github.com/arasdar/BCI/tree/main/data")).toEqual({
+      owner: "arasdar",
+      repo: "BCI",
+    });
+    expect(githubRepoOfUrl("https://github.com/orgs/neurotechcenter")).toBeNull();
+    expect(githubRepoOfUrl("https://github.com/arasdar")).toBeNull();
+    expect(githubRepoOfUrl("https://gist.github.com/arasdar/1")).toBeNull();
+  });
+
+  test("MIT, as GitHub detects it, requires attribution", async () => {
+    const r = await run(inputs("MIT", [{ URL: "https://github.com/neurotechcenter/CHO" }]));
+    expect(r.sources[0]).toMatchObject({
+      id: "https://github.com/neurotechcenter/CHO",
+      resolver: "github",
+      license: "permissive-attribution",
+      status: "resolved",
+      declared_licenses: [{ text: "MIT License", url: null }],
+    });
+  });
+
+  test("no detected license, or one GitHub cannot name, is unresolved; so is a failure", async () => {
+    const none = await run(inputs("Unlicense", [{ URL: "https://github.com/arasdar/BCI" }]));
+    expect(none.outcome).toBe("unresolved");
+    expect(none.sources[0]).toMatchObject({
+      resolver: "github",
+      status: "resolved",
+      license: null,
+    });
+    const cho = JSON.parse(
+      readFileSync(join(FIXTURES, "85-github-neurotechcenter-cho.json"), "utf-8"),
+    );
+    cho.license = { key: "other", name: "Other", spdx_id: "NOASSERTION" };
+    standIn.override("github /repos/neurotechcenter/CHO", {
+      status: 200,
+      body: JSON.stringify(cho),
+    });
+    const noassert = await run(inputs("MIT", [{ URL: "https://github.com/neurotechcenter/CHO" }]));
+    expect(noassert.outcome).toBe("unresolved");
+    standIn.stop();
+    standIn = startStandIn();
+    // GitHub's rate limit answers 403: a failed fetch, not retried, unresolved.
+    standIn.override("github /repos/neurotechcenter/CHO", { status: 403 });
+    const limited = await run(inputs("MIT", [{ URL: "https://github.com/neurotechcenter/CHO" }]));
+    expect(limited.outcome).toBe("unresolved");
+    expect(count("github /repos/neurotechcenter/CHO")).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (5) An OSF project whose license is Other
+// ---------------------------------------------------------------------------
+
+describe("an OSF project whose license is Other", () => {
+  const LICENSE_TXT = readFileSync(join(FIXTURES, "90-osffiles-license-pd9rv.txt"), "utf-8");
+
+  test("its license.txt, the CC BY-NC 4.0 legal code, decides (nm000714)", async () => {
+    const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(r.sources[0]).toMatchObject({
+      resolver: "osf",
+      license: "cc-by-nc",
+      license_version: "4.0",
+      doi_registered: false,
+      parts: [{ license: "cc-by-nc", version: "4.0" }],
+    });
+    expect(r.sources[0].declared_licenses).toHaveLength(2);
+    expect(r.sources[0].declared_licenses[0].text).toBe("Other");
+    // A target that drops NonCommercial needs permission.
+    expect((await run(inputs("CC-BY-4.0", [{ URL: "https://osf.io/pd9rv" }]))).outcome).toBe(
+      "needs_permission",
+    );
+  });
+
+  test("a license file that states no exact license, or two, is unresolved", async () => {
+    for (const body of [
+      "These data may be used for research. Please cite our paper.",
+      `${LICENSE_TXT}\nSubfolder raw/ is under https://creativecommons.org/licenses/by/4.0/`,
+    ]) {
+      standIn.stop();
+      standIn = startStandIn();
+      standIn.override("osffiles /v1/resources/pd9rv", { status: 200, body });
+      const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+      expect(r.outcome).toBe("unresolved");
+      expect(r.sources[0]).toMatchObject({ status: "resolved", license: null });
+    }
+  });
+
+  test("no license file stays as before (Other needs permission); a failed read is unresolved", async () => {
+    const list = JSON.parse(readFileSync(join(FIXTURES, "89-osf-files-pd9rv.json"), "utf-8"));
+    list.data = list.data.filter(
+      (f: { attributes: { name: string } }) => f.attributes.name !== "license.txt",
+    );
+    standIn.override("osf /v2/nodes/pd9rv/files", { status: 200, body: JSON.stringify(list) });
+    const none = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(none.outcome).toBe("needs_permission");
+    expect(none.sources[0]).toMatchObject({ license: "other" });
+    expect(count("osffiles")).toBe(0);
+    standIn.stop();
+    standIn = startStandIn();
+    standIn.override("osffiles /v1/resources/pd9rv", { status: 503 });
+    const failed = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]), {
+      retry: NO_RETRY,
+    });
+    expect(failed.outcome).toBe("unresolved");
+    expect(failed.sources[0].status).toBe("fetch_failed");
+  });
+
+  test("a license file larger than the cap is not read", async () => {
+    standIn.override("osffiles /v1/resources/pd9rv", {
+      status: 200,
+      body: `${LICENSE_TXT}${" ".repeat(70 * 1024)}`,
+    });
+    const r = await run(inputs("CC-BY-NC-4.0", [{ URL: "https://osf.io/pd9rv" }]));
+    expect(r.outcome).toBe("unresolved");
+  });
+
+  test("licenseStatedInFile recognizes only exact names, URLs and ids, all agreeing", () => {
+    expect(licenseStatedInFile(LICENSE_TXT)).toEqual({ license: "cc-by-nc", version: "4.0" });
+    expect(licenseStatedInFile("CC-BY-4.0")).toEqual({ license: "cc-by", version: "4.0" });
+    expect(licenseStatedInFile("See https://creativecommons.org/licenses/by-sa/4.0/")).toEqual({
+      license: "cc-by-sa",
+      version: "4.0",
+    });
+    expect(licenseStatedInFile("CC0 1.0 Universal\n...")).toEqual({
+      license: "cc0",
+      version: "1.0",
+    });
+    expect(licenseStatedInFile("ODC-By-1.0")).toEqual({ license: "odc-by", version: "1.0" });
+    // Free text, a name without its version, and two licenses are not recognized.
+    expect(licenseStatedInFile("Creative Commons Attribution, please cite us")).toBeNull();
+    expect(licenseStatedInFile("CC BY-NC")).toBeNull();
+    expect(licenseStatedInFile("CC-BY-4.0 for code, CC-BY-NC-4.0 for data")).toBeNull();
+    expect(licenseStatedInFile("MIT License")).toBeNull();
+    expect(licenseStatedInFile("")).toBeNull();
+  });
+});

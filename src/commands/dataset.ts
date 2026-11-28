@@ -6460,6 +6460,11 @@ function licenseCheckBases(): RegistryBases {
     osf: env.NEMAR_LICENSE_OSF_URL || DEFAULT_BASES.osf,
     figshare: env.NEMAR_LICENSE_FIGSHARE_URL || DEFAULT_BASES.figshare,
     zenodo: env.NEMAR_LICENSE_ZENODO_URL || DEFAULT_BASES.zenodo,
+    kaggle: env.NEMAR_LICENSE_KAGGLE_URL || DEFAULT_BASES.kaggle,
+    dataverse: env.NEMAR_LICENSE_DATAVERSE_URL || DEFAULT_BASES.dataverse,
+    rda: env.NEMAR_LICENSE_RDA_URL || DEFAULT_BASES.rda,
+    github: env.NEMAR_LICENSE_GITHUB_URL || DEFAULT_BASES.github,
+    osfFiles: env.NEMAR_LICENSE_OSF_FILES_URL || DEFAULT_BASES.osfFiles,
   };
 }
 
