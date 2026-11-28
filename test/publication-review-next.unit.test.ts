@@ -28,9 +28,9 @@ import {
   OBJECTS_PER_LOCK_CALL,
   SIZE_LINE_THRESHOLD,
   type YAnswer,
-  cardLines,
   emptyTally,
   exitCodeOf,
+  fullCardLines,
   nextQueue,
   parseChoice,
   requestedAge,
@@ -406,12 +406,16 @@ describe("requestedAge", () => {
 // The card
 // ---------------------------------------------------------------------------------------------
 
-describe("cardLines", () => {
+describe("fullCardLines (what d prints after the review)", () => {
   const now = Date.parse("2026-10-14T09:14:03Z");
-  const card = (spec: Spec, force = false, over: Partial<Parameters<typeof cardLines>[0]> = {}) => {
+  const card = (
+    spec: Spec,
+    force = false,
+    over: Partial<Parameters<typeof fullCardLines>[0]> = {},
+  ) => {
     const r = read(spec);
     return uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 3,
         row: row(),
@@ -485,7 +489,7 @@ describe("cardLines", () => {
     };
     expect(old.detail.reasons[0].cure).toContain("--force");
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 3,
         row: row(),
@@ -566,7 +570,7 @@ describe("cardLines", () => {
   test("a review that could not be read still has a card, from the list row", () => {
     const unread: ReviewRead = { kind: "unreadable", why: "HTTP 500" };
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 2,
         total: 2,
         row: row({
@@ -589,7 +593,7 @@ describe("cardLines", () => {
     const hostile = `${String.fromCharCode(0x1b)}[2Jbob${String.fromCharCode(0x202e)}`;
     const r = read({});
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 1,
         row: row({ requested_by_username: hostile }),
