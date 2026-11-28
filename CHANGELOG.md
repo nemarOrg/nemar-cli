@@ -13,6 +13,23 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Changed
+
+- **A LICENSE file is optional; NEMAR adds it at publication (owner, 2026-11-28; ADR 0142 amendment).**
+  The dataset's license is the `License` field in `dataset_description.json`.
+  The decision card's license cue is green for a recognized field with no LICENSE file, and its reason says NEMAR adds the file at publication (or, for a license whose text NEMAR does not hold, that the file is optional).
+  The publication review's prompt is version 4: the model is told the file is optional and files no `license_missing` for a missing file beside a License field, and the parser drops such a finding from any stored report, so it never reaches `publish next` or the mail.
+  The automatic denial's `license_missing` remedy no longer asks for a LICENSE file.
+
+### Added
+
+- **The publication adds LICENSE (`add_license` step, before the version tag).**
+  When the dataset has no root license file and its `License` field names a Creative Commons 4.0 license or CC0 1.0, `main` gains `LICENSE`: a header line naming the SPDX identifier and that NEMAR added it, then the license's official text byte for byte.
+  An existing license file is never replaced, a license without vendored text gets nothing, and each added file writes a `publication_license_added` audit row.
+  The upstream re-pull planner (version 4) recognizes the file as NEMAR's standard edit.
+
 ## 0.10.60 - 2026-11-28
 
 ### Changed
