@@ -13,7 +13,7 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## 0.10.61 - 2026-11-28
+## 0.10.62 - 2026-11-28
 
 ### Changed
 
@@ -21,6 +21,11 @@ earlier releases are described only by their generated notes.
   `changes_inconsistent` (about CHANGES only) and `readme_mismatch` (about the README, and only when NEMAR read every data sidecar and the whole README, so the counts are not a sample) are eligible for the automatic denial under the same rules as the other codes: the model's own fail on the question, a confirming run that agrees, and the document the code is about. The mail asks the depositor to update the document and request publication again, and links to the new submission standards anchors.
 - **An incomplete ethics statement is a recommendation, not a fail (owner, 2026-11-28; ADR 0139 amendment; prompt version 5).**
   Where NEMAR's own ethics check finds a statement (a non-empty `EthicsApprovals`, or an ethics, IRB or committee phrase in the README), `ethics_statement_inadequate` no longer fails or blocks the review: alone on a question the model could not settle it passes, and a model that failed the question for it alone leaves it for a person; where no statement is found it is `ethics_statement_missing` as before. It is kept outside the cap of eight findings, the decision card shows it as a recommendation, and `nemar admin dataset publish next` prints it on a "Recommended" line, not under "Missing or wrong" or in the drafted denial reason. A missing ethics statement is still a finding. When such a request is approved, NEMAR mails the owner a short recommendation and opens one "Complete the ethics statement" issue (labeled `ethics-statement`) on the dataset's repository, once per dataset (migration 0166); neither names the depositor, a claim that stopped half way is retried without a second issue, and deleting or resetting a dataset clears it. Reviews stored before this keep their stored verdict until they are reviewed again.
+
+## 0.10.61 - 2026-11-28
+
+### Changed
+
 - **A LICENSE file is optional; NEMAR adds it at publication (owner, 2026-11-28; ADR 0142 amendment).**
   The dataset's license is the `License` field in `dataset_description.json`.
   The decision card's license cue is green for a recognized field with no LICENSE file, and its reason says NEMAR adds the file at publication (or, for a license whose text NEMAR does not hold, that the file is optional).
