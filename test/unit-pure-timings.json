@@ -236,6 +236,8 @@
     "backend/test/ensure-repo-spec.test.ts": 4055,
     "backend/test/environment.test.ts": 3,
     "backend/test/escape.test.ts": 4,
+    "backend/test/ethics-recommendation-migration.test.ts": 900,
+    "backend/test/ethics-recommendation.test.ts": 2250,
     "backend/test/exemplar-endpoint.test.ts": 308,
     "backend/test/exemplar-gate.test.ts": 18,
     "backend/test/exemplar-wiring.test.ts": 341,

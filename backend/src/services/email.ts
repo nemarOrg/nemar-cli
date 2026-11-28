@@ -13,6 +13,15 @@ import {
 } from "../../../shared/contract/mail-categories.js";
 import { datasetLandingUrl } from "../../../shared/datacite-constants.js";
 import {
+  ETHICS_HOW,
+  ETHICS_RECOMMENDATION_DOCS_URL,
+  ETHICS_RECOMMENDATION_HEADLINE,
+  ETHICS_REPLY,
+  ETHICS_WHAT_IS_MISSING,
+  ethicsRecommendationOpening,
+  ethicsRecommendationSubject,
+} from "../../../shared/ethics-recommendation.js";
+import {
   LICENSE_NOTICE_CLOSING,
   LICENSE_NOTICE_HEADLINE,
   LICENSE_RECORDED_HEADLINE,
@@ -2917,6 +2926,64 @@ export async function sendAutoDeniedEmail(
   await sendEmail(
     to,
     autoDenyMailSubject(datasetId),
+    html,
+    resendApiKey,
+    fromEmail,
+    replyTo,
+    isDev,
+    deliveryEnv,
+  );
+}
+
+/**
+ * Recommend that a dataset's owner complete its ethics statement (ADR 0139, amendment of
+ * 2026-11-28), sent when a request whose review carries the recommendation is approved. Every
+ * sentence comes from `shared/ethics-recommendation.ts`; the mail adds the dataset id and nothing a
+ * model or a depositor wrote. Through `sendEmail`'s delivery fence like every sender here.
+ */
+export async function sendEthicsRecommendationEmail(
+  to: string,
+  username: string,
+  datasetId: string,
+  resendApiKey: string,
+  fromEmail: string,
+  replyTo?: string,
+  isDev?: boolean,
+  deliveryEnv?: EmailDeliveryEnv,
+): Promise<void> {
+  const docs = escapeHtml(ETHICS_RECOMMENDATION_DOCS_URL);
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h1 style="color: #2563eb;">${escapeHtml(ETHICS_RECOMMENDATION_HEADLINE)}</h1>
+
+  <p>Hello ${escapeHtml(username)},</p>
+
+  <p>${escapeHtml(ethicsRecommendationOpening(datasetId))}</p>
+
+  <p><strong>${escapeHtml(ETHICS_WHAT_IS_MISSING)}</strong></p>
+
+  <p>${escapeHtml(ETHICS_HOW)}</p>
+
+  <p>More: <a href="${docs}">${docs}</a></p>
+
+  <p>${escapeHtml(ETHICS_REPLY)}</p>
+
+  <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
+  <p style="color: #999; font-size: 12px;">
+    <a href="https://nemar.org" style="color: #999;">NEMAR</a> - Neuroelectromagnetic Data Archive and Tools Resource
+  </p>
+</body>
+</html>
+  `;
+  await sendEmail(
+    to,
+    ethicsRecommendationSubject(datasetId),
     html,
     resendApiKey,
     fromEmail,
