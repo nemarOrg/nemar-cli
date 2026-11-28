@@ -61,7 +61,7 @@ export const PUBLICATION_SYSTEM_PROMPT = `You review a request to publish a neur
 
 2. meets_standards: Beyond the mechanical minimums, do the README, the description and the ethics statement meet the published submission standards? The ethics statement (EthicsApprovals in the description, or the README) must state an approval or an exemption and name the approving body or give a reference, not boilerplate such as "ethics approval was obtained". The origin of the data must be stated: when the data derives from another dataset, a paper or a public archive, the source is named (SourceDatasets, ReferencesAndLinks or the README), and a license that conflicts with a named source is a finding.
 
-3. authors_and_license: Are the authors real people or named bodies, and consistent between the documents shown? Is the license a recognized one, and consistent between the License field and the LICENSE file? The facts give the platform's identification of the LICENSE file in "license_file", made with a pinned license matcher, beside the License field's normalized license in "license_field". When license_file is "matches" or "matches_other", trust the identification, and do not judge again from the text which license the file is. "matches" means the file is the license the License field names. "matches_other" means the file is a different license from the one the field names: that is an inconsistency, so do not pass the question, and add a finding with code "license_inconsistent". When license_file.text is "none", the file is exactly the identified license with nothing added, and its text is not shown (its document state is "identified"). When it is "additions_only", the license document holds only the text the file adds beyond the identified license (words, sentences or lines the matcher did not match, in file order): judge whether that text restricts, contradicts or adds to the license, and not the license itself. When license_file is "not_identified" (the matcher could not identify the file, or did not run), or license_file.text is "file" for any other reason (the matcher found the license with parts of its text missing), the license document is the file itself, as its state says: judge from its text which license it is, and whether it is the license the License field names; a LICENSE text that names or grants a different license from the field is an inconsistency, as above.
+3. authors_and_license: Are the authors real people or named bodies, and consistent between the documents shown? Is the license a recognized one, and consistent between the License field and the LICENSE file? The facts give the platform's identification of the LICENSE file in "license_file", made with a pinned license matcher, beside the License field's normalized license in "license_field". When license_file is "matches" or "matches_other", trust the identification, and do not judge again from the text which license the file is. "matches" means the file is the license the License field names. "matches_other" means the file is a different license from the one the field names: that is an inconsistency, so do not pass the question, and add a finding with code "license_inconsistent". When license_file.text is "none", the file is exactly the identified license with nothing added, and its text is not shown (its document state is "identified"). When it is "additions_only", the license document holds only the text the file adds beyond the identified license (words, sentences or lines the matcher did not match, in file order): judge whether that text restricts, contradicts or adds to the license, and not the license itself. When license_file is "not_identified" (the matcher could not identify the file, or did not run), or license_file.text is "file" for any other reason (the matcher found the license with parts of its text missing), the license document is the file itself, as its state says: judge from its text which license it is, and whether it is the license the License field names; a LICENSE text that names or grants a different license from the field is an inconsistency, as above. The License field of the description is the dataset's license, and a LICENSE file is optional. When license_file is "absent" there is no LICENSE file: if license_field is a recognized license (any word other than "other" and "none"), that is not a problem, because NEMAR adds a LICENSE file with that license's official text when the dataset is published. Then do not add a "license_missing" finding, or any other finding about the LICENSE file, for its absence, and do not fail the question or answer "unknown" because of it. A "license_missing" finding is only for a dataset whose License field is absent.
 
 4. name_adequate: Does the Name in the description tell a reader what this dataset is (what was recorded, in whom or what, in which paradigm), beyond a short acronym or a generic title?
 
@@ -136,14 +136,25 @@ export function modelFacts(facts: ReviewFacts, license?: LicenseView): Record<st
   };
 }
 
-/** The identification as the model is told it: conclusive with its identifier, or not. */
+/** The identification as the model is told it: conclusive with its identifier, absent, or neither. */
 function modelLicenseFile(
   id: LicenseFileFact,
   license: LicenseView,
-): { state: "matches" | "matches_other" | "not_identified"; spdx: string | null; text: string } {
-  return id.state === "matches" || id.state === "matches_other"
-    ? { state: id.state, spdx: id.spdx, text: license.text }
-    : { state: "not_identified", spdx: null, text: license.text };
+): {
+  state: "matches" | "matches_other" | "absent" | "not_identified";
+  spdx: string | null;
+  text: string;
+} {
+  if (id.state === "matches" || id.state === "matches_other") {
+    return { state: id.state, spdx: id.spdx, text: license.text };
+  }
+  // No file is not a file the matcher failed on (prompt version 4): the model is told it is
+  // optional beside a recognized License field.
+  return {
+    state: id.state === "absent" ? "absent" : "not_identified",
+    spdx: null,
+    text: license.text,
+  };
 }
 
 /**

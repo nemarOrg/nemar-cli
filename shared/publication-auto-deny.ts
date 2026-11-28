@@ -511,9 +511,9 @@ export const AUTO_DENY_CODE_COPY: Record<AutoDenyCode, AutoDenyCopy> = {
   },
   license_missing: {
     statement: "The dataset has no license.",
-    read: `${READ_DESCRIPTION} The LICENSE file too.`,
+    read: READ_DESCRIPTION,
     remedy:
-      "Set License in dataset_description.json, and add a LICENSE file with the same license.",
+      "Set License in dataset_description.json. A LICENSE file is optional: NEMAR adds one with the license's official text at publication.",
     anchor: anchor("license-missing"),
   },
   license_inconsistent: {

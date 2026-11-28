@@ -76,9 +76,13 @@ export type PublicationReportVersion = (typeof PUBLICATION_REPORT_VERSIONS)[numb
  * (ADR 0139, decision 9). Reviews before this constant existed are version 1 and record none.
  * Version 3 (ADR 0142): the facts carry the LICENSE identification, the `License` field's
  * normalized license and the matcher, a conclusive LICENSE is sent as its added text only (or not
- * at all), and question 3 says to trust the identification.
+ * at all), and question 3 says to trust the identification. Version 4 (ADR 0142, owner amendment
+ * of 2026-11-28): the facts say `absent` for no LICENSE file, and question 3 says the License field
+ * is the license, a LICENSE file is optional and NEMAR adds it at publication, so no
+ * `license_missing` is filed for a missing file beside a recognized field. Reports made with
+ * version 3 still parse; {@link parsePublicationReviewReport} drops such a finding from any version.
  */
-export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/3";
+export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/4";
 
 /**
  * The effort every call of the review is made at. One word, recorded with the model. `max` since
@@ -1540,6 +1544,46 @@ export function platformFindingsOf(evidence: PublicationReviewEvidence): Publica
   ];
 }
 
+/**
+ * Whether a `license_missing` finding can only be about the LICENSE file: the platform read a
+ * `License` field, and there is no LICENSE file (a version-3 identification of `absent`; before
+ * version 3, a LICENSE document that is `absent`). The field is the dataset's license and the file
+ * is optional, so "no license" is not true of it (ADR 0142, owner amendment of 2026-11-28).
+ */
+export function licenseFileIsOptional(evidence: PublicationReviewEvidence): boolean {
+  if (!evidence.license_field) return false;
+  return evidence.license_file !== undefined
+    ? evidence.license_file.state === "absent"
+    : evidence.documents.license === "absent";
+}
+
+/**
+ * The guard for a model's `license_missing` beside a License field with no LICENSE file
+ * ({@link licenseFileIsOptional}): the finding is dropped, whatever the prompt version, so a stored
+ * version-3 report and a model's slip alike never show it in the detail, the next command or the
+ * mail. A question the model failed with nothing left against it becomes `unknown`, never `pass`:
+ * a person reads it, and its fail was never the model's on anything that stands. In place, before
+ * the report's own agreement rules, so parsing a parsed report changes nothing.
+ */
+function dropFileOnlyLicenseMissing(
+  findings: PublicationFinding[],
+  questions: Record<Question, Answer>,
+  evidence: PublicationReviewEvidence,
+): void {
+  if (!licenseFileIsOptional(evidence)) return;
+  const touched = new Set<Question>();
+  for (let i = findings.length - 1; i >= 0; i--) {
+    const f = findings[i] as PublicationFinding;
+    if (f.code !== "license_missing") continue;
+    touched.add(f.question);
+    findings.splice(i, 1);
+  }
+  for (const q of touched) {
+    if (questions[q] === "fail" && !findings.some((f) => f.question === q))
+      questions[q] = "unknown";
+  }
+}
+
 /** Whether the note was shown to the model, so that its question was asked. */
 function noteShown(evidence: PublicationReviewEvidence): boolean {
   const s = evidence.inputs?.resubmission_note;
@@ -1557,6 +1601,8 @@ function noteShown(evidence: PublicationReviewEvidence): boolean {
  * becomes `unknown`; a failed question with no finding gets one `other` finding, made room for by
  * dropping the model's LAST findings (never the first finding of another failed question), so a
  * fail always has something for a person to read, and parsing a parsed report changes nothing.
+ * A `license_missing` beside a License field with no LICENSE file is dropped first
+ * ({@link licenseFileIsOptional}).
  *
  * `options.models` is for the offline calibration only, and is still limited to
  * {@link CALIBRATION_MODELS}; the Worker passes nothing.
@@ -1605,6 +1651,7 @@ export function parsePublicationReviewReport(
   // them; only a version-3 report carries the LICENSE identification, and it always does.
   if ((v !== 1) !== (evidence.inputs !== null)) badEvidence();
   if ((v === 3) !== (evidence.license_file !== undefined)) badEvidence();
+  dropFileOnlyLicenseMissing(findings, questions, evidence);
 
   let note_answer: NoteAnswer = "not_asked";
   let record: ReviewReproducibility | null = null;

@@ -659,15 +659,13 @@ describe("the shadow run's records: the mail names what is true of the dataset",
     const r = shadow("nm001019");
     expect(r.evidence.license_field).toBe(true);
     expect(r.evidence.license_file?.state).toBe("absent");
-    // The model filed license_missing as a blocker on the question it failed.
-    expect(
-      r.findings.some(
-        (f) =>
-          f.code === "license_missing" &&
-          f.severity === "blocker" &&
-          r.questions[f.question] === "fail",
-      ),
-    ).toBe(true);
+    // The model filed license_missing as a blocker on the question it failed; since the owner's
+    // amendment of 2026-11-28 the parser drops it (the field is the license, the file optional),
+    // and the question still fails on the authors.
+    const stored = shadowRun.reviews.nm001019.report as { findings: Array<{ code: string }> };
+    expect(stored.findings.some((f) => f.code === "license_missing")).toBe(true);
+    expect(r.findings.some((f) => f.code === "license_missing")).toBe(false);
+    expect(r.questions.authors_and_license).toBe("fail");
     expect(codesOf(r)).toEqual(["readme_missing_or_stub", "authors_placeholder"]);
     expect(mailSays(codesOf(r)).join(" ")).not.toContain("has no license");
     // With no License field the platform's fact holds, and the same finding is eligible.
