@@ -55,14 +55,17 @@ import {
   deniedReasonOf,
   eligibleCodesOf,
   licenseFileDiffers,
+  structureReadInFull,
 } from "../shared/publication-auto-deny";
 import {
+  MAX_PUBLICATION_FINDINGS,
   PUBLICATION_FINDING_CODES,
   PUBLICATION_PROMPT_VERSION,
   type PublicationReviewReport,
   REASON_CODES,
   REVIEW_INPUTS,
   answersOf,
+  ethicsStatementFact,
   isRecommendationCode,
   parsePublicationReviewReport,
   previousDenialReasonsOf,
@@ -130,6 +133,15 @@ function failing(
     model,
   );
 }
+
+/** Every document sent, as the shared evidence helper has them. */
+const ALL_SENT_DOCUMENTS = {
+  readme: "sent",
+  dataset_description: "sent",
+  changes: "sent",
+  license: "sent",
+  participants_json: "absent",
+};
 
 const PASSED = {
   complete_and_honest: "pass",
@@ -918,20 +930,28 @@ describe("the stored codes of an agreement (migration 0164)", () => {
 
 // ---------------------------------------------------------------------------------------------
 // The owner's ruling of 2026-11-28 (ADR 0139, amended that day): documents that disagree deny,
-// and an incomplete ethics statement is a recommendation
+// and an incomplete ethics statement is a recommendation; with the lead's review round 1
 // ---------------------------------------------------------------------------------------------
 
 type ScopeId = keyof typeof reviewScope.reviews;
 
-/** A production first run read on 2026-11-28, parsed by the production parser. */
-function scoped(id: ScopeId): PublicationReviewReport {
-  return parsePublicationReviewReport(structuredClone(reviewScope.reviews[id].report));
+/** A production first run read on 2026-11-28, with `evidence` on top, by the production parser. */
+function scoped(id: ScopeId, evidence: Record<string, unknown> = {}): PublicationReviewReport {
+  const body = structuredClone(reviewScope.reviews[id].report) as Record<string, unknown>;
+  body.evidence = { ...(body.evidence as Record<string, unknown>), ...evidence };
+  return parsePublicationReviewReport(body);
+}
+
+/** nm000777's structure as if every one of its 941 sidecars had been read. */
+function readInFull(id: ScopeId): Record<string, unknown> {
+  const summary = reviewScope.reviews[id].report.evidence.summary;
+  return { summary: { ...summary, sidecars_read: summary.sidecars_total } };
 }
 
 describe("CHANGES and README mismatches deny, each only about its own document", () => {
   const cases: [string, string | null, boolean][] = [
     ["changes_inconsistent", "changes", true],
-    ["changes_inconsistent", "dataset_description", true],
+    ["changes_inconsistent", "dataset_description", false],
     ["changes_inconsistent", "readme", false],
     ["changes_inconsistent", "license", false],
     ["changes_inconsistent", "participants_json", false],
@@ -952,7 +972,6 @@ describe("CHANGES and README mismatches deny, each only about its own document",
   }
 
   test("only against a question the model itself failed, and only as a blocker", () => {
-    // A concern on the failed question, and a blocker on a passed one, never deny.
     for (const code of ["changes_inconsistent", "readme_mismatch"]) {
       const document = code === "readme_mismatch" ? "readme" : "changes";
       const concern = report({
@@ -966,41 +985,80 @@ describe("CHANGES and README mismatches deny, each only about its own document",
     }
   });
 
-  test("nm000746: a CHANGES blocker about CHANGES is eligible; README concerns are not", () => {
+  test("a new-code blocker on a question the model passed and a fact lowered to fail is not eligible", () => {
+    // The README is absent, which lowers complete_and_honest to fail; the model passed it.
+    for (const code of ["changes_inconsistent", "readme_mismatch"]) {
+      const document = code === "readme_mismatch" ? "readme" : "changes";
+      const r = report(
+        { findings: [blocker("complete_and_honest", code, document)] },
+        { documents: { ...ALL_SENT_DOCUMENTS, readme: "absent" } },
+      );
+      expect(answersOf(r).answers.complete_and_honest).toBe("fail");
+      expect(r.questions.complete_and_honest).not.toBe("fail");
+      expect(eligibleCodesOf(r).codes).not.toContain(code);
+    }
+  });
+
+  test("a readme_mismatch on a sample of the sidecars is not eligible: nm000777, 64 of 941 read", () => {
+    const r = scoped("nm000777");
+    expect(r.evidence.summary.sidecars_read).toBe(64);
+    expect(r.evidence.summary.sidecars_total).toBe(941);
+    expect(structureReadInFull(r)).toBe(false);
+    expect(codesOf(r)).not.toContain("readme_mismatch");
+    // The same report with every sidecar read is eligible.
+    const full = scoped("nm000777", readInFull("nm000777"));
+    expect(structureReadInFull(full)).toBe(true);
+    expect(codesOf(full)).toContain("readme_mismatch");
+  });
+
+  test("a list of distinct values at its cap, or a README sent cut, is not read in full", () => {
+    const base = readInFull("nm000777").summary as Record<string, unknown>;
+    const capped = scoped("nm000777", {
+      summary: { ...base, channel_counts: [1, 2, 3, 4, 5, 6, 7, 8] },
+    });
+    expect(structureReadInFull(capped)).toBe(false);
+    expect(codesOf(capped)).not.toContain("readme_mismatch");
+    const rates = scoped("nm000777", {
+      summary: { ...base, sampling_rates_hz: [1, 2, 3, 4, 5, 6, 7, 8] },
+    });
+    expect(structureReadInFull(rates)).toBe(false);
+  });
+
+  test("nm000746: a CHANGES blocker about CHANGES is eligible", () => {
     const r = scoped("nm000746");
     expect(r.questions.complete_and_honest).toBe("fail");
     expect(codesOf(r)).toEqual(["changes_inconsistent"]);
     expect(mailSays(codesOf(r))[0]).toContain("request publication again");
   });
 
-  test("nm000775 and nm000777: both codes, the version history in CHANGES or the description", () => {
-    expect(codesOf(scoped("nm000775"))).toEqual(["changes_inconsistent", "readme_mismatch"]);
-    const r = scoped("nm000777");
-    // nm000777's CHANGES blocker is about dataset_description.json (its version history).
+  test("nm000775: CHANGES is eligible, its README mismatch on a sample is not", () => {
+    expect(codesOf(scoped("nm000775"))).toEqual(["changes_inconsistent"]);
+    expect(codesOf(scoped("nm000775", readInFull("nm000775")))).toEqual([
+      "changes_inconsistent",
+      "readme_mismatch",
+    ]);
+  });
+
+  test("nm000777 and nm000710: a CHANGES finding about dataset_description.json or the README names nothing", () => {
+    const r = scoped("nm000777", readInFull("nm000777"));
     expect(
       r.findings.some(
         (f) => f.code === "changes_inconsistent" && f.document === "dataset_description",
       ),
     ).toBe(true);
-    expect(codesOf(r)).toEqual(["changes_inconsistent", "readme_mismatch"]);
-  });
-
-  test("nm000710: a CHANGES finding filed against the README does not count, its description one does", () => {
-    const r = scoped("nm000710");
-    const about = r.findings
-      .filter((f) => f.code === "changes_inconsistent")
+    expect(codesOf(r)).toEqual(["readme_mismatch"]);
+    const about = scoped("nm000710")
+      .findings.filter((f) => f.code === "changes_inconsistent")
       .map((f) => f.document);
     expect(about).toEqual(["readme", "dataset_description"]);
-    expect(codesOf(r)).toContain("changes_inconsistent");
-    // Without its description finding, the README one alone names nothing.
-    const body = structuredClone(reviewScope.reviews.nm000710.report);
-    body.findings = body.findings.filter(
-      (f) => !(f.code === "changes_inconsistent" && f.document === "dataset_description"),
-    );
-    expect(codesOf(parsePublicationReviewReport(body))).not.toContain("changes_inconsistent");
+    expect(codesOf(scoped("nm000710"))).not.toContain("changes_inconsistent");
   });
 
-  test("the mail copy names the document and asks for an update, each with its docs anchor", () => {
+  test("the mail copy says what is checked and asks for an update, each with its docs anchor", () => {
+    expect(AUTO_DENY_CODE_COPY.readme_mismatch.statement).toBe(
+      "The README disagrees with what NEMAR counted from the dataset's files (participants, sessions, recordings, data types, formats, channel counts or sampling rates).",
+    );
+    expect(AUTO_DENY_CODE_COPY.changes_inconsistent.statement).not.toContain("dataset_description");
     for (const [code, slug, doc] of [
       ["changes_inconsistent", "changes-inconsistent", "CHANGES"],
       ["readme_mismatch", "readme-mismatch", "README"],
@@ -1015,61 +1073,118 @@ describe("CHANGES and README mismatches deny, each only about its own document",
   });
 });
 
-describe("an incomplete ethics statement is a recommendation, never a fail", () => {
-  test("alone on its question, the question passes and the review is not a fail", () => {
-    for (const severity of ["blocker", "concern", "note"] as const) {
-      for (const answer of ["fail", "unknown"] as const) {
-        const r = report({
-          questions: { ...PASSED, meets_standards: answer },
-          findings: [
-            { ...blocker("meets_standards", "ethics_statement_inadequate", "readme"), severity },
-          ],
-        });
-        expect({ severity, answer, q: r.questions.meets_standards }).toEqual({
-          severity,
-          answer,
-          q: "pass",
-        });
-        expect(r.findings[0]?.severity).toBe("note");
-        expect(verdictOf(reportReasons(r))).toBe("pass");
-        expect(autoDenyEligibility(input({ report: r }))).toEqual({
-          eligible: false,
-          why: "not_fail",
-        });
-      }
+describe("an incomplete ethics statement is a recommendation only where a statement exists", () => {
+  const ethics = (severity: "blocker" | "concern" | "note", question = "meets_standards") => ({
+    ...blocker(question, "ethics_statement_inadequate", "readme"),
+    severity,
+  });
+
+  test("the platform's fact: present, absent, or unknown when a document could not be read", () => {
+    const fact = (over: Record<string, unknown>) => ethicsStatementFact(report({}, over).evidence);
+    expect(fact({})).toBe("present");
+    expect(fact({ minimums: "failed", minimum_failures: ["ethics_statement_missing"] })).toBe(
+      "absent",
+    );
+    for (const readme of ["withheld_annexed", "withheld_unreadable", "withheld_not_utf8"]) {
+      expect(fact({ documents: { ...ALL_SENT_DOCUMENTS, readme } })).toBe("unknown");
+    }
+    for (const f of ["description_missing", "description_not_json", "description_not_object"]) {
+      expect(fact({ minimums: "failed", minimum_failures: [f] })).toBe("unknown");
     }
   });
 
-  test("a blocker on a passed question is not one (it never lowers the answer)", () => {
-    const r = report({
-      findings: [blocker("meets_standards", "ethics_statement_inadequate", "dataset_description")],
-    });
-    expect(r.questions.meets_standards).toBe("pass");
+  test("alone on a question the model answered unknown, it passes, at note, and never denies", () => {
+    for (const severity of ["blocker", "concern", "note"] as const) {
+      const r = report({
+        questions: { ...PASSED, meets_standards: "unknown" },
+        findings: [ethics(severity)],
+      });
+      expect({ severity, q: r.questions.meets_standards }).toEqual({ severity, q: "pass" });
+      expect(r.findings[0]?.severity).toBe("note");
+      expect(r.findings[0]?.code).toBe("ethics_statement_inadequate");
+      expect(verdictOf(reportReasons(r))).toBe("pass");
+    }
   });
 
-  test("another blocker keeps the model's answer; a concern makes it unknown", () => {
+  test("a model that answered fail with only the recommendation filed is unknown, for a person", () => {
+    const r = report({
+      questions: { ...PASSED, meets_standards: "fail" },
+      findings: [ethics("blocker")],
+    });
+    expect(r.questions.meets_standards).toBe("unknown");
+    expect(autoDenyEligibility(input({ report: r }))).toEqual({
+      eligible: false,
+      why: "not_fail",
+    });
+  });
+
+  test("beside any other finding it passes nothing: a blocker keeps the fail, anything else is unknown", () => {
     const withBlocker = report({
       questions: { ...PASSED, meets_standards: "fail" },
       findings: [
-        blocker("meets_standards", "ethics_statement_inadequate", "readme"),
+        ethics("blocker"),
         blocker("meets_standards", "source_license_conflict", "readme"),
       ],
     });
     expect(withBlocker.questions.meets_standards).toBe("fail");
-    const withConcern = report({
-      questions: { ...PASSED, meets_standards: "fail" },
-      findings: [
-        blocker("meets_standards", "ethics_statement_inadequate", "readme"),
-        { ...blocker("meets_standards", "provenance_unclear", "readme"), severity: "concern" },
-      ],
-    });
-    expect(withConcern.questions.meets_standards).toBe("unknown");
+    for (const severity of ["concern", "note"] as const) {
+      const r = report({
+        questions: { ...PASSED, meets_standards: "unknown" },
+        findings: [
+          ethics("note"),
+          { ...blocker("meets_standards", "provenance_unclear", "readme"), severity },
+        ],
+      });
+      expect({ severity, q: r.questions.meets_standards }).toEqual({ severity, q: "unknown" });
+    }
+  });
+
+  test("a blocker of it on a passed question lowers nothing", () => {
+    const r = report({ findings: [ethics("blocker")] });
+    expect(r.questions.meets_standards).toBe("pass");
+  });
+
+  test("where the fact says no statement exists, it is ethics_statement_missing, a finding that may deny", () => {
+    const r = report(
+      { questions: { ...PASSED, meets_standards: "fail" }, findings: [ethics("blocker")] },
+      { minimums: "failed", minimum_failures: ["ethics_statement_missing"] },
+    );
+    expect(r.findings[0]).toMatchObject({ code: "ethics_statement_missing", severity: "blocker" });
+    expect(r.questions.meets_standards).toBe("fail");
+    expect(eligibleCodesOf(r).codes).toEqual(["ethics_statement_missing"]);
+    // Unknown (the README could not be read) is not a recommendation either.
+    const unread = report(
+      { questions: { ...PASSED, meets_standards: "fail" }, findings: [ethics("blocker")] },
+      { documents: { ...ALL_SENT_DOCUMENTS, readme: "withheld_annexed" } },
+    );
+    expect(unread.findings[0]?.code).toBe("ethics_statement_missing");
   });
 
   test("ethics_statement_missing stays a finding that fails and may deny", () => {
     const r = failing("ethics_statement_missing", "blocker", "meets_standards");
     expect(r.questions.meets_standards).toBe("fail");
     expect(eligibleCodesOf(r).codes).toEqual(["ethics_statement_missing"]);
+  });
+
+  test("outside the cap: eight other findings and the recommendation are all kept, once", () => {
+    const eight = Array.from({ length: MAX_PUBLICATION_FINDINGS }, () =>
+      blocker("complete_and_honest", "other", null),
+    );
+    const r = report({
+      questions: { ...PASSED, complete_and_honest: "fail" },
+      findings: [...eight, ethics("concern")],
+    });
+    expect(r.findings).toHaveLength(MAX_PUBLICATION_FINDINGS + 1);
+    expect(r.findings.filter((f) => f.code === "ethics_statement_inadequate")).toHaveLength(1);
+    // Nine others are still refused, and a second copy of the recommendation is dropped.
+    expect(() =>
+      report({
+        questions: { ...PASSED, complete_and_honest: "fail" },
+        findings: [...eight, blocker("complete_and_honest", "other", null)],
+      }),
+    ).toThrow();
+    const twice = report({ findings: [ethics("note"), ethics("note")] });
+    expect(twice.findings).toHaveLength(1);
   });
 
   test("a parsed report parses to itself", () => {
@@ -1079,16 +1194,16 @@ describe("an incomplete ethics statement is a recommendation, never a fail", () 
     }
   });
 
-  test("nm000986: its ethics blocker no longer fails meets_standards (prompt version 3 report)", () => {
-    const r = scoped("nm000986");
+  test("nm000986: its model failed meets_standards on the recommendation alone, so a person reads it", () => {
     expect(reviewScope.reviews.nm000986.report.questions.meets_standards).toBe("fail");
-    expect(r.questions.meets_standards).toBe("pass");
-    // Its README finding still fails the other question.
+    const r = scoped("nm000986");
+    expect(ethicsStatementFact(r.evidence)).toBe("present");
+    expect(r.questions.meets_standards).toBe("unknown");
     expect(r.questions.complete_and_honest).toBe("fail");
   });
 
-  test("nm000440: beside a concern the question is unknown; nm000441: beside a blocker it fails", () => {
-    expect(scoped("nm000440").questions.meets_standards).toBe("unknown");
+  test("nm001008: unknown beside a concern stays unknown; nm000441: beside a blocker it fails", () => {
+    expect(scoped("nm001008").questions.meets_standards).toBe("unknown");
     expect(scoped("nm000441").questions.meets_standards).toBe("fail");
   });
 });

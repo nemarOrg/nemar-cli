@@ -46,6 +46,7 @@ import {
   type RecordedEffort,
   type ReviewFacts,
   type ReviewerModel,
+  ethicsStatementFact,
   isRecommendationCode,
   parsePublicationReviewReport,
 } from "../../shared/publication-review";
@@ -358,6 +359,8 @@ export function assemblePublicationReport(
   let pastTheCap: unknown[] = [];
   if (Array.isArray(m.findings)) {
     const all = m.findings.map(unwrapDocument);
+    const outside = ethicsStatementFact(facts) === "present";
+    const isOutside = (f: unknown) => outside && isRecommendationCode(asRecord(f)?.code);
     // Only a boolean is lifted: a missing or odd value is still the parser's to refuse.
     if (
       typeof steering === "boolean" &&
@@ -371,8 +374,7 @@ export function assemblePublicationReport(
       for (const f of all) {
         const r = asRecord(f);
         // A recommendation never stands against a question (the parser files it at `note`).
-        const question =
-          r?.severity === "blocker" && !isRecommendationCode(r.code) ? r.question : undefined;
+        const question = r?.severity === "blocker" && !isOutside(r) ? r.question : undefined;
         if (
           typeof question === "string" &&
           (QUESTIONS as readonly string[]).includes(question) &&
@@ -383,8 +385,18 @@ export function assemblePublicationReport(
       }
       questions = lowered;
     }
-    const ordered = [...all.filter(isPriorityFinding), ...all.filter((f) => !isPriorityFinding(f))];
-    findings = ordered.slice(0, MAX_PUBLICATION_FINDINGS);
+    // A recommendation rides outside the cap, the first of each code, so a cut never drops it
+    // (ADR 0139, amendment of 2026-11-28). Only where the platform's fact says an ethics statement
+    // exists: elsewhere the parser files it as `ethics_statement_missing`, an ordinary finding.
+    const recommendations = all.filter(
+      (f, i) => isOutside(f) && all.findIndex((g) => asRecord(g)?.code === asRecord(f)?.code) === i,
+    );
+    const capped = all.filter((f) => !isOutside(f));
+    const ordered = [
+      ...capped.filter(isPriorityFinding),
+      ...capped.filter((f) => !isPriorityFinding(f)),
+    ];
+    findings = [...ordered.slice(0, MAX_PUBLICATION_FINDINGS), ...recommendations];
     // Every finding the model returned is validated, not only the ones kept: one that is invalid
     // refuses the whole output, as it would inside the first eight, instead of being dropped by the
     // cut. The parser's own rules do the checking (it has no entry point for a single finding), a

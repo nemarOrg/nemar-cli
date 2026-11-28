@@ -638,6 +638,14 @@ describe("the output schema and the assembled report", () => {
       facts(),
     );
     expect(other.questions.meets_standards).toBe("unknown");
+    // Outside the cap: with more than the cap of other findings, the recommendation is kept.
+    const many = Array.from({ length: MAX_PUBLICATION_FINDINGS + 3 }, () => finding());
+    const kept = assemblePublicationReport(
+      output({ findings: [...many, ethics, ethics] }),
+      facts(),
+    );
+    expect(kept.findings).toHaveLength(MAX_PUBLICATION_FINDINGS + 1);
+    expect(kept.findings.filter((f) => f.code === "ethics_statement_inadequate")).toHaveLength(1);
   });
 
   test("a finding about no document is the schema's none, and the report's null", () => {
