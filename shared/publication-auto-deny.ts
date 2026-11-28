@@ -30,6 +30,12 @@
  * the platform found no `License` field; a missing LICENSE file beside a License field is not "no
  * license". README codes are said only of the README and only where the evidence supports them
  * ({@link eligibleCodeOfFinding}). `steering_attempt` is eligible only from a blocker finding.
+ *
+ * **Documents that disagree** (the owner's ruling of 2026-11-28, ADR 0139 as amended that day).
+ * `changes_inconsistent` and `readme_mismatch` deny under the same rules as every other code, and
+ * each only about the document its sentence names: `changes_inconsistent` about CHANGES or
+ * `dataset_description.json` (the version history), `readme_mismatch` about the README. The mail
+ * asks the depositor to update the document and request again.
  */
 
 import {
@@ -116,6 +122,8 @@ export const AUTO_DENY_FINDING_CODES = [
   "license_missing",
   "license_inconsistent",
   "name_not_descriptive",
+  "changes_inconsistent",
+  "readme_mismatch",
 ] as const satisfies readonly PublicationFindingCode[];
 export type AutoDenyFindingCode = (typeof AUTO_DENY_FINDING_CODES)[number];
 
@@ -243,7 +251,9 @@ export interface EligibilityContext {
  * `description_incomplete` finding about the README only when the evidence records no README
  * (`documents.readme` is `absent`), named as `readme_missing_or_stub`, since the platform has no
  * fact for a README that exists but says too little; about `dataset_description.json` it is itself;
- * about any other document, or none, it is not eligible.
+ * about any other document, or none, it is not eligible. A `changes_inconsistent` finding is eligible
+ * only about CHANGES or `dataset_description.json`, and a `readme_mismatch` finding only about the
+ * README: the mail names that document, and would misdirect the depositor about any other.
  */
 export function eligibleCodeOfFinding(
   f: PublicationReviewReport["findings"][number],
@@ -253,6 +263,10 @@ export function eligibleCodeOfFinding(
   if (f.code === "readme_missing_or_stub") {
     return f.document === "readme" || f.document === null ? f.code : null;
   }
+  if (f.code === "changes_inconsistent") {
+    return f.document === "changes" || f.document === "dataset_description" ? f.code : null;
+  }
+  if (f.code === "readme_mismatch") return f.document === "readme" ? f.code : null;
   if (f.code !== "description_incomplete") return f.code;
   if (f.document === "dataset_description") return "description_incomplete";
   if (f.document === "readme" && report.evidence.documents.readme === "absent") {
@@ -529,6 +543,22 @@ export const AUTO_DENY_CODE_COPY: Record<AutoDenyCode, AutoDenyCopy> = {
     remedy:
       "Give the dataset a Name that says what it holds, for example the task, the modality and the population.",
     anchor: anchor("name-not-descriptive"),
+  },
+  changes_inconsistent: {
+    statement:
+      "The version history in CHANGES or dataset_description.json disagrees with this release or with the dataset's other documents.",
+    read: "CHANGES and dataset_description.json at the requested commit, and the README.",
+    remedy:
+      "Please update CHANGES, and the Version in dataset_description.json, so the history describes this dataset and this release, and request publication again.",
+    anchor: anchor("changes-inconsistent"),
+  },
+  readme_mismatch: {
+    statement:
+      "The README describes the dataset differently from what it holds (its participants, sessions, recordings, data types or formats).",
+    read: `${READ_README} The dataset's structure as NEMAR counted it.`,
+    remedy:
+      "Please update the README so it matches the files in the dataset, and request publication again.",
+    anchor: anchor("readme-mismatch"),
   },
   name_differs_from_upstream: {
     statement: "The dataset's Name is not the title of the upstream dataset it was derived from.",

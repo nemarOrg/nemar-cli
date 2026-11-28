@@ -35,6 +35,7 @@ import {
   AUTO_DENY_CODES,
   AUTO_DENY_CODE_COPY,
   AUTO_DENY_DEFAULT_DAILY_CAP,
+  AUTO_DENY_DOCS_URL,
   AUTO_DENY_FINDING_CODES,
   AUTO_DENY_REASON_CODES,
   AUTO_DENY_STATES,
@@ -62,11 +63,13 @@ import {
   REASON_CODES,
   REVIEW_INPUTS,
   answersOf,
+  isRecommendationCode,
   parsePublicationReviewReport,
   previousDenialReasonsOf,
   reportReasons,
   verdictOf,
 } from "../shared/publication-review";
+import reviewScope from "./fixtures/auto-deny-shadow/review-scope-2026-11-28.json";
 import shadowRun from "./fixtures/auto-deny-shadow/shadow-2026-11-28.json";
 
 const ABSENT_INPUTS = Object.fromEntries(REVIEW_INPUTS.map((i) => [i, "absent"]));
@@ -190,7 +193,7 @@ describe("the mode and the cap", () => {
 });
 
 describe("what may deny", () => {
-  test("exactly the seven metadata finding codes, and steering", () => {
+  test("exactly the nine metadata finding codes, and steering", () => {
     expect([...AUTO_DENY_FINDING_CODES]).toEqual([
       "readme_missing_or_stub",
       "description_incomplete",
@@ -199,6 +202,9 @@ describe("what may deny", () => {
       "license_missing",
       "license_inconsistent",
       "name_not_descriptive",
+      // The owner's ruling of 2026-11-28 (ADR 0139, amended that day).
+      "changes_inconsistent",
+      "readme_mismatch",
     ]);
     expect([...AUTO_DENY_CODES]).toEqual([
       ...AUTO_DENY_FINDING_CODES,
@@ -232,15 +238,17 @@ describe("what may deny", () => {
       const r =
         code === "description_incomplete"
           ? failingAbout(code, "dataset_description")
-          : code === "license_missing"
-            ? report(
-                {
-                  questions: { ...PASSED, authors_and_license: "fail" },
-                  findings: [blocker("authors_and_license", code, "dataset_description")],
-                },
-                { license_field: false },
-              )
-            : failing(code);
+          : code === "changes_inconsistent"
+            ? failingAbout(code, "changes")
+            : code === "license_missing"
+              ? report(
+                  {
+                    questions: { ...PASSED, authors_and_license: "fail" },
+                    findings: [blocker("authors_and_license", code, "dataset_description")],
+                  },
+                  { license_field: false },
+                )
+              : failing(code);
       expect({ code, e: autoDenyEligibility(input({ report: r })) }).toEqual({
         code,
         e: { eligible: true, codes: [code], reasons: ["question_failed"] },
@@ -258,9 +266,13 @@ describe("what may deny", () => {
     expect(others).toContain("provenance_unclear");
     expect(others).toContain("source_license_conflict");
     for (const code of others) {
-      expect(autoDenyEligibility(input({ report: failing(code) }))).toEqual({
-        eligible: false,
-        why: "no_eligible_reason",
+      // A recommendation never fails its question at all (ADR 0139, amended 2026-11-28).
+      expect({ code, e: autoDenyEligibility(input({ report: failing(code) })) }).toEqual({
+        code,
+        e: {
+          eligible: false,
+          why: isRecommendationCode(code) ? "not_fail" : "no_eligible_reason",
+        },
       });
     }
   });
@@ -901,5 +913,182 @@ describe("the stored codes of an agreement (migration 0164)", () => {
     expect(autoDenyCodeLine("readme_missing_or_stub")).toBe(
       `readme_missing_or_stub: ${AUTO_DENY_CODE_COPY.readme_missing_or_stub.statement}`,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The owner's ruling of 2026-11-28 (ADR 0139, amended that day): documents that disagree deny,
+// and an incomplete ethics statement is a recommendation
+// ---------------------------------------------------------------------------------------------
+
+type ScopeId = keyof typeof reviewScope.reviews;
+
+/** A production first run read on 2026-11-28, parsed by the production parser. */
+function scoped(id: ScopeId): PublicationReviewReport {
+  return parsePublicationReviewReport(structuredClone(reviewScope.reviews[id].report));
+}
+
+describe("CHANGES and README mismatches deny, each only about its own document", () => {
+  const cases: [string, string | null, boolean][] = [
+    ["changes_inconsistent", "changes", true],
+    ["changes_inconsistent", "dataset_description", true],
+    ["changes_inconsistent", "readme", false],
+    ["changes_inconsistent", "license", false],
+    ["changes_inconsistent", "participants_json", false],
+    ["changes_inconsistent", null, false],
+    ["readme_mismatch", "readme", true],
+    ["readme_mismatch", "changes", false],
+    ["readme_mismatch", "dataset_description", false],
+    ["readme_mismatch", null, false],
+  ];
+  for (const [code, document, eligible] of cases) {
+    test(`${code} about ${document ?? "no document"} is ${eligible ? "" : "not "}eligible`, () => {
+      expect(autoDenyEligibility(input({ report: failingAbout(code, document) }))).toEqual(
+        eligible
+          ? { eligible: true, codes: [code], reasons: ["question_failed"] }
+          : { eligible: false, why: "no_eligible_reason" },
+      );
+    });
+  }
+
+  test("only against a question the model itself failed, and only as a blocker", () => {
+    // A concern on the failed question, and a blocker on a passed one, never deny.
+    for (const code of ["changes_inconsistent", "readme_mismatch"]) {
+      const document = code === "readme_mismatch" ? "readme" : "changes";
+      const concern = report({
+        questions: { ...PASSED, complete_and_honest: "fail" },
+        findings: [{ ...blocker("complete_and_honest", code, document), severity: "concern" }],
+      });
+      expect(autoDenyEligibility(input({ report: concern }))).toEqual({
+        eligible: false,
+        why: "no_eligible_reason",
+      });
+    }
+  });
+
+  test("nm000746: a CHANGES blocker about CHANGES is eligible; README concerns are not", () => {
+    const r = scoped("nm000746");
+    expect(r.questions.complete_and_honest).toBe("fail");
+    expect(codesOf(r)).toEqual(["changes_inconsistent"]);
+    expect(mailSays(codesOf(r))[0]).toContain("request publication again");
+  });
+
+  test("nm000775 and nm000777: both codes, the version history in CHANGES or the description", () => {
+    expect(codesOf(scoped("nm000775"))).toEqual(["changes_inconsistent", "readme_mismatch"]);
+    const r = scoped("nm000777");
+    // nm000777's CHANGES blocker is about dataset_description.json (its version history).
+    expect(
+      r.findings.some(
+        (f) => f.code === "changes_inconsistent" && f.document === "dataset_description",
+      ),
+    ).toBe(true);
+    expect(codesOf(r)).toEqual(["changes_inconsistent", "readme_mismatch"]);
+  });
+
+  test("nm000710: a CHANGES finding filed against the README does not count, its description one does", () => {
+    const r = scoped("nm000710");
+    const about = r.findings
+      .filter((f) => f.code === "changes_inconsistent")
+      .map((f) => f.document);
+    expect(about).toEqual(["readme", "dataset_description"]);
+    expect(codesOf(r)).toContain("changes_inconsistent");
+    // Without its description finding, the README one alone names nothing.
+    const body = structuredClone(reviewScope.reviews.nm000710.report);
+    body.findings = body.findings.filter(
+      (f) => !(f.code === "changes_inconsistent" && f.document === "dataset_description"),
+    );
+    expect(codesOf(parsePublicationReviewReport(body))).not.toContain("changes_inconsistent");
+  });
+
+  test("the mail copy names the document and asks for an update, each with its docs anchor", () => {
+    for (const [code, slug, doc] of [
+      ["changes_inconsistent", "changes-inconsistent", "CHANGES"],
+      ["readme_mismatch", "readme-mismatch", "README"],
+    ] as const) {
+      const c = AUTO_DENY_CODE_COPY[code];
+      expect(c.statement).toContain(doc);
+      expect(c.remedy).toStartWith("Please update");
+      expect(c.remedy).toEndWith("and request publication again.");
+      expect(c.anchor).toBe(`${AUTO_DENY_DOCS_URL}#automatic-denial-${slug}`);
+      expect(AUTO_DENY_ANCHORS).toContain(`automatic-denial-${slug}`);
+    }
+  });
+});
+
+describe("an incomplete ethics statement is a recommendation, never a fail", () => {
+  test("alone on its question, the question passes and the review is not a fail", () => {
+    for (const severity of ["blocker", "concern", "note"] as const) {
+      for (const answer of ["fail", "unknown"] as const) {
+        const r = report({
+          questions: { ...PASSED, meets_standards: answer },
+          findings: [
+            { ...blocker("meets_standards", "ethics_statement_inadequate", "readme"), severity },
+          ],
+        });
+        expect({ severity, answer, q: r.questions.meets_standards }).toEqual({
+          severity,
+          answer,
+          q: "pass",
+        });
+        expect(r.findings[0]?.severity).toBe("note");
+        expect(verdictOf(reportReasons(r))).toBe("pass");
+        expect(autoDenyEligibility(input({ report: r }))).toEqual({
+          eligible: false,
+          why: "not_fail",
+        });
+      }
+    }
+  });
+
+  test("a blocker on a passed question is not one (it never lowers the answer)", () => {
+    const r = report({
+      findings: [blocker("meets_standards", "ethics_statement_inadequate", "dataset_description")],
+    });
+    expect(r.questions.meets_standards).toBe("pass");
+  });
+
+  test("another blocker keeps the model's answer; a concern makes it unknown", () => {
+    const withBlocker = report({
+      questions: { ...PASSED, meets_standards: "fail" },
+      findings: [
+        blocker("meets_standards", "ethics_statement_inadequate", "readme"),
+        blocker("meets_standards", "source_license_conflict", "readme"),
+      ],
+    });
+    expect(withBlocker.questions.meets_standards).toBe("fail");
+    const withConcern = report({
+      questions: { ...PASSED, meets_standards: "fail" },
+      findings: [
+        blocker("meets_standards", "ethics_statement_inadequate", "readme"),
+        { ...blocker("meets_standards", "provenance_unclear", "readme"), severity: "concern" },
+      ],
+    });
+    expect(withConcern.questions.meets_standards).toBe("unknown");
+  });
+
+  test("ethics_statement_missing stays a finding that fails and may deny", () => {
+    const r = failing("ethics_statement_missing", "blocker", "meets_standards");
+    expect(r.questions.meets_standards).toBe("fail");
+    expect(eligibleCodesOf(r).codes).toEqual(["ethics_statement_missing"]);
+  });
+
+  test("a parsed report parses to itself", () => {
+    for (const id of Object.keys(reviewScope.reviews) as ScopeId[]) {
+      const once = scoped(id);
+      expect(parsePublicationReviewReport(structuredClone(once))).toEqual(once);
+    }
+  });
+
+  test("nm000986: its ethics blocker no longer fails meets_standards (prompt version 3 report)", () => {
+    const r = scoped("nm000986");
+    expect(reviewScope.reviews.nm000986.report.questions.meets_standards).toBe("fail");
+    expect(r.questions.meets_standards).toBe("pass");
+    // Its README finding still fails the other question.
+    expect(r.questions.complete_and_honest).toBe("fail");
+  });
+
+  test("nm000440: beside a concern the question is unknown; nm000441: beside a blocker it fails", () => {
+    expect(scoped("nm000440").questions.meets_standards).toBe("unknown");
+    expect(scoped("nm000441").questions.meets_standards).toBe("fail");
   });
 });
