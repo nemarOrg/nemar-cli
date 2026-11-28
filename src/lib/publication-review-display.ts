@@ -22,6 +22,10 @@ import type {
   PublicationReviewSummary,
 } from "../../shared/contract/publication-review-admin.js";
 import {
+  LICENSE_EVIDENCE_CLOSED_LINE,
+  LICENSE_EVIDENCE_NEEDED,
+} from "../../shared/license-permission.js";
+import {
   DOCUMENT_LABEL,
   PUBLICATION_FINDING_LABEL,
   type PublicationReviewEvidence,
@@ -400,9 +404,11 @@ export function resubmissionNoteLines(d: PublicationReviewDetail): string[] {
 export function reviewHeaderLines(d: PublicationReviewDetail): string[] {
   const kind = d.anonymous ? chalk.yellow("ANONYMOUS RELEASE") : "named publication";
   const status =
-    d.block_reason === null || d.block_reason === undefined
-      ? plain(d.request_status)
-      : `${plain(d.request_status)} (${plain(d.block_reason)})`;
+    d.closed_outcome === LICENSE_EVIDENCE_NEEDED
+      ? chalk.yellow(LICENSE_EVIDENCE_CLOSED_LINE)
+      : d.block_reason === null || d.block_reason === undefined
+        ? plain(d.request_status)
+        : `${plain(d.request_status)} (${plain(d.block_reason)})`;
   const out = [
     `${chalk.bold(plain(d.dataset_id))}  request ${plain(String(d.request_id))}, ${status}, ${kind}`,
   ];

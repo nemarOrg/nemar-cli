@@ -83,7 +83,7 @@ Examples:
 
       const spinner = json ? null : ora("Reading the review...").start();
       try {
-        const detail = await getPublicationReview(datasetId);
+        const detail = await getPublicationReview(datasetId, { closed: true });
         spinner?.stop();
         if (json) {
           console.log(JSON.stringify(detail, null, 2));

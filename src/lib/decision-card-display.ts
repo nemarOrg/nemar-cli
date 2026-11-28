@@ -96,6 +96,11 @@ function lineageLine(which: string, l: CardLineage | null | undefined): string[]
 export function decisionCardLines(card: unknown): string[] {
   if (!readsAsCard(card)) return [];
   const out: string[] = [chalk.bold("Decision card")];
+  // A request closed for license evidence says so first (ADR 0139, decision 7, amendment of
+  // 2026-11-28).
+  if (isRecord(card.closed) && typeof card.closed.line === "string") {
+    out.push(`  ${chalk.yellow(`Request ${plain(card.closed.line)}`)}`);
+  }
 
   const next = card.next_action;
   out.push(`  Next: ${chalk.bold(plain(next.sentence))}`);
