@@ -110,6 +110,7 @@ export {
   getBlobContent,
   getFileContent,
   getMainBranchSha,
+  getRootEntries,
   getTreeAtRef,
   isContentsApiShaConflict,
 } from "./github/contents";

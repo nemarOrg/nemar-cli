@@ -130,10 +130,12 @@ export function publicationLicenseFileFor(field: unknown): string | null {
 }
 
 /**
- * A root path that is already a license file of the depositor's: `LICENSE`, `LICENCE` or `COPYING`
- * in any case, with or without an extension (`LICENSE.txt`, `license.md`). The publication adds
- * nothing beside one, so a dataset never holds two license files that could disagree.
+ * A root file name that is already a license file of the depositor's: one that starts with
+ * `licence`, `license` or `copying`, in any case, followed by its end, an extension or a separator
+ * (`-`, `_` or `.`): `LICENSE`, `license.md`, `LICENSE-CC0.txt`, `LICENSE_data`,
+ * `Licence_agreement.pdf`, `COPYING.LESSER`. The publication adds nothing beside one, so a dataset
+ * never holds two license files that could disagree. `LICENSES` or `licensed.txt` is not one.
  */
 export function isRootLicenseFile(path: string): boolean {
-  return /^(?:licen[cs]e|copying)(?:\.[A-Za-z0-9]+)?$/i.test(path);
+  return !path.includes("/") && /^(?:licen[cs]e|copying)(?:$|[-_.])/i.test(path);
 }

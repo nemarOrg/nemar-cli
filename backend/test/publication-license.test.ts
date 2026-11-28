@@ -64,6 +64,15 @@ interface GitHubStandIn {
   puts: Put[];
   /** Every request, method and path, in order. */
   log: string[];
+  /** Mark the root listing truncated, as GitHub does for a root too large to list. */
+  truncated: { root: boolean };
+  /**
+   * Failures to answer with, first match wins: `where` is `root` (the commit or tree read) or `put`;
+   * `lose` commits the PUT and then answers 502, as a response lost on the way back.
+   */
+  failures: Array<{ where: "root" | "put"; status: number; body?: string; lose?: boolean }>;
+  /** How many PUTs created or replaced a file (commits). */
+  commits: { n: number };
   stop(): void;
 }
 
@@ -72,6 +81,15 @@ function startGitHubStandIn(): GitHubStandIn {
   const pushedLater = new Map<string, string>();
   const puts: Put[] = [];
   const log: string[] = [];
+  const truncated = { root: false };
+  const failures: GitHubStandIn["failures"] = [];
+  const commits = { n: 0 };
+  const fail = (where: "root" | "put") => {
+    const f = failures.find((x) => x.where === where);
+    return f && !f.lose
+      ? new Response(f.body ?? "fail", { status: f.status, headers: { "Retry-After": "0" } })
+      : null;
+  };
   const shaOf = (path: string) => createHash("sha1").update(path).digest("hex");
   const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
   const prefix = `/repos/nemarDatasets/${DATASET}`;
@@ -82,6 +100,10 @@ function startGitHubStandIn(): GitHubStandIn {
       log.push(`${req.method} ${url.pathname}`);
       if (!url.pathname.startsWith(prefix)) return new Response("not found", { status: 404 });
       const rest = url.pathname.slice(prefix.length);
+      if (req.method === "GET" && (rest === "/commits/main" || rest.startsWith("/git/trees/"))) {
+        const failed = fail("root");
+        if (failed) return failed;
+      }
       if (req.method === "GET" && rest === "/commits/main") {
         return Response.json({ sha: "c".repeat(40), commit: { tree: { sha: "t".repeat(40) } } });
       }
@@ -93,7 +115,7 @@ function startGitHubStandIn(): GitHubStandIn {
             type: "blob",
             sha: shaOf(path),
           })),
-          truncated: false,
+          truncated: truncated.root,
         });
       }
       if (req.method === "GET" && rest.startsWith("/git/blobs/")) {
@@ -111,6 +133,8 @@ function startGitHubStandIn(): GitHubStandIn {
             : Response.json({ sha: shaOf(path) });
         }
         if (req.method === "PUT") {
+          const failed = fail("put");
+          if (failed) return failed;
           const body = (await req.json()) as {
             content: string;
             message: string;
@@ -128,6 +152,10 @@ function startGitHubStandIn(): GitHubStandIn {
           }
           files.set(path, content);
           pushedLater.delete(path);
+          commits.n++;
+          if (failures.some((f) => f.where === "put" && f.lose)) {
+            return new Response("bad gateway", { status: 502 });
+          }
           return Response.json({ content: { path } }, { status: held === undefined ? 201 : 200 });
         }
       }
@@ -140,6 +168,9 @@ function startGitHubStandIn(): GitHubStandIn {
     pushedLater,
     puts,
     log,
+    truncated,
+    failures,
+    commits,
     stop: () => server.stop(true),
   };
 }
@@ -191,6 +222,9 @@ beforeEach(() => {
   github.pushedLater.clear();
   github.puts.length = 0;
   github.log.length = 0;
+  github.truncated.root = false;
+  github.failures.length = 0;
+  github.commits.n = 0;
 });
 
 afterEach(() => {
@@ -255,11 +289,22 @@ describe("the official texts and the file", () => {
   });
 
   test("a root license file of any spelling counts as the depositor's", () => {
-    for (const p of ["LICENSE", "license", "LICENSE.txt", "LICENCE.md", "COPYING"]) {
-      expect(isRootLicenseFile(p)).toBe(true);
+    for (const p of [
+      "LICENSE",
+      "license",
+      "license.md",
+      "LICENSE.txt",
+      "LICENCE.md",
+      "LICENSE-CC0.txt",
+      "LICENSE_data",
+      "Licence_agreement.pdf",
+      "COPYING",
+      "COPYING.LESSER",
+    ]) {
+      expect([p, isRootLicenseFile(p)]).toEqual([p, true]);
     }
-    for (const p of ["README", "LICENSES", "my-license.txt", "LICENSE.tar.gz"]) {
-      expect(isRootLicenseFile(p)).toBe(false);
+    for (const p of ["README", "LICENSES", "licensed.txt", "my-license.txt", "sub/LICENSE"]) {
+      expect([p, isRootLicenseFile(p)]).toEqual([p, false]);
     }
   });
 });
@@ -283,7 +328,16 @@ describe("addPublicationLicense", () => {
   });
 
   test("never replaces a LICENSE the depositor wrote, in any spelling", async () => {
-    for (const name of ["LICENSE", "LICENSE.txt", "licence"]) {
+    for (const name of [
+      "LICENSE",
+      "LICENSE.txt",
+      "licence",
+      "license.md",
+      "LICENSE-CC0.txt",
+      "LICENSE_data",
+      "Licence_agreement.pdf",
+      "COPYING.LESSER",
+    ]) {
       github.files.clear();
       github.files.set("dataset_description.json", description("CC0"));
       github.files.set(name, "My own words.\n");
@@ -317,11 +371,55 @@ describe("addPublicationLicense", () => {
 
   test("no License field, or no readable description, gets nothing", async () => {
     github.files.set("dataset_description.json", description(undefined));
-    expect(await addPublicationLicense(DATASET, PAT)).toEqual({ outcome: "no_field" });
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({
+      outcome: "no_field",
+      reason: "no_license",
+    });
     github.files.set("dataset_description.json", "{ not json");
-    expect(await addPublicationLicense(DATASET, PAT)).toEqual({ outcome: "no_field" });
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({
+      outcome: "no_field",
+      reason: "description_invalid",
+    });
     github.files.clear();
-    expect(await addPublicationLicense(DATASET, PAT)).toEqual({ outcome: "no_field" });
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({
+      outcome: "no_field",
+      reason: "description_missing",
+    });
+    expect(github.puts).toEqual([]);
+  });
+});
+
+describe("addPublicationLicense: the root, a BOM, and GitHub's refusals", () => {
+  test("a BOM-prefixed description parses", async () => {
+    github.files.set("dataset_description.json", `\uFEFF${description("CC0")}`);
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({
+      outcome: "added",
+      spdx: "CC0-1.0",
+    });
+  });
+
+  test("the root is listed without recursion, and a truncated root listing writes nothing", async () => {
+    github.files.set("dataset_description.json", description("CC0"));
+    github.truncated.root = true;
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({ outcome: "root_unlisted" });
+    expect(github.puts).toEqual([]);
+    expect(github.log.some((l) => l.includes("recursive"))).toBe(false);
+  });
+
+  test("a 422 that is not the sha message throws, and nothing counts as written", async () => {
+    github.files.set("dataset_description.json", description("CC0"));
+    github.failures.push({ where: "put", status: 422, body: '{"message":"Invalid request."}' });
+    await expect(addPublicationLicense(DATASET, PAT)).rejects.toThrow("GitHub API error 422");
+    expect(github.commits.n).toBe(0);
+  });
+
+  test("a LICENSE byte for byte the generated one is an earlier write, not the depositor's", async () => {
+    github.files.set("dataset_description.json", description("CC0"));
+    github.files.set("LICENSE", publicationLicenseFile("CC0-1.0") as string);
+    expect(await addPublicationLicense(DATASET, PAT)).toEqual({
+      outcome: "added_earlier",
+      spdx: "CC0-1.0",
+    });
     expect(github.puts).toEqual([]);
   });
 });
@@ -403,6 +501,7 @@ describe("the add_license step of an approval", () => {
     expect(audit[0]?.resource_id).toBe(DATASET);
     expect(JSON.parse(audit[0]?.details as string)).toEqual({
       request_id: id,
+      outcome: "added",
       spdx: "CC-BY-NC-4.0",
     });
   });
@@ -420,6 +519,74 @@ describe("the add_license step of an approval", () => {
         .query("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'publication_license_added'")
         .get(),
     ).toEqual({ n: 0 });
+  });
+
+  const auditRows = (action: string) =>
+    db.query("SELECT details FROM audit_log WHERE action = ?").all(action) as Array<{
+      details: string;
+    }>;
+
+  for (const [label, where, status, body] of [
+    ["a 5xx on the root read", "root", 503, "unavailable"],
+    ["a 403 on the root read", "root", 403, '{"message":"Resource not accessible by integration"}'],
+    ["a 429 on the root read", "root", 429, "slow down"],
+    ["a 5xx on the PUT", "put", 502, "bad gateway"],
+    ["a 403 on the PUT", "put", 403, '{"message":"Resource not accessible by integration"}'],
+    ["a 429 on the PUT", "put", 429, "slow down"],
+  ] as const) {
+    test(`${label} fails the step; a retry adds exactly one commit`, async () => {
+      github.files.set("dataset_description.json", description("CC-BY-4.0"));
+      const id = seedResumed("add_license");
+      github.failures.push({ where, status, body });
+      const failed = await approve();
+      expect(failed.status).toBe(500);
+      expect(((await failed.json()) as { step: string }).step).toBe("add_license");
+      expect(stepsOf(id)).not.toContain("add_license");
+      expect(github.files.has("LICENSE")).toBe(false);
+      github.failures.length = 0;
+      await approve();
+      expect(stepsOf(id)).toContain("add_license");
+      expect(github.commits.n).toBe(1);
+      expect(github.files.get("LICENSE")).toBe(publicationLicenseFile("CC-BY-4.0") as string);
+      expect(auditRows("publication_license_added")).toHaveLength(1);
+    });
+  }
+
+  test("a PUT whose answer was lost: the retry finds the file and writes the audit row it missed", async () => {
+    github.files.set("dataset_description.json", description("CC-BY-4.0"));
+    const id = seedResumed("add_license");
+    github.failures.push({ where: "put", status: 502, lose: true });
+    expect((await approve()).status).toBe(500);
+    expect(stepsOf(id)).not.toContain("add_license");
+    expect(github.commits.n).toBe(1);
+    expect(auditRows("publication_license_added")).toHaveLength(0);
+    github.failures.length = 0;
+    await approve();
+    expect(stepsOf(id)).toContain("add_license");
+    // No second write, and the row is written once.
+    expect(github.commits.n).toBe(1);
+    const rows = auditRows("publication_license_added");
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]?.details as string)).toEqual({
+      request_id: id,
+      outcome: "added_earlier",
+      spdx: "CC-BY-4.0",
+    });
+  });
+
+  test("an invalid description is logged and recorded as no_field", async () => {
+    github.files.set("dataset_description.json", "{ not json");
+    const id = seedResumed("add_license");
+    await approve();
+    expect(stepsOf(id)).toContain("add_license");
+    expect(github.puts).toEqual([]);
+    const rows = auditRows("publication_license_skipped");
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]?.details as string)).toEqual({
+      request_id: id,
+      outcome: "no_field",
+      reason: "description_invalid",
+    });
   });
 
   test("a run resumed after its tag was made adds nothing", async () => {

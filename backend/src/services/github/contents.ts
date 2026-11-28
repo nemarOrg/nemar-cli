@@ -314,6 +314,48 @@ export async function getTreeAtRef(
 }
 
 /**
+ * The ROOT of `ref`'s tree, listed without `recursive`, so a large repository's truncated recursive
+ * listing can never hide a root file. `truncated` is GitHub's own flag for this one listing (a root
+ * of tens of thousands of entries); a caller that must see every root file treats it as unread.
+ * Blobs only (a symlink is a blob of mode 120000).
+ */
+export async function getRootEntries(
+  repo: string,
+  ref: string,
+  pat: string,
+): Promise<{ entries: TreeEntry[]; truncated: boolean }> {
+  const headers = {
+    Authorization: `Bearer ${pat}`,
+    Accept: "application/vnd.github.v3+json",
+    "User-Agent": "NEMAR-API",
+  };
+  const refResponse = await githubFetchWithRetry(
+    `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/commits/${ref}`,
+    { headers },
+    { retryOn404: true },
+  );
+  if (!refResponse.ok) {
+    throw new HttpError(
+      `Failed to resolve ref '${ref}': HTTP ${refResponse.status}`,
+      refResponse.status,
+    );
+  }
+  const commit = await refResponse.json<{ commit: { tree: { sha: string } } }>();
+  const treeResponse = await githubFetchWithRetry(
+    `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/git/trees/${commit.commit.tree.sha}`,
+    { headers },
+  );
+  if (!treeResponse.ok) {
+    throw new HttpError(`Failed to get tree: HTTP ${treeResponse.status}`, treeResponse.status);
+  }
+  const tree = await treeResponse.json<{ tree: TreeEntry[]; truncated?: boolean }>();
+  return {
+    entries: tree.tree.filter((e) => e.type === "blob"),
+    truncated: tree.truncated === true,
+  };
+}
+
+/**
  * Get the content of a blob by SHA. Returns the decoded text content.
  * Uses the blob API to get base64-encoded content.
  *

@@ -1487,20 +1487,29 @@ async function stepAddLicense(c: ApproveStepContext): Promise<RespondOutcome | u
     await startStep("add_license");
     const result = await addPublicationLicense(repoName, pat);
     console.log(`[publish] add_license for ${datasetId}: ${JSON.stringify(result)}`);
-    if (result.outcome === "added") {
-      // Recorded on its own row, like the skipped CI check: a file NEMAR wrote into a published
-      // version is said where it happened. Best effort, as the approval's own row.
+    // Recorded on its own row, like the skipped CI check: a file NEMAR wrote into a published
+    // version is said where it happened, and so is a description the step could not read. A write
+    // that landed in an earlier attempt whose answer was lost is recorded now, once. Best effort,
+    // as the approval's own row.
+    const recorded =
+      result.outcome === "added" ||
+      result.outcome === "no_field" ||
+      (result.outcome === "added_earlier" && !(await licenseAddedRecorded(c.db, datasetId)));
+    if (recorded) {
       try {
         await auditLogStatement(c.db, {
           userId: c.approver.id,
-          action: "publication_license_added",
+          action:
+            result.outcome === "no_field"
+              ? "publication_license_skipped"
+              : "publication_license_added",
           resourceType: "dataset",
           resourceId: datasetId,
-          details: JSON.stringify({ request_id: c.requestId, spdx: result.spdx }),
+          details: JSON.stringify({ request_id: c.requestId, ...result }),
         }).run();
       } catch (auditError) {
         console.error(
-          `[publish] audit write for the added LICENSE on ${datasetId} failed: ${errorMessage(auditError)}`,
+          `[publish] audit write for add_license on ${datasetId} failed: ${errorMessage(auditError)}`,
         );
       }
     }
@@ -1520,6 +1529,17 @@ async function stepAddLicense(c: ApproveStepContext): Promise<RespondOutcome | u
     );
   }
   return undefined;
+}
+
+/** Whether a `publication_license_added` row already records this dataset's LICENSE. */
+async function licenseAddedRecorded(db: D1Database, datasetId: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      "SELECT 1 AS hit FROM audit_log WHERE action = 'publication_license_added' AND resource_type = 'dataset' AND resource_id = ? LIMIT 1",
+    )
+    .bind(datasetId)
+    .first<{ hit: number }>();
+  return row !== null;
 }
 
 async function stepCreateTag(c: ApproveStepContext): Promise<RespondOutcome | undefined> {

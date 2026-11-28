@@ -16,54 +16,87 @@ import {
   publicationLicenseFile,
   publicationLicenseIdOf,
 } from "../../../shared/standard-edits/license.js";
-import { createFileIfAbsent, getBlobContent, getTreeAtRef } from "./github";
+import { createFileIfAbsent, getBlobContent, getRootEntries } from "./github";
 
 /** What the step did, in closed words; the audit row and the log line carry it. */
 export type PublicationLicenseOutcome =
   /** LICENSE was added with the official text of `spdx`. */
   | { outcome: "added"; spdx: string }
+  /**
+   * LICENSE is already there and is byte for byte the file this step writes for `spdx`: an earlier
+   * attempt's write landed and its answer was lost, so the step records it now.
+   */
+  | { outcome: "added_earlier"; spdx: string }
   /** The depositor's license file is kept as it is (`path`, the root file found). */
   | { outcome: "present"; path: string }
   /** The License field names no license NEMAR holds the official text for: nothing is added. */
   | { outcome: "no_text" }
-  /** `dataset_description.json` is missing, unreadable or has no License: nothing is added. */
-  | { outcome: "no_field" };
+  /** `dataset_description.json` is missing, not JSON, or has no License: nothing is added. */
+  | { outcome: "no_field"; reason: "description_missing" | "description_invalid" | "no_license" }
+  /**
+   * GitHub marked the root listing itself truncated, so a root license file could be unseen:
+   * nothing is written (the safe direction; the file is optional) and the step completes.
+   */
+  | { outcome: "root_unlisted" };
 
 /** The commit subject of the added file. */
 export function publicationLicenseCommitMessage(spdx: string): string {
   return `Add LICENSE (${spdx}) as declared in dataset_description.json`;
 }
 
+/** Text without a leading byte-order mark, which `JSON.parse` refuses. */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 /**
  * Add the publication's LICENSE to `repo`'s `main` when the rule says to, and say what happened.
- * Throws only when GitHub cannot be read or written; the caller fails the step then, before the
- * tag, so a resumed run tries again.
+ * Reads the root listing only (never the recursive tree, whose truncation could hide a root file).
+ * Throws when GitHub cannot be read or written (a 5xx, 403 or 429 the transport did not outlast, or
+ * a refusal that is not "a file is there"); the caller fails the step then, before the tag, so a
+ * resumed run tries again.
  */
 export async function addPublicationLicense(
   repo: string,
   pat: string,
 ): Promise<PublicationLicenseOutcome> {
-  const tree = await getTreeAtRef(repo, "main", pat);
-  const existing = tree.find((e) => !e.path.includes("/") && isRootLicenseFile(e.path));
-  if (existing) return { outcome: "present", path: existing.path };
-
-  const desc = tree.find((e) => e.path === "dataset_description.json" && e.type === "blob");
-  if (!desc) return { outcome: "no_field" };
+  const root = await getRootEntries(repo, "main", pat);
+  if (root.truncated) return { outcome: "root_unlisted" };
+  const desc = root.entries.find((e) => e.path === "dataset_description.json");
   let field: unknown;
-  try {
-    const parsed = JSON.parse(await getBlobContent(repo, desc.sha, pat)) as unknown;
-    field =
-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>).License
-        : undefined;
-  } catch (err) {
-    if (err instanceof SyntaxError) return { outcome: "no_field" };
-    throw err;
+  if (desc) {
+    try {
+      const parsed = JSON.parse(stripBom(await getBlobContent(repo, desc.sha, pat))) as unknown;
+      field =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>).License
+          : undefined;
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      return { outcome: "no_field", reason: "description_invalid" };
+    }
   }
-  if (typeof field !== "string" || field.trim() === "") return { outcome: "no_field" };
-
-  const spdx = publicationLicenseIdOf(field);
+  const spdx = typeof field === "string" ? publicationLicenseIdOf(field) : null;
   const content = spdx === null ? null : publicationLicenseFile(spdx);
+
+  const existing = root.entries.find((e) => isRootLicenseFile(e.path));
+  if (existing) {
+    // The file this step writes, found where it writes it: an earlier attempt's write that landed.
+    if (
+      spdx !== null &&
+      content !== null &&
+      existing.path === PUBLICATION_LICENSE_PATH &&
+      existing.mode !== "120000" &&
+      (await getBlobContent(repo, existing.sha, pat)) === content
+    ) {
+      return { outcome: "added_earlier", spdx };
+    }
+    return { outcome: "present", path: existing.path };
+  }
+  if (!desc) return { outcome: "no_field", reason: "description_missing" };
+  if (typeof field !== "string" || field.trim() === "") {
+    return { outcome: "no_field", reason: "no_license" };
+  }
   if (spdx === null || content === null) return { outcome: "no_text" };
 
   const written = await createFileIfAbsent(
