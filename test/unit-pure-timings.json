@@ -932,6 +932,8 @@
     "test/publish-retry-classifier.test.ts": 23,
     "test/publish-status-pending-cli.test.ts": 2504,
     "test/quality-documents-contract.unit.test.ts": 315,
+    "test/quality-inventory-contract.unit.test.ts": 400,
+    "test/quality-inventory-metrics.unit.test.ts": 30,
     "test/quality-route-contract.unit.test.ts": 44,
     "test/range-parser.unit.test.ts": 3,
     "test/rate-limit-admin-bypass.unit.test.ts": 6,
