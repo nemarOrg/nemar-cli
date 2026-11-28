@@ -59,7 +59,7 @@ its evidence (`file_fact`, `validator`, `pipeline`, `model_judged`, `curated`),
 its fixability (`author`, `curator`, `upstream`, `intrinsic`),
 a direction for a metric (`higher_better`, `lower_better`, `none`),
 a display name with its unit, display precision and definition, the exported variable it is stored as,
-its producer, its fix sentence, and the elements it needs.
+its producers, its fix sentence, and the elements it needs.
 Every surface draws from the inventory and no call site spells a name:
 the website copies it byte for byte by digest, as website ADR 0035 decision 2 copies the view vocabulary,
 and tests hold the recipes' metric names, the plugin manifests and the documentation to it.
