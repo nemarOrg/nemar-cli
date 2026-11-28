@@ -13,6 +13,14 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Changed
+
+- **Vendor neuroschema 0.7.0 (quality states and namespaces; ADR 0146).**
+  The vendored bundle now holds the quality state words, the item result, the provenance block and the `metadataQuality`, `annotationQuality` and `conformance` namespaces; neuroschema's quality vectors are vendored beside it in `shared/contract/neuroschema/quality/`, each held to its `SHA256SUMS.json`.
+  `metadata.json` documents are stamped `schema_version` 0.7.0; the live checks accept the deployed 0.6 line until the backend that serves 0.7.0 is deployed.
+
 ## 0.10.60 - 2026-11-28
 
 ### Changed
