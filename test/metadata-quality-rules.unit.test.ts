@@ -349,6 +349,15 @@ describe("the dataset rule", () => {
     expect(item(notEeg, "labels_1020")).toMatchObject({ value: "absent", with: 6, of: 6 });
   });
 
+  test("a JSON sidecar that starts with a byte order mark is read, not invalid_json", async () => {
+    const r = await check(
+      eeg(6, (s) => ({ [`${s}/eeg/${s}_task-rest_eeg.json`]: '\uFEFF{"PowerLineFrequency": 50}' })),
+    );
+    expect(item(r, "power_line_frequency")).toMatchObject({ value: "present", with: 6, of: 6 });
+    const desc = await check({ ...eeg(6), "dataset_description.json": '\uFEFF{"EthicsApprovals": ["B"]}' });
+    expect(item(desc, "ethics_approval_field").value).toBe("present");
+  });
+
   test("ethics: a listed approval is present, n/a is a placeholder, a README statement is pattern evidence", async () => {
     const desc = (v: unknown) => JSON.stringify({ Name: "x", EthicsApprovals: v });
     const field = async (v: unknown) =>

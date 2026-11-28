@@ -136,10 +136,14 @@ function textOf(input: CheckerInput, listing: ListingIndex, path: string): FileT
   return input.texts.get(path) ?? { kind: "unreadable", reason: "fetch_failed" };
 }
 
+/** A leading UTF-8 byte order mark, dropped before parsing as `parseTsv` drops it (`JSON.parse` refuses it). */
+const BOM = "\uFEFF";
+
 function loadJsonObject(text: FileText): Loaded<Record<string, unknown>> {
   if (text.kind === "unreadable") return { kind: "unknown", reason: "file_unreadable" };
+  const body = text.text.startsWith(BOM) ? text.text.slice(1) : text.text;
   try {
-    const parsed: unknown = JSON.parse(text.text);
+    const parsed: unknown = JSON.parse(body);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return { kind: "unknown", reason: "invalid_json" };
     }
