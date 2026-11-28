@@ -275,6 +275,9 @@ On 0.10.59 the 15 candidates were reviewed again: every agreed code was `readme_
 The cap counts shadow agreements too, per UTC day; a request over it waits with "Recommended: deny" for a person.
 To pause, the owner sets the mode back to `shadow` and releases.
 
+Correction (owner, 2026-11-28): "per UTC day" above is wrong.
+The cap counts automatic denials, shadow agreements and restored denials over the previous 24 hours, a rolling window (`auto_deny_at >= datetime('now', '-1 day')`), as it always has; the code is unchanged, and the CHANGELOG, the `wrangler-sccn.toml` comment, the copy and docs.nemar.org now say so.
+
 ## Amendment 2026-11-28 (owner, support ticket #280): repository licenses and papers that hold the data
 
 A depositor reported twelve datasets whose lineage did not read a license their upstream states.
@@ -352,3 +355,26 @@ Decision 7's outcomes and what a permission covers are unchanged.
   The next request does not link to it as the denial it answers (`previous_request_id`), its review is told of no previous denial, the status names no author of a denial, and `nemar dataset publish request` asks for no resubmission note.
 - **The close cannot outrun a permission.**
   The close's guarded write also requires that no permission of the dataset was recorded after the coverage was read, in the same statement, so a permission recorded in between prevents the close (it fails open).
+
+## Amendment 2026-11-28 (owner): a capped request is resumed when the limit has room
+
+Until now a request over the cap waited for a person.
+The owner rules that it no longer does by default: NEMAR denies it when the 24-hour window has room, unless a person decides first.
+
+- **Which rows.**
+  A first run recorded `capped` records the mode it was capped in (migration 0167, `auto_deny_capped_mode`).
+  Only a row capped in `on` is resumed; a row capped in `shadow` is calibration and stays with a person, and so does every row capped before the migration (its mail said a person decides).
+- **When.**
+  The publication cron tick (every 30 minutes, beside the publication-review watchdog) runs `resumeCappedDenials`, production-only like the other publication jobs and only in mode exactly `on`; in `shadow` nothing is resumed into a denial.
+  It takes capped rows oldest first (by when they were capped) and denies at most the window's free places, and at most 10 a tick (`AUTO_DENY_RESUME_BATCH`), to pace the depositors' mail.
+- **The re-check, with no model call.**
+  The confirming row is still on record, reported over the first run's input digest;
+  the request is still `requested`, named, on the reviewed commit and with fewer than two earlier automatic denials, and the review is still the one in force (not superseded, no newer screen), by the same `eligibilityOf` rule a confirmation is decided by;
+  both stored reports, read by today's rules, still agree; and every stored agreed code (`auto_deny_codes`) is among the codes they agree on.
+  If all hold, the request is denied exactly as a confirmed agreement is: the same guarded batch (the cap's claim, now from `capped`, the deny write, `auto_denied = 1`, the `auto_deny` audit row), the same mail and the stored reasons.
+  If not, the row becomes `not_eligible` with a closed word (`auto_deny_resume_why`: `not_requested`, `not_current`, `anonymous`, `earlier_auto_denials`, `review_changed`, `rules_changed`, `decided`), the card and `publish show` say why, and the next digest lists it under "Waited for the limit, not denied; a person decides".
+- **An administrator's decision wins.**
+  An approval or a denial moves the request out of `requested`, so the re-check ends the wait; a restore of a request a person denied while it was capped marks the capped review `decided` in the restore's batch, so it is never resumed.
+- **Concurrent ticks deny once.**
+  The claim is the cap's own guarded write, from `capped` and under the window's count, so two ticks cannot both take a row or the last place.
+- The capped copy says "the automatic-denial limit of N in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first".

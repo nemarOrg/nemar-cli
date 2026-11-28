@@ -13,6 +13,22 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Changed
+
+- **A capped automatic denial no longer waits for a person (owner, 2026-11-28; ADR 0139 amendment).**
+  A request whose review and confirming run agreed while the automatic-denial limit had no room is denied when the 24-hour window has room, unless a person decides first.
+  The publication cron tick (every 30 minutes, production only, only in mode `on`) takes such requests oldest first, at most 10 a tick, and checks each again without a new model call: the request still waits and is named, the review is still the one in force over the same input digest, and the stored reasons are still eligible under today's rules.
+  It then denies with the same mail, reasons and audit row as a confirmed agreement; otherwise the request is marked not eligible with the reason, and the decision card, `nemar admin dataset publish show` and the daily digest say why a person decides.
+  Approving, denying or restoring a capped request first ends the wait. A request capped in shadow mode, or before this release, is not resumed.
+  Migration 0167 adds two columns to `publication_reviews`.
+
+### Fixed
+
+- The 0.10.60 entry said automatic denial is limited to 100 "a UTC day"; the limit has always counted the previous 24 hours, a rolling window.
+  The administrators' mail, the decision card, `publish show`, the digest and the `wrangler-sccn.toml` comment now say "the automatic-denial limit of 100 in 24 hours".
+
 ## 0.10.61 - 2026-11-28
 
 ### Changed
