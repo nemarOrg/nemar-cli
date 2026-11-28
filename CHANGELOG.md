@@ -19,11 +19,12 @@ earlier releases are described only by their generated notes.
 
 - **The license lineage reads repository licenses, GitHub repositories and papers that hold the data (support ticket #280; ADR 0139 and 0142, amendments of 2026-11-28; resolver `license-lineage/7`).**
   A DataCite dataset with no rights is completed from its repository: Kaggle's license name (nm000543, CC BY 4.0), a Dataverse installation's license (Recherche Data Gouv's etalab 2.0 for nm000704 and nm000749, DANS's CC0 for nm000819), and Research Data Australia's licence for Curtin University's records (nm000926, CC-BY); a repository that states no license leaves the record as before, and one that cannot be read leaves the source `unresolved`.
-  A GitHub repository in SourceDatasets is read for the license GitHub detects (nm001046, MIT); one with none (nm001045) is `unresolved`.
-  An OSF project whose license is Other is read from the license file in its storage root when that file states one exact license (nm000714's license.txt is the CC BY-NC 4.0 legal code); anything else is `unresolved`.
+  A GitHub repository in SourceDatasets is read for the license GitHub detects, and only a data license (Creative Commons, CC0, Open Data Commons, Etalab 2.0) counts; a code license (nm001046's MIT) or none (nm001045) is `unresolved`.
+  An OSF project whose license is Other is read from the license file in its storage root when that file states one exact license and nothing more (nm000714's license.txt is the CC BY-NC 4.0 legal code); a carve-out or restriction, or anything else, is `unresolved`.
   `ODC-By v1.0` (nm001048) and the Etalab Open Licence 2.0 are recognized, the latter in the attribution class with CC BY.
-  A Zenodo journal article or a figshare journal contribution whose files are data (data extensions holding at least 90% of its bytes) is read as a dataset under its license (nm000568, nm000661, nm001028); a paper with only its PDF and figures stays a publication, and the card's note says which.
-  nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read (it was dropped as the dataset's own DOI), and a COAR access-rights entry is no longer read as a license.
+  A Zenodo journal article or a figshare journal contribution whose files are recognized data formats (recordings, `.mat`, `.nwb`, `.h5`, `.csv`, holding at least 90% of its bytes) is read as a dataset under its license (nm000568); one mostly of archives or generic formats is `unresolved`, for an administrator (nm000661's zip, nm001028's `Data.zip`); a paper with only its PDF and figures stays a publication, and the card's note says which.
+  Kaggle's database licenses with unlicensed contents are `unresolved`.
+  nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read: only a NEMAR DatasetDOI is dropped as the dataset's own, from any input. A COAR access-rights entry is no longer read as a license.
 
 ## 0.10.60 - 2026-11-28
 
