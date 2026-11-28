@@ -342,7 +342,7 @@ Decision 7's outcomes and what a permission covers are unchanged.
 - Requests that are open and were reviewed before this change are closed only when they are reviewed again; nothing sweeps them.
 - **The owner's switch.**
   `LICENSE_EVIDENCE_GATE`, exactly the word `on`, turns on the request-time refusal and the review's close together; unset or any other value turns both off, and requests go through and stay open as before.
-  It is `on` in production `[vars]` only, set by this amendment; `backend/test/license-evidence-switch-flag.test.ts` fails a change that sets it anywhere else or to another value.
+  It is `on` in production `[vars]` and in staging `[env.dev.vars]` (staging mail is fenced by `DEV_EMAIL_ALLOWLIST`), set by this amendment and its seam fix; `backend/test/license-evidence-switch-flag.test.ts` fails a change that sets it anywhere else or to another value.
   The owner pauses the flow by removing the line or changing it, and releasing; no code change is needed.
   Recording evidence and showing a request already closed are not switched.
 - **An `unresolved` co-source does not count against a permission** (`coverageSourcesOf`, `shared/license-permission.ts`, the one rule the gate, the close and the recording read).

@@ -738,6 +738,11 @@ COMPUTE_DERIVATIVES_BUCKET_NAME = "nemar-compute-derivatives-dev"
 MAIL_RETENTION_DAYS = "30"
 # Inbound screening (ADR 0113): the same hourly cap per sender address as production.
 MAIL_SENDER_HOURLY_CAP = "20"
+# License evidence before the request (ADR 0139 decision 7, amendment of 2026-11-28): on in staging
+# as in production, so the refusal and the review's close run before release. Staging mail is fenced
+# by DEV_EMAIL_ALLOWLIST (a Worker secret), so no depositor is mailed. Only the owner changes it, in a
+# reviewed change that edits backend/test/license-evidence-switch-flag.test.ts.
+LICENSE_EVIDENCE_GATE = "on"
 # Claude Platform on AWS (same values as prod [vars]; env vars do not inherit).
 # ANTHROPIC_API_KEY must be set as a dev-env secret separately:
 #   wrangler secret put ANTHROPIC_API_KEY --env dev -c backend/wrangler-sccn.toml

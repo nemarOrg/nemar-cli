@@ -2,7 +2,8 @@
  * The owner's switch for license evidence before the request, and where it is NOT set (ADR 0139,
  * decision 7, amendment of 2026-11-28).
  *
- * `LICENSE_EVIDENCE_GATE` is `on` in production `[vars]` and appears in no other table. It turns on
+ * `LICENSE_EVIDENCE_GATE` is `on` in production `[vars]` and in staging `[env.dev.vars]` and appears in
+ * no other table (staging mail is fenced by `DEV_EMAIL_ALLOWLIST`). It turns on
  * both the request-time refusal and the review's close; the owner pauses both by removing the line
  * or changing its value, in a reviewed change that edits this test. A line added anywhere else would
  * refuse or close depositors' requests somewhere nobody decided it should.
@@ -52,10 +53,12 @@ describe("backend/wrangler-sccn.toml and the license evidence switch", () => {
     ]);
   });
 
-  test("it is on, set only in production [vars] (owner, 2026-11-28)", () => {
-    expect(pathsOf(config)).toEqual([`vars.${NAME}`]);
+  test("it is on, set only in production [vars] and staging [env.dev.vars] (owner, 2026-11-28)", () => {
+    expect(pathsOf(config)).toEqual([`vars.${NAME}`, `env.dev.vars.${NAME}`]);
     expect(config.vars?.[NAME]).toBe("on");
+    expect(config.env?.dev?.vars?.[NAME]).toBe("on");
     expect(licenseEvidenceGateOn(config.vars?.[NAME])).toBe(true);
+    expect(licenseEvidenceGateOn(config.env?.dev?.vars?.[NAME])).toBe(true);
   });
 });
 
