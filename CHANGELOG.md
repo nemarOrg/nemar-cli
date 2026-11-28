@@ -17,6 +17,10 @@ earlier releases are described only by their generated notes.
 
 ### Changed
 
+- **Quality inventory, state sentences and reader (ADR 0146).**
+  `shared/contract/quality/inventory.json` declares every quality element once (item set 1.0.0: 11 signal, 13 metadata, 7 annotation and 2 precondition elements), with its JSON Schema, and `copy.json` holds every state, banner, reason and fix sentence; `SHA256SUMS.json` lists the three files for the website's copy by digest.
+  The typed reader (`shared/contract/quality-inventory.ts`, exported from `shared/contract`) parses both at import, checks the rules a schema cannot state, lists an axis's elements for a dataset's datatypes and fills a sentence; tests hold the inventory to neuroschema's state words, to the metric names the recipes and plugins write, and to its sentences.
+  Nothing reads it yet: the website and the metadata checker do, in later phases.
 - **Vendor neuroschema 0.7.0 (quality states and namespaces; ADR 0146).**
   The vendored bundle now holds the quality state words, the item result, the provenance block and the `metadataQuality`, `annotationQuality` and `conformance` namespaces; neuroschema's quality vectors are vendored beside it in `shared/contract/neuroschema/quality/`, each held to its `SHA256SUMS.json`.
   `metadata.json` documents are stamped `schema_version` 0.7.0; the live checks accept the deployed 0.6 line until the backend that serves 0.7.0 is deployed.
