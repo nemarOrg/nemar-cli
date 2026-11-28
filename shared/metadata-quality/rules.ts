@@ -233,8 +233,10 @@ function readmeClass(facts: CheckerFacts): Classified {
 const readme: ElementRule = (element, facts) => aggregate(element.id, [readmeClass(facts)], true);
 
 /**
- * `EthicsApprovals`: a listed non-placeholder approval is present, a key holding only placeholders
- * (or no list of strings) is a placeholder, a missing key or file is absent.
+ * `EthicsApprovals`: a listed non-placeholder approval is present, and so is a non-placeholder string
+ * (BIDS asks for a list, but "Approved by IRB 2020-01" still states an approval); a key holding only
+ * placeholders, or a value of another shape (a number, an object), is a placeholder; a missing key or
+ * file is absent.
  */
 const ethicsApprovalField: ElementRule = (element, facts) => {
   const d = facts.description;
@@ -245,7 +247,8 @@ const ethicsApprovalField: ElementRule = (element, facts) => {
   else {
     const value = d.value.EthicsApprovals;
     const listed = describesEthicsApproval(JSON.stringify({ EthicsApprovals: value }));
-    c = { cls: listed && !isPlaceholderValue(value) ? "present" : "placeholder" };
+    const stated = listed || typeof value === "string";
+    c = { cls: stated && !isPlaceholderValue(value) ? "present" : "placeholder" };
   }
   return aggregate(element.id, [c], true);
 };

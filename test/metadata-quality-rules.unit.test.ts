@@ -344,7 +344,10 @@ describe("the dataset rule", () => {
     expect(await field(["Board 1"])).toBe("present");
     expect(await field(["n/a"])).toBe("placeholder");
     expect(await field([])).toBe("placeholder");
-    expect(await field("Board 1")).toBe("placeholder");
+    expect(await field("Approved by IRB 2020-01")).toBe("present");
+    expect(await field("n/a")).toBe("placeholder");
+    expect(await field(12)).toBe("placeholder");
+    expect(await field({ board: "x" })).toBe("placeholder");
     const bad = await check({ ...eeg(6), "dataset_description.json": "{" });
     expect(item(bad, "ethics_approval_field")).toMatchObject({
       state: "unknown",
