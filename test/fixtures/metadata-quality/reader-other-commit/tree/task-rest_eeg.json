@@ -1,0 +1,8 @@
+{
+  "TaskName": "rest",
+  "TaskDescription": "Eyes open rest, synthetic task text QX7",
+  "EEGReference": "Cz synthetic reference RZ9",
+  "PowerLineFrequency": 60,
+  "SubjectArtefactDescription": "Blinks noted by the synthetic operator",
+  "SamplingFrequency": 500
+}

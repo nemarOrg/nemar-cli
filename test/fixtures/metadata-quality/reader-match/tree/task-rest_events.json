@@ -1,0 +1,8 @@
+{
+  "trial_type": {
+    "Description": "Stimulus",
+    "HED": {
+      "go": "Sensory-event"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "Name": "Synthetic metadata checker fixture",
+  "BIDSVersion": "1.9.0",
+  "DatasetType": "raw",
+  "Authors": [
+    "Example Author"
+  ],
+  "EthicsApprovals": [
+    "Example University ethics board, protocol 0000"
+  ],
+  "HEDVersion": "8.2.0"
+}

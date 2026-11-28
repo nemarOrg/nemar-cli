@@ -1,0 +1,6 @@
+{
+  "TaskName": "rest",
+  "TaskDescription": "Synthetic iEEG task",
+  "iEEGReference": "bipolar",
+  "PowerLineFrequency": 60
+}

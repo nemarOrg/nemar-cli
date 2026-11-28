@@ -1,0 +1,207 @@
+{
+  "document": {
+    "level": "dataset",
+    "provenance": {
+      "checker": {
+        "name": "nemar-metadata",
+        "version": "1.0.0"
+      },
+      "item_set_version": "1.0.0",
+      "dataset_version": "1.0.0",
+      "source_commit": "0123456789abcdef0123456789abcdef01234567",
+      "input_sha256": "9c72d97d41b8770e56079a477037068342a68cee387c3cc801b83e31568b0d12",
+      "validator": null,
+      "bids_schema_version": null,
+      "computed_at": "2026-12-01T00:00:00Z"
+    },
+    "items": [
+      {
+        "id": "metadata.readme",
+        "state": "measured",
+        "value": "present",
+        "with": 1,
+        "of": 1,
+        "reason": null
+      },
+      {
+        "id": "metadata.ethics_approval_field",
+        "state": "measured",
+        "value": "present",
+        "with": 1,
+        "of": 1,
+        "reason": null
+      },
+      {
+        "id": "metadata.ethics_statement",
+        "state": "measured",
+        "value": "present",
+        "with": 1,
+        "of": 1,
+        "reason": null
+      },
+      {
+        "id": "metadata.task_description",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.electrical_reference",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.power_line_frequency",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.channel_types",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.electrode_positions",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.participant_age_sex",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.subject_artifact_description",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.channel_consistency",
+        "state": "measured",
+        "value": "absent",
+        "with": 1,
+        "of": 1,
+        "reason": null
+      },
+      {
+        "id": "metadata.labels_1020",
+        "state": "measured",
+        "value": "present",
+        "with": 6,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 6,
+          "placeholder": 0,
+          "absent": 0,
+          "unknown": 0
+        }
+      },
+      {
+        "id": "metadata.readability",
+        "state": "measured",
+        "value": "present",
+        "with": 4,
+        "of": 6,
+        "reason": null,
+        "counts": {
+          "present": 4,
+          "placeholder": 0,
+          "absent": 1,
+          "unknown": 1
+        }
+      }
+    ]
+  },
+  "recordings": {
+    "total": 6,
+    "by_datatype": {
+      "eeg": 6
+    }
+  },
+  "reader": {
+    "engine": "biosigio",
+    "version": "1.2.10",
+    "source_commit": "0123456789abcdef0123456789abcdef01234567",
+    "index_sha256": "79947ac55a08435559e896be7a7d208f2c5e12b738242d0ecddd20e97620fd27"
+  },
+  "profiles": {
+    "eeg-bids-metadata-stats-2024": {
+      "README": true,
+      "EthicsApprovals": true,
+      "TaskDescription": true,
+      "EEGReference": true,
+      "PowerLineFrequency": true,
+      "ChannelTypes": true,
+      "ElectrodePositions": true,
+      "ParticipantsAgeAndGender": true,
+      "SubjectArtefactDescription": true,
+      "ChannelConsistency": false,
+      "StandardChannelLabels": true,
+      "ReadableByReader": true,
+      "HED": true
+    }
+  }
+}

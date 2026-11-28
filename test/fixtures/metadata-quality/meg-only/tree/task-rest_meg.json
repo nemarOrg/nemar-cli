@@ -1,0 +1,6 @@
+{
+  "TaskName": "rest",
+  "TaskDescription": "Synthetic MEG task",
+  "PowerLineFrequency": 50,
+  "SubjectArtefactDescription": "none noted"
+}

@@ -1,0 +1,108 @@
+{
+  "format": "nemar-zarr-index",
+  "format_version": 3,
+  "dataset_id": "xx099990",
+  "contract_base": "https://data.example.org/xx099990/zarr/",
+  "data_base": "https://data.example.org/xx099990/zarr/",
+  "data_base_kind": "s3-public",
+  "s3_uri": "s3://example-bucket/xx099990/zarr/",
+  "s3_region": "us-east-2",
+  "s3_anonymous": true,
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "engine_version": "3",
+  "biosigio_version": "1.2.10",
+  "updated_utc": "2026-11-30T00:00:00Z",
+  "discovered_count": 6,
+  "store_count": 4,
+  "n_recordings": 4,
+  "errors": 1,
+  "failure_count": 1,
+  "pending_count": 1,
+  "stores": [
+    {
+      "path": "sub-01/eeg/sub-01_task-rest_eeg.edf",
+      "zarr": "sub-01/eeg/sub-01_task-rest_eeg.zarr",
+      "source_tree": "raw",
+      "derived": false,
+      "groups": [
+        {
+          "name": "eeg_250hz",
+          "n_channels": 8
+        },
+        {
+          "name": "misc_250hz",
+          "n_channels": 2
+        }
+      ]
+    },
+    {
+      "path": "sub-02/eeg/sub-02_task-rest_eeg.edf",
+      "zarr": "sub-02/eeg/sub-02_task-rest_eeg.zarr",
+      "source_tree": "raw",
+      "derived": false,
+      "groups": [
+        {
+          "name": "eeg_250hz",
+          "n_channels": 8
+        },
+        {
+          "name": "misc_250hz",
+          "n_channels": 2
+        }
+      ]
+    },
+    {
+      "path": "sub-03/eeg/sub-03_task-rest_eeg.edf",
+      "zarr": "sub-03/eeg/sub-03_task-rest_eeg.zarr",
+      "source_tree": "raw",
+      "derived": false,
+      "groups": [
+        {
+          "name": "eeg_250hz",
+          "n_channels": 8
+        },
+        {
+          "name": "misc_250hz",
+          "n_channels": 2
+        }
+      ]
+    },
+    {
+      "path": "sub-04/eeg/sub-04_task-rest_eeg.edf",
+      "zarr": "sub-04/eeg/sub-04_task-rest_eeg.zarr",
+      "source_tree": "raw",
+      "derived": false,
+      "groups": [
+        {
+          "name": "eeg_250hz",
+          "n_channels": 7
+        },
+        {
+          "name": "misc_250hz",
+          "n_channels": 2
+        }
+      ]
+    }
+  ],
+  "failures": [
+    {
+      "path": "sub-05/eeg/sub-05_task-rest_eeg.edf",
+      "code": "unreadable_header",
+      "reason": "synthetic"
+    }
+  ],
+  "pending": [
+    {
+      "path": "sub-06/eeg/sub-06_task-rest_eeg.edf",
+      "zarr": "sub-06/eeg/sub-06_task-rest_eeg.zarr",
+      "reason": "memory_budget",
+      "attempts": 1
+    }
+  ],
+  "layout": {
+    "level0": "<zarr>/<group>/0",
+    "view": "<zarr>/<group>/view/<L>",
+    "view_levels": "1..n_view_levels from the group attrs",
+    "scale_offset": "level-0 array attrs scale[] and offset[]; physical = digital * scale + offset"
+  }
+}
