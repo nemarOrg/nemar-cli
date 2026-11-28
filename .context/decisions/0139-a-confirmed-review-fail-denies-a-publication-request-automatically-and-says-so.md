@@ -274,3 +274,31 @@ On 0.10.58, 40 queue requests were reviewed and every finding and source an inde
 On 0.10.59 the 15 candidates were reviewed again: every agreed code was `readme_missing_or_stub` on a converter template README, and its mail sentence is true of each.
 The cap counts shadow agreements too, per UTC day; a request over it waits with "Recommended: deny" for a person.
 To pause, the owner sets the mode back to `shadow` and releases.
+
+## Amendment 2026-11-28 (owner): license evidence before the request
+
+The license permission amendment of 2026-11-25 let a request be created and then wait, or be denied, for license evidence that was missing all along.
+The owner reverses the order: a depositor sends the evidence first, and requests publication once it is recorded.
+Decision 7's outcomes and what a permission covers are unchanged.
+
+- **The request is refused, and nothing is written.**
+  When a depositor requests publication (`POST /datasets/:id/publish/request`), the Worker computes the dataset's license lineage (`services/license-evidence.ts`) over the inputs a review is served: `dataset_description.json` and the README at `main`, D1's copy of `.nemar/metadata.json` and the attestation's upstream source, by the one resolver with its timeouts, retries and fetch budget, under a 20-second deadline.
+  When the outcome is one the depositor can act on (`DEPOSITOR_NOTICE_OUTCOMES`: `needs_permission`, `share_alike_mismatch`, `redistribution_prohibited`, `source_is_publication`) and no recorded permission of the dataset covers that basis, the request is refused with 422 `license_evidence_needed`: no row, no review, no screen, no mail.
+  The refusal carries the outcome's sentence (`LINEAGE_PERMISSION_REQUEST`): what to send, from whom (the original authors; for `redistribution_prohibited` the repository), to support@nemar.org quoting the dataset id, and "Once an administrator has recorded it (you will get a reply on the ticket), request publication again"; for `source_is_publication` also to name the dataset in `SourceDatasets` instead.
+  `nemar dataset publish request` prints it and exits 2 (`LICENSE_EVIDENCE_EXIT_CODE`, the code `nemar dataset license-check` uses for a lineage that needs action).
+  `unresolved`, a lineage that cannot be computed in time, a repository read that fails and any other fault let the request through as before: an administrator decides, and a failure never refuses.
+  The datasets the review does not apply to (OpenNeuro mirrors, exemplars) are not asked.
+- **Evidence is recorded with no request open.**
+  `nemar admin dataset publish license-permission` records against the dataset's open request as before; with none open it records against the dataset, with the basis computed on demand by the same function, so the basis is the one the next request's review is served.
+  The row's `request_id` is the dataset's latest request id, or 0 when it has none, so it covers the next request (a larger id) and never reaches back.
+  The owner is mailed that the evidence was recorded and to request publication again; no administrators' mail is due.
+  Every other refusal stays; three are added for this path (`dataset_not_found`, `lineage_unavailable`, `no_evidence_needed`).
+  Migration 0165 replaces the permissions' unique index with one over the dataset, the request, the outcome, the target license and the sources, so two datasets with no request do not collide and two applies of the same permission still write one row.
+- **A request already open is closed by its review.**
+  After a first run's result is stored, a request still waiting on the reviewed commit, whose served lineage (the basis the Worker stored, never the report a model wrote) is a `DEPOSITOR_NOTICE_OUTCOMES` outcome that no permission covers, is closed: `status = 'denied'` with `closed_outcome = 'license_evidence_needed'` (migration 0165), as the nemarAdmin service account, through the shared deny path, with a `publication_closed_license_evidence` audit row in the same batch.
+  It is not a quality denial: `auto_denied` stays 0 and the review's `auto_deny_state` stays `none`, so it never counts toward the daily cap or the dataset's two automatic denials.
+  The close runs before the automatic denial's step, so a closed request never starts a confirming run.
+  The requester is mailed the outcome's sentence once, with the close; the notice row records what became of the mail.
+  An administrator restores it like a denial (`restore` clears `closed_outcome`); a recorded permission that covers the basis prevents the close.
+  `nemar admin dataset publish show` (which now also reads a newest request closed this way), the decision card (next action: record the license permission) and `nemar dataset publish status` say "closed: license evidence needed".
+- Requests that are open and were reviewed before this change are closed only when they are reviewed again; nothing sweeps them.
