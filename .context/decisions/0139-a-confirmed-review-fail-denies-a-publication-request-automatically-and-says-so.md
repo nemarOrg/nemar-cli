@@ -368,13 +368,14 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
   The publication cron tick (every 30 minutes, beside the publication-review watchdog) runs `resumeCappedDenials`, production-only like the other publication jobs and only in mode exactly `on`; in `shadow` nothing is resumed into a denial.
   It takes capped rows oldest first (by when they were capped) and denies at most the window's free places, and at most 10 a tick (`AUTO_DENY_RESUME_BATCH`), to pace the depositors' mail.
 - **The re-check, with no model call.**
-  The confirming row is still on record, reported over the first run's input digest;
+  No administrator recorded an override over the review (an approval over its fail, whose dispatch may have failed and left the request waiting);
+  the confirming row is still on record, reported over the first run's input digest;
   the request is still `requested`, named, on the reviewed commit and with fewer than two earlier automatic denials, and the review is still the one in force (not superseded, no newer screen), by the same `eligibilityOf` rule a confirmation is decided by;
   both stored reports, read by today's rules, still agree; and every stored agreed code (`auto_deny_codes`) is among the codes they agree on.
   If all hold, the request is denied exactly as a confirmed agreement is: the same guarded batch (the cap's claim, now from `capped`, the deny write, `auto_denied = 1`, the `auto_deny` audit row), the same mail and the stored reasons.
-  If not, the row becomes `not_eligible` with a closed word (`auto_deny_resume_why`: `not_requested`, `not_current`, `anonymous`, `earlier_auto_denials`, `review_changed`, `rules_changed`, `decided`), the card and `publish show` say why, and the next digest lists it under "Waited for the limit, not denied; a person decides".
+  If not, the row becomes `not_eligible` with a closed word (`auto_deny_resume_why`: `administrator_decided`, `not_requested`, `not_current`, `anonymous`, `earlier_auto_denials`, `review_changed`, `rules_changed`, `decided`), the card and `publish show` say why, and the next digest lists it under "Waited for the limit, not denied; a person decides".
 - **An administrator's decision wins.**
-  An approval or a denial moves the request out of `requested`, so the re-check ends the wait; a restore of a request a person denied while it was capped marks the capped review `decided` in the restore's batch, so it is never resumed.
+  An approval or a denial moves the request out of `requested`, so the re-check ends the wait; a recorded override ends it as `administrator_decided`, and the claim from `capped` also requires `override_by IS NULL`, so an override that lands between the re-check and the claim is honored; a restore of a request a person denied while it was capped marks the capped review `decided` in the restore's batch, so it is never resumed.
 - **Concurrent ticks deny once.**
   The claim is the cap's own guarded write, from `capped` and under the window's count, so two ticks cannot both take a row or the last place.
-- The capped copy says "the automatic-denial limit of N in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first".
+- The capped copy follows the mode the row was capped in: for `on`, "the automatic-denial limit of N in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first"; for `shadow` or a row from before migration 0167, "... was reached, so a person decides".

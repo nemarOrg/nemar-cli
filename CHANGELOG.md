@@ -21,7 +21,7 @@ earlier releases are described only by their generated notes.
   A request whose review and confirming run agreed while the automatic-denial limit had no room is denied when the 24-hour window has room, unless a person decides first.
   The publication cron tick (every 30 minutes, production only, only in mode `on`) takes such requests oldest first, at most 10 a tick, and checks each again without a new model call: the request still waits and is named, the review is still the one in force over the same input digest, and the stored reasons are still eligible under today's rules.
   It then denies with the same mail, reasons and audit row as a confirmed agreement; otherwise the request is marked not eligible with the reason, and the decision card, `nemar admin dataset publish show` and the daily digest say why a person decides.
-  Approving, denying or restoring a capped request first ends the wait. A request capped in shadow mode, or before this release, is not resumed.
+  Approving, denying or restoring a capped request first ends the wait, and so does an administrator's recorded override (an approval over the fail whose dispatch failed). A request capped in shadow mode, or before this release, is not resumed, and its line still says a person decides.
   Migration 0167 adds two columns to `publication_reviews`.
 
 ### Fixed
