@@ -1134,11 +1134,11 @@ export async function publicationReviewEmailSection(
         : { ...section, lines: [licensePermissionRecordedLine(d.permission), ...section.lines] };
     const state = d.row?.autoDenyState ?? "none";
     const line = isOneOf(AUTO_DENY_STATES, state)
-      ? autoDenyStateLine(
-          state,
-          autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
-          autoDenyResumeWhyOf(d.row?.autoDenyResumeWhy ?? null),
-        )
+      ? autoDenyStateLine(state, {
+          cap: autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
+          resumeWhy: autoDenyResumeWhyOf(d.row?.autoDenyResumeWhy ?? null),
+          cappedMode: d.row?.autoDenyCappedMode ?? null,
+        })
       : null;
     return line === null
       ? withPermission

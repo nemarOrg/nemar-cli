@@ -640,6 +640,7 @@ describe("the row module", () => {
         "autoDenyAt",
         "autoDenyCodes",
         "autoDenyResumeWhy",
+        "autoDenyCappedMode",
         "lineageBasis",
         "licenseMatcher",
       ].sort(),

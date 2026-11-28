@@ -20,6 +20,7 @@ ALTER TABLE publication_reviews ADD COLUMN auto_deny_capped_mode TEXT
     OR (confirm_of IS NULL AND auto_deny_capped_mode IN ('shadow', 'on')));
 ALTER TABLE publication_reviews ADD COLUMN auto_deny_resume_why TEXT
   CHECK (auto_deny_resume_why IS NULL OR (confirm_of IS NULL AND auto_deny_resume_why IN (
-    'not_requested', 'not_current', 'anonymous', 'earlier_auto_denials', 'review_changed',
+    'administrator_decided', 'not_requested', 'not_current', 'anonymous', 'earlier_auto_denials',
+    'review_changed',
     'rules_changed', 'decided'
   )));

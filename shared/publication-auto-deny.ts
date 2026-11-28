@@ -474,6 +474,7 @@ export const AUTO_DENY_CAPPED_MODES = ["shadow", "on"] as const;
  * 0167, `auto_deny_resume_why`): recorded with `not_eligible`, and a person decides.
  */
 export const AUTO_DENY_RESUME_WHY = [
+  "administrator_decided",
   "not_requested",
   "not_current",
   "anonymous",
@@ -486,6 +487,8 @@ export type AutoDenyResumeWhy = (typeof AUTO_DENY_RESUME_WHY)[number];
 
 /** What each word says, finishing "When the limit had room, ...". A `Record`, so a word without one fails the build. */
 export const AUTO_DENY_RESUME_WHY_COPY: Record<AutoDenyResumeWhy, string> = {
+  administrator_decided:
+    "an administrator had recorded a decision over the review (an approval over its fail)",
   not_requested:
     "the request was no longer waiting for its decision (it was approved, denied, withdrawn or moved)",
   not_current:
@@ -496,6 +499,25 @@ export const AUTO_DENY_RESUME_WHY_COPY: Record<AutoDenyResumeWhy, string> = {
     "the confirming review on record no longer matched the review it confirmed (its input digest or its result)",
   rules_changed: "the agreed reasons were no longer all eligible under the current rules",
   decided: "an administrator had acted on the request (it was denied and then restored)",
+};
+
+/**
+ * The resume's word for each reason the re-check found a capped row ineligible. A `Record` over
+ * {@link IneligibleWhy}, so a reason without a word fails the build. The words that say the request
+ * changed keep their own word; the ones about the reports (unreadable, no longer a fail, no eligible
+ * reason) mean the rules changed since the agreement. `anonymous` is kept for completeness: the
+ * review in force is keyed by the release kind, so a request that turns anonymous reads
+ * `not_current` first.
+ */
+export const RESUME_WHY_OF_INELIGIBLE: Readonly<Record<IneligibleWhy, AutoDenyResumeWhy>> = {
+  not_reported: "rules_changed",
+  unreadable: "rules_changed",
+  not_fail: "rules_changed",
+  no_eligible_reason: "rules_changed",
+  not_current: "not_current",
+  not_requested: "not_requested",
+  anonymous: "anonymous",
+  earlier_auto_denials: "earlier_auto_denials",
 };
 
 /** The statement of a capped request that was not denied when the limit had room. */
@@ -630,7 +652,7 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
     anchor: anchor("denied"),
   },
   capped: {
-    statement: cappedStatement(null),
+    statement: cappedStatement(null, null),
     read: "Both reviews' reasons, their input digests and the count of automatic denials in the previous 24 hours.",
     remedy: "Deny the request with the reasons below, or approve it over them.",
     anchor: anchor("capped"),
@@ -674,28 +696,40 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
 };
 
 /**
- * The capped statement. The limit counts the previous 24 hours, a rolling window, so a capped
- * request is denied by the next cron tick that finds room (unless a person decides first). `cap`
- * is the limit the Worker reads now; null leaves the number out.
+ * The capped statement. The limit counts the previous 24 hours, a rolling window. A row capped in
+ * `on` is denied by the next cron tick that finds room, unless a person decides first; a row capped
+ * in `shadow`, or before migration 0167 recorded the mode (null), is never resumed, so a person
+ * decides it. `cap` is the limit the Worker reads now; null leaves the number out.
  */
-function cappedStatement(cap: number | null): string {
+function cappedStatement(cap: number | null, cappedMode: string | null): string {
   const limit =
     cap === null ? "the automatic-denial limit" : `the automatic-denial limit of ${cap}`;
-  return `Recommended: deny. A confirming run agreed that this request fails, but ${limit} in 24 hours was reached; NEMAR denies it when the limit has room, unless a person decides first.`;
+  const then =
+    cappedMode === "on"
+      ? "; NEMAR denies it when the limit has room, unless a person decides first"
+      : ", so a person decides";
+  return `Recommended: deny. A confirming run agreed that this request fails, but ${limit} in 24 hours was reached${then}.`;
+}
+
+/** What a state's line reads beside the state, all as the Worker has them now. */
+export interface AutoDenyStateContext {
+  /** `PUBLICATION_AUTO_DENY_DAILY_CAP` as the Worker reads it now; null leaves the number out. */
+  cap: number | null;
+  /** The row's `auto_deny_resume_why` read back (migration 0167); null for none. */
+  resumeWhy?: AutoDenyResumeWhy | null;
+  /** The row's `auto_deny_capped_mode` as stored (migration 0167); null for none. */
+  cappedMode?: string | null;
 }
 
 /**
  * A state's statement as every surface says it: the copy table's, with the limit's number in the
- * capped one, and why for a capped row the resume ended. `cap` is `PUBLICATION_AUTO_DENY_DAILY_CAP`
- * as the Worker reads it now.
+ * capped one and what follows by the mode it was capped in, and why for a capped row the resume
+ * ended.
  */
-export function autoDenyStateStatement(
-  state: AutoDenyState,
-  cap: number | null,
-  resumeWhy: AutoDenyResumeWhy | null = null,
-): string {
-  if (state === "capped") return cappedStatement(cap);
-  if (state === "not_eligible" && resumeWhy !== null) return autoDenyResumeWhyStatement(resumeWhy);
+export function autoDenyStateStatement(state: AutoDenyState, ctx: AutoDenyStateContext): string {
+  if (state === "capped") return cappedStatement(ctx.cap, ctx.cappedMode ?? null);
+  const why = ctx.resumeWhy ?? null;
+  if (state === "not_eligible" && why !== null) return autoDenyResumeWhyStatement(why);
   return AUTO_DENY_STATE_COPY[state].statement;
 }
 
@@ -703,14 +737,10 @@ export function autoDenyStateStatement(
  * The administrators' line for a state, or null when the state says nothing (`none`). A row the
  * resume marked `not_eligible` says why ({@link autoDenyResumeWhyStatement}).
  */
-export function autoDenyStateLine(
-  state: AutoDenyState,
-  cap: number | null,
-  resumeWhy: AutoDenyResumeWhy | null = null,
-): string | null {
+export function autoDenyStateLine(state: AutoDenyState, ctx: AutoDenyStateContext): string | null {
   if (state === "none") return null;
   const c = AUTO_DENY_STATE_COPY[state];
-  return `${autoDenyStateStatement(state, cap, resumeWhy)} ${c.remedy} (${c.anchor})`;
+  return `${autoDenyStateStatement(state, ctx)} ${c.remedy} (${c.anchor})`;
 }
 
 /** The docs anchors this file links to; the docs page creates exactly these. */

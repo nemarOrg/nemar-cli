@@ -28,10 +28,12 @@ import { AUTO_DENY_AUDIT_ACTION } from "../../shared/resubmission-note";
 import { notifyAdminsOfScreen } from "../src/services/identifier-screen";
 import {
   autoDenyStep,
+  claimSql,
   resumeCappedDenials,
   sendAutoDenyDigest,
 } from "../src/services/publication-auto-deny";
 import { sweepPublicationReviews } from "../src/services/publication-review";
+import { RECORD_OVERRIDE_SQL } from "../src/services/publication-review-gate";
 import type { Bindings } from "../src/types/bindings";
 import { realD1 } from "./helpers/d1";
 import {
@@ -2009,5 +2011,225 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
       expect(text).toContain("Recommended: deny (24-hour limit reached) (1)");
       expect(text).toContain("Mode: on. Limit: 0 automatic denials in any 24 hours.");
     });
+  });
+
+  /** Record an administrator's override on a first run with the gate's own statement, as the gate read it. */
+  function recordOverride(firstId: number, adminId: number): number {
+    const r = h.review(firstId);
+    return h.db
+      .query(RECORD_OVERRIDE_SQL)
+      .run(
+        adminId,
+        JSON.stringify(["question_failed"]),
+        firstId,
+        Number(r.request_id),
+        String(r.head_sha),
+        Number(r.anonymous),
+        String(r.state),
+        String(r.created_at),
+        r.decided_at as string | null,
+        null,
+      ).changes;
+  }
+
+  function adminId(): number {
+    return Number(
+      (h.db.query("SELECT id FROM users WHERE username = 'autodenyadmin'").get() as { id: number })
+        .id,
+    );
+  }
+
+  test("an approval over the fail whose dispatch failed (override on record, request still waiting) is never denied", async () => {
+    await accounts();
+    const run = await cappedRun();
+    expect(recordOverride(run.firstId, adminId())).toBe(1);
+    expect(h.requestRow(run.requestId).status).toBe("requested");
+    limit("100");
+    // The re-check itself ends it: the deny's batch never runs.
+    let batched = false;
+    const watched = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (sqls.some((q) => q.includes("SET status = 'denied'"))) batched = true;
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(watched)).toMatchObject({ denied: 0, ended: 1 });
+      expect(await resumeCappedDenials(watched)).toMatchObject({ read: 0, denied: 0 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(batched).toBe(false);
+    notResumed(run, "administrator_decided");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("an override that lands between the re-check and the claim: the claim refuses it, and the wait ends", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100");
+    let landed = false;
+    const raced = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (!landed && sqls.some((q) => q.includes("SET status = 'denied'"))) {
+            landed = true;
+            expect(recordOverride(run.firstId, adminId())).toBe(1);
+          }
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(raced)).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(landed).toBe(true);
+    notResumed(run, "administrator_decided");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("the claim won, the write lost: the claim is taken back in the batch and the row ends not_requested", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100");
+    let landed = false;
+    const raced = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (!landed && sqls.some((q) => q.includes("SET status = 'denied'"))) {
+            landed = true;
+            h.db.run(
+              `UPDATE publication_requests SET status = 'approving', updated_at = datetime('now')
+                WHERE id = ?`,
+              [run.requestId],
+            );
+          }
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(raced)).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(landed).toBe(true);
+    notResumed(run, "not_requested", "approving");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("a request that turns anonymous, and two earlier automatic denials, each end with their own word", async () => {
+    await accounts();
+    // A closed request of another dataset holds id 100, so the requests made next can have EARLIER ones.
+    const other = seedScreenedRequest(h.db, { datasetId: "nm000489" });
+    h.db.run("UPDATE publication_requests SET id = 100, status = 'published' WHERE id = ?", [
+      other.requestId,
+    ]);
+    const anon = await cappedRun("nm000481");
+    const earlier = await cappedRun("nm000482");
+    // The request asks for an anonymous release now. The review in force is keyed by the release
+    // kind, so the named review is no longer it (`RESUME_WHY_OF_INELIGIBLE` maps `anonymous` too,
+    // pinned by the unit test, but the key reads `not_current` first). The deny's own guard
+    // (`anonymous = 0`) would refuse it as well.
+    h.db.run("UPDATE publication_requests SET anonymous = 1 WHERE id = ?", [anon.requestId]);
+    for (const id of [10, 11]) {
+      h.db.run(
+        `INSERT INTO publication_requests (id, dataset_id, requested_by, status, auto_denied,
+                                            denied_at, requested_at)
+         VALUES (?, 'nm000482', ?, 'denied', 1, datetime('now', '-1 day'), datetime('now', '-2 days'))`,
+        [id, Number(h.requestRow(earlier.requestId).requested_by)],
+      );
+    }
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 2 });
+    });
+    notResumed(anon, "not_current");
+    notResumed(earlier, "earlier_auto_denials");
+  });
+
+  test("a confirming row that is gone, or no longer reported, is review_changed", async () => {
+    await accounts();
+    const gone = await cappedRun("nm000481");
+    const failed = await cappedRun("nm000482");
+    h.db.run("DELETE FROM publication_reviews WHERE confirm_of = ?", [gone.firstId]);
+    h.db.run(
+      `UPDATE publication_reviews
+          SET state = 'errored', detail = 'workflow_failed', verdict = NULL, report = NULL,
+              scanner_id = NULL, reader_versions = NULL, resolver_version = NULL, models = NULL,
+              prompt_version = NULL, input_digest = NULL, enrichment_source = NULL,
+              license_matcher = NULL
+        WHERE confirm_of = ?`,
+      [failed.firstId],
+    );
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 2 });
+    });
+    notResumed(gone, "review_changed");
+    notResumed(failed, "review_changed");
+  });
+
+  test("two claims of one capped row at the SQL level: the second changes nothing", async () => {
+    await accounts();
+    const run = await cappedRun();
+    const claim = h.db.query(claimSql("capped"));
+    expect(claim.run("denied", "readme_missing_or_stub", run.firstId, 100).changes).toBe(1);
+    expect(claim.run("denied", "readme_missing_or_stub", run.firstId, 100).changes).toBe(0);
+    expect(h.review(run.firstId).auto_deny_state).toBe("denied");
+    // And a claim never takes a row an administrator recorded an override on.
+    const other = await cappedRun("nm000481");
+    expect(recordOverride(other.firstId, adminId())).toBe(1);
+    expect(claim.run("denied", "readme_missing_or_stub", other.firstId, 100).changes).toBe(0);
+    expect(h.review(other.firstId).auto_deny_state).toBe("capped");
+  });
+
+  test("the card, publish show's line and the digest follow the mode the row was capped in", async () => {
+    await accounts();
+    const on = await cappedRun("nm000481");
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "shadow", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
+    let shadowed: FirstRun | null = null;
+    await withFakeResend(async (calls) => {
+      shadowed = await firstRun({ datasetId: "nm000482" });
+      await confirmRun((shadowed as FirstRun).firstId, confirmingBody(), {
+        datasetId: "nm000482",
+      });
+      // The administrators' mail of a row capped in shadow says a person decides.
+      const text = textOf(adminMails(calls)[0]?.html ?? "");
+      expect(text).toContain("in 24 hours was reached, so a person decides.");
+      expect(text).not.toContain("NEMAR denies it when the limit has room");
+    });
+    // A row from before migration 0167 has no mode.
+    const before = await cappedRun("nm000483");
+    h.db.run("UPDATE publication_reviews SET auto_deny_capped_mode = NULL WHERE id = ?", [
+      before.firstId,
+    ]);
+    const card = async (datasetId: string) => {
+      const res = await h.app.request(
+        `/admin/publish/${datasetId}/review`,
+        { headers: { Authorization: ADMIN_KEY } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { decision_card?: { auto_deny?: { line: string } } };
+      return body.decision_card?.auto_deny?.line ?? "";
+    };
+    limit("0");
+    expect(await card("nm000481")).toContain("NEMAR denies it when the limit has room");
+    expect(await card("nm000482")).toContain("so a person decides");
+    expect(await card("nm000483")).toContain("so a person decides");
+    expect(await card("nm000483")).not.toContain("NEMAR denies it");
+    h.db.run(
+      "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 minute') WHERE auto_deny_at IS NOT NULL",
+    );
+    await withFakeResend(async (calls) => {
+      await sendAutoDenyDigest(h.env());
+      const text = textOf(sendsTo(calls, ADMIN_EMAIL)[0]?.html ?? "");
+      expect(text).toContain("Recommended: deny (24-hour limit reached) (3)");
+      expect(text).toContain("NEMAR denies it when the limit has room");
+      expect(text).toContain("so a person decides");
+    });
+    expect(on.firstId).toBeGreaterThan(0);
   });
 });

@@ -919,6 +919,8 @@ export interface DecisionCardInput {
    * request was not denied when the limit had room.
    */
   autoDenyResumeWhy?: string | null;
+  /** The review in force's `auto_deny_capped_mode` (migration 0167), as stored, or null. */
+  autoDenyCappedMode?: string | null;
   /** The automatic-denial limit the Worker reads now (in 24 hours), for the capped line; null leaves it out. */
   autoDenyCap?: number | null;
   /** The snapshot the review's serve wrote, or null (none written, or it does not read). */
@@ -1107,13 +1109,18 @@ function autoDenyOf(
   rawCodes: string | null,
   rawWhy: string | null,
   cap: number | null,
+  cappedMode: string | null,
 ): DecisionCard["auto_deny"] {
   if (state === null || state === "none") return null;
   if (!(AUTO_DENY_STATES as readonly string[]).includes(state)) return null;
   const codes = autoDenyCodesOf(rawCodes) ?? [];
   return {
     state,
-    line: autoDenyStateStatement(state as AutoDenyState, cap, autoDenyResumeWhyOf(rawWhy)),
+    line: autoDenyStateStatement(state as AutoDenyState, {
+      cap,
+      resumeWhy: autoDenyResumeWhyOf(rawWhy),
+      cappedMode,
+    }),
     codes,
     reasons: codes.map((c) => AUTO_DENY_CODE_COPY[c].statement),
   };
@@ -1184,6 +1191,7 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
       input.autoDenyCodes ?? null,
       input.autoDenyResumeWhy ?? null,
       input.autoDenyCap ?? null,
+      input.autoDenyCappedMode ?? null,
     ),
     ...(detail.closed_outcome === LICENSE_EVIDENCE_NEEDED
       ? { closed: { outcome: LICENSE_EVIDENCE_NEEDED, line: LICENSE_EVIDENCE_CLOSED_LINE } }

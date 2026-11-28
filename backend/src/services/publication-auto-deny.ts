@@ -53,6 +53,7 @@ import {
   type DenialMailState,
   type Eligibility,
   MAX_EARLIER_AUTO_DENIALS,
+  RESUME_WHY_OF_INELIGIBLE,
   type RestoreRefusal,
   autoDenyCodesColumn,
   autoDenyCodesOf,
@@ -326,13 +327,17 @@ const IN_CAP_WINDOW_SQL = `SELECT COUNT(*) FROM publication_reviews AS c
  * The cap's claim: one conditional write that records `state` and the agreement's codes on the
  * first run only while it still holds `from` and fewer than `cap` first runs were counted in the
  * window ({@link IN_CAP_WINDOW_SQL}). One statement, so two claims that race cannot both take the
- * last place, and two resumes of the same capped row cannot both take it. Binds: the state, the
- * codes (`autoDenyCodesColumn`), the id and the cap.
+ * last place, and two resumes of the same capped row cannot both take it. A claim from `capped`
+ * also requires no override on record. Binds: the state, the codes (`autoDenyCodesColumn`), the id
+ * and the cap. Exported for the tests that run two claims against one row.
  */
-function claimSql(from: "none" | "capped" = "none"): string {
+export function claimSql(from: "none" | "capped" = "none"): string {
+  // A resumed claim also requires that no administrator recorded an override (an approval over the
+  // fail) since the row was read: an administrator's decision always wins.
+  const override = from === "capped" ? " AND override_by IS NULL" : "";
   return `UPDATE publication_reviews SET auto_deny_state = ?, auto_deny_codes = ?,
             auto_deny_at = datetime('now')
-     WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = '${from}'
+     WHERE id = ? AND confirm_of IS NULL AND auto_deny_state = '${from}'${override}
        AND (${IN_CAP_WINDOW_SQL}) < ?`;
 }
 
@@ -507,7 +512,7 @@ async function denyAutomatically(
  * waiting, an approval runs, it started publishing), so the row ends `not_eligible`. In the batch:
  * a claim that took the place and lost the write was taken back to `not_eligible` in the same
  * transaction and is given its word here; a claim that took no place leaves the row `capped` (the
- * window is full); a row another tick denied first is `taken`.
+ * window is full, or an override landed, which ends it); a row another tick denied first is `taken`.
  */
 async function resumeRefused(db: Db, id: number, batched: boolean): Promise<AfterStoreOutcome> {
   if (!batched) {
@@ -526,6 +531,18 @@ async function resumeRefused(db: Db, id: number, batched: boolean): Promise<Afte
     return "not_eligible";
   }
   if (state === "denied") return "taken";
+  // Still capped: no place was free, or an administrator recorded an override between the read and
+  // the claim (the claim requires none). The override ends the wait; a full window does not.
+  if (state === "capped") {
+    const r = await db
+      .prepare("SELECT override_by FROM publication_reviews WHERE id = ?")
+      .bind(id)
+      .first<{ override_by: number | null }>();
+    if (r?.override_by !== null && r?.override_by !== undefined) {
+      await endResume(db, id, "administrator_decided");
+      return "not_eligible";
+    }
+  }
   return (state ?? "none") as AutoDenyState;
 }
 
@@ -548,14 +565,6 @@ async function endResume(db: Db, id: number, why: AutoDenyResumeWhy): Promise<bo
     .run();
   return (r.meta.changes ?? 0) === 1;
 }
-
-/** The eligibility words that say what changed, as the resume records them. */
-const RESUME_WHY_OF_INELIGIBLE: Readonly<Record<string, AutoDenyResumeWhy>> = {
-  not_current: "not_current",
-  not_requested: "not_requested",
-  anonymous: "anonymous",
-  earlier_auto_denials: "earlier_auto_denials",
-};
 
 export interface ResumeResult {
   /** Not production, or the mode is not exactly `on`: nothing was read. */
@@ -616,7 +625,8 @@ export async function resumeCappedDenials(
 }
 
 /**
- * One capped row, checked again now, without a new model call: the confirming row is still the one
+ * One capped row, checked again now, without a new model call: no administrator recorded an
+ * override over the review; the confirming row is still the one
  * on record, reported over the first run's input digest; the request is still `requested`, named,
  * on the reviewed commit, with fewer than two earlier automatic denials, and this review is still
  * the one in force (`eligibilityOf`, the rule a confirmation is decided by); both reports, read by
@@ -640,6 +650,9 @@ async function resumeOne(
     await endResume(db, first.id, why);
     return "not_eligible";
   };
+  // An administrator recorded a decision over this review (an approval over its fail, whose
+  // dispatch may have failed and left the request waiting): it wins, and nothing denies.
+  if (first.overrideBy !== null || first.overrideAt !== null) return end("administrator_decided");
   if (
     confirm === null ||
     confirm.state !== "reported" ||
@@ -655,7 +668,7 @@ async function resumeOne(
   const a = await eligibilityOf(db, first, first, now);
   const b = await eligibilityOf(db, confirm, first, now);
   for (const e of [a, b]) {
-    if (!e.eligible) return end(RESUME_WHY_OF_INELIGIBLE[e.why] ?? "rules_changed");
+    if (!e.eligible) return end(RESUME_WHY_OF_INELIGIBLE[e.why]);
   }
   const agreement = confirmationOf(
     { eligibility: a, inputDigest: first.inputDigest, promptVersion: first.promptVersion },
@@ -962,6 +975,7 @@ async function digestAfterClaim(
       datasetId: review.datasetId,
       requestId: review.requestId,
       why,
+      cappedMode: review.autoDenyCappedMode,
       // An agreement's codes as recorded with it; a row without them (one that did not agree, or
       // one recorded before migration 0164) shows what its first run's report gives now.
       codes:
@@ -1049,7 +1063,8 @@ export const RESTORE_AUDIT_ACTION = "publication_restore";
  * Restore a denied request to `requested` (ADR 0139, decision 4): the dataset's newest request,
  * denied and not withdrawn, with no newer request. One batch: the guarded write, an audit row that
  * exists only if the write changed the request, and the automatic denial's review marked
- * `restored` (never denied automatically again for that commit; its cap place stays counted). `auto_denied` goes back to 0, so a denial that
+ * `restored` (never denied automatically again for that commit; its place under the 24-hour cap
+ * stays counted). `auto_denied` goes back to 0, so a denial that
  * was reversed does not count toward the dataset's two. A request closed for license evidence
  * (`closed_outcome`, migration 0165) is restored the same way, and its `closed_outcome` goes back to
  * NULL; its next review closes it again unless a permission recorded meanwhile covers it.
@@ -1109,7 +1124,7 @@ export async function restorePublicationRequest(
       }),
     ),
     // The review the automatic denial acted on says it was restored. Its `auto_deny_at` is kept,
-    // so its place under the day's cap stays counted (`CAPPED_STATES`), and a first run that is no
+    // so its place under the 24-hour cap stays counted (`CAPPED_STATES`), and a first run that is no
     // longer `none` never starts another confirming run: this commit is not denied again.
     db
       .prepare(

@@ -2939,6 +2939,8 @@ export interface AutoDenyDigestRow {
   codes: AutoDenyCode[];
   /** Why a `not_resumed` row was not denied; null for every other row. */
   why: AutoDenyResumeWhy | null;
+  /** The mode a `capped` row was capped in (migration 0167), as stored; null otherwise. */
+  cappedMode: string | null;
 }
 
 /**
@@ -2958,21 +2960,32 @@ export async function sendAutoDenyDigestEmail(
   isDev?: boolean,
   deliveryEnv?: EmailDeliveryEnv,
 ): Promise<AdminNotificationOutcome> {
+  const item = (r: AutoDenyDigestRow) =>
+    `<li><code>${escapeHtml(r.datasetId)}</code> request ${r.requestId}${
+      r.codes.length > 0 ? `: ${escapeHtml(r.codes.join(", "))}` : ""
+    }</li>`;
   const sections = DIGEST_STATES.map((state) => {
     const of = rows.filter((r) => r.state === state);
     if (of.length === 0) return "";
-    const items = of
+    // A capped row's sentence depends on the mode it was capped in (only `on` is resumed), so the
+    // capped section lists each kind under its own sentence.
+    const groups =
+      state === "capped"
+        ? [of.filter((r) => r.cappedMode === "on"), of.filter((r) => r.cappedMode !== "on")].filter(
+            (g) => g.length > 0,
+          )
+        : [of];
+    const body = groups
       .map(
-        (r) =>
-          `<li><code>${escapeHtml(r.datasetId)}</code> request ${r.requestId}${
-            r.codes.length > 0 ? `: ${escapeHtml(r.codes.join(", "))}` : ""
-          }</li>`,
+        (g) => `
+  <p style="color: #666; font-size: 13px;">${escapeHtml(
+    autoDenyStateStatement(state, { cap, cappedMode: g[0]?.cappedMode ?? null }),
+  )}</p>
+  <ul>${g.map(item).join("")}</ul>`,
       )
       .join("");
     return `
-  <h2 style="color: #333; font-size: 16px; margin-top: 24px;">${escapeHtml(DIGEST_STATE_HEADING[state])} (${of.length})</h2>
-  <p style="color: #666; font-size: 13px;">${escapeHtml(autoDenyStateStatement(state, cap))}</p>
-  <ul>${items}</ul>`;
+  <h2 style="color: #333; font-size: 16px; margin-top: 24px;">${escapeHtml(DIGEST_STATE_HEADING[state])} (${of.length})</h2>${body}`;
   }).join("");
   const notResumed = rows.filter((r) => r.state === "not_resumed");
   const notResumedSection =

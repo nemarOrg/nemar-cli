@@ -137,7 +137,7 @@ export async function decisionCardInputs(
       ? null
       : await db
           .prepare(
-            "SELECT served_metadata, auto_deny_state, auto_deny_codes, auto_deny_resume_why FROM publication_reviews WHERE id = ?",
+            "SELECT served_metadata, auto_deny_state, auto_deny_codes, auto_deny_resume_why, auto_deny_capped_mode FROM publication_reviews WHERE id = ?",
           )
           .bind(review.id)
           .first<{
@@ -145,6 +145,7 @@ export async function decisionCardInputs(
             auto_deny_state: string | null;
             auto_deny_codes: string | null;
             auto_deny_resume_why: string | null;
+            auto_deny_capped_mode: string | null;
           }>();
   const snapshot = parseServedMetadata(row?.served_metadata ?? null);
   const gate = await gateFactsOf(env, detail);
@@ -157,6 +158,7 @@ export async function decisionCardInputs(
       autoDenyState: row?.auto_deny_state ?? null,
       autoDenyCodes: row?.auto_deny_codes ?? null,
       autoDenyResumeWhy: row?.auto_deny_resume_why ?? null,
+      autoDenyCappedMode: row?.auto_deny_capped_mode ?? null,
       autoDenyCap: autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
       snapshot,
       current: null,
@@ -223,6 +225,7 @@ export async function decisionCardInputs(
     autoDenyState: row?.auto_deny_state ?? null,
     autoDenyCodes: row?.auto_deny_codes ?? null,
     autoDenyResumeWhy: row?.auto_deny_resume_why ?? null,
+    autoDenyCappedMode: row?.auto_deny_capped_mode ?? null,
     autoDenyCap: autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
     snapshot,
     current,
