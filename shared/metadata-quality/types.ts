@@ -98,7 +98,8 @@ export interface ReaderProvenance {
 
 /**
  * The 13 booleans of the legacy profile, named and ordered as NEMAR's renewal proposal table lists
- * them. `ChannelConsistency` and `ReadableByReader` are null without the reader's facts for the commit.
+ * them. `ChannelConsistency` and `ReadableByReader` are null without the reader's facts for the commit;
+ * `ChannelConsistency` is also null when the reader stored no EEG recording.
  */
 export interface LegacyProfile {
   README: boolean;

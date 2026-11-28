@@ -431,7 +431,7 @@ describe("the reader's facts", () => {
     });
     expect(r.profiles["eeg-bids-metadata-stats-2024"]).toMatchObject({
       ReadableByReader: false,
-      ChannelConsistency: true,
+      ChannelConsistency: null,
     });
   });
 

@@ -9,7 +9,8 @@
  * (at least one EEG recording stored by NEMAR's reader) and `HED` (a declared `HEDVersion` plus a HED
  * key in any events sidecar; events tables are not read, unlike the catalog's `datasets.has_hed`).
  * `ChannelConsistency` compares channel-count sets from the reader's index. Both reader lines are null
- * without the reader's facts for the commit. Pure: no I/O.
+ * without the reader's facts for the commit, and `ChannelConsistency` is null too when the reader
+ * stored no EEG recording. Pure: no I/O.
  */
 
 import { eventsJsonHasHed, parseHedVersion } from "../hed-presence";
@@ -87,8 +88,11 @@ export function legacyProfile(facts: CheckerFacts): LegacyProfile | null {
       return store === undefined ? [] : [store];
     });
     readable = stored.length > 0;
-    const signatures = new Set(stored.map((s) => channelSignature(s.groups)));
-    channelConsistency = signatures.size <= 1;
+    // Nothing stored: there is no channel set to compare, so the line says nothing (null).
+    if (stored.length > 0) {
+      const signatures = new Set(stored.map((s) => channelSignature(s.groups)));
+      channelConsistency = signatures.size === 1;
+    }
   }
 
   return {
