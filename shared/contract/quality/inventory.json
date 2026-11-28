@@ -1,0 +1,1441 @@
+{
+  "format": "nemar.quality-inventory.v1",
+  "item_set_version": "1.0.0",
+  "neuroschema_version": "0.7.0",
+  "producers": {
+    "nemar-floor": {
+      "kind": "recipe",
+      "current_version": "1.0.0-b2"
+    },
+    "nemar-ica": {
+      "kind": "recipe",
+      "current_version": "1.0.0-b2"
+    },
+    "nemar-metadata": {
+      "kind": "checker",
+      "current_version": "1.0.0"
+    },
+    "nemar-annotation": {
+      "kind": "checker",
+      "current_version": null
+    },
+    "nemar-annotations": {
+      "kind": "recipe",
+      "current_version": null
+    },
+    "nemar-zarr": {
+      "kind": "reader",
+      "current_version": "3"
+    },
+    "@bids/validator": {
+      "kind": "validator",
+      "current_version": "3.0.2"
+    },
+    "nemar-data-plane": {
+      "kind": "platform",
+      "current_version": null
+    },
+    "curator": {
+      "kind": "person",
+      "current_version": null
+    }
+  },
+  "profiles": [
+    {
+      "id": "eeg-bids-metadata-stats-2024",
+      "description": "The 13 shares of NEMAR's renewal proposal, computed as sccn/EEG-BIDS bids_metadata_stats.m does: a field counts as present when any recording has it, channel types are read from the first recording, labels are standard when more than half of the first recording's labels match the 10-20 list, and content is never checked. Kept for continuity, never the model."
+    }
+  ],
+  "reasons": [
+    {
+      "word": "no_mains_pickup",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_mains_pickup",
+      "blocks_on": null
+    },
+    {
+      "word": "iclabel_scalp_eeg_only",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.iclabel_scalp_eeg_only",
+      "blocks_on": null
+    },
+    {
+      "word": "no_reference_field",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_reference_field",
+      "blocks_on": null
+    },
+    {
+      "word": "no_power_line_field",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_power_line_field",
+      "blocks_on": null
+    },
+    {
+      "word": "no_electrode_positions",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_electrode_positions",
+      "blocks_on": null
+    },
+    {
+      "word": "no_artifact_field",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_artifact_field",
+      "blocks_on": null
+    },
+    {
+      "word": "no_1020_labels",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_1020_labels",
+      "blocks_on": null
+    },
+    {
+      "word": "no_events_by_design",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_events_by_design",
+      "blocks_on": null
+    },
+    {
+      "word": "no_hed",
+      "states": [
+        "not_applicable"
+      ],
+      "copy": "reason.no_hed",
+      "blocks_on": null
+    },
+    {
+      "word": "invalid_json",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.invalid_json",
+      "blocks_on": null
+    },
+    {
+      "word": "tree_truncated",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.tree_truncated",
+      "blocks_on": null
+    },
+    {
+      "word": "file_unreadable",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.file_unreadable",
+      "blocks_on": null
+    },
+    {
+      "word": "hed_without_version",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.hed_without_version",
+      "blocks_on": null
+    },
+    {
+      "word": "small_cell",
+      "states": [
+        "withheld"
+      ],
+      "copy": "reason.small_cell",
+      "blocks_on": null
+    },
+    {
+      "word": "anonymous_deposit",
+      "states": [
+        "withheld"
+      ],
+      "copy": "reason.anonymous_deposit",
+      "blocks_on": null
+    },
+    {
+      "word": "not_public",
+      "states": [
+        "withheld"
+      ],
+      "copy": "reason.not_public",
+      "blocks_on": null
+    },
+    {
+      "word": "modality_unknown",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.modality_unknown",
+      "blocks_on": null
+    },
+    {
+      "word": "no_values",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.no_values",
+      "blocks_on": null
+    },
+    {
+      "word": "not_recorded",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.not_recorded",
+      "blocks_on": null
+    },
+    {
+      "word": "catalog_unavailable",
+      "states": [
+        "unknown"
+      ],
+      "copy": "reason.catalog_unavailable",
+      "blocks_on": null
+    },
+    {
+      "word": "prerequisite_absent",
+      "states": [
+        "not_computable"
+      ],
+      "copy": "reason.prerequisite_absent",
+      "blocks_on": null
+    }
+  ],
+  "elements": [
+    {
+      "id": "signal.percentGoodChannels",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "higher_better",
+      "display_name": "Good channels",
+      "short_name": null,
+      "unit": "%",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Share of the EEG channels the automatic channel check kept.",
+      "exported_variable": "percentGoodChannels",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.percentGoodSamples",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "higher_better",
+      "display_name": "Clean data",
+      "short_name": null,
+      "unit": "%",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Share of the recording outside the bad stretches the automatic cleaning found.",
+      "exported_variable": "percentGoodSamples",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.lineNoiseBeforeDb",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg"
+      ],
+      "not_applicable_reason": "no_mains_pickup",
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "lower_better",
+      "display_name": "Line noise",
+      "short_name": null,
+      "unit": "dB",
+      "display_precision": 1,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "How far power at 50 or 60 Hz (whichever is larger) stands above neighboring frequencies, before line-noise removal.",
+      "exported_variable": "lineNoiseBeforeDb",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.lineNoiseAfterDb",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg"
+      ],
+      "not_applicable_reason": "no_mains_pickup",
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "lower_better",
+      "display_name": "Line noise after removal",
+      "short_name": "Line noise (after)",
+      "unit": "dB",
+      "display_precision": 1,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "How far power at 50 or 60 Hz (whichever was larger before removal) stands above neighboring frequencies, after the band-stop filters.",
+      "exported_variable": "lineNoiseAfterDb",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.percentBrainComponents",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg"
+      ],
+      "not_applicable_reason": "iclabel_scalp_eeg_only",
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "higher_better",
+      "display_name": "Brain components",
+      "short_name": null,
+      "unit": "%",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Share of independent components whose most likely ICLabel class is Brain.",
+      "exported_variable": "nemar-quality:percentBrainComponents",
+      "producers": [
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [
+        "metadata.electrode_positions"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "signal.icaRank",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "ICA rank",
+      "short_name": null,
+      "unit": "components",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Number of independent components: the good channels minus one, for the average reference.",
+      "exported_variable": "icaRank",
+      "producers": [
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.icaIterations",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "ICA iterations",
+      "short_name": null,
+      "unit": "iterations",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Iterations the decomposition needed to finish.",
+      "exported_variable": "icaIterations",
+      "producers": [
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.asrBurstFraction",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "lower_better",
+      "display_name": "Artifact bursts",
+      "short_name": null,
+      "unit": "%",
+      "display_precision": 1,
+      "display_scale": 100,
+      "count_unit": "recordings",
+      "definition": "Share of samples artifact subspace reconstruction repaired (exported as a fraction 0 to 1, shown as %).",
+      "exported_variable": "asrBurstFraction",
+      "producers": [
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.mutualInformationReduction",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "higher_better",
+      "display_name": "Unmixing gain",
+      "short_name": null,
+      "unit": "nats",
+      "display_precision": 2,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Shared information the unmixing removes between channels, in nats (natural-log units; 1 nat ≈ 1.44 bits); larger means more independent components; not comparable with the legacy report.",
+      "exported_variable": "nemar-quality:mutualInformationReduction",
+      "producers": [
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.nNotAssessedChannels",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "Channels not assessed",
+      "short_name": null,
+      "unit": "channels",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Channels the channel check could not judge.",
+      "exported_variable": "nNotAssessedChannels",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "signal.nNoiseOnlyChannels",
+      "axis": "signal",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "Noise-only channels",
+      "short_name": null,
+      "unit": "channels",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Channels judged by the noise criterion alone.",
+      "exported_variable": "nNoiseOnlyChannels",
+      "producers": [
+        "nemar-floor",
+        "nemar-ica"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "metadata.readme",
+      "axis": "metadata",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "README",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "A README file at the dataset root, any extension; placeholder when it is empty or a known template.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.readme",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.ethics_approval_field",
+      "axis": "metadata",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Ethics approval (field)",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "The EthicsApprovals field of dataset_description.json; placeholder when it is empty or n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.ethics_approval_field",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.ethics_statement",
+      "axis": "metadata",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Ethics statement in README",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "An ethics approval statement in the README, found by a text pattern (shared/submission-minimums.ts), not read by a person.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.ethics_statement",
+      "prerequisites": [
+        "metadata.readme"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "metadata.task_description",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Task description",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "TaskDescription or Instructions in the recording's sidecar after BIDS inheritance; placeholder when the value is empty or n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.task_description",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.electrical_reference",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "ieeg",
+        "emg"
+      ],
+      "not_applicable_reason": "no_reference_field",
+      "supported_for": [
+        "eeg",
+        "ieeg",
+        "emg"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Electrical reference",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "The reference field of the recording's sidecar after BIDS inheritance (EEGReference, iEEGReference or EMGReference); placeholder when it is empty or n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.electrical_reference",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.power_line_frequency",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs"
+      ],
+      "not_applicable_reason": "no_power_line_field",
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Power line frequency",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "PowerLineFrequency in the recording's sidecar after BIDS inheritance; placeholder when it is n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.power_line_frequency",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.channel_types",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Channel types",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "The type column of the recording's channels.tsv after BIDS inheritance; placeholder when a channel's type is n/a or empty, absent when the file or the column is missing.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.channel_types",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.electrode_positions",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "ieeg",
+        "emg"
+      ],
+      "not_applicable_reason": "no_electrode_positions",
+      "supported_for": [
+        "eeg",
+        "ieeg",
+        "emg"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Electrode positions",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "An electrodes.tsv with coordinates for the recording after BIDS inheritance; placeholder when every coordinate is n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.electrode_positions",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.participant_age_sex",
+      "axis": "metadata",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Participant age and sex",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "participants",
+      "definition": "The age and sex columns of participants.tsv, counted per participant; present only when both hold a real value, placeholder when either is n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.participant_age_sex",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.subject_artifact_description",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg"
+      ],
+      "not_applicable_reason": "no_artifact_field",
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Subject artifact description",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "SubjectArtefactDescription in the recording's sidecar after BIDS inheritance; placeholder when it is empty or n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": "fix.subject_artifact_description",
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.channel_consistency",
+      "axis": "metadata",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "Channel consistency",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "Whether the recordings NEMAR's reader converted share one set of channel labels, read from the serving copy's index.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-zarr"
+      ],
+      "fix": null,
+      "prerequisites": [
+        "metadata.readability"
+      ],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.labels_1020",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg"
+      ],
+      "not_applicable_reason": "no_1020_labels",
+      "supported_for": [
+        "eeg"
+      ],
+      "evidence": "file_fact",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "10-20 standard labels",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Whether more than half of the recording's EEG channel labels in channels.tsv, after BIDS inheritance, are labels of the 10-20 system.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-metadata"
+      ],
+      "fix": null,
+      "prerequisites": [
+        "metadata.channel_types"
+      ],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "metadata.readability",
+      "axis": "metadata",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg"
+      ],
+      "evidence": "pipeline",
+      "fixability": "curator",
+      "direction": "none",
+      "display_name": "Readable by NEMAR's reader",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Whether NEMAR's reader converted the recording to the serving copy; the result names the reader's engine and version.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-zarr"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "annotation.c0_events",
+      "axis": "annotation",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "validator",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Events present",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Whether the task recording has an events.tsv, as the pinned BIDS validator reports it; absent when a task recording has none.",
+      "exported_variable": null,
+      "producers": [
+        "@bids/validator"
+      ],
+      "fix": "fix.events",
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "annotation.c1_event_codes_described",
+      "axis": "annotation",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "Event codes described",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Each event code in the recording's events.tsv is described by Levels or Description in its events.json after BIDS inheritance; placeholder when a description is empty or n/a.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-annotation"
+      ],
+      "fix": "fix.event_codes_described",
+      "prerequisites": [
+        "annotation.c0_events"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "annotation.c2_hed_declared",
+      "axis": "annotation",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "HED declared",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "HEDVersion in dataset_description.json and at least one HED annotation in an events file or its sidecar.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-annotation"
+      ],
+      "fix": "fix.hed_declared",
+      "prerequisites": [
+        "annotation.c0_events"
+      ],
+      "profiles": [
+        "eeg-bids-metadata-stats-2024"
+      ]
+    },
+    {
+      "id": "annotation.c3_hed_valid",
+      "axis": "annotation",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "validator",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "HED valid",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "Whether the dataset's HED annotations pass the HED validation of the pinned BIDS validator.",
+      "exported_variable": null,
+      "producers": [
+        "@bids/validator"
+      ],
+      "fix": "fix.hed_valid",
+      "prerequisites": [
+        "annotation.c2_hed_declared"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "annotation.c4_hed_coverage",
+      "axis": "annotation",
+      "level": "recording",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [],
+      "evidence": "pipeline",
+      "fixability": "author",
+      "direction": "higher_better",
+      "display_name": "HED coverage",
+      "short_name": null,
+      "unit": "%",
+      "display_precision": 0,
+      "display_scale": null,
+      "count_unit": "recordings",
+      "definition": "Share of the recording's event codes that carry a HED annotation.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-annotations"
+      ],
+      "fix": "fix.hed_coverage",
+      "prerequisites": [
+        "annotation.c2_hed_declared"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "annotation.c5_hed_richness",
+      "axis": "annotation",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [],
+      "evidence": "pipeline",
+      "fixability": "intrinsic",
+      "direction": "none",
+      "display_name": "HED richness",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "How many distinct HED tags the dataset's annotations use, as the annotation recipe counts them.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-annotations"
+      ],
+      "fix": null,
+      "prerequisites": [
+        "annotation.c2_hed_declared"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "annotation.c6_annotation_checked",
+      "axis": "annotation",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [],
+      "evidence": "curated",
+      "fixability": "curator",
+      "direction": "none",
+      "display_name": "Annotation checked",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "Whether a curator has checked the dataset's annotations against its task descriptions.",
+      "exported_variable": null,
+      "producers": [
+        "curator"
+      ],
+      "fix": null,
+      "prerequisites": [
+        "annotation.c2_hed_declared"
+      ],
+      "profiles": []
+    },
+    {
+      "id": "precondition.integrity",
+      "axis": "precondition",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "file_fact",
+      "fixability": "curator",
+      "direction": "none",
+      "display_name": "Data present",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "Whether every data file the version lists is present in NEMAR's storage.",
+      "exported_variable": null,
+      "producers": [
+        "nemar-data-plane"
+      ],
+      "fix": null,
+      "prerequisites": [],
+      "profiles": []
+    },
+    {
+      "id": "precondition.conformance",
+      "axis": "precondition",
+      "level": "dataset",
+      "applies_to": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "not_applicable_reason": null,
+      "supported_for": [
+        "eeg",
+        "meg",
+        "ieeg",
+        "emg",
+        "nirs",
+        "motion"
+      ],
+      "evidence": "validator",
+      "fixability": "author",
+      "direction": "none",
+      "display_name": "BIDS validator",
+      "short_name": null,
+      "unit": null,
+      "display_precision": null,
+      "display_scale": null,
+      "count_unit": "dataset",
+      "definition": "Whether the dataset passes the pinned BIDS validator with no errors; the result names the validator's version.",
+      "exported_variable": null,
+      "producers": [
+        "@bids/validator"
+      ],
+      "fix": "fix.conformance",
+      "prerequisites": [],
+      "profiles": []
+    }
+  ]
+}

@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.nemar.org/schemas/quality-inventory-v1.json",
+  "title": "NEMAR quality inventory, nemar.quality-inventory.v1",
+  "description": "Every quality element a NEMAR surface can show, declared once (ADR 0146 decision 3): its axis, level, the datatypes it applies to and the ones NEMAR has a producer for, its evidence, fixability, direction, display name, unit, precision and definition, the variable it is exported as, its producers, its fix sentence and the elements it needs; with the producers and their current versions, the named profiles and the reason words. Authored in nemarOrg/nemar-cli (shared/contract/quality/inventory.json) and copied by digest (shared/contract/quality/SHA256SUMS.json) by the website. Closed everywhere. The sentences live in copy.json beside it. Rules a schema cannot state are the reader's (qualityInventoryProblem in shared/contract/quality-inventory.ts), in this order: ids, reason words and profile ids are unique (id_repeated); an id's prefix is its axis (id_axis_mismatch); supported_for is a subset of applies_to (supported_outside_applies); not_applicable_reason is null exactly when applies_to holds all six datatypes (not_applicable_reason_mismatch), names a declared reason (reason_unknown) whose states hold not_applicable (reason_state_mismatch); every prerequisite and blocks_on names an element (prerequisite_unknown) and the prerequisites have no cycle (prerequisite_cycle); every profile is declared (profile_unknown); every fix is a copy key (fix_key_unknown) and is null when fixability is intrinsic (fix_on_intrinsic); every reason's copy is a copy key (copy_key_unknown); every copy key is referenced or read by name (copy_key_unread); every placeholder is in the vocabulary (copy_placeholder_unknown); a precondition is dataset level (precondition_level); every producer is declared (producer_unknown); every fix has its .href key (fix_href_missing).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "item_set_version",
+    "neuroschema_version",
+    "producers",
+    "profiles",
+    "reasons",
+    "elements"
+  ],
+  "properties": {
+    "format": { "const": "nemar.quality-inventory.v1" },
+    "item_set_version": {
+      "description": "The version of NEMAR's item set (ADR 0146 decision 8).",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})(?![\\s\\S])"
+    },
+    "neuroschema_version": {
+      "description": "The neuroschema release whose qualityState words the copy covers.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})(?![\\s\\S])"
+    },
+    "producers": {
+      "description": "Every producer an element names, by id, with its kind and current version.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z@][a-z0-9@/._-]{0,63}(?![\\s\\S])" },
+      "additionalProperties": { "$ref": "#/$defs/Producer" }
+    },
+    "profiles": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/Profile" }
+    },
+    "reasons": {
+      "type": "array",
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/Reason" }
+    },
+    "elements": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 512,
+      "items": { "$ref": "#/$defs/Element" }
+    }
+  },
+  "$defs": {
+    "Datatype": { "enum": ["eeg", "meg", "ieeg", "emg", "nirs", "motion"] },
+    "State": {
+      "description": "neuroschema qualityState.",
+      "enum": [
+        "measured",
+        "not_applicable",
+        "not_supported",
+        "not_processed",
+        "not_computable",
+        "failed",
+        "unknown",
+        "withheld"
+      ]
+    },
+    "ElementId": {
+      "type": "string",
+      "pattern": "^(signal|metadata|annotation|precondition)\\.[a-z][A-Za-z0-9_]{0,63}(?![\\s\\S])"
+    },
+    "Word": {
+      "description": "neuroschema failureCode grammar.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
+    },
+    "Producer": {
+      "description": "A producer: its kind and its current version, or null when it is not built or is unversioned (a reader then derives no checker-version staleness for it).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "current_version"],
+      "properties": {
+        "kind": { "enum": ["recipe", "checker", "validator", "reader", "platform", "person"] },
+        "current_version": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]*(?![\\s\\S])"
+        }
+      }
+    },
+    "Profile": {
+      "description": "A named rule computed from the same facts, kept for continuity.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "description"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}(?![\\s\\S])" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "Reason": {
+      "description": "A reason word: the states it may explain, its copy key and the element it names as blocking (null in item set 1.0.0).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["word", "states", "copy", "blocks_on"],
+      "properties": {
+        "word": { "$ref": "#/$defs/Word" },
+        "states": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/State" }
+        },
+        "copy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^reason\\.[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
+        },
+        "blocks_on": {
+          "anyOf": [{ "$ref": "#/$defs/ElementId" }, { "type": "null" }]
+        }
+      }
+    },
+    "Element": {
+      "description": "One quality element.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "axis",
+        "level",
+        "applies_to",
+        "not_applicable_reason",
+        "supported_for",
+        "evidence",
+        "fixability",
+        "direction",
+        "display_name",
+        "short_name",
+        "unit",
+        "display_precision",
+        "display_scale",
+        "count_unit",
+        "definition",
+        "exported_variable",
+        "producers",
+        "fix",
+        "prerequisites",
+        "profiles"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/ElementId" },
+        "axis": { "enum": ["signal", "metadata", "annotation", "precondition"] },
+        "level": { "enum": ["dataset", "recording", "channel", "component", "event"] },
+        "applies_to": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/Datatype" }
+        },
+        "not_applicable_reason": {
+          "anyOf": [{ "$ref": "#/$defs/Word" }, { "type": "null" }]
+        },
+        "supported_for": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/Datatype" }
+        },
+        "evidence": { "enum": ["file_fact", "validator", "pipeline", "model_judged", "curated"] },
+        "fixability": { "enum": ["author", "curator", "upstream", "intrinsic"] },
+        "direction": { "enum": ["higher_better", "lower_better", "none"] },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "short_name": { "type": ["string", "null"], "minLength": 1, "maxLength": 24 },
+        "unit": { "type": ["string", "null"], "minLength": 1, "maxLength": 16 },
+        "display_precision": { "type": ["integer", "null"], "minimum": 0, "maximum": 6 },
+        "display_scale": { "type": ["number", "null"] },
+        "count_unit": { "enum": ["recordings", "participants", "dataset"] },
+        "definition": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "exported_variable": {
+          "description": "neuroschema metricName.",
+          "type": ["string", "null"],
+          "maxLength": 128,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*(:[A-Za-z][A-Za-z0-9_-]*)?(?![\\s\\S])"
+        },
+        "producers": {
+          "description": "The checkers or recipes whose record holds the element; a plugin metric names the recipe the plugin runs inside, and the plugin is the exported_variable's prefix.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z@][a-z0-9@/._-]{0,63}(?![\\s\\S])" }
+        },
+        "fix": {
+          "type": ["string", "null"],
+          "maxLength": 128,
+          "pattern": "^fix\\.[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
+        },
+        "prerequisites": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/ElementId" }
+        },
+        "profiles": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}(?![\\s\\S])" }
+        }
+      }
+    }
+  }
+}
