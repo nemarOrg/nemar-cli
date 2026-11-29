@@ -14,7 +14,11 @@
  *    bundle is `quality_degraded`, and no earlier version's record stands in for it;
  *  - a failed read leaves the namespace out of `metadata.json` and sets `quality_degraded`, so the
  *    bundle is not `complete` and is not cached;
- *  - no `stale` member is ever added.
+ *  - no `stale` member is ever added;
+ *  - (phase 1a.3) `extensions.conformance` is projected beside it, selected on its own: after a validator
+ *    pin bump the newer record wins, and until then the record served names its own validator version
+ *    (a reader derives stale from it against the pin; nothing is added); an invalid one is left out and
+ *    degrades the bundle while `metadataQuality` stands.
  */
 
 import type { Database } from "bun:sqlite";
@@ -35,6 +39,7 @@ import {
   seedDataset,
   seedVersion,
   startGithubStandIn,
+  withConformance,
 } from "./helpers/metadata-quality-harness";
 
 const validateExtensions = compileNeuroschemaValidator(
@@ -166,6 +171,92 @@ describe("a public dataset", () => {
     const newer = await store(ID, "1.0.0", { checker: "1.10.0" });
     await store(ID, "1.0.0", { checker: "1.9.0", fixture: "eeg-placeholders" });
     expect(await quality(ID)).toEqual(newer);
+  });
+});
+
+/** Store the real reduction's conformance record of a version, as the result route writes it. */
+async function storeConformance(
+  id: string,
+  version: string,
+  o: { fixture?: string; validator?: string; change?: (doc: Loose) => void } = {},
+): Promise<Loose> {
+  const commit = "c".repeat(40);
+  const report = (await withConformance(
+    { version, source_commit: commit, documents: {}, facts: {} },
+    o.fixture,
+    o.validator,
+  )) as Loose;
+  const doc = report.documents.conformance as Loose;
+  const { checker, input_sha256, computed_at } = doc.provenance;
+  o.change?.(doc);
+  await storeQualityRecord(realD1(db), {
+    datasetId: id,
+    datasetVersion: version,
+    namespace: "conformance",
+    checkerName: "nemar-conformance",
+    checkerVersion: checker.version,
+    sourceCommit: commit,
+    toolCommit: "7".repeat(40),
+    inputSha256: input_sha256,
+    document: JSON.stringify(doc),
+    facts: JSON.stringify(report.facts.conformance),
+    computedAt: computed_at,
+  });
+  return doc;
+}
+
+describe("the conformance record (phase 1a.3)", () => {
+  test("it is projected beside metadataQuality on both documents, and the extensions validate", async () => {
+    seedDataset(db, ID);
+    seedVersion(db, ID, "1.0.0");
+    const mq = await store(ID, "1.0.0");
+    const doc = await storeConformance(ID, "1.0.0", { fixture: "annex-mixed" });
+    const { body } = await metadata(ID);
+    expect(body?.extensions.metadataQuality).toEqual(mq);
+    expect(body?.extensions.conformance).toEqual(doc);
+    expect(body?.extensions.conformance.stale).toBeUndefined();
+    const valid = validateExtensions(body?.extensions);
+    expect(valid, formatAjvErrors(validateExtensions)).toBe(true);
+    const b = await bundle(ID);
+    expect(b.data?.extensions.conformance).toEqual(doc);
+    expect(b.qualityDegraded).toBe(false);
+  });
+
+  test("before a pin bump's re-run the record names its own validator version; after it the newer record wins", async () => {
+    seedDataset(db, ID);
+    seedVersion(db, ID, "1.0.0");
+    await storeConformance(ID, "1.0.0", { validator: "3.0.1" });
+    let served = (await metadata(ID)).body?.extensions.conformance;
+    expect(served.provenance.validator.version).toBe("3.0.1");
+    expect(served.stale).toBeUndefined();
+    const newer = await storeConformance(ID, "1.0.0", { validator: "3.0.2" });
+    served = (await metadata(ID)).body?.extensions.conformance;
+    expect(served).toEqual(newer);
+  });
+
+  test("an invalid record is left out and degrades the bundle; metadataQuality stands", async () => {
+    console.warn = () => {};
+    seedDataset(db, ID);
+    seedVersion(db, ID, "1.0.0");
+    const mq = await store(ID, "1.0.0");
+    await storeConformance(ID, "1.0.0", {
+      change: (d) => {
+        d.counts.warning += 1;
+      },
+    });
+    const { body } = await metadata(ID);
+    expect(body?.extensions.conformance).toBeUndefined();
+    expect(body?.extensions.metadataQuality).toEqual(mq);
+    const b = await bundle(ID);
+    expect(b.qualityDegraded).toBe(true);
+    expect(b.complete).toBe(false);
+  });
+
+  test("an anonymous deposit shows no conformance record", async () => {
+    seedDataset(db, ID, { anonymous: 1 });
+    seedVersion(db, ID, "1.0.0");
+    await storeConformance(ID, "1.0.0");
+    expect((await metadata(ID)).body?.extensions?.conformance).toBeUndefined();
   });
 });
 

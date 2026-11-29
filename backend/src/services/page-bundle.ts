@@ -79,10 +79,10 @@ export interface PageBundle {
    */
   pipeline_degraded: boolean;
   /**
-   * True when the quality records (`extensions.metadataQuality`, ADR 0146 decision 11) could not be read,
-   * or the selected record failed its check on read: the metadata is served without the namespace (never
-   * with an older record in its place), and the bundle is not `complete`, so it is never cached without
-   * it. The rest of the metadata stands.
+   * True when the quality records (`extensions.metadataQuality` and `extensions.conformance`, ADR 0146
+   * decision 11) could not be read, or a selected record failed its check on read: the metadata is
+   * served without that namespace (never with an older record in its place), and the bundle is not
+   * `complete`, so it is never cached without it. The rest of the metadata stands.
    */
   quality_degraded: boolean;
   summary: PageBundleComponent<unknown>;
