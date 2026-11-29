@@ -239,9 +239,14 @@ This clarifies decisions 11 and 12 for the metadata axis; it changes neither.
 
 - The checker runs in a central `nemarDatasets/.github` workflow (`run-metadata-quality`, authored in nemar-cli `.github/dataset-workflows/`), checked out of nemar-cli `main` and never from a ref the dispatch names, over the commit of the version's tag (ADR 0143), read as git data with nothing from the dataset executed.
   The Worker dispatches it with a one-shot callback token and stores what its result route accepts, append-only, in `dataset_quality_records`.
-- The record carries, beside the closed `metadataQuality` document, the checker's facts the 0.7.0 schema has no member for (the recording tally, the reader it relied on, the legacy profile), counts and booleans only; they are not projected.
+- The record carries, beside the closed `metadataQuality` document, the checker's facts the 0.7.0 schema has no member for (the recording tally, the reader it relied on, the legacy profile), counts and booleans only, and `tool_commit`, the nemar-cli commit the checker ran from; neither is projected.
+- The result route takes a result within 60 minutes of its run's claim (the job's 30-minute timeout plus 30 for its posting tries) and refuses a later one (`result_late`).
 - Dispatch is gated by `METADATA_QUALITY_DISPATCH`, the owner's dark switch: absent from `backend/wrangler-sccn.toml` (a test refuses it there), set only after the workflow is deployed, and first exercised on `nm099999` alone.
   The triggers are a new version row, a Zarr conversion that brings the reader's facts for a commit already checked without them, and an administrator's catalog run, under a daily cap; there is no cron.
+- The backoff after failed attempts is per version: it holds back a retry of the version that failed, never the check of a newer one, and an attempt for another version starts the count again.
+  A new version that meets another version's run in flight, or the daily cap, is queued on the dataset, and the catalog run takes queued datasets first; with no cron, the next catalog run is when it runs.
+  An attempt that could not get the tag's commit (the tag is absent, or GitHub could not answer) is stamped with its word, so the catalog run moves past it.
+- The projection shows the selected record or nothing: when the selected record (the newest checker's of the latest version that has records) fails the schema or the item checks on read, the namespace is left out and the page bundle is marked degraded; an earlier version's record never stands in for it.
 
 ## Alternatives considered
 
