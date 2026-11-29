@@ -452,6 +452,73 @@ describe("disagreement goes to the administrators", () => {
     });
   }
 
+  test("the administrator's card shows what each run found, and the depositor's mail shows neither", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+    await withFakeResend(async (calls) => {
+      // Both runs fail, on different documents: the first on CHANGES, the confirming on the README.
+      const { firstId } = await firstRun({
+        blockers: ["changes_inconsistent"],
+        document: "changes",
+      });
+      const confirmId = await confirmRun(firstId, {
+        outcome: "reported",
+        report: confirmingBody({ blockers: ["readme_missing_or_stub", "provenance_unclear"] }),
+      });
+      expect(h.review(firstId).auto_deny_state).toBe("disagreed");
+      const res = await h.app.request(
+        `/admin/publish/${PROD_DATASET}/review`,
+        { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const auto = (JSON.parse(text) as { decision_card: { auto_deny: Record<string, unknown> } })
+        .decision_card.auto_deny;
+      expect(auto).toMatchObject({
+        state: "disagreed",
+        first_verdict: "fail",
+        first_eligible_codes: ["changes_inconsistent"],
+        first_finding_codes: [
+          { code: "changes_inconsistent", question: "complete_and_honest", document: "changes" },
+        ],
+        confirm: {
+          review_id: confirmId,
+          state: "reported",
+          verdict: "fail",
+          questions: { complete_and_honest: "fail", name_adequate: "pass" },
+          eligible_codes: ["readme_missing_or_stub"],
+          finding_codes: [
+            { code: "readme_missing_or_stub", question: "complete_and_honest", document: "readme" },
+            { code: "provenance_unclear", question: "complete_and_honest", document: "readme" },
+          ],
+        },
+      });
+      // No note of either run is in the automatic denial; the mail said nothing of the runs.
+      expect(JSON.stringify(auto)).not.toContain(NOTE_SENTINEL);
+      expect(depositorMails(calls)).toHaveLength(0);
+      for (const mail of adminMails(calls)) {
+        expect(textOf(mail.html ?? "")).not.toContain("changes_inconsistent");
+      }
+    });
+  });
+
+  test("a first run the automatic denial has not acted on has no confirming run on its card", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "off" };
+    await withFakeResend(async () => {
+      await firstRun();
+      const res = await h.app.request(
+        `/admin/publish/${PROD_DATASET}/review`,
+        { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { decision_card: { auto_deny: unknown } };
+      expect(body.decision_card.auto_deny).toBeNull();
+    });
+  });
+
   test("a confirming run that errors is confirm_failed, its own state with its own line, never a deny", async () => {
     await accounts();
     h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
