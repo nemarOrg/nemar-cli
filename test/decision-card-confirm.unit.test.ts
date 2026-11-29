@@ -17,6 +17,7 @@
  *  - `confirmingRunOf` reading the first run's report for the confirming run's codes ("the
  *    confirming run's codes are its own");
  *  - `findingCodesOf` keeping a note ("no note is on the card");
+ *  - the name context hardcoded to `false` in `confirmingRunOf` ("the name context is the denial's");
  *  - `cardLines` printing the lines for every state ("any other state, even with a confirming run
  *    on the card, shows nothing": publish next shows the two lines for disagreed only).
  *
@@ -276,6 +277,31 @@ describe("the confirming run on the decision card", () => {
       complete_and_honest: "unknown",
       meets_standards: "fail",
     });
+  });
+
+  test("the name context is the denial's: name_not_descriptive is eligible only while nameFollowsASource is false", () => {
+    const naming = report(
+      { name_adequate: "fail" },
+      [blocker("name_not_descriptive", "dataset_description", "name_adequate")],
+      true,
+    );
+    expect(naming.evidence.name_upstream).not.toBe("unknown");
+    const codesFor = (nameFollowsASource: boolean | null) => {
+      const run = confirmingRunOf({
+        ...FACTS,
+        firstReport: naming,
+        confirm: { id: 12, state: "reported", verdict: "fail", report: naming },
+        nameFollowsASource,
+      });
+      expect(run.confirm.eligible_codes).toEqual(run.first_eligible_codes);
+      return run.first_eligible_codes;
+    };
+    expect(codesFor(false)).toEqual(["name_not_descriptive"]);
+    // Not knowing, and a Name that follows a source's title, both protect the Name.
+    expect(codesFor(null)).toEqual([]);
+    expect(codesFor(true)).toEqual([]);
+    // The finding itself stays listed whatever the context says.
+    expect(findingCodesOf(naming).map((f) => f.code)).toEqual(["name_not_descriptive"]);
   });
 
   test("only a card with a confirming run has the fields; no automatic denial has none", () => {

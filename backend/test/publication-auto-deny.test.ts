@@ -503,6 +503,81 @@ describe("disagreement goes to the administrators", () => {
     });
   });
 
+  test("the card reads the name context from the first run's served snapshot, as the denial does", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+    const snapshot = (titles: string[], complete: boolean) =>
+      JSON.stringify({
+        v: 1,
+        enrichment: null,
+        enrichment_source: null,
+        dataset_description: { name: "Resting EEG in sixty adults", license: null, authors: [] },
+        lineage: {
+          outcome: "no_upstream_declared",
+          credited: false,
+          resolved_at: "2026-11-27 12:00:00",
+          declared_licenses: [],
+          source_titles: titles,
+          source_titles_complete: complete,
+        },
+      });
+    await withFakeResend(async () => {
+      const { requestId, userId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+      const firstId = seedPublicationReview(h.db, {
+        requestId,
+        datasetId: PROD_DATASET,
+        state: "dispatched",
+        claimed: true,
+      });
+      // The Name follows no declared source's title: the name finding may deny.
+      h.db.run(
+        "UPDATE publication_reviews SET served_metadata = ?, inputs_served_at = datetime('now') WHERE id = ?",
+        [snapshot(["An Unrelated Upstream Paper Title"], true), firstId],
+      );
+      const body = reportBody({
+        blockers: ["name_not_descriptive"],
+        document: "dataset_description",
+      });
+      const questions = body.questions as Record<string, string>;
+      questions.name_adequate = "fail";
+      questions.complete_and_honest = "pass";
+      (body.findings as Array<Record<string, unknown>>)[0].question = "name_adequate";
+      const posted = await h.result(firstId, { outcome: "reported", report: body });
+      expect(posted.status).toBe(200);
+      await confirmRun(firstId, { outcome: "reported", report: confirmingBody({ blockers: [] }) });
+      expect(h.review(firstId).auto_deny_state).toBe("disagreed");
+      expect(userId).toBeGreaterThan(0);
+
+      const eligible = async () => {
+        const res = await h.app.request(
+          `/admin/publish/${PROD_DATASET}/review`,
+          { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+          h.env(),
+        );
+        expect(res.status).toBe(200);
+        const card = (await res.json()) as {
+          decision_card: { auto_deny: { first_eligible_codes: string[] } };
+        };
+        return card.decision_card.auto_deny.first_eligible_codes;
+      };
+      const setSnapshot = (value: string | null) =>
+        h.db.run(
+          "UPDATE publication_reviews SET served_metadata = ?, inputs_served_at = datetime('now') WHERE id = ?",
+          [value, firstId],
+        );
+
+      expect(await eligible()).toEqual(["name_not_descriptive"]);
+      // The Name equals a declared source's title, so it follows it: protected.
+      setSnapshot(snapshot(["Resting EEG in sixty adults"], true));
+      expect(await eligible()).toEqual([]);
+      // A declared source's title not kept whole, and no snapshot at all: not knowing protects it.
+      setSnapshot(snapshot([], false));
+      expect(await eligible()).toEqual([]);
+      setSnapshot(null);
+      expect(await eligible()).toEqual([]);
+    });
+  });
+
   test("a first run the automatic denial has not acted on has no confirming run on its card", async () => {
     await accounts();
     h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "off" };
