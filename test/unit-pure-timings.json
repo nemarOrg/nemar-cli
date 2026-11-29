@@ -569,6 +569,7 @@
     "backend/test/upload-gate-message-route.test.ts": 259,
     "backend/test/upload-gate.unit.test.ts": 2,
     "backend/test/uploader-real-name-doi.test.ts": 6474,
+    "backend/test/upstream-access.test.ts": 80,
     "backend/test/upstream-ack-route.test.ts": 2395,
     "backend/test/upstream-backfill-d1.test.ts": 7283,
     "backend/test/upstream-backfill-route.test.ts": 461,

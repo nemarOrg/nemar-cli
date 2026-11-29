@@ -176,10 +176,12 @@ describe("screenEligibility", () => {
   });
 
   test("unchecked, error, unreported, pending and the clear states are not eligible", () => {
+    // An unchecked screen with an unread JSON file stays with a person; only date-reader partials
+    // make an unchecked screen eligible (test/upstream-credit.unit.test.ts).
     const unchecked = reportFor("unchecked", { incomplete: true });
     expect(screenEligibility(facts({ report: unchecked, screenState: "unchecked" }))).toEqual({
       eligible: false,
-      reason: "screen_state",
+      reason: "screen_incomplete",
     });
     for (const state of [
       "error",

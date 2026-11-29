@@ -932,5 +932,75 @@
     "status": 200,
     "file": "95-datacite-figshare-29979727-v1.json",
     "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-access",
+    "registry": "zenodo",
+    "method": "GET",
+    "path": "/records/1419151",
+    "url": "https://zenodo.org/api/records/1419151",
+    "status": 200,
+    "file": "94-zenodo-records-1419151.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access",
+    "registry": "figshare",
+    "method": "GET",
+    "path": "/v2/articles/29979727/versions/1",
+    "url": "https://api.figshare.com/v2/articles/29979727/versions/1",
+    "status": 200,
+    "file": "96-figshare-article-29979727-v1.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access-restricted",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5281%2Fzenodo.5149972",
+    "url": "https://api.datacite.org/dois/10.5281%2Fzenodo.5149972",
+    "status": 200,
+    "file": "97-datacite-zenodo-5149972-restricted.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access-restricted",
+    "registry": "zenodo",
+    "method": "GET",
+    "path": "/records/5149972",
+    "url": "https://zenodo.org/api/records/5149972",
+    "status": 200,
+    "file": "98-zenodo-records-5149972.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access-embargoed",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5281%2Fzenodo.1344430",
+    "url": "https://api.datacite.org/dois/10.5281%2Fzenodo.1344430",
+    "status": 200,
+    "file": "99-datacite-zenodo-1344430-embargoed.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access-embargoed",
+    "registry": "zenodo",
+    "method": "GET",
+    "path": "/records/1344430",
+    "url": "https://zenodo.org/api/records/1344430",
+    "status": 200,
+    "file": "100-zenodo-records-1344430.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
+  },
+  {
+    "case": "upstream-access-unknown",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5061%2Fdryad.bvq83bksg",
+    "url": "https://api.datacite.org/dois/10.5061%2Fdryad.bvq83bksg",
+    "status": 200,
+    "file": "101-datacite-dryad-bvq83bksg.json",
+    "fetched_at": "2026-11-29T06:10:00Z"
   }
 ]

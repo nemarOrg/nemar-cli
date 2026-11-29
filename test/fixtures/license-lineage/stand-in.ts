@@ -179,13 +179,16 @@ export function standInUrlFor(url: URL, bases: RegistryBases): string | null {
   }
   for (const [name, base] of Object.entries(DEFAULT_BASES)) {
     let origin: string;
+    let basePath: string;
     try {
       origin = new URL(base).origin;
+      basePath = new URL(base).pathname.replace(/\/$/, "");
     } catch {
       continue; // the Dataverse prefix, `https://`, is not an origin
     }
-    if (url.origin === origin) {
-      return `${bases[name as keyof RegistryBases]}${url.pathname}${url.search}`;
+    // A base with a path (Zenodo's `/api`) is that path's stand-in: the path is not repeated.
+    if (url.origin === origin && url.pathname.startsWith(basePath)) {
+      return `${bases[name as keyof RegistryBases]}${url.pathname.slice(basePath.length)}${url.search}`;
     }
   }
   return null;

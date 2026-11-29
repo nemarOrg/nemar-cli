@@ -643,7 +643,7 @@ describe("recording dates on a credited upstream", () => {
     const r = body.results[0] as AckResult;
     expect(r.outcome).toBe("eligible");
     expect(r.reason).toBe(
-      "public-upstream: same recordings as 10.5281/zenodo.1419151 (cc-by 4.0, read from datacite); not read by NEMAR: .fdt, .set; credited in SourceDatasets; recording dates acknowledged: nirx-header-date; images/documents acknowledged; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
+      "public-upstream: declares upstream 10.5281/zenodo.1419151 (cc-by 4.0, open access), credited in SourceDatasets; not read by NEMAR: .fdt, .set; acknowledged: nirx-header-date, images/documents; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
     );
     expect(registries.misses).toEqual([]);
   });
@@ -658,7 +658,7 @@ describe("recording dates on a credited upstream", () => {
     const r = body.results[0] as AckResult;
     expect(r.outcome).toBe("eligible");
     expect(r.reason).toContain(
-      "credited in SourceDatasets; recording dates acknowledged: nirx-header-date, snirf-measurement-date;",
+      "credited in SourceDatasets; not read by NEMAR: .fdt, .set; acknowledged: nirx-header-date, snirf-measurement-date, images/documents;",
     );
     expect(registries.misses).toEqual([]);
   });
@@ -724,5 +724,45 @@ describe("recording dates on a credited upstream", () => {
     );
     const { body } = await post({ dataset_ids: [NM807] });
     expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:lineage_outcome" });
+  });
+
+  // The restricted record (Zenodo 5149972) states no license, so the lineage refuses it first;
+  // readUpstreamAccess reads it as restricted (backend/test/upstream-access.test.ts).
+  for (const [label, doi, license, outcome] of [
+    ["restricted", "10.5281/zenodo.5149972", "CC-BY-4.0", "not_eligible:lineage_outcome"],
+    [
+      "embargoed (DataCite says so though Zenodo now says open)",
+      "10.5281/zenodo.1344430",
+      "CC-BY-4.0",
+      "not_eligible:upstream_access",
+    ],
+    [
+      "unknown (Dryad states no access)",
+      "10.5061/dryad.bvq83bksg",
+      "CC0",
+      "not_eligible:upstream_access",
+    ],
+  ] as const) {
+    test(`an upstream whose access is ${label} is not eligible`, async () => {
+      seedDates(
+        NM807,
+        { "nirx-header-date": 31 },
+        JSON.stringify({ Name: "x", License: license, SourceDatasets: [{ DOI: doi }] }),
+      );
+      const { body } = await post({ dataset_ids: [NM807] });
+      expect(byId(body.results)).toEqual({ [NM807]: outcome });
+      expect(registries.misses).toEqual([]);
+    });
+  }
+
+  test("a failed read of the upstream's access is not eligible", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    registries.override("/records/1419151", { status: 503 });
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:upstream_access" });
   });
 });

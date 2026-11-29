@@ -21,6 +21,7 @@ Files 69 to 92 were fetched on 2026-11-28 (UTC) for resolver version 7 (support 
 Kaggle's `/ds/<id>` answer (70) is a redirect with no body; its `Location` is recorded as `headers`, and the OSF license file (90) is stored as the text the file server sent.
 Files 93 and 95 were fetched on 2026-11-29 (UTC) from DataCite for the credited public-upstream acknowledgment (ADR 0086, amendment of 2026-11-28), the same way, with no edits; they hold no email address.
 They are the upstreams nm000807 (Zenodo 1419151) and nm000646 (figshare 29979727 v1) credit in SourceDatasets.
+Files 94 and 96 to 101 were fetched the same day for the access check of that acknowledgment, the same way, with no edits; they hold no email address: Zenodo's records of 1419151 (open), 5149972 (restricted) and 1344430 (DataCite says embargoed, Zenodo now says open), figshare's article 29979727 v1, and the DataCite records of 5149972, 1344430 and Dryad `10.5061/dryad.bvq83bksg` (CC0 with no access statement).
 `index.json` lists every recording with its method, URL, HTTP status, file and fetch time;
 `stand-in.ts` serves them to the tests from a local server.
 

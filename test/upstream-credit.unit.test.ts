@@ -9,16 +9,26 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FindingKind } from "../shared/identifier-scan";
 import {
   FINDING_KINDS,
   type ScreenReport,
   parseScreenReport,
 } from "../shared/identifier-screen-report";
+import { INCOMPLETE_REASONS } from "../shared/identifier-screen-report";
 import type { LineageResult, LineageSource } from "../shared/license-lineage";
+import {
+  combineAccess,
+  dataciteAccessWords,
+  figshareAccessWord,
+  zenodoAccessWord,
+} from "../shared/upstream-access";
 import {
   ACK_CREDITED_INCOMPLETE,
   ACK_CREDITED_KINDS,
+  ACK_DATE_READERS,
   ACK_ELIGIBLE_KINDS,
   CREDIT_ORIGINS,
   type ScreenFacts,
@@ -34,10 +44,15 @@ function report(o: {
   kinds: Partial<Record<FindingKind, number>>;
   reasons?: string[];
   byFile?: Partial<Record<FindingKind, number>>;
+  flagged?: number;
+  /** Per-reader tallies (a version-2 report): files, and how many were read only in part. */
+  short?: Record<string, { files: number; partial: number }>;
+  unscreened?: Record<string, number>;
 }): ScreenReport {
   const reasons = o.reasons ?? [];
+  const v2 = o.short !== undefined;
   return parseScreenReport({
-    version: 1,
+    version: v2 ? 2 : 1,
     scanner: "identifier-scan@68bf651",
     head: HEAD,
     scan: {
@@ -50,8 +65,20 @@ function report(o: {
       incomplete_reasons: reasons,
       files: { total: 229, edf_bdf: 0, header_read: 0, header_read_failed: 0 },
       findings_by_kind: o.kinds,
-      unscreened_formats: { "zip:.set": 31 },
-      ...(o.byFile ? { edf_bdf_files_by_kind: o.byFile, edf_bdf_files_flagged: 1 } : {}),
+      unscreened_formats: o.unscreened ?? { "zip:.set": 31 },
+      ...(o.byFile
+        ? { edf_bdf_files_by_kind: o.byFile, edf_bdf_files_flagged: o.flagged ?? 1 }
+        : {}),
+      ...(v2
+        ? {
+            read_by_format: Object.fromEntries(
+              Object.entries(o.short ?? {}).map(([k, t]) => [
+                k,
+                { files: t.files, read: t.files - t.partial, partial: t.partial, failed: 0 },
+              ]),
+            ),
+          }
+        : {}),
     },
   });
 }
@@ -165,8 +192,15 @@ describe("the closed table of recording dates", () => {
   });
 
   test("a partial read of recordings is covered; an oversize sidecar or code file is not", () => {
+    // A SNIRF recording past the reader's limit (a date reader).
     const limit = screenEligibility(
-      facts(report({ kinds: { "image-or-document-file": 3 }, reasons: ["limit"] })),
+      facts(
+        report({
+          kinds: { "image-or-document-file": 3 },
+          reasons: ["limit"],
+          short: { snirf: { files: 51, partial: 1 } },
+        }),
+      ),
     );
     expect(limit).toEqual({ eligible: true, credited: { kinds: [], reasons: ["limit"] } });
     for (const reasons of [["json-oversize"], ["text-oversize"], ["limit", "json-unread"]]) {
@@ -232,10 +266,156 @@ describe("the credit rule", () => {
   test("the reason names the upstream, its license, the credit and the kinds", () => {
     const r = report({ kinds: { "image-or-document-file": 3, "nirx-header-date": 31 } });
     expect(buildAckReason(r, zenodo(), 0, need)).toBe(
-      "public-upstream: same recordings as 10.5281/zenodo.1419151 (cc-by 4.0, read from datacite); not read by NEMAR: zip:.set; credited in SourceDatasets; recording dates acknowledged: nirx-header-date; images/documents acknowledged; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
+      "public-upstream: declares upstream 10.5281/zenodo.1419151 (cc-by 4.0, open access), credited in SourceDatasets; not read by NEMAR: zip:.set; acknowledged: nirx-header-date, images/documents; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
     );
     expect(buildAckReason(r, zenodo({ origin: "attestation" }), 0, need)).toContain(
       "credited in the deposit attestation",
     );
+  });
+});
+
+describe("open access, from the records themselves", () => {
+  const LL = join(import.meta.dir, "fixtures/license-lineage");
+  const rec = (f: string): unknown => JSON.parse(readFileSync(join(LL, f), "utf-8"));
+  const attrs = (f: string): unknown =>
+    (rec(f) as { data: { attributes: unknown } }).data.attributes;
+
+  test("Zenodo 1419151: DataCite and Zenodo both say open", () => {
+    expect(
+      combineAccess([
+        ...dataciteAccessWords(attrs("93-datacite-zenodo-1419151.json")),
+        zenodoAccessWord(rec("94-zenodo-records-1419151.json")),
+      ]),
+    ).toBe("open");
+  });
+
+  test("figshare 29979727 v1: DataCite says nothing, figshare says open", () => {
+    expect(dataciteAccessWords(attrs("95-datacite-figshare-29979727-v1.json"))).toEqual([]);
+    const body = rec("96-figshare-article-29979727-v1.json") as Record<string, unknown>;
+    expect(combineAccess([figshareAccessWord(body)])).toBe("open");
+    expect(combineAccess([figshareAccessWord({ ...body, is_embargoed: true })])).toBe("embargoed");
+    expect(combineAccess([figshareAccessWord({ ...body, is_confidential: true })])).toBe(
+      "restricted",
+    );
+  });
+
+  test("Zenodo 5149972 is restricted", () => {
+    expect(
+      combineAccess([
+        ...dataciteAccessWords(attrs("97-datacite-zenodo-5149972-restricted.json")),
+        zenodoAccessWord(rec("98-zenodo-records-5149972.json")),
+      ]),
+    ).toBe("restricted");
+  });
+
+  test("Zenodo 1344430: DataCite says embargoed though Zenodo now says open, so it is embargoed", () => {
+    expect(zenodoAccessWord(rec("100-zenodo-records-1344430.json"))).toBe("open");
+    expect(
+      combineAccess([
+        ...dataciteAccessWords(attrs("99-datacite-zenodo-1344430-embargoed.json")),
+        zenodoAccessWord(rec("100-zenodo-records-1344430.json")),
+      ]),
+    ).toBe("embargoed");
+  });
+
+  test("Dryad bvq83bksg says nothing about access: unknown", () => {
+    expect(combineAccess(dataciteAccessWords(attrs("101-datacite-dryad-bvq83bksg.json")))).toBe(
+      "unknown",
+    );
+  });
+});
+
+describe("partial reads: date readers only (review round 1)", () => {
+  test("the covered reasons and readers are exactly these", () => {
+    expect([...ACK_CREDITED_INCOMPLETE].sort()).toEqual([
+      "companion-missing",
+      "content-absent",
+      "external-link",
+      "limit",
+      "recordings-unread",
+      "time",
+      "unsupported-datatype",
+      "unsupported-filter",
+      "unsupported-version",
+    ]);
+    expect([...ACK_DATE_READERS].sort()).toEqual(["brainvision", "edf", "nirx", "snirf"]);
+  });
+
+  test("every other incomplete reason stays with a person", () => {
+    const others = INCOMPLETE_REASONS.filter((r) => !ACK_CREDITED_INCOMPLETE.has(r));
+    for (const must of [
+      "scans-unread",
+      "participants-unread",
+      "submodule-unread",
+      "deadline",
+      "tree-truncated",
+      "encrypted",
+      "corrupt",
+      "edf-headers-unread",
+      "edf-headers-sampled",
+      "edf-headers-oversize",
+    ]) {
+      expect(others).toContain(must);
+    }
+    for (const reason of others) {
+      const r = report({
+        kinds: { "image-or-document-file": 3 },
+        reasons: [reason],
+        short: { snirf: { files: 5, partial: 1 } },
+      });
+      expect({ reason, e: screenEligibility(facts(r)) }).toEqual({
+        reason,
+        e: { eligible: false, reason: "screen_incomplete" },
+      });
+    }
+  });
+
+  test("a partial read by a reader that carries no date (ZIP, MATLAB, HDF5) is not covered", () => {
+    for (const reader of ["zip", "mat", "hdf5", "eeglab", "homer-nirs"]) {
+      const r = report({
+        kinds: { "image-or-document-file": 3 },
+        reasons: ["limit"],
+        short: { snirf: { files: 5, partial: 0 }, [reader]: { files: 2, partial: 1 } },
+      });
+      expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "screen_incomplete" });
+    }
+    // A reason with no tally to place it (a version-1 report) is not covered either.
+    const v1 = report({ kinds: { "image-or-document-file": 3 }, reasons: ["limit"] });
+    expect(screenEligibility(facts(v1))).toEqual({ eligible: false, reason: "screen_incomplete" });
+  });
+
+  test("an unchecked screen whose only gaps are date-reader partials is covered; any other is not", () => {
+    const dates = report({
+      status: "unchecked",
+      kinds: { "nirx-header-date": 12 },
+      reasons: ["limit"],
+      short: { nirx: { files: 12, partial: 2 } },
+    });
+    expect(screenEligibility(facts(dates))).toEqual({
+      eligible: true,
+      credited: { kinds: ["nirx-header-date"], reasons: ["limit"] },
+    });
+    const zip = report({
+      status: "unchecked",
+      kinds: { "nirx-header-date": 12 },
+      reasons: ["limit"],
+      short: { zip: { files: 1, partial: 1 } },
+    });
+    expect(screenEligibility(facts(zip))).toEqual({ eligible: false, reason: "screen_incomplete" });
+  });
+
+  test("a dates-only screen needs no acknowledgment, so a batch records none", () => {
+    const r = report({
+      status: "dates-only",
+      kinds: { "snirf-measurement-date": 3 },
+      short: { snirf: { files: 3, partial: 0 } },
+      unscreened: {},
+    });
+    expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "screen_state" });
+  });
+
+  test("a flagged EDF/BDF file with no header kind to place it is not covered", () => {
+    const r = report({ kinds: { "edf-startdate": 6 }, byFile: {}, flagged: 2 });
+    expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "finding_kind" });
   });
 });
