@@ -33,6 +33,7 @@ import { parse } from "yaml";
 import webhooks from "../backend/src/routes/webhooks";
 import { METADATA_QUALITY_REPORT_DEADLINE_MINUTES } from "../backend/src/services/metadata-quality-dispatch";
 import { collectInput } from "../scripts/ci/metadata-quality-git";
+import { RECORDING_DATATYPES } from "../shared/bids/recordings";
 import {
   METADATA_QUALITY_CLAIM_PATH,
   METADATA_QUALITY_EVENT,
@@ -42,6 +43,7 @@ import {
   parseQualityReport,
 } from "../shared/contract/quality-records";
 import { requiredTexts } from "../shared/metadata-quality";
+import { README_CANDIDATES } from "../shared/readme-candidates";
 import { deployedWorkflow } from "./helpers/deployed-dataset-workflows";
 import {
   FIXTURE_CLOCK,
@@ -302,6 +304,7 @@ describe("the dispatch payload is untrusted", () => {
     const words = [
       ...[...SRC.matchAll(/report-error\.sh"? (\w+)/g)].map((m) => m[1]),
       ...[...SRC.matchAll(/\bfail (\w+)/g)].map((m) => m[1]),
+      ...[...SRC.matchAll(/\bword=(\w+)/g)].map((m) => m[1]),
     ];
     expect(words.length).toBeGreaterThan(3);
     for (const w of words) {
@@ -314,10 +317,56 @@ describe("the dispatch payload is untrusted", () => {
 // The shell steps, run for real
 // ---------------------------------------------------------------------------------------------------
 
+describe("the fetch step's selection is the checker's file kinds", () => {
+  const run = step(FETCH).run ?? "";
+  /** The alternatives of the group that ends right before `suffix` in the selection's pattern. */
+  const alternatives = (suffix: string): string[] => {
+    const at = run.indexOf(suffix);
+    const open = run.lastIndexOf("(?:", at);
+    return run.slice(open + 3, run.indexOf(")", open)).split("|");
+  };
+
+  test("the datatype sidecars are RECORDING_DATATYPES, beside the events and coordinate-system sidecars", () => {
+    expect(alternatives(")\\.json\\z}").sort()).toEqual(
+      [...RECORDING_DATATYPES, "events", "coordsystem"].sort(),
+    );
+  });
+
+  test("the tables are the channels and electrodes files the checker reads", () => {
+    expect(alternatives(")\\.tsv\\z}").sort()).toEqual(["channels", "electrodes"]);
+  });
+
+  test("the root READMEs are README_CANDIDATES, exactly", () => {
+    const m = /README\(\?:([^)]*)\)\?/.exec(run);
+    expect(m).not.toBeNull();
+    const forms = [
+      "README",
+      ...(m?.[1] ?? "").split("|").map((x) => `README${x.replace(/\\/g, "")}`),
+    ];
+    expect(forms.sort()).toEqual([...README_CANDIDATES].sort());
+  });
+
+  test("it revokes the dataset token when it ends, however it ends, with the header on no command line", () => {
+    expect(run).toContain("trap revoke EXIT");
+    expect(run).toContain("-X DELETE");
+    expect(run).toContain('"${GITHUB_API_URL:-https://api.github.com}/installation/token"');
+    expect(run).toMatch(/printf 'header = "Authorization: Basic %s"\\n' "\$auth" \| curl -sS -K -/);
+  });
+
+  test("it holds no callback token: its error word goes to a file the failure report posts", () => {
+    expect(step(FETCH).env).toEqual({ GH_TOKEN: "${{ steps.app-token.outputs.token }}" });
+    expect(run).not.toContain("report-error.sh");
+    expect(run).toContain('> "$RUNNER_TEMP/error-word"');
+    expect(step(FAILED).run).toContain('"$RUNNER_TEMP/error-word"');
+  });
+});
+
 describe("the shell steps, run for real", () => {
   interface Seen {
+    method: string;
     path: string;
     token: string | null;
+    authorization: string | null;
     body: string;
   }
   const seen: Seen[] = [];
@@ -326,8 +375,10 @@ describe("the shell steps, run for real", () => {
     port: 0,
     async fetch(req) {
       seen.push({
+        method: req.method,
         path: new URL(req.url).pathname,
         token: req.headers.get("X-Webhook-Token"),
+        authorization: req.headers.get("Authorization"),
         body: await req.text(),
       });
       return new Response(answer.body, { status: answer.status });
@@ -558,11 +609,16 @@ describe("the shell steps, run for real", () => {
   }
 
   const TOKEN = "ghs_read_only_for_the_test";
+  const AUTH = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+  /** The fetch step's environment as production gives it: the dataset token, and NO callback token. */
   function fetchEnv(remote: { dir: string }, commit: string, over: Record<string, string> = {}) {
+    const { METADATA_QUALITY_CALLBACK_TOKEN: _none, ...payload } = GOOD;
     return {
-      ...GOOD,
+      ...payload,
       COMMIT: commit,
       GH_TOKEN: TOKEN,
+      // The runner's API origin, here the loopback stand-in that receives the revoke.
+      GITHUB_API_URL: ORIGIN,
       // Stand in for github.com: the step's URL is rewritten to the local repository.
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: `url.file://${remote.dir}.insteadOf`,
@@ -575,11 +631,14 @@ describe("the shell steps, run for real", () => {
     test(`fetch (${name}): the commit as git data, no working tree, no credential kept, every required text fetched`, async () => {
       const remote = servedFrom(name, (run) => run("tag", "-a", "v1.0.0", "-m", "1.0.0", "HEAD"));
       const dir = tmp("mq-fetch-");
-      const reported = recordingReporter(dir);
       const r = await runStep(FETCH, fetchEnv(remote, remote.commit), dir);
       expect(r.status, r.stderr).toBe(0);
-      expect(reported()).toBe("");
+      expect(existsSync(join(dir, "error-word"))).toBe(false);
       expect(r.output).toBe("fetched=true\n");
+      // The token was revoked as the step ended, with the header it used.
+      expect(seen.map((x) => [x.method, x.path, x.authorization])).toEqual([
+        ["DELETE", "/installation/token", `Basic ${AUTH}`],
+      ]);
       const repo = join(dir, "repo");
       expect(readdirSync(repo)).toEqual([".git"]);
       const cfg = readFileSync(join(repo, ".git", "config"), "utf8");
@@ -626,7 +685,24 @@ describe("the shell steps, run for real", () => {
     }
   });
 
-  test("fetch: a tag that names another commit is reported as tag_mismatch and fails the step", async () => {
+  /**
+   * The fetch step as the job runs it, after the validate step wrote the real reporter, and then the
+   * failure report with the callback token (which the fetch step does not hold): what reaches the Worker.
+   */
+  async function fetchThenReport(remote: { dir: string }, commit: string) {
+    const dir = tmp("mq-fetch-");
+    expect((await runStep(VALIDATE, GOOD, dir)).status).toBe(0);
+    const fetched = await runStep(FETCH, fetchEnv(remote, commit), dir);
+    const word = existsSync(join(dir, "error-word"))
+      ? readFileSync(join(dir, "error-word"), "utf8")
+      : "";
+    const revoked = seen.filter((x) => x.path === "/installation/token").length;
+    seen.length = 0;
+    const failed = await runStep(FAILED, { ...GOOD, ORIGIN }, dir);
+    return { fetched, word, revoked, failed, posted: seen.map((x) => JSON.parse(x.body)) };
+  }
+
+  test("fetch: a tag that names another commit leaves tag_mismatch, which the failure report posts", async () => {
     const remote = servedFrom("eeg-complete", (run) =>
       run("tag", "-a", "v1.0.0", "-m", "x", "HEAD"),
     );
@@ -634,23 +710,40 @@ describe("the shell steps, run for real", () => {
     const later = execFileSync("git", ["-C", remote.dir, "rev-parse", "main"], {
       encoding: "utf8",
     }).trim();
-    const dir = tmp("mq-fetch-");
-    const reported = recordingReporter(dir);
-    const r = await runStep(FETCH, fetchEnv(remote, later), dir);
-    expect(r.status).not.toBe(0);
-    expect(reported()).toBe("tag_mismatch\n");
-    expect(r.output).toBe("");
+    const r = await fetchThenReport(remote, later);
+    expect(r.fetched.status).not.toBe(0);
+    expect(r.fetched.output).toBe("");
+    expect(r.word).toBe("tag_mismatch\n");
+    // The token is revoked on the failing path too.
+    expect(r.revoked).toBe(1);
+    expect(r.failed.status).toBe(0);
+    expect(r.posted).toEqual([
+      { dataset_id: "nm099981", version: "1.0.0", outcome: "error", error: "tag_mismatch" },
+    ]);
+    expect(seen[0]?.token).toBe(GOOD.METADATA_QUALITY_CALLBACK_TOKEN);
   });
 
-  test("fetch: a commit the repository does not have is reported as fetch_failed", async () => {
+  test("fetch: a commit the repository does not have leaves fetch_failed, which the failure report posts", async () => {
     const remote = servedFrom("eeg-complete", (run) =>
       run("tag", "-a", "v1.0.0", "-m", "x", "HEAD"),
     );
-    const dir = tmp("mq-fetch-");
-    const reported = recordingReporter(dir);
-    const r = await runStep(FETCH, fetchEnv(remote, "e".repeat(40)), dir);
-    expect(r.status).not.toBe(0);
-    expect(reported()).toBe("fetch_failed\n");
+    const r = await fetchThenReport(remote, "e".repeat(40));
+    expect(r.fetched.status).not.toBe(0);
+    expect(r.word).toBe("fetch_failed\n");
+    expect(r.posted.map((p) => p.error)).toEqual(["fetch_failed"]);
+  });
+
+  test("the failure report without a word left posts workflow_failed; a word it cannot trust is cleaned", async () => {
+    let dir = tmp("mq-failed-");
+    expect((await runStep(VALIDATE, GOOD, dir)).status).toBe(0);
+    await runStep(FAILED, { ...GOOD, ORIGIN }, dir);
+    expect(seen.map((x) => JSON.parse(x.body).error)).toEqual(["workflow_failed"]);
+    seen.length = 0;
+    dir = tmp("mq-failed-");
+    expect((await runStep(VALIDATE, GOOD, dir)).status).toBe(0);
+    writeFileSync(join(dir, "error-word"), 'tag_mismatch"},"x":"y\n');
+    await runStep(FAILED, { ...GOOD, ORIGIN }, dir);
+    expect(seen.map((x) => JSON.parse(x.body).error)).toEqual(["tag_mismatchxy"]);
   });
 });
 

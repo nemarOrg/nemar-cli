@@ -30,9 +30,11 @@
 # read-only token (contents: read) for ONE dataset repository. That token is passed to the fetch step and
 # to no other, as GH_TOKEN; the step reads it into an authorization header, unsets it before any other
 # command starts, and gives the header to each git command that needs it through that command's own
-# environment, never through the repository's configuration and never on a command line. The callback
-# token is in the environment of the steps that post to the Worker only. The checker step has neither.
-# The job has no OIDC token (`id-token` is not granted) and no credential that can write to GitHub.
+# environment, never through the repository's configuration and never on a command line, and revokes the
+# token when it ends (curl reads the header from standard input). The callback token is in the
+# environment of the steps that post to the Worker only: the fetch step has none, so it leaves its error
+# word in a file and the failure report posts it. The checker step has neither token. The job has no
+# OIDC token (`id-token` is not granted) and no credential that can write to GitHub.
 #
 # THE CREDENTIAL IS SPENT BEFORE ANY TOOL CODE RUNS. The fetch step fetches, in one batch and before the
 # tool is checked out, every blob whose NAME makes it a metadata file the checker may read: the root
@@ -217,9 +219,10 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          # A step that could not fetch says so to the Worker, by its word, before it fails.
+          # A step that could not fetch leaves its word for the failure report (which holds the callback
+          # token; this step does not) and fails.
           fail() {
-            "$RUNNER_TEMP/report-error.sh" "$1"
+            printf '%s\n' "$1" > "$RUNNER_TEMP/error-word"
             exit 1
           }
           # The token is read once, here, to make the header, and is gone from this step's environment
@@ -227,6 +230,17 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | env -u GH_TOKEN base64 -w0)"
           echo "::add-mask::$auth"
           unset GH_TOKEN
+          # The dataset token is revoked when this step ends, however it ends: no later step needs it.
+          # curl reads the header from its standard input (printf is a shell builtin), so it is on no
+          # command line. A revoke that fails is logged and the step goes on: the token expires within
+          # the hour, and the mint action's own post step tries again (and only warns when it is gone).
+          revoke() {
+            code=$(printf 'header = "Authorization: Basic %s"\n' "$auth" | curl -sS -K - -o /dev/null \
+              -w '%{http_code}' --max-time 15 -X DELETE -H 'Accept: application/vnd.github+json' \
+              "${GITHUB_API_URL:-https://api.github.com}/installation/token" 2> /dev/null) || code=000
+            echo "dataset token revoke: HTTP $code"
+          }
+          trap revoke EXIT
           repo="$RUNNER_TEMP/repo"
           mkdir -p "$repo"
           cd "$repo"
@@ -374,11 +388,19 @@ jobs:
           fi
           if [ "$outcome" != "reported" ]; then exit 1; fi
 
-      # If a claimed job failed or was cancelled before it could report, say so. It needs nothing the job
-      # may have failed to install. A result already delivered makes this a harmless 401 (the token is
-      # spent); a job that never claimed has nothing to report.
+      # If a claimed job failed or was cancelled before it could report, say so, with the word a step left
+      # (the fetch step's `tag_mismatch` or `fetch_failed`; it holds no callback token to post it) or
+      # `workflow_failed`. It needs nothing the job may have failed to install. A result already
+      # delivered makes this a harmless 401 (the token is spent); a job that never claimed has nothing
+      # to report.
       - name: Report that the job failed
         if: (failure() || cancelled()) && steps.claim.outputs.claimed == 'true'
         env:
           METADATA_QUALITY_CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
-        run: '"$RUNNER_TEMP/report-error.sh" workflow_failed'
+        run: |
+          word=workflow_failed
+          if [ -s "$RUNNER_TEMP/error-word" ]; then
+            saved="$(head -c 64 "$RUNNER_TEMP/error-word" | tr -cd 'a-z_')"
+            if [ -n "$saved" ]; then word="$saved"; fi
+          fi
+          "$RUNNER_TEMP/report-error.sh" "$word"
