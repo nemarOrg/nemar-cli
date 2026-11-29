@@ -52,6 +52,7 @@ import {
   buildAckReason,
   exclusionsOf,
   lineageEligibility,
+  needsCredit,
   reasonEligibility,
   screenEligibility,
   treeEligibility,
@@ -68,6 +69,7 @@ import {
   verifyScreenHead,
 } from "../../services/identifier-screen";
 import { extractRepoName } from "../../services/repo-metadata";
+import { readUpstreamAccess } from "../../services/upstream-access";
 import type { Bindings } from "../../types/bindings";
 import { readDatasetLineage } from "./license-lineage";
 import type { AdminRouter } from "./shared";
@@ -269,6 +271,10 @@ async function evaluate(
   result.lineage_outcome = read.result.outcome;
   const lineage = lineageEligibility(read.result, screen.credited);
   if (!lineage.eligible) return no(lineage.reason);
+  // Recording dates and partial reads: the credited upstream must be openly accessible.
+  if (needsCredit(screen.credited) && (await readUpstreamAccess(lineage.source)) !== "open") {
+    return no("upstream_access");
+  }
   result.source = {
     id: lineage.source.id,
     license: lineage.source.license,
