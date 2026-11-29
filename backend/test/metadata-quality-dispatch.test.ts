@@ -24,6 +24,7 @@ import {
   signManifestCallbackToken,
   verifyMetadataQualityCallbackToken,
 } from "../src/services/github/callback-tokens";
+import { VALIDATOR_VERSION } from "../src/services/github/shared";
 import {
   METADATA_QUALITY_DAILY_CAP,
   METADATA_QUALITY_STAMP_SQL,
@@ -746,6 +747,42 @@ describe("the administrator's catalog run, through the real route", () => {
     ]);
     expect(gh.calls).toEqual([]);
     expect(stampsOf(db, "on099995")).toEqual({});
+  });
+
+  test("a validator pin bump makes the latest version a candidate again (phase 1a.3)", async () => {
+    const conformance = (id: string, validator: string, digest: string) =>
+      db.run(
+        `INSERT INTO dataset_quality_records (dataset_id, dataset_version, namespace, checker_name,
+           checker_version, source_commit, tool_commit, input_sha256, document, facts, computed_at)
+         VALUES (?, ?, 'conformance', 'nemar-conformance', '1.0.0', ?, ?, ?, ?, NULL,
+                 '2026-12-01T00:00:00Z')`,
+        [
+          id,
+          V,
+          tagCommitOf(id, `v${V}`),
+          "7".repeat(40),
+          digest,
+          JSON.stringify({
+            provenance: { validator: { name: "@bids/validator", version: validator } },
+          }),
+        ],
+      );
+    seed("on099994"); // newest conformance at the pin: not a candidate
+    seedRecord("on099994");
+    conformance("on099994", VALIDATOR_VERSION, "2".repeat(64));
+    seed("on099995"); // newest conformance at another validator: a candidate
+    seedRecord("on099995");
+    conformance("on099995", "0.0.1", "2".repeat(64));
+    seed("on099996"); // an older row at another validator, the newest at the pin: not a candidate
+    seedRecord("on099996");
+    conformance("on099996", "0.0.1", "2".repeat(64));
+    conformance("on099996", VALIDATOR_VERSION, "3".repeat(64));
+    seed("on099997"); // a metadata record and no conformance row: not a candidate for this rule
+    seedRecord("on099997");
+    const r = await sweep({});
+    expect((r.body.candidates as { dataset_id: string }[]).map((c) => c.dataset_id)).toEqual([
+      "on099995",
+    ]);
   });
 
   test("apply dispatches each candidate up to the limit and answers each outcome", async () => {

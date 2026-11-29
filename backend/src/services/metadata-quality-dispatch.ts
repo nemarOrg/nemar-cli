@@ -41,6 +41,7 @@ import {
   errorClassName,
   triggerMetadataQualityRun,
 } from "./github/dispatch.js";
+import { VALIDATOR_VERSION } from "./github/shared.js";
 import { QUALITY_DATASET_GATE_SQL } from "./quality-documents.js";
 import { compareVersions } from "./quality-records.js";
 import {
@@ -316,8 +317,10 @@ const CLOSE_FAILED_SQL = `UPDATE datasets
 /**
  * The catalog run's candidates: datasets passing the projection's gate, outside the reserved fixture
  * band, not in flight and not waiting out a backoff of their latest version, whose latest version has no
- * `metadataQuality` record at the current checker version; a queued version first, then never attempted,
- * then the oldest attempt. Bind: checker version, limit.
+ * `metadataQuality` record at the current checker version, or whose latest version's newest
+ * `conformance` record names another validator version than the pinned one (phase 1a.3: a pin bump
+ * makes the catalog run re-check, at the cap's pace); a queued version first, then never attempted,
+ * then the oldest attempt. Bind: checker version, limit, validator version.
  */
 export const METADATA_QUALITY_CANDIDATES_SQL = `SELECT d.dataset_id, ${LATEST_VERSION_SQL} AS version
      FROM datasets d
@@ -327,9 +330,14 @@ export const METADATA_QUALITY_CANDIDATES_SQL = `SELECT d.dataset_id, ${LATEST_VE
       AND NOT ${inFlightSql()}
       AND NOT ${backoffSql(LATEST_VERSION_SQL)}
       AND ${LATEST_VERSION_SQL} IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM dataset_quality_records r
+      AND (NOT EXISTS (SELECT 1 FROM dataset_quality_records r
             WHERE r.dataset_id = d.dataset_id AND r.namespace = 'metadataQuality'
               AND r.dataset_version = ${LATEST_VERSION_SQL} AND r.checker_version = ?1)
+        OR COALESCE((SELECT json_extract(r.document, '$.provenance.validator.version')
+              FROM dataset_quality_records r
+             WHERE r.dataset_id = d.dataset_id AND r.namespace = 'conformance'
+               AND r.dataset_version = ${LATEST_VERSION_SQL}
+             ORDER BY r.id DESC LIMIT 1) <> ?3, 0))
     ORDER BY ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH)} IS NULL,
              ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH)} IS NOT NULL,
              ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH)},
@@ -652,7 +660,7 @@ export async function runMetadataQualitySweep(
     candidates = (
       await db
         .prepare(METADATA_QUALITY_CANDIDATES_SQL)
-        .bind(METADATA_CHECKER.version, limit)
+        .bind(METADATA_CHECKER.version, limit, VALIDATOR_VERSION)
         .all<{ dataset_id: string; version: string | null }>()
     ).results;
   }
