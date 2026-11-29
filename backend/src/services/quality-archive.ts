@@ -16,6 +16,10 @@
  * the selected documents only, each parsed once. More than {@link ARCHIVE_MAX_DOCUMENTS} selected
  * documents is answered as degraded (a thrown {@link QualityArchiveUnavailable}) with a log line, never a
  * silent timeout. Counts only: no percentage, ranking or score (ADR 0146 decision 2).
+ *
+ * CONFORMANCE COUNTS OVERLAP. `passing` and `failing` count the selected conformance records; `failed`
+ * counts datasets whose newest metadata run's validator stage produced no document. A dataset can be in
+ * `failed` and, through an older version's record, in `passing` or `failing` too: never sum the three.
  */
 
 import {
@@ -187,6 +191,8 @@ export function archiveTally(
         else if (legacy[key] === null) bump(profile.null_counts, key);
       }
     }
+    // `failed` overlaps `passing` and `failing`: a dataset whose newest run's validator failed may still
+    // hold an older version's conformance record, counted there. Consumers must not sum the three.
     if (typeof facts.conformance_failure === "string") {
       const c = conformanceByDataset.get(record.dataset_id);
       if (c === undefined || c.dataset_version !== record.dataset_version) conformance.failed++;
