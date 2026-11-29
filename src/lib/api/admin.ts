@@ -1985,6 +1985,43 @@ export interface ZarrFidelitySweepBatchResponse {
   ok: boolean;
 }
 
+/**
+ * One call of the metadata completeness check's catalog run
+ * (`POST /admin/datasets/metadata-quality-sweep`, ADR 0146): the candidates and the daily cap left, and,
+ * with `apply`, what each dispatch came to (a fixed word: `dispatched`, `in_flight`, `cap_reached`, ...).
+ */
+export interface MetadataQualitySweepResponse {
+  apply: boolean;
+  /** Whether the owner's `METADATA_QUALITY_DISPATCH` switch is on; off, an applied call dispatches nothing. */
+  dispatch_enabled: boolean;
+  checker_version: string;
+  cap: number;
+  cap_left: number;
+  candidates: { dataset_id: string; version: string | null }[];
+  results: { dataset_id: string; version: string | null; outcome: string }[];
+}
+
+/** Run one call of the metadata-quality catalog run; a dry run unless `apply`. */
+export async function metadataQualitySweep(options: {
+  limit?: number;
+  datasetId?: string;
+  apply?: boolean;
+}): Promise<MetadataQualitySweepResponse> {
+  const body: Record<string, unknown> = {};
+  if (options.limit !== undefined) body.limit = options.limit;
+  if (options.datasetId !== undefined) body.dataset_id = options.datasetId;
+  if (options.apply) body.apply = true;
+  return request<MetadataQualitySweepResponse>(
+    "/admin/datasets/metadata-quality-sweep",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    true,
+  );
+}
+
 /** Run one bounded zarr fidelity sweep batch (server default and max: 25). */
 export async function zarrFidelitySweep(options?: {
   limit?: number;

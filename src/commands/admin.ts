@@ -107,6 +107,7 @@ import {
   type HedSweepBatchResponse,
   type ImportCoverageResponse,
   type ImportIssueTriageResponse,
+  type MetadataQualitySweepResponse,
   type NeurobagelRunResult,
   type NeurobagelStatus,
   type NeurobagelVerification,
@@ -169,6 +170,7 @@ import {
   importWeeklySummary,
   listKeysFor,
   listUsers,
+  metadataQualitySweep,
   neurobagelRegenerate,
   neurobagelVerify,
   publishZarrCatalog,
@@ -7762,6 +7764,80 @@ zarrFidelitySweepCommand
   });
 
 fleetSweepCommand.addCommand(zarrFidelitySweepCommand.name("zarr-fidelity"));
+
+// ============================================================================
+// Metadata completeness check (ADR 0146, epic #2524 phase 1a.2)
+// ============================================================================
+
+const metadataQualitySweepCommand = new Command("metadata-quality-sweep").description(
+  "Dispatch the metadata completeness check: the next catalog candidates, or one dataset with --dataset. A dry run unless --apply",
+);
+
+metadataQualitySweepCommand
+  .option("--limit <n>", "Datasets per call (1 to 25)", "10")
+  .option(
+    "--dataset <id>",
+    "One dataset, at its latest version (the reserved fixture band is reached only this way)",
+  )
+  .option("--json", "Output raw JSON instead of the human summary");
+addApplyOption(
+  metadataQualitySweepCommand,
+  "Dispatch the check; without it, only list what would be",
+);
+metadataQualitySweepCommand.action(
+  async (options: { limit?: string; dataset?: string; apply?: boolean; json?: boolean }) => {
+    if (!requireAuth()) return;
+    const limit = Number.parseInt(options.limit ?? "10", 10);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 25) {
+      console.error(chalk.red("--limit must be an integer from 1 to 25"));
+      process.exit(1);
+      return;
+    }
+    const spinner = ora(
+      options.apply ? "Dispatching the metadata check..." : "Listing candidates...",
+    ).start();
+    let res: MetadataQualitySweepResponse;
+    try {
+      res = await metadataQualitySweep({
+        limit,
+        datasetId: options.dataset,
+        apply: options.apply === true,
+      });
+      spinner.stop();
+    } catch (err) {
+      spinner.fail("Metadata-quality sweep failed");
+      console.error(chalk.red(errorDetail(err)));
+      process.exit(1);
+      return;
+    }
+    if (options.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(
+        chalk.cyan(
+          `checker=${res.checker_version} dispatch=${res.dispatch_enabled ? "on" : "off"} cap_left=${res.cap_left}/${res.cap} candidates=${res.candidates.length}`,
+        ),
+      );
+      if (!res.apply) {
+        for (const c of res.candidates)
+          console.log(`  ${c.dataset_id}  ${c.version ?? "(no version)"}`);
+        console.log(chalk.yellow("Dry run, pass --apply to dispatch."));
+      } else {
+        for (const r of res.results) {
+          const color = r.outcome === "dispatched" ? chalk.green : chalk.yellow;
+          console.log(`  ${color(r.outcome.padEnd(24))} ${r.dataset_id}  ${r.version ?? ""}`);
+        }
+      }
+    }
+    // Non-zero on any applied dispatch that did not go out (a refusal or a fault), and on a named
+    // dataset that was not found, so a caller never reads a partial run as success.
+    const refused = res.apply && res.results.some((r) => r.outcome !== "dispatched");
+    const missing = options.dataset !== undefined && res.candidates.length === 0;
+    if (refused || missing) process.exit(1);
+  },
+);
+
+fleetSweepCommand.addCommand(metadataQualitySweepCommand.name("metadata-quality"));
 
 // ============================================================================
 // Upstream snapshot backfill (epic #1046 phase 2, #1908; ADR 0111)
