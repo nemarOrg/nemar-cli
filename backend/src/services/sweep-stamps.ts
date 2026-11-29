@@ -240,9 +240,9 @@ export const METADATA_QUALITY_ATTEMPT_VERSION_PATH = "$.metadata_quality_attempt
 export const METADATA_QUALITY_ATTEMPT_COMMIT_PATH = "$.metadata_quality_attempt_commit";
 
 /**
- * When the last attempt was made, whatever came of it (a dispatch, or a deferral because GitHub could
- * not give the tag's commit). The catalog run orders on it, never-attempted first, and the backoff
- * reads it.
+ * When the last attempt was made, whatever came of it (a dispatch, or a note that the tag's commit could
+ * not be had: `source_commit_deferred` or `version_tag_absent`). The catalog run orders on it,
+ * never-attempted first, and the backoff reads it.
  */
 export const METADATA_QUALITY_ATTEMPTED_AT_PATH = "$.metadata_quality_attempted_at";
 
@@ -260,3 +260,10 @@ export const METADATA_QUALITY_ERROR_PATH = "$.metadata_quality_error";
 
 /** The UTC date (`YYYY-MM-DD`) of the last dispatch: the daily cap counts the datasets dispatched today. */
 export const METADATA_QUALITY_DAY_PATH = "$.metadata_quality_day";
+
+/**
+ * A new version a version hook could not dispatch at once (another version's run in flight, or the daily
+ * cap). The catalog run takes datasets with a queued version first; the stamp of an attempt for that
+ * version clears it.
+ */
+export const METADATA_QUALITY_QUEUED_VERSION_PATH = "$.metadata_quality_queued_version";

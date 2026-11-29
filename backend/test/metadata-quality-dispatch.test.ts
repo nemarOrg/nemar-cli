@@ -26,7 +26,9 @@ import {
 } from "../src/services/github/callback-tokens";
 import {
   METADATA_QUALITY_DAILY_CAP,
+  METADATA_QUALITY_STAMP_SQL,
   dispatchMetadataQuality,
+  runMetadataQualitySweep,
   scheduleMetadataQualityReaderRun,
   scheduleMetadataQualityRun,
 } from "../src/services/metadata-quality-dispatch";
@@ -243,28 +245,90 @@ describe("the dispatch", () => {
     expect(stampsOf(db, ON).metadata_quality_failures).toBe(2);
   });
 
-  test("backoff after a failure, unless named; it ends after its window", async () => {
+  /** Stamps of a finished attempt: its version, its failures, and how long ago it was made. */
+  const failedAttempt = (version: string, failures: number, hoursAgo: number) =>
+    db.run(
+      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_failures', ?,
+         'metadata_quality_attempt_version', ?,
+         'metadata_quality_attempted_at', datetime('now', ?)) WHERE dataset_id = ?`,
+      [failures, version, `-${hoursAgo} hours`, ON],
+    );
+
+  test("backoff after a failure of the same version, unless named; it ends after its window", async () => {
     seed(ON);
     const env = envFor(db);
-    db.run(
-      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_failures', 1,
-         'metadata_quality_attempted_at', datetime('now', '-5 hours')) WHERE dataset_id = ?`,
-      [ON],
-    );
+    failedAttempt(V, 1, 5);
     expect(await dispatchMetadataQuality(env, ON, V, "catalog")).toBe("backoff");
-    db.run(
-      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_failures', 2,
-         'metadata_quality_attempted_at', datetime('now', '-7 hours')) WHERE dataset_id = ?`,
-      [ON],
-    );
+    expect(await dispatchMetadataQuality(env, ON, V, "hook:version")).toBe("backoff");
     // Two failures wait 12 hours.
+    failedAttempt(V, 2, 7);
     expect(await dispatchMetadataQuality(env, ON, V, "catalog")).toBe("backoff");
-    db.run(
-      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_failures', 1,
-         'metadata_quality_attempted_at', datetime('now', '-7 hours')) WHERE dataset_id = ?`,
-      [ON],
-    );
+    failedAttempt(V, 1, 7);
     expect(await dispatchMetadataQuality(env, ON, V, "catalog")).toBe("dispatched");
+  });
+
+  test("a new version is never held back by an older version's backoff, and starts the count again", async () => {
+    seed(ON, {}, ["1.0.0", "1.1.0"]);
+    failedAttempt("1.0.0", 4, 1);
+    const env = envFor(db);
+    expect(await dispatchMetadataQuality(env, ON, "1.0.0", "catalog")).toBe("backoff");
+    expect(await dispatchMetadataQuality(env, ON, "1.1.0", "hook:version")).toBe("dispatched");
+    expect(stampsOf(db, ON)).toMatchObject({
+      metadata_quality_attempt_version: "1.1.0",
+      metadata_quality_failures: 0,
+    });
+  });
+
+  test("the catalog run does not hold back a dataset whose latest version is newer than its failed one", async () => {
+    seed(ON, {}, ["1.0.0", "1.1.0"]);
+    failedAttempt("1.0.0", 4, 1);
+    seed(ON2);
+    db.run(
+      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_failures', 4,
+         'metadata_quality_attempt_version', '1.0.0',
+         'metadata_quality_attempted_at', datetime('now', '-1 hours')) WHERE dataset_id = ?`,
+      [ON2],
+    );
+    const r = await runMetadataQualitySweep(envFor(db), {});
+    // ON's latest version (1.1.0) is not the failed one; ON2's is, and it waits.
+    expect(r.candidates).toEqual([{ dataset_id: ON, version: "1.1.0" }]);
+  });
+
+  test("a new version meeting an older version's run in flight is queued, and the catalog run takes it first", async () => {
+    seed(ON, {}, ["1.0.0", "1.1.0"]);
+    seed(ON2);
+    stampAttempt(db, ON, "1.0.0", "a".repeat(40), { minutesAgo: 10 });
+    const env = envFor(db);
+    expect(await dispatchMetadataQuality(env, ON, "1.1.0", "hook:version")).toBe("in_flight");
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBe("1.1.0");
+    // The same version's hook again is a duplicate: nothing more is queued.
+    expect(await dispatchMetadataQuality(env, ON, "1.0.0", "hook:version")).toBe("in_flight");
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBe("1.1.0");
+    // The older run ends unreported; the catalog run now takes the queued dataset before ON2, which was
+    // never attempted, and its attempt clears the queue.
+    stampAttempt(db, ON, "1.0.0", "a".repeat(40), { minutesAgo: 61 });
+    const dry = await runMetadataQualitySweep(env, {});
+    expect(dry.candidates.map((c) => c.dataset_id)).toEqual([ON, ON2]);
+    const applied = await runMetadataQualitySweep(env, { apply: true, limit: 1 });
+    expect(applied.results).toEqual([{ dataset_id: ON, version: "1.1.0", outcome: "dispatched" }]);
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBeUndefined();
+  });
+
+  test("a new version that meets the daily cap is queued too; the catalog run picks it up later", async () => {
+    seed(ON);
+    for (let i = 0; i < METADATA_QUALITY_DAILY_CAP; i++) {
+      db.run(
+        `INSERT INTO datasets (dataset_id, name, owner_user_id, sweep_stamps)
+         VALUES (?, 'x', -1, json_object('metadata_quality_day', date('now')))`,
+        [`xx0${String(10000 + i).padStart(5, "0")}`],
+      );
+    }
+    expect(await dispatchMetadataQuality(envFor(db), ON, V, "hook:version")).toBe("cap_reached");
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBe(V);
+    // A catalog dispatch over the cap queues nothing: the catalog is the queue.
+    seed(ON2);
+    expect(await dispatchMetadataQuality(envFor(db), ON2, V, "catalog")).toBe("cap_reached");
+    expect(stampsOf(db, ON2)).toEqual({});
   });
 
   test("the daily cap counts every trigger's dispatches today, the dataset itself not twice", async () => {
@@ -288,11 +352,88 @@ describe("the dispatch", () => {
     expect(await dispatchMetadataQuality(env, ON, V, "admin", { named: true })).toBe("dispatched");
   });
 
-  test("version_tag_absent writes nothing and dispatches nothing", async () => {
+  test("version_tag_absent stamps the attempt (no nonce, no failure) and dispatches nothing", async () => {
     seed(ON);
     gh.answerTag(ON, "v1.0.0", "absent");
     expect(await dispatchMetadataQuality(envFor(db), ON, V, "catalog")).toBe("version_tag_absent");
-    expect(stampsOf(db, ON)).toEqual({});
+    const s = stampsOf(db, ON);
+    expect(typeof s.metadata_quality_attempted_at).toBe("string");
+    expect(s.metadata_quality_error).toBe("version_tag_absent");
+    expect(s.metadata_quality_nonce).toBeUndefined();
+    expect(s.metadata_quality_failures).toBeUndefined();
+    expect(gh.dispatches()).toEqual([]);
+  });
+
+  test("a second catalog run moves past a dataset whose tag is absent", async () => {
+    seed(ON);
+    seed(ON2);
+    gh.answerTag(ON, "v1.0.0", "absent");
+    const env = envFor(db);
+    const first = await runMetadataQualitySweep(env, { apply: true, limit: 1 });
+    expect(first.results).toEqual([{ dataset_id: ON, version: V, outcome: "version_tag_absent" }]);
+    const second = await runMetadataQualitySweep(env, { apply: true, limit: 1 });
+    expect(second.results).toEqual([{ dataset_id: ON2, version: V, outcome: "dispatched" }]);
+  });
+
+  /**
+   * The database as the Worker binds it, with `before` run for real just before the dispatch's stamp:
+   * a concurrent writer between the dispatch's read and its write.
+   */
+  function racing(before: () => void): Bindings {
+    const real = realD1(db);
+    const d1 = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql === METADATA_QUALITY_STAMP_SQL) before();
+            return target.prepare(sql);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return envFor(db, { DB: d1 as unknown as D1Database });
+  }
+
+  test("a stamp that matches no row says why: in flight, the cap, the dataset changed", async () => {
+    seed(ON);
+    expect(
+      await dispatchMetadataQuality(
+        racing(() => stampAttempt(db, ON, V, "a".repeat(40))),
+        ON,
+        V,
+        "catalog",
+      ),
+    ).toBe("in_flight");
+    seed(ON2);
+    expect(
+      await dispatchMetadataQuality(
+        racing(() => {
+          for (let i = 0; i < METADATA_QUALITY_DAILY_CAP; i++) {
+            db.run(
+              `INSERT OR IGNORE INTO datasets (dataset_id, name, owner_user_id, sweep_stamps)
+               VALUES (?, 'x', -1, json_object('metadata_quality_day', date('now')))`,
+              [`xx0${String(10000 + i).padStart(5, "0")}`],
+            );
+          }
+        }),
+        ON2,
+        V,
+        "catalog",
+      ),
+    ).toBe("cap_reached");
+    db.run("DELETE FROM datasets WHERE dataset_id GLOB 'xx01*'");
+    seed("on099993");
+    expect(
+      await dispatchMetadataQuality(
+        racing(() =>
+          db.run("UPDATE datasets SET status = 'archived' WHERE dataset_id = 'on099993'"),
+        ),
+        "on099993",
+        V,
+        "catalog",
+      ),
+    ).toBe("not_eligible");
     expect(gh.dispatches()).toEqual([]);
   });
 

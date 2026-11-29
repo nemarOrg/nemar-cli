@@ -17,9 +17,11 @@
  * (backend/test/metadata-quality-switch-flag.test.ts) and set by the owner once the workflow is deployed.
  *
  * BOUNDS. One run in flight per dataset (a nonce younger than the report deadline); a backoff after
- * consecutive failures; at most {@link METADATA_QUALITY_DAILY_CAP} datasets dispatched per UTC day across
- * every trigger; at most {@link METADATA_QUALITY_SLICE_MAX} per administrator call. The reserved fixture
- * band (`nm0999xx`, `xx0999xx`) is dispatched only when an administrator names the id.
+ * consecutive failures of the same version (never of a newer one); at most
+ * {@link METADATA_QUALITY_DAILY_CAP} datasets dispatched per UTC day across every trigger; at most
+ * {@link METADATA_QUALITY_SLICE_MAX} per administrator call. A new version a hook could not dispatch at
+ * once (another version in flight, or the cap) is queued, and the catalog run takes it first. The
+ * reserved fixture band (`nm0999xx`, `xx0999xx`) is dispatched only when an administrator names the id.
  *
  * The attempt lives in `datasets.sweep_stamps` (`$.metadata_quality_*`, services/sweep-stamps.ts); this
  * module is the only writer of those paths. Every log line is ids, versions, fixed words and statuses:
@@ -49,6 +51,7 @@ import {
   METADATA_QUALITY_ERROR_PATH,
   METADATA_QUALITY_FAILURES_PATH,
   METADATA_QUALITY_NONCE_PATH,
+  METADATA_QUALITY_QUEUED_VERSION_PATH,
 } from "./sweep-stamps.js";
 import { versionTagCommit } from "./zarr-source-check.js";
 
@@ -70,7 +73,11 @@ export const METADATA_QUALITY_SLICE_DEFAULT = 10;
  */
 export const METADATA_QUALITY_REPORT_DEADLINE_MINUTES = 60;
 
-/** Hours a dataset waits after an attempt, by its count of consecutive failures (1, 2, ... 5 and more). */
+/**
+ * Hours a dataset waits after an attempt, by its count of consecutive failures (1, 2, ... 5 and more).
+ * The backoff is per version: it holds back a retry of the version whose attempts failed, never the
+ * check of a newer one (a dispatch for another version also resets the count).
+ */
 export const METADATA_QUALITY_BACKOFF_HOURS: readonly number[] = [6, 12, 24, 48, 96];
 
 /**
@@ -94,6 +101,8 @@ export type MetadataQualityTrigger = "hook:version" | "hook:reader" | "catalog" 
 /**
  * What a dispatch came to, each a fixed word (the answer and the log): `dispatched` (GitHub accepted),
  * `dispatch_unconfirmed` (the answer was lost: the attempt stays pending), or why nothing was sent.
+ * `not_stamped` is the conditional stamp matching no row for a reason the re-read after it could not
+ * name (the read before it had passed).
  */
 export const METADATA_QUALITY_DISPATCH_OUTCOMES = [
   "dispatched",
@@ -104,6 +113,7 @@ export const METADATA_QUALITY_DISPATCH_OUTCOMES = [
   "in_flight",
   "backoff",
   "cap_reached",
+  "not_stamped",
   "dispatch_unconfigured",
   "version_tag_absent",
   "source_commit_deferred",
@@ -141,8 +151,11 @@ const inFlightSql = (alias = "d") =>
      AND ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH, alias)} >= datetime('now', '-${METADATA_QUALITY_REPORT_DEADLINE_MINUTES} minutes')
      AND ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH, alias)} <= datetime('now', '+5 minutes'), 0)`;
 
-/** Waiting out a backoff: failures on record, and the last attempt younger than their window (0 or 1). */
-const backoffSql = (alias = "d") => {
+/**
+ * Waiting out a backoff for `version` (an SQL expression): failures on record, the last attempt younger
+ * than their window, and that attempt of the same version; a newer version is never held back (0 or 1).
+ */
+const backoffSql = (version: string, alias = "d") => {
   const failures = `COALESCE(${stamp(METADATA_QUALITY_FAILURES_PATH, alias)}, 0)`;
   const last = METADATA_QUALITY_BACKOFF_HOURS.length - 1;
   const arms = METADATA_QUALITY_BACKOFF_HOURS.slice(0, last)
@@ -151,7 +164,8 @@ const backoffSql = (alias = "d") => {
   const window = `CASE ${arms} ELSE '-${METADATA_QUALITY_BACKOFF_HOURS[last]} hours' END`;
   return `COALESCE(${failures} >= 1
      AND ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH, alias)} > datetime('now', ${window})
-     AND ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH, alias)} <= datetime('now', '+5 minutes'), 0)`;
+     AND ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH, alias)} <= datetime('now', '+5 minutes')
+     AND ${stamp(METADATA_QUALITY_ATTEMPT_VERSION_PATH, alias)} = ${version}, 0)`;
 };
 
 /** Datasets other than `self` (a column) dispatched today. */
@@ -172,7 +186,8 @@ export const METADATA_QUALITY_ELIGIBILITY_SQL = `SELECT d.status, d.ezid_status,
           EXISTS (SELECT 1 FROM dataset_versions dv
                    WHERE dv.dataset_id = d.dataset_id AND dv.version = ?2) AS has_version,
           ${inFlightSql()} AS in_flight,
-          ${backoffSql()} AS backoff,
+          ${stamp(METADATA_QUALITY_ATTEMPT_VERSION_PATH)} AS attempt_version,
+          ${backoffSql("?2")} AS backoff,
           ${othersTodaySql("d.dataset_id")} AS others_today
      FROM datasets d WHERE d.dataset_id = ?1`;
 
@@ -181,34 +196,54 @@ export const METADATA_QUALITY_TODAY_SQL = `SELECT COUNT(*) AS n FROM datasets
     WHERE ${stamp(METADATA_QUALITY_DAY_PATH, "")} = date('now')`;
 
 /**
- * GitHub could not give the tag's commit: the attempt is stamped (so the catalog run puts the dataset at
- * the back) with no nonce, and counts no failure (the fault is not the dataset's). Bind: dataset id.
+ * The tag's commit could not be had, so nothing was dispatched: GitHub could not answer
+ * (`source_commit_deferred`) or the repository has no such tag (`version_tag_absent`). The attempt is
+ * stamped with the word and no nonce, so the catalog run moves past the dataset (it orders never
+ * attempted first, then the oldest attempt) instead of putting it at the front of every run; no failure
+ * is counted (neither is a fault of a run). Bind: word, dataset id.
  */
-const DEFER_SQL = `UPDATE datasets
+const NOTE_SQL = `UPDATE datasets
       SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'),
             '${METADATA_QUALITY_ATTEMPTED_AT_PATH}', datetime('now'),
-            '${METADATA_QUALITY_ERROR_PATH}', 'source_commit_deferred')
+            '${METADATA_QUALITY_ERROR_PATH}', ?)
     WHERE dataset_id = ? AND ${writableSql("")} AND NOT ${inFlightSql("")}`;
 
 /**
- * Stamp the attempt: a fresh nonce, the version and commit it is for, the time and the day; the claim
- * and the last error cleared; a pending attempt it replaces (unreported) counted as a failure. The one
- * conditional write, re-checking the dataset, the run in flight and the daily cap, so two concurrent
- * dispatches stamp at most one attempt. Bind: nonce, version, commit, dataset id.
+ * A new version that could not be dispatched now (another version's run in flight, or the daily cap):
+ * it is recorded, and the catalog run takes datasets with a queued version first. Cleared by the stamp
+ * of an attempt for that version. Bind: version, dataset id.
  */
-const STAMP_SQL = `UPDATE datasets
+const QUEUE_SQL = `UPDATE datasets
+      SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'),
+            '${METADATA_QUALITY_QUEUED_VERSION_PATH}', ?)
+    WHERE dataset_id = ? AND ${writableSql("")}`;
+
+/**
+ * Stamp the attempt: a fresh nonce, the version and commit it is for, the time and the day; the claim
+ * and the last error cleared, and a queued version cleared when this is it. The failures: a pending
+ * attempt of the same version it replaces (unreported) is counted; an attempt for another version starts
+ * the count again at 0. The one conditional write, re-checking the dataset, the run in flight and the
+ * daily cap, so two concurrent dispatches stamp at most one attempt. Bind: ?1 nonce, ?2 version, ?3
+ * commit, ?4 dataset id.
+ */
+export const METADATA_QUALITY_STAMP_SQL = `UPDATE datasets
       SET sweep_stamps = json_remove(
             json_set(COALESCE(sweep_stamps, '{}'),
-              '${METADATA_QUALITY_FAILURES_PATH}', COALESCE(${stamp(METADATA_QUALITY_FAILURES_PATH, "")}, 0)
-                + CASE WHEN ${stamp(METADATA_QUALITY_NONCE_PATH, "")} IS NOT NULL THEN 1 ELSE 0 END,
-              '${METADATA_QUALITY_NONCE_PATH}', ?,
-              '${METADATA_QUALITY_ATTEMPT_VERSION_PATH}', ?,
-              '${METADATA_QUALITY_ATTEMPT_COMMIT_PATH}', ?,
+              '${METADATA_QUALITY_FAILURES_PATH}',
+                CASE WHEN COALESCE(${stamp(METADATA_QUALITY_ATTEMPT_VERSION_PATH, "")}, '') <> ?2 THEN 0
+                     ELSE COALESCE(${stamp(METADATA_QUALITY_FAILURES_PATH, "")}, 0)
+                          + CASE WHEN ${stamp(METADATA_QUALITY_NONCE_PATH, "")} IS NOT NULL THEN 1 ELSE 0 END
+                END,
+              '${METADATA_QUALITY_NONCE_PATH}', ?1,
+              '${METADATA_QUALITY_ATTEMPT_VERSION_PATH}', ?2,
+              '${METADATA_QUALITY_ATTEMPT_COMMIT_PATH}', ?3,
               '${METADATA_QUALITY_ATTEMPTED_AT_PATH}', datetime('now'),
               '${METADATA_QUALITY_DAY_PATH}', date('now')),
             '${METADATA_QUALITY_CLAIMED_AT_PATH}',
-            '${METADATA_QUALITY_ERROR_PATH}')
-    WHERE dataset_id = ?
+            '${METADATA_QUALITY_ERROR_PATH}',
+            CASE WHEN ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH, "")} = ?2
+                 THEN '${METADATA_QUALITY_QUEUED_VERSION_PATH}' ELSE '$.metadata_quality_none' END)
+    WHERE dataset_id = ?4
       AND status = 'active'
       AND ${writableSql("")}
       AND NOT ${inFlightSql("")}
@@ -271,9 +306,9 @@ const CLOSE_FAILED_SQL = `UPDATE datasets
 
 /**
  * The catalog run's candidates: datasets passing the projection's gate, outside the reserved fixture
- * band, not in flight and not waiting out a backoff, whose latest version has no `metadataQuality` record
- * at the current checker version; never attempted first, then the oldest attempt. Bind: checker version,
- * limit.
+ * band, not in flight and not waiting out a backoff of their latest version, whose latest version has no
+ * `metadataQuality` record at the current checker version; a queued version first, then never attempted,
+ * then the oldest attempt. Bind: checker version, limit.
  */
 export const METADATA_QUALITY_CANDIDATES_SQL = `SELECT d.dataset_id, ${LATEST_VERSION_SQL} AS version
      FROM datasets d
@@ -281,12 +316,13 @@ export const METADATA_QUALITY_CANDIDATES_SQL = `SELECT d.dataset_id, ${LATEST_VE
       AND NOT ${FIXTURE_BAND_SQL()}
       AND ${writableSql()}
       AND NOT ${inFlightSql()}
-      AND NOT ${backoffSql()}
+      AND NOT ${backoffSql(LATEST_VERSION_SQL)}
       AND ${LATEST_VERSION_SQL} IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM dataset_quality_records r
             WHERE r.dataset_id = d.dataset_id AND r.namespace = 'metadataQuality'
               AND r.dataset_version = ${LATEST_VERSION_SQL} AND r.checker_version = ?1)
-    ORDER BY ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH)} IS NOT NULL,
+    ORDER BY ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH)} IS NULL,
+             ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH)} IS NOT NULL,
              ${stamp(METADATA_QUALITY_ATTEMPTED_AT_PATH)},
              d.dataset_id
     LIMIT ?2`;
@@ -317,8 +353,20 @@ interface EligibilityRow {
   writable: number;
   has_version: number;
   in_flight: number;
+  attempt_version: string | null;
   backoff: number;
   others_today: number;
+}
+
+/** A row that cannot be dispatched for what it is (not for what is going on with it). */
+function ineligible(row: EligibilityRow | null): boolean {
+  return (
+    row === null ||
+    row.status !== "active" ||
+    row.has_version !== 1 ||
+    row.ezid_status === "unavailable" ||
+    row.writable !== 1
+  );
 }
 
 /** 32 random bytes as hex: the attempt's nonce. */
@@ -343,13 +391,19 @@ async function dispatchToken(env: Bindings): Promise<string | null> {
  * Dispatch the check of one dataset version, in this order, each step's word being the answer:
  * the switch (`disabled`, before any I/O); the id (`not_eligible`) and the fixture band unless an
  * administrator named it (`fixture_band`); the dataset (active, the version among its versions, not
- * tombstoned, stamps writable: else `not_eligible`); a run in flight (`in_flight`); the backoff unless
- * named (`backoff`); the daily cap (`cap_reached`); the secret and a GitHub token
- * (`dispatch_unconfigured`); the commit of the version's tag (`version_tag_absent` writes nothing, a
- * fault is `source_commit_deferred` and stamps the attempt); the one conditional stamp; then the signed
- * token and the dispatch (`dispatched`; `dispatch_failed` when GitHub refuses it, which drops the nonce;
- * `dispatch_unconfirmed` when the answer was lost, which keeps the attempt pending). Never throws for a
- * dataset's own reasons; a database fault throws.
+ * tombstoned, stamps writable: else `not_eligible`); a run in flight (`in_flight`); the backoff of this
+ * version unless named (`backoff`; a newer version is never held back by an older one's failures); the
+ * daily cap (`cap_reached`); the secret and a GitHub token (`dispatch_unconfigured`); the commit of the
+ * version's tag (`version_tag_absent` and the fault `source_commit_deferred` stamp the attempt with
+ * their word and no nonce); the one conditional stamp (when it matches no row, a re-read names why:
+ * `not_eligible`, `in_flight`, `cap_reached`, else `not_stamped`); then the signed token and the
+ * dispatch (`dispatched`; `dispatch_failed` when GitHub refuses it, which drops the nonce;
+ * `dispatch_unconfirmed` when the answer was lost, which keeps the attempt pending).
+ *
+ * A version hook (`hook:version`) that meets another version's run in flight, or the daily cap, queues
+ * its version (`$.metadata_quality_queued_version`), so the catalog run takes the dataset first; the
+ * answer is still the word that stopped it. Never throws for a dataset's own reasons; a database fault
+ * throws.
  */
 export async function dispatchMetadataQuality(
   env: Bindings,
@@ -366,22 +420,23 @@ export async function dispatchMetadataQuality(
   if (isReservedFixtureId(datasetId) && !named) return "fixture_band";
 
   const db = env.DB;
-  const row = await db
-    .prepare(METADATA_QUALITY_ELIGIBILITY_SQL)
-    .bind(datasetId, version)
-    .first<EligibilityRow>();
-  if (
-    row === null ||
-    row.status !== "active" ||
-    row.has_version !== 1 ||
-    row.ezid_status === "unavailable" ||
-    row.writable !== 1
-  ) {
-    return "not_eligible";
+  const read = () =>
+    db.prepare(METADATA_QUALITY_ELIGIBILITY_SQL).bind(datasetId, version).first<EligibilityRow>();
+  const row = await read();
+  if (row === null || ineligible(row)) return "not_eligible";
+  const queue = async (word: "in_flight" | "cap_reached") => {
+    await db.prepare(QUEUE_SQL).bind(version, datasetId).run();
+    console.log(`${LOG} ${trigger} ${datasetId}@${version}: ${word}, queued for the catalog run`);
+  };
+  if (row.in_flight === 1) {
+    if (trigger === "hook:version" && row.attempt_version !== version) await queue("in_flight");
+    return "in_flight";
   }
-  if (row.in_flight === 1) return "in_flight";
   if (row.backoff === 1 && !named) return "backoff";
-  if (row.others_today >= METADATA_QUALITY_DAILY_CAP) return "cap_reached";
+  if (row.others_today >= METADATA_QUALITY_DAILY_CAP) {
+    if (trigger === "hook:version") await queue("cap_reached");
+    return "cap_reached";
+  }
 
   const secret = env.PRESCREEN_CALLBACK_SECRET;
   if (!secret) return "dispatch_unconfigured";
@@ -390,19 +445,24 @@ export async function dispatchMetadataQuality(
 
   const tagged = await versionTagCommit(env, datasetId, toVersionTag(version));
   if (!tagged.ok) {
-    if (tagged.reason === "tag_absent") return "version_tag_absent";
-    await db.prepare(DEFER_SQL).bind(datasetId).run();
-    console.warn(
-      `${LOG} ${trigger} ${datasetId}@${version}: source_commit_deferred (${tagged.reason})`,
-    );
-    return "source_commit_deferred";
+    const word = tagged.reason === "tag_absent" ? "version_tag_absent" : "source_commit_deferred";
+    await db.prepare(NOTE_SQL).bind(word, datasetId).run();
+    console.warn(`${LOG} ${trigger} ${datasetId}@${version}: ${word} (${tagged.reason})`);
+    return word;
   }
 
   const nonce = freshNonce();
-  const stamped = await db.prepare(STAMP_SQL).bind(nonce, version, tagged.commit, datasetId).run();
+  const stamped = await db
+    .prepare(METADATA_QUALITY_STAMP_SQL)
+    .bind(nonce, version, tagged.commit, datasetId)
+    .run();
   if ((stamped.meta.changes ?? 0) !== 1) {
-    // Another dispatch stamped it, or the cap filled, between the read and the write.
-    return "in_flight";
+    // Something changed between the read and the write: read again to say what.
+    const now = await read();
+    if (now === null || ineligible(now)) return "not_eligible";
+    if (now.in_flight === 1) return "in_flight";
+    if (now.others_today >= METADATA_QUALITY_DAILY_CAP) return "cap_reached";
+    return "not_stamped";
   }
 
   try {
@@ -459,7 +519,7 @@ export function scheduleMetadataQualityRun(
   waitUntil: WaitUntil,
   datasetId: string,
   version: string,
-  trigger: MetadataQualityTrigger,
+  trigger: "hook:version",
 ): void {
   try {
     if (!metadataQualityDispatchEnabled(env)) return;
