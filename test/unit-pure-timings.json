@@ -56,6 +56,7 @@
     "backend/test/auth-code-binding.test.ts": 265,
     "backend/test/auth-code-echo-fence.test.ts": 331,
     "backend/test/auth-me-payload-route.test.ts": 259,
+    "backend/test/auto-deny-resume-words-migration.test.ts": 900,
     "backend/test/auto-deny-switch-flag.test.ts": 45,
     "backend/test/auto-import.test.ts": 106,
     "backend/test/availability-report-at-migration.test.ts": 698,
