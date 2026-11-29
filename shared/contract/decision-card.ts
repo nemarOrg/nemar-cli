@@ -224,6 +224,42 @@ export interface CardAutoDeny {
   codes?: string[];
   /** The mail's sentence for each code, in the same order (`AUTO_DENY_CODE_COPY`). */
   reasons?: string[];
+  /**
+   * The confirming run of the first run, when there is one: what it answered and found, whether or
+   * not it agreed, so an administrator sees why two failing runs did not confirm each other
+   * (`disagreed`). Administrator-only: never in the depositor's mail. Absent from a Worker before
+   * it, and for a first run with no confirming row.
+   */
+  confirm?: CardConfirmRun;
+  /** The first run's verdict, as stored; null when it did not report. Beside {@link confirm}. */
+  first_verdict?: string | null;
+  /** The first run's eligible codes (`eligibleCodesOf` of its report). Beside {@link confirm}. */
+  first_eligible_codes?: string[];
+  /** Every blocker and concern code of the first run, without notes. Beside {@link confirm}. */
+  first_finding_codes?: CardRunFinding[];
+}
+
+/** One blocker or concern finding of a run, without its note: the code, its question and document. */
+export interface CardRunFinding {
+  code: string;
+  question: Question;
+  /** The document the finding is about (`ReviewDocument`), or null. */
+  document: string | null;
+}
+
+/** The confirming run of an automatic denial (ADR 0139, decision 1), as the card shows it. */
+export interface CardConfirmRun {
+  review_id: number;
+  /** The row's state (`PublicationReviewState`): `reported` when it has answered. */
+  state: string;
+  /** The verdict column as stored, or null when the row did not report. */
+  verdict: string | null;
+  /** The model's four answers (before the platform's facts); empty without a readable report. */
+  questions: Partial<Record<Question, Answer>>;
+  /** The codes `eligibleCodesOf` finds in its report: what it would deny on. */
+  eligible_codes: string[];
+  /** Every blocker and concern finding it filed, as code, question and document; no notes. */
+  finding_codes: CardRunFinding[];
 }
 
 export interface CardNextAction {

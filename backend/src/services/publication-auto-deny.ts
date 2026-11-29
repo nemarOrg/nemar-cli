@@ -36,7 +36,6 @@
  * ({@link restorePublicationRequest}) are here too.
  */
 
-import { nameFollowsAnySourceTitle } from "../../../shared/name-follows-upstream.js";
 import { isOneOf } from "../../../shared/pr-review.js";
 import {
   AUTO_DENY_REASON_CODES,
@@ -73,7 +72,7 @@ import {
 import { AUTO_DENY_AUDIT_ACTION } from "../../../shared/resubmission-note.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
-import { parseServedMetadata } from "./decision-card.js";
+import { nameFollowsASourceOfSnapshot, parseServedMetadata } from "./decision-card.js";
 import {
   type AutoDenyDigestRow,
   DevEmailFenceError,
@@ -203,14 +202,7 @@ async function nameFollowsASourceOf(db: Db, first: PublicationReviewRow): Promis
     .prepare("SELECT served_metadata FROM publication_reviews WHERE id = ?")
     .bind(first.id)
     .first<{ served_metadata: string | null }>();
-  const snapshot = parseServedMetadata(r?.served_metadata ?? null);
-  const titles = snapshot?.lineage?.source_titles;
-  const description = snapshot?.dataset_description ?? null;
-  if (titles === undefined || description === null || description.name === null) return null;
-  // A declared source read with no title, or a title not kept whole, could be the one the Name
-  // follows: not knowing protects the Name.
-  if (snapshot?.lineage?.source_titles_complete !== true) return null;
-  return nameFollowsAnySourceTitle(description.name, titles, description.authors);
+  return nameFollowsASourceOfSnapshot(parseServedMetadata(r?.served_metadata ?? null));
 }
 
 /** The reasons that say the request changed, not that the reviews disagree. */

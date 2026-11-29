@@ -15,6 +15,7 @@
 import chalk from "chalk";
 import type { CardLineage, DecisionCard } from "../../shared/contract/decision-card.js";
 import { REGISTRY_TEXT_LABEL } from "../../shared/contract/decision-card.js";
+import { DOCUMENT_SHORT } from "./publication-review-card.js";
 import { plain } from "./terminal-text.js";
 
 const CUE: Record<string, (s: string) => string> = {
@@ -93,6 +94,81 @@ function lineageLine(which: string, l: CardLineage | null | undefined): string[]
 }
 
 /** The card as the lines `show` prints first. Pure. */
+/** A run's finding as `code(DOC)`, or the bare code for a finding about no document or one this CLI lacks. */
+function codeWithDocument(code: string, document: unknown): string {
+  const doc =
+    typeof document === "string"
+      ? DOCUMENT_SHORT[document as keyof typeof DOCUMENT_SHORT]
+      : undefined;
+  return doc === undefined ? plain(code) : `${plain(code)}(${doc})`;
+}
+
+/** The `code` and `document` of each entry that reads as a finding, in order. */
+function findingsOf(list: unknown): { code: string; document: unknown }[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((f): f is Record<string, unknown> => isRecord(f) && typeof f.code === "string")
+    .map((f) => ({ code: f.code as string, document: f.document }));
+}
+
+/**
+ * One run's line: "first: fail · eligible a(CHANGES) · also b(README)". The eligible codes
+ * come first, each with the document its finding is about; every other blocker or concern code the
+ * run filed follows as "also". Nothing is decided here: the words are the Worker's.
+ */
+function runLine(
+  label: string,
+  verdict: unknown,
+  eligible: unknown,
+  findings: unknown,
+  sep: string,
+): string {
+  const seen = findingsOf(findings);
+  const codes = Array.isArray(eligible)
+    ? eligible.filter((c): c is string => typeof c === "string")
+    : [];
+  const documentOf = (code: string) => seen.find((f) => f.code === code)?.document;
+  const parts = [
+    typeof verdict === "string" && verdict !== "" ? plain(verdict) : "no verdict",
+    codes.length === 0
+      ? "eligible none"
+      : `eligible ${codes.map((c) => codeWithDocument(c, documentOf(c))).join(", ")}`,
+  ];
+  const also = [
+    ...new Set(
+      seen.filter((f) => !codes.includes(f.code)).map((f) => codeWithDocument(f.code, f.document)),
+    ),
+  ];
+  if (also.length > 0) parts.push(`also ${also.join(", ")}`);
+  return `${label}: ${parts.join(sep)}`;
+}
+
+/**
+ * The two lines that say what each run of an automatic denial found, for an administrator: the
+ * first run's, then the confirming run's. Empty for a card whose automatic denial carries no
+ * confirming run (a Worker before it, or a first run with none). `unicode` false gives the
+ * ASCII separator for a pipe or a log.
+ */
+export function confirmingRunLines(autoDeny: unknown, unicode = true): string[] {
+  if (!isRecord(autoDeny) || !isRecord(autoDeny.confirm)) return [];
+  const sep = unicode ? " \u00b7 " : "; ";
+  const c = autoDeny.confirm;
+  const reported = c.state === "reported";
+  const confirming = reported
+    ? runLine("confirming", c.verdict, c.eligible_codes, c.finding_codes, sep)
+    : `confirming: ${plain(c.state)}, no report`;
+  return [
+    runLine(
+      "first",
+      autoDeny.first_verdict,
+      autoDeny.first_eligible_codes,
+      autoDeny.first_finding_codes,
+      sep,
+    ),
+    confirming,
+  ];
+}
+
 export function decisionCardLines(card: unknown): string[] {
   if (!readsAsCard(card)) return [];
   const out: string[] = [chalk.bold("Decision card")];
@@ -236,6 +312,8 @@ export function decisionCardLines(card: unknown): string[] {
       const reason = plain(reasons[i]);
       out.push(`    Mail reason: ${plain(code)}${reason === "" ? "" : `: ${reason}`}`);
     });
+    // What each run found, which the mail never says: why two failing runs did or did not agree.
+    for (const line of confirmingRunLines(card.auto_deny)) out.push(`    ${line}`);
   }
   return out;
 }

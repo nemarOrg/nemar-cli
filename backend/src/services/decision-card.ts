@@ -26,6 +26,7 @@
 import {
   CARD_DESCRIPTION_MAX,
   type CardAuthors,
+  type CardConfirmRun,
   type CardDescription,
   type CardEnrichment,
   type CardFinding,
@@ -34,6 +35,7 @@ import {
   type CardMetadata,
   type CardNextAction,
   type CardQuestion,
+  type CardRunFinding,
   type CardUpstreamName,
   DECISION_CARD_VERSION,
   DEPOSITOR_TEXT_LABEL,
@@ -64,6 +66,7 @@ import {
   type NameUpstreamResult,
   declaredSourceTitles,
   declaredSourceTitlesComplete,
+  nameFollowsAnySourceTitle,
   upstreamDatasetTitles,
 } from "../../../shared/name-follows-upstream.js";
 import {
@@ -73,6 +76,7 @@ import {
   autoDenyCodesOf,
   autoDenyResumeWhyOf,
   autoDenyStateStatement,
+  eligibleCodesOf,
 } from "../../../shared/publication-auto-deny.js";
 import {
   COMMAND_ACKNOWLEDGE,
@@ -84,6 +88,7 @@ import {
   type EnrichmentField,
   PLATFORM_FINDING_CODES,
   type PublicationFindingCode,
+  type PublicationReviewReport,
   QUESTIONS,
   QUESTION_LABEL,
   RECOMMENDATION_TEXT,
@@ -938,6 +943,12 @@ export interface DecisionCardInput {
   autoDenyCappedMode?: string | null;
   /** The automatic-denial limit the Worker reads now (in 24 hours), for the capped line; null leaves it out. */
   autoDenyCap?: number | null;
+  /**
+   * The first run's confirming run and what it needs read (ADR 0139), or null / absent when the
+   * review in force has no confirming row. Optional, so a card built without it shows the state
+   * alone.
+   */
+  confirming?: ConfirmingFacts | null;
   /** The snapshot the review's serve wrote, or null (none written, or it does not read). */
   snapshot: ServedMetadata | null;
   /** What NEMAR holds now, for a review without a snapshot; null when not read. */
@@ -1115,9 +1126,93 @@ function authorsOf(detail: CardDetail, metadata: CardMetadata): CardAuthors {
 }
 
 /**
+ * One run's blocker and concern findings as code, question and document, without notes, each once
+ * in the report's order. A recommendation is never one: it is not grounds for a denial.
+ */
+export function findingCodesOf(report: PublicationReviewReport | null): CardRunFinding[] {
+  if (report === null) return [];
+  const seen = new Set<string>();
+  const out: CardRunFinding[] = [];
+  for (const f of report.findings) {
+    if (f.severity !== "blocker" && f.severity !== "concern") continue;
+    if (isRecommendation(f)) continue;
+    const key = `${f.code}|${f.question}|${f.document ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ code: f.code, question: f.question, document: f.document });
+  }
+  return out;
+}
+
+/**
+ * Whether the reviewed Name follows the title of a declared source, from the snapshot of what the
+ * first run was served: the context both runs' eligibility is read under (the automatic denial's
+ * `eligibilityOf` and the card's {@link confirmingRunOf} take it from here, so they cannot differ).
+ * Null when the snapshot, its description or its titles were not kept, or when some declared
+ * source has no whole title on record, which protects the Name: a person decides.
+ */
+export function nameFollowsASourceOfSnapshot(snapshot: ServedMetadata | null): boolean | null {
+  const titles = snapshot?.lineage?.source_titles;
+  const description = snapshot?.dataset_description ?? null;
+  if (titles === undefined || description === null || description.name === null) return null;
+  // A declared source read with no title, or a title not kept whole, could be the one the Name
+  // follows: not knowing protects the Name.
+  if (snapshot?.lineage?.source_titles_complete !== true) return null;
+  return nameFollowsAnySourceTitle(description.name, titles, description.authors);
+}
+
+/** A first run's confirming run and what its codes are read under, as the inputs serve them. */
+export interface ConfirmingFacts {
+  /** The first run's stored verdict, or null when it did not report. */
+  firstVerdict: string | null;
+  /** The first run's report, or null when it does not read. */
+  firstReport: PublicationReviewReport | null;
+  confirm: {
+    id: number;
+    state: string;
+    verdict: string | null;
+    report: PublicationReviewReport | null;
+  };
+  /** {@link nameFollowsASourceOfSnapshot} of the first run's snapshot. */
+  nameFollowsASource: boolean | null;
+}
+
+/**
+ * What the automatic denial's `confirm` and `first_*` fields say: both runs' eligible codes by the
+ * one rule (`eligibleCodesOf`, under the context the denial itself reads them under), the model's
+ * four answers and the blocker and concern findings without notes. The agreement rule is not here
+ * and is not changed: this only shows what each run found. Pure.
+ */
+export function confirmingRunOf(f: ConfirmingFacts): {
+  confirm: CardConfirmRun;
+  first_verdict: string | null;
+  first_eligible_codes: string[];
+  first_finding_codes: CardRunFinding[];
+} {
+  const context = { nameFollowsASource: f.nameFollowsASource };
+  const report = f.confirm.report;
+  return {
+    confirm: {
+      review_id: f.confirm.id,
+      state: f.confirm.state,
+      verdict: f.confirm.verdict,
+      questions: report === null ? {} : { ...report.questions },
+      eligible_codes: report === null ? [] : eligibleCodesOf(report, context).codes,
+      finding_codes: findingCodesOf(report),
+    },
+    first_verdict: f.firstVerdict,
+    first_eligible_codes:
+      f.firstReport === null ? [] : eligibleCodesOf(f.firstReport, context).codes,
+    first_finding_codes: findingCodesOf(f.firstReport),
+  };
+}
+
+/**
  * The automatic denial's line, and the reasons an agreement named (migration 0164): the codes and
  * the sentences the depositor's mail says, or would say in shadow mode. No reasons for a state that
- * records no agreement, or for one recorded before the codes were kept.
+ * records no agreement, or for one recorded before the codes were kept. A first run with a
+ * confirming run also carries what each run found ({@link confirmingRunOf}), for the administrator
+ * only: the depositor's mail is built from the agreed codes alone.
  */
 function autoDenyOf(
   state: string | null,
@@ -1125,6 +1220,7 @@ function autoDenyOf(
   rawWhy: string | null,
   cap: number | null,
   cappedMode: string | null,
+  confirming: ConfirmingFacts | null,
 ): DecisionCard["auto_deny"] {
   if (state === null || state === "none") return null;
   if (!(AUTO_DENY_STATES as readonly string[]).includes(state)) return null;
@@ -1138,6 +1234,7 @@ function autoDenyOf(
     }),
     codes,
     reasons: codes.map((c) => AUTO_DENY_CODE_COPY[c].statement),
+    ...(confirming === null ? {} : confirmingRunOf(confirming)),
   };
 }
 
@@ -1208,6 +1305,7 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
       input.autoDenyResumeWhy ?? null,
       input.autoDenyCap ?? null,
       input.autoDenyCappedMode ?? null,
+      input.confirming ?? null,
     ),
     ...(detail.closed_outcome === LICENSE_EVIDENCE_NEEDED
       ? { closed: { outcome: LICENSE_EVIDENCE_NEEDED, line: LICENSE_EVIDENCE_CLOSED_LINE } }

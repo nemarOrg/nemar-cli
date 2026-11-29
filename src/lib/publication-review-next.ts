@@ -37,6 +37,7 @@ import {
   recommendationsOf,
 } from "../../shared/publication-review.js";
 import type { PublishRequestsResponse } from "./api/publish.js";
+import { confirmingRunLines } from "./decision-card-display.js";
 import { type ReviewRead, decideApproval, reasonViewLine } from "./publication-review-approve.js";
 import {
   type MissingItem,
@@ -428,6 +429,14 @@ export function cardLines(input: CardInput): string[] {
   out.push(...recommendedLines(detail));
   const gates = holds(detail, items);
   if (gates.length > 0) out.push(`  Holds approval:  ${gates.join(unicode ? " \u00b7 " : "; ")}`);
+
+  // Two failing runs that did not confirm each other: a person decides, so what each found is shown.
+  const auto = detail.decision_card?.auto_deny;
+  if (auto?.state === "disagreed") {
+    const runs = confirmingRunLines(auto, unicode);
+    if (runs.length > 0)
+      out.push("  Automatic denial: the two runs disagreed", ...runs.map((l) => `    ${l}`));
+  }
 
   const size = sizeLine(detail.total_files);
   if (size !== null) out.push(`  Size: ${size}`);

@@ -27,11 +27,13 @@ import type { Bindings } from "../types/bindings.js";
 import { approvalInFlightSql } from "./approval-dispatch.js";
 import {
   type CardDetail,
+  type ConfirmingFacts,
   type DecisionCardInput,
   buildDecisionCard,
   cardDescriptionOf,
   cardEnrichmentOf,
   cardLineageOf,
+  nameFollowsASourceOfSnapshot,
   parseServedMetadata,
 } from "./decision-card.js";
 import type { GateFacts } from "./decision-card.js";
@@ -42,6 +44,7 @@ import { resolveWorkerLineage } from "./license-lineage-cache.js";
 import { coveringPermission } from "./license-permission.js";
 import { enrichmentFieldsOf } from "./publication-review-inputs.js";
 import { errorWords } from "./publication-review-log.js";
+import { ROW_COLUMNS, readReview, rowViewOf, toRow } from "./publication-review-rows.js";
 import { extractRepoName } from "./repo-metadata.js";
 
 function parseObject(text: string | null): Record<string, unknown> | null {
@@ -125,6 +128,43 @@ async function gateFactsOf(env: Bindings, detail: CardDetail): Promise<GateFacts
   return { head, approvalInFlight: r.in_flight === 1 };
 }
 
+/**
+ * The first run's confirming run, read for the card (ADR 0139): null when the automatic denial has
+ * not acted on the first run (`none`) or the first run has no confirming row. Both reports are the stored ones, re-parsed by the
+ * rows' own reader, and the name context is the first run's snapshot, as the denial reads it.
+ */
+async function confirmingFactsOf(
+  db: D1Database,
+  firstId: number,
+  autoDenyState: string | null,
+  snapshot: ReturnType<typeof parseServedMetadata>,
+): Promise<ConfirmingFacts | null> {
+  if (autoDenyState === null || autoDenyState === "none") return null;
+  const raw = await db
+    .prepare(`SELECT ${ROW_COLUMNS} FROM publication_reviews WHERE confirm_of = ?`)
+    .bind(firstId)
+    .first<Record<string, unknown>>();
+  if (!raw) return null;
+  const confirm = toRow(raw);
+  const first = await readReview(db, firstId);
+  const now = Date.now();
+  const reportOf = (row: typeof confirm) => {
+    const view = rowViewOf(row, now);
+    return view.kind === "reported" ? view.report : null;
+  };
+  return {
+    firstVerdict: first?.verdict ?? null,
+    firstReport: first === null ? null : reportOf(first),
+    confirm: {
+      id: confirm.id,
+      state: confirm.state,
+      verdict: confirm.verdict,
+      report: reportOf(confirm),
+    },
+    nameFollowsASource: nameFollowsASourceOfSnapshot(snapshot),
+  };
+}
+
 /** The card's inputs for one request's detail. Throws only when a D1 read fails. */
 export async function decisionCardInputs(
   env: Bindings,
@@ -149,6 +189,10 @@ export async function decisionCardInputs(
           }>();
   const snapshot = parseServedMetadata(row?.served_metadata ?? null);
   const gate = await gateFactsOf(env, detail);
+  const confirming =
+    review === null
+      ? null
+      : await confirmingFactsOf(db, review.id, row?.auto_deny_state ?? null, snapshot);
 
   const lineageOutcome = review?.evidence?.lineage?.outcome ?? snapshot?.lineage?.outcome ?? null;
   const needsFresh = lineageOutcome === "unresolved";
@@ -160,6 +204,7 @@ export async function decisionCardInputs(
       autoDenyResumeWhy: row?.auto_deny_resume_why ?? null,
       autoDenyCappedMode: row?.auto_deny_capped_mode ?? null,
       autoDenyCap: autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
+      confirming,
       snapshot,
       current: null,
       freshLineage: null,
@@ -227,6 +272,7 @@ export async function decisionCardInputs(
     autoDenyResumeWhy: row?.auto_deny_resume_why ?? null,
     autoDenyCappedMode: row?.auto_deny_capped_mode ?? null,
     autoDenyCap: autoDenyDailyCapOf(env.PUBLICATION_AUTO_DENY_DAILY_CAP),
+    confirming,
     snapshot,
     current,
     freshLineage: fresh === null ? null : cardLineageOf(fresh),
