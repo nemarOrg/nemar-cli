@@ -86,6 +86,10 @@ const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
  *                   `scheduled()` (which returns before the daily block), inside
  *                   that branch's own `if (!isNonProductionEnv(env)) {` guard: a
  *                   production-only job whose cadence the daily tick cannot meet
+ *  - `admin-only`   driven ONLY by an administrator's route under `routes/admin`, and
+ *                   never from `scheduled()`: a sweep decided to have no cron at all
+ *                   (its recurrence is an administrator's call). Pinned by the
+ *                   dedicated block after the generic loops.
  */
 const SWEEP_WIRING: Record<
   string,
@@ -96,6 +100,7 @@ const SWEEP_WIRING: Record<
   | "tick-prod-only"
   | "nonprod-only"
   | "tick-and-daily-prod-only"
+  | "admin-only"
 > = {
   archiveRetrySweep: "prod-only",
   manifestIntegritySweep: "prod-only",
@@ -242,6 +247,11 @@ const SWEEP_WIRING: Record<
   availabilityReportSweepWhere: "helper",
   availabilityReportSweepCandidateQuery: "helper",
   availabilityReportSweepRemainingQuery: "helper",
+  // ADR 0146, epic #2524 phase 1a.2: the metadata completeness check's catalog run. No cron, by
+  // decision: it dispatches the central workflow against the shared nemarDatasets org, behind the
+  // owner's METADATA_QUALITY_DISPATCH switch, and an administrator runs it
+  // (`nemar admin fleet sweep metadata-quality`, POST /admin/datasets/metadata-quality-sweep).
+  runMetadataQualitySweep: "admin-only",
 };
 
 /**
@@ -424,7 +434,14 @@ describe("every sweep service is declared and driven", () => {
   }
 
   for (const [name, kind] of Object.entries(SWEEP_WIRING)) {
-    if (kind === "helper" || kind === "cron-wrapped" || kind === "nonprod-only") continue;
+    if (
+      kind === "helper" ||
+      kind === "cron-wrapped" ||
+      kind === "nonprod-only" ||
+      kind === "admin-only"
+    ) {
+      continue;
+    }
 
     if (kind === "tick-and-daily-prod-only") {
       test(`${name} is wrapped in ctx.waitUntil in BOTH the tick's guard and the prod-only block`, () => {
@@ -536,6 +553,30 @@ describe("every sweep service is declared and driven", () => {
       // that passes options through -- the cron's `apply` flag, say -- still
       // counts as delegating.
       expect(callCount(code ?? "", name)).toBeGreaterThanOrEqual(1);
+    });
+  }
+});
+
+describe("an admin-only sweep is driven by an administrator's route and by no cron", () => {
+  const ADMIN_ROUTES_DIR = join(import.meta.dir, "../src/routes/admin");
+  const adminRouteCode = readdirSync(ADMIN_ROUTES_DIR)
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => codeLines(readFileSync(join(ADMIN_ROUTES_DIR, f), "utf-8").split("\n")).join("\n"))
+    .join("\n");
+
+  const adminOnly = Object.entries(SWEEP_WIRING).filter(([, kind]) => kind === "admin-only");
+
+  test("there is one to check (the loop below is not vacuous)", () => {
+    expect(adminOnly.map(([name]) => name)).toContain("runMetadataQualitySweep");
+  });
+
+  for (const [name] of adminOnly) {
+    test(`${name} appears nowhere in index.ts: no cron calls it`, () => {
+      expect(allCode).not.toContain(name);
+    });
+
+    test(`${name} is called by a route under routes/admin`, () => {
+      expect(adminRouteCode).toMatch(new RegExp(`\\b${name}\\(`));
     });
   }
 });
