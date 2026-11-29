@@ -279,7 +279,13 @@ export function registerManifestCallbackRoutes(webhooks: WebhookRouter): void {
       // off unless the owner's METADATA_QUALITY_DISPATCH is "1", never awaited, every failure caught.
       scheduleMetadataQualityRun(
         c.env,
-        (work) => c.executionCtx.waitUntil(work),
+        (work) => {
+          try {
+            c.executionCtx.waitUntil(work);
+          } catch {
+            // No execution context (an in-process caller): the work runs unawaited.
+          }
+        },
         body.dataset_id,
         body.version,
         "hook:version",
