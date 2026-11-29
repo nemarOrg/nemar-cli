@@ -29,7 +29,10 @@ import {
   METADATA_QUALITY_DAILY_CAP,
   METADATA_QUALITY_REPORT_DEADLINE_MINUTES,
   METADATA_QUALITY_STAMP_SQL,
+  closeFailedAttempt,
+  closeStoredStatement,
   dispatchMetadataQuality,
+  pendingMetadataQualityAttempt,
   runMetadataQualitySweep,
   scheduleMetadataQualityReaderRun,
   scheduleMetadataQualityRun,
@@ -802,10 +805,15 @@ describe("the administrator's catalog run, through the real route", () => {
     expect(applied.body.results).toEqual([
       { dataset_id: "on099995", version: V, outcome: "dispatched" },
     ]);
+    // Dispatched, not yet stored: the pin is the attempt's only.
+    expect(stampsOf(db, "on099995").metadata_quality_attempt_validator_pin).toBe(VALIDATOR_VERSION);
+    expect(stampsOf(db, "on099995").metadata_quality_validator_pin).toBeUndefined();
+    // Its result is stored (the result route's own close): the pin becomes the stored pin.
+    const attempt = await pendingMetadataQualityAttempt(realD1(db), "on099995");
+    if (attempt === null) throw new Error("no attempt");
+    await closeStoredStatement(realD1(db), "on099995", attempt).run();
     expect(stampsOf(db, "on099995").metadata_quality_validator_pin).toBe(VALIDATOR_VERSION);
-    db.run(
-      "UPDATE datasets SET sweep_stamps = json_remove(sweep_stamps, '$.metadata_quality_nonce') WHERE dataset_id = 'on099995'",
-    );
+    expect(stampsOf(db, "on099995").metadata_quality_attempt_validator_pin).toBeUndefined();
     const again = await sweep({});
     expect((again.body.candidates as { dataset_id: string }[]).map((c) => c.dataset_id)).toEqual(
       [],
@@ -819,6 +827,90 @@ describe("the administrator's catalog run, through the real route", () => {
     expect((next.body.candidates as { dataset_id: string }[]).map((c) => c.dataset_id)).toEqual([
       "on099995",
     ]);
+  });
+
+  describe("a failed run does not use up the pin's re-check (phase 1a.3, review round 2)", () => {
+    /** A dataset whose newest conformance record is at an older validator: a candidate for this pin. */
+    function pinCandidate(id: string): void {
+      seed(id);
+      seedRecord(id);
+      db.run(
+        `INSERT INTO dataset_quality_records (dataset_id, dataset_version, namespace, checker_name,
+           checker_version, source_commit, tool_commit, input_sha256, document, facts, computed_at)
+         VALUES (?, ?, 'conformance', 'nemar-conformance', '1.0.0', ?, ?, ?, ?, NULL,
+                 '2026-12-01T00:00:00Z')`,
+        [
+          id,
+          V,
+          tagCommitOf(id, `v${V}`),
+          "7".repeat(40),
+          "2".repeat(64),
+          JSON.stringify({
+            provenance: { validator: { name: "@bids/validator", version: "0.0.1" } },
+          }),
+        ],
+      );
+    }
+    const candidates = async () =>
+      ((await sweep({})).body.candidates as { dataset_id: string }[]).map((c) => c.dataset_id);
+    const age = (id: string, hours: number) =>
+      db.run(
+        `UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.metadata_quality_attempted_at',
+           datetime('now', '-${hours} hours')) WHERE dataset_id = ?`,
+        [id],
+      );
+
+    test("a 401 dispatch failure keeps no pin; the dataset stays eligible", async () => {
+      pinCandidate("on099995");
+      gh.dispatchStatus = 401;
+      const r = await sweep({ apply: true, limit: 1 });
+      expect(r.body.results).toEqual([
+        { dataset_id: "on099995", version: V, outcome: "dispatch_failed" },
+      ]);
+      const s = stampsOf(db, "on099995");
+      expect(s.metadata_quality_validator_pin).toBeUndefined();
+      expect(s.metadata_quality_attempt_validator_pin).toBeUndefined();
+      expect(await candidates()).toEqual(["on099995"]);
+    });
+
+    test("a fetch_failed close keeps no pin; once its backoff ends the dataset is eligible", async () => {
+      pinCandidate("on099995");
+      expect((await sweep({ apply: true, limit: 1 })).body.results).toEqual([
+        { dataset_id: "on099995", version: V, outcome: "dispatched" },
+      ]);
+      const attempt = await pendingMetadataQualityAttempt(realD1(db), "on099995");
+      if (attempt === null) throw new Error("no attempt");
+      await closeFailedAttempt(realD1(db), "on099995", attempt.nonce, "fetch_failed");
+      const s = stampsOf(db, "on099995");
+      expect(s.metadata_quality_validator_pin).toBeUndefined();
+      expect(s.metadata_quality_attempt_validator_pin).toBeUndefined();
+      // The per-version backoff governs the retry, not the pin.
+      expect(await candidates()).toEqual([]);
+      age("on099995", 7);
+      expect(await candidates()).toEqual(["on099995"]);
+    });
+
+    test("an attempt that never reports keeps no stored pin; past the deadline the dataset is eligible", async () => {
+      pinCandidate("on099995");
+      // A stored run at this pin earlier, then a new attempt that never reports.
+      db.run(
+        `UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'),
+           '$.metadata_quality_validator_pin', ?) WHERE dataset_id = 'on099995'`,
+        [VALIDATOR_VERSION],
+      );
+      expect((await sweep({ apply: true, dataset_id: "on099995" })).body.results).toEqual([
+        { dataset_id: "on099995", version: V, outcome: "dispatched" },
+      ]);
+      expect(stampsOf(db, "on099995").metadata_quality_validator_pin).toBeUndefined();
+      // In flight: not a candidate. Past the report deadline with no result: eligible again.
+      expect(await candidates()).toEqual([]);
+      db.run(
+        `UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.metadata_quality_attempted_at',
+           datetime('now', '-${METADATA_QUALITY_REPORT_DEADLINE_MINUTES + 1} minutes'))
+         WHERE dataset_id = 'on099995'`,
+      );
+      expect(await candidates()).toEqual(["on099995"]);
+    });
   });
 
   test("a pin-bump re-check whose validator keeps failing waits out the per-version backoff (phase 1a.3)", async () => {

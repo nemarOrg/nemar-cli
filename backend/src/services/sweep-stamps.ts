@@ -269,9 +269,15 @@ export const METADATA_QUALITY_DAY_PATH = "$.metadata_quality_day";
 export const METADATA_QUALITY_QUEUED_VERSION_PATH = "$.metadata_quality_queued_version";
 
 /**
- * The validator pin the Worker held when it stamped the dataset's last attempt (phase 1a.3). The catalog
- * run re-checks a dataset for a validator pin bump at most once per pin: a run that comes back at another
+ * The validator pin of the last attempt whose result was STORED (phase 1a.3). The catalog run re-checks a
+ * dataset for a validator pin bump at most once per pin: a stored run that came back at another
  * validator version (the workflow's `main` behind this Worker's pin) or with no conformance record (the
- * validator failed) is not dispatched again until the pin changes.
+ * validator failed) is not dispatched again until the pin changes. Only a stored result sets it: a new
+ * attempt clears it, a failed dispatch, a refused or error report and an attempt that never reports
+ * leave it unset, so the per-version backoff governs their retries.
  */
 export const METADATA_QUALITY_VALIDATOR_PIN_PATH = "$.metadata_quality_validator_pin";
+
+/** The validator pin an attempt was dispatched under; becomes the stored pin when its result lands. */
+export const METADATA_QUALITY_ATTEMPT_VALIDATOR_PIN_PATH =
+  "$.metadata_quality_attempt_validator_pin";
