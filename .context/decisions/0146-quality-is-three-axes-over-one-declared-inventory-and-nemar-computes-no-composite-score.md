@@ -254,11 +254,12 @@ This clarifies decisions 11 and 12 for the metadata axis; it changes neither.
 This clarifies decisions 2, 11 and 12 for conformance and the archive page; it changes none.
 
 - The same `run-metadata-quality` run lays out the tag's working tree (every git-tracked blob fetched while the read-only token is held, the `git-annex` branch best effort; checked out later with hooks and lazy fetching off) and runs the BIDS validator at the version the tool checkout's `validator-version.json` pins, without `--ignoreWarnings`.
-  Errors on unreadable annexed content are set apart by the pull request check's own classifier, ported and held to its fixtures, and only counted beside the document.
+  The dataset is data to the validator, never configuration or code: Deno runs outside the tree with no configuration, lockfile or package.json read, cached modules only, an empty environment, and read access to the tree, network access to the public S3 remote host and nothing else.
+  Errors on unreadable annexed content are set apart by the pull request check's own classifier, ported and held to its fixtures, and only counted beside the document; which files are annexed is read from git (symlinks into the annex at the commit), never from a file's content.
 - The `conformance` record is the vendored 0.7.0 document: codes, sub-codes that match its pattern, severities, counts and versions, never a path or issue text; a sub-code of another shape is dropped and an out-of-shape code refuses the whole output.
   The closed schema has no failed state, so a validator stage that leaves no parseable output stores no conformance record: the metadata record's facts carry the word (`validator_failed` or `validator_output_unexpected`), and the validator stage never fails the run.
   A report is stored all or nothing, both records in one batch.
-- A validator pin bump makes the catalog run re-check a dataset whose latest version's newest conformance record names another validator version; that run adds a conformance record and is a duplicate for the metadata record.
+- A validator pin bump makes the catalog run re-check a dataset whose latest version's newest conformance record names another validator version, once per pin (the pin is stamped with the attempt); that run adds a conformance record and is a duplicate for the metadata record.
 - `GET /datasets/quality/metadata` tallies, per metadata element, the public datasets in each bucket of their selected record (the buckets add up to the public count), the legacy profile's true and null counts and the conformance passing and failing counts, with the checker, item-set and validator version spreads; counts only (decision 2).
   The archive is the quality gate's datasets without the reserved fixture band and the `xx` prefix.
 
