@@ -1140,11 +1140,10 @@ export default {
         ctx.waitUntil(
           resumeCappedDenials(env)
             .then((r) => {
-              if (r.denied + r.ended > 0) {
-                console.log(
-                  `[auto-deny-resume] room=${r.room} read=${r.read} denied=${r.denied} ended=${r.ended}`,
-                );
-              }
+              const line = `[auto-deny-resume] room=${r.room} read=${r.read} denied=${r.denied} ended=${r.ended} unverified=${r.unverified}`;
+              // A repository whose main could not be read is logged where it is seen.
+              if (r.unverified > 0) console.error(line);
+              else if (r.denied + r.ended > 0) console.log(line);
             })
             .catch((err) =>
               console.error(

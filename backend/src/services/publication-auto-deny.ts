@@ -547,6 +547,9 @@ async function resumeRefused(db: Db, id: number, batched: boolean): Promise<Afte
 // The resume of a capped request (ADR 0139, as amended by the owner on 2026-11-28)
 // ---------------------------------------------------------------------------------------------
 
+/** Consecutive rows whose `main` could not be read after which a tick stops (GitHub is likely down). */
+export const RESUME_MAX_UNVERIFIED_IN_A_ROW = 3;
+
 /** How many capped rows one tick reads at most; rows it ends without a denial cost no room. */
 const RESUME_SCAN_LIMIT = 50;
 
@@ -573,6 +576,8 @@ export interface ResumeResult {
   denied: number;
   /** Rows ended `not_eligible`, a person to decide. */
   ended: number;
+  /** Rows skipped because their repository's `main` could not be read; they stay capped. */
+  unverified: number;
 }
 
 /**
@@ -591,7 +596,14 @@ export async function resumeCappedDenials(
   env: Bindings,
   batch: number = AUTO_DENY_RESUME_BATCH,
 ): Promise<ResumeResult> {
-  const result: ResumeResult = { skipped: true, room: 0, read: 0, denied: 0, ended: 0 };
+  const result: ResumeResult = {
+    skipped: true,
+    room: 0,
+    read: 0,
+    denied: 0,
+    ended: 0,
+    unverified: 0,
+  };
   if (isNonProductionEnv(env) || autoDenyMode(env) !== "on") return result;
   result.skipped = false;
   const db = env.DB;
@@ -609,21 +621,25 @@ export async function resumeCappedDenials(
     )
     .bind(`-${AUTO_DENY_RESUME_MAX_HOURS} hours`, RESUME_SCAN_LIMIT)
     .all<Record<string, unknown>>();
+  let unverifiedInARow = 0;
   for (const raw of results ?? []) {
     if (result.denied >= most) break;
     result.read++;
     const outcome = await resumeOne(env, toRow(raw), cap, Number(raw.resume_expired) === 1);
+    // One repository whose `main` could not be read is skipped (left capped, read again next
+    // tick); several in a row look like a GitHub outage, and the tick stops.
+    if (outcome === "head_unverified") {
+      result.unverified++;
+      unverifiedInARow++;
+      if (unverifiedInARow >= RESUME_MAX_UNVERIFIED_IN_A_ROW) break;
+      continue;
+    }
+    unverifiedInARow = 0;
     if (outcome === "denied") result.denied++;
     else if (outcome === "not_eligible") result.ended++;
-    // The window filled (another denial took the place), the mode changed, the service account is
-    // missing, or GitHub could not be read: nothing more this tick (a failed read denies nothing).
-    else if (
-      outcome === "capped" ||
-      outcome === "off" ||
-      outcome === "no_service_account" ||
-      outcome === "head_unverified"
-    )
-      break;
+    // The window filled (another denial took the place), the mode changed, or the service account
+    // is missing: nothing more this tick.
+    else if (outcome === "capped" || outcome === "off" || outcome === "no_service_account") break;
   }
   return result;
 }
@@ -668,8 +684,6 @@ async function resumeOne(
     .bind(first.requestId, first.autoDenyAt)
     .first<{ found: number }>();
   if (acked !== null) return end("administrator_decided");
-  // Capped too long ago: never resumed, so switching the mode back to `on` denies no old request.
-  if (expired) return end("expired");
   if (
     confirm === null ||
     confirm.state !== "reported" ||
@@ -687,6 +701,10 @@ async function resumeOne(
   for (const e of [a, b]) {
     if (!e.eligible) return end(RESUME_WHY_OF_INELIGIBLE[e.why]);
   }
+  // Capped too long ago: never resumed, so switching the mode back to `on` denies no old request.
+  // Checked after the request's currency, so a request already decided or moved is recorded as
+  // such, not as merely old.
+  if (expired) return end("expired");
   const agreement = confirmationOf(
     { eligibility: a, inputDigest: first.inputDigest, promptVersion: first.promptVersion },
     { eligibility: b, inputDigest: confirm.inputDigest, promptVersion: confirm.promptVersion },

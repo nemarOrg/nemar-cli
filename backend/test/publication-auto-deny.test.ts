@@ -28,6 +28,7 @@ import {
 import { AUTO_DENY_AUDIT_ACTION } from "../../shared/resubmission-note";
 import { notifyAdminsOfScreen } from "../src/services/identifier-screen";
 import {
+  RESUME_MAX_UNVERIFIED_IN_A_ROW,
   autoDenyStep,
   claimSql,
   resumeCappedDenials,
@@ -2543,5 +2544,87 @@ describe("the resume of a capped request (ADR 0139, amended by the owner on 2026
     });
     notResumed(after, "administrator_decided");
     expect(h.review(before.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test("one repository whose main cannot be read is skipped, and the rows after it are still resumed", async () => {
+    await accounts();
+    const unreadable = await cappedRun("nm000481");
+    const b = await cappedRun("nm000482");
+    const c = await cappedRun("nm000483");
+    h.githubAnswer = (_req, path) =>
+      path === "/repos/nemarDatasets/nm000481/git/ref/heads/main"
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: 3,
+        denied: 2,
+        ended: 0,
+        unverified: 1,
+      });
+    });
+    expect(h.review(unreadable.firstId)).toMatchObject({
+      auto_deny_state: "capped",
+      auto_deny_resume_why: null,
+    });
+    expect(h.review(b.firstId).auto_deny_state).toBe("denied");
+    expect(h.review(c.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test(`${RESUME_MAX_UNVERIFIED_IN_A_ROW} unreadable repositories in a row stop the tick (GitHub is likely down)`, async () => {
+    await accounts();
+    const runs: FirstRun[] = [];
+    for (const id of ["nm000481", "nm000482", "nm000483", "nm000484"])
+      runs.push(await cappedRun(id));
+    h.githubAnswer = (_req, path) =>
+      /\/repos\/nemarDatasets\/nm00048[123]\/git\/ref\/heads\/main$/.test(path)
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: RESUME_MAX_UNVERIFIED_IN_A_ROW,
+        denied: 0,
+        unverified: RESUME_MAX_UNVERIFIED_IN_A_ROW,
+      });
+    });
+    expect(runs.every((r) => h.review(r.firstId).auto_deny_state === "capped")).toBe(true);
+  });
+
+  test("an old row whose request was already decided is recorded as not_requested, not expired", async () => {
+    await accounts();
+    const run = await cappedRun();
+    h.db.run("UPDATE publication_reviews SET auto_deny_at = datetime('now', ?) WHERE id = ?", [
+      `-${AUTO_DENY_RESUME_MAX_HOURS + 1} hours`,
+      run.firstId,
+    ]);
+    h.db.run("UPDATE publication_requests SET status = 'published' WHERE id = ?", [run.requestId]);
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+    });
+    notResumed(run, "not_requested", "published");
+  });
+
+  test("a readable repository between unreadable ones resets the count: only consecutive failures stop the tick", async () => {
+    await accounts();
+    const ids = ["nm000481", "nm000482", "nm000483", "nm000484", "nm000485"];
+    const runs: FirstRun[] = [];
+    for (const id of ids) runs.push(await cappedRun(id));
+    // Two unreadable, one readable, two unreadable: never three in a row.
+    h.githubAnswer = (_req, path) =>
+      /\/repos\/nemarDatasets\/nm00048[1245]\/git\/ref\/heads\/main$/.test(path)
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: 5,
+        denied: 1,
+        unverified: 4,
+      });
+    });
+    expect(h.review(runs[2]?.firstId ?? 0).auto_deny_state).toBe("denied");
   });
 });
