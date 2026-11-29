@@ -204,6 +204,7 @@ describe("screenEligibility", () => {
       "json-identifier-key",
       "acq-time-dated",
       "path-subject-label",
+      "edf-patient-code",
     ] as FindingKind[]) {
       const r = reportFor("review", { kinds: { "image-or-document-file": 3, [kind]: 1 } });
       expect(screenEligibility(facts({ report: r, screenState: "review" }))).toEqual({
@@ -211,14 +212,6 @@ describe("screenEligibility", () => {
         reason: "finding_kind",
       });
     }
-    // A recording finding is no longer refused here: it needs the upstream release (2026-11-28).
-    const edf = reportFor("review", {
-      kinds: { "image-or-document-file": 3, "edf-patient-code": 1 },
-    });
-    expect(screenEligibility(facts({ report: edf, screenState: "review" }))).toEqual({
-      eligible: true,
-      need: { kinds: ["edf-patient-code"], reasons: [], readers: ["edf", "zip"] },
-    });
   });
 
   test("a review holding local-user-path is not eligible (the mutation guard)", () => {
@@ -447,17 +440,10 @@ describe("defense in depth and robustness (review round 1)", () => {
     expect(screenEligibility(review({ edf_bdf_files_flagged: 0 })).eligible).toBe(true);
   });
 
-  test("an EDF/BDF file count of a kind outside the set needs the upstream release", () => {
-    // Since 2026-11-28 a header kind of a flagged file needs the upstream release instead.
+  test("an EDF/BDF file count of a kind outside the set is never acknowledged", () => {
     expect(screenEligibility(review({ edf_bdf_files_by_kind: { "edf-patient-code": 1 } }))).toEqual(
-      {
-        eligible: true,
-        need: { kinds: ["edf-patient-code"], reasons: [], readers: ["edf", "zip"] },
-      },
+      { eligible: false, reason: "finding_kind" },
     );
-    expect(
-      screenEligibility(review({ edf_bdf_files_flagged: 1, edf_bdf_files_by_kind: {} })),
-    ).toEqual({ eligible: false, reason: "finding_kind" });
     expect(
       screenEligibility(review({ edf_bdf_files_by_kind: { "image-or-document-file": 1 } }))
         .eligible,

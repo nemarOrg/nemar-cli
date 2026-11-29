@@ -4,10 +4,10 @@
  *
  * An administrator acknowledges, in one act, the screens of the queued requests that are
  * conversions of a public, redistributable upstream dataset. The acknowledgment covers formats the
- * scanner does not read and image, document or tooling files, and (amendment of 2026-11-28) a
- * recording finding or a recording read only in part when every screened file it could come from is
- * a file of the upstream release itself (`shared/upstream-held.ts`); everything else stays for
- * individual review. This file holds the one eligibility rule, the recorded reason and the copy
+ * scanner does not read and image, document or tooling files, and (amendment of 2026-11-28) the
+ * recording dates of {@link ACK_CREDITED_KINDS} and the partial reads of
+ * {@link ACK_CREDITED_INCOMPLETE} when the dataset credits that upstream in its own declaration
+ * ({@link CREDIT_ORIGINS}); everything else stays for individual review. This file holds the one eligibility rule, the recorded reason and the copy
  * table every outcome prints from; the route (`POST /admin/publish/acknowledge-batch`) and the
  * command (`nemar admin dataset publish acknowledge-batch`) only call it.
  *
@@ -24,9 +24,9 @@ import {
   type LineageSource,
   RESOLVER_READ,
   type Resolver,
+  type SourceOrigin,
 } from "./license-lineage";
 import { ACKNOWLEDGMENT_MAX_LENGTH } from "./publication-limits";
-import { type HeldNeed, heldNeed, heldSummary, needsNothing } from "./upstream-held";
 
 /** The docs page the policy section and every outcome link to (A10 publishes the section). */
 export const UPSTREAM_ACK_DOCS_URL = "https://docs.nemar.org/platform/identifier-screening/";
@@ -61,6 +61,56 @@ export const ACK_ELIGIBLE_STATES: ReadonlySet<string> = new Set([
 export const ACK_ELIGIBLE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "image-or-document-file",
   "tooling-debris",
+]);
+
+/**
+ * The finding kinds a batch acknowledgment covers when the dataset credits its upstream (amendment
+ * of 2026-11-28, owner): the acquisition dates a recording carries in its own header or scans table,
+ * which a conversion copies from the upstream's recordings. A closed table, written out rather than
+ * borrowed from `DATE_KINDS`, so a kind added to the scanner is never acknowledged here until it is
+ * placed here. Free text (a technician, a comment, a subject field, a MATLAB or HDF5 string), a
+ * local user path and an unparsed date slot are never in it: a converter may have added them.
+ */
+export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
+  "edf-startdate",
+  "edf-recording-startdate",
+  "snirf-measurement-date",
+  "nirx-header-date",
+  "brainvision-segment-date",
+  "acq-time-dated",
+]);
+
+/**
+ * The incomplete reasons a batch acknowledgment covers when the dataset credits its upstream: a
+ * recording a format reader read only in part or could not read (the recording formats the
+ * upstream publishes). A sidecar, table, text or code file left unread, the history, or the
+ * manifest is never covered.
+ */
+export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
+  "recordings-unread",
+  "edf-headers-oversize",
+  "edf-headers-sampled",
+  "edf-headers-unread",
+  "limit",
+  "time",
+  "companion-missing",
+  "encrypted",
+  "corrupt",
+  "unsupported-version",
+  "unsupported-filter",
+  "unsupported-datatype",
+  "external-link",
+  "content-absent",
+]);
+
+/**
+ * Where a dataset credits its upstream: its own declaration, `dataset_description.json`
+ * `SourceDatasets`, or the deposit attestation. A source found only in the README or in NEMAR's
+ * `.nemar/metadata.json` is not the dataset's credit.
+ */
+export const CREDIT_ORIGINS: ReadonlySet<SourceOrigin> = new Set<SourceOrigin>([
+  "source_datasets",
+  "attestation",
 ]);
 
 /**
@@ -105,9 +155,7 @@ export const NOT_ELIGIBLE_REASONS = [
   "lineage_unreadable",
   "lineage_outcome",
   "lineage_no_own_record",
-  "upstream_unlisted",
-  "upstream_unaccounted",
-  "upstream_absent",
+  "lineage_not_credited",
   "reason_too_long",
   "evaluation_failed",
 ] as const;
@@ -151,8 +199,6 @@ const READ_TREE =
   "The full file list of the screened commit (one recursive tree listing), each image or document file's name classed by the same rule as the measurement.";
 const READ_D2 =
   "The publication-queue measurement of 2026-11-25 (d2-blockers.json): the name classes of each request's image and document files.";
-const READ_UPSTREAM =
-  "The upstream release's own file list (names, sizes and checksums), read from the repository the lineage's source names (Zenodo, figshare, Mendeley Data, OSF or a Dataverse installation), and the size and checksum of each screened file the finding could come from, from its git-annex key or its git blob.";
 const READ_LINEAGE = `The dataset's license lineage, by the resolver nemar dataset license-check runs. ${Object.values(
   RESOLVER_READ,
 ).join(" ")}`;
@@ -165,12 +211,12 @@ const INDIVIDUAL =
  */
 export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
   "public-upstream-acknowledgment": ack(
-    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files, and, since 2026-11-28, a recording finding or a recording the screen read only in part when every screened file it could come from is a file of that upstream release, with the same path and size (and checksum, where both give one), as the upstream repository's own file list shows. A finding in a file that is not in the upstream release, a direct identifier, a finding in a path, a sidecar, a table or the depositor's code, an unchecked or stale screen, an unread sidecar, table or code file, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, the unread formats and what was matched in the upstream release, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
-    `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE} ${READ_UPSTREAM}`,
+    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, dated scans tables) and recordings the screen read only in part; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an unchecked or stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
+    `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
   "never-acknowledged": ack(
-    "Never acknowledged in a batch: a direct identifier; a recording finding, or a recording read only in part, in any file that is not part of the public upstream release (same path and size in the upstream repository's own file list); a finding in a path, a sidecar, a table or the depositor's code; an unchecked or stale screen, one with a failed side read, or an unread sidecar, table or code file; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or whose file list could not be read.",
+    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); an unchecked or stale screen, an unread sidecar, table or code file, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record.",
     `${READ_SCREEN} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Review those requests individually: nemar admin dataset publish show <dataset-id>.",
   ),
@@ -260,12 +306,12 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     INDIVIDUAL,
   ),
   "not_eligible:finding_kind": ack(
-    "The screen found something a batch acknowledgment never covers: a finding in a path, a sidecar, a table or the depositor's code (a local user path, a dated scans table, an identifier key, a name-like subject label), or a recording finding no reader's file can stand for.",
+    "The screen found something a batch acknowledgment never covers: a finding other than image, document or tooling files and the recording dates of the closed table (a free-text, local-path or identifier-key finding, or a kind not in the table).",
     READ_SCREEN,
     INDIVIDUAL,
   ),
   "not_eligible:screen_incomplete": ack(
-    "The screen did not read everything it reads, and what it left unread is not a recording file of the upstream release: a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, or an incompleteness the screen's tallies do not place.",
+    "The screen did not read everything it reads, and what it left unread is not only recordings: a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
     READ_SCREEN,
     "Run the screen again; if it stays incomplete, review the request individually.",
   ),
@@ -294,20 +340,10 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     READ_TREE,
     INDIVIDUAL,
   ),
-  "not_eligible:upstream_unlisted": ack(
-    "The screen found recording findings, or read recordings only in part, and the upstream release's own file list could not be read: its repository is not one NEMAR reads a file list from, its files are not public, or the read failed.",
-    READ_UPSTREAM,
-    "Run the dry run again later; if it persists, review the request individually.",
-  ),
-  "not_eligible:upstream_unaccounted": ack(
-    "The screen found recording findings, or read recordings only in part, and the files they could come from could not all be accounted for: the number of such files in the screened commit is not the number the screen read (a file named by its storage key, or one read from the history), or a file's size could not be read.",
-    `${READ_TREE} ${READ_UPSTREAM}`,
-    INDIVIDUAL,
-  ),
-  "not_eligible:upstream_absent": ack(
-    "At least one screened file a finding, or a partial read, could come from is not a file of the public upstream release (no file with the same path and size, or the checksums differ): that content is NEMAR's or the depositor's, and a person decides.",
-    READ_UPSTREAM,
-    INDIVIDUAL,
+  "not_eligible:lineage_not_credited": ack(
+    "The screen found recording dates, or read recordings only in part, and the dataset does not credit the upstream read from its own record in its dataset_description.json SourceDatasets or its deposit attestation (a README mention alone is not a credit).",
+    READ_LINEAGE,
+    "Ask the depositor to declare the upstream in SourceDatasets, or review the request individually.",
   ),
   "not_eligible:reason_too_long": ack(
     "The reason this acknowledgment would record does not fit in 500 characters, so nothing was recorded.",
@@ -435,12 +471,9 @@ function kindsOf(report: ScreenReport): FindingKind[] {
 
 /**
  * The checks that need no network: the request, the screen and D2's exclusion. The head check and
- * the lineage come after, and only for a request that passes this. `need` names what the upstream
- * release must be shown to hold (`shared/upstream-held.ts`): nothing for a request the rule of
- * 2026-11-25 covers; recording findings, or recordings read only in part, under the amendment of
- * 2026-11-28.
+ * the lineage come after, and only for a request that passes this.
  */
-export function screenEligibility(f: ScreenFacts): Eligibility<{ need: HeldNeed }> {
+export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: CreditedNeed }> {
   if (f.exempt) return { eligible: false, reason: "exempt" };
   if (f.requestStatus !== "requested") return { eligible: false, reason: "not_requested" };
   if (f.acknowledged) return { eligible: false, reason: "already_acknowledged" };
@@ -449,13 +482,50 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ need: HeldNeed 
   if (!f.report?.scan || !f.report.head || f.report.scan.status !== f.screenState) {
     return { eligible: false, reason: "no_screen" };
   }
-  // Every kind outside images, documents and tooling files, a flagged EDF/BDF file and every
-  // incomplete reason must be placed on reader files, or the request is refused here.
-  const held = heldNeed(f.report, ACK_ELIGIBLE_KINDS);
-  if (!held.ok) return { eligible: false, reason: held.reason };
+  const scan = f.report.scan;
+  const kinds: FindingKind[] = [];
+  for (const k of kindsOf(f.report)) {
+    if (ACK_ELIGIBLE_KINDS.has(k)) continue;
+    if (!ACK_CREDITED_KINDS.has(k)) return { eligible: false, reason: "finding_kind" };
+    kinds.push(k);
+  }
+  // A flagged EDF/BDF file is covered only when every header kind it carries is a recording date.
+  const byFile = scan.edf_bdf_files_by_kind ?? {};
+  const fileKinds = (Object.keys(byFile) as FindingKind[]).filter((k) => (byFile[k] ?? 0) > 0);
+  if ((scan.edf_bdf_files_flagged ?? 0) > 0 && fileKinds.length === 0) {
+    return { eligible: false, reason: "finding_kind" };
+  }
+  for (const k of fileKinds) {
+    if (ACK_ELIGIBLE_KINDS.has(k)) continue;
+    if (!ACK_CREDITED_KINDS.has(k)) return { eligible: false, reason: "finding_kind" };
+    if (!kinds.includes(k)) kinds.push(k);
+  }
+  const reasons: string[] = [];
+  if (scan.incomplete !== false) {
+    const listed = scan.incomplete_reasons ?? [];
+    if (listed.length === 0 || !listed.every((r) => ACK_CREDITED_INCOMPLETE.has(r))) {
+      return { eligible: false, reason: "screen_incomplete" };
+    }
+    reasons.push(...listed);
+  }
+  if ((scan.side_reads_failed ?? 0) > 0) return { eligible: false, reason: "screen_incomplete" };
   if (f.exclusions.excluded.has(f.datasetId)) return { eligible: false, reason: "excluded" };
   if (!f.exclusions.measured.has(f.datasetId)) return { eligible: false, reason: "not_measured" };
-  return { eligible: true, need: held.need };
+  return { eligible: true, credited: { kinds: kinds.sort(), reasons: reasons.sort() } };
+}
+
+/**
+ * What a request's acknowledgment covers beyond the rule of 2026-11-25, and so what needs the
+ * dataset's own credit of its upstream: recording dates and partial reads of recordings.
+ */
+export interface CreditedNeed {
+  kinds: FindingKind[];
+  reasons: string[];
+}
+
+/** Whether an acknowledgment needs the dataset's credit (it covers more than 2026-11-25's rule). */
+export function needsCredit(n: CreditedNeed): boolean {
+  return n.kinds.length > 0 || n.reasons.length > 0;
 }
 
 /**
@@ -484,6 +554,7 @@ export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
  */
 export function lineageEligibility(
   lineage: LineageResult,
+  credited: CreditedNeed = { kinds: [], reasons: [] },
 ): Eligibility<{ source: LineageSource; others: number }> {
   if (!ACK_LINEAGE_OUTCOMES.has(lineage.outcome)) {
     return { eligible: false, reason: "lineage_outcome" };
@@ -500,7 +571,13 @@ export function lineageEligibility(
       ACK_LINEAGE_OUTCOMES.has(s.outcome),
   );
   if (own.length === 0) return { eligible: false, reason: "lineage_no_own_record" };
-  return { eligible: true, source: own[0], others: lineage.sources.length - 1 };
+  if (!needsCredit(credited)) {
+    return { eligible: true, source: own[0] as LineageSource, others: lineage.sources.length - 1 };
+  }
+  // Recording dates and partial reads: the dataset must credit that own-record source itself.
+  const credit = own.find((s) => CREDIT_ORIGINS.has(s.origin));
+  if (!credit) return { eligible: false, reason: "lineage_not_credited" };
+  return { eligible: true, source: credit, others: lineage.sources.length - 1 };
 }
 
 // ---------------------------------------------------------------------------
@@ -529,25 +606,31 @@ export function reasonEligibility(reason: string): Eligibility<{ reason: string 
 /**
  * The reason recorded on the request, within {@link ACKNOWLEDGMENT_MAX_LENGTH}:
  * `public-upstream: same recordings as <first source> (+N more) (<license>, read from <resolver>);
- * not read by NEMAR: <formats>; images/documents acknowledged; in the upstream release <url>:
- * <n> files matched (<kinds>, unread:<reasons>); policy <url>`.
+ * not read by NEMAR: <formats>; credited in SourceDatasets; recording dates acknowledged: <kinds>;
+ * images/documents acknowledged; policy <url>`.
  * Formats that do not fit are counted ("+N more"); the full lineage goes to the audit row.
  */
 export function buildAckReason(
   report: ScreenReport,
   source: LineageSource,
   others: number,
-  held?: AckHeld,
+  credited: CreditedNeed = { kinds: [], reasons: [] },
 ): string {
   const kinds = new Set(kindsOf(report));
   const acknowledged: string[] = [];
+  if (needsCredit(credited)) {
+    acknowledged.push(
+      `credited in ${source.origin === "attestation" ? "the deposit attestation" : "SourceDatasets"}`,
+    );
+    if (credited.kinds.length > 0) {
+      acknowledged.push(`recording dates acknowledged: ${credited.kinds.join(", ")}`);
+    }
+    if (credited.reasons.length > 0) {
+      acknowledged.push(`partial recording reads acknowledged: ${credited.reasons.join(", ")}`);
+    }
+  }
   if (kinds.has("image-or-document-file")) acknowledged.push("images/documents acknowledged");
   if (kinds.has("tooling-debris")) acknowledged.push("tooling files acknowledged");
-  if (held && !needsNothing(held.need)) {
-    const url =
-      held.url.length > MAX_SOURCE_ID ? `${held.url.slice(0, MAX_SOURCE_ID - 3)}...` : held.url;
-    acknowledged.push(`in the upstream release ${url}: ${heldSummary(held.need, held.matched)}`);
-  }
   const more = others > 0 ? ` (+${others} more)` : "";
   const id =
     source.id.length > MAX_SOURCE_ID ? `${source.id.slice(0, MAX_SOURCE_ID - 3)}...` : source.id;
@@ -566,20 +649,9 @@ export function buildAckReason(
     const text = build(formats.slice(0, n));
     if (text.length <= ACKNOWLEDGMENT_MAX_LENGTH) return text;
   }
-  // With no format named and nothing held upstream, the text is at most about 480 characters (the
-  // source id and the license are capped); `reasonEligibility` refuses anything longer, which a
-  // long list of matched kinds can reach.
+  // With no format named, the text is at most about 480 characters (the source id and the license
+  // are capped); `reasonEligibility` refuses anything longer.
   return build([]);
-}
-
-/**
- * What the upstream release was shown to hold, for the reason: where its file list was read, what
- * was needed and how many screened files matched. The matched files themselves go to the audit row.
- */
-export interface AckHeld {
-  url: string;
-  need: HeldNeed;
-  matched: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -597,8 +669,6 @@ export interface AckResult {
   reason?: string;
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
-  /** Where the upstream release's file list was read and how many screened files matched it. */
-  upstream?: { url: string; matched: number };
 }
 
 /** An entry of an apply: what the dry run showed for one request. */

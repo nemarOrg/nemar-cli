@@ -6507,7 +6507,6 @@ function licenseCheckBases(): RegistryBases {
     rda: env.NEMAR_LICENSE_RDA_URL || DEFAULT_BASES.rda,
     github: env.NEMAR_LICENSE_GITHUB_URL || DEFAULT_BASES.github,
     osfFiles: env.NEMAR_LICENSE_OSF_FILES_URL || DEFAULT_BASES.osfFiles,
-    mendeley: DEFAULT_BASES.mendeley,
   };
 }
 

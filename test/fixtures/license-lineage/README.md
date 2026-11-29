@@ -19,8 +19,8 @@ Files 62 to 65 were fetched on 2026-11-27 for resolver version 6, the same way, 
 Files 66 to 68 were fetched on 2026-11-28 (UTC) from DataCite and Zenodo's API for the record of what a Zenodo paper holds, the same way (the Zenodo record of a concept id followed to its latest version), with no edits; they hold no email address.
 Files 69 to 92 were fetched on 2026-11-28 (UTC) for resolver version 7 (support ticket #280; ADR 0139 decision 7, amendment of 2026-11-28) from DataCite, Kaggle, two Dataverse installations, Research Data Australia, Zenodo, figshare, GitHub and OSF, the same way, with one edit, recorded in `index.json`: the dataset contact's email address in `73-dataverse-rdg-hnzbv9.json` and `75-dataverse-rdg-xoaxc6.json` is replaced by `redacted@example.org`.
 Kaggle's `/ds/<id>` answer (70) is a redirect with no body; its `Location` is recorded as `headers`, and the OSF license file (90) is stored as the text the file server sent.
-Files 93 to 106 were fetched on 2026-11-29 (UTC) for the public-upstream acknowledgment of recording findings (ADR 0086, amendment of 2026-11-28; `shared/upstream-held.ts`) from DataCite, Zenodo, figshare, DR-NTU (Data) (a Dataverse installation), Mendeley Data and OSF, the same way, with no edits; they hold no email address.
-They are the upstream releases of queued datasets: Zenodo 1419151 (nm000807), figshare 29979727 v1 (nm000646), DR-NTU `10.21979/N9/C3JRXS` (nm000759), Mendeley Data `vmg9jp4hgc` (nm000836) and the OSF storage of `kwhde` (nm000703), every folder and page of it (103 to 106).
+Files 93 and 95 were fetched on 2026-11-29 (UTC) from DataCite for the credited public-upstream acknowledgment (ADR 0086, amendment of 2026-11-28), the same way, with no edits; they hold no email address.
+They are the upstreams nm000807 (Zenodo 1419151) and nm000646 (figshare 29979727 v1) credit in SourceDatasets.
 `index.json` lists every recording with its method, URL, HTTP status, file and fetch time;
 `stand-in.ts` serves them to the tests from a local server.
 

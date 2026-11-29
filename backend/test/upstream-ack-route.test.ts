@@ -69,35 +69,16 @@ const repoFiles = new Map<string, Record<string, string>>();
 const heads = new Map<string, string>();
 /** The blob paths of the screened commit; `"truncated"` or `"fail"` for those conditions. */
 const trees = new Map<string, string[] | "truncated" | "fail">();
-/** Recorded GitHub trees (the API's own answer) and blobs, per repository (test/fixtures/upstream-held). */
-const recordedTrees = new Map<string, unknown>();
-const recordedBlobs = new Map<string, Record<string, unknown>>();
-/** The GraphQL queries the route sent. */
-const graphqlQueries: string[] = [];
 /** Runs once, on the next repository-file read (a write landed between a read and a write). */
 let onContentsRead: (() => void) | null = null;
 const DEFAULT_TREE = ["dataset_description.json", "sub-01/eeg/sub-01_eeg.set", "code/plot_erp.png"];
 const githubServer = Bun.serve({
   port: 0,
-  async fetch(req) {
+  fetch(req) {
     const path = new URL(req.url).pathname;
-    if (path === "/graphql" && req.method === "POST") {
-      // The blobs a query names, answered from the recorded blobs of its repository.
-      const { query } = (await req.json()) as { query: string };
-      graphqlQueries.push(query);
-      const repo = /repository\(owner: "nemarDatasets", name: "([^"]+)"\)/.exec(query)?.[1] ?? "";
-      const blobs = recordedBlobs.get(repo) ?? {};
-      const answer: Record<string, unknown> = {};
-      for (const m of query.matchAll(/(f\d+): object\(expression: ("(?:[^"\\]|\\.)*")\)/g)) {
-        const expr = JSON.parse(m[2] as string) as string;
-        answer[m[1] as string] = blobs[expr.slice(expr.indexOf(":") + 1)] ?? null;
-      }
-      return Response.json({ data: { repository: answer } });
-    }
     const ref = /^\/repos\/nemarDatasets\/([^/]+)\/git\/ref\/heads\/main$/.exec(path);
     if (ref) return Response.json({ object: { sha: heads.get(ref[1]) ?? HEAD } });
     const tree = /^\/repos\/nemarDatasets\/([^/]+)\/git\/trees\/([0-9a-f]{40})$/.exec(path);
-    if (tree && recordedTrees.has(tree[1])) return Response.json(recordedTrees.get(tree[1]));
     if (tree) {
       const t = trees.get(tree[1]) ?? DEFAULT_TREE;
       if (t === "fail") return Response.json({ message: "Server Error" }, { status: 500 });
@@ -200,9 +181,6 @@ beforeEach(async () => {
   repoFiles.clear();
   heads.clear();
   trees.clear();
-  recordedTrees.clear();
-  recordedBlobs.clear();
-  graphqlQueries.length = 0;
   onContentsRead = null;
   requestIds.clear();
   db = freshDb();
@@ -634,178 +612,117 @@ describe("the body and the caller", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Recording findings held in the upstream release (ADR 0086, amendment 2026-11-28)
+// Recording dates on a credited upstream (ADR 0086, amendment 2026-11-28)
 // ---------------------------------------------------------------------------
 
-const HELD_DIR = join(import.meta.dir, "../../test/fixtures/upstream-held");
-const held = (f: string): string => readFileSync(join(HELD_DIR, f), "utf-8");
+const CREDIT_DIR = join(import.meta.dir, "../../test/fixtures/upstream-credit");
+const credit = (f: string): string => readFileSync(join(CREDIT_DIR, f), "utf-8");
+const NM807 = "nm000807";
+const NM646 = "nm000646";
 
-/** A queued conversion as its screen stored it: the real commit, tree, pointers and description. */
-interface HeldCase {
-  id: string;
-  head: string;
-  tag: string;
-  kinds: Record<string, number>;
-  byFormat: Record<string, number>;
-  total: number;
-  unscreened: Record<string, number>;
+function seedDates(
+  id: string,
+  kinds: Record<string, number>,
+  description: string,
+  readme?: string,
+) {
+  seed(id, report(id, "review", { kinds }), {
+    "dataset_description.json": description,
+    ...(readme ? { README: readme } : {}),
+  });
 }
 
-const NM807: HeldCase = {
-  id: "nm000807",
-  head: "88fd47fcb49b3cff4a1cdde8ec472682f87c543b",
-  tag: "88fd47fc",
-  kinds: { "image-or-document-file": 3, "nirx-header-date": 31 },
-  byFormat: { snirf: 31, zip: 1 },
-  total: 229,
-  unscreened: { "zip:.set": 31 },
-};
-const NM646: HeldCase = {
-  id: "nm000646",
-  head: "4eb878befe5a26c832b44ad557a9bfb103178930",
-  tag: "4eb878be",
-  kinds: { "image-or-document-file": 5, "snirf-measurement-date": 32, "nirx-header-date": 12 },
-  byFormat: { nirx: 12, snirf: 36, "homer-nirs": 12, mat: 12, zip: 12 },
-  total: 380,
-  unscreened: { "zip:.roh": 12, ".tri": 11, "zip:.acc": 11, ".cmp": 4, ".prt": 1 },
-};
-
-function seedHeld(c: HeldCase, description?: string): void {
-  const r = parseScreenReport({
-    version: 2,
-    scanner: "identifier-scan@68bf651",
-    head: c.head,
-    scan: {
-      id: c.id,
-      version: null,
-      scanned_at: "2026-11-27T12:00:00.000Z",
-      manifest_source: "clone",
-      status: "review",
-      incomplete: false,
-      incomplete_reasons: [],
-      files: { total: c.total, edf_bdf: 0, header_read: 0, header_read_failed: 0 },
-      findings_by_kind: c.kinds,
-      unscreened_formats: c.unscreened,
-      read_by_format: Object.fromEntries(
-        Object.entries(c.byFormat).map(([k, n]) => [
-          k,
-          { files: n, read: n, partial: 0, failed: 0 },
-        ]),
-      ),
-    },
-  });
-  seed(c.id, r, {
-    "dataset_description.json": description ?? held(`${c.id}-dataset_description-${c.tag}.json`),
-  });
-  heads.set(c.id, c.head);
-  recordedTrees.set(c.id, JSON.parse(held(`${c.id}-tree-${c.tag}.json`)));
-  recordedBlobs.set(
-    c.id,
-    (JSON.parse(held(`${c.id}-blobs-${c.tag}.json`)) as { blobs: Record<string, unknown> }).blobs,
-  );
-}
-
-describe("recording findings held in the upstream release", () => {
-  test("a finding whose every file is the upstream's own is eligible, and the reason says so", async () => {
-    seedHeld(NM807);
-    const { body } = await post({ dataset_ids: [NM807.id] });
+describe("recording dates on a credited upstream", () => {
+  test("nm000807 credits Zenodo 1419151 in SourceDatasets: its NIRx header dates are acknowledged", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
     const r = body.results[0] as AckResult;
     expect(r.outcome).toBe("eligible");
-    expect(r.source).toEqual({
-      id: "10.5281/zenodo.1419151",
-      license: "cc-by",
-      resolver: "datacite",
-    });
-    expect(r.upstream).toEqual({ url: "https://zenodo.org/records/1419151", matched: 1 });
     expect(r.reason).toBe(
-      "public-upstream: same recordings as 10.5281/zenodo.1419151 (cc-by 4.0, read from datacite); not read by NEMAR: zip:.set; images/documents acknowledged; in the upstream release https://zenodo.org/records/1419151: 1 file matched (nirx-header-date); policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
+      "public-upstream: same recordings as 10.5281/zenodo.1419151 (cc-by 4.0, read from datacite); not read by NEMAR: .fdt, .set; credited in SourceDatasets; recording dates acknowledged: nirx-header-date; images/documents acknowledged; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
     );
-    // One GraphQL query, for the one archive's pointer.
-    expect(graphqlQueries).toHaveLength(1);
     expect(registries.misses).toEqual([]);
   });
 
-  test("an apply records the matched files in the audit row", async () => {
-    seedHeld(NM807);
-    const dry = await post({ dataset_ids: [NM807.id] });
-    const e = dry.body.results[0] as AckResult;
+  test("nm000646 credits figshare 29979727 v1: converted SNIRF dates are acknowledged too", async () => {
+    seedDates(
+      NM646,
+      { "image-or-document-file": 5, "snirf-measurement-date": 32, "nirx-header-date": 12 },
+      credit("nm000646-dataset_description-4eb878be.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM646] });
+    const r = body.results[0] as AckResult;
+    expect(r.outcome).toBe("eligible");
+    expect(r.reason).toContain(
+      "credited in SourceDatasets; recording dates acknowledged: nirx-header-date, snirf-measurement-date;",
+    );
+    expect(registries.misses).toEqual([]);
+  });
+
+  test("an apply records the credited acknowledgment as the administrator's own act", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const e = (await post({ dataset_ids: [NM807] })).body.results[0] as AckResult;
     const { body } = await post({
       apply: true,
       expect: [
         {
-          dataset_id: e.dataset_id,
+          dataset_id: NM807,
           request_id: e.request_id as number,
           screen_state: e.screen_state as string,
           screen_head: e.screen_head as string,
         },
       ],
     });
-    expect(byId(body.results)).toEqual({ [NM807.id]: "acknowledged" });
-    expect(ackRow(NM807.id)?.identifier_screen_ack_reason).toBe(e.reason as string);
-    const audit = auditRows();
-    expect(audit).toHaveLength(1);
-    const details = JSON.parse(audit[0]?.details as string) as {
-      upstream_release: {
-        source: string;
-        url: string;
-        kinds: string[];
-        matched_count: number;
-        matched_sha256: string;
-        matched: unknown[];
-      };
-    };
-    expect(details.upstream_release).toEqual({
-      source: "10.5281/zenodo.1419151",
-      url: "https://zenodo.org/records/1419151",
-      kinds: ["nirx-header-date"],
-      reasons: [],
-      matched_count: 1,
-      matched_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-      matched: [
-        {
-          path: "sourcedata/zenodo_1419151/RemainingDataPatientF.zip",
-          upstream: "RemainingDataPatientF.zip",
-          size: 177949156,
-          by: "size",
-        },
-      ],
-    });
+    expect(byId(body.results)).toEqual({ [NM807]: "acknowledged" });
+    expect(ackRow(NM807)?.identifier_screen_ack_reason).toBe(e.reason as string);
+    expect(ackRow(NM807)?.identifier_screen_ack_by).toBe(adminId);
   });
 
-  test("a finding in a converted recording, which the upstream release does not hold, is not eligible", async () => {
-    seedHeld(NM646);
-    const { body } = await post({ dataset_ids: [NM646.id] });
-    expect(byId(body.results)).toEqual({ [NM646.id]: "not_eligible:upstream_absent" });
-    expect(registries.misses).toEqual([]);
-  });
-
-  test("a failed read of the upstream's file list leaves the request not eligible", async () => {
-    seedHeld(NM807);
-    registries.override("/records/1419151", { status: 500 });
-    const { body } = await post({ dataset_ids: [NM807.id] });
-    expect(byId(body.results)).toEqual({ [NM807.id]: "not_eligible:upstream_unlisted" });
-    expect(ackRow(NM807.id)?.identifier_screen_ack_at).toBeNull();
-  });
-
-  test("a failed read of the commit's pointers leaves the request not eligible", async () => {
-    seedHeld(NM807);
-    recordedBlobs.set(NM807.id, {});
-    const { body } = await post({ dataset_ids: [NM807.id] });
-    expect(byId(body.results)).toEqual({ [NM807.id]: "not_eligible:upstream_unaccounted" });
-  });
-
-  test("an upstream whose license is not open is not eligible, before any file list is read", async () => {
-    seedHeld(
+  test("the same upstream named only in the README is not a credit", async () => {
+    const desc = JSON.parse(credit("nm000807-dataset_description-88fd47fc.json")) as Record<
+      string,
+      unknown
+    >;
+    desc.SourceDatasets = undefined;
+    seedDates(
       NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      JSON.stringify(desc),
+      "Converted from https://doi.org/10.5281/zenodo.1419151\n",
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:lineage_not_credited" });
+  });
+
+  test("a local user path stays with a person, credit or not", async () => {
+    seedDates(
+      NM807,
+      { "nirx-header-date": 31, "local-user-path": 1 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:finding_kind" });
+  });
+
+  test("an upstream whose license is not open is not eligible", async () => {
+    seedDates(
+      NM807,
+      { "nirx-header-date": 31 },
       JSON.stringify({
         Name: "x",
         License: "CC-BY-4.0",
         SourceDatasets: [{ DOI: "10.5281/zenodo.21156617" }],
       }),
     );
-    const { body } = await post({ dataset_ids: [NM807.id] });
-    expect(byId(body.results)).toEqual({ [NM807.id]: "not_eligible:lineage_outcome" });
-    expect(body.results[0]?.lineage_outcome).toBe("needs_permission");
-    expect(graphqlQueries).toHaveLength(0);
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:lineage_outcome" });
   });
 });

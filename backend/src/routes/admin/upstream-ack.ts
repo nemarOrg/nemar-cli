@@ -56,12 +56,6 @@ import {
   screenEligibility,
   treeEligibility,
 } from "../../../../shared/upstream-ack.js";
-import {
-  type HeldMatch,
-  heldCandidates,
-  heldInRelease,
-  needsNothing,
-} from "../../../../shared/upstream-held.js";
 import { AUDIT_DETAILS_MAX_BYTES } from "../../db/audit-log";
 import { getDatasetsToken } from "../../services/github-auth";
 import { GITHUB_API, ORG_NAME } from "../../services/github/shared";
@@ -74,11 +68,6 @@ import {
   verifyScreenHead,
 } from "../../services/identifier-screen";
 import { extractRepoName } from "../../services/repo-metadata";
-import {
-  type TreeBlob,
-  readCommitFiles,
-  readUpstreamRelease,
-} from "../../services/upstream-release";
 import type { Bindings } from "../../types/bindings";
 import { readDatasetLineage } from "./license-lineage";
 import type { AdminRouter } from "./shared";
@@ -188,52 +177,7 @@ function parseBody(raw: unknown): Body | string {
 /** The outcome of reading one request, before anything is recorded. */
 type Evaluation =
   | { ok: false; result: AckResult }
-  | {
-      ok: true;
-      result: AckResult;
-      reason: string;
-      lineage: LineageResult;
-      report: ScreenReport;
-      /** What the upstream release was shown to hold, for the audit row; null when nothing was needed. */
-      held: AuditHeld | null;
-    };
-
-/** The most matched files the audit row lists; the rest are counted and digested. */
-const AUDIT_MATCHED_LISTED = 100;
-
-/** The audit row's record of what was matched in the upstream release. */
-interface AuditHeld {
-  source: string;
-  url: string;
-  kinds: string[];
-  reasons: string[];
-  matched_count: number;
-  /** SHA-256 of every match, one `path<TAB>upstream<TAB>size<TAB>by` line each, sorted. */
-  matched_sha256: string;
-  matched: HeldMatch[];
-}
-
-async function auditHeld(
-  source: string,
-  url: string,
-  kinds: string[],
-  reasons: string[],
-  matched: HeldMatch[],
-): Promise<AuditHeld> {
-  const lines = matched.map((m) => `${m.path}\t${m.upstream}\t${m.size}\t${m.by}`).sort();
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(lines.join("\n")));
-  return {
-    source,
-    url,
-    kinds,
-    reasons,
-    matched_count: matched.length,
-    matched_sha256: [...new Uint8Array(digest)]
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join(""),
-    matched: matched.slice(0, AUDIT_MATCHED_LISTED),
-  };
-}
+  | { ok: true; result: AckResult; reason: string; lineage: LineageResult; report: ScreenReport };
 
 function baseResult(row: AckRow): AckResult {
   const report = readStoredReport(row.identifier_screen_report);
@@ -247,16 +191,15 @@ function baseResult(row: AckRow): AckResult {
 }
 
 /**
- * Every blob of the screened commit, from one recursive tree listing (GitHub resolves a commit sha
- * to its tree), with its mode and size. Null when the call fails or the listing is truncated: a
- * partial list cannot say a file is absent. The repository is addressed by the dataset id, as the
- * screen addresses it.
+ * Every blob path of the screened commit, from one recursive tree listing (GitHub resolves a commit
+ * sha to its tree). Null when the call fails or the listing is truncated: a partial list cannot say
+ * a file is absent. The repository is addressed by the dataset id, as the screen addresses it.
  */
-async function readTree(
+async function readTreePaths(
   datasetId: string,
   head: string,
   token: string,
-): Promise<TreeBlob[] | null> {
+): Promise<string[] | null> {
   try {
     const res = await githubFetchWithRetry(
       `${GITHUB_API()}/repos/${ORG_NAME}/${datasetId}/git/trees/${head}?recursive=1`,
@@ -273,20 +216,12 @@ async function readTree(
       return null;
     }
     const body = await res.json<{
-      tree?: Array<{ path?: unknown; type?: unknown; mode?: unknown; size?: unknown }>;
+      tree?: Array<{ path?: unknown; type?: unknown }>;
       truncated?: unknown;
     }>();
     if (body.truncated !== false || !Array.isArray(body.tree)) return null;
     return body.tree.flatMap((e) =>
-      e.type === "blob" && typeof e.path === "string"
-        ? [
-            {
-              path: e.path,
-              mode: typeof e.mode === "string" ? e.mode : "100644",
-              size: typeof e.size === "number" ? e.size : null,
-            },
-          ]
-        : [],
+      e.type === "blob" && typeof e.path === "string" ? [e.path] : [],
     );
   } catch (err) {
     console.error(`[acknowledge-batch] tree read failed for ${datasetId}:`, err);
@@ -320,12 +255,8 @@ async function evaluate(
   const head = await verifyScreenHead(env, row.dataset_id, row, token);
   if (!head.ok) return no(head.refusal.gate === "stale" ? "screen_stale" : "head_unverified");
   if (!report?.head) return no("no_screen");
-  const blobs = await readTree(row.dataset_id, report.head, token);
-  const paths = blobs === null ? null : blobs.map((b) => b.path);
-  const tree = treeEligibility(paths);
-  if (!tree.eligible || blobs === null || paths === null) {
-    return no(tree.eligible ? "tree_unreadable" : tree.reason);
-  }
+  const tree = treeEligibility(await readTreePaths(row.dataset_id, report.head, token));
+  if (!tree.eligible) return no(tree.reason);
   const repo = row.github_repo ? extractRepoName(row.github_repo) : null;
   if (!repo) return no("lineage_unreadable");
   const read = await readDatasetLineage(env, {
@@ -336,42 +267,19 @@ async function evaluate(
   });
   if (!read.ok) return no("lineage_unreadable");
   result.lineage_outcome = read.result.outcome;
-  const lineage = lineageEligibility(read.result);
+  const lineage = lineageEligibility(read.result, screen.credited);
   if (!lineage.eligible) return no(lineage.reason);
   result.source = {
     id: lineage.source.id,
     license: lineage.source.license,
     resolver: lineage.source.resolver,
   };
-  // Recording findings, or recordings read in part (amendment of 2026-11-28): every screened file
-  // they could come from must be a file of the source's own public release.
-  const need = screen.need;
-  let held: AuditHeld | null = null;
-  let heldReason: { url: string; matched: number } | null = null;
-  if (!needsNothing(need)) {
-    const candidates = heldCandidates(need, paths, report);
-    if (candidates === null) return no("upstream_unaccounted");
-    const release = await readUpstreamRelease(lineage.source.id);
-    if (release === null) return no("upstream_unlisted");
-    const files = await readCommitFiles(row.dataset_id, report.head, candidates, blobs, token);
-    if (files === null) return no("upstream_unaccounted");
-    const match = heldInRelease(files, release);
-    if (!match.ok) return no("upstream_absent");
-    held = await auditHeld(release.source, release.url, need.kinds, need.reasons, match.matched);
-    heldReason = { url: release.url, matched: match.matched.length };
-    result.upstream = { url: release.url, matched: match.matched.length };
-  }
   const reason = reasonEligibility(
-    buildAckReason(
-      report,
-      lineage.source,
-      lineage.others,
-      heldReason ? { ...heldReason, need } : undefined,
-    ),
+    buildAckReason(report, lineage.source, lineage.others, screen.credited),
   );
   if (!reason.eligible) return no(reason.reason);
   result.reason = reason.reason;
-  return { ok: true, result, reason: reason.reason, lineage: read.result, report, held };
+  return { ok: true, result, reason: reason.reason, lineage: read.result, report };
 }
 
 function notEligible(r: AckResult, reason: NotEligibleReason): AckResult {
@@ -538,12 +446,7 @@ export function registerUpstreamAckRoutes(admin: AdminRouter): void {
         }
         ev = await evaluate(c.env, row, exclusions, token);
         if (!ev.ok) return ev.result;
-        details = {
-          via: "acknowledge-batch",
-          policy,
-          lineage: ev.lineage,
-          ...(ev.held ? { upstream_release: ev.held } : {}),
-        };
+        details = { via: "acknowledge-batch", policy, lineage: ev.lineage };
         // The audit row keeps the whole lineage or nothing is recorded: a details payload over the
         // audit bound would be stored truncated, without it.
         const bytes = new TextEncoder().encode(
