@@ -13,7 +13,9 @@
  *    closes the attempt; a replay is 401; the same input after a new dispatch is a `duplicate`;
  *  - every refusal word of the phase card's rule 7, each on a real document changed in one place, is a
  *    422 that closes the attempt with the word and stores nothing;
- *  - an error outcome stores nothing and records its word; a body over the cap is 413.
+ *  - an error outcome stores nothing and records its word; a body over the cap is 413;
+ *  - (phase 1a.3) a report with a conformance document stores two rows in one batch; a report is all or
+ *    nothing (one refused document refuses the report and stores neither); a pin bump is a new record.
  */
 
 import type { Database } from "bun:sqlite";
@@ -44,6 +46,7 @@ import {
   startGithubStandIn,
   tokenFor,
   webhookApp,
+  withConformance,
 } from "./helpers/metadata-quality-harness";
 
 const VERSION = "1.0.0";
@@ -95,6 +98,140 @@ async function result(report: unknown, token?: string | null) {
 }
 
 const UNAUTHORIZED = { error: "Invalid or expired callback token" };
+
+describe("the conformance record (phase 1a.3)", () => {
+  test("a report with both documents stores two rows, bound to the stamp, in one go", async () => {
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+    const report = (await withConformance(await goodReport(DS, VERSION, COMMIT))) as Loose;
+    const r = await result(report);
+    expect(r).toEqual({
+      status: 200,
+      body: { ok: true, dataset_id: DS, stored: "stored", conformance: "stored" },
+    });
+    const rows = records();
+    expect(rows.map((x) => x.namespace)).toEqual(["metadataQuality", "conformance"]);
+    const doc = report.documents.conformance;
+    expect(rows[1]).toMatchObject({
+      dataset_id: DS,
+      dataset_version: VERSION,
+      checker_name: "nemar-conformance",
+      checker_version: "1.0.0",
+      source_commit: COMMIT,
+      tool_commit: "7".repeat(40),
+      input_sha256: doc.provenance.input_sha256,
+    });
+    expect(JSON.parse(rows[1].document)).toEqual(doc);
+    expect(JSON.parse(rows[1].facts)).toEqual({ skipped: { annex_unreadable: 0 } });
+    expect(stampsOf(db, DS).metadata_quality_nonce).toBeUndefined();
+  });
+
+  test("a pin bump re-run: the metadata row is a duplicate, the conformance row is new", async () => {
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+    const report = await goodReport(DS, VERSION, COMMIT);
+    expect((await result(await withConformance(report))).body.conformance).toBe("stored");
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true, nonce: "m".repeat(64) });
+    const bumped = await withConformance(report, "warnings-only", "3.1.0");
+    expect((await result(bumped)).body).toEqual({
+      ok: true,
+      dataset_id: DS,
+      stored: "duplicate",
+      conformance: "stored",
+    });
+    expect(records().map((x) => x.namespace)).toEqual([
+      "metadataQuality",
+      "conformance",
+      "conformance",
+    ]);
+  });
+
+  test("a validator failure word in the metadata facts is stored with the metadata record alone", async () => {
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+    const report = (await goodReport(DS, VERSION, COMMIT)) as Loose;
+    report.facts.metadataQuality.conformance_failure = "validator_failed";
+    expect((await result(report)).body).toEqual({ ok: true, dataset_id: DS, stored: "stored" });
+    const rows = records();
+    expect(rows.map((x) => x.namespace)).toEqual(["metadataQuality"]);
+    expect(JSON.parse(rows[0].facts).conformance_failure).toBe("validator_failed");
+  });
+
+  /** All or nothing: each change refuses the whole report, and neither row is stored. */
+  const CONFORMANCE_REFUSALS: [string, string, (r: Loose) => void][] = [
+    [
+      "report_invalid",
+      "a document without its facts",
+      (r) => {
+        r.facts.conformance = undefined;
+      },
+    ],
+    [
+      "report_invalid",
+      "a document beside a failure word",
+      (r) => {
+        r.facts.metadataQuality.conformance_failure = "validator_failed";
+      },
+    ],
+    [
+      "document_invalid",
+      "a path where a code goes",
+      (r) => {
+        r.documents.conformance.issues[0].code = "/sub-01/eeg/x.json";
+      },
+    ],
+    [
+      "document_invalid",
+      "a stale member, which the schema does not have",
+      (r) => {
+        r.documents.conformance.stale = { validator_version: "3.0.1" };
+      },
+    ],
+    [
+      "document_invalid",
+      "a validator version that is not X.Y.Z",
+      (r) => {
+        r.documents.conformance.provenance.validator.version = "3.0.2-beta";
+      },
+    ],
+    [
+      "document_invalid",
+      "another validator",
+      (r) => {
+        r.documents.conformance.provenance.validator.name = "bids-validator";
+      },
+    ],
+    [
+      "identity_mismatch",
+      "the document names another commit",
+      (r) => {
+        r.documents.conformance.provenance.source_commit = "d".repeat(40);
+      },
+    ],
+    [
+      "checker_unknown",
+      "the metadata checker's name",
+      (r) => {
+        r.documents.conformance.provenance.checker.name = "nemar-metadata";
+      },
+    ],
+    [
+      "items_inconsistent",
+      "issues that do not add up to the counts",
+      (r) => {
+        r.documents.conformance.counts.warning += 1;
+      },
+    ],
+  ];
+
+  for (const [word, what, change] of CONFORMANCE_REFUSALS) {
+    test(`refused, and neither record stored: ${word} (${what})`, async () => {
+      stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+      const report = (await withConformance(await goodReport(DS, VERSION, COMMIT))) as Loose;
+      change(report);
+      expect(await result(report)).toEqual({ status: 422, body: { ok: false, refused: word } });
+      expect(records()).toEqual([]);
+      expect(stampsOf(db, DS).metadata_quality_error).toBe(word);
+    });
+  }
+});
 
 describe("the claim", () => {
   test("is taken once and answers the stamped commit; no index without a serving copy", async () => {

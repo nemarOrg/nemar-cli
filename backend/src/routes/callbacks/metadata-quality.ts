@@ -25,12 +25,22 @@
  * (the stamp holds what `versionTagCommit` answered at dispatch, so this is the "report is about the
  * tag's commit" check); each document is well-formed, under the byte cap, valid against the vendored
  * schema, about the stamped version and commit, by the namespace's checker, with exactly the inventory's
- * item ids, and consistent under the item checks.
+ * item ids, and consistent under the item checks. A `conformance` document (phase 1a.3) passes the same
+ * caps, schema and identity checks, the conformance checks (its issues add up to its counts), names the
+ * conformance checker and an `X.Y.Z` validator version. A report is all or nothing: one refused document
+ * refuses the report, and the documents it carries are stored in one batch, so a run never leaves half a
+ * record.
  *
  * Every log line is ids, versions and fixed words: never a token, a nonce, a secret or a byte of the
  * body. A database fault is answered with a fixed 500 the job may retry, and logged by its class only.
  */
 
+import {
+  CONFORMANCE_CHECKER,
+  CONFORMANCE_VALIDATOR_NAME,
+  VALIDATOR_VERSION_SHAPE,
+} from "../../../../shared/conformance/reduce.js";
+import { checkConformance } from "../../../../shared/contract/quality-checks.js";
 import {
   type MetadataQualityRefusal,
   type MetadataQualityReportError,
@@ -141,39 +151,87 @@ interface Checked {
   computedAt: string;
 }
 
+/** What a reported run stores: the metadata record and, when the run carried one, the conformance record. */
+interface CheckedReport {
+  metadata: Checked;
+  conformance: Checked | null;
+}
+
+/** The provenance members the identity checks read. */
+interface CheckedProvenance {
+  checker: { name: string; version: string };
+  dataset_version: string | null;
+  source_commit: string | null;
+  input_sha256: string;
+  computed_at: string;
+  validator?: { name: string; version: string } | null;
+}
+
+/** The serialized document and facts, or the cap word; caps are UTF-8 bytes of what is stored. */
+function serialized(
+  doc: Record<string, unknown>,
+  factsObject: unknown,
+): { refusal: MetadataQualityRefusal } | { document: string; facts: string } {
+  const document = JSON.stringify(doc);
+  if (utf8Bytes(document) > QUALITY_DOCUMENT_MAX_BYTES) return { refusal: "document_too_large" };
+  const facts = JSON.stringify(factsObject);
+  if (utf8Bytes(facts) > QUALITY_FACTS_MAX_BYTES) return { refusal: "facts_too_large" };
+  if (NOT_UTF8.test(document)) return { refusal: "document_invalid" };
+  return { document, facts };
+}
+
+/** The conformance document's refusal word, or what to store. Same order as the metadata document's. */
+function conformanceRefusalOf(
+  report: QualityReportReported,
+  attempt: Pick<MetadataQualityAttempt, "version" | "commit">,
+): { refusal: MetadataQualityRefusal } | { checked: Checked | null } {
+  const doc = report.documents.conformance;
+  if (doc === undefined) return { checked: null };
+  const s = serialized(doc, report.facts.conformance);
+  if ("refusal" in s) return s;
+  if (!qualitySchemaValid("conformance", doc)) return { refusal: "document_invalid" };
+  const p = (doc as { provenance: CheckedProvenance }).provenance;
+  if (p.dataset_version !== attempt.version || p.source_commit !== attempt.commit) {
+    return { refusal: "identity_mismatch" };
+  }
+  if (p.checker.name !== CONFORMANCE_CHECKER.name) return { refusal: "checker_unknown" };
+  if (
+    p.validator?.name !== CONFORMANCE_VALIDATOR_NAME ||
+    !VALIDATOR_VERSION_SHAPE.test(p.validator.version)
+  ) {
+    return { refusal: "document_invalid" };
+  }
+  if (checkConformance(doc).length > 0) return { refusal: "items_inconsistent" };
+  return {
+    checked: {
+      document: s.document,
+      facts: s.facts,
+      toolCommit: report.tool_commit,
+      inputSha256: p.input_sha256,
+      checkerVersion: p.checker.version,
+      computedAt: p.computed_at,
+    },
+  };
+}
+
 /**
  * The refusal word for a reported run, or what to store. Pure over the report and the stamped attempt;
- * the order is the phase card's rule 7.
+ * the order is the phase card's rule 7, the metadata document first, then the conformance document.
  */
 export function refusalOf(
   report: QualityReportReported,
   attempt: Pick<MetadataQualityAttempt, "version" | "commit">,
   itemIds: readonly string[] = metadataItemIds(),
-): { refusal: MetadataQualityRefusal } | { checked: Checked } {
+): { refusal: MetadataQualityRefusal } | { checked: CheckedReport } {
   if (report.version !== attempt.version || report.source_commit !== attempt.commit) {
     return { refusal: "commit_mismatch" };
   }
   const doc = report.documents.metadataQuality;
-  // The caps are UTF-8 bytes of what is stored, not characters.
-  const document = JSON.stringify(doc);
-  if (utf8Bytes(document) > QUALITY_DOCUMENT_MAX_BYTES) return { refusal: "document_too_large" };
   const factsObject = report.facts.metadataQuality;
-  const facts = JSON.stringify(factsObject);
-  if (utf8Bytes(facts) > QUALITY_FACTS_MAX_BYTES) return { refusal: "facts_too_large" };
-  if (NOT_UTF8.test(document) || !qualitySchemaValid("metadataQuality", doc)) {
-    return { refusal: "document_invalid" };
-  }
-  const p = (
-    doc as {
-      provenance: {
-        checker: { name: string; version: string };
-        dataset_version: string | null;
-        source_commit: string | null;
-        input_sha256: string;
-        computed_at: string;
-      };
-    }
-  ).provenance;
+  const s = serialized(doc, factsObject);
+  if ("refusal" in s) return s;
+  if (!qualitySchemaValid("metadataQuality", doc)) return { refusal: "document_invalid" };
+  const p = (doc as { provenance: CheckedProvenance }).provenance;
   if (
     doc.level !== "dataset" ||
     p.dataset_version !== attempt.version ||
@@ -188,14 +246,19 @@ export function refusalOf(
     return { refusal: "items_mismatch" };
   }
   if (!qualityItemsConsistent(doc)) return { refusal: "items_inconsistent" };
+  const conformance = conformanceRefusalOf(report, attempt);
+  if ("refusal" in conformance) return conformance;
   return {
     checked: {
-      document,
-      facts,
-      toolCommit: report.tool_commit,
-      inputSha256: p.input_sha256,
-      checkerVersion: p.checker.version,
-      computedAt: p.computed_at,
+      metadata: {
+        document: s.document,
+        facts: s.facts,
+        toolCommit: report.tool_commit,
+        inputSha256: p.input_sha256,
+        checkerVersion: p.checker.version,
+        computedAt: p.computed_at,
+      },
+      conformance: conformance.checked,
     },
   };
 }
@@ -259,7 +322,7 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
     let outcome:
       | { kind: "refused"; word: MetadataQualityRefusal }
       | { kind: "error"; word: MetadataQualityReportError }
-      | { kind: "store"; checked: Checked };
+      | { kind: "store"; checked: CheckedReport };
     const parsed = parseQualityReport(v.body);
     if (v.attempt.late) outcome = { kind: "refused", word: "result_late" };
     else if (!parsed.ok) outcome = { kind: "refused", word: parsed.reason };
@@ -275,26 +338,41 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
 
     try {
       if (outcome.kind === "store") {
-        const k = outcome.checked;
-        const [inserted] = await c.env.DB.batch([
+        const { metadata: m, conformance: k } = outcome.checked;
+        const row = (
+          namespace: "metadataQuality" | "conformance",
+          checkerName: string,
+          x: Checked,
+        ) =>
           insertQualityRecordStatement(c.env.DB, {
             datasetId: v.datasetId,
             datasetVersion: v.attempt.version,
-            namespace: "metadataQuality",
-            checkerName: METADATA_CHECKER.name,
-            checkerVersion: k.checkerVersion,
+            namespace,
+            checkerName,
+            checkerVersion: x.checkerVersion,
             sourceCommit: v.attempt.commit,
-            toolCommit: k.toolCommit,
-            inputSha256: k.inputSha256,
-            document: k.document,
-            facts: k.facts,
-            computedAt: k.computedAt,
-          }),
+            toolCommit: x.toolCommit,
+            inputSha256: x.inputSha256,
+            document: x.document,
+            facts: x.facts,
+            computedAt: x.computedAt,
+          });
+        // One batch, one transaction: both records and the attempt's close, or nothing.
+        const results = await c.env.DB.batch([
+          row("metadataQuality", METADATA_CHECKER.name, m),
+          ...(k === null ? [] : [row("conformance", CONFORMANCE_CHECKER.name, k)]),
           closeStoredStatement(c.env.DB, v.datasetId, v.attempt),
         ]);
-        const stored = (inserted.meta.changes ?? 0) === 1 ? "stored" : "duplicate";
-        console.log(`${route} ${v.datasetId}@${v.version}: ${stored}`);
-        return c.json({ ok: true, dataset_id: v.datasetId, stored });
+        const word = (r: D1Result | undefined) =>
+          (r?.meta.changes ?? 0) === 1 ? ("stored" as const) : ("duplicate" as const);
+        const stored = word(results[0]);
+        if (k === null) {
+          console.log(`${route} ${v.datasetId}@${v.version}: ${stored}`);
+          return c.json({ ok: true, dataset_id: v.datasetId, stored });
+        }
+        const conformance = word(results[1]);
+        console.log(`${route} ${v.datasetId}@${v.version}: ${stored} conformance=${conformance}`);
+        return c.json({ ok: true, dataset_id: v.datasetId, stored, conformance });
       }
       await closeFailedAttempt(c.env.DB, v.datasetId, v.attempt.nonce, outcome.word);
       if (outcome.kind === "refused") {

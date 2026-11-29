@@ -15,7 +15,14 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Hono } from "hono";
+import {
+  conformanceInputSha256,
+  listLines,
+  reduceValidatorOutput,
+} from "../../../shared/conformance/reduce";
 import { checkMetadata, inputSha256 } from "../../../shared/metadata-quality";
 import { inputFromFixture } from "../../../test/helpers/metadata-quality-fixture";
 import webhooks from "../../src/routes/webhooks";
@@ -275,6 +282,38 @@ export async function goodReport(
         profiles: result.profiles,
       },
     },
+  };
+}
+
+/**
+ * The report with a conformance document added as `scripts/ci/conformance.ts` adds it: the real reduction
+ * over a case of test/fixtures/conformance/ (validator output and annex lists), bound to the report's
+ * version and commit, at `validatorVersion`.
+ */
+export async function withConformance(
+  report: Record<string, unknown>,
+  fixture = "warnings-only",
+  validatorVersion = "3.0.2",
+): Promise<Record<string, unknown>> {
+  const dir = join(import.meta.dir, "..", "..", "..", "test", "fixtures", "conformance", fixture);
+  const base = {
+    validationText: readFileSync(join(dir, "validation.json"), "utf8"),
+    annexFiles: listLines(readFileSync(join(dir, "annex-files.txt"), "utf8")),
+    annexUnresolved: listLines(readFileSync(join(dir, "annex-unresolved.txt"), "utf8")),
+    validatorVersion,
+  };
+  const reduced = reduceValidatorOutput({
+    ...base,
+    datasetVersion: String(report.version),
+    sourceCommit: String(report.source_commit),
+    computedAt: "2026-11-29T12:00:00Z",
+    inputSha256: await conformanceInputSha256(base),
+  });
+  if (!reduced.ok) throw new Error(`fixture ${fixture} does not reduce: ${reduced.reason}`);
+  return {
+    ...report,
+    documents: { ...(report.documents as object), conformance: reduced.document },
+    facts: { ...(report.facts as object), conformance: reduced.facts },
   };
 }
 
