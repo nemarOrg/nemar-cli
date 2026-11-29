@@ -1,0 +1,345 @@
+/**
+ * The metadata completeness check's runner (`scripts/ci/metadata-quality.ts` and
+ * `scripts/ci/metadata-quality-git.ts`; ADR 0146, epic #2524 phase 1a.2), over REAL git repositories
+ * built in a temporary directory from the checker's synthetic fixture trees (test/fixtures/metadata-quality/),
+ * annexed paths committed as real symlinks, tagged `v1.0.0`.
+ *
+ * One fact source, two entry points: for every fixture case, the input the runner reads from git gives
+ * exactly the result the 1a.1 fixture helper's input gives for the same files and commit, and (apart from
+ * the case whose reader index must name the real commit) exactly the 1a.1 golden once the real commit is
+ * written as the fixture's. Then the edges the helper cannot reach: a text over the size cap, one that is
+ * not UTF-8, a blob-less clone (every text `fetch_failed`, and no lazy fetch), the reader index's words,
+ * the script's arguments, its public log line and its error report.
+ *
+ * CI TIER: process. It spawns git and the script.
+ */
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { buildReport, main, parseArgs } from "../scripts/ci/metadata-quality";
+import {
+  READER_INDEX_MAX_BYTES,
+  TEXT_MAX_BYTES,
+  collectInput,
+  listTree,
+  readTexts,
+  readerFactsOf,
+} from "../scripts/ci/metadata-quality-git";
+import { parseQualityReport } from "../shared/contract/quality-records";
+import { checkMetadata, inputSha256, requiredTexts } from "../shared/metadata-quality";
+import {
+  FIXTURE_CLOCK,
+  FIXTURE_COMMIT,
+  FIXTURE_DATASET,
+  FIXTURE_ROOT,
+  FIXTURE_VERSION,
+  fixtureCases,
+  fixtureFiles,
+  inputFromFiles,
+} from "./helpers/metadata-quality-fixture";
+
+const REPO_ROOT = join(import.meta.dir, "..");
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
+
+const GIT_ENV = {
+  PATH: process.env.PATH ?? "",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.com",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+};
+
+function tmp(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  made.push(d);
+  return d;
+}
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd: dir,
+    env: { ...GIT_ENV, HOME: dir },
+    encoding: "utf8",
+  }).trim();
+}
+
+/** The annexed paths a case lists. */
+function annexedOf(name: string): string[] {
+  const file = join(FIXTURE_ROOT, name, "ANNEXED");
+  return existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "")
+    : [];
+}
+
+/** A committed, tagged repository of files (texts by path), annexed paths as symlinks. */
+function repoOf(files: Record<string, string | Uint8Array>, annexed: readonly string[] = []) {
+  const dir = tmp("mq-runner-");
+  git(dir, "init", "-q", "-b", "main");
+  for (const [path, text] of Object.entries(files)) {
+    if (annexed.includes(path)) continue;
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  for (const path of annexed) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    // The target the fixture helper lists for an annexed path, so the two listings name the same blob.
+    symlinkSync(`.git/annex/objects/${path}`, join(dir, path));
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "dataset");
+  git(dir, "tag", "-a", "v1.0.0", "-m", "1.0.0");
+  return { dir, commit: git(dir, "rev-parse", "HEAD") };
+}
+
+const serialize = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+describe("the runner reproduces the 1a.1 results from real git repositories", () => {
+  test("there are cases to run (the loop below is not vacuous)", () => {
+    expect(fixtureCases().length).toBeGreaterThanOrEqual(10);
+  });
+
+  for (const name of fixtureCases()) {
+    test(`${name}: the git input gives the helper's result, and the golden`, async () => {
+      const annexed = annexedOf(name);
+      const files = fixtureFiles(name);
+      for (const path of annexed) files[path] ??= "";
+      const { dir, commit } = repoOf(files, annexed);
+      const readerFile = join(FIXTURE_ROOT, name, "reader-index.json");
+      let readerIndex: Record<string, unknown> | null = existsSync(readerFile)
+        ? JSON.parse(readFileSync(readerFile, "utf8"))
+        : null;
+      // An index of the fixture's own commit names the real commit here, so its facts are used.
+      if (readerIndex !== null && readerIndex.source_commit === FIXTURE_COMMIT) {
+        readerIndex = { ...readerIndex, source_commit: commit };
+      }
+      const bytes =
+        readerIndex === null ? null : new TextEncoder().encode(JSON.stringify(readerIndex));
+
+      const { input } = await collectInput(dir, {
+        datasetId: FIXTURE_DATASET,
+        version: FIXTURE_VERSION,
+        commit,
+        readerIndex: bytes,
+        computedAt: FIXTURE_CLOCK,
+      });
+      const viaGit = checkMetadata(input, await inputSha256(input));
+
+      const helper = {
+        ...(await inputFromFiles(files, { annexed, readerIndex })),
+        sourceCommit: commit,
+      };
+      const viaHelper = checkMetadata(helper, await inputSha256(helper));
+      expect(serialize(viaGit)).toBe(serialize(viaHelper));
+      // The texts the runner gave are exactly the ones the checker names.
+      expect([...input.texts.keys()].sort()).toEqual(requiredTexts(input.tree));
+
+      if (readerIndex === null || readerIndex.source_commit !== commit) {
+        const golden = readFileSync(join(FIXTURE_ROOT, name, "expected.json"), "utf8");
+        expect(serialize(viaGit).replaceAll(commit, FIXTURE_COMMIT)).toBe(golden);
+      }
+    });
+  }
+});
+
+describe("what the git reader gives, at its edges", () => {
+  test("a symlink and a gitlink are listed with their modes; nothing else of a tree", () => {
+    const { dir, commit } = repoOf({ "dataset_description.json": "{}" }, [
+      "sub-01/eeg/sub-01_eeg.edf",
+    ]);
+    const tree = listTree(dir, commit);
+    expect(tree.map((e) => [e.path, e.mode])).toEqual([
+      ["dataset_description.json", "100644"],
+      ["sub-01/eeg/sub-01_eeg.edf", "120000"],
+    ]);
+  });
+
+  test("a text over the cap is too_large, and one that is not UTF-8 is not_utf8", () => {
+    const big = "x".repeat(TEXT_MAX_BYTES + 1);
+    const { dir, commit } = repoOf({
+      "participants.tsv": big,
+      "dataset_description.json": new Uint8Array([0x7b, 0xff, 0x7d]),
+      "README.md": "fine",
+    });
+    const tree = listTree(dir, commit);
+    const texts = readTexts(dir, tree, [
+      "README.md",
+      "dataset_description.json",
+      "participants.tsv",
+    ]);
+    expect(Object.fromEntries(texts)).toEqual({
+      "README.md": { kind: "text", text: "fine" },
+      "dataset_description.json": { kind: "unreadable", reason: "not_utf8" },
+      "participants.tsv": { kind: "unreadable", reason: "too_large" },
+    });
+  });
+
+  test("in a blob-less clone every text is fetch_failed, and nothing is fetched to read it", async () => {
+    const served = repoOf(fixtureFiles("eeg-complete"));
+    git(served.dir, "config", "uploadpack.allowFilter", "true");
+    const clone = tmp("mq-clone-");
+    git(clone, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${served.dir}`, "c");
+    const dir = join(clone, "c");
+    const before = git(dir, "count-objects", "-v");
+    const { input } = await collectInput(dir, {
+      datasetId: FIXTURE_DATASET,
+      version: FIXTURE_VERSION,
+      commit: served.commit,
+      readerIndex: null,
+      computedAt: FIXTURE_CLOCK,
+    });
+    expect(input.texts.size).toBeGreaterThan(5);
+    for (const t of input.texts.values())
+      expect(t).toEqual({ kind: "unreadable", reason: "fetch_failed" });
+    expect(git(dir, "count-objects", "-v")).toBe(before);
+  });
+
+  test("the reader index's words: none, too large, not JSON, not an index; read with its digest", async () => {
+    expect((await readerFactsOf(null)).word).toBe("reader_not_run");
+    expect((await readerFactsOf(new Uint8Array(READER_INDEX_MAX_BYTES + 1))).word).toBe(
+      "index_too_large",
+    );
+    expect((await readerFactsOf(new TextEncoder().encode("{"))).word).toBe("index_invalid");
+    expect((await readerFactsOf(new TextEncoder().encode('{"format":"other"}'))).word).toBe(
+      "index_invalid",
+    );
+    const raw = readFileSync(join(FIXTURE_ROOT, "reader-match", "reader-index.json"));
+    const read = await readerFactsOf(new Uint8Array(raw));
+    expect(read.word).toBe("read");
+    expect(read.facts?.indexSha256).toBe(new Bun.CryptoHasher("sha256").update(raw).digest("hex"));
+  });
+});
+
+describe("the script", () => {
+  const TOOL = "7".repeat(40);
+
+  test("arguments are checked, each by its word", () => {
+    const good = [
+      "--repo-dir",
+      "/r",
+      "--out",
+      "/o",
+      "--commit",
+      "a".repeat(40),
+      "--tool-commit",
+      TOOL,
+      "--dataset",
+      "nm099981",
+      "--version",
+      "1.0.0",
+    ];
+    expect(parseArgs(good)).toMatchObject({ datasetId: "nm099981", readerIndex: null });
+    const set = (k: string, v: string) => good.map((x, i) => (good[i - 1] === k ? v : x));
+    expect(parseArgs(set("--commit", "A".repeat(40)))).toEqual({ error: "commit_malformed" });
+    expect(parseArgs(set("--dataset", "ds000001"))).toEqual({ error: "dataset_malformed" });
+    expect(parseArgs(set("--version", "v1.0.0"))).toEqual({ error: "version_malformed" });
+    expect(parseArgs(set("--tool-commit", "x"))).toEqual({ error: "tool_commit_malformed" });
+    expect(parseArgs(["--commit", "a".repeat(40)])).toEqual({ error: "repo_dir_and_out_required" });
+  });
+
+  test("run as the workflow runs it: a report the contract accepts, and a log of words and counts", () => {
+    const { dir, commit } = repoOf(fixtureFiles("eeg-complete"));
+    const out = join(tmp("mq-out-"), "report.json");
+    const res = spawnSync(
+      "bun",
+      [
+        "run",
+        "scripts/ci/metadata-quality.ts",
+        "--repo-dir",
+        dir,
+        "--commit",
+        commit,
+        "--dataset",
+        "nm099981",
+        "--version",
+        "1.0.0",
+        "--tool-commit",
+        TOOL,
+        "--out",
+        out,
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: dir } },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    const report = JSON.parse(readFileSync(out, "utf8"));
+    expect(parseQualityReport(report).ok).toBe(true);
+    expect(report).toMatchObject({
+      dataset_id: "nm099981",
+      version: "1.0.0",
+      outcome: "reported",
+      source_commit: commit,
+      tool_commit: TOOL,
+    });
+    const golden = JSON.parse(
+      readFileSync(join(FIXTURE_ROOT, "eeg-complete", "expected.json"), "utf8"),
+    );
+    expect(report.documents.metadataQuality.items).toEqual(golden.document.items);
+    expect(report.facts.metadataQuality.profiles).toEqual(golden.profiles);
+    expect(report.documents.metadataQuality.provenance.computed_at).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+    );
+    // One line, the id, the version, counts and words: no path, file name or value of the dataset.
+    const log = res.stdout.trim();
+    expect(log).toMatch(
+      /^metadata-quality: nm099981@1\.0\.0 reported recordings=6 items=\d+ texts=\d+ unreadable=0 reader=reader_not_run \(\d+ bytes\)$/,
+    );
+    for (const s of ["sub-", "task-", ".json", ".tsv", dir]) expect(log).not.toContain(s);
+  });
+
+  test("a checker that cannot read its repository writes the checker_failed report, and says only that", async () => {
+    const args = parseArgs([
+      "--repo-dir",
+      join(tmp("mq-missing-"), "nothing-here"),
+      "--out",
+      "/dev/null",
+      "--commit",
+      "a".repeat(40),
+      "--tool-commit",
+      TOOL,
+      "--dataset",
+      "nm099981",
+      "--version",
+      "1.0.0",
+    ]);
+    if ("error" in args) throw new Error(args.error);
+    const { report, summary } = await buildReport(args);
+    expect(report).toEqual({
+      dataset_id: "nm099981",
+      version: "1.0.0",
+      outcome: "error",
+      error: "checker_failed",
+    });
+    expect(summary).toBe("error checker_failed");
+    expect(parseQualityReport(report).ok).toBe(true);
+  });
+
+  test("bad arguments exit 2 and write nothing", async () => {
+    const errors: string[] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+    try {
+      expect(await main(["--repo-dir", "/r"])).toBe(2);
+    } finally {
+      console.error = real;
+    }
+    expect(errors).toEqual(["metadata-quality: repo_dir_and_out_required"]);
+  });
+});
