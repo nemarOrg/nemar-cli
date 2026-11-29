@@ -115,7 +115,7 @@ describe("nemar admin fleet sweep metadata-quality", () => {
     try {
       const r = await runCli([...CMD, "--apply", "--dataset", "nm099999", "--json"], server.url);
       expect(r.exitCode, r.stderr).toBe(0);
-      expect(server.seen[0]?.body).toEqual({ limit: 10, dataset_id: "nm099999", apply: true });
+      expect(server.seen[0]?.body).toEqual({ dataset_id: "nm099999", apply: true });
       expect(JSON.parse(r.stdout)).toEqual(APPLIED);
     } finally {
       server.stop();
@@ -152,13 +152,39 @@ describe("nemar admin fleet sweep metadata-quality", () => {
     }
   });
 
-  test("--limit outside 1 to 25 is refused before any request", async () => {
+  test.each([["30"], ["0"], ["10abc"], ["2.5"], ["-1"], [" 5"]])(
+    "--limit %p is refused before any request",
+    async (value: string) => {
+      const server = startServer(DRY);
+      try {
+        const r = await runCli([...CMD, `--limit=${value}`], server.url);
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr).toContain("--limit must be an integer from 1 to 25");
+        expect(server.seen).toEqual([]);
+      } finally {
+        server.stop();
+      }
+    },
+  );
+
+  test("--limit together with --dataset is refused before any request, not ignored", async () => {
+    const server = startServer(APPLIED);
+    try {
+      const r = await runCli([...CMD, "--dataset", "nm099999", "--limit", "5"], server.url);
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toContain("Pass one of them");
+      expect(server.seen).toEqual([]);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("without --limit the catalog run sends the default of 10", async () => {
     const server = startServer(DRY);
     try {
-      const r = await runCli([...CMD, "--limit", "30"], server.url);
-      expect(r.exitCode).toBe(1);
-      expect(r.stderr).toContain("--limit must be an integer from 1 to 25");
-      expect(server.seen).toEqual([]);
+      const r = await runCli(CMD, server.url);
+      expect(r.exitCode, r.stderr).toBe(0);
+      expect(server.seen[0]?.body).toEqual({ limit: 10 });
     } finally {
       server.stop();
     }

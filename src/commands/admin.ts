@@ -7774,7 +7774,7 @@ const metadataQualitySweepCommand = new Command("metadata-quality-sweep").descri
 );
 
 metadataQualitySweepCommand
-  .option("--limit <n>", "Datasets per call (1 to 25)", "10")
+  .option("--limit <n>", "Catalog candidates per call, 1 to 25 (default 10); not with --dataset")
   .option(
     "--dataset <id>",
     "One dataset, at its latest version (the reserved fixture band is reached only this way)",
@@ -7787,8 +7787,21 @@ addApplyOption(
 metadataQualitySweepCommand.action(
   async (options: { limit?: string; dataset?: string; apply?: boolean; json?: boolean }) => {
     if (!requireAuth()) return;
-    const limit = Number.parseInt(options.limit ?? "10", 10);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 25) {
+    if (options.limit !== undefined && options.dataset !== undefined) {
+      console.error(
+        chalk.red(
+          "--limit applies to the catalog run; --dataset names one dataset. Pass one of them.",
+        ),
+      );
+      process.exit(1);
+      return;
+    }
+    // Digits only: `Number.parseInt` would read "10abc" as 10.
+    const limit = options.limit === undefined ? undefined : Number(options.limit);
+    if (
+      options.limit !== undefined &&
+      (!/^[0-9]{1,2}$/.test(options.limit) || (limit as number) < 1 || (limit as number) > 25)
+    ) {
       console.error(chalk.red("--limit must be an integer from 1 to 25"));
       process.exit(1);
       return;
@@ -7799,7 +7812,7 @@ metadataQualitySweepCommand.action(
     let res: MetadataQualitySweepResponse;
     try {
       res = await metadataQualitySweep({
-        limit,
+        limit: options.dataset === undefined ? (limit ?? 10) : undefined,
         datasetId: options.dataset,
         apply: options.apply === true,
       });
