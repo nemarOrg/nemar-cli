@@ -249,6 +249,19 @@ This clarifies decisions 11 and 12 for the metadata axis; it changes neither.
   An attempt that could not get the tag's commit (the tag is absent, or GitHub could not answer) is stamped with its word, so the catalog run moves past it.
 - The projection shows the selected record or nothing: when the selected record (the newest checker's of the latest version that has records) fails the schema or the item checks on read, the namespace is left out and the page bundle is marked degraded; an earlier version's record never stands in for it.
 
+## Amendment 2026-11-29: conformance and the archive tally (epic #2524 phase 1a.3)
+
+This clarifies decisions 2, 11 and 12 for conformance and the archive page; it changes none.
+
+- The same `run-metadata-quality` run lays out the tag's working tree (every git-tracked blob fetched while the read-only token is held, the `git-annex` branch best effort; checked out later with hooks and lazy fetching off) and runs the BIDS validator at the version the tool checkout's `validator-version.json` pins, without `--ignoreWarnings`.
+  Errors on unreadable annexed content are set apart by the pull request check's own classifier, ported and held to its fixtures, and only counted beside the document.
+- The `conformance` record is the vendored 0.7.0 document: codes, sub-codes that match its pattern, severities, counts and versions, never a path or issue text; a sub-code of another shape is dropped and an out-of-shape code refuses the whole output.
+  The closed schema has no failed state, so a validator stage that leaves no parseable output stores no conformance record: the metadata record's facts carry the word (`validator_failed` or `validator_output_unexpected`), and the validator stage never fails the run.
+  A report is stored all or nothing, both records in one batch.
+- A validator pin bump makes the catalog run re-check a dataset whose latest version's newest conformance record names another validator version; that run adds a conformance record and is a duplicate for the metadata record.
+- `GET /datasets/quality/metadata` tallies, per metadata element, the public datasets in each bucket of their selected record (the buckets add up to the public count), the legacy profile's true and null counts and the conformance passing and failing counts, with the checker, item-set and validator version spreads; counts only (decision 2).
+  The archive is the quality gate's datasets without the reserved fixture band and the `xx` prefix.
+
 ## Alternatives considered
 
 - **One score or completeness percentage:** hides which fact is missing, rewards the cheapest fix, and is undefined for unsupported modalities and mirrors.
