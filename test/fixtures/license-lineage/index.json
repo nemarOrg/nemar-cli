@@ -912,5 +912,145 @@
     "status": 200,
     "file": "92-datacite-zenodo-6451900.json",
     "fetched_at": "2026-11-28T17:06:50Z"
+  },
+  {
+    "case": "upstream-held-zenodo",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.5281%2Fzenodo.1419151",
+    "url": "https://api.datacite.org/dois/10.5281%2Fzenodo.1419151",
+    "status": 200,
+    "file": "93-datacite-zenodo-1419151.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-zenodo",
+    "registry": "zenodo",
+    "method": "GET",
+    "path": "/records/1419151",
+    "url": "https://zenodo.org/api/records/1419151",
+    "status": 200,
+    "file": "94-zenodo-records-1419151.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-figshare",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.6084%2Fm9.figshare.29979727.v1",
+    "url": "https://api.datacite.org/dois/10.6084%2Fm9.figshare.29979727.v1",
+    "status": 200,
+    "file": "95-datacite-figshare-29979727-v1.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-figshare",
+    "registry": "figshare",
+    "method": "GET",
+    "path": "/v2/articles/29979727/versions/1",
+    "url": "https://api.figshare.com/v2/articles/29979727/versions/1",
+    "status": 200,
+    "file": "96-figshare-article-29979727-v1.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-dataverse",
+    "registry": "datacite",
+    "method": "GET",
+    "path": "/dois/10.21979%2Fn9%2Fc3jrxs",
+    "url": "https://api.datacite.org/dois/10.21979%2Fn9%2Fc3jrxs",
+    "status": 200,
+    "file": "97-datacite-drntu-c3jrxs.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-dataverse",
+    "registry": "dataverse",
+    "method": "GET",
+    "path": "/researchdata.ntu.edu.sg/api/datasets/:persistentId/versions/:latest-published/files?persistentId=doi%3A10.21979%2FN9%2FC3JRXS",
+    "url": "https://researchdata.ntu.edu.sg/api/datasets/:persistentId/versions/:latest-published/files?persistentId=doi%3A10.21979%2FN9%2FC3JRXS",
+    "status": 200,
+    "file": "98-dataverse-drntu-c3jrxs-files.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-mendeley",
+    "registry": "mendeley",
+    "method": "GET",
+    "path": "/public-api/datasets/vmg9jp4hgc",
+    "url": "https://data.mendeley.com/public-api/datasets/vmg9jp4hgc",
+    "status": 200,
+    "file": "99-mendeley-vmg9jp4hgc.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-mendeley",
+    "registry": "mendeley",
+    "method": "GET",
+    "path": "/public-api/datasets/vmg9jp4hgc/folders/1",
+    "url": "https://data.mendeley.com/public-api/datasets/vmg9jp4hgc/folders/1",
+    "status": 200,
+    "file": "100-mendeley-vmg9jp4hgc-folders-1.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-mendeley",
+    "registry": "mendeley",
+    "method": "GET",
+    "path": "/public-api/datasets/vmg9jp4hgc/files?folder_id=root&version=1",
+    "url": "https://data.mendeley.com/public-api/datasets/vmg9jp4hgc/files?folder_id=root&version=1",
+    "status": 200,
+    "file": "101-mendeley-vmg9jp4hgc-files-1.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-osf",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/kwhde/files/osfstorage/?page[size]=100",
+    "url": "https://api.osf.io/v2/nodes/kwhde/files/osfstorage/?page[size]=100",
+    "status": 200,
+    "file": "102-osf-kwhde-files-root.json",
+    "fetched_at": "2026-11-29T05:11:23Z"
+  },
+  {
+    "case": "upstream-held-osf",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/kwhde/files/osfstorage/68e66f2859fbf043c3de46e9/?page[size]=100",
+    "url": "https://api.osf.io/v2/nodes/kwhde/files/osfstorage/68e66f2859fbf043c3de46e9/?page[size]=100",
+    "status": 200,
+    "file": "103-osf-kwhde-files-page.json",
+    "fetched_at": "2026-11-29T05:17:25Z"
+  },
+  {
+    "case": "upstream-held-osf",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/kwhde/files/osfstorage/68e66f3dcac75888756d324b/?page[size]=100",
+    "url": "https://api.osf.io/v2/nodes/kwhde/files/osfstorage/68e66f3dcac75888756d324b/?page[size]=100",
+    "status": 200,
+    "file": "104-osf-kwhde-files-page.json",
+    "fetched_at": "2026-11-29T05:17:29Z"
+  },
+  {
+    "case": "upstream-held-osf",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/kwhde/files/osfstorage/68e66fb1815791e7cbe4770c/?page[size]=100",
+    "url": "https://api.osf.io/v2/nodes/kwhde/files/osfstorage/68e66fb1815791e7cbe4770c/?page[size]=100",
+    "status": 200,
+    "file": "105-osf-kwhde-files-page.json",
+    "fetched_at": "2026-11-29T05:17:30Z"
+  },
+  {
+    "case": "upstream-held-osf",
+    "registry": "osf",
+    "method": "GET",
+    "path": "/v2/nodes/kwhde/files/osfstorage/68e66f3dcac75888756d324b/?page=2&page%5Bsize%5D=100",
+    "url": "https://api.osf.io/v2/nodes/kwhde/files/osfstorage/68e66f3dcac75888756d324b/?page=2&page%5Bsize%5D=100",
+    "status": 200,
+    "file": "106-osf-kwhde-files-page.json",
+    "fetched_at": "2026-11-29T05:17:30Z"
   }
 ]
