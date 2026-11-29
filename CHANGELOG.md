@@ -44,6 +44,11 @@ earlier releases are described only by their generated notes.
 
 ### Fixed
 
+- **The resume of a capped automatic denial never acts on a stale commit or an old row (0.10.63 seam review; ADR 0139 amendment).**
+  Before it denies, the resume reads the dataset repository's `main` with the approval gate's own check; a moved head ends the wait as `head_moved` (a person decides), and a read that fails denies nothing and is tried on the next tick.
+  A row capped more than 72 hours ago ends as `expired`, so switching the mode back to `on` never denies old requests, and an identifier-screen acknowledgment recorded after the row was capped ends it as an administrator's decision.
+  The decision card and `nemar admin dataset publish show` no longer print "Mail reason" lines for a request the resume did not deny.
+  Migration 0168 widens `auto_deny_resume_why` to the two new words.
 - The 0.10.60 entry said automatic denial is limited to 100 "a UTC day"; the limit has always counted the previous 24 hours, a rolling window.
   The administrators' mail, the decision card, `publish show`, the digest and the `wrangler-sccn.toml` comment now say "The automatic-denial limit (100 in 24 hours) was reached", and that a request capped in `on` is still pending and checked again when the limit has room.
 
