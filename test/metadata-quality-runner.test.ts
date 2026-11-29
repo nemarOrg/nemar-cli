@@ -9,7 +9,9 @@
  * the case whose reader index must name the real commit) exactly the 1a.1 golden once the real commit is
  * written as the fixture's. Then the edges the helper cannot reach: a text over the size cap, one that is
  * not UTF-8, a blob-less clone (every text `fetch_failed`, and no lazy fetch), the reader index's words,
- * the script's arguments, its public log line and its error report.
+ * the script's arguments, its public log line and its error report. Then (phase 1a.3) the conformance
+ * reducer script, run as the workflow runs it over the runner's own report and the copied validator
+ * outputs of test/fixtures/conformance/.
  *
  * CI TIER: process. It spawns git and the script.
  */
@@ -21,6 +23,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -341,5 +344,153 @@ describe("the script", () => {
       console.error = real;
     }
     expect(errors).toEqual(["metadata-quality: repo_dir_and_out_required"]);
+  });
+});
+
+describe("the conformance reducer script (phase 1a.3)", () => {
+  const TOOL = "7".repeat(40);
+  const CONFORMANCE_FIXTURES = join(import.meta.dir, "fixtures", "conformance");
+
+  /** The metadata report of a real repository, as the check step writes it, in a fresh directory. */
+  function metadataReport(): { dir: string; report: string } {
+    const { dir: repo, commit } = repoOf(fixtureFiles("eeg-complete"));
+    const dir = tmp("mq-conf-");
+    const report = join(dir, "report.json");
+    const res = spawnSync(
+      "bun",
+      [
+        "run",
+        "scripts/ci/metadata-quality.ts",
+        "--repo-dir",
+        repo,
+        "--commit",
+        commit,
+        "--dataset",
+        "nm099981",
+        "--version",
+        "1.0.0",
+        "--tool-commit",
+        TOOL,
+        "--out",
+        report,
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: repo } },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    return { dir, report };
+  }
+
+  /** Run the script as the workflow does over a conformance fixture case's three files. */
+  function reduce(report: string, fixture: string | null) {
+    const at = (f: string) =>
+      fixture === null ? join(tmp("mq-none-"), f) : join(CONFORMANCE_FIXTURES, fixture, f);
+    return spawnSync(
+      "bun",
+      [
+        "run",
+        "scripts/ci/conformance.ts",
+        "--report",
+        report,
+        "--validation",
+        at("validation.json"),
+        "--annex-files",
+        at("annex-files.txt"),
+        "--annex-unresolved",
+        at("annex-unresolved.txt"),
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: tmpdir() } },
+    );
+  }
+
+  const pin = JSON.parse(readFileSync(join(REPO_ROOT, "validator-version.json"), "utf8")).version;
+
+  test("a validator output is added as the conformance document, at the tool's pinned validator", () => {
+    const { report } = metadataReport();
+    const res = reduce(report, "annex-mixed");
+    expect(res.status, res.stderr).toBe(0);
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    expect(parseQualityReport(r).ok).toBe(true);
+    const doc = r.documents.conformance;
+    const want = JSON.parse(
+      readFileSync(join(CONFORMANCE_FIXTURES, "annex-mixed", "expected.json"), "utf8"),
+    ).reduction;
+    expect(doc.issues).toEqual(want.issues);
+    expect(doc.counts).toEqual(want.counts);
+    expect(doc.provenance).toMatchObject({
+      checker: { name: "nemar-conformance", version: "1.0.0" },
+      validator: { name: "@bids/validator", version: pin },
+      dataset_version: "1.0.0",
+      source_commit: r.source_commit,
+    });
+    expect(r.facts.conformance).toEqual({ skipped: { annex_unreadable: 2 } });
+    expect(r.facts.metadataQuality.conformance_failure).toBeUndefined();
+    const log = res.stdout.trim();
+    expect(log).toMatch(
+      new RegExp(
+        `^conformance: nm099981@1\\.0\\.0 nemar-conformance validator=${pin.replaceAll(".", "\\.")} passed=false errors=2 warnings=2 codes=4 truncated=0 annex_unreadable=2$`,
+      ),
+    );
+    for (const s of ["sub-", ".tsv", ".json", "Planted"]) expect(log).not.toContain(s);
+  });
+
+  test("every copied fixture output gives a report the contract accepts: a document, or a failure word", () => {
+    for (const name of readdirSync(CONFORMANCE_FIXTURES).sort()) {
+      const { report } = metadataReport();
+      const res = reduce(report, name);
+      expect(res.status, `${name}: ${res.stderr}`).toBe(0);
+      const r = JSON.parse(readFileSync(report, "utf8"));
+      expect(parseQualityReport(r).ok, name).toBe(true);
+      const want = JSON.parse(
+        readFileSync(join(CONFORMANCE_FIXTURES, name, "expected.json"), "utf8"),
+      ).reduction;
+      if ("failed" in want) {
+        expect(r.documents.conformance, name).toBeUndefined();
+        expect(r.facts.metadataQuality.conformance_failure, name).toBe(want.failed);
+        expect(res.stdout, name).toContain(`failed ${want.failed}`);
+      } else {
+        expect(r.documents.conformance.passed, name).toBe(want.passed);
+      }
+    }
+  });
+
+  test("no validator output: validator_failed, and the metadata document is untouched", () => {
+    const { report } = metadataReport();
+    const before = JSON.parse(readFileSync(report, "utf8"));
+    const res = reduce(report, null);
+    expect(res.status, res.stderr).toBe(0);
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    expect(r.documents).toEqual(before.documents);
+    expect(r.facts.metadataQuality).toEqual({
+      ...before.facts.metadataQuality,
+      conformance_failure: "validator_failed",
+    });
+  });
+
+  test("an error report is left as it is", () => {
+    const dir = tmp("mq-conf-");
+    const report = join(dir, "report.json");
+    const error = {
+      dataset_id: "nm099981",
+      version: "1.0.0",
+      outcome: "error",
+      error: "tag_mismatch",
+    };
+    writeFileSync(report, JSON.stringify(error));
+    const res = reduce(report, "pass");
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(report, "utf8"))).toEqual(error);
+    expect(res.stdout).toContain("unchanged (no record)");
+  });
+
+  test("no report at all is left alone, and bad arguments exit 2", () => {
+    const res = reduce(join(tmp("mq-conf-"), "absent.json"), "pass");
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("no report to add to");
+    const bad = spawnSync("bun", ["run", "scripts/ci/conformance.ts", "--report", "/r"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("conformance: paths_required");
   });
 });
