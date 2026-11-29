@@ -10,6 +10,7 @@
 
 import { refreshMetadataAfterVersionDoi } from "../../services/dataset-reindex.js";
 import { verifyManifestCallbackToken } from "../../services/github.js";
+import { scheduleMetadataQualityRun } from "../../services/metadata-quality-dispatch.js";
 import { scheduleNeurobagelSync } from "../../services/neurobagel-hooks.js";
 import { errorMessage } from "../../services/repo-metadata.js";
 import { headVersionArtifact } from "../../services/s3.js";
@@ -271,6 +272,17 @@ export function registerManifestCallbackRoutes(webhooks: WebhookRouter): void {
         body.dataset_id,
         "hook:version",
         { after: refreshed },
+      );
+      // The metadata completeness check (ADR 0146, epic #2524 phase 1a.2): the version row has
+      // landed, so the commit of its tag can be checked. Every visibility: a private dataset's record
+      // waits for its publication, since the projection is gated and the computation is not. A hook:
+      // off unless the owner's METADATA_QUALITY_DISPATCH is "1", never awaited, every failure caught.
+      scheduleMetadataQualityRun(
+        c.env,
+        (work) => c.executionCtx.waitUntil(work),
+        body.dataset_id,
+        body.version,
+        "hook:version",
       );
     }
 

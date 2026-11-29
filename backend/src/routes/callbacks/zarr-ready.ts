@@ -11,6 +11,7 @@ import { z } from "zod";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
+import { scheduleMetadataQualityReaderRun } from "../../services/metadata-quality-dispatch.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
 /**
@@ -451,6 +452,26 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
     if (changed === 0) {
       console.error(`[zarr-ready] UPDATE matched 0 rows dataset=${body.dataset_id} -- not in D1`);
       return c.json({ error: "Dataset not found" }, 404);
+    }
+
+    // The metadata completeness check (ADR 0146, epic #2524 phase 1a.2): a conversion that brings the
+    // reader's facts for a commit whose latest record was computed without them is checked again (a new
+    // input, so a new record). A hook: off unless the owner's METADATA_QUALITY_DISPATCH is "1", it
+    // decides inside deferred work, is never awaited, and catches every failure, so this callback's
+    // always-200 contract holds.
+    if (status === "ready") {
+      scheduleMetadataQualityReaderRun(
+        c.env,
+        (work) => {
+          try {
+            c.executionCtx.waitUntil(work);
+          } catch {
+            // No execution context (an in-process caller): the work runs unawaited.
+          }
+        },
+        body.dataset_id,
+        body.commit,
+      );
     }
 
     // Best-effort cache purge of the freshness-sensitive shared objects. Wrapped

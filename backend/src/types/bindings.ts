@@ -449,6 +449,17 @@ export interface Bindings {
   // change, once ADR 0102's "Before it is switched on" is done.
   PUBLICATION_REVIEW_ENABLED?: string; // "1" enables the review
 
+  // The metadata completeness check (ADR 0146, epic #2524 phase 1a.2;
+  // services/metadata-quality-dispatch.ts). When METADATA_QUALITY_DISPATCH is exactly "1", a new
+  // version row, a Zarr conversion that brings the reader's facts for a recorded commit, and an
+  // administrator's `admin fleet sweep metadata-quality --apply` dispatch `run-metadata-quality` on
+  // nemarDatasets/.github. Any other value, unset included, dispatches nothing, and the hooks return
+  // before any I/O. The OWNER's switch, a dark one: deliberately absent from wrangler-sccn.toml
+  // (backend/test/metadata-quality-switch-flag.test.ts fails a change that adds it), set only after
+  // the workflow is deployed, and first exercised on nm099999 alone. The callback routes store the
+  // result of a run already dispatched whatever its value.
+  METADATA_QUALITY_DISPATCH?: string; // "1" lets the Worker dispatch the metadata check
+
   // The automatic denial of a publication request (ADR 0139; services/publication-auto-deny.ts).
   // PUBLICATION_AUTO_DENY_MODE is exactly "off", "shadow" or "on"; anything else, unset included,
   // is "off". Only "on" denies; "shadow" records "would deny" and denies nothing.

@@ -290,6 +290,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /datasets/zarr-fidelity-sweep": 1,
   "POST /datasets/anonymity-sweep": 1,
 
+  // The metadata completeness check's catalog run (ADR 0146, epic #2524 phase 1a.2): dry run by default.
+  "POST /datasets/metadata-quality-sweep": 1,
+
   // Upstream snapshot backfill (epic #1046 phase 2, #1908; ADR 0111): dry run by default.
   "POST /datasets/upstream-backfill": 1,
 
@@ -431,7 +434,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(284);
+    expect(adminRoutes.routes.length).toBe(285);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

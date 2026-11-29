@@ -7,6 +7,7 @@
  * intentional changes are import paths.
  */
 
+import { METADATA_QUALITY_EVENT } from "../../../../shared/contract/quality-records";
 import { isOpenNeuroTag, sameUpstreamTag } from "../../../../shared/openneuro-tag";
 import { DISPATCH_ID_MAX } from "../../../../shared/repull-state";
 import { GITHUB_API, VALIDATOR_VERSION } from "./shared";
@@ -892,5 +893,74 @@ export async function triggerPublicationReviewRun(
   });
   if (!response.ok) {
     throw new Error(`Publication review dispatch rejected: HTTP ${response.status}`);
+  }
+}
+
+/**
+ * The fields the central metadata-quality workflow needs (ADR 0146, epic #2524 phase 1a.2), and
+ * nothing it could use to choose a target: the dataset, the version, the commit of the version's tag
+ * the Worker read (the workflow fetches exactly that commit and checks the tag still names it), the
+ * one-shot callback token, and the environment's NAME, which the workflow maps to an API origin from
+ * a fixed table of its own.
+ */
+export interface MetadataQualityDispatch {
+  datasetId: string;
+  version: string;
+  commit: string;
+  callbackToken: string;
+  environment: ApprovalDispatchEnvironment;
+}
+
+/**
+ * GitHub ANSWERED a metadata-quality dispatch with a non-2xx. The message is the status only. A
+ * thrown fetch or a timeout is not this class: GitHub may have accepted the event and lost only the
+ * answer (the reasoning {@link DispatchRejectedError} records for the approval dispatch).
+ */
+export class MetadataQualityDispatchRejected extends Error {
+  constructor(readonly httpStatus: number) {
+    super(`Metadata quality dispatch rejected: HTTP ${httpStatus}`);
+    this.name = "MetadataQualityDispatchRejected";
+  }
+
+  /** True only for a 4xx: GitHub refused the request before creating an event. A 5xx may follow one. */
+  get definitelyNotSent(): boolean {
+    return this.httpStatus < 500;
+  }
+}
+
+/**
+ * Trigger the metadata completeness check via `repository_dispatch[run-metadata-quality]` on
+ * `nemarDatasets/.github`. Throws {@link MetadataQualityDispatchRejected} with the status only:
+ * GitHub's body is not ours to forward, and the caller logs this message. Nothing is written to a
+ * dataset repository.
+ */
+export async function triggerMetadataQualityRun(
+  d: MetadataQualityDispatch,
+  pat: string,
+  timeoutMs?: number,
+): Promise<void> {
+  const response = await fetch(`${GITHUB_API()}/repos/${CENTRAL_WORKFLOW_REPO}/dispatches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${pat}`,
+      Accept: "application/vnd.github.v3+json",
+      "User-Agent": "NEMAR-API",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      event_type: METADATA_QUALITY_EVENT,
+      client_payload: {
+        dataset_id: d.datasetId,
+        version: d.version,
+        commit: d.commit,
+        callback_token: d.callbackToken,
+        environment: d.environment,
+      },
+    }),
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new MetadataQualityDispatchRejected(response.status);
   }
 }

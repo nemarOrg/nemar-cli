@@ -28,6 +28,7 @@ import { registerImportRoutes } from "./imports";
 import { registerLicenseLineageRoutes } from "./license-lineage";
 import { registerLicensePermissionRoutes } from "./license-permission";
 import { registerMailRoutes } from "./mail";
+import { registerMetadataQualityAdminRoutes } from "./metadata-quality";
 import { registerNeurobagelRoutes } from "./neurobagel";
 import { registerNewsRoutes } from "./news";
 import { registerNoticeRoutes } from "./notices";
@@ -98,6 +99,8 @@ registerWithdrawRoutes(adminRoutes);
 registerUnpublishRoutes(adminRoutes);
 registerZarrCatalogRoutes(adminRoutes);
 registerZarrFidelitySweepRoutes(adminRoutes);
+// The metadata completeness check's catalog run (ADR 0146, epic #2524 phase 1a.2).
+registerMetadataQualityAdminRoutes(adminRoutes);
 registerNeurobagelRoutes(adminRoutes);
 registerIdentifierSweepAdminRoutes(adminRoutes);
 registerPrReviewRoutes(adminRoutes);

@@ -216,3 +216,47 @@ export const IDENTIFIER_SWEEP_FAILURES_PATH = "$.identifier_sweep_failures";
  * newer finding, replaces it.
  */
 export const IDENTIFIER_SWEEP_FINDING_PATH = "$.identifier_sweep_finding";
+
+// ============================================================================
+// The metadata completeness check (ADR 0146, epic #2524 phase 1a.2)
+// ============================================================================
+//
+// The run's ATTEMPT only: the records themselves live in `dataset_quality_records` (migration 0168),
+// never here. Keeping the one-shot nonce and the attempt on the dataset row is what keeps the phase
+// at one new table, as the identifier sweep's stamps do. Written by
+// services/metadata-quality-dispatch.ts and read by it and by the callback routes; nothing else.
+
+/**
+ * The one-shot nonce signed into the attempt's callback token. Cleared when a result (a report or an
+ * error word) is stored and replaced by the next dispatch, so an older run cannot answer for a newer one.
+ * Set and younger than the report deadline: the dataset has a run in flight.
+ */
+export const METADATA_QUALITY_NONCE_PATH = "$.metadata_quality_nonce";
+
+/** The dataset version the attempt was dispatched for. */
+export const METADATA_QUALITY_ATTEMPT_VERSION_PATH = "$.metadata_quality_attempt_version";
+
+/** The commit of that version's tag when it was dispatched (ADR 0143); the report must be about it. */
+export const METADATA_QUALITY_ATTEMPT_COMMIT_PATH = "$.metadata_quality_attempt_commit";
+
+/**
+ * When the last attempt was made, whatever came of it (a dispatch, or a deferral because GitHub could
+ * not give the tag's commit). The catalog run orders on it, never-attempted first, and the backoff
+ * reads it.
+ */
+export const METADATA_QUALITY_ATTEMPTED_AT_PATH = "$.metadata_quality_attempted_at";
+
+/** When the run claimed the attempt; one claim per attempt. Cleared by the next dispatch. */
+export const METADATA_QUALITY_CLAIMED_AT_PATH = "$.metadata_quality_claimed_at";
+
+/**
+ * Consecutive attempts that stored no record (an error word, a refused dispatch, or a pending attempt
+ * the next dispatch found unreported), removed when a record is stored. It lengthens the backoff.
+ */
+export const METADATA_QUALITY_FAILURES_PATH = "$.metadata_quality_failures";
+
+/** The word of the last attempt that stored nothing (`dispatch_failed`, a job's error word, ...). */
+export const METADATA_QUALITY_ERROR_PATH = "$.metadata_quality_error";
+
+/** The UTC date (`YYYY-MM-DD`) of the last dispatch: the daily cap counts the datasets dispatched today. */
+export const METADATA_QUALITY_DAY_PATH = "$.metadata_quality_day";
