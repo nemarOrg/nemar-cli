@@ -91,6 +91,7 @@ import {
   rememberManifestAnswer,
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
+import { readQualityExtensions } from "../services/quality-records";
 import {
   type PresignedUrlOptions,
   generatePresignedGetUrl,
@@ -1909,6 +1910,17 @@ async function metadataJsonHandler(
     } catch (err) {
       console.warn(
         `[data] metadata.json: pipeline documents unavailable dataset=${datasetId} class=${err instanceof Error ? err.name : typeof err}`,
+      );
+    }
+    // The quality records (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2): the selected
+    // `metadataQuality` document, behind the same gate and the same anonymous rule, in its own guard
+    // so a failed read leaves it out and the rest of the document stands. The page bundle serves the
+    // same read (`readQualityExtensions`).
+    try {
+      Object.assign(payload.extensions, await readQualityExtensions(env.DB, datasetId));
+    } catch (err) {
+      console.warn(
+        `[data] metadata.json: quality records unavailable dataset=${datasetId} class=${err instanceof Error ? err.name : typeof err}`,
       );
     }
   }

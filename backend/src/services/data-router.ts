@@ -909,6 +909,15 @@ export interface NeuroschemaDataset {
      * current public derivative.
      */
     dataQuality?: { level: "dataset"; recipes: Record<string, unknown> };
+    /**
+     * neuroschema `metadataQuality`, dataset level (ADR 0146 decisions 11 and 12): the stored record a
+     * page shows, the newest checker's of the current version, else of the newest earlier one, as
+     * `services/quality-records.ts` selects it. No `stale` member: a reader derives it from the
+     * record's provenance.
+     */
+    metadataQuality?: unknown;
+    /** neuroschema `conformance` (ADR 0146 decision 11), selected the same way (written from phase 1a.3). */
+    conformance?: unknown;
   };
 }
 
