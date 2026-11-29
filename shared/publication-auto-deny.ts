@@ -30,6 +30,13 @@
  * the platform found no `License` field; a missing LICENSE file beside a License field is not "no
  * license". README codes are said only of the README and only where the evidence supports them
  * ({@link eligibleCodeOfFinding}). `steering_attempt` is eligible only from a blocker finding.
+ *
+ * **Documents that disagree** (the owner's ruling of 2026-11-28, ADR 0139 as amended that day).
+ * `changes_inconsistent` and `readme_mismatch` deny under the same rules as every other code, and
+ * each only about the document its sentence names: `changes_inconsistent` about CHANGES,
+ * `readme_mismatch` about the README and only when the structure was read in full
+ * ({@link structureReadInFull}). The mail asks the depositor to update the document and request
+ * again.
  */
 
 import {
@@ -41,6 +48,7 @@ import {
 import { isOneOf } from "./pr-review.js";
 import {
   type Answer,
+  MAX_SUMMARY_VALUES,
   type PublicationFindingCode,
   type PublicationReviewReport,
   QUESTIONS,
@@ -69,7 +77,11 @@ export function autoDenyModeOf(raw: unknown): AutoDenyMode {
   return isOneOf(AUTO_DENY_MODES, raw) ? raw : "off";
 }
 
-/** The daily cap when `PUBLICATION_AUTO_DENY_DAILY_CAP` is unset or not a count. */
+/**
+ * The cap when `PUBLICATION_AUTO_DENY_DAILY_CAP` is unset or not a count. Despite the variable's
+ * name, the cap counts the previous 24 hours, a rolling window, not a UTC day (ADR 0139, as
+ * corrected on 2026-11-28).
+ */
 export const AUTO_DENY_DEFAULT_DAILY_CAP = 25;
 
 /** The largest cap the Worker accepts; a larger value is read as the default. */
@@ -116,6 +128,8 @@ export const AUTO_DENY_FINDING_CODES = [
   "license_missing",
   "license_inconsistent",
   "name_not_descriptive",
+  "changes_inconsistent",
+  "readme_mismatch",
 ] as const satisfies readonly PublicationFindingCode[];
 export type AutoDenyFindingCode = (typeof AUTO_DENY_FINDING_CODES)[number];
 
@@ -230,6 +244,25 @@ export function nameFromUpstream(report: PublicationReviewReport): boolean {
   return report.evidence.name_upstream === "matches";
 }
 
+/**
+ * The platform read the dataset's structure in full, so a README that disagrees with it disagrees
+ * with the files (the lead's call of 2026-11-28, ADR 0139 as amended that day): there are data
+ * sidecars and every one was read (`sidecars_read` equals `sidecars_total`, which is not 0), neither list of distinct values reached its
+ * cap of {@link MAX_SUMMARY_VALUES} (a full list may have been cut), and the README was sent whole.
+ * Otherwise the counts are a sample, and a person decides a `readme_mismatch`.
+ */
+export function structureReadInFull(report: PublicationReviewReport): boolean {
+  const e = report.evidence;
+  const s = e.summary;
+  return (
+    s.sidecars_total > 0 &&
+    s.sidecars_read === s.sidecars_total &&
+    s.sampling_rates_hz.length < MAX_SUMMARY_VALUES &&
+    s.channel_counts.length < MAX_SUMMARY_VALUES &&
+    e.documents.readme === "sent"
+  );
+}
+
 /** What the eligibility reads besides the report: the platform's other facts about the request. */
 export interface EligibilityContext {
   /** {@link EligibilityInput.nameFollowsASource}; absent or null protects the Name. */
@@ -243,7 +276,10 @@ export interface EligibilityContext {
  * `description_incomplete` finding about the README only when the evidence records no README
  * (`documents.readme` is `absent`), named as `readme_missing_or_stub`, since the platform has no
  * fact for a README that exists but says too little; about `dataset_description.json` it is itself;
- * about any other document, or none, it is not eligible.
+ * about any other document, or none, it is not eligible. A `changes_inconsistent` finding is eligible
+ * only about CHANGES, and a `readme_mismatch` finding only about the README and only while the
+ * platform read the structure in full ({@link structureReadInFull}): the mail names that document
+ * and what NEMAR counted, and would misdirect the depositor otherwise.
  */
 export function eligibleCodeOfFinding(
   f: PublicationReviewReport["findings"][number],
@@ -252,6 +288,10 @@ export function eligibleCodeOfFinding(
   if (!isOneOf(AUTO_DENY_FINDING_CODES, f.code)) return null;
   if (f.code === "readme_missing_or_stub") {
     return f.document === "readme" || f.document === null ? f.code : null;
+  }
+  if (f.code === "changes_inconsistent") return f.document === "changes" ? f.code : null;
+  if (f.code === "readme_mismatch") {
+    return f.document === "readme" && structureReadInFull(report) ? f.code : null;
   }
   if (f.code !== "description_incomplete") return f.code;
   if (f.document === "dataset_description") return "description_incomplete";
@@ -442,15 +482,100 @@ export const DIGEST_STATES = [
 ] as const satisfies readonly AutoDenyState[];
 
 /**
- * The states the daily cap counts: a denial, one that would have been one, and a denial an
- * administrator restored since (its place under the day's cap was taken, and a restore does not give
- * it back, so restoring cannot buy a further denial the same day).
+ * The states the cap counts over the previous 24 hours: a denial, one that would have been one, and
+ * a denial an administrator restored since (its place under the cap was taken, and a restore does
+ * not give it back, so restoring cannot buy a further denial inside the window).
  */
 export const CAPPED_STATES = [
   "denied",
   "would_deny",
   "restored",
 ] as const satisfies readonly AutoDenyState[];
+
+// ---------------------------------------------------------------------------------------------
+// The resume of a capped request (ADR 0139, as amended by the owner on 2026-11-28)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The most capped requests one cron tick denies, whatever room the window has, so the depositors'
+ * mail is paced: at most this many every 30 minutes.
+ */
+export const AUTO_DENY_RESUME_BATCH = 10;
+
+/**
+ * The oldest a capped row may be and still be resumed, in hours since it was capped. An older row
+ * ends `expired`, so switching the mode back to `on` never denies requests capped long ago.
+ */
+export const AUTO_DENY_RESUME_MAX_HOURS = 72;
+
+/** The modes a `capped` row records it was capped in (migration 0167, `auto_deny_capped_mode`). */
+export const AUTO_DENY_CAPPED_MODES = ["shadow", "on"] as const;
+
+/**
+ * Why a capped request was not denied when the window had room, one closed word each (migration
+ * 0167, `auto_deny_resume_why`): recorded with `not_eligible`, and a person decides.
+ */
+export const AUTO_DENY_RESUME_WHY = [
+  "administrator_decided",
+  "not_requested",
+  "not_current",
+  "anonymous",
+  "earlier_auto_denials",
+  "review_changed",
+  "rules_changed",
+  "decided",
+  "head_moved",
+  "expired",
+] as const;
+export type AutoDenyResumeWhy = (typeof AUTO_DENY_RESUME_WHY)[number];
+
+/** What each word says, finishing "When the limit had room, ...". A `Record`, so a word without one fails the build. */
+export const AUTO_DENY_RESUME_WHY_COPY: Record<AutoDenyResumeWhy, string> = {
+  head_moved:
+    "the dataset repository's main branch was no longer the reviewed commit, so the review is about content that has since changed",
+  expired: `the request had waited more than ${AUTO_DENY_RESUME_MAX_HOURS} hours, and a request that old is never denied automatically`,
+  administrator_decided:
+    "an administrator had recorded a decision over the review (an approval over its fail)",
+  not_requested:
+    "the request was no longer waiting for its decision (it was approved, denied, withdrawn or moved)",
+  not_current:
+    "the review was no longer the one in force (another commit was screened, or the review was run again)",
+  anonymous: "the request asked for an anonymous release",
+  earlier_auto_denials: "the dataset had two earlier automatic denials",
+  review_changed:
+    "the confirming review on record no longer matched the review it confirmed (its input digest or its result)",
+  rules_changed: "the agreed reasons were no longer all eligible under the current rules",
+  decided: "an administrator had acted on the request (it was denied and then restored)",
+};
+
+/**
+ * The resume's word for each reason the re-check found a capped row ineligible. A `Record` over
+ * {@link IneligibleWhy}, so a reason without a word fails the build. The words that say the request
+ * changed keep their own word; the ones about the reports (unreadable, no longer a fail, no eligible
+ * reason) mean the rules changed since the agreement. `anonymous` is kept for completeness: the
+ * review in force is keyed by the release kind, so a request that turns anonymous reads
+ * `not_current` first.
+ */
+export const RESUME_WHY_OF_INELIGIBLE: Readonly<Record<IneligibleWhy, AutoDenyResumeWhy>> = {
+  not_reported: "rules_changed",
+  unreadable: "rules_changed",
+  not_fail: "rules_changed",
+  no_eligible_reason: "rules_changed",
+  not_current: "not_current",
+  not_requested: "not_requested",
+  anonymous: "anonymous",
+  earlier_auto_denials: "earlier_auto_denials",
+};
+
+/** The statement of a capped request that was not denied when the limit had room. */
+export function autoDenyResumeWhyStatement(why: AutoDenyResumeWhy): string {
+  return `Not denied automatically: a confirming run agreed and the request waited for the automatic-denial limit, but when the limit had room ${AUTO_DENY_RESUME_WHY_COPY[why]}.`;
+}
+
+/** The stored word read back: null for NULL and for anything that is not one of the words. */
+export function autoDenyResumeWhyOf(raw: unknown): AutoDenyResumeWhy | null {
+  return isOneOf(AUTO_DENY_RESUME_WHY, raw) ? raw : null;
+}
 
 /** What became of a denial mail (migration 0153, `denial_mail_state`). */
 export const DENIAL_MAIL_STATES = ["sent", "failed", "fenced"] as const;
@@ -474,7 +599,9 @@ export interface AutoDenyCopy {
   anchor: string;
 }
 
-const anchor = (slug: string) => `${AUTO_DENY_DOCS_URL}#automatic-denial-${slug}`;
+function anchor(slug: string): string {
+  return `${AUTO_DENY_DOCS_URL}#automatic-denial-${slug}`;
+}
 
 const READ_README = "The README at the requested commit, after the platform's pre-send check.";
 const READ_DESCRIPTION =
@@ -511,9 +638,9 @@ export const AUTO_DENY_CODE_COPY: Record<AutoDenyCode, AutoDenyCopy> = {
   },
   license_missing: {
     statement: "The dataset has no license.",
-    read: `${READ_DESCRIPTION} The LICENSE file too.`,
+    read: READ_DESCRIPTION,
     remedy:
-      "Set License in dataset_description.json, and add a LICENSE file with the same license.",
+      "Set License in dataset_description.json. A LICENSE file is optional: NEMAR adds one with the license's official text at publication.",
     anchor: anchor("license-missing"),
   },
   license_inconsistent: {
@@ -529,6 +656,22 @@ export const AUTO_DENY_CODE_COPY: Record<AutoDenyCode, AutoDenyCopy> = {
     remedy:
       "Give the dataset a Name that says what it holds, for example the task, the modality and the population.",
     anchor: anchor("name-not-descriptive"),
+  },
+  changes_inconsistent: {
+    statement:
+      "The version history in CHANGES disagrees with this release or with the dataset's other documents.",
+    read: "CHANGES at the requested commit, with dataset_description.json and the README.",
+    remedy:
+      "Please update CHANGES so its history describes this dataset and this release, and request publication again.",
+    anchor: anchor("changes-inconsistent"),
+  },
+  readme_mismatch: {
+    statement:
+      "The README disagrees with what NEMAR counted from the dataset's files (participants, sessions, recordings, data types, formats, channel counts or sampling rates).",
+    read: `${READ_README} The dataset's structure as NEMAR counted it, with every data sidecar read.`,
+    remedy:
+      "Please update the README so it matches the files in the dataset, and request publication again.",
+    anchor: anchor("readme-mismatch"),
   },
   name_differs_from_upstream: {
     statement: "The dataset's Name is not the title of the upstream dataset it was derived from.",
@@ -572,9 +715,8 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
     anchor: anchor("denied"),
   },
   capped: {
-    statement:
-      "Recommended: deny. A confirming run agreed that this request fails, but today's automatic-denial cap was reached, so a person decides.",
-    read: "Both reviews' reasons, their input digests and the count of today's automatic denials.",
+    statement: cappedStatement(null, null),
+    read: "Both reviews' reasons, their input digests and the count of automatic denials in the previous 24 hours.",
     remedy: "Deny the request with the reasons below, or approve it over them.",
     anchor: anchor("capped"),
   },
@@ -616,11 +758,51 @@ export const AUTO_DENY_STATE_COPY: Record<AutoDenyState, AutoDenyCopy> = {
   },
 };
 
-/** The administrators' line for a state, or null when the state says nothing (`none`). */
-export function autoDenyStateLine(state: AutoDenyState): string | null {
+/**
+ * The capped statement. The limit counts the previous 24 hours, a rolling window. A row capped in
+ * `on` is checked again by the next cron tick that finds room, and denied only if the re-check
+ * still holds, so the copy promises the check, never the denial. A row capped in `shadow`, or
+ * before migration 0167 recorded the mode (null), is never resumed, so a person decides it. `cap`
+ * is the limit the Worker reads now; null leaves "(N in 24 hours)" out.
+ */
+function cappedStatement(cap: number | null, cappedMode: string | null): string {
+  const limit =
+    cap === null ? "The automatic-denial limit" : `The automatic-denial limit (${cap} in 24 hours)`;
+  const then =
+    cappedMode === "on" ? "NEMAR checks it again when the limit has room" : "a person decides";
+  return `Recommended: deny. ${limit} was reached. This request is still pending; ${then}.`;
+}
+
+/** What a state's line reads beside the state, all as the Worker has them now. */
+export interface AutoDenyStateContext {
+  /** `PUBLICATION_AUTO_DENY_DAILY_CAP` as the Worker reads it now; null leaves the number out. */
+  cap: number | null;
+  /** The row's `auto_deny_resume_why` read back (migration 0167); null for none. */
+  resumeWhy?: AutoDenyResumeWhy | null;
+  /** The row's `auto_deny_capped_mode` as stored (migration 0167); null for none. */
+  cappedMode?: string | null;
+}
+
+/**
+ * A state's statement as every surface says it: the copy table's, with the limit's number in the
+ * capped one and what follows by the mode it was capped in, and why for a capped row the resume
+ * ended.
+ */
+export function autoDenyStateStatement(state: AutoDenyState, ctx: AutoDenyStateContext): string {
+  if (state === "capped") return cappedStatement(ctx.cap, ctx.cappedMode ?? null);
+  const why = ctx.resumeWhy ?? null;
+  if (state === "not_eligible" && why !== null) return autoDenyResumeWhyStatement(why);
+  return AUTO_DENY_STATE_COPY[state].statement;
+}
+
+/**
+ * The administrators' line for a state, or null when the state says nothing (`none`). A row the
+ * resume marked `not_eligible` says why ({@link autoDenyResumeWhyStatement}).
+ */
+export function autoDenyStateLine(state: AutoDenyState, ctx: AutoDenyStateContext): string | null {
   if (state === "none") return null;
   const c = AUTO_DENY_STATE_COPY[state];
-  return `${c.statement} ${c.remedy} (${c.anchor})`;
+  return `${autoDenyStateStatement(state, ctx)} ${c.remedy} (${c.anchor})`;
 }
 
 /** The docs anchors this file links to; the docs page creates exactly these. */
@@ -701,7 +883,7 @@ export const AUTO_DENY_DIGEST_INTRO =
 export const DIGEST_STATE_HEADING: Record<(typeof DIGEST_STATES)[number], string> = {
   denied: "Denied",
   would_deny: "Would deny (shadow mode)",
-  capped: "Recommended: deny (cap reached)",
+  capped: "Recommended: deny (24-hour limit reached)",
   disagreed: "Automated review disagreed",
   confirm_failed: "Confirming run did not finish",
   no_service_account: "Service account missing; nothing was denied",
@@ -719,8 +901,14 @@ export function digestMoreNotShown(n: number): string {
 }
 
 export function autoDenyDigestMode(mode: AutoDenyMode, cap: number): string {
-  return `Mode: ${mode}. Daily cap: ${cap}.`;
+  return `Mode: ${mode}. Limit: ${cap} automatic denials in any 24 hours.`;
 }
+
+/** The digest's section of capped requests the resume did not deny, so a person decides. */
+export const DIGEST_NOT_RESUMED_HEADING = "Waited for the limit, not denied; a person decides";
+
+export const DIGEST_NOT_RESUMED_INTRO =
+  "These requests were capped, and when the limit had room the re-check found they could no longer be denied automatically. Each line says why.";
 
 export const AUTO_DENY_DIGEST_RESTORE =
   "An administrator can reverse a denial: nemar admin dataset publish restore <dataset>.";

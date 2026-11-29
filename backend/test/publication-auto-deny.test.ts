@@ -13,7 +13,13 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { AUTO_DENY_STATE_COPY, CONFIRMING_MODEL } from "../../shared/publication-auto-deny";
+import {
+  AUTO_DENY_CODE_COPY,
+  AUTO_DENY_RESUME_BATCH,
+  AUTO_DENY_RESUME_MAX_HOURS,
+  AUTO_DENY_STATE_COPY,
+  CONFIRMING_MODEL,
+} from "../../shared/publication-auto-deny";
 import {
   PLATFORM_DAILY_CAP,
   PUBLICATION_PROMPT_VERSION,
@@ -21,10 +27,18 @@ import {
 } from "../../shared/publication-review";
 import { AUTO_DENY_AUDIT_ACTION } from "../../shared/resubmission-note";
 import { notifyAdminsOfScreen } from "../src/services/identifier-screen";
-import { autoDenyStep, sendAutoDenyDigest } from "../src/services/publication-auto-deny";
+import {
+  RESUME_MAX_UNVERIFIED_IN_A_ROW,
+  autoDenyStep,
+  claimSql,
+  resumeCappedDenials,
+  sendAutoDenyDigest,
+} from "../src/services/publication-auto-deny";
 import { sweepPublicationReviews } from "../src/services/publication-review";
+import { RECORD_OVERRIDE_SQL } from "../src/services/publication-review-gate";
 import type { Bindings } from "../src/types/bindings";
 import { realD1 } from "./helpers/d1";
+import { mainRefAnswer } from "./helpers/identifier-screen";
 import {
   NOTE_SENTINEL,
   SCREENED_HEAD,
@@ -440,6 +454,148 @@ describe("disagreement goes to the administrators", () => {
       });
     });
   }
+
+  test("the administrator's card shows what each run found, and the depositor's mail shows neither", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+    await withFakeResend(async (calls) => {
+      // Both runs fail, on different documents: the first on CHANGES, the confirming on the README.
+      const { firstId } = await firstRun({
+        blockers: ["changes_inconsistent"],
+        document: "changes",
+      });
+      const confirmId = await confirmRun(firstId, {
+        outcome: "reported",
+        report: confirmingBody({ blockers: ["readme_missing_or_stub", "provenance_unclear"] }),
+      });
+      expect(h.review(firstId).auto_deny_state).toBe("disagreed");
+      const res = await h.app.request(
+        `/admin/publish/${PROD_DATASET}/review`,
+        { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const auto = (JSON.parse(text) as { decision_card: { auto_deny: Record<string, unknown> } })
+        .decision_card.auto_deny;
+      expect(auto).toMatchObject({
+        state: "disagreed",
+        first_verdict: "fail",
+        first_eligible_codes: ["changes_inconsistent"],
+        first_finding_codes: [
+          { code: "changes_inconsistent", question: "complete_and_honest", document: "changes" },
+        ],
+        confirm: {
+          review_id: confirmId,
+          state: "reported",
+          verdict: "fail",
+          questions: { complete_and_honest: "fail", name_adequate: "pass" },
+          eligible_codes: ["readme_missing_or_stub"],
+          finding_codes: [
+            { code: "readme_missing_or_stub", question: "complete_and_honest", document: "readme" },
+            { code: "provenance_unclear", question: "complete_and_honest", document: "readme" },
+          ],
+        },
+      });
+      // No note of either run is in the automatic denial; the mail said nothing of the runs.
+      expect(JSON.stringify(auto)).not.toContain(NOTE_SENTINEL);
+      expect(depositorMails(calls)).toHaveLength(0);
+      for (const mail of adminMails(calls)) {
+        expect(textOf(mail.html ?? "")).not.toContain("changes_inconsistent");
+      }
+    });
+  });
+
+  test("the card reads the name context from the first run's served snapshot, as the denial does", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+    const snapshot = (titles: string[], complete: boolean) =>
+      JSON.stringify({
+        v: 1,
+        enrichment: null,
+        enrichment_source: null,
+        dataset_description: { name: "Resting EEG in sixty adults", license: null, authors: [] },
+        lineage: {
+          outcome: "no_upstream_declared",
+          credited: false,
+          resolved_at: "2026-11-27 12:00:00",
+          declared_licenses: [],
+          source_titles: titles,
+          source_titles_complete: complete,
+        },
+      });
+    await withFakeResend(async () => {
+      const { requestId, userId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+      const firstId = seedPublicationReview(h.db, {
+        requestId,
+        datasetId: PROD_DATASET,
+        state: "dispatched",
+        claimed: true,
+      });
+      // The Name follows no declared source's title: the name finding may deny.
+      h.db.run(
+        "UPDATE publication_reviews SET served_metadata = ?, inputs_served_at = datetime('now') WHERE id = ?",
+        [snapshot(["An Unrelated Upstream Paper Title"], true), firstId],
+      );
+      const body = reportBody({
+        blockers: ["name_not_descriptive"],
+        document: "dataset_description",
+      });
+      const questions = body.questions as Record<string, string>;
+      questions.name_adequate = "fail";
+      questions.complete_and_honest = "pass";
+      (body.findings as Array<Record<string, unknown>>)[0].question = "name_adequate";
+      const posted = await h.result(firstId, { outcome: "reported", report: body });
+      expect(posted.status).toBe(200);
+      await confirmRun(firstId, { outcome: "reported", report: confirmingBody({ blockers: [] }) });
+      expect(h.review(firstId).auto_deny_state).toBe("disagreed");
+      expect(userId).toBeGreaterThan(0);
+
+      const eligible = async () => {
+        const res = await h.app.request(
+          `/admin/publish/${PROD_DATASET}/review`,
+          { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+          h.env(),
+        );
+        expect(res.status).toBe(200);
+        const card = (await res.json()) as {
+          decision_card: { auto_deny: { first_eligible_codes: string[] } };
+        };
+        return card.decision_card.auto_deny.first_eligible_codes;
+      };
+      const setSnapshot = (value: string | null) =>
+        h.db.run(
+          "UPDATE publication_reviews SET served_metadata = ?, inputs_served_at = datetime('now') WHERE id = ?",
+          [value, firstId],
+        );
+
+      expect(await eligible()).toEqual(["name_not_descriptive"]);
+      // The Name equals a declared source's title, so it follows it: protected.
+      setSnapshot(snapshot(["Resting EEG in sixty adults"], true));
+      expect(await eligible()).toEqual([]);
+      // A declared source's title not kept whole, and no snapshot at all: not knowing protects it.
+      setSnapshot(snapshot([], false));
+      expect(await eligible()).toEqual([]);
+      setSnapshot(null);
+      expect(await eligible()).toEqual([]);
+    });
+  });
+
+  test("a first run the automatic denial has not acted on has no confirming run on its card", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "off" };
+    await withFakeResend(async () => {
+      await firstRun();
+      const res = await h.app.request(
+        `/admin/publish/${PROD_DATASET}/review`,
+        { headers: { Authorization: "Bearer autodeny-admin-key-0123456789abcdef01" } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { decision_card: { auto_deny: unknown } };
+      expect(body.decision_card.auto_deny).toBeNull();
+    });
+  });
 
   test("a confirming run that errors is confirm_failed, its own state with its own line, never a deny", async () => {
     await accounts();
@@ -1676,5 +1832,799 @@ describe("the digest's robustness", () => {
         "Service account missing; nothing was denied (1)",
       );
     });
+  });
+});
+
+describe("the resume of a capped request (ADR 0139, amended by the owner on 2026-11-28)", () => {
+  const ADMIN_KEY = "Bearer autodeny-admin-key-0123456789abcdef01";
+
+  /** An agreed fail capped in `on` (a limit of 0), through the real routes. */
+  async function cappedRun(datasetId = PROD_DATASET, body: BodyOptions = {}): Promise<FirstRun> {
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
+    let run: FirstRun | null = null;
+    await withFakeResend(async () => {
+      run = await firstRun({ datasetId, ...body });
+      await confirmRun((run as FirstRun).firstId, confirmingBody(body), { datasetId });
+    });
+    const r = run as unknown as FirstRun;
+    expect(h.review(r.firstId)).toMatchObject({
+      auto_deny_state: "capped",
+      auto_deny_capped_mode: "on",
+      auto_deny_codes: (body.blockers ?? ["readme_missing_or_stub"]).join(","),
+    });
+    return r;
+  }
+
+  /** The limit the resume reads from now on. */
+  function limit(cap: string, mode = "on"): void {
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: mode, PUBLICATION_AUTO_DENY_DAILY_CAP: cap };
+  }
+
+  /** A denial counted by the window, recorded `offset` from now (SQLite's modifier). */
+  function seedCounted(offset: string): number {
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: "nm000499" });
+    h.db.run(
+      `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous, requested_by,
+                                        state, detail, decided_at, auto_deny_state, auto_deny_at)
+       VALUES (?, 'nm000499', ?, 0, 1, 'errored', 'workflow_failed', datetime('now'),
+               'denied', datetime('now', '-1 day', ?))`,
+      [requestId, "c".repeat(40), offset],
+    );
+    return Number((h.db.query("SELECT last_insert_rowid() AS id").get() as { id: number }).id);
+  }
+
+  function notResumed(run: FirstRun, why: string, status = "requested"): void {
+    expect(h.review(run.firstId)).toMatchObject({
+      auto_deny_state: "not_eligible",
+      auto_deny_resume_why: why,
+    });
+    expect(h.requestRow(run.requestId)).toMatchObject({ status, auto_denied: 0 });
+  }
+
+  test("the 24-hour window, not a UTC day: a capped request is denied when a counted denial leaves the window, not before", async () => {
+    await accounts();
+    const run = await cappedRun();
+    const confirmId = Number(confirmOf(run.firstId)?.id);
+    limit("1");
+    const counted = seedCounted("+1 minute");
+    await withFakeResend(async (calls) => {
+      // The counted denial is 23 hours 59 minutes old: no room, nothing read.
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ room: 0, read: 0, denied: 0 });
+      expect(h.review(run.firstId).auto_deny_state).toBe("capped");
+      expect(depositorMails(calls)).toHaveLength(0);
+
+      // A minute past 24 hours it has left the window, whatever the UTC day.
+      h.db.run(
+        "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 day', '-1 minute') WHERE id = ?",
+        [counted],
+      );
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ room: 1, read: 1, denied: 1 });
+      // Denied exactly as a confirmed agreement is: as nemarAdmin, the stored reasons, the audit
+      // row, the depositor's mail.
+      expect(h.requestRow(run.requestId)).toMatchObject({
+        status: "denied",
+        auto_denied: 1,
+        denied_by: serviceId,
+        denied_reason: "question_failed",
+      });
+      expect(h.review(run.firstId)).toMatchObject({
+        auto_deny_state: "denied",
+        auto_deny_codes: "readme_missing_or_stub",
+        auto_deny_resume_why: null,
+        denial_mail_state: "sent",
+      });
+      const audit = auditRows(AUTO_DENY_AUDIT_ACTION);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ user_id: serviceId, resource_id: PROD_DATASET });
+      expect(JSON.parse(String(audit[0]?.details))).toMatchObject({
+        request_id: run.requestId,
+        review_ids: [run.firstId, confirmId],
+        head: SCREENED_HEAD,
+        input_digest: DIGEST,
+        codes: ["readme_missing_or_stub"],
+        reasons: ["question_failed"],
+      });
+      const mail = depositorMails(calls);
+      expect(mail).toHaveLength(1);
+      expect(textOf(mail[0]?.html ?? "")).toContain(
+        AUTO_DENY_CODE_COPY.readme_missing_or_stub.statement,
+      );
+      // The resumed denial takes the window's place: the next tick has no room.
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ room: 0, denied: 0 });
+    });
+  });
+
+  test("a stale request, review or head is never denied: each ends not_eligible with why, and the digest says so", async () => {
+    await accounts();
+    const approved = await cappedRun("nm000481");
+    const moved = await cappedRun("nm000482");
+    const digest = await cappedRun("nm000483");
+    const rules = await cappedRun("nm000484");
+    const again = await cappedRun("nm000485");
+    // Approved since; re-screened to another commit; the confirming row's digest is not the first
+    // run's; the stored codes are not among the reports' agreement under today's rules; the review
+    // was superseded by another in force.
+    h.db.run("UPDATE publication_requests SET status = 'published' WHERE id = ?", [
+      approved.requestId,
+    ]);
+    h.db.run(
+      `UPDATE publication_requests
+          SET identifier_screen_report = json_set(identifier_screen_report, '$.head', ?)
+        WHERE id = ?`,
+      ["f".repeat(40), moved.requestId],
+    );
+    h.db.run("UPDATE publication_reviews SET input_digest = ? WHERE confirm_of = ?", [
+      "cd".repeat(32),
+      digest.firstId,
+    ]);
+    h.db.run("UPDATE publication_reviews SET auto_deny_codes = 'steering_attempt' WHERE id = ?", [
+      rules.firstId,
+    ]);
+    h.db.run(
+      "UPDATE publication_reviews SET superseded_at = datetime('now'), superseded_by = id WHERE id = ?",
+      [again.firstId],
+    );
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ read: 5, denied: 0, ended: 5 });
+      expect(depositorMails(calls, "nm000481")).toHaveLength(0);
+    });
+    notResumed(approved, "not_requested", "published");
+    notResumed(moved, "not_current");
+    notResumed(digest, "review_changed");
+    notResumed(rules, "rules_changed");
+    notResumed(again, "not_current");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+
+    h.db.run(
+      "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 minute') WHERE auto_deny_at IS NOT NULL",
+    );
+    await withFakeResend(async (calls) => {
+      await sendAutoDenyDigest(h.env());
+      const text = textOf(sendsTo(calls, ADMIN_EMAIL)[0]?.html ?? "");
+      expect(text).toContain("Waited for the limit, not denied; a person decides (5)");
+      expect(text).toContain(`nm000482 request ${moved.requestId}: the review was no longer`);
+    });
+  });
+
+  test("an administrator acting first wins: denied by a person and restored, it is never resumed into a denial", async () => {
+    await accounts();
+    const run = await cappedRun();
+    const deny = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/deny`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: ADMIN_KEY },
+        body: JSON.stringify({ reason: "Please fix the README." }),
+      },
+      h.env(),
+    );
+    expect(deny.status).toBe(200);
+    const restore = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/restore`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: ADMIN_KEY },
+        body: "{}",
+      },
+      h.env(),
+    );
+    expect(restore.status).toBe(200);
+    expect(h.requestRow(run.requestId).status).toBe("requested");
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ read: 0, denied: 0 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    notResumed(run, "decided");
+
+    // An administrator's approval in flight, or a denial, before the tick: not_requested.
+    const other = await cappedRun("nm000481");
+    h.db.run(
+      "UPDATE publication_requests SET approval_dispatched_at = datetime('now') WHERE id = ?",
+      [other.requestId],
+    );
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+    });
+    notResumed(other, "not_requested");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("shadow mode resumes nothing, and a row capped in shadow is never resumed in on; neither does the dev Worker", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100", "shadow");
+    expect(await resumeCappedDenials(h.env())).toMatchObject({ skipped: true, denied: 0 });
+    limit("100", "off");
+    expect(await resumeCappedDenials(h.env())).toMatchObject({ skipped: true });
+    limit("100");
+    expect(await resumeCappedDenials(h.env({ ENVIRONMENT: "development" }))).toMatchObject({
+      skipped: true,
+    });
+    expect(h.review(run.firstId).auto_deny_state).toBe("capped");
+    expect(h.requestRow(run.requestId).status).toBe("requested");
+
+    // Capped in shadow (a limit of 0), then the mode is on: still a person's.
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "shadow", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
+    let shadowed: FirstRun | null = null;
+    await withFakeResend(async () => {
+      shadowed = await firstRun({ datasetId: "nm000481" });
+      await confirmRun((shadowed as FirstRun).firstId, confirmingBody(), {
+        datasetId: "nm000481",
+      });
+    });
+    const s = shadowed as unknown as FirstRun;
+    expect(h.review(s.firstId)).toMatchObject({
+      auto_deny_state: "capped",
+      auto_deny_capped_mode: "shadow",
+    });
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ read: 1, denied: 1 });
+    });
+    expect(h.review(s.firstId).auto_deny_state).toBe("capped");
+    expect(h.requestRow(s.requestId).status).toBe("requested");
+    expect(h.review(run.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test("concurrent ticks deny a row once, and never past the window's room", async () => {
+    await accounts();
+    const a = await cappedRun("nm000481");
+    const b = await cappedRun("nm000482");
+    limit("1");
+    await withFakeResend(async (calls) => {
+      const results = await Promise.all([
+        resumeCappedDenials(h.env()),
+        resumeCappedDenials(h.env()),
+        resumeCappedDenials(h.env()),
+      ]);
+      expect(results.reduce((n, r) => n + r.denied, 0)).toBe(1);
+      const states = [h.review(a.firstId).auto_deny_state, h.review(b.firstId).auto_deny_state];
+      expect(states.sort()).toEqual(["capped", "denied"]);
+      expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(1);
+      expect(
+        depositorMails(calls, "nm000481").length + depositorMails(calls, "nm000482").length,
+      ).toBe(1);
+    });
+    limit("100");
+    await withFakeResend(async (calls) => {
+      const results = await Promise.all([
+        resumeCappedDenials(h.env()),
+        resumeCappedDenials(h.env()),
+      ]);
+      expect(results.reduce((n, r) => n + r.denied, 0)).toBe(1);
+      expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(2);
+      expect(
+        depositorMails(calls, "nm000481").length + depositorMails(calls, "nm000482").length,
+      ).toBe(1);
+    });
+    expect(h.review(a.firstId).auto_deny_state).toBe("denied");
+    expect(h.review(b.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test("one tick denies at most the batch, oldest first; the next tick takes the rest", async () => {
+    await accounts();
+    const runs: FirstRun[] = [];
+    for (let i = 0; i < AUTO_DENY_RESUME_BATCH + 2; i++) {
+      runs.push(await cappedRun(`nm0005${String(i).padStart(2, "0")}`));
+    }
+    // Oldest first by when they were capped: the last two are made the oldest.
+    for (const [i, r] of runs.entries()) {
+      const minutes = i >= AUTO_DENY_RESUME_BATCH ? 100 + i : 50 - i;
+      h.db.run("UPDATE publication_reviews SET auto_deny_at = datetime('now', ?) WHERE id = ?", [
+        `-${minutes} minutes`,
+        r.firstId,
+      ]);
+    }
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        denied: AUTO_DENY_RESUME_BATCH,
+      });
+    });
+    const denied = runs.filter((r) => h.review(r.firstId).auto_deny_state === "denied");
+    expect(denied).toHaveLength(AUTO_DENY_RESUME_BATCH);
+    // The two oldest were taken; the newest of the rest waits.
+    expect(h.review(runs[AUTO_DENY_RESUME_BATCH]?.firstId ?? 0).auto_deny_state).toBe("denied");
+    expect(h.review(runs[AUTO_DENY_RESUME_BATCH - 1]?.firstId ?? 0).auto_deny_state).toBe("capped");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 2 });
+    });
+    expect(runs.every((r) => h.review(r.firstId).auto_deny_state === "denied")).toBe(true);
+  });
+
+  test("the copy: the administrators' mail, the card and the digest name the 24-hour limit and the resume", async () => {
+    await accounts();
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
+    await withFakeResend(async (calls) => {
+      const run = await firstRun();
+      await confirmRun(run.firstId, confirmingBody());
+      const text = textOf(adminMails(calls)[0]?.html ?? "");
+      expect(text).toContain(
+        "Recommended: deny. The automatic-denial limit (0 in 24 hours) was reached. This request is still pending; NEMAR checks it again when the limit has room.",
+      );
+      expect(text).not.toContain("today");
+    });
+    h.db.run(
+      "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 minute') WHERE auto_deny_at IS NOT NULL",
+    );
+    await withFakeResend(async (calls) => {
+      await sendAutoDenyDigest(h.env());
+      const text = textOf(sendsTo(calls, ADMIN_EMAIL)[0]?.html ?? "");
+      expect(text).toContain("Recommended: deny (24-hour limit reached) (1)");
+      expect(text).toContain("Mode: on. Limit: 0 automatic denials in any 24 hours.");
+    });
+  });
+
+  /** Record an administrator's override on a first run with the gate's own statement, as the gate read it. */
+  function recordOverride(firstId: number, adminId: number): number {
+    const r = h.review(firstId);
+    return h.db
+      .query(RECORD_OVERRIDE_SQL)
+      .run(
+        adminId,
+        JSON.stringify(["question_failed"]),
+        firstId,
+        Number(r.request_id),
+        String(r.head_sha),
+        Number(r.anonymous),
+        String(r.state),
+        String(r.created_at),
+        r.decided_at as string | null,
+        null,
+      ).changes;
+  }
+
+  function adminId(): number {
+    return Number(
+      (h.db.query("SELECT id FROM users WHERE username = 'autodenyadmin'").get() as { id: number })
+        .id,
+    );
+  }
+
+  test("an approval over the fail whose dispatch failed (override on record, request still waiting) is never denied", async () => {
+    await accounts();
+    const run = await cappedRun();
+    expect(recordOverride(run.firstId, adminId())).toBe(1);
+    expect(h.requestRow(run.requestId).status).toBe("requested");
+    limit("100");
+    // The re-check itself ends it: the deny's batch never runs.
+    let batched = false;
+    const watched = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (sqls.some((q) => q.includes("SET status = 'denied'"))) batched = true;
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(watched)).toMatchObject({ denied: 0, ended: 1 });
+      expect(await resumeCappedDenials(watched)).toMatchObject({ read: 0, denied: 0 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(batched).toBe(false);
+    notResumed(run, "administrator_decided");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("an override that lands between the re-check and the claim: the claim refuses it, and the wait ends", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100");
+    let landed = false;
+    const raced = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (!landed && sqls.some((q) => q.includes("SET status = 'denied'"))) {
+            landed = true;
+            expect(recordOverride(run.firstId, adminId())).toBe(1);
+          }
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(raced)).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(landed).toBe(true);
+    notResumed(run, "administrator_decided");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("the claim won, the write lost: the claim is taken back in the batch and the row ends not_requested", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100");
+    let landed = false;
+    const raced = {
+      ...h.env(),
+      DB: hookedD1(realD1(h.db), {
+        batch: (sqls) => {
+          if (!landed && sqls.some((q) => q.includes("SET status = 'denied'"))) {
+            landed = true;
+            h.db.run(
+              `UPDATE publication_requests SET status = 'approving', updated_at = datetime('now')
+                WHERE id = ?`,
+              [run.requestId],
+            );
+          }
+        },
+      }),
+    } as Bindings;
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(raced)).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(landed).toBe(true);
+    notResumed(run, "not_requested", "approving");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  test("a request that turns anonymous, and two earlier automatic denials, each end with their own word", async () => {
+    await accounts();
+    // A closed request of another dataset holds id 100, so the requests made next can have EARLIER ones.
+    const other = seedScreenedRequest(h.db, { datasetId: "nm000489" });
+    h.db.run("UPDATE publication_requests SET id = 100, status = 'published' WHERE id = ?", [
+      other.requestId,
+    ]);
+    const anon = await cappedRun("nm000481");
+    const earlier = await cappedRun("nm000482");
+    // The request asks for an anonymous release now. The review in force is keyed by the release
+    // kind, so the named review is no longer it (`RESUME_WHY_OF_INELIGIBLE` maps `anonymous` too,
+    // pinned by the unit test, but the key reads `not_current` first). The deny's own guard
+    // (`anonymous = 0`) would refuse it as well.
+    h.db.run("UPDATE publication_requests SET anonymous = 1 WHERE id = ?", [anon.requestId]);
+    for (const id of [10, 11]) {
+      h.db.run(
+        `INSERT INTO publication_requests (id, dataset_id, requested_by, status, auto_denied,
+                                            denied_at, requested_at)
+         VALUES (?, 'nm000482', ?, 'denied', 1, datetime('now', '-1 day'), datetime('now', '-2 days'))`,
+        [id, Number(h.requestRow(earlier.requestId).requested_by)],
+      );
+    }
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 2 });
+    });
+    notResumed(anon, "not_current");
+    notResumed(earlier, "earlier_auto_denials");
+  });
+
+  test("a confirming row that is gone, or no longer reported, is review_changed", async () => {
+    await accounts();
+    const gone = await cappedRun("nm000481");
+    const failed = await cappedRun("nm000482");
+    h.db.run("DELETE FROM publication_reviews WHERE confirm_of = ?", [gone.firstId]);
+    h.db.run(
+      `UPDATE publication_reviews
+          SET state = 'errored', detail = 'workflow_failed', verdict = NULL, report = NULL,
+              scanner_id = NULL, reader_versions = NULL, resolver_version = NULL, models = NULL,
+              prompt_version = NULL, input_digest = NULL, enrichment_source = NULL,
+              license_matcher = NULL
+        WHERE confirm_of = ?`,
+      [failed.firstId],
+    );
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 2 });
+    });
+    notResumed(gone, "review_changed");
+    notResumed(failed, "review_changed");
+  });
+
+  test("two claims of one capped row at the SQL level: the second changes nothing", async () => {
+    await accounts();
+    const run = await cappedRun();
+    const claim = h.db.query(claimSql("capped"));
+    expect(claim.run("denied", "readme_missing_or_stub", run.firstId, 100).changes).toBe(1);
+    expect(claim.run("denied", "readme_missing_or_stub", run.firstId, 100).changes).toBe(0);
+    expect(h.review(run.firstId).auto_deny_state).toBe("denied");
+    // And a claim never takes a row an administrator recorded an override on.
+    const other = await cappedRun("nm000481");
+    expect(recordOverride(other.firstId, adminId())).toBe(1);
+    expect(claim.run("denied", "readme_missing_or_stub", other.firstId, 100).changes).toBe(0);
+    expect(h.review(other.firstId).auto_deny_state).toBe("capped");
+  });
+
+  test("the card, publish show's line and the digest follow the mode the row was capped in", async () => {
+    await accounts();
+    const on = await cappedRun("nm000481");
+    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "shadow", PUBLICATION_AUTO_DENY_DAILY_CAP: "0" };
+    let shadowed: FirstRun | null = null;
+    await withFakeResend(async (calls) => {
+      shadowed = await firstRun({ datasetId: "nm000482" });
+      await confirmRun((shadowed as FirstRun).firstId, confirmingBody(), {
+        datasetId: "nm000482",
+      });
+      // The administrators' mail of a row capped in shadow says a person decides.
+      const text = textOf(adminMails(calls)[0]?.html ?? "");
+      expect(text).toContain(
+        "(0 in 24 hours) was reached. This request is still pending; a person decides.",
+      );
+      expect(text).not.toContain("NEMAR checks it again when the limit has room");
+    });
+    // A row from before migration 0167 has no mode.
+    const before = await cappedRun("nm000483");
+    h.db.run("UPDATE publication_reviews SET auto_deny_capped_mode = NULL WHERE id = ?", [
+      before.firstId,
+    ]);
+    const card = async (datasetId: string) => {
+      const res = await h.app.request(
+        `/admin/publish/${datasetId}/review`,
+        { headers: { Authorization: ADMIN_KEY } },
+        h.env(),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { decision_card?: { auto_deny?: { line: string } } };
+      return body.decision_card?.auto_deny?.line ?? "";
+    };
+    limit("0");
+    expect(await card("nm000481")).toContain("NEMAR checks it again when the limit has room");
+    expect(await card("nm000482")).toContain("This request is still pending; a person decides.");
+    expect(await card("nm000483")).toContain("This request is still pending; a person decides.");
+    expect(await card("nm000483")).not.toContain("NEMAR checks it again");
+    h.db.run(
+      "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-1 minute') WHERE auto_deny_at IS NOT NULL",
+    );
+    await withFakeResend(async (calls) => {
+      await sendAutoDenyDigest(h.env());
+      const text = textOf(sendsTo(calls, ADMIN_EMAIL)[0]?.html ?? "");
+      expect(text).toContain("Recommended: deny (24-hour limit reached) (3)");
+      expect(text).toContain("NEMAR checks it again when the limit has room");
+      expect(text).toContain("This request is still pending; a person decides.");
+    });
+    expect(on.firstId).toBeGreaterThan(0);
+  });
+
+  test("the re-check reads today's eligible codes and their document rules: changes_inconsistent and readme_mismatch (#2536)", async () => {
+    await accounts();
+    const changes = await cappedRun("nm000481", {
+      blockers: ["changes_inconsistent"],
+      document: "changes",
+    });
+    const readme = await cappedRun("nm000482", { blockers: ["readme_mismatch"] });
+    const sample = await cappedRun("nm000483", { blockers: ["readme_mismatch"] });
+    // Since the agreement, the platform's structure read of nm000483 is a sample (one of four
+    // sidecars): under today's rule a person decides a readme_mismatch.
+    h.db.run(
+      `UPDATE publication_reviews
+          SET report = json_set(report, '$.evidence.summary.sidecars_read', 1)
+        WHERE request_id = ?`,
+      [sample.requestId],
+    );
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 2, ended: 1 });
+      expect(textOf(depositorMails(calls, "nm000481")[0]?.html ?? "")).toContain(
+        AUTO_DENY_CODE_COPY.changes_inconsistent.statement,
+      );
+      expect(textOf(depositorMails(calls, "nm000482")[0]?.html ?? "")).toContain(
+        AUTO_DENY_CODE_COPY.readme_mismatch.statement,
+      );
+      expect(depositorMails(calls, "nm000483")).toHaveLength(0);
+    });
+    expect(h.requestRow(changes.requestId)).toMatchObject({ status: "denied", auto_denied: 1 });
+    expect(h.requestRow(readme.requestId)).toMatchObject({ status: "denied", auto_denied: 1 });
+    notResumed(sample, "rules_changed");
+  });
+
+  test("a stored changes_inconsistent whose finding is about dataset_description.json, not CHANGES, is rules_changed and never denied", async () => {
+    await accounts();
+    const run = await cappedRun("nm000481", {
+      blockers: ["changes_inconsistent"],
+      document: "changes",
+    });
+    // The stored code stays; the reports now say the finding is about dataset_description.json,
+    // which today's rule does not let changes_inconsistent name.
+    h.db.run(
+      `UPDATE publication_reviews
+          SET report = json_set(report, '$.findings[0].document', 'dataset_description')
+        WHERE request_id = ?`,
+      [run.requestId],
+    );
+    expect(h.review(run.firstId).auto_deny_codes).toBe("changes_inconsistent");
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls, "nm000481")).toHaveLength(0);
+    });
+    notResumed(run, "rules_changed");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // The 0.10.63 seam review: the current commit, the age limit, an acknowledgment, the card.
+  // -------------------------------------------------------------------------------------------
+
+  test("main moved past the reviewed commit: head_moved, never denied", async () => {
+    await accounts();
+    const run = await cappedRun();
+    h.githubAnswer = (req) => mainRefAnswer(req, "f".repeat(40));
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    notResumed(run, "head_moved");
+    expect(auditRows(AUTO_DENY_AUDIT_ACTION)).toHaveLength(0);
+    // The card names no mail reason for it: nothing was mailed.
+    const res = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/review`,
+      { headers: { Authorization: ADMIN_KEY } },
+      h.env(),
+    );
+    const body = (await res.json()) as {
+      decision_card?: { auto_deny?: { state: string; line: string; codes: string[] } };
+    };
+    expect(body.decision_card?.auto_deny).toMatchObject({ state: "not_eligible", codes: [] });
+    expect(body.decision_card?.auto_deny?.line).toContain(
+      "main branch was no longer the reviewed commit",
+    );
+  });
+
+  test("a failed read of main decides nothing and denies nothing; the next tick reads it again", async () => {
+    await accounts();
+    const run = await cappedRun();
+    limit("100");
+    let reads = 0;
+    h.githubAnswer = (req, path) => {
+      if (!path.endsWith("/git/ref/heads/main")) return null;
+      reads++;
+      return new Response("upstream error", { status: 502 });
+    };
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 0 });
+      expect(depositorMails(calls)).toHaveLength(0);
+    });
+    expect(reads).toBeGreaterThan(0);
+    expect(h.review(run.firstId)).toMatchObject({
+      auto_deny_state: "capped",
+      auto_deny_resume_why: null,
+    });
+    expect(h.requestRow(run.requestId).status).toBe("requested");
+    h.githubAnswer = null;
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 1 });
+    });
+    expect(h.review(run.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test(`a row capped more than ${AUTO_DENY_RESUME_MAX_HOURS} hours ago is expired, never denied; one just inside is denied`, async () => {
+    await accounts();
+    const old = await cappedRun("nm000481");
+    const recent = await cappedRun("nm000482");
+    h.db.run("UPDATE publication_reviews SET auto_deny_at = datetime('now', ?) WHERE id = ?", [
+      `-${AUTO_DENY_RESUME_MAX_HOURS} hours`,
+      old.firstId,
+    ]);
+    h.db.run("UPDATE publication_reviews SET auto_deny_at = datetime('now', ?) WHERE id = ?", [
+      `-${AUTO_DENY_RESUME_MAX_HOURS - 1} hours`,
+      recent.firstId,
+    ]);
+    // One second past the limit.
+    h.db.run(
+      "UPDATE publication_reviews SET auto_deny_at = datetime(auto_deny_at, '-1 second') WHERE id = ?",
+      [old.firstId],
+    );
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 1, ended: 1 });
+      expect(depositorMails(calls, "nm000481")).toHaveLength(0);
+    });
+    notResumed(old, "expired");
+    expect(h.review(recent.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test("an identifier-screen acknowledgment after the row was capped is an administrator's act; one before it is not", async () => {
+    await accounts();
+    const after = await cappedRun("nm000481");
+    const before = await cappedRun("nm000482");
+    for (const r of [after, before]) {
+      h.db.run(
+        "UPDATE publication_reviews SET auto_deny_at = datetime('now', '-30 minutes') WHERE id = ?",
+        [r.firstId],
+      );
+    }
+    h.db.run(
+      "UPDATE publication_requests SET identifier_screen_ack_at = datetime('now', '-5 minutes'), identifier_screen_ack_by = ? WHERE id = ?",
+      [adminId(), after.requestId],
+    );
+    h.db.run(
+      "UPDATE publication_requests SET identifier_screen_ack_at = datetime('now', '-2 hours'), identifier_screen_ack_by = ? WHERE id = ?",
+      [adminId(), before.requestId],
+    );
+    limit("100");
+    await withFakeResend(async (calls) => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 1, ended: 1 });
+      expect(depositorMails(calls, "nm000481")).toHaveLength(0);
+    });
+    notResumed(after, "administrator_decided");
+    expect(h.review(before.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test("one repository whose main cannot be read is skipped, and the rows after it are still resumed", async () => {
+    await accounts();
+    const unreadable = await cappedRun("nm000481");
+    const b = await cappedRun("nm000482");
+    const c = await cappedRun("nm000483");
+    h.githubAnswer = (_req, path) =>
+      path === "/repos/nemarDatasets/nm000481/git/ref/heads/main"
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: 3,
+        denied: 2,
+        ended: 0,
+        unverified: 1,
+      });
+    });
+    expect(h.review(unreadable.firstId)).toMatchObject({
+      auto_deny_state: "capped",
+      auto_deny_resume_why: null,
+    });
+    expect(h.review(b.firstId).auto_deny_state).toBe("denied");
+    expect(h.review(c.firstId).auto_deny_state).toBe("denied");
+  });
+
+  test(`${RESUME_MAX_UNVERIFIED_IN_A_ROW} unreadable repositories in a row stop the tick (GitHub is likely down)`, async () => {
+    await accounts();
+    const runs: FirstRun[] = [];
+    for (const id of ["nm000481", "nm000482", "nm000483", "nm000484"])
+      runs.push(await cappedRun(id));
+    h.githubAnswer = (_req, path) =>
+      /\/repos\/nemarDatasets\/nm00048[123]\/git\/ref\/heads\/main$/.test(path)
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: RESUME_MAX_UNVERIFIED_IN_A_ROW,
+        denied: 0,
+        unverified: RESUME_MAX_UNVERIFIED_IN_A_ROW,
+      });
+    });
+    expect(runs.every((r) => h.review(r.firstId).auto_deny_state === "capped")).toBe(true);
+  });
+
+  test("an old row whose request was already decided is recorded as not_requested, not expired", async () => {
+    await accounts();
+    const run = await cappedRun();
+    h.db.run("UPDATE publication_reviews SET auto_deny_at = datetime('now', ?) WHERE id = ?", [
+      `-${AUTO_DENY_RESUME_MAX_HOURS + 1} hours`,
+      run.firstId,
+    ]);
+    h.db.run("UPDATE publication_requests SET status = 'published' WHERE id = ?", [run.requestId]);
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({ denied: 0, ended: 1 });
+    });
+    notResumed(run, "not_requested", "published");
+  });
+
+  test("a readable repository between unreadable ones resets the count: only consecutive failures stop the tick", async () => {
+    await accounts();
+    const ids = ["nm000481", "nm000482", "nm000483", "nm000484", "nm000485"];
+    const runs: FirstRun[] = [];
+    for (const id of ids) runs.push(await cappedRun(id));
+    // Two unreadable, one readable, two unreadable: never three in a row.
+    h.githubAnswer = (_req, path) =>
+      /\/repos\/nemarDatasets\/nm00048[1245]\/git\/ref\/heads\/main$/.test(path)
+        ? new Response("upstream error", { status: 502 })
+        : null;
+    limit("100");
+    await withFakeResend(async () => {
+      expect(await resumeCappedDenials(h.env())).toMatchObject({
+        read: 5,
+        denied: 1,
+        unverified: 4,
+      });
+    });
+    expect(h.review(runs[2]?.firstId ?? 0).auto_deny_state).toBe("denied");
   });
 });

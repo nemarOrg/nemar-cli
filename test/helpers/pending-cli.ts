@@ -141,6 +141,8 @@ export function statusBody(over: Record<string, unknown> = {}) {
     denied_at: null,
     denied_reason: null,
     denied_by_kind: null,
+    // Not closed for license evidence (ADR 0139, decision 7, amendment of 2026-11-28).
+    closed_outcome: null,
     withdrawn: false,
     withdrawn_at: null,
     block_reason: "bids_validation_pending",

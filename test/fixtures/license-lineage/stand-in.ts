@@ -11,7 +11,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { RegistryBases } from "../../../shared/license-lineage";
+import {
+  DATAVERSE_HOSTS,
+  DEFAULT_BASES,
+  type RegistryBases,
+} from "../../../shared/license-lineage";
 
 interface Recording {
   registry: keyof RegistryBases;
@@ -20,6 +24,8 @@ interface Recording {
   body?: { query: string };
   status: number;
   file: string;
+  /** Response headers the registry sent that the resolver reads (a redirect's `Location`). */
+  headers?: Record<string, string>;
 }
 
 const DIR = import.meta.dir;
@@ -42,6 +48,8 @@ export interface Override {
   body?: string;
   /** Headers to answer with (with `status`), such as `Retry-After`. */
   headers?: Record<string, string>;
+  /** Send `body` as a stream, so the answer carries no Content-Length. */
+  streamed?: boolean;
   /**
    * Apply to only the first `times` matching requests, then answer with the recording: a
    * transient failure that a retry gets past. Every matching request when omitted.
@@ -98,17 +106,34 @@ export function startStandIn(): StandIn {
       if (o && o.times !== undefined) o.times--;
       if (o?.delayMs) await Bun.sleep(o.delayMs);
       if (o?.status) {
-        return new Response(o.body ?? "{}", { status: o.status, headers: o.headers });
+        const text = o.body ?? "{}";
+        const body = o.streamed
+          ? new ReadableStream<Uint8Array>({
+              start(c) {
+                const bytes = new TextEncoder().encode(text);
+                for (let at = 0; at < bytes.length; at += 4096)
+                  c.enqueue(bytes.slice(at, at + 4096));
+                c.close();
+              },
+            })
+          : text;
+        return new Response(body, { status: o.status, headers: o.headers });
       }
       const rec = table.get(key);
       if (!rec) {
         misses.push(key);
         return new Response("no recording", { status: 599 });
       }
-      return new Response(readFileSync(join(DIR, rec.file)), {
-        status: rec.status,
-        headers: { "Content-Type": "application/json" },
-      });
+      return new Response(
+        rec.status >= 300 && rec.status < 400 ? null : readFileSync(join(DIR, rec.file)),
+        {
+          status: rec.status,
+          headers: {
+            "Content-Type": rec.file.endsWith(".txt") ? "text/plain" : "application/json",
+            ...rec.headers,
+          },
+        },
+      );
     },
   });
   const origin = `http://localhost:${server.port}`;
@@ -122,6 +147,12 @@ export function startStandIn(): StandIn {
       osf: `${origin}/osf`,
       figshare: `${origin}/figshare`,
       zenodo: `${origin}/zenodo`,
+      kaggle: `${origin}/kaggle`,
+      // A Dataverse installation's host is appended to this prefix: `/dataverse/<host>/api/...`.
+      dataverse: `${origin}/dataverse/`,
+      rda: `${origin}/rda`,
+      github: `${origin}/github`,
+      osfFiles: `${origin}/osffiles`,
     },
     origin,
     requests,
@@ -135,4 +166,30 @@ export function startStandIn(): StandIn {
     },
     stop: () => server.stop(true),
   };
+}
+
+/**
+ * The stand-in URL for a request the resolver sends to a production registry (`DEFAULT_BASES`), for
+ * a test that routes the Worker's own `fetch` to the stand-in; null for any other URL. A Dataverse
+ * installation's host is kept in the path, as {@link StandIn.bases}'s `dataverse` prefix expects.
+ */
+export function standInUrlFor(url: URL, bases: RegistryBases): string | null {
+  if (DATAVERSE_HOSTS.has(url.hostname)) {
+    return `${bases.dataverse}${url.hostname}${url.pathname}${url.search}`;
+  }
+  for (const [name, base] of Object.entries(DEFAULT_BASES)) {
+    let origin: string;
+    let basePath: string;
+    try {
+      origin = new URL(base).origin;
+      basePath = new URL(base).pathname.replace(/\/$/, "");
+    } catch {
+      continue; // the Dataverse prefix, `https://`, is not an origin
+    }
+    // A base with a path (Zenodo's `/api`) is that path's stand-in: the path is not repeated.
+    if (url.origin === origin && url.pathname.startsWith(basePath)) {
+      return `${bases[name as keyof RegistryBases]}${url.pathname.slice(basePath.length)}${url.search}`;
+    }
+  }
+  return null;
 }

@@ -26,6 +26,7 @@
 import {
   CARD_DESCRIPTION_MAX,
   type CardAuthors,
+  type CardConfirmRun,
   type CardDescription,
   type CardEnrichment,
   type CardFinding,
@@ -34,6 +35,7 @@ import {
   type CardMetadata,
   type CardNextAction,
   type CardQuestion,
+  type CardRunFinding,
   type CardUpstreamName,
   DECISION_CARD_VERSION,
   DEPOSITOR_TEXT_LABEL,
@@ -56,17 +58,25 @@ import {
   sourceLabelOf,
 } from "../../../shared/license-lineage.js";
 import {
+  LICENSE_EVIDENCE_CLOSED_LINE,
+  LICENSE_EVIDENCE_NEEDED,
+} from "../../../shared/license-permission.js";
+import {
   NAME_UPSTREAM_RESULTS,
   type NameUpstreamResult,
   declaredSourceTitles,
   declaredSourceTitlesComplete,
+  nameFollowsAnySourceTitle,
   upstreamDatasetTitles,
 } from "../../../shared/name-follows-upstream.js";
 import {
   AUTO_DENY_CODE_COPY,
   AUTO_DENY_STATES,
-  AUTO_DENY_STATE_COPY,
+  type AutoDenyState,
   autoDenyCodesOf,
+  autoDenyResumeWhyOf,
+  autoDenyStateStatement,
+  eligibleCodesOf,
 } from "../../../shared/publication-auto-deny.js";
 import {
   COMMAND_ACKNOWLEDGE,
@@ -78,11 +88,16 @@ import {
   type EnrichmentField,
   PLATFORM_FINDING_CODES,
   type PublicationFindingCode,
+  type PublicationReviewReport,
   QUESTIONS,
   QUESTION_LABEL,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   effectiveVersionOf,
+  isRecommendation,
+  recommendationsOf,
 } from "../../../shared/publication-review.js";
+import { publicationLicenseIdOf } from "../../../shared/standard-edits/license.js";
 import { isPlaceholderAuthor } from "../../../shared/submission-minimums.js";
 
 /** The review detail the card is built beside: every field but the card itself. */
@@ -538,12 +553,14 @@ export const LICENSE_CUE_RULES: readonly CueRule[] = [
     applies: (f) => fileIs(f, "unreadable") && f.matcher !== "unavailable",
     reason: "The LICENSE file could not be read in full, so it was not identified.",
   },
+  // A recognized License field with no LICENSE file is green (owner, 2026-11-28): the field is the
+  // declaration, and NEMAR adds LICENSE at publication ({@link ABSENT_FILE_GREEN_REASON}). Only a
+  // field that was not read stays amber here.
   {
-    code: "license_file_absent_recognized",
+    code: "license_file_absent_field_unread",
     cue: "amber",
-    applies: (f) =>
-      fileIs(f, "absent") && f.fieldPresent !== false && (f.field === null || recognized(f.field)),
-    reason: "There is no LICENSE file beside the License field.",
+    applies: (f) => fileIs(f, "absent") && f.fieldPresent !== false && f.field === null,
+    reason: "There is no LICENSE file, and the License field was not read.",
   },
   {
     code: "license_file_absent_unrecognized",
@@ -598,6 +615,19 @@ export const LICENSE_CUE_RULES: readonly CueRule[] = [
 export const GREEN_REASON =
   "The License field, the LICENSE file and the upstream data's license agree.";
 
+/**
+ * The sentence of a green cue when there is no LICENSE file beside a recognized License field
+ * (ADR 0142, owner amendment of 2026-11-28): the field is the declaration and the file is optional.
+ * NEMAR adds LICENSE at publication when it holds the license's official text
+ * ({@link publicationLicenseIdOf}), and says so only then.
+ */
+export const ABSENT_FILE_GREEN_REASON =
+  "The License field declares the license and the upstream data's license agrees; there is no LICENSE file, and NEMAR adds one with the license's official text at publication.";
+
+/** The same, for a recognized license whose official text NEMAR does not hold, so adds no file. */
+export const ABSENT_FILE_NO_TEXT_GREEN_REASON =
+  "The License field declares the license and the upstream data's license agrees; there is no LICENSE file, which is optional.";
+
 /** The sentence of a green cue that a recorded license permission made green. */
 export const PERMITTED_GREEN_REASON =
   "The License field and the LICENSE file agree, and a recorded license permission covers the upstream data's license.";
@@ -612,11 +642,14 @@ export function licenseCueOf(f: CueFacts): { cue: LicenseCue; reason: string; re
   const permitted = f.lineages.some(
     (l) => l.covered && (ACTION_REQUIRED_OUTCOMES as readonly string[]).includes(l.outcome),
   );
-  return {
-    cue,
-    reason: reasons[0] ?? (permitted ? PERMITTED_GREEN_REASON : GREEN_REASON),
-    reasons,
-  };
+  const green = permitted
+    ? PERMITTED_GREEN_REASON
+    : fileIs(f, "absent")
+      ? publicationLicenseIdOf(f.field) !== null
+        ? ABSENT_FILE_GREEN_REASON
+        : ABSENT_FILE_NO_TEXT_GREEN_REASON
+      : GREEN_REASON;
+  return { cue, reason: reasons[0] ?? green, reasons };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -634,7 +667,7 @@ export const ACTION_SENTENCE: Record<DecisionAction, string> = {
   review_again:
     "Review the request again: the upstream data's license resolves now, and the review read it unresolved.",
   record_license_permission:
-    "Record the license permission when the evidence from the original authors arrives at support; until then the request waits.",
+    "Record the license permission when the evidence from the original authors arrives at support; a request still open then continues, and a closed one is requested again by the depositor.",
   ask_depositor: "Ask the depositor to fix what the reasons name: only the depositor can cure it.",
   administrator_reads:
     "Read the review and the dataset and decide: no rule settles what the reasons leave open, and the depositor cannot cure it alone.",
@@ -768,6 +801,9 @@ export function nextActionOf(
     unresolved: boolean;
   } & GateFacts,
 ): DecisionAction {
+  // Closed for license evidence (ADR 0139, decision 7, amendment of 2026-11-28): nothing but the
+  // evidence moves it, so the administrator's next act is to record it when it arrives.
+  if (d.closed_outcome === LICENSE_EVIDENCE_NEEDED) return "record_license_permission";
   const codes = new Set(d.reasons.map((r) => r.code));
   const any = (list: readonly ReasonCode[]) => list.some((c) => codes.has(c));
   if (
@@ -830,7 +866,10 @@ type RecordFinding = NonNullable<CardDetail["review"]>["findings"][number];
 const isPlatformFinding = (f: RecordFinding) =>
   (PLATFORM_FINDING_CODES as readonly string[]).includes(f.code as PublicationFindingCode);
 
-/** A question's strongest finding: a platform fact, then a platform finding, then by severity. */
+/**
+ * A question's strongest finding: a platform fact, then a platform finding, then by severity. A
+ * recommendation is never one: the card lists it on its own line ({@link recommendationLinesOf}).
+ */
 export function strongestFindingOf(
   review: NonNullable<CardDetail["review"]>,
   question: string,
@@ -846,7 +885,7 @@ export function strongestFindingOf(
     };
   }
   const ranked = review.findings
-    .filter((f) => f.question === question && f.severity in SEVERITY_RANK)
+    .filter((f) => f.question === question && f.severity in SEVERITY_RANK && !isRecommendation(f))
     .map((f, i) => ({ f, i, rank: (isPlatformFinding(f) ? 0 : 10) + SEVERITY_RANK[f.severity] }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i);
   const top = ranked[0]?.f;
@@ -872,6 +911,15 @@ function questionsOf(review: CardDetail["review"]): CardQuestion[] {
   }));
 }
 
+/**
+ * The recommendations of the review in force, one sentence each (ADR 0139, amendment of
+ * 2026-11-28): what the depositor is encouraged to complete, never a reason the review fails.
+ */
+export function recommendationLinesOf(review: CardDetail["review"]): string[] {
+  if (review === null) return [];
+  return recommendationsOf(review.findings).map((c) => RECOMMENDATION_TEXT[c]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The card
 // ---------------------------------------------------------------------------------------------
@@ -886,6 +934,21 @@ export interface DecisionCardInput {
    * agreement named. Optional, so a card built without it shows the state alone.
    */
   autoDenyCodes?: string | null;
+  /**
+   * The review in force's `auto_deny_resume_why` (migration 0167), as stored, or null: why a capped
+   * request was not denied when the limit had room.
+   */
+  autoDenyResumeWhy?: string | null;
+  /** The review in force's `auto_deny_capped_mode` (migration 0167), as stored, or null. */
+  autoDenyCappedMode?: string | null;
+  /** The automatic-denial limit the Worker reads now (in 24 hours), for the capped line; null leaves it out. */
+  autoDenyCap?: number | null;
+  /**
+   * The first run's confirming run and what it needs read (ADR 0139), or null / absent when the
+   * review in force has no confirming row. Optional, so a card built without it shows the state
+   * alone.
+   */
+  confirming?: ConfirmingFacts | null;
   /** The snapshot the review's serve wrote, or null (none written, or it does not read). */
   snapshot: ServedMetadata | null;
   /** What NEMAR holds now, for a review without a snapshot; null when not read. */
@@ -1063,19 +1126,117 @@ function authorsOf(detail: CardDetail, metadata: CardMetadata): CardAuthors {
 }
 
 /**
+ * One run's blocker and concern findings as code, question and document, without notes, each once
+ * in the report's order. A recommendation is never one: it is not grounds for a denial.
+ */
+export function findingCodesOf(report: PublicationReviewReport | null): CardRunFinding[] {
+  if (report === null) return [];
+  const seen = new Set<string>();
+  const out: CardRunFinding[] = [];
+  for (const f of report.findings) {
+    if (f.severity !== "blocker" && f.severity !== "concern") continue;
+    if (isRecommendation(f)) continue;
+    const key = `${f.code}|${f.question}|${f.document ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ code: f.code, question: f.question, document: f.document });
+  }
+  return out;
+}
+
+/**
+ * Whether the reviewed Name follows the title of a declared source, from the snapshot of what the
+ * first run was served: the context both runs' eligibility is read under (the automatic denial's
+ * `eligibilityOf` and the card's {@link confirmingRunOf} take it from here, so they cannot differ).
+ * Null when the snapshot, its description or its titles were not kept, or when some declared
+ * source has no whole title on record, which protects the Name: a person decides.
+ */
+export function nameFollowsASourceOfSnapshot(snapshot: ServedMetadata | null): boolean | null {
+  const titles = snapshot?.lineage?.source_titles;
+  const description = snapshot?.dataset_description ?? null;
+  if (titles === undefined || description === null || description.name === null) return null;
+  // A declared source read with no title, or a title not kept whole, could be the one the Name
+  // follows: not knowing protects the Name.
+  if (snapshot?.lineage?.source_titles_complete !== true) return null;
+  return nameFollowsAnySourceTitle(description.name, titles, description.authors);
+}
+
+/** A first run's confirming run and what its codes are read under, as the inputs serve them. */
+export interface ConfirmingFacts {
+  /** The first run's stored verdict, or null when it did not report. */
+  firstVerdict: string | null;
+  /** The first run's report, or null when it does not read. */
+  firstReport: PublicationReviewReport | null;
+  confirm: {
+    id: number;
+    state: string;
+    verdict: string | null;
+    report: PublicationReviewReport | null;
+  };
+  /** {@link nameFollowsASourceOfSnapshot} of the first run's snapshot. */
+  nameFollowsASource: boolean | null;
+}
+
+/**
+ * What the automatic denial's `confirm` and `first_*` fields say: both runs' eligible codes by the
+ * one rule (`eligibleCodesOf`, under the context the denial itself reads them under), the model's
+ * four answers and the blocker and concern findings without notes. The agreement rule is not here
+ * and is not changed: this only shows what each run found. Pure.
+ */
+export function confirmingRunOf(f: ConfirmingFacts): {
+  confirm: CardConfirmRun;
+  first_verdict: string | null;
+  first_eligible_codes: string[];
+  first_finding_codes: CardRunFinding[];
+} {
+  const context = { nameFollowsASource: f.nameFollowsASource };
+  const report = f.confirm.report;
+  return {
+    confirm: {
+      review_id: f.confirm.id,
+      state: f.confirm.state,
+      verdict: f.confirm.verdict,
+      questions: report === null ? {} : { ...report.questions },
+      eligible_codes: report === null ? [] : eligibleCodesOf(report, context).codes,
+      finding_codes: findingCodesOf(report),
+    },
+    first_verdict: f.firstVerdict,
+    first_eligible_codes:
+      f.firstReport === null ? [] : eligibleCodesOf(f.firstReport, context).codes,
+    first_finding_codes: findingCodesOf(f.firstReport),
+  };
+}
+
+/**
  * The automatic denial's line, and the reasons an agreement named (migration 0164): the codes and
  * the sentences the depositor's mail says, or would say in shadow mode. No reasons for a state that
- * records no agreement, or for one recorded before the codes were kept.
+ * records no agreement, or for one recorded before the codes were kept. A first run with a
+ * confirming run also carries what each run found ({@link confirmingRunOf}), for the administrator
+ * only: the depositor's mail is built from the agreed codes alone.
  */
-function autoDenyOf(state: string | null, rawCodes: string | null): DecisionCard["auto_deny"] {
+function autoDenyOf(
+  state: string | null,
+  rawCodes: string | null,
+  rawWhy: string | null,
+  cap: number | null,
+  cappedMode: string | null,
+  confirming: ConfirmingFacts | null,
+): DecisionCard["auto_deny"] {
   if (state === null || state === "none") return null;
   if (!(AUTO_DENY_STATES as readonly string[]).includes(state)) return null;
-  const codes = autoDenyCodesOf(rawCodes) ?? [];
+  // A row the resume ended `not_eligible` keeps the agreed codes in its column, but no mail was or
+  // will be sent, so the card names no mail reason for it.
+  const codes = state === "not_eligible" ? [] : (autoDenyCodesOf(rawCodes) ?? []);
   return {
     state,
-    line: AUTO_DENY_STATE_COPY[state as keyof typeof AUTO_DENY_STATE_COPY].statement,
+    line: autoDenyStateStatement(state as AutoDenyState, {
+      cap,
+      resumeWhy: autoDenyResumeWhyOf(rawWhy),
+      cappedMode,
+    }),
     codes,
     reasons: codes.map((c) => AUTO_DENY_CODE_COPY[c].statement),
+    ...(confirming === null ? {} : confirmingRunOf(confirming)),
   };
 }
 
@@ -1132,6 +1293,7 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
     license,
     authors: authorsOf(detail, metadata),
     questions: questionsOf(detail.review),
+    recommendations: recommendationLinesOf(detail.review),
     identifier_screen: {
       headline: detail.identifier_screen.headline,
       tone: detail.identifier_screen.tone,
@@ -1139,7 +1301,17 @@ export function buildDecisionCard(input: DecisionCardInput): DecisionCard {
       head_line: HEAD_LINE[input.gate.head],
     },
     upstream_name: upstreamNameOf(input),
-    auto_deny: autoDenyOf(input.autoDenyState, input.autoDenyCodes ?? null),
+    auto_deny: autoDenyOf(
+      input.autoDenyState,
+      input.autoDenyCodes ?? null,
+      input.autoDenyResumeWhy ?? null,
+      input.autoDenyCap ?? null,
+      input.autoDenyCappedMode ?? null,
+      input.confirming ?? null,
+    ),
+    ...(detail.closed_outcome === LICENSE_EVIDENCE_NEEDED
+      ? { closed: { outcome: LICENSE_EVIDENCE_NEEDED, line: LICENSE_EVIDENCE_CLOSED_LINE } }
+      : {}),
     next_action: next,
   };
 }

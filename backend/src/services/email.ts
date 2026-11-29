@@ -13,12 +13,22 @@ import {
 } from "../../../shared/contract/mail-categories.js";
 import { datasetLandingUrl } from "../../../shared/datacite-constants.js";
 import {
+  ETHICS_HOW,
+  ETHICS_RECOMMENDATION_DOCS_URL,
+  ETHICS_RECOMMENDATION_HEADLINE,
+  ETHICS_REPLY,
+  ETHICS_WHAT_IS_MISSING,
+  ethicsRecommendationOpening,
+  ethicsRecommendationSubject,
+} from "../../../shared/ethics-recommendation.js";
+import {
   LICENSE_NOTICE_CLOSING,
   LICENSE_NOTICE_HEADLINE,
   LICENSE_RECORDED_HEADLINE,
+  licenseNoticeOpenOpening,
+  licenseNoticeOpenSubject,
   licenseNoticeOpening,
   licenseNoticeSubject,
-  licenseRecordedNotice,
   licenseRecordedSubject,
 } from "../../../shared/license-permission.js";
 import {
@@ -38,11 +48,14 @@ import {
   AUTO_DENY_MAIL_REPRODUCE_INTRO,
   AUTO_DENY_MAIL_RESUBMIT_HEADING,
   AUTO_DENY_REPRODUCE_COMMANDS,
-  AUTO_DENY_STATE_COPY,
+  AUTO_DENY_RESUME_WHY_COPY,
   type AutoDenyCode,
   type AutoDenyMode,
+  type AutoDenyResumeWhy,
   DIGEST_MAIL_NOT_DELIVERED_HEADING,
   DIGEST_MAIL_NOT_DELIVERED_INTRO,
+  DIGEST_NOT_RESUMED_HEADING,
+  DIGEST_NOT_RESUMED_INTRO,
   DIGEST_STATES,
   DIGEST_STATE_HEADING,
   autoDenyDigestMode,
@@ -50,6 +63,7 @@ import {
   autoDenyMailResubmit,
   autoDenyMailSubject,
   autoDenyRecordLabel,
+  autoDenyStateStatement,
   digestMoreNotShown,
 } from "../../../shared/publication-auto-deny.js";
 import {
@@ -2673,6 +2687,8 @@ export async function sendLicenseNoticeEmail(
   username: string,
   datasetId: string,
   lines: readonly string[],
+  /** `closed` (the switch on): the request was closed; `open`: its review continues, as before. */
+  variant: "closed" | "open",
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2692,7 +2708,7 @@ export async function sendLicenseNoticeEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseNoticeOpening(datasetId))}</p>
+  <p>${escapeHtml(variant === "closed" ? licenseNoticeOpening(datasetId) : licenseNoticeOpenOpening(datasetId))}</p>
 
   ${body}
 
@@ -2707,7 +2723,7 @@ export async function sendLicenseNoticeEmail(
   `;
   await sendEmail(
     to,
-    licenseNoticeSubject(datasetId),
+    variant === "closed" ? licenseNoticeSubject(datasetId) : licenseNoticeOpenSubject(datasetId),
     html,
     resendApiKey,
     fromEmail,
@@ -2719,12 +2735,14 @@ export async function sendLicenseNoticeEmail(
 
 /**
  * Tell a depositor that an administrator recorded their license evidence (card B6). One fixed
- * sentence and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
+ * sentence (`licenseRecordedNotice`: the review continues, or request again when no request was
+ * open) and the dataset id, nothing else: never the evidence. Through `sendEmail`'s fence.
  */
 export async function sendLicenseRecordedEmail(
   to: string,
   username: string,
   datasetId: string,
+  sentence: string,
   resendApiKey: string,
   fromEmail: string,
   replyTo?: string,
@@ -2743,7 +2761,7 @@ export async function sendLicenseRecordedEmail(
 
   <p>Hello ${escapeHtml(username)},</p>
 
-  <p>${escapeHtml(licenseRecordedNotice(datasetId))}</p>
+  <p>${escapeHtml(sentence)}</p>
 
   <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
   <p style="color: #999; font-size: 12px;">
@@ -2921,12 +2939,75 @@ export async function sendAutoDeniedEmail(
   );
 }
 
+/**
+ * Recommend that a dataset's owner complete its ethics statement (ADR 0139, amendment of
+ * 2026-11-28), sent when a request whose review carries the recommendation is approved. Every
+ * sentence comes from `shared/ethics-recommendation.ts`; the mail adds the dataset id and nothing
+ * else: no name, so it says nothing about who deposited an anonymous release, and nothing a model
+ * or a depositor wrote. Through `sendEmail`'s delivery fence like every sender here.
+ */
+export async function sendEthicsRecommendationEmail(
+  to: string,
+  datasetId: string,
+  resendApiKey: string,
+  fromEmail: string,
+  replyTo?: string,
+  isDev?: boolean,
+  deliveryEnv?: EmailDeliveryEnv,
+): Promise<void> {
+  const docs = escapeHtml(ETHICS_RECOMMENDATION_DOCS_URL);
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h1 style="color: #2563eb;">${escapeHtml(ETHICS_RECOMMENDATION_HEADLINE)}</h1>
+
+  <p>Hello,</p>
+
+  <p>${escapeHtml(ethicsRecommendationOpening(datasetId))}</p>
+
+  <p><strong>${escapeHtml(ETHICS_WHAT_IS_MISSING)}</strong></p>
+
+  <p>${escapeHtml(ETHICS_HOW)}</p>
+
+  <p>More: <a href="${docs}">${docs}</a></p>
+
+  <p>${escapeHtml(ETHICS_REPLY)}</p>
+
+  <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
+  <p style="color: #999; font-size: 12px;">
+    <a href="https://nemar.org" style="color: #999;">NEMAR</a> - Neuroelectromagnetic Data Archive and Tools Resource
+  </p>
+</body>
+</html>
+  `;
+  await sendEmail(
+    to,
+    ethicsRecommendationSubject(datasetId),
+    html,
+    resendApiKey,
+    fromEmail,
+    replyTo,
+    isDev,
+    deliveryEnv,
+  );
+}
+
 /** One line of the administrators' automatic-denial digest: ids and closed words only. */
 export interface AutoDenyDigestRow {
-  state: (typeof DIGEST_STATES)[number];
+  /** A digest state, or `not_resumed`: a capped row the resume ended `not_eligible`. */
+  state: (typeof DIGEST_STATES)[number] | "not_resumed";
   datasetId: string;
   requestId: number;
   codes: AutoDenyCode[];
+  /** Why a `not_resumed` row was not denied; null for every other row. */
+  why: AutoDenyResumeWhy | null;
+  /** The mode a `capped` row was capped in (migration 0167), as stored; null otherwise. */
+  cappedMode: string | null;
 }
 
 /**
@@ -2946,22 +3027,48 @@ export async function sendAutoDenyDigestEmail(
   isDev?: boolean,
   deliveryEnv?: EmailDeliveryEnv,
 ): Promise<AdminNotificationOutcome> {
+  const item = (r: AutoDenyDigestRow) =>
+    `<li><code>${escapeHtml(r.datasetId)}</code> request ${r.requestId}${
+      r.codes.length > 0 ? `: ${escapeHtml(r.codes.join(", "))}` : ""
+    }</li>`;
   const sections = DIGEST_STATES.map((state) => {
     const of = rows.filter((r) => r.state === state);
     if (of.length === 0) return "";
-    const items = of
+    // A capped row's sentence depends on the mode it was capped in (only `on` is resumed), so the
+    // capped section lists each kind under its own sentence.
+    const groups =
+      state === "capped"
+        ? [of.filter((r) => r.cappedMode === "on"), of.filter((r) => r.cappedMode !== "on")].filter(
+            (g) => g.length > 0,
+          )
+        : [of];
+    const body = groups
       .map(
-        (r) =>
-          `<li><code>${escapeHtml(r.datasetId)}</code> request ${r.requestId}${
-            r.codes.length > 0 ? `: ${escapeHtml(r.codes.join(", "))}` : ""
-          }</li>`,
+        (g) => `
+  <p style="color: #666; font-size: 13px;">${escapeHtml(
+    autoDenyStateStatement(state, { cap, cappedMode: g[0]?.cappedMode ?? null }),
+  )}</p>
+  <ul>${g.map(item).join("")}</ul>`,
       )
       .join("");
     return `
-  <h2 style="color: #333; font-size: 16px; margin-top: 24px;">${escapeHtml(DIGEST_STATE_HEADING[state])} (${of.length})</h2>
-  <p style="color: #666; font-size: 13px;">${escapeHtml(AUTO_DENY_STATE_COPY[state].statement)}</p>
-  <ul>${items}</ul>`;
+  <h2 style="color: #333; font-size: 16px; margin-top: 24px;">${escapeHtml(DIGEST_STATE_HEADING[state])} (${of.length})</h2>${body}`;
   }).join("");
+  const notResumed = rows.filter((r) => r.state === "not_resumed");
+  const notResumedSection =
+    notResumed.length === 0
+      ? ""
+      : `
+  <h2 style="color: #333; font-size: 16px; margin-top: 24px;">${escapeHtml(DIGEST_NOT_RESUMED_HEADING)} (${notResumed.length})</h2>
+  <p style="color: #666; font-size: 13px;">${escapeHtml(DIGEST_NOT_RESUMED_INTRO)}</p>
+  <ul>${notResumed
+    .map(
+      (r) =>
+        `<li><code>${escapeHtml(r.datasetId)}</code> request ${r.requestId}${
+          r.why === null ? "" : `: ${escapeHtml(AUTO_DENY_RESUME_WHY_COPY[r.why])}`
+        }</li>`,
+    )
+    .join("")}</ul>`;
   const html = `
 <!DOCTYPE html>
 <html>
@@ -2973,7 +3080,7 @@ export async function sendAutoDenyDigestEmail(
   <h1 style="color: #2563eb;">${escapeHtml(AUTO_DENY_DIGEST_HEADLINE)}</h1>
   <p>${escapeHtml(AUTO_DENY_DIGEST_INTRO)}</p>
   <p>${escapeHtml(autoDenyDigestMode(mode, cap))}</p>
-${sections}${
+${sections}${notResumedSection}${
   extra.more > 0 ? `\n  <p><strong>${escapeHtml(digestMoreNotShown(extra.more))}</strong></p>` : ""
 }${
   extra.undelivered.length === 0

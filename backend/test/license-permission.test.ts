@@ -51,7 +51,9 @@ const SOURCE = "10.18112/openneuro.ds000001.v1.0.0";
 const OTHER_SOURCE = "10.5281/zenodo.1234567";
 const AUTHORS_EMAIL = "licperm-authors@example.org";
 const TICKET_SUBJECT = "Fwd: our permission for the nm000480 copy";
-const NOTICE_SUBJECT = `Publication request needs license evidence: ${PROD_DATASET}`;
+const NOTICE_SUBJECT = `Publication request closed, license evidence needed: ${PROD_DATASET}`;
+const REQUEST_AGAIN =
+  "Once an administrator has recorded it (you will get a reply on the ticket), request publication again.";
 
 interface Basis {
   outcome: string;
@@ -117,14 +119,19 @@ function reportBody(lineage: string | null, o: { fail?: boolean } = {}): Record<
 
 let adminId = 0;
 let depositorId = 0;
+let serviceId = 0;
 
 async function accounts(): Promise<void> {
+  // The owner's switch, on as in production [vars] (ADR 0139 decision 7, amendment of 2026-11-28).
+  h.envOverrides = { ...h.envOverrides, LICENSE_EVIDENCE_GATE: "on" };
   adminId = await seedUser(h.db, "licpermadmin", "admin", ADMIN_KEY, {
     email: "licpermadmin@example.org",
   });
   depositorId = await seedUser(h.db, "licpermdepositor", "member", DEPOSITOR_KEY, {
     email: DEPOSITOR_EMAIL,
   });
+  // The service account a request is closed as, as in production (migration 0009).
+  serviceId = await seedUser(h.db, "nemarAdmin", "admin", "licperm-service-key-0123456789abcdef");
 }
 
 /** A support ticket; `restricted` puts it in a queue only owners see (ADR 0112). */
@@ -166,6 +173,36 @@ async function reviewed(
   }
   const res = await h.result(reviewId, { outcome: "reported", report: reportBody(lineage, o) });
   expect(res.status).toBe(200);
+  return { requestId, reviewId };
+}
+
+/**
+ * A request whose first run reported before the send-first flow (ADR 0139 decision 7, amendment of
+ * 2026-11-28), so it is still open with its lineage reason: the row is written as the store left
+ * it, with the basis served, and no after-store step runs. What an administrator records evidence
+ * against while a request is open.
+ */
+function reviewedOpen(
+  basis: Basis | null,
+  lineage: string | null = basis?.outcome ?? null,
+  o: { fail?: boolean } = {},
+): { requestId: number; reviewId: number } {
+  const { requestId } = seedScreenedRequest(h.db, {
+    datasetId: PROD_DATASET,
+    requestedBy: depositorId,
+  });
+  const reviewId = seedPublicationReview(h.db, {
+    requestId,
+    datasetId: PROD_DATASET,
+    state: "reported",
+    report: reportBody(lineage, o),
+  });
+  if (basis !== null) {
+    h.db.run("UPDATE publication_reviews SET lineage_basis = ? WHERE id = ?", [
+      JSON.stringify(basis),
+      reviewId,
+    ]);
+  }
   return { requestId, reviewId };
 }
 
@@ -274,24 +311,46 @@ describe("the inputs route stores the review's basis", () => {
 });
 
 describe("the depositor's notice", () => {
-  test("a lineage that needs action mails the requester the outcome's message once per request and outcome", async () => {
+  test("a lineage that needs action closes the request as license_evidence_needed and mails the message once", async () => {
     await accounts();
     await withFakeResend(async (calls) => {
       const { requestId, reviewId } = await reviewed(basisOf([SOURCE]));
+      const message = `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${PROD_DATASET}. ${REQUEST_AGAIN}`;
+      // Closed, as NEMAR's service account, with its own word: not an automatic denial.
+      expect(h.requestRow(requestId)).toMatchObject({
+        status: "denied",
+        closed_outcome: "license_evidence_needed",
+        auto_denied: 0,
+        denied_by: serviceId,
+        denied_reason: message,
+      });
+      // The automatic denial's record is untouched, so nothing counts toward its daily cap.
+      expect(h.review(reviewId)).toMatchObject({ auto_deny_state: "none", auto_deny_at: null });
+      const closes = h.db
+        .query("SELECT user_id, details FROM audit_log WHERE action = ?")
+        .all("publication_closed_license_evidence") as { user_id: number; details: string }[];
+      expect(closes).toHaveLength(1);
+      expect(closes[0]?.user_id).toBe(serviceId);
+      expect(JSON.parse(closes[0]?.details ?? "{}")).toMatchObject({
+        request_id: requestId,
+        review_id: reviewId,
+        outcome: "needs_permission",
+        source_ids: [SOURCE],
+      });
+
       const mails = noticesTo(calls);
       expect(mails).toHaveLength(1);
       expect(mails[0]?.to).toEqual([DEPOSITOR_EMAIL]);
       const text = textOf(mails[0]?.html ?? "");
-      expect(text).toContain(
-        `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${PROD_DATASET}. An administrator will record it and the review will continue.`,
-      );
+      expect(text).toContain(message);
+      expect(text).toContain("This is not a denial, and it is not counted as one.");
       // Production replies go to support, where they become the ticket the evidence is recorded on.
       expect((mails[0] as unknown as { reply_to?: string }).reply_to).toEqual("support@nemar.org");
       expect(
         h.db.query("SELECT * FROM license_permission_notices WHERE request_id = ?").get(requestId),
       ).toMatchObject({ outcome: "needs_permission", review_id: reviewId, mail_state: "sent" });
 
-      // A second review of the same request with the same outcome sends nothing more.
+      // A later review's result for the closed request closes nothing and sends nothing more.
       h.db.run("UPDATE publication_reviews SET head_sha = ? WHERE id = ?", [
         "f".repeat(40),
         reviewId,
@@ -302,21 +361,122 @@ describe("the depositor's notice", () => {
         state: "dispatched",
         claimed: true,
       });
+      h.db.run("UPDATE publication_reviews SET lineage_basis = ? WHERE id = ?", [
+        JSON.stringify(basisOf([SOURCE])),
+        second,
+      ]);
       const res = await h.result(second, {
         outcome: "reported",
         report: reportBody("needs_permission"),
       });
       expect(res.status).toBe(200);
       expect(noticesTo(calls)).toHaveLength(1);
+      expect(closes).toHaveLength(1);
+    });
+  });
+
+  test("closed first: an automatic denial never starts on a request closed for license evidence", async () => {
+    await accounts();
+    h.envOverrides = { ...h.envOverrides, PUBLICATION_AUTO_DENY_MODE: "on" };
+    const confirming = () =>
+      h.reviews().filter((r) => r.confirm_of !== null && r.confirm_of !== undefined);
+    // Control: the same failed review with no lineage to act on starts its confirming run.
+    const control = await withFakeResend(() => reviewed(null, null, { fail: true }));
+    expect(confirming()).toHaveLength(1);
+    close(control.requestId);
+    const { requestId, reviewId } = await withFakeResend(() =>
+      reviewed(basisOf([SOURCE]), "needs_permission", { fail: true }),
+    );
+    expect(h.requestRow(requestId)).toMatchObject({
+      closed_outcome: "license_evidence_needed",
+      auto_denied: 0,
+    });
+    expect(confirming()).toHaveLength(1);
+    expect(h.review(reviewId).auto_deny_state).toBe("none");
+  });
+
+  test("only the lineage the Worker served decides: a report's lineage alone closes nothing", async () => {
+    await accounts();
+    await withFakeResend(async (calls) => {
+      // The report (the model's) says needs_permission; the Worker stored no basis.
+      const { requestId } = await reviewed(null, "needs_permission");
+      expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
+      expect(noticesTo(calls)).toHaveLength(0);
+    });
+  });
+
+  test("a recorded permission that covers the lineage prevents the close", async () => {
+    await accounts();
+    const ticketId = ticket("amber-falcon-river");
+    const first = reviewedOpen(basisOf([SOURCE]));
+    expect((await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })).status).toBe(
+      200,
+    );
+    close(first.requestId);
+    await withFakeResend(async (calls) => {
+      const later = await reviewed(basisOf([SOURCE]));
+      expect(h.requestRow(later.requestId)).toMatchObject({
+        status: "requested",
+        closed_outcome: null,
+      });
+      expect(noticesTo(calls)).toHaveLength(0);
+    });
+  });
+
+  test("a closed request is shown closed, and is restored like a denial", async () => {
+    await accounts();
+    const { requestId } = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    // `show`'s read finds it; the approval's read (no `closed`) does not.
+    const plainRead = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/review`,
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      h.env(),
+    );
+    expect(plainRead.status).toBe(404);
+    const shown = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/review?closed=1`,
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      h.env(),
+    );
+    expect(shown.status).toBe(200);
+    const d = (await shown.json()) as Record<string, unknown>;
+    expect(d).toMatchObject({ request_id: requestId, closed_outcome: "license_evidence_needed" });
+    const card = d.decision_card as Record<string, unknown>;
+    expect(card.closed).toEqual({
+      outcome: "license_evidence_needed",
+      line: "closed: license evidence needed",
+    });
+    expect((card.next_action as { action: string }).action).toBe("record_license_permission");
+    // The depositor's status names it and says what to send.
+    const st = await status();
+    expect(st.body).toMatchObject({ status: "denied", closed_outcome: "license_evidence_needed" });
+    expect((st.body.license_permission_lines as string[])[0]).toContain(REQUEST_AGAIN);
+
+    const restored = await h.app.request(
+      `/admin/publish/${PROD_DATASET}/restore`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${ADMIN_KEY}` },
+        body: JSON.stringify({ request_id: requestId }),
+      },
+      h.env(),
+    );
+    expect(restored.status).toBe(200);
+    expect(h.requestRow(requestId)).toMatchObject({
+      status: "requested",
+      closed_outcome: null,
+      denied_reason: null,
+      auto_denied: 0,
     });
   });
 
   test("the dev Worker fences the notice: nothing reaches the provider, and the notice says fenced", async () => {
     await accounts();
-    h.envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
+    h.envOverrides = { ...h.envOverrides, ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
     await withFakeResend(async (calls) => {
       const { requestId } = await reviewed(basisOf([SOURCE]));
       expect(noticesTo(calls)).toHaveLength(0);
+      expect(h.requestRow(requestId).closed_outcome).toBe("license_evidence_needed");
       expect(
         h.db
           .query("SELECT mail_state FROM license_permission_notices WHERE request_id = ?")
@@ -431,7 +591,7 @@ describe("the depositor's notice", () => {
       expect(mails).toHaveLength(1);
       const text = textOf(mails[0]?.html ?? "");
       expect(text).toContain(
-        `The upstream source you named (${article}, cc-by 4.0) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL), or send evidence that the original authors accept this copy under CC-BY-4.0, to support@nemar.org, quoting ${PROD_DATASET}.`,
+        `The upstream source you named (${article}, cc-by 4.0) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL) and request publication again, or send evidence that the original authors accept this copy under CC-BY-4.0, to support@nemar.org, quoting ${PROD_DATASET}. ${REQUEST_AGAIN}`,
       );
       expect(text).not.toContain("does not permit this copy");
     });
@@ -450,11 +610,70 @@ describe("the depositor's notice", () => {
   });
 });
 
+describe("with the owner's switch off: the notice exactly as before 2026-11-28", () => {
+  const OLD_SUBJECT = `Publication request needs license evidence: ${PROD_DATASET}`;
+  const OLD_SENTENCE = `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${PROD_DATASET}. An administrator will record it and the review will continue.`;
+  const off = () => {
+    h.envOverrides = { ...h.envOverrides, LICENSE_EVIDENCE_GATE: undefined };
+  };
+
+  test("the request stays open and the requester is mailed the old notice once per request and outcome", async () => {
+    await accounts();
+    off();
+    await withFakeResend(async (calls) => {
+      const { requestId, reviewId } = await reviewed(basisOf([SOURCE]));
+      expect(h.requestRow(requestId)).toMatchObject({ status: "requested", closed_outcome: null });
+      const sends = calls.filter((c) => c.path === "/emails").map(asSend);
+      const old = sends.filter((m) => m.subject === OLD_SUBJECT);
+      expect(old).toHaveLength(1);
+      expect(sends.filter((m) => m.subject === NOTICE_SUBJECT)).toHaveLength(0);
+      const text = textOf(old[0]?.html ?? "");
+      expect(text).toContain(OLD_SENTENCE);
+      expect(text).toContain(
+        `The automated review of the publication request for ${PROD_DATASET} could not confirm that the upstream data's license allows this copy.`,
+      );
+      expect(
+        h.db.query("SELECT * FROM license_permission_notices WHERE request_id = ?").get(requestId),
+      ).toMatchObject({ outcome: "needs_permission", review_id: reviewId, mail_state: "sent" });
+      // A second review of the same request with the same outcome sends nothing more.
+      h.db.run("UPDATE publication_reviews SET head_sha = ? WHERE id = ?", [
+        "f".repeat(40),
+        reviewId,
+      ]);
+      const second = seedPublicationReview(h.db, {
+        requestId,
+        datasetId: PROD_DATASET,
+        state: "dispatched",
+        claimed: true,
+      });
+      const res = await h.result(second, {
+        outcome: "reported",
+        report: reportBody("needs_permission"),
+      });
+      expect(res.status).toBe(200);
+      expect(
+        calls
+          .filter((c) => c.path === "/emails")
+          .map(asSend)
+          .filter((m) => m.subject === OLD_SUBJECT),
+      ).toHaveLength(1);
+      expect(h.requestRow(requestId).status).toBe("requested");
+    });
+    // The depositor's status prints the old sentences too (of the newest review, which was served
+    // no basis, so its sources are not named: as before).
+    const st = await status();
+    const lines = st.body.license_permission_lines as string[];
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toEndWith("An administrator will record it and the review will continue.");
+    expect(st.body.closed_outcome).toBeNull();
+  });
+});
+
 describe("recording a permission", () => {
   test("the dry run records nothing; --apply records the permission with its audit row", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const { requestId, reviewId } = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const { requestId, reviewId } = reviewedOpen(basisOf([SOURCE]));
 
     const dry = await record({ ticket_id: ticketId, evidence: EVIDENCE });
     expect(dry.status).toBe(200);
@@ -527,7 +746,7 @@ describe("recording a permission", () => {
   test("a ticket from the depositor's own address carries no warning", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river", false, DEPOSITOR_EMAIL.toUpperCase());
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    reviewedOpen(basisOf([SOURCE]));
     const dry = await record({ ticket_id: ticketId, evidence: EVIDENCE });
     expect(dry.body).toMatchObject({ ticket_sender_is_depositor: true, ticket_warning: null });
   });
@@ -535,12 +754,13 @@ describe("recording a permission", () => {
   test("two applies at once write one row and one audit row, and mail once", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    reviewedOpen(basisOf([SOURCE]));
     // Hold the first apply's batch until the second reaches its own, so both have passed every
     // check before either writes: the race the unique index settles.
     let arrivals = 0;
     let release: (() => void) | null = null;
     h.envOverrides = {
+      ...h.envOverrides,
       DB: hookedD1(h.env().DB, {
         batch: async (sqls) => {
           if (!sqls.some((q) => /INSERT INTO license_permissions/.test(q))) return;
@@ -574,7 +794,7 @@ describe("recording a permission", () => {
   test("an unknown ticket, and one the administrator may not see, are refused and record nothing", async () => {
     await accounts();
     const hidden = ticket("cedar-otter-plain", true);
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    reviewedOpen(basisOf([SOURCE]));
     for (const ticketId of [999_999, hidden]) {
       const res = await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });
       expect(res.status).toBe(404);
@@ -622,7 +842,7 @@ describe("what a permission clears", () => {
   test("it clears the reason for that request and for a later request with the same sources, not one with a different source", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const first = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const first = reviewedOpen(basisOf([SOURCE]));
     const before = await detail();
     expect(reasonCodes(before.body)).toContain("license_lineage_unconfirmed");
     expect(before.body.outcome).toBe("action_required");
@@ -654,7 +874,7 @@ describe("what a permission clears", () => {
 
     // One with a source the permission does not name is not, even though it shares one.
     close(Number(later.body.request_id));
-    await withFakeResend(() => reviewed(basisOf([SOURCE, OTHER_SOURCE])));
+    reviewedOpen(basisOf([SOURCE, OTHER_SOURCE]));
     const different = await detail();
     expect(reasonCodes(different.body)).toContain("license_lineage_unconfirmed");
     expect(different.body.outcome).toBe("action_required");
@@ -662,16 +882,16 @@ describe("what a permission clears", () => {
 
     // Nor is one under another target license.
     close(Number(different.body.request_id));
-    await withFakeResend(() => reviewed(basisOf([SOURCE], "needs_permission", "cc0")));
+    reviewedOpen(basisOf([SOURCE], "needs_permission", "cc0"));
     expect(reasonCodes((await detail()).body)).toContain("license_lineage_unconfirmed");
   });
 
   test("a permission recorded on a later request does not reach back to an earlier one", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const earlier = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const earlier = reviewedOpen(basisOf([SOURCE]));
     close(earlier.requestId);
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    reviewedOpen(basisOf([SOURCE]));
     expect((await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })).status).toBe(
       200,
     );
@@ -686,7 +906,7 @@ describe("what a permission clears", () => {
   test("the administrators' mail says the permission was recorded, and when the review passes it is ready to approve", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const { requestId } = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const { requestId } = reviewedOpen(basisOf([SOURCE]));
     expect((await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })).status).toBe(
       200,
     );
@@ -705,7 +925,7 @@ describe("what a permission clears", () => {
   test("--apply closes the loop: 'Ready to approve' to the administrators when it now passes, and the depositor is told", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    reviewedOpen(basisOf([SOURCE]));
     await withFakeResend(async (calls) => {
       const res = await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });
       expect(res.status).toBe(200);
@@ -726,7 +946,7 @@ describe("what a permission clears", () => {
   test("a request that still does not pass gets no 'Ready to approve'; the depositor is still told", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    await withFakeResend(() => reviewed(basisOf([SOURCE]), "needs_permission", { fail: true }));
+    reviewedOpen(basisOf([SOURCE]), "needs_permission", { fail: true });
     await withFakeResend(async (calls) => {
       const res = await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });
       expect(res.body.mail).toEqual({ administrators: "not_ready", depositor: "sent" });
@@ -739,8 +959,8 @@ describe("what a permission clears", () => {
   test("on the dev Worker both mails are fenced: nothing reaches the provider", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    h.envOverrides = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
-    await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    h.envOverrides = { ...h.envOverrides, ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "" };
+    reviewedOpen(basisOf([SOURCE]));
     await withFakeResend(async (calls) => {
       const res = await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });
       expect(res.status).toBe(200);
@@ -752,7 +972,7 @@ describe("what a permission clears", () => {
   test("a review that cannot be read after the record is review_unreadable, never not_ready", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const { requestId } = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const { requestId } = reviewedOpen(basisOf([SOURCE]));
     expect((await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })).status).toBe(
       200,
     );
@@ -788,7 +1008,7 @@ describe("what a permission clears", () => {
   test("it never clears another reason: a failed question still fails the request", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    await withFakeResend(() => reviewed(basisOf([SOURCE]), "needs_permission", { fail: true }));
+    reviewedOpen(basisOf([SOURCE]), "needs_permission", { fail: true });
     expect((await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true })).status).toBe(
       200,
     );
@@ -800,7 +1020,7 @@ describe("what a permission clears", () => {
   test("the evidence text never reaches the depositor's status or the review's model inputs", async () => {
     await accounts();
     const ticketId = ticket("amber-falcon-river");
-    const first = await withFakeResend(() => reviewed(basisOf([SOURCE])));
+    const first = reviewedOpen(basisOf([SOURCE]));
     await record({ ticket_id: ticketId, evidence: EVIDENCE, apply: true });
 
     const s = await status();

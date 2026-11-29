@@ -193,7 +193,7 @@ function plan(over: Record<string, unknown> = {}): Record<string, unknown> {
     from_version: "1.0.0",
     to_version: "2.0.0",
     plan_digest: DIGEST,
-    planner: 3,
+    planner: 4,
     base_sha: SHA,
     lineage_recordable: false,
     ...over,
@@ -402,7 +402,7 @@ describe("create", () => {
       status: "planned",
       origin: "administrator",
       actor_user_id: adminId,
-      planner: 3,
+      planner: 4,
       counts: { delta_paths: 4 },
       terminal_at: null,
     });
@@ -2446,7 +2446,7 @@ describe("create: the automatic path", () => {
     const id = seedRow("planned", {
       dataset_id: AUTO,
       origin: "automatic",
-      planner: 3,
+      planner: 4,
       upstream_ds: "ds099999",
     });
     const end = () =>
@@ -2553,7 +2553,7 @@ describe("create: the automatic path", () => {
     const id = seedRow("planned", {
       dataset_id: AUTO,
       origin: "automatic",
-      planner: 3,
+      planner: 4,
       upstream_ds: "ds099999",
     });
     const found = await call("POST", "/repulls", autoPlan(c), prod());
@@ -2576,7 +2576,7 @@ describe("create: the automatic path", () => {
     const next = seedRow("planned", {
       dataset_id: AUTO,
       origin: "automatic",
-      planner: 3,
+      planner: 4,
       upstream_ds: "ds099999",
       attempt: 2,
     });

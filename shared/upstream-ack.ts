@@ -3,9 +3,11 @@
  * ADR 0086, amendment 2026-11-25).
  *
  * An administrator acknowledges, in one act, the screens of the queued requests that are
- * conversions of a public, redistributable upstream dataset. The acknowledgment covers only formats
- * the scanner does not read and image, document or tooling files; everything else stays for
- * individual review. This file holds the one eligibility rule, the recorded reason and the copy
+ * conversions of a public, redistributable upstream dataset. The acknowledgment covers formats the
+ * scanner does not read and image, document or tooling files, and (amendment of 2026-11-28) the
+ * recording dates of {@link ACK_CREDITED_KINDS} and the partial reads of
+ * {@link ACK_CREDITED_INCOMPLETE} when the dataset credits that upstream in its own declaration
+ * ({@link CREDIT_ORIGINS}); everything else stays for individual review. This file holds the one eligibility rule, the recorded reason and the copy
  * table every outcome prints from; the route (`POST /admin/publish/acknowledge-batch`) and the
  * command (`nemar admin dataset publish acknowledge-batch`) only call it.
  *
@@ -22,6 +24,7 @@ import {
   type LineageSource,
   RESOLVER_READ,
   type Resolver,
+  type SourceOrigin,
 } from "./license-lineage";
 import { ACKNOWLEDGMENT_MAX_LENGTH } from "./publication-limits";
 
@@ -52,12 +55,74 @@ export const ACK_ELIGIBLE_STATES: ReadonlySet<string> = new Set([
   "partially-screened",
   "clean-edf-only-others-unscreened",
   "review",
+  // An unchecked screen only through the credited rule: every gap a date reader's partial read.
+  "unchecked",
 ]);
 
 /** The only finding kinds a batch acknowledgment covers. Any other kind is never acknowledged here. */
 export const ACK_ELIGIBLE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "image-or-document-file",
   "tooling-debris",
+]);
+
+/**
+ * The finding kinds a batch acknowledgment covers when the dataset credits its upstream (amendment
+ * of 2026-11-28, owner): the acquisition dates a recording carries in its own header or scans table,
+ * which a conversion copies from the upstream's recordings. A closed table, written out rather than
+ * borrowed from `DATE_KINDS`, so a kind added to the scanner is never acknowledged here until it is
+ * placed here. Free text (a technician, a comment, a subject field, a MATLAB or HDF5 string), a
+ * local user path and an unparsed date slot are never in it: a converter may have added them.
+ */
+export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
+  "edf-startdate",
+  "edf-recording-startdate",
+  "snirf-measurement-date",
+  "nirx-header-date",
+  "brainvision-segment-date",
+  "acq-time-dated",
+]);
+
+/**
+ * The incomplete reasons a batch acknowledgment covers when the dataset credits its upstream: a
+ * recording one of {@link ACK_DATE_READERS} read only in part (a size or time limit, a version,
+ * filter or data type it does not parse, a companion, link or content missing) or could not read.
+ * Never an encrypted or corrupt recording, never the EDF/BDF header reasons (an unread patient or
+ * recording field stays with a person), and never a sidecar, table, text or code file, the
+ * history, a submodule, the manifest or the deadline.
+ */
+export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
+  "recordings-unread",
+  "limit",
+  "time",
+  "companion-missing",
+  "unsupported-version",
+  "unsupported-filter",
+  "unsupported-datatype",
+  "external-link",
+  "content-absent",
+]);
+
+/**
+ * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
+ * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
+ * NIRx, BrainVision). A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
+ * with a person, as the report's per-reader tally (`read_by_format`) shows it.
+ */
+export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
+  "edf",
+  "snirf",
+  "nirx",
+  "brainvision",
+]);
+
+/**
+ * Where a dataset credits its upstream: its own declaration, `dataset_description.json`
+ * `SourceDatasets`, or the deposit attestation. A source found only in the README or in NEMAR's
+ * `.nemar/metadata.json` is not the dataset's credit.
+ */
+export const CREDIT_ORIGINS: ReadonlySet<SourceOrigin> = new Set<SourceOrigin>([
+  "source_datasets",
+  "attestation",
 ]);
 
 /**
@@ -102,6 +167,8 @@ export const NOT_ELIGIBLE_REASONS = [
   "lineage_unreadable",
   "lineage_outcome",
   "lineage_no_own_record",
+  "lineage_not_credited",
+  "upstream_access",
   "reason_too_long",
   "evaluation_failed",
 ] as const;
@@ -157,12 +224,12 @@ const INDIVIDUAL =
  */
 export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
   "public-upstream-acknowledgment": ack(
-    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers only formats the scanner does not read and image, document or tooling files. A content finding, a direct identifier, an unchecked, incomplete or stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
+    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx or BrainVision recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
     `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
   "never-acknowledged": ack(
-    "Never acknowledged in a batch: a direct identifier; any finding other than image, document or tooling files (a content finding, an EDF/BDF header finding, a flagged EDF/BDF file); an unchecked, incomplete or stale screen, or one with a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record.",
+    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); a stale screen, an unchecked screen with any gap other than a date reader's partial read, an unread sidecar, table or code file, an encrypted or corrupt recording, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or (for recording dates) that is not open access.",
     `${READ_SCREEN} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Review those requests individually: nemar admin dataset publish show <dataset-id>.",
   ),
@@ -247,17 +314,17 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "Run the screen: nemar admin dataset publish screen <dataset-id>.",
   ),
   "not_eligible:screen_state": ack(
-    "The screen's state is not one a batch acknowledgment covers: a direct identifier, an unchecked scan, a failed or unreported run, a running one, or a screen that needs no acknowledgment.",
+    "The screen's state is not one a batch acknowledgment covers: a direct identifier, a failed or unreported run, a running one, or a screen that needs no acknowledgment (clean, dates only, no recordings). An unchecked scan is covered only when every gap is a partial read of a date-bearing recording and the dataset credits its upstream; otherwise it answers screen_incomplete.",
     READ_SCREEN,
     INDIVIDUAL,
   ),
   "not_eligible:finding_kind": ack(
-    "The screen found something other than image, document or tooling files, which a batch acknowledgment never covers.",
+    "The screen found something a batch acknowledgment never covers: a finding other than image, document or tooling files and the recording dates of the closed table (a free-text, local-path or identifier-key finding, or a kind not in the table).",
     READ_SCREEN,
     INDIVIDUAL,
   ),
   "not_eligible:screen_incomplete": ack(
-    "The screen did not read everything it reads (a sampled, oversize or failed read), which a batch acknowledgment never covers.",
+    "The screen did not read everything it reads, and what it left unread is not only recordings: a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
     READ_SCREEN,
     "Run the screen again; if it stays incomplete, review the request individually.",
   ),
@@ -285,6 +352,16 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "The screened commit holds a BIDS photograph (a file ending in _photo), such as an electrode or head photograph, which can show a face. The screen accepts it as a BIDS file; a batch acknowledgment never covers it.",
     READ_TREE,
     INDIVIDUAL,
+  ),
+  "not_eligible:lineage_not_credited": ack(
+    "The screen found recording dates, or read recordings only in part, and the dataset does not credit the upstream read from its own record in its dataset_description.json SourceDatasets or its deposit attestation (a README mention alone is not a credit).",
+    READ_LINEAGE,
+    "Ask the depositor to declare the upstream in SourceDatasets, or review the request individually.",
+  ),
+  "not_eligible:upstream_access": ack(
+    "The screen found recording dates, or read recordings only in part, and the credited upstream is not known to be openly accessible: its record says restricted, embargoed or closed access, says nothing about access, or could not be read.",
+    "DataCite's rightsList access-rights statement for the upstream's DOI, and the repository's own access field: Zenodo's access_right and status, figshare's is_embargoed and is_confidential, a Dataverse installation's restricted files; OpenNeuro's public snapshots and PhysioNet's open projects are open.",
+    "Run the dry run again later; if the upstream is not open, review the request individually.",
   ),
   "not_eligible:reason_too_long": ack(
     "The reason this acknowledgment would record does not fit in 500 characters, so nothing was recorded.",
@@ -414,7 +491,7 @@ function kindsOf(report: ScreenReport): FindingKind[] {
  * The checks that need no network: the request, the screen and D2's exclusion. The head check and
  * the lineage come after, and only for a request that passes this.
  */
-export function screenEligibility(f: ScreenFacts): Eligibility {
+export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: CreditedNeed }> {
   if (f.exempt) return { eligible: false, reason: "exempt" };
   if (f.requestStatus !== "requested") return { eligible: false, reason: "not_requested" };
   if (f.acknowledged) return { eligible: false, reason: "already_acknowledged" };
@@ -424,25 +501,63 @@ export function screenEligibility(f: ScreenFacts): Eligibility {
     return { eligible: false, reason: "no_screen" };
   }
   const scan = f.report.scan;
-  if (kindsOf(f.report).some((k) => !ACK_ELIGIBLE_KINDS.has(k))) {
-    return { eligible: false, reason: "finding_kind" };
+  const kinds: FindingKind[] = [];
+  for (const k of kindsOf(f.report)) {
+    if (ACK_ELIGIBLE_KINDS.has(k)) continue;
+    if (!ACK_CREDITED_KINDS.has(k)) return { eligible: false, reason: "finding_kind" };
+    kinds.push(k);
   }
-  // Defense in depth: the header counts are kept apart from the finding counts, and a flagged
-  // EDF/BDF file or a header kind outside the set is never acknowledged in a batch.
-  if ((scan.edf_bdf_files_flagged ?? 0) > 0) return { eligible: false, reason: "finding_kind" };
+  // A flagged EDF/BDF file is covered only when every header kind it carries is a recording date.
   const byFile = scan.edf_bdf_files_by_kind ?? {};
-  if (
-    (Object.keys(byFile) as FindingKind[]).some(
-      (k) => (byFile[k] ?? 0) > 0 && !ACK_ELIGIBLE_KINDS.has(k),
-    )
-  ) {
+  const fileKinds = (Object.keys(byFile) as FindingKind[]).filter((k) => (byFile[k] ?? 0) > 0);
+  if ((scan.edf_bdf_files_flagged ?? 0) > 0 && fileKinds.length === 0) {
     return { eligible: false, reason: "finding_kind" };
   }
-  if (scan.incomplete !== false) return { eligible: false, reason: "screen_incomplete" };
+  for (const k of fileKinds) {
+    if (ACK_ELIGIBLE_KINDS.has(k)) continue;
+    if (!ACK_CREDITED_KINDS.has(k)) return { eligible: false, reason: "finding_kind" };
+    if (!kinds.includes(k)) kinds.push(k);
+  }
+  const reasons: string[] = [];
+  if (scan.incomplete !== false) {
+    const listed = scan.incomplete_reasons ?? [];
+    if (listed.length === 0 || !listed.every((r) => ACK_CREDITED_INCOMPLETE.has(r))) {
+      return { eligible: false, reason: "screen_incomplete" };
+    }
+    // Which readers fell short, from the report's own tally: only the date readers may.
+    const tallies = Object.entries(scan.read_by_format ?? {}) as Array<
+      [string, { files: number; read: number; partial: number; failed: number } | undefined]
+    >;
+    // A tally that leaves files unaccounted for (sampled, never attempted) places nothing.
+    if (tallies.some(([, t]) => !t || t.read + t.partial + t.failed !== t.files)) {
+      return { eligible: false, reason: "screen_incomplete" };
+    }
+    const short = tallies.filter(([, t]) => (t?.partial ?? 0) > 0 || (t?.failed ?? 0) > 0);
+    if (short.length === 0 || short.some(([id]) => !ACK_DATE_READERS.has(id))) {
+      return { eligible: false, reason: "screen_incomplete" };
+    }
+    reasons.push(...listed);
+  } else if (f.screenState === "unchecked") {
+    return { eligible: false, reason: "screen_state" };
+  }
   if ((scan.side_reads_failed ?? 0) > 0) return { eligible: false, reason: "screen_incomplete" };
   if (f.exclusions.excluded.has(f.datasetId)) return { eligible: false, reason: "excluded" };
   if (!f.exclusions.measured.has(f.datasetId)) return { eligible: false, reason: "not_measured" };
-  return { eligible: true };
+  return { eligible: true, credited: { kinds: kinds.sort(), reasons: reasons.sort() } };
+}
+
+/**
+ * What a request's acknowledgment covers beyond the rule of 2026-11-25, and so what needs the
+ * dataset's own credit of its upstream: recording dates and partial reads of recordings.
+ */
+export interface CreditedNeed {
+  kinds: FindingKind[];
+  reasons: string[];
+}
+
+/** Whether an acknowledgment needs the dataset's credit (it covers more than 2026-11-25's rule). */
+export function needsCredit(n: CreditedNeed): boolean {
+  return n.kinds.length > 0 || n.reasons.length > 0;
 }
 
 /**
@@ -471,6 +586,7 @@ export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
  */
 export function lineageEligibility(
   lineage: LineageResult,
+  credited: CreditedNeed = { kinds: [], reasons: [] },
 ): Eligibility<{ source: LineageSource; others: number }> {
   if (!ACK_LINEAGE_OUTCOMES.has(lineage.outcome)) {
     return { eligible: false, reason: "lineage_outcome" };
@@ -481,10 +597,19 @@ export function lineageEligibility(
       OWN_RECORD_RESOLVERS.has(s.resolver) &&
       s.status === "resolved" &&
       s.license !== null &&
+      // A record its registry types as a paper, read as data from its files, is not the
+      // repository's own dataset record (ADR 0139 decision 7, amendments of 2026-11-28).
+      s.registry_files === undefined &&
       ACK_LINEAGE_OUTCOMES.has(s.outcome),
   );
   if (own.length === 0) return { eligible: false, reason: "lineage_no_own_record" };
-  return { eligible: true, source: own[0], others: lineage.sources.length - 1 };
+  if (!needsCredit(credited)) {
+    return { eligible: true, source: own[0] as LineageSource, others: lineage.sources.length - 1 };
+  }
+  // Recording dates and partial reads: the dataset must credit that own-record source itself.
+  const credit = own.find((s) => CREDIT_ORIGINS.has(s.origin));
+  if (!credit) return { eligible: false, reason: "lineage_not_credited" };
+  return { eligible: true, source: credit, others: lineage.sources.length - 1 };
 }
 
 // ---------------------------------------------------------------------------
@@ -513,22 +638,39 @@ export function reasonEligibility(reason: string): Eligibility<{ reason: string 
 /**
  * The reason recorded on the request, within {@link ACKNOWLEDGMENT_MAX_LENGTH}:
  * `public-upstream: same recordings as <first source> (+N more) (<license>, read from <resolver>);
- * not read by NEMAR: <formats>; images/documents acknowledged; policy <url>`.
+ * not read by NEMAR: <formats>; images/documents acknowledged; policy <url>`, or, under the credited
+ * rule, `public-upstream: declares upstream <DOI> (<license>, open access), credited in
+ * SourceDatasets; not read by NEMAR: <formats>; acknowledged: <kinds>; policy <url>`.
  * Formats that do not fit are counted ("+N more"); the full lineage goes to the audit row.
  */
 export function buildAckReason(
   report: ScreenReport,
   source: LineageSource,
   others: number,
+  credited: CreditedNeed = { kinds: [], reasons: [] },
 ): string {
   const kinds = new Set(kindsOf(report));
-  const acknowledged: string[] = [];
-  if (kinds.has("image-or-document-file")) acknowledged.push("images/documents acknowledged");
-  if (kinds.has("tooling-debris")) acknowledged.push("tooling files acknowledged");
   const more = others > 0 ? ` (+${others} more)` : "";
   const id =
     source.id.length > MAX_SOURCE_ID ? `${source.id.slice(0, MAX_SOURCE_ID - 3)}...` : source.id;
-  const head = `public-upstream: same recordings as ${id}${more} (${licenseText(source)}, read from ${source.resolver})`;
+  const acknowledged: string[] = [];
+  let head: string;
+  if (needsCredit(credited)) {
+    // The credited rule makes no claim that the recordings are the upstream's own bytes.
+    const where = source.origin === "attestation" ? "the deposit attestation" : "SourceDatasets";
+    head = `public-upstream: declares upstream ${id}${more} (${licenseText(source)}, open access), credited in ${where}`;
+    const covered = [
+      ...credited.kinds,
+      ...credited.reasons.map((r) => `partial read:${r}`),
+      ...(kinds.has("image-or-document-file") ? ["images/documents"] : []),
+      ...(kinds.has("tooling-debris") ? ["tooling files"] : []),
+    ];
+    acknowledged.push(`acknowledged: ${covered.join(", ")}`);
+  } else {
+    head = `public-upstream: same recordings as ${id}${more} (${licenseText(source)}, read from ${source.resolver})`;
+    if (kinds.has("image-or-document-file")) acknowledged.push("images/documents acknowledged");
+    if (kinds.has("tooling-debris")) acknowledged.push("tooling files acknowledged");
+  }
   const tail = `${acknowledged.map((a) => `; ${a}`).join("")}; policy ${POLICY_URL}`;
   const formats = Object.keys(report.scan?.unscreened_formats ?? {}).sort();
   const build = (shown: string[]) => {

@@ -4,7 +4,7 @@
   "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
   "note": "Do not hand-edit; regenerate from the neuroschema repo.",
   "neuroschema_version": "0.7.0",
-  "source_commit": "c3ea2c066e7045f8074e3d2644ff543501c2b06e",
+  "source_commit": "d9cabad882ed95c5b731b7566dd97192110f2852",
   "files": [
     {
       "path": "vectors/conformance-checks.v1.json",

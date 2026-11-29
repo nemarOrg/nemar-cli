@@ -64,6 +64,8 @@ export interface PublishStatusResponse {
   // Who denied the request (ADR 0139, decision 5): null for anything but a denial that was not a
   // withdrawal. Absent from an older backend, which means unknown, never "an administrator".
   denied_by_kind?: PreviousDenialBy | null;
+  /** `license_evidence_needed` for a request NEMAR closed for license evidence (migration 0165). */
+  closed_outcome?: string | null;
   // True when the depositor ended the request themselves; `status` is still
   // "denied" so older clients read a finished request. Absent from an older
   // backend, which means unknown, never "no".
@@ -413,8 +415,17 @@ export interface LicensePermissionAnswer {
   applied: boolean;
   message: string;
   dataset_id: string;
-  request_id: number;
-  review_id: number;
+  /**
+   * What it is recorded against: the active request, or, with none open, the dataset itself and
+   * the basis computed then (ADR 0139, decision 7, amendment of 2026-11-28). An older Worker sends
+   * none, and always records against a request.
+   */
+  against?: "request" | "dataset";
+  /** Against the dataset: the open request it will cover, when one is open but not yet reviewed. */
+  open_request_id?: number | null;
+  /** Null when recorded against the dataset. */
+  request_id: number | null;
+  review_id: number | null;
   outcome: ActionRequiredOutcome;
   target_license: string | null;
   sources: LicensePermissionSource[];
@@ -432,9 +443,10 @@ export interface LicensePermissionAnswer {
 }
 
 /**
- * Record license permission evidence against a dataset's active publication request (admin; ADR
- * 0139 decision 7, amendment of 2026-11-25). A dry run unless `apply`; `requestId` names the
- * request the administrator read, refused when it is not the active one. The evidence is the
+ * Record license permission evidence against a dataset's active publication request, or, with none
+ * open, against the dataset (admin; ADR 0139 decision 7, amendments of 2026-11-25 and 2026-11-28).
+ * A dry run unless `apply`; `requestId` names the request the administrator read, refused when it
+ * is not the active one. The evidence is the
  * administrator's own summary of what the support ticket holds; the API never echoes it.
  */
 export async function recordLicensePermission(
@@ -523,8 +535,17 @@ export async function acknowledgeBatch(body: AckBatchRequest): Promise<AckBatchR
  * (`not_found`, `bad_dataset`, `internal`) is in `rawBody.code`, which {@link reviewErrorCode}
  * reads; `ApiError.code` is the body's `error`, here the sentence.
  */
-export async function getPublicationReview(datasetId: string): Promise<PublicationReviewDetail> {
-  return request<PublicationReviewDetail>(`/admin/publish/${datasetId}/review`, {}, true);
+export async function getPublicationReview(
+  datasetId: string,
+  o: { closed?: boolean } = {},
+): Promise<PublicationReviewDetail> {
+  // `closed`: `show` also reads the newest request when it was closed for license evidence and none
+  // is active (ADR 0139, decision 7, amendment of 2026-11-28); the approval never asks for it.
+  return request<PublicationReviewDetail>(
+    `/admin/publish/${datasetId}/review${o.closed === true ? "?closed=1" : ""}`,
+    {},
+    true,
+  );
 }
 
 /**

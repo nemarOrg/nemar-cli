@@ -34,6 +34,8 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  ABSENT_FILE_GREEN_REASON,
+  ABSENT_FILE_NO_TEXT_GREEN_REASON,
   ACTION_COMMAND,
   ACTION_SENTENCE,
   type CardDetail,
@@ -69,7 +71,7 @@ import {
   AUTO_DENY_STATES,
   AUTO_DENY_STATE_COPY,
 } from "../shared/publication-auto-deny";
-import { REASON_CODES, type ReasonCode } from "../shared/publication-review";
+import { REASON_CODES, RECOMMENDATION_TEXT, type ReasonCode } from "../shared/publication-review";
 import { GATE_CLEAR, ID, SNAPSHOT, detailOf, reasonView } from "./helpers/decision-card-fixtures";
 
 /** nm001028's source as the resolver records it: a Zenodo journal article that holds data. */
@@ -217,10 +219,10 @@ describe("the license cue, rule by rule", () => {
       "license_file_unreadable",
     ],
     [
-      "no LICENSE beside a recognized field is amber",
-      { file: file("absent") },
+      "no LICENSE beside a field that was not read is amber",
+      { file: file("absent"), field: null },
       "amber",
-      "license_file_absent_recognized",
+      "license_file_absent_field_unread",
     ],
     [
       "no LICENSE beside a field that does not normalize is amber",
@@ -276,6 +278,49 @@ describe("the license cue, rule by rule", () => {
   test("every rule of the table is exercised above, so none is dead", () => {
     const named = new Set(cases.map(([, , , code]) => code));
     expect(LICENSE_CUE_RULES.map((r) => r.code).filter((c) => !named.has(c))).toEqual([]);
+  });
+
+  test("no LICENSE beside a recognized field is green: the field declares it, NEMAR adds the file (owner, 2026-11-28)", () => {
+    expect(licenseCueOf({ ...GREEN, file: file("absent") })).toEqual({
+      cue: "green",
+      reason: ABSENT_FILE_GREEN_REASON,
+      reasons: [],
+    });
+    // Every spelling the publication adds a file for says so.
+    for (const field of ["CC BY 4.0", "CC0", "https://creativecommons.org/licenses/by-nc/4.0/"]) {
+      const got = licenseCueOf({ ...GREEN, field, enrichmentLicense: null, file: file("absent") });
+      expect(got.reason).toBe(ABSENT_FILE_GREEN_REASON);
+    }
+  });
+
+  test("no LICENSE beside a recognized license NEMAR holds no text for is green, and promises no file", () => {
+    for (const field of ["PDDL-1.0", "ODbL-1.0", "CC-BY"]) {
+      const got = licenseCueOf({ ...GREEN, field, enrichmentLicense: null, file: file("absent") });
+      expect(got).toEqual({ cue: "green", reason: ABSENT_FILE_NO_TEXT_GREEN_REASON, reasons: [] });
+    }
+  });
+
+  test("no LICENSE leaves the other cues as they were", () => {
+    // No field stays red, and an unrecognized field stays amber.
+    expect(
+      licenseCueOf({ ...GREEN, fieldPresent: false, field: null, file: file("absent") }).cue,
+    ).toBe("red");
+    expect(
+      licenseCueOf({
+        ...GREEN,
+        field: "Ask the authors",
+        enrichmentLicense: null,
+        file: file("absent"),
+      }).reason,
+    ).toBe(reasonOf("license_file_absent_unrecognized"));
+    // A lineage reason still stands beside a missing file.
+    expect(
+      licenseCueOf({
+        ...GREEN,
+        file: file("absent"),
+        lineages: [{ outcome: "unresolved", covered: false }],
+      }).reason,
+    ).toBe(reasonOf("lineage_unresolved"));
   });
 
   test("redistribution stays red even with a recorded permission (lead ruling)", () => {
@@ -633,6 +678,21 @@ describe("each question's strongest finding", () => {
     expect(concernNote.questions[0].strongest?.severity).toBe("concern");
   });
 
+  test("a recommendation is never a question's strongest finding; it is the card's own line", () => {
+    // ADR 0139, amendment of 2026-11-28: an incomplete ethics statement does not fail the review.
+    const findings = [
+      finding("note", "ethics_statement_inadequate", "meets_standards"),
+      finding("note", "other", "meets_standards"),
+    ];
+    const c = card(detailOf({}, {}, { findings }));
+    expect(c.questions[1]?.strongest?.label).toBe("label of other");
+    expect(c.recommendations).toEqual([RECOMMENDATION_TEXT.ethics_statement_inadequate]);
+    const alone = card(detailOf({}, {}, { findings: findings.slice(0, 1) }));
+    expect(alone.questions[1]?.strongest).toBeNull();
+    expect(card(detailOf()).recommendations).toEqual([]);
+    expect(card(detailOf({ review: null })).recommendations).toEqual([]);
+  });
+
   test("the four questions in order, each with its answer; none without a report", () => {
     const c = card(detailOf());
     expect(c.questions.map((q) => [q.question, q.answer, q.strongest])).toEqual([
@@ -798,7 +858,7 @@ describe("the served snapshot", () => {
     // The name rule's own titles are datasets' alone.
     expect(lineage.upstream_titles).toEqual(["fNIRS mother-infant"]);
     expect(lineage.paper_with_data_files).toEqual([
-      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and an administrator decides.",
+      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.",
     ]);
     // The OSF node DataCite does not hold is named by its URL, never by the DOI NEMAR made.
     expect(lineage.declared_licenses).toEqual([

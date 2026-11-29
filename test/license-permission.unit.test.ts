@@ -17,6 +17,7 @@ import {
 import {
   type PermissionBasis,
   type PermissionScope,
+  coverageSourcesOf,
   licensePermissionRecordedLine,
   licensePermissionRequest,
   mailNotSentLines,
@@ -81,7 +82,7 @@ describe("the depositor's message", () => {
   test("each outcome's message, filled from the basis", () => {
     const authors = (o: "needs_permission" | "share_alike_mismatch") =>
       expect(licensePermissionRequest(DS, o, basis([SOURCE], o))).toBe(
-        `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${DS}. An administrator will record it and the review will continue.`,
+        `The license of the upstream data (${SOURCE}, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the original authors that they accept this copy being published under cc-by, for example an email from them, to support@nemar.org, quoting ${DS}. Once an administrator has recorded it (you will get a reply on the ticket), request publication again.`,
       );
     authors("needs_permission");
     authors("share_alike_mismatch");
@@ -92,7 +93,7 @@ describe("the depositor's message", () => {
         basis([SOURCE], "source_is_publication"),
       ),
     ).toBe(
-      `The upstream source you named (${SOURCE}, cc-by-nc-nd 4.0) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL), or send evidence that the original authors accept this copy under cc-by, to support@nemar.org, quoting ${DS}.`,
+      `The upstream source you named (${SOURCE}, cc-by-nc-nd 4.0) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL) and request publication again, or send evidence that the original authors accept this copy under cc-by, to support@nemar.org, quoting ${DS}. Once an administrator has recorded it (you will get a reply on the ticket), request publication again.`,
     );
     expect(
       licensePermissionRequest(
@@ -101,7 +102,7 @@ describe("the depositor's message", () => {
         basis(["physionet:mimic-iv:2.2"], "redistribution_prohibited"),
       ),
     ).toBe(
-      `The license of the upstream data (physionet:mimic-iv:2.2, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under cc-by, to support@nemar.org, quoting ${DS}; its data use agreement may bind the original authors too, so their permission alone may not be enough. An administrator will record it and the review will continue.`,
+      `The license of the upstream data (physionet:mimic-iv:2.2, cc-by-nc-nd 4.0) does not permit this copy under cc-by. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under cc-by, to support@nemar.org, quoting ${DS}; its data use agreement may bind the original authors too, so their permission alone may not be enough. Once an administrator has recorded it (you will get a reply on the ticket), request publication again.`,
     );
     expect(licensePermissionRequest(DS, "unresolved", basis([SOURCE], "unresolved"))).toBe(
       `NEMAR could not read the upstream license (${SOURCE}, cc-by-nc-nd 4.0); reply to support@nemar.org with a link to it, quoting ${DS}, or wait for the next check.`,
@@ -164,6 +165,24 @@ describe("the depositor's message", () => {
         target_license_declared: "CC-BY-4.0",
       }),
     ).toContain("accept this copy under CC-BY-4.0, to support@nemar.org");
+  });
+
+  test("an unresolved co-source is never named, only the sources the permission must cover", () => {
+    const GITHUB = "https://github.com/someone/code-repo";
+    const mixed: PermissionBasis = {
+      outcome: "needs_permission",
+      target_license: "cc-by",
+      sources: [
+        { id: SOURCE, license: "cc-by-nc-nd", license_version: "4.0", outcome: "needs_permission" },
+        { id: GITHUB, license: null, license_version: null, outcome: "unresolved" },
+      ],
+    };
+    const text = licensePermissionRequest(DS, "needs_permission", mixed);
+    expect(text).toContain(`(${SOURCE}, cc-by-nc-nd 4.0)`);
+    expect(text).not.toContain("a source given as a link or text");
+    expect(text).not.toContain("a license NEMAR could not read)");
+    // The same rule the permission's coverage reads.
+    expect(coverageSourcesOf(mixed).map((s) => s.id)).toEqual([SOURCE]);
   });
 
   test("without a basis, or with one of another outcome, the sources are left out", () => {

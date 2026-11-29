@@ -63,6 +63,7 @@ It also states what eegprep leaves implicit: sensors closer than 10⁻³ layout 
 The map interpolates each value's deviation from the mean and adds the mean back.
 eegprep's `topoplot` at commit `edf694c8` is the reference implementation; where the two differ, neuroschema's `docs/views/sensor-field.md` decides, and the amendment of 2026-11-24 lists the differences.
 Note (#2411): the reference is now eegprep `871bc7f8`, the recipes' engine; neuroschema 0.6.1 regenerated the vectors there, within the regeneration tolerance of the `edf694c8` ones.
+Note (#2547): the reference is now eegprep `4df5bbe8`, the recipes' engine since nemar-process #123; neuroschema 0.6.2 regenerated the vectors there, every number identical to the `871bc7f8` ones.
 The website's renderer and a Python reference renderer in neuroschema are held to the same vectors: every cell within 10⁻⁶ of the reference map's range plus 10⁻¹² of its magnitude (a map of zeros is compared exactly), and the same masked cells.
 Montages with duplicate positions and with rank-deficient interpolation matrices are among the vectors.
 `nemar.sensor-layout.v1` (positions to layout) and `nemar.ic-activity.v1` are specified and tested the same way.
@@ -202,7 +203,7 @@ Decisions 1 and 3 above are corrected to match, and this section records what ch
 Where this amendment and the decisions above differ, this amendment holds.
 
 **Scalp maps (`nemar.sensor-field.v1`).**
-- Parity is with eegprep's `topoplot` and `griddata_v4` at `edf694c8` (`871bc7f8` since neuroschema 0.6.1, #2411), which follow EEGLAB's `topoplot` and its v4 interpolation.
+- Parity is with eegprep's `topoplot` and `griddata_v4` at `edf694c8` (`871bc7f8` since neuroschema 0.6.1, #2411; `4df5bbe8` since 0.6.2, #2547), which follow EEGLAB's `topoplot` and its v4 interpolation.
   Where they differ, `docs/views/sensor-field.md` decides:
   the map interpolates each value's deviation from the mean and adds the mean back, z = m + spline(v − m), because the biharmonic spline has no constant term and a shared offset (a spectrum's decibels) would ripple across the color axis;
   sensors within 10⁻³ merge at their mean, where eegprep at `edf694c8` gives an empty map for duplicates (fixed at `871bc7f8` by sccn/eegprep#672, which averages coincident sensors with MATLAB's much smaller tolerance; the merge still decides);
@@ -318,7 +319,7 @@ because no value may be drawn at another sensor's place.
 
 - The live-views design for epic nemarOrg/nemar-cli#2324 and its review, 2026-11-23.
 - nemarOrg/nemar-process#76 (`figures_on_hold`, `plugin_failed`, plugin identity in the plan hash).
-- eegprep `functions/sigprocfunc/topoplot.py` and `griddata_v4` at edf694c8, and at 871bc7f8 since neuroschema 0.6.1 (#2411).
+- eegprep `functions/sigprocfunc/topoplot.py` and `griddata_v4` at edf694c8, and at 871bc7f8 since neuroschema 0.6.1 (#2411) and 4df5bbe8 since 0.6.2 (#2547).
 - `sccn/NEMAR-pipeline` `nemar_plugins/`.
 - neuroschema `schema/extensions/dataQuality.schema.json` (0.5.0) and `docs/views.md` (neuroschema 0.6.0, tag `v0.6.0`, nemarOrg/neuroschema#21).
 - signalJourney `qualityMetricsObject`, `outputTarget`, `extensions/nemar` (signalJourney#7 and #8).

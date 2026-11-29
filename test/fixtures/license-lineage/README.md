@@ -17,6 +17,11 @@ Files 43 to 61 were fetched on 2026-11-27 for the review of resolver version 5 f
 The OSF children lists (45, 47 to 49, 52, 55, 57) were fetched again the same day with `related_counts=children`, so each child says how many children it has.
 Files 62 to 65 were fetched on 2026-11-27 for resolver version 6, the same way, with no edits; they hold no email address.
 Files 66 to 68 were fetched on 2026-11-28 (UTC) from DataCite and Zenodo's API for the record of what a Zenodo paper holds, the same way (the Zenodo record of a concept id followed to its latest version), with no edits; they hold no email address.
+Files 69 to 92 were fetched on 2026-11-28 (UTC) for resolver version 7 (support ticket #280; ADR 0139 decision 7, amendment of 2026-11-28) from DataCite, Kaggle, two Dataverse installations, Research Data Australia, Zenodo, figshare, GitHub and OSF, the same way, with one edit, recorded in `index.json`: the dataset contact's email address in `73-dataverse-rdg-hnzbv9.json` and `75-dataverse-rdg-xoaxc6.json` is replaced by `redacted@example.org`.
+Kaggle's `/ds/<id>` answer (70) is a redirect with no body; its `Location` is recorded as `headers`, and the OSF license file (90) is stored as the text the file server sent.
+Files 93 and 95 were fetched on 2026-11-29 (UTC) from DataCite for the credited public-upstream acknowledgment (ADR 0086, amendment of 2026-11-28), the same way, with no edits; they hold no email address.
+They are the upstreams nm000807 (Zenodo 1419151) and nm000646 (figshare 29979727 v1) credit in SourceDatasets.
+Files 94 and 96 to 101 were fetched the same day for the access check of that acknowledgment, the same way, with no edits; they hold no email address: Zenodo's records of 1419151 (open), 5149972 (restricted) and 1344430 (DataCite says embargoed, Zenodo now says open), figshare's article 29979727 v1, and the DataCite records of 5149972, 1344430 and Dryad `10.5061/dryad.bvq83bksg` (CC0 with no access statement).
 `index.json` lists every recording with its method, URL, HTTP status, file and fetch time;
 `stand-in.ts` serves them to the tests from a local server.
 
@@ -70,9 +75,18 @@ Files 66 to 68 were fetched on 2026-11-28 (UTC) from DataCite and Zenodo's API f
 - **A figshare article URL (nm000830):** `https://plos.figshare.com/articles/dataset/<slug>/7708514`;
   figshare's API gives `defined_type_name` `dataset`, CC BY 4.0 and the DOI `10.1371/journal.pone.0211710`, which PLOS figshare datasets share with their article.
   That DOI is a `journal-article` on Crossref (DataCite answers 404), the paper nm000830's enrichment still lists as IsDerivedFrom.
-- **Genuine publications in data repositories:** `10.5281/zenodo.6529724` (`JournalArticle`, nm000661's source) and `10.6084/m9.figshare.28309157` (`JournalArticle`, resourceType `Journal contribution`).
+- **Paper-typed records in data repositories:** `10.5281/zenodo.6529724` (`JournalArticle`, nm000568's source) and `10.6084/m9.figshare.28309157` (`JournalArticle`, resourceType `Journal contribution`).
+- **Repository licenses for empty DataCite rights (ticket #280):** Kaggle `10.34740/kaggle/ds/12882200` (nm000543; `/ds/12882200` redirects to `/datasets/jemmaknig/...`, whose license name is CC BY 4.0);
+  Recherche Data Gouv `10.57745/HNZBV9` and `10.57745/XOAXC6` (nm000704, nm000749; etalab 2.0, its URI on spdx.org; the API matches the persistent id's case, so the landing page's spelling is used);
+  DANS Data Station Life Sciences `10.17026/dans-zym-vewk` (nm000819; CC0 1.0, 103 files, none restricted);
+  Curtin University `10.25917/tvw4-am97` (nm000926), whose landing page is Research Data Australia record 4067385, with a `licence` of type `CC-BY` and no version.
+- **ODC-By spelled with a `v`:** `10.23668/psycharchives.12527` (nm001048): `ODC-By v1.0`, `openAccess` and `https://opendatacommons.org/licenses/by/1-0/`.
+- **GitHub repositories:** `arasdar/BCI` (nm001045) has no detected license; `neurotechcenter/CHO` (nm001046) is MIT.
+- **An OSF project whose license is Other:** `https://osf.io/pd9rv` (nm000714); DataCite answers 404, the node's license is Other ("Please see the file named license.txt in the OSF Storage of this project."), it has no children, and its storage root holds `license.txt`, the CC BY-NC 4.0 legal code.
+- **Science Data Bank:** `10.57760/sciencedb.34326` (nm000337, which also gives it as its DatasetDOI): CC BY-NC 4.0 beside a COAR `open access` entry.
+- **Papers whose files are data:** `10.5281/zenodo.6532325` (nm000568's second source, 14 `.mat` files) and figshare article 28309157 (nm000661, one 822 MB zip, an archive: unresolved), with nm000568's README dataset `10.5281/zenodo.6451900` (CC BY 4.0).
 - **Zenodo papers that hold data files:** Zenodo types `10.5281/zenodo.6529724` and `10.5281/zenodo.3648065` (nm001028's source; DataCite `Text`, resourceType `Journal article`) as journal articles, and they hold 35 `.mat` files and one `Data.zip`;
-  they stay publications, and the card says what they hold.
+  since resolver version 7, `zenodo.6529724`'s `.mat` files make it a dataset under its license (CC BY 4.0), while `zenodo.3648065`'s one archive leaves it unresolved; the card says what they hold.
 
 ## Recordings
 
@@ -144,6 +158,30 @@ Files 66 to 68 were fetched on 2026-11-28 (UTC) from DataCite and Zenodo's API f
 | `66-datacite-zenodo-journal-article-3648065.json` | zenodo-paper-with-data | datacite | GET https://api.datacite.org/dois/10.5281%2Fzenodo.3648065 | 200 | 2026-11-28 |
 | `67-zenodo-zenodo-journal-article-3648065.json` | zenodo-paper-with-data | zenodo | GET https://zenodo.org/api/records/3648065 | 200 | 2026-11-28 |
 | `68-zenodo-zenodo-journal-article-6529724.json` | zenodo-paper-with-data | zenodo | GET https://zenodo.org/api/records/6529724 | 200 | 2026-11-28 |
+| `69-datacite-kaggle-12882200.json` | kaggle-repository-license | datacite | GET https://api.datacite.org/dois/10.34740%2Fkaggle%2Fds%2F12882200 | 200 | 2026-11-28 |
+| `70-kaggle-ds-12882200.txt` | kaggle-repository-license | kaggle | GET https://www.kaggle.com/ds/12882200 | 302 | 2026-11-28 |
+| `71-kaggle-view-12882200.json` | kaggle-repository-license | kaggle | GET https://www.kaggle.com/api/v1/datasets/view/jemmaknig/tkrm-fatigue-multimodal-cognitive-fatigue-dataset | 200 | 2026-11-28 |
+| `72-datacite-rdg-hnzbv9.json` | dataverse-repository-license | datacite | GET https://api.datacite.org/dois/10.57745%2Fhnzbv9 | 200 | 2026-11-28 |
+| `73-dataverse-rdg-hnzbv9.json` | dataverse-repository-license | dataverse | GET https://entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/HNZBV9 | 200 | 2026-11-28 |
+| `74-datacite-rdg-xoaxc6.json` | dataverse-repository-license | datacite | GET https://api.datacite.org/dois/10.57745%2Fxoaxc6 | 200 | 2026-11-28 |
+| `75-dataverse-rdg-xoaxc6.json` | dataverse-repository-license | dataverse | GET https://entrepot.recherche.data.gouv.fr/api/datasets/:persistentId/?persistentId=doi:10.57745/XOAXC6 | 200 | 2026-11-28 |
+| `76-datacite-dans-zym-vewk.json` | dataverse-repository-license | datacite | GET https://api.datacite.org/dois/10.17026%2Fdans-zym-vewk | 200 | 2026-11-28 |
+| `77-dataverse-dans-zym-vewk.json` | dataverse-repository-license | dataverse | GET https://lifesciences.datastations.nl/api/datasets/:persistentId/?persistentId=doi:10.17026/dans-zym-vewk | 200 | 2026-11-28 |
+| `78-datacite-curtin-tvw4-am97.json` | rda-repository-license | datacite | GET https://api.datacite.org/dois/10.25917%2Ftvw4-am97 | 200 | 2026-11-28 |
+| `79-rda-rights-4067385.json` | rda-repository-license | rda | GET https://researchdata.edu.au/api/registry/object/4067385/rights | 200 | 2026-11-28 |
+| `80-datacite-psycharchives-12527.json` | odc-by-spelling | datacite | GET https://api.datacite.org/dois/10.23668%2Fpsycharchives.12527 | 200 | 2026-11-28 |
+| `81-datacite-zenodo-6532325.json` | paper-holding-data | datacite | GET https://api.datacite.org/dois/10.5281%2Fzenodo.6532325 | 200 | 2026-11-28 |
+| `82-zenodo-zenodo-6532325.json` | paper-holding-data | zenodo | GET https://zenodo.org/api/records/6532325 | 200 | 2026-11-28 |
+| `83-figshare-article-28309157.json` | paper-holding-data | figshare | GET https://api.figshare.com/v2/articles/28309157 | 200 | 2026-11-28 |
+| `84-github-arasdar-bci.json` | github-repository-license | github | GET https://api.github.com/repos/arasdar/BCI | 200 | 2026-11-28 |
+| `85-github-neurotechcenter-cho.json` | github-repository-license | github | GET https://api.github.com/repos/neurotechcenter/CHO | 200 | 2026-11-28 |
+| `86-datacite-osf-pd9rv.json` | osf-license-file | datacite | GET https://api.datacite.org/dois/10.17605%2Fosf.io%2Fpd9rv | 404 | 2026-11-28 |
+| `87-osf-osf-pd9rv.json` | osf-license-file | osf | GET https://api.osf.io/v2/nodes/pd9rv/?embed=license | 200 | 2026-11-28 |
+| `88-osf-children-pd9rv.json` | osf-license-file | osf | GET https://api.osf.io/v2/nodes/pd9rv/children/?embed=license&page[size]=50&related_counts=children | 200 | 2026-11-28 |
+| `89-osf-files-pd9rv.json` | osf-license-file | osf | GET https://api.osf.io/v2/nodes/pd9rv/files/osfstorage/?page[size]=100 | 200 | 2026-11-28 |
+| `90-osffiles-license-pd9rv.txt` | osf-license-file | osffiles | GET https://files.osf.io/v1/resources/pd9rv/providers/osfstorage/6393087a4cc86c00b3115a94 | 200 | 2026-11-28 |
+| `91-datacite-sciencedb-34326.json` | sciencedb-own-doi | datacite | GET https://api.datacite.org/dois/10.57760%2Fsciencedb.34326 | 200 | 2026-11-28 |
+| `92-datacite-zenodo-6451900.json` | paper-holding-data | datacite | GET https://api.datacite.org/dois/10.5281%2Fzenodo.6451900 | 200 | 2026-11-28 |
 
 The two OpenNeuro POSTs carry the GraphQL query recorded in `index.json` (`body`).
 
@@ -156,3 +194,5 @@ The two OpenNeuro POSTs carry the GraphQL query recorded in `index.json` (`body`
 - The PhysioNet API records are public project metadata, kept here as test evidence of the license names and access policies.
 - The OSF API node records are public project metadata, kept here as test evidence of the license each node declares.
 - The Zenodo API records are public record metadata (CC0, as Zenodo states for its metadata), kept here as test evidence of a record's type and files.
+- The Kaggle, Dataverse, Research Data Australia and GitHub API records are public metadata of public datasets and repositories, kept here as test evidence of the license each declares.
+- The OSF license file (90) is the Creative Commons BY-NC 4.0 legal code, which Creative Commons dedicates to the public domain under CC0.

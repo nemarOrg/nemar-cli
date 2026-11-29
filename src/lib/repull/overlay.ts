@@ -50,6 +50,7 @@ import {
   baseName,
   computedTarget,
   explainEdit,
+  generatedLicense,
   generatedParticipants,
   gitBlobOid,
   identity,
@@ -480,11 +481,24 @@ export async function overlay(input: OverlayInput): Promise<OverlayResult> {
     base: generatedParticipants(base.keys()),
     theirs: generatedParticipants(theirs.keys()),
   };
-  const ctxBase: ExplainContext = { ...ctx, generatedParticipants: participants.base };
-  const ctxTheirs: ExplainContext = { ...ctx, generatedParticipants: participants.theirs };
-
   const decisions: PathDecision[] = [];
   const descSides = sides.get(DESCRIPTION_PATH) as { base: Side; theirs: Side; ours: Side };
+  // The publication's LICENSE is a function of a description's License, so each upstream side
+  // explains it with the file its own description names.
+  const licenses = {
+    base: generatedLicense(descBytes(descSides.base).bytes),
+    theirs: generatedLicense(descBytes(descSides.theirs).bytes),
+  };
+  const ctxBase: ExplainContext = {
+    ...ctx,
+    generatedParticipants: participants.base,
+    generatedLicense: licenses.base,
+  };
+  const ctxTheirs: ExplainContext = {
+    ...ctx,
+    generatedParticipants: participants.theirs,
+    generatedLicense: licenses.theirs,
+  };
 
   // dataset_description.json, key by key. Its Version always becomes N.0.0, so it is always a
   // delta path.
@@ -631,12 +645,17 @@ export async function overlay(input: OverlayInput): Promise<OverlayResult> {
     const eBase: EditName | null = explainEdit(p, s.base, s.ours, ctxBase);
     const eTheirs: EditName | null = explainEdit(p, s.theirs, s.ours, ctxTheirs);
     const generated = eBase === "participants-generated" || eTheirs === "participants-generated";
-    // Where upstream ships no participants.tsv at either tag, the generated one changed upstream
-    // when the subjects did: its placeholder is the "file" each side holds.
-    const derived = generated && s.base.kind === "absent" && s.theirs.kind === "absent";
-    const changed = derived
-      ? !sameBytes(participants.base, participants.theirs)
-      : identity(s.base) !== identity(s.theirs);
+    const licensed = eBase === "license-generated" || eTheirs === "license-generated";
+    // Where upstream ships no participants.tsv (or no LICENSE) at either tag, the generated one
+    // changed upstream when the subjects (or the License field) did: what NEMAR generates from each
+    // side is the "file" that side holds.
+    const absentBoth = s.base.kind === "absent" && s.theirs.kind === "absent";
+    const changed =
+      generated && absentBoth
+        ? !sameBytes(participants.base, participants.theirs)
+        : licensed && absentBoth
+          ? !sameBytes(licenses.base, licenses.theirs)
+          : identity(s.base) !== identity(s.theirs);
     const explained = eBase !== null || eTheirs !== null;
     // A side whose bytes a check needed and could not have: not evidence of anything.
     const unread = [s.base, s.theirs, s.ours].some(
@@ -655,6 +674,7 @@ export async function overlay(input: OverlayInput): Promise<OverlayResult> {
           sentences: changesSentences,
           oursHasBidsignore,
           generatedParticipants: generated ? participants.theirs : null,
+          generatedLicense: licensed ? licenses.theirs : null,
           collect: input.collect,
         });
     const sameAsOurs = target.kind !== "ours" && targetEqualsOurs(target, s.ours);

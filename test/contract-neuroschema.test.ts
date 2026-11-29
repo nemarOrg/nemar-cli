@@ -459,7 +459,7 @@ describe("neuroschema bundle: record root and processing extensions", () => {
     const record = compileNeuroschemaRecordValidator();
     const doc = fixture("record-ds002718-processing.json");
     const dataset = fixture("dataset-ds002718-processing.json");
-    for (const stamp of ["0.6.1", "0.6.0", "0.4.1", "0.3.0"]) {
+    for (const stamp of ["0.6.2", "0.6.1", "0.6.0", "0.4.1", "0.3.0"]) {
       if (!record({ ...doc, schema_version: stamp })) throw new Error(formatAjvErrors(record));
       if (!validate({ ...dataset, schema_version: stamp }))
         throw new Error(formatAjvErrors(validate));
@@ -493,9 +493,11 @@ describe("neuroschema bundle: record root and processing extensions", () => {
 describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const VIEWS_DIR = join(VENDOR_DIR, "views");
-  // neuroschema 0.7.0 (tag v0.7.0): the quality states and namespaces (nemarOrg/neuroschema#41,
-  // ADR 0146), on top of 0.6.1's views; the view files are byte for byte 0.6.1's.
-  const RELEASE_COMMIT = "c3ea2c066e7045f8074e3d2644ff543501c2b06e";
+  // neuroschema 0.7.0: the quality states and namespaces (tag v0.7.0, nemarOrg/neuroschema#41,
+  // ADR 0146), vendored at d9cabad on neuroschema main, which is v0.7.0 plus nemarOrg/neuroschema#52:
+  // the sensor vectors regenerated at the recipes' eegprep commit, 4df5bbe8 (the change released on
+  // the 0.6 line as 0.6.2, nemarOrg/neuroschema#51, #2547). Every other view file is byte for byte 0.6.1's.
+  const RELEASE_COMMIT = "d9cabad882ed95c5b731b7566dd97192110f2852";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
     _provenance: { neuroschema_version: string; source_commit: string };
     schemas: { $id: string }[];
@@ -510,7 +512,7 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () =>
     JSON.parse(readFileSync(join(import.meta.dir, "fixtures/neuroschema", name), "utf8"));
   const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-  test("the bundle and the view files are stamped 0.7.0 at the release commit (tag v0.7.0)", () => {
+  test("the bundle and the view files are stamped 0.7.0 at the vendored commit", () => {
     expect(NEUROSCHEMA_VERSION).toBe("0.7.0");
     expect(bundle._provenance.neuroschema_version).toBe("0.7.0");
     expect(bundle._provenance.source_commit).toBe(RELEASE_COMMIT);
@@ -617,7 +619,8 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.7.0", () =>
 describe("neuroschema 0.7.0: quality states and the vendored quality vectors", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const QUALITY_DIR = join(VENDOR_DIR, "quality");
-  const RELEASE_COMMIT = "c3ea2c066e7045f8074e3d2644ff543501c2b06e";
+  // The quality vectors are v0.7.0's; the commit is the one the whole vendored tree is stamped with.
+  const RELEASE_COMMIT = "d9cabad882ed95c5b731b7566dd97192110f2852";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
     schemas: { $id: string }[];
   };

@@ -47,6 +47,7 @@ import {
   withBidsignoreEntry,
 } from "../../shared/standard-edits/bidsignore";
 import { applyConceptDoiToDescription } from "../../shared/standard-edits/description";
+import { publicationLicenseFileFor } from "../../shared/standard-edits/license";
 import { ensureParticipantsTsv } from "../../shared/standard-edits/participants";
 import {
   buildDoiBadge,
@@ -301,6 +302,12 @@ export interface FixtureOptions {
    * placeholder to `main` later.
    */
   generatedParticipants?: true | "edited" | "none";
+  /**
+   * NEMAR's `main` holds the LICENSE the publication adds for the description's `License` (`CC0`
+   * at both tags, so `publicationLicenseFileFor("CC0")`), and upstream ships none; with `"edited"`
+   * that file with a line added afterwards, which is NEMAR's own change.
+   */
+  publicationLicense?: true | "edited";
   /**
    * NEMAR's dataset id; `on099999` by default. An `xx` id maps to `ds099999` through its dataset
    * row's `source_id`, and is the only kind a re-pull record accepts outside production.
@@ -898,6 +905,16 @@ async function build(
       opts.generatedParticipants === "edited"
         ? placeholder.replace("sub-01\tn/a\tn/a", "sub-01\t30\tn/a")
         : placeholder,
+    );
+  }
+  if (opts.publicationLicense) {
+    const described = JSON.parse(readFileSync(join(clone, PATHS.description), "utf8"));
+    const license = publicationLicenseFileFor(described.License);
+    if (license === null) throw new Error("the fixture's License has no vendored text");
+    write(
+      clone,
+      "LICENSE",
+      opts.publicationLicense === "edited" ? `${license}Also: cite the mirror.\n` : license,
     );
   }
   if (!opts.noContributorEdits && !opts.sidecarEditOnly) {

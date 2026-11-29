@@ -941,7 +941,7 @@ describe("buildDatasetMetadata", () => {
       latestManifest: null,
       githubOrg: "nemarDatasets",
     });
-    // neuroschema 0.7.0 (ADR 0146, epic #2524): the quality states and namespaces on top of 0.6.1.
+    // neuroschema 0.7.0 (ADR 0146, epic #2524): the quality states and namespaces on top of 0.6.1 plus the 0.6.2 sensor vectors (eegprep 4df5bbe8).
     expect(out.schema_version).toBe("0.7.0");
     expect(out.doc_type).toBe("dataset");
     expect(out.dataset_id).toBe("nm099999");

@@ -24,6 +24,102 @@ earlier releases are described only by their generated notes.
 - **Vendor neuroschema 0.7.0 (quality states and namespaces; ADR 0146).**
   The vendored bundle now holds the quality state words, the item result, the provenance block and the `metadataQuality`, `annotationQuality` and `conformance` namespaces; neuroschema's quality vectors are vendored beside it in `shared/contract/neuroschema/quality/`, each held to its `SHA256SUMS.json`.
   `metadata.json` documents are stamped `schema_version` 0.7.0; the live checks accept the deployed 0.6 line until the backend that serves 0.7.0 is deployed.
+  The tree is vendored at neuroschema `d9cabad` (v0.7.0 plus nemarOrg/neuroschema#52), so the sensor vectors keep 0.6.2's reference commit, the recipes' eegprep `4df5bbe8`.
+
+## 0.10.63 - 2026-11-29
+
+### Added
+
+- **The administrator sees the confirming run's findings (owner request, 2026-11-28; ADR 0139).**
+  Many requests end `disagreed`: both runs answer fail, but the confirming run names no eligible code in common with the first, so a person decides, and until now only the first run's findings could be read.
+  The decision card's `auto_deny` of a first run with a confirming run now carries `confirm` (`review_id`, `state`, `verdict`, the four `questions`, `eligible_codes` as `eligibleCodesOf` finds them in its report, and `finding_codes`, every blocker and concern as `{code, question, document}` with no note) and, beside it, `first_verdict`, `first_eligible_codes` and `first_finding_codes`.
+  `nemar admin dataset publish show` prints one line under the automatic-denial line for each run (`first: fail · eligible changes_inconsistent(CHANGES)`, `confirming: fail · eligible readme_missing_or_stub(README) · also readme_mismatch(README)`), and `publish next` prints the same two lines for a `disagreed` request only.
+  `--json` is additive: the new fields are optional and appear only under `decision_card.auto_deny`, which only administrators read.
+  The agreement rule, the cap, the depositor's mail and the denial reasons are unchanged; the mail names the agreed codes alone.
+
+### Changed
+
+- **The public-upstream batch acknowledgment covers recording dates when the dataset credits its upstream (owner, 2026-11-28; ADR 0086 amendment).**
+  `nemar admin dataset publish acknowledge-batch` now also covers the recording dates of one closed table (`edf-startdate`, `edf-recording-startdate`, `snirf-measurement-date`, `nirx-header-date`, `brainvision-segment-date`, `acq-time-dated`) and partial reads of EDF/BDF, SNIRF, NIRx or BrainVision recordings (including an `unchecked` screen whose only gaps are such reads), when the upstream the lineage read from its own record has an open license, is open access by DataCite's access-rights statement and the repository's own field, and is declared by the dataset in `dataset_description.json` `SourceDatasets` or its deposit attestation; no byte match, and conversion edits never disqualify.
+  A source named only in the README is not a credit (new outcome `lineage_not_credited`), and restricted, embargoed or unknown access is `upstream_access`; a partial read of ZIP, MATLAB or HDF5 files, an encrypted or corrupt recording, a local user path, MATLAB or other free text, any kind outside the table, an unread sidecar or code file and photo files stay with a person.
+  The recorded reason reads "declares upstream <DOI> (<license>, open access), credited in SourceDatasets; acknowledged: <kinds>".
+  DR-NTU (Data) is added to the Dataverse installations the license lineage reads.
+- **A capped automatic denial no longer waits for a person (owner, 2026-11-28; ADR 0139 amendment).**
+  A request whose review and confirming run agreed while the automatic-denial limit had no room is denied when the 24-hour window has room, unless a person decides first.
+  The publication cron tick (every 30 minutes, production only, only in mode `on`) takes such requests oldest first, at most 10 a tick, and checks each again without a new model call: the request still waits and is named, the review is still the one in force over the same input digest, and the stored reasons are still eligible under today's rules.
+  It then denies with the same mail, reasons and audit row as a confirmed agreement; otherwise the request is marked not eligible with the reason, and the decision card, `nemar admin dataset publish show` and the daily digest say why a person decides.
+  Approving, denying or restoring a capped request first ends the wait, and so does an administrator's recorded override (an approval over the fail whose dispatch failed). A request capped in shadow mode, or before this release, is not resumed, and its line still says a person decides.
+  Migration 0167 adds two columns to `publication_reviews`.
+- **The recipe registry's engine follows the eegprep pin of nemar-process #123 (FX3; owner, 2026-11-28).**
+  `nemar-floor` and `nemar-ica` now declare `eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4` (the commit of sccn/eegprep#832, the ASR reconstruction fix) in place of `...+871bc7f8a03b6d925330c598e8dcd18b835614d3`; both recipe versions stay `1.0.0-b2`, as nemar-process left them. A runner or Tapis record from an image that still carries the old engine holds as `tuple_mismatch` until the image `COMPUTE_RUNTIME_IMAGE` names is repinned to the nemar-process build with the new pin.
+- **neuroschema 0.6.2 is vendored (`NEUROSCHEMA_VERSION` 0.6.2).**
+  0.6.1's schemas with the sensor-field and sensor-layout vectors regenerated at eegprep `4df5bbe8` (nemarOrg/neuroschema#51), so the vectors' reference commit stays the recipes' engine; every number in the vectors is unchanged, and the served `metadata.json` says 0.6.2.
+
+### Fixed
+
+- **The resume of a capped automatic denial never acts on a stale commit or an old row (0.10.63 seam review; ADR 0139 amendment).**
+  Before it denies, the resume reads the dataset repository's `main` with the approval gate's own check; a moved head ends the wait as `head_moved` (a person decides), and a read that fails denies nothing and is tried on the next tick.
+  A row capped more than 72 hours ago ends as `expired`, so switching the mode back to `on` never denies old requests, and an identifier-screen acknowledgment recorded after the row was capped ends it as an administrator's decision.
+  The decision card and `nemar admin dataset publish show` no longer print "Mail reason" lines for a request the resume did not deny.
+  Migration 0168 widens `auto_deny_resume_why` to the two new words.
+- The 0.10.60 entry said automatic denial is limited to 100 "a UTC day"; the limit has always counted the previous 24 hours, a rolling window.
+  The administrators' mail, the decision card, `publish show`, the digest and the `wrangler-sccn.toml` comment now say "The automatic-denial limit (100 in 24 hours) was reached", and that a request capped in `on` is still pending and checked again when the limit has room.
+
+## 0.10.62 - 2026-11-28
+
+### Changed
+
+- **CHANGES and README mismatches can be denied automatically (owner, 2026-11-28; ADR 0139 amendment).**
+  `changes_inconsistent` (about CHANGES only) and `readme_mismatch` (about the README, and only when NEMAR read every data sidecar and the whole README, so the counts are not a sample) are eligible for the automatic denial under the same rules as the other codes: the model's own fail on the question, a confirming run that agrees, and the document the code is about. The mail asks the depositor to update the document and request publication again, and links to the new submission standards anchors.
+- **An incomplete ethics statement is a recommendation, not a fail (owner, 2026-11-28; ADR 0139 amendment; prompt version 5).**
+  Where NEMAR's own ethics check finds a statement (a non-empty `EthicsApprovals`, or an ethics, IRB or committee phrase in the README), `ethics_statement_inadequate` no longer fails or blocks the review: alone on a question the model could not settle it passes, and a model that failed the question for it alone leaves it for a person; where no statement is found it is `ethics_statement_missing` as before. It is kept outside the cap of eight findings, the decision card shows it as a recommendation, and `nemar admin dataset publish next` prints it on a "Recommended" line, not under "Missing or wrong" or in the drafted denial reason. A missing ethics statement is still a finding. When such a request is approved, NEMAR mails the owner a short recommendation and opens one "Complete the ethics statement" issue (labeled `ethics-statement`) on the dataset's repository, once per dataset (migration 0166); neither names the depositor, a claim that stopped half way is retried without a second issue, and deleting or resetting a dataset clears it. Reviews stored before this keep their stored verdict until they are reviewed again.
+
+## 0.10.61 - 2026-11-28
+
+### Changed
+
+- **A LICENSE file is optional; NEMAR adds it at publication (owner, 2026-11-28; ADR 0142 amendment).**
+  The dataset's license is the `License` field in `dataset_description.json`.
+  The decision card's license cue is green for a recognized field with no LICENSE file, and its reason says NEMAR adds the file at publication (or, for a license whose text NEMAR does not hold, that the file is optional).
+  The publication review's prompt is version 4: the model is told the file is optional and files no `license_missing` for a missing file beside a License field, and the parser drops such a finding from any stored report, so it never reaches `publish next` or the mail.
+  The automatic denial's `license_missing` remedy no longer asks for a LICENSE file.
+- **`nemar admin dataset publish next` prints a short card: what is missing or wrong, and what holds the approval (owner request, 2026-11-28).**
+  Each request is now a few lines: who asked and for which version, the review's outcome with the suggested next action, one line per blocker or concern finding (a cross when its question failed, `?` when it could not be confirmed) with the review model's note under it as plain text (cut to 160 characters), and a "Holds approval" line for what is not a question (identifier screen acknowledgment, BIDS validation, license lineage, name against upstream).
+  The words come from one table of closed fields, never from free model text; without a terminal or with `NO_COLOR` the cross prints as `x`.
+  `d` prints everything the card used to say (every reason's statement, cure and command, the decision card, the notes in full).
+  On a terminal, `n` starts the denial reason as the "Missing or wrong" list with each note, as one line of sentences to edit before Enter sends it (only what a depositor can act on: no pointer to `d`, no text-steering finding, no finding on a question that passed); a piped answer is sent as piped.
+  `--json` of `publish show` and every other command are unchanged.
+- **License evidence comes before the publication request (owner, 2026-11-28; ADR 0139 amendment).**
+  `nemar dataset publish request` now computes the dataset's license lineage first. When the upstream license needs evidence (`needs_permission`, `share_alike_mismatch`, `redistribution_prohibited`, `source_is_publication`) and no recorded license permission covers it, the request is refused and nothing is recorded: no request, no review, no mail. The command prints what evidence to send, from whom and where (support@nemar.org, quoting the dataset id), and to request publication again once an administrator has recorded it; it exits 2. An `unresolved` lineage, one that cannot be computed within 20 seconds, and any failure let the request through as before.
+- **`nemar admin dataset publish license-permission` records evidence with no request open.**
+  It then records against the dataset, with the lineage computed on demand, and the permission covers the dataset's next request; the owner is mailed to request again. Against an open request it works as before.
+- **An open request whose lineage needs evidence is closed by its review as `license_evidence_needed`.**
+  Decided from the lineage the Worker served the review, never from the model's report; not a quality denial (it never counts toward the automatic denial's daily cap or a dataset's two automatic denials); the depositor is mailed the same message once; an administrator restores it like a denial; a recorded permission prevents it. `publish show`, the decision card and `publish status` say "closed: license evidence needed". Migration 0165 adds `publication_requests.closed_outcome` and widens the permissions' unique index to the dataset and the sources.
+- The license evidence sentences and the notice mail are reworded for the send-first flow.
+- Both the refusal and the close are behind the owner's switch `LICENSE_EVIDENCE_GATE` (exactly `on`), set to `on` in production and staging (staging mail is fenced by `DEV_EMAIL_ALLOWLIST`); unset, nothing changes. A source whose registry could not be read (`unresolved`) never counts against a recorded permission, an open request not yet reviewed can take evidence against the dataset, and a closed request is not treated as a denial (no resubmission note, no previous-denial link).
+
+### Added
+
+- **The publication adds LICENSE (`add_license` step, before the version tag).**
+  When the dataset has no root license file and its `License` field names a Creative Commons 4.0 license or CC0 1.0, `main` gains `LICENSE`: a header line naming the SPDX identifier and that NEMAR added it, then the license's official text byte for byte.
+  An existing license file is never replaced, a license without vendored text gets nothing, and each added file writes a `publication_license_added` audit row.
+  The upstream re-pull planner (version 4) recognizes the file as NEMAR's standard edit.
+  The audit actions are `publication_license_skipped` (the step wrote nothing, with the reason) and `publication_closed_license_evidence` (a review closed a request for license evidence).
+  Re-pull planner version 4: plans made by planner 3 are refused after the release and must be planned again; during the deploy gap, a version 4 CLI plan is refused by the version 3 Worker and retries on the next tick.
+
+### Fixed
+
+- **The license lineage reads repository licenses, GitHub repositories and papers that hold the data (support ticket #280; ADR 0139 and 0142, amendments of 2026-11-28; resolver `license-lineage/7`).**
+  A DataCite dataset with no rights is completed from its repository: Kaggle's license name (nm000543, CC BY 4.0), a Dataverse installation's license (Recherche Data Gouv's etalab 2.0 for nm000704 and nm000749, DANS's CC0 for nm000819), and Research Data Australia's licence for Curtin University's records (nm000926, CC-BY); a repository that states no license leaves the record as before, and one that cannot be read leaves the source `unresolved`.
+  A GitHub repository in SourceDatasets is read for the license GitHub detects, and only a data license (Creative Commons, CC0, Open Data Commons, Etalab 2.0) counts; a code license (nm001046's MIT) or none (nm001045) is `unresolved`.
+  An OSF project whose license is Other is read from the license file in its storage root when that file states one exact license and nothing more (nm000714's license.txt is the CC BY-NC 4.0 legal code); a carve-out or restriction, or anything else, is `unresolved`.
+  `ODC-By v1.0` (nm001048) and the Etalab Open Licence 2.0 are recognized, the latter in the attribution class with CC BY.
+  A Zenodo journal article or a figshare journal contribution whose files are recognized data formats (recordings, `.mat`, `.nwb`, `.h5`, `.csv`, holding at least 90% of its bytes) is read as a dataset under its license (nm000568); one mostly of archives or generic formats is `unresolved`, for an administrator (nm000661's zip, nm001028's `Data.zip`); a paper with only its PDF and figures stays a publication, and the card's note says which.
+  Kaggle's database licenses with unlicensed contents are `unresolved`.
+  nm000337's ScienceDB DOI, which it also gives as its DatasetDOI, is now read: only a NEMAR DatasetDOI is dropped as the dataset's own, from any input. A COAR access-rights entry is no longer read as a license.
+- A paper read as data (its recognized data files hold the bytes) no longer counts as the repository's own record for the public-upstream acknowledgment (`shared/upstream-ack.ts`): only a registry record NEMAR read as a dataset does.
+- The depositor message for a license that needs evidence names only the sources the permission must cover, never a co-source NEMAR could not read.
+- The card's note for a paper that holds data files, but not most of its bytes, says what happens: the depositor is asked to name the dataset in `SourceDatasets` or send evidence.
 
 ## 0.10.60 - 2026-11-28
 

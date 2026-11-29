@@ -256,3 +256,27 @@ What differs:
 - **Ctrl-C** stops dispatching and closes the batch on the screens already started; the requests never dispatched are named as not having reported.
 
 A screen started any other way (a single `screen`, a depositor's request, a re-pull) resets the request's batch membership with the rest of its screen columns, and mails as it always did.
+
+## Amendment 2026-11-28 (owner): recording dates are acknowledged when the dataset credits its upstream
+
+Direction of the owner, 2026-11-28: the depositor converted datasets that are already public elsewhere and named where each is published, so what the screen flags that comes from the public upstream recordings may be acknowledged on NEMAR's side.
+Ruling of the same day: no byte match is needed, since a conversion may audit and edit the data, and that is good; what must hold is that the dataset acknowledges its upstream properly.
+A file-list match was built first and withdrawn for this ruling.
+
+The batch acknowledgment of 2026-11-25 therefore also covers, on top of every condition of that amendment:
+
+- **Recording dates, from one closed table** (`ACK_CREDITED_KINDS`): `edf-startdate`, `edf-recording-startdate`, `snirf-measurement-date`, `nirx-header-date`, `brainvision-segment-date` and `acq-time-dated`, the acquisition dates a recording carries in its header or scans table.
+  A flagged EDF/BDF file is covered only when every header kind it carries is in the table.
+- **Partial reads of date-bearing recordings** (`ACK_CREDITED_INCOMPLETE`, `ACK_DATE_READERS`; review round 1): what is enforced is the format, through the reader. Every incomplete reason must be a recording reader's (`recordings-unread`, `limit`, `time`, `companion-missing`, `unsupported-version`, `unsupported-filter`, `unsupported-datatype`, `external-link`, `content-absent`), and every reader whose tally in the report (`read_by_format`) shows a partial or failed read must be EDF/BDF, SNIRF, NIRx or BrainVision.
+  A shortfall of the ZIP, MATLAB, HDF5, EEGLAB or Homer readers, an encrypted or corrupt recording, and the EDF/BDF header reasons (`edf-headers-*`: an unread patient or recording field) are never covered, nor is a report with no per-reader tally.
+- **Screen states**: `review`, `not-screened`, `partially-screened` and `clean-edf-only-others-unscreened` as before, and an `unchecked` screen only when every gap is such a partial read (the classifier calls a screen whose findings are all dates and whose read is incomplete `unchecked`). A `dates-only` screen needs no acknowledgment (its gate is clear), so a batch records none.
+- **Only when the upstream is openly accessible** (review round 1): DataCite's access-rights statement (`info:eu-repo/semantics/openAccess` and its COAR and word forms) and the repository's own field where NEMAR reads one (Zenodo's `access_right` and `status`, figshare's `is_embargoed` and `is_confidential`, a Dataverse installation's restricted files); OpenNeuro's public snapshots and PhysioNet's open projects are open.
+  Any restricted, embargoed or closed word wins over an open one, a record that says nothing is unknown, and unknown or a failed read is not eligible (`upstream_access`).
+- **Only when the dataset credits the upstream.** The source the lineage read from its own record (DataCite, OpenNeuro or PhysioNet), with an open, compatible license (the existing rule; NonCommercial still counts), must be declared by the dataset itself, in `dataset_description.json` `SourceDatasets` or the deposit attestation.
+  A source found only in the README or in NEMAR's `.nemar/metadata.json` is not a credit (`lineage_not_credited`).
+  Conversion and curation edits never disqualify.
+- **The record**: the reason reads `public-upstream: declares upstream <DOI> (<license>, open access), credited in SourceDatasets; not read by NEMAR: <formats>; acknowledged: <kinds>; policy <url>`; it makes no claim that the recordings are the upstream's own bytes.
+
+Kept with a person, by the lead's call: every kind outside the closed table, including `local-user-path`, `mat-freetext` and every free-text kind (a converter may have added them), `edf-startdate-unparsed` (text in a date slot); an unread sidecar, table, text or code file; a failed side read; photo, face and questionnaire files and BIDS photographs; and `not_measured`, which is about image files in the history, never a recording format, so the credit does not speak to it.
+A kind added to the scanner is never acknowledged in a batch until it is placed in the table.
+The rule is `screenEligibility` and `lineageEligibility` in `shared/upstream-ack.ts`.

@@ -169,7 +169,7 @@ describe("the decision card in show", () => {
   test("a publication that holds data files is said under the registry label", () => {
     const card = fixtureCard() as unknown as { license: { lineage: Record<string, unknown> } };
     const line =
-      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and an administrator decides.";
+      "10.5281/zenodo.3648065: the registry types this record as a journal article but it holds data files (1 of 1 files, such as Data.zip); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.";
     card.license.lineage = {
       ...card.license.lineage,
       paper_with_data_files: { label: "as the source's registry declares it", lines: [line] },
@@ -196,6 +196,32 @@ describe("the decision card in show", () => {
       "    Mail reason: readme_missing_or_stub: The README is missing, or is a stub that does not describe the dataset.",
       "    Mail reason: authors_placeholder: The authors are placeholders, not the people who made the dataset.",
     ]);
+  });
+
+  test("a request the resume did not deny names no mail reason: nothing was mailed", () => {
+    const card = fixtureCard() as unknown as { auto_deny: Record<string, unknown> };
+    card.auto_deny = {
+      state: "not_eligible",
+      line: "Not denied automatically: a confirming run agreed and the request waited for the automatic-denial limit, but when the limit had room the dataset repository's main branch was no longer the reviewed commit.",
+      // Even a card that still carried the codes prints no mail reason for it.
+      codes: ["readme_missing_or_stub"],
+      reasons: ["The README is missing, or is a stub that does not describe the dataset."],
+    };
+    const lines = decisionCardLines(card);
+    expect(lines.at(-1)).toStartWith("  Automatic denial: Not denied automatically:");
+    expect(lines.some((l) => l.includes("Mail reason"))).toBe(false);
+  });
+
+  test("a recommendation is printed on its own line, apart from the questions", () => {
+    // ADR 0139, amendment of 2026-11-28: an incomplete ethics statement is not a fail.
+    const card = fixtureCard() as unknown as { recommendations: unknown };
+    card.recommendations = ["Complete the ethics statement.", RLO];
+    const lines = decisionCardLines(card);
+    const at = lines.findIndex((l) => l.startsWith("  Identifier screen:"));
+    expect(lines[at - 1]).toBe("  Recommended: Complete the ethics statement.");
+    expect(lines.filter((l) => l.includes("Recommended"))).toHaveLength(1);
+    // A card from a Worker before recommendations has none, and prints none.
+    expect(decisionCardLines(fixtureCard()).some((l) => l.includes("Recommended"))).toBe(false);
   });
 
   test("the card keeps the resolver's count of skipped stale relations", () => {

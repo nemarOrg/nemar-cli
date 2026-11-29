@@ -17,6 +17,7 @@ import {
   OVERRIDE_REASONS,
   type PublicationReviewEvidence,
   REASONS,
+  RECOMMENDATION_TEXT,
   type ReasonCode,
   cureOf,
   parsePublicationReviewEvidence,
@@ -28,9 +29,9 @@ import {
   OBJECTS_PER_LOCK_CALL,
   SIZE_LINE_THRESHOLD,
   type YAnswer,
-  cardLines,
   emptyTally,
   exitCodeOf,
+  fullCardLines,
   nextQueue,
   parseChoice,
   requestedAge,
@@ -406,12 +407,16 @@ describe("requestedAge", () => {
 // The card
 // ---------------------------------------------------------------------------------------------
 
-describe("cardLines", () => {
+describe("fullCardLines (what d prints after the review)", () => {
   const now = Date.parse("2026-10-14T09:14:03Z");
-  const card = (spec: Spec, force = false, over: Partial<Parameters<typeof cardLines>[0]> = {}) => {
+  const card = (
+    spec: Spec,
+    force = false,
+    over: Partial<Parameters<typeof fullCardLines>[0]> = {},
+  ) => {
     const r = read(spec);
     return uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 3,
         row: row(),
@@ -485,7 +490,7 @@ describe("cardLines", () => {
     };
     expect(old.detail.reasons[0].cure).toContain("--force");
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 3,
         row: row(),
@@ -500,6 +505,28 @@ describe("cardLines", () => {
     );
     expect(text).not.toContain("participants_json");
     expect(text).not.toContain("readme");
+  });
+
+  test("a recommendation has its own Recommended line, not a reason (ADR 0139, amended 2026-11-28)", () => {
+    const findings = [
+      {
+        question: "meets_standards" as const,
+        severity: "note" as const,
+        code: "ethics_statement_inadequate" as const,
+        label: "Ethics statement inadequate",
+        document: "dataset_description" as const,
+        document_label: "dataset_description.json",
+        note: "The model's words.",
+      },
+    ];
+    const lines = card({ reasons: [], findings }).split("\n");
+    expect(lines.filter((l) => l.startsWith("  Recommended:"))).toEqual([
+      `  Recommended: ${RECOMMENDATION_TEXT.ethics_statement_inadequate}`,
+    ]);
+    // Not among the reasons, and the model's note is not on the card.
+    expect(lines.some((l) => /^ {12}\S/.test(l))).toBe(false);
+    expect(lines.join("\n")).not.toContain("The model's words.");
+    expect(card({}).includes("Recommended")).toBe(false);
   });
 
   test("at most six reasons, then how many more", () => {
@@ -566,7 +593,7 @@ describe("cardLines", () => {
   test("a review that could not be read still has a card, from the list row", () => {
     const unread: ReviewRead = { kind: "unreadable", why: "HTTP 500" };
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 2,
         total: 2,
         row: row({
@@ -589,7 +616,7 @@ describe("cardLines", () => {
     const hostile = `${String.fromCharCode(0x1b)}[2Jbob${String.fromCharCode(0x202e)}`;
     const r = read({});
     const text = uncolored(
-      cardLines({
+      fullCardLines({
         position: 1,
         total: 1,
         row: row({ requested_by_username: hostile }),

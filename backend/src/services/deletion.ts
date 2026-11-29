@@ -195,6 +195,11 @@ export async function deleteDatasetCascade(
         )
         .bind(datasetId),
       db.prepare("DELETE FROM user_s3_permissions WHERE s3_prefix = ?").bind(datasetId),
+      // The ethics recommendation's once-per-dataset claim (migration 0166): a dataset id that
+      // comes back is a new dataset, and is told afresh.
+      db
+        .prepare("DELETE FROM ethics_recommendations WHERE dataset_id = ?")
+        .bind(datasetId),
       // The record of an upstream re-pull has no foreign key to `datasets` (migration 0105), so it
       // is deleted here, its screens first (migration 0106): their foreign key cascades on D1, but
       // the delete does not rely on the pragma. Placed after the indexed results above so their

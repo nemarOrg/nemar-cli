@@ -61,7 +61,8 @@ Description:
   the decision card: the suggested next action, the license panel with its
   cue, the dataset's own fields as the review read them, the authors, each
   question's answer with its strongest finding, the identifier screen and any
-  automatic denial. Then the identifier screen, then the review's outcome with
+  automatic denial; when a confirming run exists, one line each for the first
+  and the confirming run (verdict, eligible codes, other findings). Then the identifier screen, then the review's outcome with
   every reason it is not a pass and what clears it, the four questions it
   asked, the facts the platform used to lower an answer, what the model found
   and said, the evidence it was given, what it was shown, any override on
@@ -73,7 +74,12 @@ Description:
 
 Examples:
   $ nemar admin dataset publish show nm000480
-  $ nemar admin dataset publish show nm000480 --json`,
+  $ nemar admin dataset publish show nm000480 --json
+
+  --json adds, under decision_card.auto_deny of a first run with a confirming
+  run: confirm (review_id, state, verdict, questions, eligible_codes,
+  finding_codes), first_verdict, first_eligible_codes and first_finding_codes.
+  A finding code is {code, question, document}, with no note.`,
     )
     .action(async (datasetArg: string, options: { json?: boolean }) => {
       const json = options.json === true;
@@ -83,7 +89,7 @@ Examples:
 
       const spinner = json ? null : ora("Reading the review...").start();
       try {
-        const detail = await getPublicationReview(datasetId);
+        const detail = await getPublicationReview(datasetId, { closed: true });
         spinner?.stop();
         if (json) {
           console.log(JSON.stringify(detail, null, 2));

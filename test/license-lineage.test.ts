@@ -146,7 +146,35 @@ describe("normalizeLicense", () => {
     ["ODC-By-1.0", "odc-by", "1.0"],
     ["Open Data Commons Attribution License v1.0", "odc-by", "1.0"],
     ["ODbL-1.0", "odbl", "1.0"],
-    ["https://opendatacommons.org/licenses/odbl/1-0/", "odbl", null],
+    ["https://opendatacommons.org/licenses/odbl/1-0/", "odbl", "1.0"],
+    // Resolver version 7 (ADR 0139 decision 7, amendment of 2026-11-28): the spellings of
+    // nm001048's PsychArchives record, ODC-By's other ids, and the Etalab Open Licence 2.0.
+    ["ODC-By v1.0", "odc-by", "1.0"],
+    ["https://opendatacommons.org/licenses/by/1-0/", "odc-by", "1.0"],
+    ["https://opendatacommons.org/licenses/by/1.0/", "odc-by", "1.0"],
+    ["ODC BY 1.0", "odc-by", "1.0"],
+    ["ODC-BY", "odc-by", null],
+    ["ODbL v1.0", "odbl", "1.0"],
+    ["etalab-2.0", "permissive-attribution", "2.0"],
+    ["Etalab 2.0", "permissive-attribution", "2.0"],
+    ["etalab 2.0", "permissive-attribution", "2.0"],
+    ["Licence Ouverte 2.0", "permissive-attribution", "2.0"],
+    ["Licence Ouverte / Open Licence 2.0", "permissive-attribution", "2.0"],
+    ["Open Licence version 2.0", "permissive-attribution", "2.0"],
+    ["https://spdx.org/licenses/etalab-2.0.html", "permissive-attribution", "2.0"],
+    [
+      "https://www.etalab.gouv.fr/wp-content/uploads/2017/04/ETALAB-Licence-Ouverte-v2.0.pdf",
+      "permissive-attribution",
+      "2.0",
+    ],
+    ["https://spdx.org/licenses/CC-BY-NC-4.0.html", "cc-by-nc", "4.0"],
+    // Version 1.0, and a name with no version, are not read as 2.0.
+    ["Licence Ouverte", "other", null],
+    ["Licence Ouverte 1.0", "other", null],
+    ["etalab", "other", null],
+    ["Open License 2.0", "other", null],
+    // Research Data Australia's "no licence" type.
+    ["NoLicence", "none", null],
     ["PhysioNet Credentialed Health Data License 1.5.0", "physionet-credentialed", "1.5"],
     ["PhysioNet Restricted Health Data License 1.5.0", "physionet-restricted", "1.5"],
     ["All rights reserved", "restricted", null],
@@ -265,18 +293,72 @@ describe("extractSourceRefs", () => {
     expect(extractSourceRefs({ ...NO_SOURCES, readme: text })).toHaveLength(0);
   });
 
-  test("the dataset's own DOIs are not its sources", () => {
-    const own = "10.5281/zenodo.24539621";
-    const readme = `Cite this dataset: https://doi.org/${own} and 10.82901/nemar.nm000480.v1.0.0. Raw: 10.5281/zenodo.22967622`;
+  test("only the dataset's NEMAR DOI is its own, from every input", () => {
+    const nemarOwn = "10.82901/nemar.nm000480";
+    // A related identifier, the attestation and SourceDatasets naming the NEMAR DatasetDOI are
+    // dropped (a README never yields a NEMAR DOI at all).
+    for (const over of [
+      {
+        datasetDescription: { DatasetDOI: `doi:${nemarOwn}`, SourceDatasets: [{ DOI: nemarOwn }] },
+      },
+      {
+        datasetDescription: { DatasetDOI: `doi:${nemarOwn}` },
+        relatedIdentifiers: [
+          { relation_type: "IsIdenticalTo", identifier: nemarOwn, identifier_type: "DOI" },
+        ],
+      },
+      {
+        datasetDescription: { DatasetDOI: `doi:${nemarOwn}` },
+        attestationUpstreamSource: `Deposited as https://doi.org/${nemarOwn}`,
+      },
+    ]) {
+      expect(extractSourceRefs({ ...NO_SOURCES, ...over })).toHaveLength(0);
+    }
+  });
+
+  test.each([
+    ["source_datasets", { SourceDatasets: [{ DOI: "10.5281/zenodo.24539621" }] }, {}],
+    [
+      "related_identifiers",
+      {},
+      {
+        relatedIdentifiers: [
+          {
+            relation_type: "IsDerivedFrom",
+            identifier: "10.5281/zenodo.24539621",
+            identifier_type: "DOI",
+          },
+        ],
+      },
+    ],
+    ["attestation", {}, { attestationUpstreamSource: "From 10.5281/zenodo.24539621" }],
+    ["readme", {}, { readme: "Cite this dataset: https://doi.org/10.5281/zenodo.24539621" }],
+  ] as const)(
+    "a DatasetDOI another registrant minted stays a source in %s",
+    (origin, desc, over) => {
+      const refs = extractSourceRefs({
+        ...NO_SOURCES,
+        datasetDescription: { DatasetDOI: "doi:10.5281/zenodo.24539621", ...desc },
+        ...over,
+      });
+      expect(refs).toEqual([{ kind: "doi", doi: "10.5281/zenodo.24539621", origin }]);
+    },
+  );
+
+  test("a SourceDatasets DOI equal to a DatasetDOI another registrant minted is the source (nm000337)", () => {
+    // nm000337 gives ScienceDB's DOI as both its DatasetDOI and its SourceDatasets DOI: the
+    // DatasetDOI is the upstream's, copied, and the depositor declared it as the source.
+    const upstream = "10.57760/sciencedb.34326";
     const refs = extractSourceRefs({
-      datasetDescription: { DatasetDOI: `doi:${own}`, SourceDatasets: [{ DOI: own }] },
+      datasetDescription: {
+        DatasetDOI: `doi:${upstream}`,
+        SourceDatasets: [{ DOI: upstream, URL: "https://www.scidb.cn/detail?dataSetId=d0f6" }],
+      },
       relatedIdentifiers: null,
       attestationUpstreamSource: null,
-      readme,
+      readme: `Data: https://doi.org/${upstream}`,
     });
-    expect(refs.map((r) => (r.kind === "doi" ? r.doi : r.kind))).toEqual([
-      "10.5281/zenodo.22967622",
-    ]);
+    expect(refs).toEqual([{ kind: "doi", doi: upstream, origin: "source_datasets" }]);
     // A NEMAR DOI is still a source where a depositor declares one (a NEMAR dataset derived from another).
     const declared = extractSourceRefs({
       ...NO_SOURCES,

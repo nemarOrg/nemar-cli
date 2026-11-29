@@ -643,9 +643,16 @@ Description:
   under the dataset's license, to support@nemar.org. An email chain from the
   authors is acceptable evidence.
 
+  The evidence comes first: a publication request whose lineage needs it is
+  refused, and an open one is closed by its review ("closed: license
+  evidence needed"), until a permission covers it.
+
   This command records that evidence against the dataset's active request,
-  linked to the support ticket. The dry run shows the request, its lineage
-  outcome, the target license and the sources the permission would name.
+  or, when none is open, against the dataset itself, with its license
+  lineage computed now (the inputs its next review reads), so the next
+  request is not refused. It is linked to the support ticket. The dry run
+  shows the request (or that there is none), the lineage outcome, the target
+  license and the sources the permission would name.
   With --apply it records the permission and an audit row together. The
   permission clears the license lineage reason for this request and for
   later requests of the dataset with the same sources and license; it never
@@ -711,7 +718,11 @@ Examples:
           return;
         }
         console.log(
-          `${chalk.bold(plain(out.dataset_id))}  request ${plain(String(out.request_id))}, review ${plain(String(out.review_id))}`,
+          out.request_id === null
+            ? typeof out.open_request_id === "number"
+              ? `${chalk.bold(plain(out.dataset_id))}  request ${plain(String(out.open_request_id))} has no reviewed lineage yet: recorded against the dataset, its lineage computed now, which that request's review reads`
+              : `${chalk.bold(plain(out.dataset_id))}  no open request: recorded against the dataset, its lineage computed now, for its next request`
+            : `${chalk.bold(plain(out.dataset_id))}  request ${plain(String(out.request_id))}, review ${plain(String(out.review_id))}`,
         );
         console.log(`  License lineage: ${plain(out.outcome)}`);
         console.log(`  Target license: ${plain(out.target_license ?? "unknown")}`);

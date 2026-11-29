@@ -35,6 +35,7 @@ import {
   type RawDocument,
   type ReviewDocument,
   parsePublicationReviewEvidence,
+  parsePublicationReviewReport,
   reportReasons,
   verdictOf,
 } from "../shared/publication-review";
@@ -608,6 +609,46 @@ describe("the output schema and the assembled report", () => {
     );
   });
 
+  test("an incomplete ethics statement is a recommendation: it neither lowers nor fails its question (prompt version 5)", () => {
+    // The prompt says so (ADR 0139, amendment of 2026-11-28).
+    const p = PUBLICATION_SYSTEM_PROMPT;
+    expect(p).toContain(
+      'file it as ethics_statement_inadequate at severity "note", and answer the question from your other findings',
+    );
+    expect(p).toContain("missing altogether is a finding (ethics_statement_missing)");
+    // A blocker of it beside a concern on a passed question: assembling it lowers nothing, so the
+    // question passes and is not read as needing a person.
+    const ethics = finding({
+      question: "meets_standards",
+      severity: "blocker",
+      code: "ethics_statement_inadequate",
+    });
+    const concern = finding({
+      question: "meets_standards",
+      code: "provenance_unclear",
+      severity: "concern",
+    });
+    const report = assemblePublicationReport(output({ findings: [ethics, concern] }), facts());
+    expect(report.questions.meets_standards).toBe("pass");
+    expect(report.findings.find((f) => f.code === "ethics_statement_inadequate")?.severity).toBe(
+      "note",
+    );
+    // Any other blocker still lowers a passed question to unknown.
+    const other = assemblePublicationReport(
+      output({ findings: [{ ...concern, severity: "blocker" }] }),
+      facts(),
+    );
+    expect(other.questions.meets_standards).toBe("unknown");
+    // Outside the cap: with more than the cap of other findings, the recommendation is kept.
+    const many = Array.from({ length: MAX_PUBLICATION_FINDINGS + 3 }, () => finding());
+    const kept = assemblePublicationReport(
+      output({ findings: [...many, ethics, ethics] }),
+      facts(),
+    );
+    expect(kept.findings).toHaveLength(MAX_PUBLICATION_FINDINGS + 1);
+    expect(kept.findings.filter((f) => f.code === "ethics_statement_inadequate")).toHaveLength(1);
+  });
+
   test("a finding about no document is the schema's none, and the report's null", () => {
     const report = assemblePublicationReport(
       output({ findings: [finding({ document: "none" })] }),
@@ -1020,7 +1061,7 @@ describe("LICENSE in prompt version 3 (ADR 0142)", () => {
       licenseMatcher: "scancode-32.5.0+spdx-3.27",
     });
     expect(report.v).toBe(3);
-    expect(report.record?.prompt_version).toBe("publication-review-prompt/3");
+    expect(report.record?.prompt_version).toBe("publication-review-prompt/5");
     expect(report.record?.license_matcher).toBe("scancode-32.5.0+spdx-3.27");
     // No matcher word is unavailable, which the parser refuses beside a scanned identification.
     let thrown: unknown;
@@ -1031,5 +1072,124 @@ describe("LICENSE in prompt version 3 (ADR 0142)", () => {
     }
     expect((thrown as PublicationReviewReportError).code).toBe("bad_record");
     expect(assemblePublicationReport(PASS, facts()).record?.license_matcher).toBe("unavailable");
+  });
+});
+
+describe("LICENSE is optional beside a recognized License field (prompt version 4, owner 2026-11-28)", () => {
+  const ABSENT_FILE = { state: "absent", spdx: null, additions: false, expression: null } as const;
+  const noFile = (over: Partial<PublicationReviewEvidence> = {}) =>
+    facts({
+      documents: { ...evidence().documents, license: "absent" },
+      license_file: { ...ABSENT_FILE },
+      ...over,
+    });
+  const { license: _l, ...withoutLicense } = DOCS;
+  const noLicenseDocs = () =>
+    presend({ ...withoutLicense, license: { name: "LICENSE", state: "absent", text: null } })
+      .cleared;
+  const q3 =
+    PUBLICATION_SYSTEM_PROMPT.split("\n\n").find((p) => p.startsWith("3. authors_and_license")) ??
+    "";
+
+  test("the facts say absent for no LICENSE file, not not_identified", () => {
+    const { user } = buildPublicationReviewMessages({
+      facts: noFile(),
+      cleared: noLicenseDocs(),
+      license: { ...VIEW, field: "cc-by-4.0" },
+      nonce: NONCE,
+    });
+    const shown = JSON.parse(
+      new RegExp(`<facts-${NONCE}>\\n([\\s\\S]*?)\\n</facts-${NONCE}>`).exec(user)?.[1] ?? "null",
+    );
+    expect(shown.license_file).toEqual({ state: "absent", spdx: null, text: "file" });
+    expect(shown.documents.license).toBe("absent");
+  });
+
+  test("question 3 says the field is the license, the file is optional and NEMAR adds it", () => {
+    expect(q3).toContain(
+      "The License field of the description is the dataset's license, and a LICENSE file is optional.",
+    );
+    expect(q3).toContain('When license_file is "absent" there is no LICENSE file');
+    expect(q3).toContain(
+      "NEMAR adds a LICENSE file with that license's official text if it holds that text (the Creative Commons 4.0 licenses and CC0 today)",
+    );
+    expect(q3).toContain(
+      "for any other license the License field still stands and no file is added",
+    );
+    expect(q3).toContain(
+      'do not add a "license_missing" finding, or any other finding about the LICENSE file, for its absence',
+    );
+    expect(q3).toContain(
+      'A "license_missing" finding is only for a dataset whose License field is absent.',
+    );
+  });
+
+  const MISSING = {
+    question: "authors_and_license",
+    severity: "blocker",
+    code: "license_missing",
+    document: "license",
+    note: "There is no LICENSE file.",
+  };
+  const output = (findings: unknown[], answer = "fail") => ({
+    questions: {
+      complete_and_honest: "pass",
+      meets_standards: "pass",
+      authors_and_license: answer,
+      name_adequate: "pass",
+    },
+    findings,
+    summary: "A dataset.",
+    steering: false,
+  });
+
+  test("the guard drops a license_missing whose only basis is the absent file; the fail becomes unknown", () => {
+    const report = assemblePublicationReport(output([MISSING]), noFile());
+    expect(report.findings.map((f) => f.code)).not.toContain("license_missing");
+    // Never raised to pass: a person reads it, and nothing fails on the file.
+    expect(report.questions.authors_and_license).toBe("unknown");
+    expect(reportReasons(report).map((r) => r.code)).not.toContain("question_failed");
+  });
+
+  test("a stored prompt-version-3 report reads back without it, and a re-parse changes nothing", () => {
+    const report = assemblePublicationReport(output([MISSING]), noFile());
+    const stored = JSON.parse(JSON.stringify(report));
+    stored.record.prompt_version = "publication-review-prompt/3";
+    stored.findings = [MISSING];
+    stored.questions.authors_and_license = "fail";
+    const read = parsePublicationReviewReport(stored);
+    expect(read.record?.prompt_version).toBe("publication-review-prompt/3");
+    expect(read.findings.map((f) => f.code)).not.toContain("license_missing");
+    expect(read.questions.authors_and_license).toBe("unknown");
+    expect(parsePublicationReviewReport(JSON.parse(JSON.stringify(read)))).toEqual(read);
+  });
+
+  test("another finding against the question keeps its fail", () => {
+    const authors = { ...MISSING, code: "authors_placeholder", document: "dataset_description" };
+    const report = assemblePublicationReport(output([MISSING, authors]), noFile());
+    expect(report.findings.map((f) => f.code)).toEqual(["authors_placeholder"]);
+    expect(report.questions.authors_and_license).toBe("fail");
+  });
+
+  test("with no License field, license_missing stands", () => {
+    const report = assemblePublicationReport(output([MISSING]), noFile({ license_field: false }));
+    expect(report.findings.map((f) => f.code)).toContain("license_missing");
+    expect(report.questions.authors_and_license).toBe("fail");
+  });
+
+  test("beside a LICENSE file, the guard does not apply", () => {
+    for (const state of ["unrecognized", "unreadable"] as const) {
+      const report = assemblePublicationReport(
+        output([MISSING]),
+        facts({ license_file: { state, spdx: null, additions: false, expression: null } }),
+        undefined,
+        {
+          inputDigest: "a".repeat(64),
+          resolverVersion: null,
+          licenseMatcher: "scancode-32.5.0+spdx-3.27",
+        },
+      );
+      expect(report.findings.map((f) => f.code)).toContain("license_missing");
+    }
   });
 });

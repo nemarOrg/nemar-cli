@@ -43,10 +43,14 @@ import { normalizeDoiKey } from "./never-data-paper.js";
  * version 5: README DOIs cut by an ellipsis dropped, and data containers (collections, OSF
  * projects, Crossref components) read as data, ADR 0139 decision 7, amendment of 2026-11-27;
  * version 6: figshare article URLs read through figshare's API, and stale enrichment relations
- * that are publications skipped, the same ADR, amendment of 2026-11-27 (third));
+ * that are publications skipped, the same ADR, amendment of 2026-11-27 (third); version 7:
+ * repository licenses for empty DataCite rights (Kaggle, Dataverse, Research Data Australia),
+ * GitHub repositories, an OSF "Other" license read from the project's license file, ODC-By and
+ * etalab-2.0 spellings, paper-typed records whose files are data read as datasets, and a
+ * SourceDatasets DOI equal to a non-NEMAR DatasetDOI kept, the same ADR, amendment of 2026-11-28);
  * the cache key carries it, so a record of an older version is never served.
  */
-export const RESOLVER_VERSION = "license-lineage/6";
+export const RESOLVER_VERSION = "license-lineage/7";
 
 /** The User-Agent of every registry request. It carries no contact details on purpose. */
 export const LICENSE_CHECK_USER_AGENT = "nemar-license-check/1";
@@ -83,7 +87,8 @@ export const MAX_RETRY_AFTER_MS = 2_000;
 
 /**
  * The most requests one lineage makes, retries included. The first attempts of {@link MAX_SOURCES}
- * sources need at most 30 (three registries or repository calls each); the rest is for retries, and
+ * sources need about 30 (three registries or repository calls each; an OSF node with a license
+ * file needs five, a Kaggle dataset three); the rest is for retries, and
  * a request past it is a failed fetch, never a verdict. Far below the Worker's subrequest limit, so
  * the review inputs route's GitHub reads still fit beside it.
  */
@@ -188,6 +193,10 @@ export const RESOLVERS = [
   "physionet",
   "osf",
   "figshare",
+  "kaggle",
+  "dataverse",
+  "rda",
+  "github",
 ] as const;
 export type Resolver = (typeof RESOLVERS)[number];
 
@@ -232,9 +241,16 @@ export const RESOLVER_READ: Record<Resolver, string> = {
     "OpenNeuro: the snapshot's dataset_description.json License, read through its GraphQL API; the title, creators and publisher are DataCite's.",
   physionet:
     "PhysioNet: the published project's license name, access policy and title, read through its API.",
-  osf: "OSF: the node's license (name and URL) and title, and each child component's license, read through its API when DataCite holds no DOI or no rights for it, or registers it as a project.",
+  osf: "OSF: the node's license (name and URL) and title, and each child component's license, read through its API when DataCite holds no DOI or no rights for it, or registers it as a project; for a node whose license is Other, the license file (license.txt or LICENSE) in its OSF Storage root, recognized only when it states one exact Creative Commons, Open Data Commons or SPDX license name or URL.",
   figshare:
-    "figshare: for a figshare collection, each member article's license, read through its API (the collection's own license is not the data's); for a figshare article URL, the article's type and license.",
+    "figshare: for a figshare collection, each member article's license, read through its API (the collection's own license is not the data's); for a figshare article URL, the article's type and license; for a journal contribution, its files' names and sizes.",
+  kaggle:
+    "Kaggle: the dataset's license name, read through Kaggle's API when DataCite holds no rights for a Kaggle DOI.",
+  dataverse:
+    "Dataverse (Recherche Data Gouv, DANS Data Stations, DataverseNL, Harvard Dataverse): the dataset version's license name and URL, custom terms and restricted files, read through the installation's API when DataCite holds no rights.",
+  rda: "Research Data Australia: the record's licence statements, read through its API when DataCite holds no rights and its landing page is there.",
+  github:
+    "GitHub: the repository's license as GitHub detects it (license.spdx_id), read through GitHub's API; only a data license (Creative Commons, CC0, Open Data Commons, Etalab 2.0) is read as the data's, a code license is not.",
 };
 
 const READ_SOURCES = `The upstream sources declared in dataset_description.json (SourceDatasets), .nemar/metadata.json (IsDerivedFrom and IsIdenticalTo), the deposit attestation and the README (data-repository DOIs and OpenNeuro, Zenodo, PhysioNet or OSF URLs only; a DOI cut short in the text is dropped). Then, per source: ${Object.values(
@@ -250,7 +266,7 @@ export const LINEAGE_COPY: Record<LineageOutcome, Copy> = {
   },
   compatible_attribution: {
     statement:
-      "An upstream source requires attribution (CC BY, ODC-By, a matching share-alike license, or MIT, BSD or Apache-2.0, which are software licenses applied to data and still require attribution).",
+      "An upstream source requires attribution (CC BY, ODC-By, a matching share-alike license, the Etalab Open Licence 2.0, or MIT, BSD or Apache-2.0, which are software licenses applied to data and still require attribution).",
     read: READ_SOURCES,
     remedy:
       "Declare each source in dataset_description.json SourceDatasets (it becomes IsDerivedFrom on the DOI) and credit it in the README. A CC0 target is allowed, but the attribution duty persists.",
@@ -346,7 +362,8 @@ export const SOURCE_STATUS_COPY: Record<SourceStatus, Copy> = {
   no_doi: {
     statement: "The source is a URL that maps to no DOI.",
     read: "The declared URL.",
-    remedy: "Give the source as a DOI, or as an OpenNeuro, Zenodo, PhysioNet or OSF URL.",
+    remedy:
+      "Give the source as a DOI, or as an OpenNeuro, Zenodo, PhysioNet, OSF, figshare or GitHub URL.",
     anchor: anchor("unresolved"),
   },
   description_unreadable: {
@@ -374,9 +391,11 @@ export const SOURCE_STATUS_COPY: Record<SourceStatus, Copy> = {
 };
 
 /**
- * The lineage outcomes that need action before a release (ADR 0139, decision 7, and its amendment of
- * 2026-11-25): each is the review reason `license_lineage_unconfirmed`, never denies automatically,
- * and is cleared by a recorded license permission (`shared/license-permission.ts`) or an override.
+ * The lineage outcomes that need action before a release (ADR 0139, decision 7, and its amendments
+ * of 2026-11-25 and 2026-11-28): each is the review reason `license_lineage_unconfirmed`, is never
+ * a quality denial, and is cleared by a recorded license permission (`shared/license-permission.ts`)
+ * or an override. All but `unresolved` also refuse a publication request with no permission that
+ * covers it, and close an open one (`license_evidence_needed`).
  */
 export const ACTION_REQUIRED_OUTCOMES = [
   "needs_permission",
@@ -390,12 +409,19 @@ export type ActionRequiredOutcome = (typeof ACTION_REQUIRED_OUTCOMES)[number];
 /** Where a depositor sends license evidence; inbound mail there becomes a support ticket (ADR 0112). */
 export const LICENSE_EVIDENCE_ADDRESS = "support@nemar.org";
 
+/** What every message that asks for evidence ends with (owner's decision of 2026-11-28). */
+const REQUEST_AGAIN =
+  "Once an administrator has recorded it (you will get a reply on the ticket), request publication again.";
+
 /**
  * What the depositor is asked to send, one entry per outcome that needs action, worded from the
  * owner's decision of 2026-11-25 ("the license does not agree; please provide supporting evidence
  * or supporting documents from the original authors that they accept this specific license on the
- * copy that we are publishing"). Printed wherever the outcome is shown to the depositor: the
- * publication status, the notice mail and the CLI.
+ * copy that we are publishing") and the send-first flow of 2026-11-28 (ADR 0139 decision 7,
+ * amendment of 2026-11-28): the evidence is sent BEFORE a request, and the request is made again
+ * once it is recorded. Printed wherever the outcome is shown to the depositor: the refusal of a
+ * publication request, the mail of a request closed for license evidence, the publication status
+ * and the CLI.
  *
  * The placeholders are `{sources}` (each source's identifier and license), `{target}` (the
  * dataset's License as it declares it, `CC-BY-4.0`, when that is a license identifier that reads
@@ -407,6 +433,19 @@ export const LICENSE_EVIDENCE_ADDRESS = "support@nemar.org";
  * conflict, and the first remedy is to name the dataset instead.
  */
 export const LINEAGE_PERMISSION_REQUEST: Record<ActionRequiredOutcome, string> = {
+  needs_permission: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  share_alike_mismatch: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  source_is_publication: `The upstream source you named ({sources}) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL) and request publication again, or send evidence that the original authors accept this copy under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. ${REQUEST_AGAIN}`,
+  redistribution_prohibited: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the repository that holds the upstream data, for example PhysioNet, that it permits this copy being published under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}; its data use agreement may bind the original authors too, so their permission alone may not be enough. ${REQUEST_AGAIN}`,
+  unresolved: `NEMAR could not read the upstream license ({sources}); reply to ${LICENSE_EVIDENCE_ADDRESS} with a link to it, quoting {dataset}, or wait for the next check.`,
+};
+
+/**
+ * The same sentences as they were before the send-first flow (amendment of 2026-11-25), for when the
+ * owner's switch `LICENSE_EVIDENCE_GATE` is off: a request stays open and its review continues once
+ * the evidence is recorded, so the depositor is told exactly what they were told before.
+ */
+export const LINEAGE_PERMISSION_REQUEST_REVIEW_CONTINUES: Record<ActionRequiredOutcome, string> = {
   needs_permission: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
   share_alike_mismatch: `The license of the upstream data ({sources}) does not permit this copy under {target}. Please send evidence from the original authors that they accept this copy being published under {target}, for example an email from them, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}. An administrator will record it and the review will continue.`,
   source_is_publication: `The upstream source you named ({sources}) is a publication, not a dataset, so its license is not the data's license. Name the dataset the data came from in dataset_description.json SourceDatasets (its DOI or repository URL), or send evidence that the original authors accept this copy under {target}, to ${LICENSE_EVIDENCE_ADDRESS}, quoting {dataset}.`,
@@ -431,14 +470,18 @@ export interface NormalizedLicenseValue {
 }
 
 /**
- * An access-rights statement, which is not a license: the URI (`info:eu-repo/semantics/openAccess`)
- * or its bare word (`openAccess`, `restrictedAccess`, as PsychArchives records give it; measured
+ * An access-rights statement, which is not a license: the URI (`info:eu-repo/semantics/openAccess`,
+ * or a COAR access-rights concept, `https://vocabularies.coar-repositories.org/access_rights/
+ * c_abf2/`, as Science Data Bank's records give it; measured 2026-11-28) or its bare word
+ * (`openAccess`, `restrictedAccess`, as PsychArchives records give it; `open access`; measured
  * 2026-11-27, where `openAccess` beside CC BY made the source `other`).
  */
 export function isAccessRightsUri(text: string): boolean {
+  const t = text.trim();
   return (
-    /^info:eu-repo\/semantics\//i.test(text.trim()) ||
-    /^(open|restricted|embargoed|closed|metadataOnly)Access$/i.test(text.trim())
+    /^info:eu-repo\/semantics\//i.test(t) ||
+    /^https?:\/\/vocabularies\.coar-repositories\.org\/access_rights\//i.test(t) ||
+    /^(open|restricted|embargoed|closed|metadata[ -]?only) ?access$/i.test(t)
   );
 }
 
@@ -469,8 +512,17 @@ export function normalizeLicense(text: string | null | undefined): NormalizedLic
     return { license: "physionet-restricted", version: versionOf(raw) };
   }
 
+  // An SPDX license-list URL (`https://spdx.org/licenses/etalab-2.0.html`, as Recherche Data
+  // Gouv's Dataverse gives it) names the identifier at its end.
+  const spdxUrl = /^https?:\/\/spdx\.org\/licenses\/([A-Za-z0-9.+-]+?)(?:\.html|\.json)?\/?$/i.exec(
+    raw,
+  );
+  if (spdxUrl) return normalizeLicense(spdxUrl[1]);
+
   const software = permissiveSoftwareLicense(lower);
   if (software) return software;
+  const etalab = etalabLicense(lower);
+  if (etalab) return etalab;
 
   const ccUri = /creativecommons\.org\/(licenses|publicdomain)\/([a-z-]+)(?:\/(\d(?:\.\d)?))?/.exec(
     lower,
@@ -493,10 +545,14 @@ export function normalizeLicense(text: string | null | undefined): NormalizedLic
     };
   }
 
-  const odcUri = /opendatacommons\.org\/licenses\/(by|odbl|pddl)/.exec(lower);
+  // Open Data Commons URIs write the version with a hyphen or a dot (`/licenses/by/1-0/`).
+  const odcUri = /opendatacommons\.org\/licenses\/(by|odbl|pddl)(?:\/(\d)[-.](\d))?/.exec(lower);
   if (odcUri) {
     const map = { by: "odc-by", odbl: "odbl", pddl: "pddl" } as const;
-    return { license: map[odcUri[1] as keyof typeof map], version: versionOf(raw) };
+    return {
+      license: map[odcUri[1] as keyof typeof map],
+      version: odcUri[2] ? `${odcUri[2]}.${odcUri[3]}` : versionOf(raw),
+    };
   }
 
   // DANDI (dandischema's LicenseType, ADR 0142 decision 3, amendment of 2026-11-27): its values
@@ -523,9 +579,11 @@ export function normalizeLicense(text: string | null | undefined): NormalizedLic
     return { license: "cc0", version: "1.0" };
   }
   if (/^PUBLIC-DOMAIN$|^PD$/.test(token)) return { license: "cc0", version: null };
-  if (/^PDDL(-?\d\.\d)?$/.test(token)) return { license: "pddl", version: versionOf(raw) };
-  if (/^ODC-BY(-?\d\.\d)?$/.test(token)) return { license: "odc-by", version: versionOf(raw) };
-  if (/^ODBL(-?\d\.\d)?$/.test(token)) return { license: "odbl", version: versionOf(raw) };
+  // Open Data Commons ids, with a `v` before the version as PsychArchives writes them
+  // (`ODC-By v1.0`, measured 2026-11-28 on 10.23668/psycharchives.12527).
+  if (/^PDDL(-?V?\d\.\d)?$/.test(token)) return { license: "pddl", version: versionOf(raw) };
+  if (/^ODC-?BY(-?V?\d\.\d)?$/.test(token)) return { license: "odc-by", version: versionOf(raw) };
+  if (/^(ODC-)?ODBL(-?V?\d\.\d)?$/.test(token)) return { license: "odbl", version: versionOf(raw) };
   const ccToken = /^CC-?BY((?:-(?:NC|ND|SA))*)(?:-(\d(?:\.\d)?))?(?:-[A-Z]+)?$/.exec(token);
   if (ccToken) {
     const mods = ccToken[1];
@@ -564,7 +622,7 @@ export function normalizeLicense(text: string | null | undefined): NormalizedLic
   ) {
     return { license: "restricted", version: null };
   }
-  if (/^(none|no license|n\/a|unknown|not specified)$/.test(lower)) {
+  if (/^(none|no ?licen[cs]e|n\/a|unknown|not specified)$/.test(lower)) {
     return { license: "none", version: null };
   }
   return { license: "other", version: null };
@@ -591,6 +649,29 @@ function permissiveSoftwareLicense(lower: string): NormalizedLicenseValue | null
     /^apache[- ]2(\.0)?$|^apache license,? (version )?2\.0$|apache\.org\/licenses\/license-2\.0|opensource\.org\/licenses\/apache-2\.0/.test(
       t,
     )
+  ) {
+    return { license: "permissive-attribution", version: "2.0" };
+  }
+  return null;
+}
+
+/**
+ * The Etalab Open Licence 2.0 (Licence Ouverte 2.0, SPDX `etalab-2.0`), the French government's
+ * open license that Recherche Data Gouv applies by default. Its only condition is attribution
+ * (the source and the date of its last update), and its article on compatibility names CC BY 2.0
+ * and later, the Open Government Licence and ODC-By as compatible, so it is read in the
+ * attribution class, as `permissive-attribution` (ADR 0139 decision 7, amendment of 2026-11-28).
+ * Only version 2.0, by its SPDX id, its French or English name, or its SPDX or Etalab URL with
+ * the version; Licence Ouverte 1.0 and a name without a version stay `other`.
+ */
+function etalabLicense(lower: string): NormalizedLicenseValue | null {
+  const t = lower.trim().replace(/\s+/g, " ");
+  if (
+    /^etalab[- _]?(?:v|version ?)?2\.0$/.test(t) ||
+    /^(?:etalab )?(?:licence ouverte|open licence)(?: ?\/ ?(?:open licence|licence ouverte))?,? (?:v|version ?)?2\.0(?: \(etalab\))?$/.test(
+      t,
+    ) ||
+    /etalab\.gouv\.fr\/.*licence-ouverte-v2\.0/.test(t)
   ) {
     return { license: "permissive-attribution", version: "2.0" };
   }
@@ -646,6 +727,7 @@ export type SourceRef =
   | { kind: "openneuro_latest"; ds: string; origin: SourceOrigin }
   | { kind: "physionet"; slug: string; version: string | null; origin: SourceOrigin }
   | { kind: "figshare_article"; id: string; version: string | null; origin: SourceOrigin }
+  | { kind: "github"; owner: string; repo: string; origin: SourceOrigin }
   | { kind: "url"; url: string; origin: SourceOrigin };
 
 /** NEMAR's own DOI prefix (EZID shoulder `doi:10.82901/NEMAR.`, backend/src/services/ezid.ts). */
@@ -706,6 +788,37 @@ export function figshareArticleOfUrl(url: string): { id: string; version: string
   return digits(segs[n - 1]) ? { id: segs[n - 1], version: null } : null;
 }
 
+/**
+ * A GitHub repository URL (`https://github.com/neurotechcenter/CHO`, with any path, query or
+ * fragment after it, or `.git`): its owner and repository, or null. GitHub's own pages that are not
+ * a user or an organization (`orgs`, `topics`, ...) are not repositories.
+ */
+export function githubRepoOfUrl(url: string): { owner: string; repo: string } | null {
+  const m =
+    /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})(?=[/?#]|$)/i.exec(
+      url.trim(),
+    );
+  if (!m) return null;
+  const repo = m[2].replace(/\.git$/i, "");
+  if (repo === "" || repo === "." || repo === "..") return null;
+  if (GITHUB_RESERVED_PATHS.has(m[1].toLowerCase())) return null;
+  return { owner: m[1], repo };
+}
+
+/** GitHub site paths in the owner's place that are not a user or an organization. */
+const GITHUB_RESERVED_PATHS: ReadonlySet<string> = new Set([
+  "orgs",
+  "topics",
+  "settings",
+  "marketplace",
+  "sponsors",
+  "features",
+  "collections",
+  "search",
+  "apps",
+  "login",
+]);
+
 /** The DataCite DOI of an OSF node URL (`https://osf.io/rmafj` -> `10.17605/osf.io/rmafj`), or null. */
 export function osfDoiOfUrl(url: string): string | null {
   const m = OSF_URL.exec(url.trim());
@@ -756,6 +869,8 @@ export function refFromIdentifier(
     const version = fs.version ?? (/^\d{1,6}$/.test(hint) ? hint : null);
     return { kind: "figshare_article", id: fs.id, version, origin };
   }
+  const gh = githubRepoOfUrl(t);
+  if (gh) return { kind: "github", ...gh, origin };
   const pn = PHYSIONET_URL.exec(t);
   if (pn) {
     return {
@@ -857,6 +972,8 @@ export function refKey(ref: SourceRef): string {
       return `physionet:${ref.slug}:${ref.version ?? ""}`;
     case "figshare_article":
       return `figshare:${ref.id}:${ref.version ?? ""}`;
+    case "github":
+      return `github:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`;
     case "url":
       return `url:${ref.url}`;
   }
@@ -1061,14 +1178,19 @@ export function extractSources(inputs: SourceInputs): TextSources {
   const prefixed = dropReadmePrefixes(refs, inputs.readme);
   dropped += refs.length - prefixed.length;
 
-  // A dataset is not its own upstream source, whichever input names it.
+  // A dataset is not its own upstream source, and NEMAR mints a dataset's own DOI: only the
+  // DatasetDOI that is NEMAR's (`10.82901`) is dropped, from whichever input names it. A DatasetDOI
+  // of another registrant is the upstream's DOI copied into the field (nm000337 gives ScienceDB's
+  // `10.57760/sciencedb.34326` as both), so it stays a source wherever it is named (ADR 0139
+  // decision 7, amendments of 2026-11-28).
   const own =
     isRecord(desc) && typeof desc.DatasetDOI === "string" && desc.DatasetDOI.trim()
       ? normalizeDoiKey(desc.DatasetDOI)
       : null;
+  const nemarOwn = own?.startsWith(`${NEMAR_DOI_PREFIX}/`) === true ? own : null;
   const seen = new Set<string>();
   const unique = prefixed.filter((r) => {
-    if (own !== null && r.kind === "doi" && r.doi === own) return false;
+    if (nemarOwn !== null && r.kind === "doi" && r.doi === nemarOwn) return false;
     const k = refKey(r);
     if (seen.has(k)) return false;
     seen.add(k);
@@ -1094,6 +1216,19 @@ export interface RegistryBases {
   figshare: string;
   /** The Zenodo API origin; a record is at `/records/<id>` (a concept id answers its latest). */
   zenodo: string;
+  /** Kaggle's origin: `/ds/<id>` redirects to the dataset, `/api/v1/datasets/view/<owner>/<slug>`. */
+  kaggle: string;
+  /**
+   * The prefix a Dataverse installation's host is appended to (`https://` in production, so
+   * `https://entrepot.recherche.data.gouv.fr`); only the hosts of {@link DATAVERSE_HOSTS}.
+   */
+  dataverse: string;
+  /** Research Data Australia's origin; a record's rights are at `/api/registry/object/<id>/rights`. */
+  rda: string;
+  /** GitHub's API origin; a repository is at `/repos/<owner>/<repo>`. */
+  github: string;
+  /** OSF's file server (WaterButler); a file is at `/v1/resources/<guid>/providers/osfstorage/<id>`. */
+  osfFiles: string;
 }
 
 export const DEFAULT_BASES: RegistryBases = {
@@ -1105,6 +1240,11 @@ export const DEFAULT_BASES: RegistryBases = {
   osf: "https://api.osf.io",
   figshare: "https://api.figshare.com",
   zenodo: "https://zenodo.org/api",
+  kaggle: "https://www.kaggle.com",
+  dataverse: "https://",
+  rda: "https://researchdata.edu.au",
+  github: "https://api.github.com",
+  osfFiles: "https://files.osf.io",
 };
 
 /**
@@ -1162,11 +1302,12 @@ export interface SourceRecord {
    */
   doi_registered?: false;
   /**
-   * What a Zenodo record that its registry types as a paper holds (`zenodoFilesOf`): Zenodo's type
-   * for it and its files, so the decision card can say that a "journal article" holds data files.
-   * It never changes the record's status or outcome (ADR 0139 decision 7, amendment of
-   * 2026-11-27): an administrator decides. Absent for every other record, and when Zenodo's record
-   * could not be read.
+   * What a Zenodo or figshare record that its registry types as a paper holds (`zenodoFilesOf`,
+   * `figshareFilesOf`): the repository's type for it and its files, so the decision card can say
+   * that a "journal article" holds data files. When its files are data ({@link paperContents}),
+   * the record is read as a dataset under its license; when they are mostly archives or formats
+   * that do not show they are data, its license is not known (`unresolved`); otherwise it stays a
+   * publication (ADR 0139 decision 7, amendments of 2026-11-28). Absent for every other record.
    */
   registry_files?: RegistryFiles;
 }
@@ -1181,6 +1322,138 @@ export interface RegistryFiles {
   data_files: number;
   /** The first data files' names, at most {@link MAX_REGISTRY_FILE_NAMES}. */
   examples: string[];
+  /**
+   * How the record's files read ({@link paperContents}): `data` (a dataset under its license),
+   * `undetermined` (mostly archives or generic formats: `unresolved`) or `publication`. Absent
+   * from a record of resolver version 6, which read every such record as a publication.
+   */
+  contents?: PaperContents;
+}
+
+/** How a paper-typed record's files read; see {@link paperContents}. */
+export type PaperContents = "data" | "undetermined" | "publication";
+
+/**
+ * Recognized data files must hold at least this share of a paper-typed record's bytes, and at
+ * least {@link MIN_DATA_BYTES}, for the record to be read as a dataset: a paper's PDF beside a
+ * small table stays a publication, a record of recordings with a README is data.
+ */
+export const DATA_BYTES_SHARE = 0.9;
+export const MIN_DATA_BYTES = 1024 * 1024;
+/**
+ * Files of {@link DATA_FILE_EXTENSIONS} holding at least this share of the bytes, without the
+ * recognized ones holding {@link DATA_BYTES_SHARE}, leave the record undetermined.
+ */
+export const UNDETERMINED_BYTES_SHARE = 0.5;
+
+/**
+ * The formats whose files show a paper-typed record holds the data (ADR 0139 decision 7, review
+ * amendment of 2026-11-28): recordings and the scientific array and table formats. Archives (`zip`,
+ * `tar`, `gz`, `7z`, ...) may hold anything, figures or a paper's sources included, and generic
+ * formats (`json`, `xlsx`, `pkl`, `bin`, ...) do not show what they hold, so they never count.
+ */
+export const PAPER_DATA_EXTENSIONS: ReadonlySet<string> = new Set([
+  "mat",
+  "nwb",
+  "h5",
+  "hdf5",
+  "hdf",
+  "npy",
+  "npz",
+  "csv",
+  "tsv",
+  "edf",
+  "bdf",
+  "gdf",
+  "set",
+  "fdt",
+  "vhdr",
+  "vmrk",
+  "eeg",
+  "fif",
+  "cnt",
+  "mff",
+  "xdf",
+  "snirf",
+  "nirs",
+  "nii",
+  "dcm",
+  "mef",
+  "ns5",
+  "nev",
+  "plx",
+  "smr",
+  "abf",
+  "acq",
+]);
+
+/** One file of a repository record: its name and its size in bytes, as the repository gives them. */
+interface RecordFile {
+  name: string;
+  size: number | null;
+}
+
+const extensionOf = (n: string): string | null => {
+  const dot = n.lastIndexOf(".");
+  return dot >= 0 ? n.slice(dot + 1).toLowerCase() : null;
+};
+const isDataFileName = (n: string): boolean => {
+  const ext = extensionOf(n);
+  return ext !== null && DATA_FILE_EXTENSIONS.has(ext);
+};
+const isRecognizedDataFileName = (n: string): boolean => {
+  const ext = extensionOf(n);
+  return ext !== null && PAPER_DATA_EXTENSIONS.has(ext);
+};
+
+/**
+ * How a paper-typed record's files read (ADR 0139 decision 7, amendments of 2026-11-28):
+ *  - `data`: every file has a size, and recognized data files ({@link PAPER_DATA_EXTENSIONS}) hold
+ *    at least {@link DATA_BYTES_SHARE} of the bytes and at least {@link MIN_DATA_BYTES};
+ *  - `undetermined`: otherwise, when files of {@link DATA_FILE_EXTENSIONS} (archives and generic
+ *    formats included) hold at least {@link UNDETERMINED_BYTES_SHARE} of the bytes, or when a size
+ *    is not given and any such file is there: whether it holds the data is not known;
+ *  - `publication`: a record of a PDF, figures and documents, whose data-like files are a minority.
+ */
+export function paperContents(files: ReadonlyArray<RecordFile>): PaperContents {
+  if (files.length === 0) return "publication";
+  const dataLike = files.some((f) => isDataFileName(f.name) || isRecognizedDataFileName(f.name));
+  let total = 0;
+  let recognized = 0;
+  let likely = 0;
+  for (const f of files) {
+    if (f.size === null || !Number.isFinite(f.size) || f.size < 0) {
+      return dataLike ? "undetermined" : "publication";
+    }
+    total += f.size;
+    if (isRecognizedDataFileName(f.name)) recognized += f.size;
+    else if (isDataFileName(f.name)) likely += f.size;
+  }
+  if (recognized >= MIN_DATA_BYTES && recognized >= DATA_BYTES_SHARE * total) return "data";
+  if (total > 0 && recognized + likely >= UNDETERMINED_BYTES_SHARE * total) return "undetermined";
+  return "publication";
+}
+
+/** A record's files as {@link RegistryFiles}. */
+function registryFilesOf(type: string, files: RecordFile[]): RegistryFiles {
+  const data = files.map((f) => f.name).filter(isDataFileName);
+  return {
+    type,
+    files: files.length,
+    data_files: data.length,
+    examples: data.slice(0, MAX_REGISTRY_FILE_NAMES),
+    contents: paperContents(files),
+  };
+}
+
+/** A file list's names and sizes; files with no name are dropped, a size that is not a number is null. */
+function recordFiles(list: unknown[], nameKey: string): RecordFile[] {
+  return list.flatMap((f) => {
+    if (!isRecord(f)) return [];
+    const name = declaredValue(f[nameKey]);
+    if (name === null) return [];
+    return [{ name, size: typeof f.size === "number" ? f.size : null }];
+  });
 }
 
 /**
@@ -1254,34 +1527,77 @@ export const MAX_REGISTRY_FILE_NAMES = 3;
 const ZENODO_DOI = /^10\.5281\/zenodo\.(\d+)$/;
 
 /**
- * What a Zenodo record holds, from Zenodo's API (`/records/<id>`), or null when it could not be
- * read or is not a record. Read only for a Zenodo DOI whose registry record is a publication.
+ * What a paper-typed record holds, read from its repository: `files` (absent when the repository
+ * gave no usable file list, which leaves the record a publication), or a `failed` read, which
+ * leaves the source `unresolved`: whether the record holds the data is then not known.
  */
-async function zenodoFilesOf(doi: string, o: FetchContext): Promise<RegistryFiles | null> {
+type PaperFiles =
+  | { kind: "files"; files: RegistryFiles; at: string }
+  | { kind: "none" }
+  | { kind: "failed"; status: SourceStatus; at: string };
+
+/**
+ * What a Zenodo record holds, from Zenodo's API (`/records/<id>`). Read for a Zenodo DOI whose
+ * registry record is not a dataset. Only a record Zenodo itself types as a publication
+ * (`resource_type.type` `publication`: a journal article, a preprint, a report) can be read as
+ * holding the data ({@link RegistryFiles.contents}); any other type keeps its files as a note.
+ */
+async function zenodoFilesOf(doi: string, o: FetchContext): Promise<PaperFiles> {
   const m = ZENODO_DOI.exec(doi);
-  if (m === null) return null;
-  // One attempt, never retried: this read only adds a note to the card, so it must not spend the
-  // lineage's budget on retries the license reads need.
-  const got = await o.getOnce(`${o.bases.zenodo}/records/${m[1]}`);
-  if (got.kind !== "ok" || !isRecord(got.body)) return null;
+  if (m === null) return { kind: "none" };
+  const url = `${o.bases.zenodo}/records/${m[1]}`;
+  // Retried like a license read: whether the record holds the data now decides its outcome.
+  const got = await o.get(url);
+  if (got.kind === "failed") return { kind: "failed", status: got.status, at: url };
+  if (got.kind !== "ok" || !isRecord(got.body)) return { kind: "none" };
   const body = got.body;
   const meta = isRecord(body.metadata) ? body.metadata : {};
   const rt = isRecord(meta.resource_type) ? meta.resource_type : {};
   const type = declaredValue(rt.title) ?? declaredValue(rt.type);
-  if (type === null || !Array.isArray(body.files)) return null;
-  const names = body.files
-    .map((f) => (isRecord(f) ? declaredValue(f.key) : null))
-    .filter((n): n is string => n !== null);
-  const data = names.filter((n) => {
-    const dot = n.lastIndexOf(".");
-    return dot >= 0 && DATA_FILE_EXTENSIONS.has(n.slice(dot + 1).toLowerCase());
-  });
-  return {
-    type,
-    files: body.files.length,
-    data_files: data.length,
-    examples: data.slice(0, MAX_REGISTRY_FILE_NAMES),
-  };
+  if (type === null || !Array.isArray(body.files)) return { kind: "none" };
+  const files = registryFilesOf(type, recordFiles(body.files, "key"));
+  // The data rule is for papers only: software or an image holding an archive is not data.
+  if (rt.type !== "publication") files.contents = "publication";
+  return { kind: "files", files, at: url };
+}
+
+/** A figshare item DOI (`10.6084/m9.figshare.28309157`, `.v2`): its article id and version. */
+const FIGSHARE_ITEM_DOI = /^10\.6084\/m9\.figshare\.(\d+)(?:\.v(\d+))?$/;
+
+/**
+ * The figshare types whose files can show that the item holds the data (ADR 0139 decision 7,
+ * amendment of 2026-11-28): a journal contribution only. A poster, a thesis or a presentation that
+ * carries an archive is not read as data.
+ */
+export const FIGSHARE_DATA_HOLDING_PAPER_TYPES: ReadonlySet<string> = new Set([
+  "journal contribution",
+]);
+
+/** A figshare article's files as {@link RegistryFiles}, from its API record, or null when it lists none. */
+function figshareRegistryFiles(a: Record<string, unknown>, type: string): RegistryFiles | null {
+  if (!Array.isArray(a.files)) return null;
+  const files = registryFilesOf(type, recordFiles(a.files, "name"));
+  if (!FIGSHARE_DATA_HOLDING_PAPER_TYPES.has(type)) files.contents = "publication";
+  return files;
+}
+
+/**
+ * What a figshare item a DataCite record types as a paper holds, from figshare's API
+ * (`/v2/articles/<id>`, or its version).
+ */
+async function figshareFilesOf(doi: string, o: FetchContext): Promise<PaperFiles> {
+  const m = FIGSHARE_ITEM_DOI.exec(doi);
+  if (m === null) return { kind: "none" };
+  const url = `${o.bases.figshare}/v2/articles/${m[1]}${m[2] ? `/versions/${m[2]}` : ""}`;
+  const got = await o.get(url);
+  if (got.kind === "failed") return { kind: "failed", status: got.status, at: url };
+  if (got.kind !== "ok" || !isRecord(got.body)) return { kind: "none" };
+  const a = got.body;
+  const type = typeof a.defined_type_name === "string" ? a.defined_type_name.toLowerCase() : null;
+  // A metadata-only record holds no files of its own.
+  if (type === null || a.is_metadata_record === true) return { kind: "none" };
+  const files = figshareRegistryFiles(a, type);
+  return files === null ? { kind: "none" } : { kind: "files", files, at: url };
 }
 
 /**
@@ -1309,18 +1625,33 @@ export function sourceLabelOf(s: Pick<SourceRecord, "id" | "doi_registered">): s
 }
 
 /**
- * The card's line for a publication that holds data files ({@link SourceRecord.registry_files}),
+ * The card's line for a paper-typed record with data files ({@link SourceRecord.registry_files}),
  * or null for any other source. Its words are the repository's type and file names (registry text).
+ * A record whose files are data was read as a dataset under its license; one whose data files are
+ * not most of its content is still a publication, and the depositor is asked to name the dataset or send evidence.
  */
 export function paperWithDataFilesLine(
   s: Pick<SourceRecord, "id" | "doi_registered" | "status" | "registry_files">,
 ): string | null {
   const f = s.registry_files;
-  if (s.status !== "publication" || f === undefined || f.data_files === 0) return null;
+  if (f === undefined || f.data_files === 0) return null;
   const type = f.type.toLowerCase();
   const article = /^[aeiou]/.test(type) ? "an" : "a";
   const examples = f.examples.length > 0 ? `, such as ${f.examples.join(", ")}` : "";
-  return `${sourceLabelOf(s)}: the registry types this record as ${article} ${type} but it holds data files (${f.data_files} of ${f.files} files${examples}); it is still read as a publication for the license lineage, and an administrator decides.`;
+  const what = `${sourceLabelOf(s)}: the registry types this record as ${article} ${type}`;
+  const counted = `${f.data_files} of ${f.files} files${examples}`;
+  if (s.status === "resolved" && f.contents === "data") {
+    return `${what} but its files are data (${counted}); it is read as a dataset under its license.`;
+  }
+  if (s.status === "resolved" && f.contents === "undetermined") {
+    return `${what} and most of its content is archives or files whose format does not show they are data (${counted}); its license is not read as the data's, and an administrator decides.`;
+  }
+  if (s.status !== "publication") return null;
+  // A record of resolver version 6 did not weigh its files: every such paper was a publication.
+  if (f.contents === undefined) {
+    return `${what} but it holds data files (${counted}); it is still read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.`;
+  }
+  return `${what} and it holds data files (${counted}), but they are not most of its content; it is read as a publication for the license lineage, and the depositor is asked to name the dataset in SourceDatasets or send evidence.`;
 }
 
 /** The most creators' names a record keeps. */
@@ -1452,11 +1783,55 @@ function retryAfterMs(header: string | null): number | null {
   return Number(header.trim()) * 1000;
 }
 
-async function fetchOnce(url: string, timeoutMs: number, init?: RequestInit): Promise<Attempt> {
+/**
+ * What a fetch reads from its answer: a JSON body (every registry API), a text body of at most
+ * {@link MAX_LICENSE_FILE_BYTES} (an OSF license file), or a redirect's `Location` (Kaggle's
+ * `/ds/<id>`, which names the dataset's owner and slug).
+ */
+type ReadMode = "json" | "text" | "location";
+
+/** The longest license file read; a longer one is not read, and its license is not known. */
+export const MAX_LICENSE_FILE_BYTES = 64 * 1024;
+
+/**
+ * A response body as UTF-8 text, read chunk by chunk and abandoned as soon as it passes `cap`
+ * bytes (null), so a body without a Content-Length is never read whole.
+ */
+async function readCapped(response: Response, cap: number): Promise<string | null> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > cap) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+async function fetchOnce(
+  url: string,
+  timeoutMs: number,
+  init?: RequestInit,
+  mode: ReadMode = "json",
+): Promise<Attempt> {
   let response: Response;
   try {
     response = await fetch(url, {
       ...init,
+      ...(mode === "location" ? { redirect: "manual" as const } : {}),
       headers: {
         Accept: "application/json",
         "User-Agent": LICENSE_CHECK_USER_AGENT,
@@ -1471,6 +1846,17 @@ async function fetchOnce(url: string, timeoutMs: number, init?: RequestInit): Pr
     await response.body?.cancel();
     return { kind: "absent" };
   }
+  if (mode === "location") {
+    await response.body?.cancel();
+    const location = response.headers.get("Location");
+    if (response.status >= 300 && response.status < 400 && location) {
+      return { kind: "ok", body: location };
+    }
+    if (response.ok) {
+      // An answer that does not redirect names no dataset; asking again will not change that.
+      return { kind: "failed", status: "unparseable", retryable: false, retryAfterMs: null };
+    }
+  }
   if (!response.ok) {
     await response.body?.cancel();
     // A 429 or a 5xx may answer next time; any other refusal (a private OSF node's 401) will not.
@@ -1482,6 +1868,22 @@ async function fetchOnce(url: string, timeoutMs: number, init?: RequestInit): Pr
       retryAfterMs: retryAfterMs(response.headers.get("Retry-After")),
     };
   }
+  if (mode === "text") {
+    const declaredLength = Number(response.headers.get("Content-Length") ?? "0");
+    if (declaredLength > MAX_LICENSE_FILE_BYTES) {
+      await response.body?.cancel();
+      return { kind: "failed", status: "unparseable", retryable: false, retryAfterMs: null };
+    }
+    try {
+      const text = await readCapped(response, MAX_LICENSE_FILE_BYTES);
+      if (text === null) {
+        return { kind: "failed", status: "unparseable", retryable: false, retryAfterMs: null };
+      }
+      return { kind: "ok", body: text };
+    } catch {
+      return { kind: "failed", status: "fetch_failed", retryable: true, retryAfterMs: null };
+    }
+  }
   try {
     return { kind: "ok", body: await response.json() };
   } catch {
@@ -1491,15 +1893,16 @@ async function fetchOnce(url: string, timeoutMs: number, init?: RequestInit): Pr
   }
 }
 
-/** The resolver's fetch: one GET or POST of JSON, retried and counted against the lineage's budget. */
-type GetJson = (url: string, init?: RequestInit) => Promise<Fetched>;
+/**
+ * The resolver's fetch: one GET or POST of JSON (or, by `mode`, a text body or a redirect's
+ * location), retried and counted against the lineage's budget.
+ */
+type GetJson = (url: string, init?: RequestInit, mode?: ReadMode) => Promise<Fetched>;
 
 /** What every resolver step reads: the registry origins and the lineage's one fetch. */
 interface FetchContext {
   bases: RegistryBases;
   get: GetJson;
-  /** The same fetch with one attempt and no retry, counted against the same budget. */
-  getOnce: GetJson;
 }
 
 /**
@@ -1517,7 +1920,7 @@ function lineageFetch(args: {
   startedAt: number;
 }): GetJson {
   const attempts = Math.max(1, Math.floor(args.retry.attempts));
-  return async (url, init) => {
+  return async (url, init, mode) => {
     let last: Fetched = { kind: "failed", status: "fetch_failed" };
     let lastRetryAfter: number | null = null;
     for (let attempt = 0; attempt < attempts; attempt++) {
@@ -1532,7 +1935,7 @@ function lineageFetch(args: {
         if (args.budget.left <= 0) return last;
       }
       args.budget.left--;
-      const got = await fetchOnce(url, args.timeoutMs, init);
+      const got = await fetchOnce(url, args.timeoutMs, init, mode);
       if (got.kind !== "failed") return got;
       last = { kind: "failed", status: got.status };
       lastRetryAfter = got.retryAfterMs;
@@ -1690,6 +2093,14 @@ const FIGSHARE_COLLECTION_DOI = /^10\.6084\/m9\.figshare\.c\.(\d+)(?:\.v\d+)?$/;
 export const MAX_COLLECTION_MEMBERS = 10;
 
 /** A record that was read but whose license is not known: the source is `unresolved`, never cached. */
+/**
+ * A record whose declared license is not known to be the data's: the declared licenses stay for
+ * display, the license is null, so the source is `unresolved` and the record is never cached.
+ */
+function withoutLicense(rec: SourceRecord): SourceRecord {
+  return { ...rec, license: null, license_version: null, status: "resolved" };
+}
+
 function unknownLicense(
   base: Omit<SourceRecord, "license" | "license_version" | "raw" | "status" | "declared_licenses">,
 ): SourceRecord {
@@ -1915,14 +2326,19 @@ async function resolveFigshareArticle(
   ) {
     return unknownLicense(base);
   }
+  // A journal contribution whose files are data is a dataset under its license (ADR 0139
+  // decision 7, amendment of 2026-11-28); what a paper holds is recorded for the card.
+  const files = FIGSHARE_PAPER_TYPES.has(type) ? figshareRegistryFiles(a, type) : null;
+  const described = files === null ? base : { ...base, registry_files: files };
+  // Mostly archives or generic formats: whether the item holds the data is not known.
+  if (files?.contents === "undetermined") return unknownLicense(described);
+  const dataLike = FIGSHARE_DATA_TYPES.has(type) || files?.contents === "data";
   const lic = isRecord(a.license) ? a.license : null;
   const texts = [lic?.url, lic?.name].filter(
     (t): t is string => typeof t === "string" && t.trim() !== "",
   );
   if (texts.length === 0) {
-    return FIGSHARE_DATA_TYPES.has(type)
-      ? unknownLicense(base)
-      : withLicense(base, [], [], false, []);
+    return dataLike ? unknownLicense(described) : withLicense(described, [], [], false, []);
   }
   let value = normalizeLicense(texts[0]);
   for (const t of texts.slice(1)) {
@@ -1930,10 +2346,10 @@ async function resolveFigshareArticle(
     value = normalizeLicense(t);
   }
   return withLicense(
-    base,
+    described,
     [value],
     [texts[0]],
-    FIGSHARE_DATA_TYPES.has(type),
+    dataLike,
     declaredList([declared(lic?.name, lic?.url)]),
   );
 }
@@ -2084,10 +2500,12 @@ function osfNodeLicense(node: Record<string, unknown>): {
   value: NormalizedLicenseValue | null;
   texts: string[];
   declared: DeclaredLicense | null;
+  /** The node's license is OSF's `Other`, whose text points to a file in the project. */
+  other: boolean;
 } | null {
   const relationships = isRecord(node.relationships) ? node.relationships : {};
   if (relationships.license === null || relationships.license === undefined) {
-    return { value: null, texts: [], declared: null };
+    return { value: null, texts: [], declared: null, other: false };
   }
   const embedded = isRecord(node.embeds) ? node.embeds.license : null;
   if (!isRecord(embedded) || !isRecord(embedded.data) || !isRecord(embedded.data.attributes)) {
@@ -2102,7 +2520,157 @@ function osfNodeLicense(node: Record<string, unknown>): {
     value = normalizeLicense(t);
     if (value.license !== "other") break;
   }
-  return { value, texts, declared: declared(license.name, license.url) };
+  return {
+    value,
+    texts,
+    declared: declared(license.name, license.url),
+    other: typeof license.name === "string" && /^other$/i.test(license.name.trim()),
+  };
+}
+
+/**
+ * License file names read from an OSF project's storage root when the node's license is Other:
+ * `license`, `licence` or `copying`, bare or with `.txt` or `.md`, case aside.
+ */
+const LICENSE_FILE_NAME = /^(?:licen[cs]e|copying)(?:\.(?:txt|md))?$/i;
+
+/** A Creative Commons legal code's title, as its text states it. */
+const CC_LEGAL_TITLE =
+  /creative commons (attribution(?:-noncommercial)?(?:-noderivatives|-noderivs|-sharealike)?) (\d\.\d) international public license/gi;
+const CC0_LEGAL_TITLE = /\bcc0 1\.0 universal\b/gi;
+/** A Creative Commons or Open Data Commons license URL with its version. */
+const LICENSE_URL_IN_TEXT =
+  /(?:creativecommons\.org\/(?:licenses\/[a-z-]+|publicdomain\/zero)\/\d(?:\.\d)?|opendatacommons\.org\/licenses\/(?:by|odbl|pddl)\/\d[-.]\d)/gi;
+/** An SPDX identifier of a data license, as a whole word. */
+const DATA_SPDX_IN_TEXT =
+  /(?<![\w-])(?:CC-BY(?:-NC)?(?:-ND|-SA)?-\d\.\d|CC0-1\.0|ODC-By-1\.0|ODbL-1\.0|PDDL-1\.0)(?![\w-])/g;
+
+/**
+ * The SHA-256 of each official legal code NEMAR recognizes as a whole license file, its whitespace
+ * collapsed to single spaces and trimmed, by normalized license: the texts vendored in
+ * `scripts/ci/license-texts/` (#2508), which `test/license-lineage-repositories.test.ts` recomputes
+ * from those files. Only the digests are kept here, so the Worker bundles no legal text.
+ */
+export const LEGAL_CODE_DIGESTS: Readonly<Record<string, string>> = {
+  "cc-by 4.0": "1f5a529dc95849305307f0d6861169d8cae9e99807e4abcec68ef9ad19235652",
+  "cc-by-nc 4.0": "591aadf1940cd9042104e82c09410cd0d39e9f3d955526c27cac3f75963a287b",
+  "cc-by-nc-nd 4.0": "a1258dd64288a8c6d0d4989192904a5ac67984e609d5245865b1c3f100eb170c",
+  "cc-by-nc-sa 4.0": "f0eb8f7b894ce0fb975575ac2a411792a4b782ad5f82b94baf1a5cb3f8536f14",
+  "cc-by-nd 4.0": "168aaeaab12b23df3c0435ffaa54b7b3817239cec7f0c4b22fc41393561a0435",
+  "cc-by-sa 4.0": "b201beff45fc266662d8e5fba407882facbb5cdfafcd4c8aaa45108a939c01a7",
+  "cc0 1.0": "05d9f1a0af61535887a399e161c9d14d1f898043b61d05fe4854ed8c6460179c",
+};
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Text beyond a license statement that carves something out of it or restricts it: a person must
+ * read it, so the file's license is not known (ADR 0139 decision 7, review amendment of
+ * 2026-11-28). Broad on purpose; it is only ever read outside a whole legal code, with the
+ * license's own name removed.
+ */
+const RESTRICTION_TEXT =
+  /\b(?:not for|non-?commercial|commercial|except\w*|exclu\w*|all rights reserved|no[- ]?deriv\w*|do not|don't|prohibit\w*|restrict\w*|permission|only|may not|must not|cannot|unless|however|but|other than|separate|different|additional|terms|conditions)\b/i;
+
+/** A license's own name, removed from the text around a statement before it is read for restrictions. */
+const LICENSE_NAME_TEXT =
+  /(?:creative commons )?(?:attribution(?:-noncommercial)?(?:-noderivatives|-noderivs|-sharealike)?|cc[ -]by(?:-nc)?(?:-nd|-sa)?|cc0|odc-by|odbl|pddl|open data commons (?:attribution license|open database license|public domain dedication and license))(?: v?\d\.\d)?(?: international| universal)?(?: public license)?/gi;
+
+/**
+ * The one license a license file states, or null (ADR 0139 decision 7, amendments of 2026-11-28).
+ * Narrow on purpose, unlike the review job's ScanCode match: only an exact Creative Commons legal
+ * code title (`Creative Commons Attribution-NonCommercial 4.0 International Public License`,
+ * `CC0 1.0 Universal`), a Creative Commons or Open Data Commons URL with its version, or a data
+ * license's SPDX id counts, and every such statement in the file must name the same license and
+ * version. A file holding a legal code (its title found) must be that official legal code, whole
+ * and unedited, whitespace aside ({@link LEGAL_CODE_DIGESTS}): a clause edited, added or removed
+ * anywhere makes it unknown. Any other file, the license's own name removed, must carry no carve-out
+ * or restriction ({@link RESTRICTION_TEXT}: "not for commercial use", "except ..."). No statement,
+ * two that disagree, an edit, a restriction, or anything else is null: the license is not known.
+ */
+export async function licenseStatedInFile(raw: string): Promise<NormalizedLicenseValue | null> {
+  // A legal code wraps its title across lines.
+  const text = raw.replace(/\s+/g, " ");
+  const found: NormalizedLicenseValue[] = [];
+  for (const m of text.matchAll(CC_LEGAL_TITLE)) {
+    const code = m[1]
+      .toLowerCase()
+      .replace("attribution", "by")
+      .replace("-noncommercial", "-nc")
+      .replace(/-noderivatives|-noderivs/, "-nd")
+      .replace("-sharealike", "-sa");
+    found.push(normalizeLicense(`CC-${code}-${m[2]}`));
+  }
+  for (const _ of text.matchAll(CC0_LEGAL_TITLE)) found.push({ license: "cc0", version: "1.0" });
+  for (const m of text.matchAll(LICENSE_URL_IN_TEXT)) found.push(normalizeLicense(m[0]));
+  for (const m of text.matchAll(DATA_SPDX_IN_TEXT)) found.push(normalizeLicense(m[0]));
+  if (found.length === 0) return null;
+  const first = found[0];
+  if (first.license === "other" || first.license === "none") return null;
+  const agree = found.every((f) => f.license === first.license && f.version === first.version);
+  if (!agree) return null;
+  const legalCode =
+    new RegExp(CC_LEGAL_TITLE.source, "i").test(text) ||
+    new RegExp(CC0_LEGAL_TITLE.source, "i").test(text);
+  if (legalCode) {
+    const expected = LEGAL_CODE_DIGESTS[`${first.license} ${first.version ?? ""}`];
+    return expected !== undefined && (await sha256Hex(text.trim())) === expected ? first : null;
+  }
+  const rest = text
+    .replace(LICENSE_URL_IN_TEXT, " ")
+    .replace(DATA_SPDX_IN_TEXT, " ")
+    .replace(LICENSE_NAME_TEXT, " ");
+  return RESTRICTION_TEXT.test(rest) ? null : first;
+}
+
+/** What an OSF project's license file says: its license, nothing (no such file), or not known. */
+type OsfLicenseFile =
+  | { kind: "license"; value: NormalizedLicenseValue; name: string; url: string }
+  | { kind: "no_file" }
+  | { kind: "unknown" }
+  | { kind: "failed"; status: SourceStatus; at: string };
+
+/**
+ * The license file in an OSF project's storage root (`/v2/nodes/<guid>/files/osfstorage/`), read
+ * from OSF's file server when there is exactly one ({@link LICENSE_FILE_NAME}) of at most
+ * {@link MAX_LICENSE_FILE_BYTES}, and identified by {@link licenseStatedInFile}. Two license files,
+ * one too long, a list with more pages and no license file on this one, or a file whose license is
+ * not stated exactly leave the license unknown.
+ */
+async function osfLicenseFile(guid: string, o: FetchContext): Promise<OsfLicenseFile> {
+  const listUrl = `${o.bases.osf}/v2/nodes/${encodeURIComponent(guid)}/files/osfstorage/?page[size]=100`;
+  const list = await o.get(listUrl);
+  if (list.kind === "absent") return { kind: "failed", status: "not_found", at: listUrl };
+  if (list.kind === "failed") return { kind: "failed", status: list.status, at: listUrl };
+  const b = list.body;
+  if (!isRecord(b) || !Array.isArray(b.data)) {
+    return { kind: "failed", status: "unparseable", at: listUrl };
+  }
+  const files = b.data.filter((f): f is Record<string, unknown> => {
+    if (!isRecord(f) || !isRecord(f.attributes)) return false;
+    const a = f.attributes;
+    return a.kind === "file" && typeof a.name === "string" && LICENSE_FILE_NAME.test(a.name);
+  });
+  const more = isRecord(b.links) && b.links.next !== null && b.links.next !== undefined;
+  if (files.length === 0) return more ? { kind: "unknown" } : { kind: "no_file" };
+  if (files.length > 1) return { kind: "unknown" };
+  const file = files[0];
+  const attrs = file.attributes as Record<string, unknown>;
+  const id = typeof file.id === "string" && /^[0-9a-f]{24}$/.test(file.id) ? file.id : null;
+  if (id === null || typeof attrs.size !== "number" || attrs.size > MAX_LICENSE_FILE_BYTES) {
+    return { kind: "unknown" };
+  }
+  const url = `${o.bases.osfFiles}/v1/resources/${encodeURIComponent(guid)}/providers/osfstorage/${id}`;
+  const got = await o.get(url, undefined, "text");
+  if (got.kind === "absent") return { kind: "failed", status: "not_found", at: url };
+  if (got.kind === "failed") return { kind: "failed", status: got.status, at: url };
+  if (typeof got.body !== "string") return { kind: "failed", status: "unparseable", at: url };
+  const value = await licenseStatedInFile(got.body);
+  if (value === null) return { kind: "unknown" };
+  return { kind: "license", value, name: String(attrs.name), url };
 }
 
 /**
@@ -2143,6 +2711,22 @@ async function resolveOsf(
   const attributes = node.attributes as Record<string, unknown>;
   const own = osfNodeLicense(node);
   if (own === null) return fail("unparseable", url);
+  // OSF's `Other` license points to a file in the project (ADR 0139 decision 7, amendment of
+  // 2026-11-28): the license file in its storage root decides, when it states one license exactly.
+  let ownValue = own.value;
+  const ownTexts = [...own.texts];
+  const ownEntries: Array<DeclaredLicense | null> = [own.declared];
+  let licenseFileUnknown = false;
+  if (own.other) {
+    const lf = await osfLicenseFile(guid, o);
+    if (lf.kind === "failed") return fail(lf.status, lf.at);
+    if (lf.kind === "unknown") licenseFileUnknown = true;
+    if (lf.kind === "license") {
+      ownValue = lf.value;
+      ownTexts.push(lf.url);
+      ownEntries.push(declared(`${lf.name} in the project's OSF Storage`, lf.url));
+    }
+  }
   const type = resourceType ?? "Dataset";
   const base = {
     id: doi,
@@ -2154,6 +2738,7 @@ async function resolveOsf(
     evidence_url: url,
     ...(registered ? {} : { doi_registered: false as const }),
   };
+  if (licenseFileUnknown) return unknownLicense(base);
   const childUrl = `${o.bases.osf}/v2/nodes/${encodeURIComponent(guid)}/children/?embed=license&page[size]=${MAX_OSF_CHILDREN}&related_counts=children`;
   const ch = await o.get(childUrl);
   if (ch.kind === "absent") return fail("not_found", childUrl);
@@ -2164,9 +2749,9 @@ async function resolveOsf(
   if ((next !== null && next !== undefined) || cb.data.length > MAX_OSF_CHILDREN) {
     return unknownLicense(base);
   }
-  const values: NormalizedLicenseValue[] = [own.value ?? { license: "none", version: null }];
-  const raws = [...own.texts];
-  const entries: Array<DeclaredLicense | null> = [own.declared];
+  const values: NormalizedLicenseValue[] = [ownValue ?? { license: "none", version: null }];
+  const raws = ownTexts;
+  const entries: Array<DeclaredLicense | null> = ownEntries;
   for (const child of cb.data) {
     // Only direct children are read: a child with children of its own (or one whose count is not
     // given) leaves the license unknown, and an administrator decides; the tree is not walked.
@@ -2178,6 +2763,303 @@ async function resolveOsf(
     entries.push(lic.declared);
   }
   return { ...withLicense(base, values, raws, dataLike, declaredList(entries)), parts: values };
+}
+
+// ---------------------------------------------------------------------------
+// Repository licenses for a DataCite Dataset with no rights (ADR 0139 decision 7, amendment of
+// 2026-11-28): Kaggle, Dataverse installations, Research Data Australia. Each returns null when
+// it does not apply or the repository states no license (the DataCite record then stands, as
+// before), a failed record when it could not be read (`unresolved`), and otherwise the record.
+// ---------------------------------------------------------------------------
+
+/** A Kaggle dataset DOI (`10.34740/kaggle/ds/12882200`) and its dataset id. */
+const KAGGLE_DOI = /^10\.34740\/kaggle\/ds\/(\d{1,12})$/;
+
+/** Where Kaggle's `/ds/<id>` redirects: the dataset's owner and slug. */
+const KAGGLE_DATASET_PATH =
+  /^(?:https:\/\/www\.kaggle\.com)?\/datasets\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,200})\/?$/;
+
+/**
+ * Kaggle license names that point at text NEMAR does not read (`Other (specified in description)`):
+ * the license is not known, so the source is `unresolved`, never `other`.
+ */
+const KAGGLE_UNREAD_LICENSE = /^other\b.*\bdescription\b/i;
+
+/**
+ * Kaggle's database licenses name the database and its contents separately
+ * (`Database: Open Database, Contents: © Original Authors`). Only ODbL with the Database Contents
+ * License on the contents is read (as ODbL); any other contents (the original authors' rights, a
+ * name Kaggle gives) leave the contents unlicensed or unknown, so the source is `unresolved`.
+ */
+const KAGGLE_DATABASE_LICENSE = /\bcontents\s*:/i;
+const KAGGLE_ODBL_DBCL = /^database:\s*open database,\s*contents:\s*database contents$/i;
+
+async function resolveKaggle(
+  doi: string,
+  id: string,
+  described: Described,
+  o: FetchContext,
+): Promise<SourceRecord> {
+  const dsUrl = `${o.bases.kaggle}/ds/${id}`;
+  const loc = await o.get(dsUrl, undefined, "location");
+  if (loc.kind === "absent") return failedRecord(doi, "not_found", dsUrl);
+  if (loc.kind === "failed") return failedRecord(doi, loc.status, dsUrl);
+  const path = typeof loc.body === "string" ? KAGGLE_DATASET_PATH.exec(loc.body.trim()) : null;
+  if (path === null) return failedRecord(doi, "unparseable", dsUrl);
+  const url = `${o.bases.kaggle}/api/v1/datasets/view/${path[1]}/${path[2]}`;
+  const got = await o.get(url);
+  if (got.kind === "absent") return failedRecord(doi, "not_found", url);
+  if (got.kind === "failed") return failedRecord(doi, got.status, url);
+  const b = got.body;
+  // The dataset Kaggle answered must be the one the DOI names.
+  if (!isRecord(b) || String(b.id) !== id) return failedRecord(doi, "unparseable", url);
+  const base = {
+    id: doi,
+    resolver: "kaggle" as const,
+    resource_type: "Dataset",
+    title: described.title ?? text(b.title),
+    creators: described.creators,
+    publisher: described.publisher ?? "Kaggle",
+    evidence_url: url,
+  };
+  const name = declaredValue(b.licenseName) ?? declaredValue(b.licenseNameNullable);
+  // Kaggle states no license: the record stands as DataCite's did, with none.
+  if (name === null) return withLicense(base, [], [], true, []);
+  if (KAGGLE_UNREAD_LICENSE.test(name)) return unknownLicense(base);
+  if (/©|\(c\)|copyright/i.test(name)) return unknownLicense(base);
+  if (KAGGLE_DATABASE_LICENSE.test(name) && !KAGGLE_ODBL_DBCL.test(name.trim())) {
+    return unknownLicense(base);
+  }
+  return withLicense(
+    base,
+    [normalizeLicense(name)],
+    [name],
+    true,
+    declaredList([declared(name, null)]),
+  );
+}
+
+/**
+ * The Dataverse installations whose API is read, by host: Recherche Data Gouv (`10.57745`), the
+ * DANS Data Stations (`10.17026`), DataverseNL and Harvard Dataverse. Only a DataCite landing page
+ * on one of these hosts is followed; no other host is ever fetched from a record's URL.
+ */
+export const DATAVERSE_HOSTS: ReadonlySet<string> = new Set([
+  "entrepot.recherche.data.gouv.fr",
+  "lifesciences.datastations.nl",
+  "ssh.datastations.nl",
+  "phys-techsciences.datastations.nl",
+  "archaeology.datastations.nl",
+  "dataverse.nl",
+  "dataverse.harvard.edu",
+  // DR-NTU (Data), Nanyang Technological University (`10.21979`): three queued datasets' upstream.
+  "researchdata.ntu.edu.sg",
+]);
+
+/** A Dataverse landing page: its host and the persistent id, as the installation registered it. */
+const DATAVERSE_LANDING =
+  /^https:\/\/([a-z0-9.-]+)\/(?:citation|dataset\.xhtml)\?(?:[^#]*&)?persistentId=(doi:10\.\d{4,9}\/[^&#\s]+)/i;
+
+/**
+ * A Dataverse dataset's license, from the installation's API (`/api/datasets/:persistentId/`), the
+ * persistent id as its landing page gives it (the API matches its case). The latest version's
+ * license (name and URI) decides; custom terms of use with no license, or a restricted file, leave
+ * the license unknown (`unresolved`), and a version with neither states no license (null).
+ */
+async function resolveDataverse(
+  doi: string,
+  landing: string,
+  described: Described,
+  o: FetchContext,
+): Promise<SourceRecord | null> {
+  const m = DATAVERSE_LANDING.exec(landing);
+  if (m === null) return null;
+  const host = m[1].toLowerCase();
+  let pid: string;
+  try {
+    pid = decodeURIComponent(m[2]);
+  } catch {
+    return null;
+  }
+  if (!DATAVERSE_HOSTS.has(host) || normalizeDoiKey(pid) !== doi) return null;
+  const url = `${o.bases.dataverse}${host}/api/datasets/:persistentId/?persistentId=${encodeURIComponent(pid)}`;
+  const got = await o.get(url);
+  if (got.kind === "absent") return failedRecord(doi, "not_found", url);
+  if (got.kind === "failed") return failedRecord(doi, got.status, url);
+  const data = isRecord(got.body) ? got.body.data : null;
+  const v = isRecord(data) ? data.latestVersion : null;
+  if (!isRecord(v)) return failedRecord(doi, "unparseable", url);
+  const base = {
+    id: doi,
+    resolver: "dataverse" as const,
+    resource_type: "Dataset",
+    ...described,
+    evidence_url: url,
+  };
+  if (Array.isArray(v.files) && v.files.some((f) => isRecord(f) && f.restricted === true)) {
+    return unknownLicense(base);
+  }
+  // Dataverse 5.10 and later give `{ name, uri }`; older versions a string (`CC0`, `NONE`).
+  const lic = v.license;
+  const texts = (
+    isRecord(lic)
+      ? [lic.uri, lic.name]
+      : typeof lic === "string" && !/^none$/i.test(lic)
+        ? [lic]
+        : []
+  ).filter((t): t is string => typeof t === "string" && t.trim() !== "");
+  if (texts.length === 0) {
+    const terms = declaredValue(v.termsOfUse);
+    if (terms !== null && !/^n\/?a$/i.test(terms)) return unknownLicense(base);
+    return null;
+  }
+  let value = normalizeLicense(texts[0]);
+  for (const t of texts.slice(1)) {
+    if (value.license !== "other") break;
+    value = normalizeLicense(t);
+  }
+  const entry = isRecord(lic) ? declared(lic.name, lic.uri) : declared(lic, null);
+  return withLicense(base, [value], [texts[0]], true, declaredList([entry]));
+}
+
+/** A Research Data Australia landing page (`https://researchdata.edu.au/<slug>/4067385`) and its id. */
+const RDA_LANDING = /^https:\/\/researchdata\.edu\.au\/[a-z0-9-]+\/(\d{1,12})\/?$/i;
+
+/**
+ * A Research Data Australia record's licence, from its API (`/api/registry/object/<id>/rights`):
+ * each `licence` statement's type (`CC-BY`), else its value. Curtin University registers its data
+ * DOIs (`10.25917`) with RDA as the landing page and no DataCite rights (measured 2026-11-28);
+ * Curtin's own repository has no public API, so RDA's record of its licence is what is read.
+ * No licence statement states no license (null).
+ */
+async function resolveRda(
+  doi: string,
+  landing: string,
+  described: Described,
+  o: FetchContext,
+): Promise<SourceRecord | null> {
+  const m = RDA_LANDING.exec(landing);
+  if (m === null) return null;
+  const url = `${o.bases.rda}/api/registry/object/${m[1]}/rights`;
+  const got = await o.get(url);
+  if (got.kind === "absent") return failedRecord(doi, "not_found", url);
+  if (got.kind === "failed") return failedRecord(doi, got.status, url);
+  const b = got.body;
+  const data = isRecord(b) && Array.isArray(b.data) ? b.data[0] : null;
+  if (!isRecord(data) || !Array.isArray(data.rights)) return failedRecord(doi, "unparseable", url);
+  const values: NormalizedLicenseValue[] = [];
+  const raws: string[] = [];
+  const entries: Array<DeclaredLicense | null> = [];
+  for (const r of data.rights) {
+    if (!isRecord(r) || r.type !== "licence") continue;
+    const texts = [r.licence_type, r.value].filter(
+      (t): t is string => typeof t === "string" && t.trim() !== "",
+    );
+    if (texts.length === 0) continue;
+    let value = normalizeLicense(texts[0]);
+    for (const t of texts.slice(1)) {
+      if (value.license !== "other") break;
+      value = normalizeLicense(t);
+    }
+    values.push(value);
+    raws.push(texts[0]);
+    entries.push(declared(r.licence_type, r.value));
+  }
+  if (values.length === 0) return null;
+  return withLicense(
+    {
+      id: doi,
+      resolver: "rda",
+      resource_type: "Dataset",
+      ...described,
+      evidence_url: url,
+    },
+    values,
+    raws,
+    true,
+    declaredList(entries),
+  );
+}
+
+/** The repository APIs that complete a DataCite Dataset with no rights, by DOI or landing page. */
+async function resolveRepositoryLicense(
+  doi: string,
+  landing: string,
+  described: Described,
+  o: FetchContext,
+): Promise<SourceRecord | null> {
+  const kaggle = KAGGLE_DOI.exec(doi);
+  if (kaggle) return resolveKaggle(doi, kaggle[1], described, o);
+  return (
+    (await resolveDataverse(doi, landing, described, o)) ??
+    (await resolveRda(doi, landing, described, o))
+  );
+}
+
+/**
+ * A GitHub repository named as a source (ADR 0139 decision 7, amendment of 2026-11-28): its license
+ * as GitHub detects it (`license.spdx_id`, from `/repos/<owner>/<repo>`). A repository with no
+ * detected license, or one GitHub cannot name (`NOASSERTION`), leaves the license unknown
+ * (`unresolved`); a private or missing repository answers 404, and a rate limit is a failed fetch.
+ */
+async function resolveGitHub(owner: string, repo: string, o: FetchContext): Promise<SourceRecord> {
+  const html = `https://github.com/${owner}/${repo}`;
+  const url = `${o.bases.github}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const got = await o.get(url);
+  if (got.kind === "absent") return failedRecord(html, "not_found", url);
+  if (got.kind === "failed") return failedRecord(html, got.status, url);
+  const b = got.body;
+  if (!isRecord(b) || typeof b.full_name !== "string")
+    return failedRecord(html, "unparseable", url);
+  const owned = isRecord(b.owner) ? text(b.owner.login) : null;
+  const base = {
+    id:
+      typeof b.html_url === "string" && b.html_url.startsWith("https://github.com/")
+        ? b.html_url
+        : html,
+    resolver: "github" as const,
+    resource_type: "Repository",
+    title: text(b.full_name),
+    creators: owned === null ? [] : [owned],
+    publisher: "GitHub",
+    evidence_url: url,
+  };
+  const lic = isRecord(b.license) ? b.license : null;
+  const spdx = lic !== null ? declaredValue(lic.spdx_id) : null;
+  if (spdx === null || spdx === "NOASSERTION") return unknownLicense(base);
+  const rec = withLicense(
+    base,
+    [normalizeLicense(spdx)],
+    [spdx],
+    true,
+    declaredList([declared(lic?.name ?? spdx, null)]),
+  );
+  // A code license (MIT, BSD, Apache, GPL, the Unlicense) on a repository licenses its code; it is
+  // not shown to be the data's, so the license is not known and an administrator decides.
+  return isDataLicenseId(spdx) ? rec : withoutLicense(rec);
+}
+
+/** The data-license families: Creative Commons, CC0, the Open Data Commons, and Etalab 2.0. */
+const DATA_LICENSE_FAMILIES: ReadonlySet<NormalizedLicense> = new Set([
+  "cc0",
+  "pddl",
+  "cc-by",
+  "cc-by-sa",
+  "cc-by-nc",
+  "cc-by-nc-sa",
+  "cc-by-nd",
+  "cc-by-nc-nd",
+  "odc-by",
+  "odbl",
+]);
+
+/**
+ * Whether an SPDX id names a data license ({@link DATA_LICENSE_FAMILIES}, or `etalab-2.0`, which
+ * normalizes with the software licenses to `permissive-attribution`).
+ */
+export function isDataLicenseId(spdx: string): boolean {
+  if (/^etalab-2\.0$/i.test(spdx.trim())) return true;
+  return DATA_LICENSE_FAMILIES.has(normalizeLicense(spdx).license);
 }
 
 /**
@@ -2221,6 +3103,8 @@ async function resolveDoiUncached(doi: string, o: FetchContext): Promise<SourceR
         );
         return { ...rec, id: doi };
       }
+      const repo = await resolveRepositoryLicense(doi, landing, dataciteDescribed(a), o);
+      if (repo !== null) return repo;
     }
     const osf = OSF_DOI.exec(doi);
     if (osf && (osfProject || (values.length === 0 && (isDataset || rtg === null)))) {
@@ -2228,10 +3112,20 @@ async function resolveDoiUncached(doi: string, o: FetchContext): Promise<SourceR
       const dataLike = isDataset || osfProject || rtg === null;
       return resolveOsf(doi, osf[1], rtg, dataLike, dataciteDescribed(a), o);
     }
-    // A Zenodo record DataCite does not type as a dataset is a publication; what Zenodo says it
-    // holds is recorded beside it, so the card can say when a "journal article" holds data files.
-    const files = isDataset ? null : await zenodoFilesOf(doi, o);
-    return withLicense(
+    // A Zenodo or figshare record DataCite does not type as a dataset is a publication, unless its
+    // repository types it as a paper whose files are data (ADR 0139 decision 7, amendment of
+    // 2026-11-28): then it is a dataset under its license. What it holds is recorded beside it, so
+    // the card can say so. A failed read leaves it unresolved: whether it holds the data is unknown.
+    const paper: PaperFiles = isDataset
+      ? { kind: "none" }
+      : ZENODO_DOI.test(doi)
+        ? await zenodoFilesOf(doi, o)
+        : FIGSHARE_ITEM_DOI.test(doi)
+          ? await figshareFilesOf(doi, o)
+          : { kind: "none" };
+    if (paper.kind === "failed") return failedRecord(doi, paper.status, paper.at);
+    const files = paper.kind === "files" ? paper.files : null;
+    const rec = withLicense(
       {
         id: doi,
         resolver: "datacite",
@@ -2243,9 +3137,12 @@ async function resolveDoiUncached(doi: string, o: FetchContext): Promise<SourceR
       },
       values,
       raws,
-      isDataset,
+      isDataset || files?.contents === "data" || files?.contents === "undetermined",
       declaredLicenses,
     );
+    // Mostly archives or generic formats: the record's license is shown, but it is not known to be
+    // the data's, so the source is unresolved (an administrator decides), never cached.
+    return files?.contents === "undetermined" ? withoutLicense(rec) : rec;
   }
 
   const osf = OSF_DOI.exec(doi);
@@ -2332,11 +3229,12 @@ export function isValidCachedRecord(hit: unknown): hit is SourceRecord {
 }
 
 /**
- * The cache key prefix of a DOI's record. `doi3:` since records carry whether an OSF DOI is
- * registered and what a Zenodo paper holds (`doi2:` added the Zenodo concept flag), so a record
- * cached before them is read again rather than served without them.
+ * The cache key prefix of a DOI's record. `doi4:` since a paper's files say whether they are data
+ * (`contents`) and records can come from Kaggle, Dataverse or Research Data Australia (`doi3:`
+ * added whether an OSF DOI is registered and what a Zenodo paper holds, `doi2:` the Zenodo concept
+ * flag), so a record cached before them is read again rather than served without them.
  */
-const DOI_CACHE_KEY = "doi3:";
+const DOI_CACHE_KEY = "doi4:";
 
 async function cached(
   key: string,
@@ -2361,6 +3259,10 @@ async function resolveRef(
       return cached(`${DOI_CACHE_KEY}${ref.doi}`, cache, () => resolveDoiUncached(ref.doi, o));
     case "url":
       return failedRecord(ref.url, "no_doi", null);
+    case "github":
+      return cached(`github:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`, cache, () =>
+        resolveGitHub(ref.owner, ref.repo, o),
+      );
     case "figshare_article":
       return cached(`figshare:${ref.id}:${ref.version ?? ""}`, cache, () =>
         resolveFigshareArticle(ref.id, ref.version, o),
@@ -2517,7 +3419,7 @@ export function isLatestSource(ref: SourceRef, rec: SourceRecord): boolean {
 /**
  * A reference that names no version and is resolved to the latest one: a version-less OpenNeuro
  * DOI or URL, a figshare article URL or figshare DOI without a version, a PhysioNet project
- * without one.
+ * without one, a GitHub repository.
  */
 export function isLatestRef(ref: SourceRef): boolean {
   switch (ref.kind) {
@@ -2526,6 +3428,9 @@ export function isLatestRef(ref: SourceRef): boolean {
     case "figshare_article":
     case "physionet":
       return ref.version === null;
+    case "github":
+      // A repository is edited in place: it names no version.
+      return true;
     case "doi":
       return /^10\.6084\/m9\.figshare\.(?:c\.)?\d+$/.test(ref.doi);
     case "url":
@@ -2581,7 +3486,6 @@ export async function resolveLicenseLineage(
   const o: FetchContext = {
     bases: options.bases ?? DEFAULT_BASES,
     get: lineageFetch(fetchArgs),
-    getOnce: lineageFetch({ ...fetchArgs, retry: NO_RETRY }),
   };
   const { states, sources: parsed } = readLineageInputs(inputs);
   const unreadable: LineageSource[] = [];

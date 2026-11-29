@@ -1509,6 +1509,10 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
           )
           .bind(datasetId),
         db.prepare("DELETE FROM user_s3_permissions WHERE s3_prefix = ?").bind(datasetId),
+        // The recreated repository has no issue, so the recommendation is due again (migration 0166).
+        db
+          .prepare("DELETE FROM ethics_recommendations WHERE dataset_id = ?")
+          .bind(datasetId),
       ]);
       // Reset DOI and Zenodo fields on the dataset
       await db

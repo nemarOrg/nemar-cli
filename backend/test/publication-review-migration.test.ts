@@ -15,6 +15,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { DATASET_STATUSES, type ScreenState } from "../../shared/identifier-screen-report";
+import { AUTO_DENY_RESUME_WHY } from "../../shared/publication-auto-deny";
 import {
   PUBLICATION_DECLINE_DETAILS,
   PUBLICATION_OUTCOMES,
@@ -123,6 +124,9 @@ describe("0098 publication_reviews: columns", () => {
     served_metadata: { type: "TEXT", notnull: 0, dflt: null },
     // Migration 0164: the codes an automatic denial's agreement named (ADR 0139, amended 2026-11-27).
     auto_deny_codes: { type: "TEXT", notnull: 0, dflt: null },
+    // Migration 0167: the resume of a capped request (ADR 0139, amended 2026-11-28).
+    auto_deny_capped_mode: { type: "TEXT", notnull: 0, dflt: null },
+    auto_deny_resume_why: { type: "TEXT", notnull: 0, dflt: null },
   };
 
   test("exactly the declared columns, types, NOT NULLs and defaults", () => {
@@ -284,6 +288,27 @@ describe("0098: a CHECK for every pairing a row must not have", () => {
     expect(() => insert({ head_sha: `${SCREENED_HEAD}0` })).toThrow();
     expect(() => insert({ anonymous: 2 })).toThrow();
     expect(() => insert({ attempts: 0 })).toThrow();
+  });
+
+  test("0167: the capped mode and the resume's why are closed words of a first run", () => {
+    const capped = { auto_deny_state: "capped", auto_deny_at: "2026-11-28 00:00:00" };
+    expect(() => insert({ ...reported, ...capped, auto_deny_capped_mode: "on" })).not.toThrow();
+    expect(() => insert({ ...reported, ...capped, auto_deny_capped_mode: "shadow" })).not.toThrow();
+    expect(() => insert({ ...reported, ...capped, auto_deny_capped_mode: "off" })).toThrow();
+    for (const why of AUTO_DENY_RESUME_WHY) {
+      expect(() =>
+        insert({
+          ...reported,
+          auto_deny_state: "not_eligible",
+          auto_deny_at: "2026-11-28 00:00:00",
+          auto_deny_resume_why: why,
+        }),
+      ).not.toThrow();
+    }
+    expect(() => insert({ ...reported, auto_deny_resume_why: "later" })).toThrow();
+    // A confirming row holds neither.
+    expect(() => insert({ ...reported, confirm_of: 1, auto_deny_capped_mode: "on" })).toThrow();
+    expect(() => insert({ ...reported, confirm_of: 1, auto_deny_resume_why: "decided" })).toThrow();
   });
 
   test("a verdict and a report exist exactly when the review reported", () => {
@@ -614,6 +639,8 @@ describe("the row module", () => {
         "autoDenyState",
         "autoDenyAt",
         "autoDenyCodes",
+        "autoDenyResumeWhy",
+        "autoDenyCappedMode",
         "lineageBasis",
         "licenseMatcher",
       ].sort(),

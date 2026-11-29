@@ -1524,7 +1524,7 @@ describe("LICENSE's identification (ADR 0142) decides what the model is sent", (
       expression: null,
     });
     expect(withScan.report.record?.license_matcher).toBe("scancode-32.5.0+spdx-3.27");
-    expect(withScan.report.record?.prompt_version).toBe("publication-review-prompt/3");
+    expect(withScan.report.record?.prompt_version).toBe("publication-review-prompt/5");
     expect(withScan.report.record?.input_digest).not.toBe(without.report.record?.input_digest);
     // The cut LICENSE no longer makes authors_and_license unknown.
     expect(answersOf(withScan.report).notes.map((n) => n.question)).not.toContain(

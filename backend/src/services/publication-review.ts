@@ -398,8 +398,9 @@ export interface StartOptions {
  * The automatic denial's words that still let an administrator review a reported first run again:
  * nothing happened (`none`, with no confirming run on record, see {@link SUPERSEDE_GUARD_SQL}), or
  * the automatic denial ended with a person to decide and no action taken. Every other word means a
- * confirmed `fail` was acted on or is waiting on the daily digest and cap (`denied`, `would_deny`,
- * `capped`, `no_service_account`, `restored`), and superseding that review would hide it.
+ * confirmed `fail` was acted on or is waiting on the 24-hour limit or the digest (`denied`,
+ * `would_deny`, `capped`, `no_service_account`, `restored`), and superseding that review would
+ * hide it.
  */
 // `would_deny` is shadow mode's record of an agreement: nothing was denied, so the administrator may
 // review the commit again (owner, 2026-11-27).

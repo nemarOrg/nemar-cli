@@ -13,9 +13,10 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { type ScreenReport, parseScreenReport } from "../../shared/identifier-screen-report";
-import { DEFAULT_BASES } from "../../shared/license-lineage";
 import {
   type AckBatchRequest,
   type AckBatchResponse,
@@ -23,7 +24,11 @@ import {
   UPSTREAM_ACK_COPY,
 } from "../../shared/upstream-ack";
 import { applyEligible, dryRun, parseIdsFile } from "../../src/lib/upstream-ack-batch";
-import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
+import {
+  type StandIn,
+  standInUrlFor,
+  startStandIn,
+} from "../../test/fixtures/license-lineage/stand-in";
 import { adminRoutes } from "../src/routes/admin";
 import { screenStateGate } from "../src/services/identifier-screen";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -107,12 +112,8 @@ beforeAll(() => {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url);
-    for (const [name, base] of Object.entries(DEFAULT_BASES)) {
-      if (url.origin === new URL(base).origin) {
-        const target = `${registries.bases[name as keyof typeof DEFAULT_BASES]}${url.pathname}${url.search}`;
-        return realFetch(new Request(target, req));
-      }
-    }
+    const target = standInUrlFor(url, registries.bases);
+    if (target !== null) return realFetch(new Request(target, req));
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return realFetch(req);
     refused.push(url.hostname);
     return Promise.reject(new Error(`this test file does not reach ${url.hostname}`));
@@ -607,5 +608,161 @@ describe("the body and the caller", () => {
     ]);
     expect(() => parseIdsFile(`${ELIGIBLE}\nnot-an-id\n`)).toThrow("line 2");
     expect(() => parseIdsFile("# nothing\n")).toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Recording dates on a credited upstream (ADR 0086, amendment 2026-11-28)
+// ---------------------------------------------------------------------------
+
+const CREDIT_DIR = join(import.meta.dir, "../../test/fixtures/upstream-credit");
+const credit = (f: string): string => readFileSync(join(CREDIT_DIR, f), "utf-8");
+const NM807 = "nm000807";
+const NM646 = "nm000646";
+
+function seedDates(
+  id: string,
+  kinds: Record<string, number>,
+  description: string,
+  readme?: string,
+) {
+  seed(id, report(id, "review", { kinds }), {
+    "dataset_description.json": description,
+    ...(readme ? { README: readme } : {}),
+  });
+}
+
+describe("recording dates on a credited upstream", () => {
+  test("nm000807 credits Zenodo 1419151 in SourceDatasets: its NIRx header dates are acknowledged", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    const r = body.results[0] as AckResult;
+    expect(r.outcome).toBe("eligible");
+    expect(r.reason).toBe(
+      "public-upstream: declares upstream 10.5281/zenodo.1419151 (cc-by 4.0, open access), credited in SourceDatasets; not read by NEMAR: .fdt, .set; acknowledged: nirx-header-date, images/documents; policy https://docs.nemar.org/platform/identifier-screening/#public-upstream-acknowledgment",
+    );
+    expect(registries.misses).toEqual([]);
+  });
+
+  test("nm000646 credits figshare 29979727 v1: converted SNIRF dates are acknowledged too", async () => {
+    seedDates(
+      NM646,
+      { "image-or-document-file": 5, "snirf-measurement-date": 32, "nirx-header-date": 12 },
+      credit("nm000646-dataset_description-4eb878be.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM646] });
+    const r = body.results[0] as AckResult;
+    expect(r.outcome).toBe("eligible");
+    expect(r.reason).toContain(
+      "credited in SourceDatasets; not read by NEMAR: .fdt, .set; acknowledged: nirx-header-date, snirf-measurement-date, images/documents;",
+    );
+    expect(registries.misses).toEqual([]);
+  });
+
+  test("an apply records the credited acknowledgment as the administrator's own act", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const e = (await post({ dataset_ids: [NM807] })).body.results[0] as AckResult;
+    const { body } = await post({
+      apply: true,
+      expect: [
+        {
+          dataset_id: NM807,
+          request_id: e.request_id as number,
+          screen_state: e.screen_state as string,
+          screen_head: e.screen_head as string,
+        },
+      ],
+    });
+    expect(byId(body.results)).toEqual({ [NM807]: "acknowledged" });
+    expect(ackRow(NM807)?.identifier_screen_ack_reason).toBe(e.reason as string);
+    expect(ackRow(NM807)?.identifier_screen_ack_by).toBe(adminId);
+  });
+
+  test("the same upstream named only in the README is not a credit", async () => {
+    const desc = JSON.parse(credit("nm000807-dataset_description-88fd47fc.json")) as Record<
+      string,
+      unknown
+    >;
+    desc.SourceDatasets = undefined;
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      JSON.stringify(desc),
+      "Converted from https://doi.org/10.5281/zenodo.1419151\n",
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:lineage_not_credited" });
+  });
+
+  test("a local user path stays with a person, credit or not", async () => {
+    seedDates(
+      NM807,
+      { "nirx-header-date": 31, "local-user-path": 1 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:finding_kind" });
+  });
+
+  test("an upstream whose license is not open is not eligible", async () => {
+    seedDates(
+      NM807,
+      { "nirx-header-date": 31 },
+      JSON.stringify({
+        Name: "x",
+        License: "CC-BY-4.0",
+        SourceDatasets: [{ DOI: "10.5281/zenodo.21156617" }],
+      }),
+    );
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:lineage_outcome" });
+  });
+
+  // The restricted record (Zenodo 5149972) states no license, so the lineage refuses it first;
+  // readUpstreamAccess reads it as restricted (backend/test/upstream-access.test.ts).
+  for (const [label, doi, license, outcome] of [
+    ["restricted", "10.5281/zenodo.5149972", "CC-BY-4.0", "not_eligible:lineage_outcome"],
+    [
+      "embargoed (DataCite says so though Zenodo now says open)",
+      "10.5281/zenodo.1344430",
+      "CC-BY-4.0",
+      "not_eligible:upstream_access",
+    ],
+    [
+      "unknown (Dryad states no access)",
+      "10.5061/dryad.bvq83bksg",
+      "CC0",
+      "not_eligible:upstream_access",
+    ],
+  ] as const) {
+    test(`an upstream whose access is ${label} is not eligible`, async () => {
+      seedDates(
+        NM807,
+        { "nirx-header-date": 31 },
+        JSON.stringify({ Name: "x", License: license, SourceDatasets: [{ DOI: doi }] }),
+      );
+      const { body } = await post({ dataset_ids: [NM807] });
+      expect(byId(body.results)).toEqual({ [NM807]: outcome });
+      expect(registries.misses).toEqual([]);
+    });
+  }
+
+  test("a failed read of the upstream's access is not eligible", async () => {
+    seedDates(
+      NM807,
+      { "image-or-document-file": 3, "nirx-header-date": 31 },
+      credit("nm000807-dataset_description-88fd47fc.json"),
+    );
+    registries.override("/records/1419151", { status: 503 });
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:upstream_access" });
   });
 });

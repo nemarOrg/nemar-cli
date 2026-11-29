@@ -5,7 +5,7 @@
   "reference": {
     "implementation": "eegprep",
     "repository": "https://github.com/sccn/eegprep",
-    "commit": "871bc7f8a03b6d925330c598e8dcd18b835614d3",
+    "commit": "4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
     "numpy": "2.5.5",
     "scipy": "1.18.1",
     "frames": "https://github.com/bids-standard/bids-specification/blob/147b46d771cd2b35b31a72b1f1bd1d7dc2d5a88a/src/appendices/coordinate-systems.md",

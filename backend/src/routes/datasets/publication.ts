@@ -15,7 +15,12 @@ import {
   isCiPendingReason,
 } from "../../../../shared/contract/publication.js";
 import { publicationRequestNotice } from "../../../../shared/identifier-screen-report.js";
-import { licensePermissionRecordedForDepositor } from "../../../../shared/license-permission.js";
+import {
+  LICENSE_EVIDENCE_NEEDED,
+  licenseEvidenceFlowOf,
+  licenseEvidenceRefusalHeadline,
+  licensePermissionRecordedForDepositor,
+} from "../../../../shared/license-permission.js";
 import {
   type PublicationReviewReproducibility,
   reproducibilityLines,
@@ -66,6 +71,7 @@ import {
   screenView,
   startScreenAndNotify,
 } from "../../services/identifier-screen";
+import { licenseEvidenceGate } from "../../services/license-evidence";
 import { licenseNoticeLines, permissionFactOf } from "../../services/license-permission";
 import { readReviewIntent } from "../../services/pr-review-eligibility";
 import { ownedHere } from "../../services/pr-review-queue";
@@ -416,6 +422,30 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       );
     }
 
+    // License evidence comes first (ADR 0139, decision 7, amendment of 2026-11-28): a lineage that
+    // needs the depositor's evidence, which no recorded permission covers, refuses the request
+    // before anything is written, deployed, reviewed or mailed, with the outcome's message. Only
+    // the deterministic lineage fact refuses; `unresolved`, a lineage that could not be computed in
+    // time and any fault let the request through as before (an administrator decides). The datasets
+    // the review does not apply to (OpenNeuro mirrors, exemplars) are not asked.
+    if (repoName && publicationReviewApplies(dataset)) {
+      const gate = await licenseEvidenceGate(c.env, datasetId);
+      if (gate.kind === "refuse") {
+        return c.json(
+          {
+            error: LICENSE_EVIDENCE_NEEDED,
+            code: LICENSE_EVIDENCE_NEEDED,
+            message: `${licenseEvidenceRefusalHeadline(datasetId)} ${gate.message}`,
+            evidence_request: gate.message,
+            lineage_outcome: gate.outcome,
+            dataset_id: datasetId,
+            anonymous: anonymousRequested,
+          },
+          422,
+        );
+      }
+    }
+
     // Resolve auth inside the try so a missing or unconfigured token blocks
     // the request the same way other CI infrastructure failures do, rather
     // than 500-ing the request before we've even recorded a row.
@@ -563,12 +593,24 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       // too (ADR 0104) and is not one: it is never linked, as it never prompts for a note.
       const last = await db
         .prepare(
-          "SELECT id, status, withdrawn_at FROM publication_requests WHERE dataset_id = ? ORDER BY requested_at DESC, id DESC LIMIT 1",
+          "SELECT id, status, withdrawn_at, closed_outcome FROM publication_requests WHERE dataset_id = ? ORDER BY requested_at DESC, id DESC LIMIT 1",
         )
         .bind(datasetId)
-        .first<{ id: number; status: string; withdrawn_at: string | null }>();
+        .first<{
+          id: number;
+          status: string;
+          withdrawn_at: string | null;
+          closed_outcome: string | null;
+        }>();
+      // A request closed for license evidence (migration 0165) is not a denial either: nothing to
+      // answer, so it is never linked.
       const previousRequestId =
-        last && last.status === "denied" && last.withdrawn_at === null ? last.id : null;
+        last &&
+        last.status === "denied" &&
+        last.withdrawn_at === null &&
+        last.closed_outcome === null
+          ? last.id
+          : null;
       const inserted = await db
         .prepare(
           "INSERT INTO publication_requests (dataset_id, requested_by, status, block_reason, min_requirements_reasons, anonymous, resubmission_note, previous_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -841,6 +883,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
         github_repo: string | null;
         identifier_screen_status: string | null;
         identifier_screen_report: string | null;
+        closed_outcome: string | null;
       }>();
 
     if (!request) {
@@ -876,7 +919,10 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
     // that is not JSON (an audit payload can be truncated), and a read that fails is no answer
     // rather than a failed status: the question is then asked without the date's author.
     let deniedByKind: PreviousDenialBy | null = null;
-    if (request.status === "denied" && request.withdrawn_at === null) {
+    if (request.status === "denied" && request.closed_outcome === LICENSE_EVIDENCE_NEEDED) {
+      // Closed by NEMAR for license evidence (migration 0165): not a denial, so no author of one.
+      deniedByKind = null;
+    } else if (request.status === "denied" && request.withdrawn_at === null) {
       deniedByKind = "administrator";
       try {
         const agent = await db
@@ -963,7 +1009,12 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
           licenseLines =
             permission !== null
               ? [licensePermissionRecordedForDepositor(permission)]
-              : licenseNoticeLines(datasetId, reviewRow, report);
+              : licenseNoticeLines(
+                  datasetId,
+                  reviewRow,
+                  report,
+                  licenseEvidenceFlowOf(c.env.LICENSE_EVIDENCE_GATE),
+                );
         } catch (err) {
           console.error(
             `[publish-status] could not read the license permission of request ${request.id}: ${errorWords(err)}`,
@@ -976,6 +1027,17 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       );
     }
 
+    // A request closed for license evidence says what to send even when its review's report does
+    // not carry the lineage: the message it was closed with, built from the same closed words.
+    if (
+      licenseLines.length === 0 &&
+      request.status === "denied" &&
+      request.closed_outcome === LICENSE_EVIDENCE_NEEDED &&
+      request.denied_reason
+    ) {
+      licenseLines = [request.denied_reason];
+    }
+
     return c.json({
       dataset_id: datasetId,
       status: request.status,
@@ -986,6 +1048,13 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       denied_reason: request.denied_reason,
       // "agent" or "administrator" for a denial that was not a withdrawal, else null.
       denied_by_kind: deniedByKind,
+      // `license_evidence_needed` for a request NEMAR closed because its license lineage needs
+      // evidence that no recorded permission covers (ADR 0139, decision 7, amendment of
+      // 2026-11-28); null otherwise. `status` stays 'denied' so older clients read it as finished.
+      closed_outcome:
+        request.status === "denied" && request.closed_outcome === LICENSE_EVIDENCE_NEEDED
+          ? LICENSE_EVIDENCE_NEEDED
+          : null,
       // The requester ended this one themselves (migration 0097). `status`
       // stays 'denied' so older clients still read a finished request.
       withdrawn: request.status === "denied" && request.withdrawn_at !== null,

@@ -333,7 +333,7 @@ nemar admin dataset publish list --search nm099999 --all
 nemar admin dataset publish list --needs-me     # Only the requests you can act on now
 nemar admin dataset publish show <dataset-id>   # The automated review of one request, in full
 nemar admin dataset publish start <dataset-id>  # Start the automated review (--all: every request waiting)
-nemar admin dataset publish next                # One card per request that needs you: y approves, n denies, c comments
+nemar admin dataset publish next                # A short card per request that needs you (what is missing or wrong, what holds the approval): y approves, n denies, c comments, d shows the whole review
 nemar admin dataset publish approve <dataset-id>   # Approve and publish dataset
 nemar admin dataset publish approve <dataset-id> --force
                                            # Approve over a review that is not a pass

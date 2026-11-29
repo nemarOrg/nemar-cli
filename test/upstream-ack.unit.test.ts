@@ -176,10 +176,12 @@ describe("screenEligibility", () => {
   });
 
   test("unchecked, error, unreported, pending and the clear states are not eligible", () => {
+    // An unchecked screen with an unread JSON file stays with a person; only date-reader partials
+    // make an unchecked screen eligible (test/upstream-credit.unit.test.ts).
     const unchecked = reportFor("unchecked", { incomplete: true });
     expect(screenEligibility(facts({ report: unchecked, screenState: "unchecked" }))).toEqual({
       eligible: false,
-      reason: "screen_state",
+      reason: "screen_incomplete",
     });
     for (const state of [
       "error",
@@ -202,7 +204,6 @@ describe("screenEligibility", () => {
     for (const kind of [
       "local-user-path",
       "json-identifier-key",
-      "acq-time-dated",
       "path-subject-label",
       "edf-patient-code",
     ] as FindingKind[]) {
@@ -297,6 +298,32 @@ describe("lineageEligibility", () => {
         lineage("compatible", [source({ resolver: "datacite", status: "fetch_failed" })]),
       ),
     ).toEqual({ eligible: false, reason: "lineage_no_own_record" });
+  });
+
+  test("a paper read as data from its files, and the new repository resolvers, are not own records", () => {
+    // nm000568's Zenodo journal articles are read as data from their .mat files (resolver 7), but
+    // DataCite types them as papers: not the repository's own dataset record.
+    const paper = source({
+      resolver: "datacite",
+      license: "cc-by",
+      outcome: "compatible_attribution",
+      registry_files: {
+        type: "Journal article",
+        files: 35,
+        data_files: 35,
+        examples: ["a.mat"],
+        contents: "data",
+      },
+    });
+    expect(lineageEligibility(lineage("compatible_attribution", [paper]))).toEqual({
+      eligible: false,
+      reason: "lineage_no_own_record",
+    });
+    for (const resolver of ["kaggle", "dataverse", "rda", "github"] as const) {
+      expect(lineageEligibility(lineage("compatible", [source({ resolver })])).eligible).toBe(
+        false,
+      );
+    }
   });
 
   test("the first own-record source is named and the rest are counted", () => {
