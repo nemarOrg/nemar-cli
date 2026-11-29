@@ -6,9 +6,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type StandIn, startStandIn } from "../../test/fixtures/license-lineage/stand-in";
 import { readUpstreamAccess } from "../src/services/upstream-access";
 
+const LL = join(import.meta.dir, "../../test/fixtures/license-lineage");
 let registries: StandIn;
 beforeEach(() => {
   registries = startStandIn();
@@ -62,5 +65,48 @@ describe("readUpstreamAccess", () => {
     ).toBe("open");
     expect(await readUpstreamAccess({ id: "x", resolver: "crossref", raw: null })).toBe("unknown");
     expect(registries.requests).toEqual([]);
+  });
+
+  test("a repository record that says nothing is unknown, even beside DataCite's open", async () => {
+    const zenodo = JSON.parse(readFileSync(join(LL, "94-zenodo-records-1419151.json"), "utf-8"));
+    const { access_right: _gone, ...meta } = zenodo.metadata;
+    registries.override("/records/1419151", {
+      status: 200,
+      body: JSON.stringify({ ...zenodo, metadata: meta }),
+    });
+    expect(await readUpstreamAccess(datacite("10.5281/zenodo.1419151"), registries.bases)).toBe(
+      "unknown",
+    );
+  });
+
+  test("Dataverse: a released version with no restricted file is open; a deaccessioned one is unknown", async () => {
+    // Recording 72 states no access in DataCite; the open word comes from the installation (73).
+    expect(await readUpstreamAccess(datacite("10.57745/hnzbv9"), registries.bases)).toBe("open");
+    expect(registries.misses).toEqual([]);
+    // DataCite saying open does not stand in for an installation whose version is not released.
+    const dc = JSON.parse(readFileSync(join(LL, "72-datacite-rdg-hnzbv9.json"), "utf-8"));
+    dc.data.attributes.rightsList = [{ rightsUri: "info:eu-repo/semantics/openAccess" }];
+    registries.override("/dois/10.57745", { status: 200, body: JSON.stringify(dc) });
+    const dv = JSON.parse(readFileSync(join(LL, "73-dataverse-rdg-hnzbv9.json"), "utf-8"));
+    dv.data.latestVersion.versionState = "DEACCESSIONED";
+    registries.override("HNZBV9", { status: 200, body: JSON.stringify(dv) });
+    expect(await readUpstreamAccess(datacite("10.57745/hnzbv9"), registries.bases)).toBe("unknown");
+  });
+
+  test("PhysioNet: an open project is open, a credentialed one unknown", async () => {
+    expect(
+      await readUpstreamAccess({
+        id: "10.13026/c28g6p",
+        resolver: "physionet",
+        raw: "Open Data Commons Attribution License v1.0 | Open",
+      }),
+    ).toBe("open");
+    expect(
+      await readUpstreamAccess({
+        id: "10.13026/5ntk-km72",
+        resolver: "physionet",
+        raw: "PhysioNet Credentialed Health Data License 1.5.0 | Credentialed",
+      }),
+    ).toBe("unknown");
   });
 });

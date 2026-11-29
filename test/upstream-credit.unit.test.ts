@@ -46,7 +46,7 @@ function report(o: {
   byFile?: Partial<Record<FindingKind, number>>;
   flagged?: number;
   /** Per-reader tallies (a version-2 report): files, and how many were read only in part. */
-  short?: Record<string, { files: number; partial: number }>;
+  short?: Record<string, { files: number; partial: number; failed?: number; read?: number }>;
   unscreened?: Record<string, number>;
 }): ScreenReport {
   const reasons = o.reasons ?? [];
@@ -74,7 +74,12 @@ function report(o: {
             read_by_format: Object.fromEntries(
               Object.entries(o.short ?? {}).map(([k, t]) => [
                 k,
-                { files: t.files, read: t.files - t.partial, partial: t.partial, failed: 0 },
+                {
+                  files: t.files,
+                  read: t.read ?? t.files - t.partial - (t.failed ?? 0),
+                  partial: t.partial,
+                  failed: t.failed ?? 0,
+                },
               ]),
             ),
           }
@@ -372,13 +377,43 @@ describe("partial reads: date readers only (review round 1)", () => {
 
   test("a partial read by a reader that carries no date (ZIP, MATLAB, HDF5) is not covered", () => {
     for (const reader of ["zip", "mat", "hdf5", "eeglab", "homer-nirs"]) {
+      // Both a date reader and the other fell short: one reader that is not a date reader refuses.
       const r = report({
         kinds: { "image-or-document-file": 3 },
         reasons: ["limit"],
-        short: { snirf: { files: 5, partial: 0 }, [reader]: { files: 2, partial: 1 } },
+        short: { snirf: { files: 5, partial: 1 }, [reader]: { files: 2, partial: 1 } },
       });
       expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "screen_incomplete" });
     }
+    // A failed read counts as a shortfall too: a ZIP that failed refuses, a SNIRF that failed does not.
+    const zipFailed = report({
+      kinds: { "image-or-document-file": 3 },
+      reasons: ["recordings-unread"],
+      short: { snirf: { files: 5, partial: 1 }, zip: { files: 2, partial: 0, failed: 1 } },
+    });
+    expect(screenEligibility(facts(zipFailed))).toEqual({
+      eligible: false,
+      reason: "screen_incomplete",
+    });
+    const snirfFailed = report({
+      kinds: { "image-or-document-file": 3 },
+      reasons: ["recordings-unread"],
+      short: { snirf: { files: 5, partial: 0, failed: 1 }, zip: { files: 2, partial: 0 } },
+    });
+    expect(screenEligibility(facts(snirfFailed))).toEqual({
+      eligible: true,
+      credited: { kinds: [], reasons: ["recordings-unread"] },
+    });
+    // A tally that leaves files unaccounted for (EDF headers sampled) places nothing.
+    const unaccounted = report({
+      kinds: { "image-or-document-file": 3 },
+      reasons: ["limit"],
+      short: { snirf: { files: 5, partial: 1, read: 2 } },
+    });
+    expect(screenEligibility(facts(unaccounted))).toEqual({
+      eligible: false,
+      reason: "screen_incomplete",
+    });
     // A reason with no tally to place it (a version-1 report) is not covered either.
     const v1 = report({ kinds: { "image-or-document-file": 3 }, reasons: ["limit"] });
     expect(screenEligibility(facts(v1))).toEqual({ eligible: false, reason: "screen_incomplete" });
