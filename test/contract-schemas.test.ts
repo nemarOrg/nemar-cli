@@ -671,6 +671,10 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
     // The quality inventory (ADR 0146): a declared document NEMAR authors; an unknown key is a bug to
     // refuse. It has no response.
     "quality-inventory.ts",
+    // The metadata check's REPORT (ADR 0146, epic #2524 phase 1a.2): the central workflow posts it and
+    // the Worker validates it as it comes in; a mistyped key must be refused, not stripped. No CLI
+    // parses it, and it has no response (the administrator's sweep answer is typed in src/lib/api).
+    "quality-records.ts",
   ]);
 
   const HEX = "a".repeat(64);
