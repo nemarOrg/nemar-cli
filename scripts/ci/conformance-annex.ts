@@ -5,6 +5,15 @@
  *
  *   bun scripts/ci/conformance-annex.ts --repo-dir <dir> --commit <sha> --out-files <file>
  *     --out-unresolved <file>
+ *   bun scripts/ci/conformance-annex.ts --prune <tree> --out-removed <file>
+ *
+ * PRUNE. Before the validator reads the laid-out tree, every symlink in it is deleted except an annex
+ * link: one whose literal target, resolved lexically from the link's own directory (never followed),
+ * stays inside the tree's `.git/annex/objects/`. Deno's `--allow-read=<tree>` follows symlinks, so any
+ * other link (to a file outside the tree, to `/`, or one that escapes with `..` while looking like an
+ * annex link) would let the validator read past the tree. The whole working tree is walked with lstat
+ * (a superset of the commit's mode-120000 entries); `.git` itself is not walked, since checkout writes
+ * no symlink there. The count removed is written for the conformance facts.
  *
  * An annexed file is a symlink (mode 120000) at the commit whose target points into
  * `.git/annex/objects/`; its key is the target's last component. It is unresolved (the validator could
@@ -18,7 +27,8 @@
  * not list the commit (nothing is written: the reducer then records `validator_failed`), 2 for arguments.
  */
 
-import { writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { posix } from "node:path";
 import { git } from "./metadata-quality-git";
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -84,6 +94,38 @@ export function annexLists(repoDir: string, commit: string): AnnexLists {
   };
 }
 
+/** Whether a link at `linkPath` (tree-relative) with literal `target` is an annex link, lexically. */
+export function isAnnexLink(linkPath: string, target: string): boolean {
+  if (target.startsWith("/")) return false;
+  const resolved = posix.normalize(posix.join(posix.dirname(linkPath), target));
+  return resolved.startsWith(".git/annex/objects/") && !resolved.split("/").includes("..");
+}
+
+/** Delete every symlink of the tree but annex links; the number deleted. Never follows a link. */
+export function pruneSymlinks(tree: string): number {
+  let removed = 0;
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(rel === "" ? tree : `${tree}/${rel}`, {
+      withFileTypes: true,
+    })) {
+      const path = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (rel === "" && entry.name === ".git") continue;
+      const full = `${tree}/${path}`;
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        if (!isAnnexLink(path, readlinkSync(full))) {
+          unlinkSync(full);
+          removed++;
+        }
+      } else if (stat.isDirectory()) {
+        walk(path);
+      }
+    }
+  };
+  walk("");
+  return removed;
+}
+
 /** A list as the reducer reads it: entries joined by NUL, none empty. */
 export const nulList = (entries: readonly string[]): string => entries.join("\0");
 
@@ -92,6 +134,24 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
+  const prune = value("--prune");
+  if (prune !== undefined) {
+    const out = value("--out-removed");
+    if (!prune || !out) {
+      console.error("conformance-annex: arguments_invalid");
+      return 2;
+    }
+    let removed: number;
+    try {
+      removed = pruneSymlinks(prune);
+    } catch {
+      console.log("conformance-annex: the tree could not be pruned");
+      return 1;
+    }
+    writeFileSync(out, String(removed));
+    console.log(`conformance-annex: ${removed} symlinks removed`);
+    return 0;
+  }
   const repoDir = value("--repo-dir");
   const commit = value("--commit");
   const outFiles = value("--out-files");

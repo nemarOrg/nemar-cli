@@ -148,9 +148,15 @@ export const MetadataQualityFactsSchema = z
   .strict();
 export type MetadataQualityFacts = z.infer<typeof MetadataQualityFactsSchema>;
 
-/** What the conformance reduction computed beside its document: the errors set apart, by count. */
+/**
+ * What the conformance stage computed beside its document: the errors set apart, by count, and how many
+ * symlinks were removed from the tree before the validator read it (not annex links; review round 2).
+ */
 export const ConformanceFactsSchema = z
-  .object({ skipped: z.object({ annex_unreadable: count }).strict() })
+  .object({
+    skipped: z.object({ annex_unreadable: count }).strict(),
+    symlinks_removed: count.optional(),
+  })
   .strict();
 export type ConformanceFactsReported = z.infer<typeof ConformanceFactsSchema>;
 

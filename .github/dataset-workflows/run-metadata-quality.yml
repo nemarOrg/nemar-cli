@@ -70,7 +70,10 @@
 # configuration, lockfile, package.json, node_modules or vendor directory, loads only the modules a
 # previous step cached from the registry, and may read the tree, reach s3.amazonaws.com (the public S3
 # special remote host) and look up a fixed list of unset environment variables: nothing else, no write
-# and no subprocess. The annex lists come from git (symlinks into .git/annex/objects at the commit),
+# and no subprocess. Because Deno's read permission follows symlinks, every symlink of the tree except an
+# annex link (lexically inside the tree's .git/annex/objects/) is deleted first, so no link reaches the
+# event payload, the claim's answer (also deleted) or anything else outside the tree; the tree's own .git
+# holds no credential (the dataset token is revoked and never written to its configuration). The annex lists come from git (symlinks into .git/annex/objects at the commit),
 # never from a file's content. The only code that runs is checked out of nemarOrg/nemar-cli main into ./tool, installed with
 # `bun install --frozen-lockfile --ignore-scripts` (no lifecycle script, the repository's or a
 # dependency's). Every action is pinned to a full commit with its version in a trailing comment.
@@ -430,6 +433,26 @@ jobs:
           touch "$RUNNER_TEMP/tree-ready"
           echo "metadata check $DATASET_ID@$VERSION: working tree laid out"
 
+      # Deno's --allow-read follows symlinks, so every symlink of the tree but an annex link (its literal
+      # target, resolved lexically from its own directory, inside the tree's .git/annex/objects/) is
+      # deleted before the validator reads it, and the claim's answer is removed. Without the marker
+      # this step leaves on success, the validator does not run.
+      - name: Remove the tree's symlinks
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        working-directory: tool
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/claim.json"
+          if [ ! -f "$RUNNER_TEMP/tree-ready" ]; then
+            echo "metadata check $DATASET_ID@$VERSION: no working tree to prune"
+            exit 1
+          fi
+          bun run scripts/ci/conformance-annex.ts --prune "$RUNNER_TEMP/repo" \
+            --out-removed "$RUNNER_TEMP/symlinks-removed"
+          touch "$RUNNER_TEMP/tree-pruned"
+
       - name: Set up Deno
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
@@ -478,7 +501,7 @@ jobs:
         run: |
           set -uo pipefail
           version="$(cat "$RUNNER_TEMP/validator-version" 2> /dev/null || true)"
-          if [ -z "$version" ] || [ ! -f "$RUNNER_TEMP/tree-ready" ]; then
+          if [ -z "$version" ] || [ ! -f "$RUNNER_TEMP/tree-pruned" ]; then
             echo "metadata check $DATASET_ID@$VERSION: validator not run"
             exit 0
           fi
@@ -517,7 +540,8 @@ jobs:
           bun run scripts/ci/conformance.ts --report "$RUNNER_TEMP/report.json" \
             --validation "$RUNNER_TEMP/validation.json" \
             --annex-files "$RUNNER_TEMP/annex-files" \
-            --annex-unresolved "$RUNNER_TEMP/annex-unresolved"
+            --annex-unresolved "$RUNNER_TEMP/annex-unresolved" \
+            --symlinks-removed "$RUNNER_TEMP/symlinks-removed"
 
       # Post the report. Three tries for a Worker that is briefly unreachable; any answer below 500 is
       # final. A report the Worker refused, or an error outcome, fails the job after posting, so the run

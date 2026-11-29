@@ -20,6 +20,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -30,7 +31,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { annexLists, main as annexMain } from "../scripts/ci/conformance-annex";
+import {
+  annexLists,
+  main as annexMain,
+  isAnnexLink,
+  pruneSymlinks,
+} from "../scripts/ci/conformance-annex";
 import { buildReport, main, parseArgs } from "../scripts/ci/metadata-quality";
 import {
   READER_INDEX_MAX_BYTES,
@@ -737,5 +743,79 @@ describe("the conformance stage's edges (review round 1)", () => {
       console.error = realErr;
     }
     expect(existsSync(join(out, "f"))).toBe(false);
+  });
+});
+
+describe("the tree's symlinks before the validator (review round 2)", () => {
+  test("an annex link is one whose literal target stays lexically inside .git/annex/objects/", () => {
+    expect(isAnnexLink("sub-01/eeg/a.edf", "../../.git/annex/objects/aa/bb/K/K")).toBe(true);
+    expect(isAnnexLink("a.edf", ".git/annex/objects/aa/bb/K/K")).toBe(true);
+    expect(isAnnexLink("sub-01/a.edf", "../.git/annex/objects/../../../etc/passwd")).toBe(false);
+    expect(isAnnexLink("sub-01/a.edf", "../../.git/annex/objects/aa/K")).toBe(false);
+    expect(isAnnexLink("a.edf", "/repo/.git/annex/objects/aa/K")).toBe(false);
+    expect(isAnnexLink("a.edf", "/")).toBe(false);
+    expect(isAnnexLink("a.edf", "README")).toBe(false);
+    expect(isAnnexLink("a.edf", ".git/config")).toBe(false);
+  });
+
+  test("pruning deletes every other symlink, never following one, and keeps files and annex links", () => {
+    const dir = tmp("mq-prune-");
+    const tree = join(dir, "repo");
+    mkdirSync(join(tree, "sub-01", "eeg"), { recursive: true });
+    mkdirSync(join(tree, ".git"), { recursive: true });
+    writeFileSync(join(dir, "secret.json"), "{}");
+    writeFileSync(join(tree, "README"), "readme\n");
+    symlinkSync("../../.git/annex/objects/aa/bb/K/K", join(tree, "sub-01", "eeg", "a.edf"));
+    symlinkSync(join(dir, "secret.json"), join(tree, "sub-01", "outside.json"));
+    symlinkSync("/", join(tree, "root"));
+    symlinkSync(
+      "../../.git/annex/objects/../../../secret.json",
+      join(tree, "sub-01", "eeg", "b.edf"),
+    );
+    symlinkSync("README", join(tree, "inside-link"));
+    // A link inside .git is not the dataset's (checkout writes none) and is not walked.
+    symlinkSync("/", join(tree, ".git", "kept"));
+    expect(pruneSymlinks(tree)).toBe(4);
+    expect(lstatSync(join(tree, "sub-01", "eeg", "a.edf")).isSymbolicLink()).toBe(true);
+    for (const gone of ["sub-01/outside.json", "root", "sub-01/eeg/b.edf", "inside-link"]) {
+      expect(() => lstatSync(join(tree, gone)), gone).toThrow();
+    }
+    expect(readFileSync(join(tree, "README"), "utf8")).toBe("readme\n");
+    expect(existsSync(join(dir, "secret.json"))).toBe(true);
+  });
+
+  test("the count reaches the conformance facts", async () => {
+    const { report, summary } = await (await import("../scripts/ci/conformance")).addConformance(
+      {
+        dataset_id: "nm099981",
+        version: "1.0.0",
+        outcome: "reported",
+        source_commit: "c".repeat(40),
+        tool_commit: "7".repeat(40),
+        documents: { metadataQuality: {} },
+        facts: {
+          metadataQuality: {
+            recordings: { total: 0, by_datatype: {} },
+            reader: null,
+            profiles: {},
+          },
+        },
+      },
+      {
+        validationText: JSON.stringify({
+          issues: { issues: [] },
+          summary: { schemaVersion: "1.2.7" },
+        }),
+        annexFiles: "",
+        annexUnresolved: "",
+        validatorVersion: "3.0.2",
+        symlinksRemoved: "3",
+      },
+    );
+    expect(summary).toContain("passed=true");
+    expect((report as { facts: { conformance: unknown } }).facts.conformance).toEqual({
+      skipped: { annex_unreadable: 0 },
+      symlinks_removed: 3,
+    });
   });
 });

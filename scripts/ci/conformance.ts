@@ -5,7 +5,7 @@
  * validator.
  *
  *   bun scripts/ci/conformance.ts --report <report.json> --validation <validation.json>
- *     --annex-files <annex-files.txt> --annex-unresolved <annex-unresolved.txt>
+ *     --annex-files <annex-files> --annex-unresolved <annex-unresolved> [--symlinks-removed <file>]
  *
  * Reads the validator's `--json` output and the two NUL-delimited annex lists (`conformance-annex.ts`
  * writes them from git), reduces them to the neuroschema
@@ -49,6 +49,7 @@ export interface ConformanceArgs {
   validation: string;
   annexFiles: string;
   annexUnresolved: string;
+  symlinksRemoved: string | null;
 }
 
 export function parseArgs(argv: readonly string[]): ConformanceArgs | { error: string } {
@@ -61,7 +62,13 @@ export function parseArgs(argv: readonly string[]): ConformanceArgs | { error: s
   const annexFiles = value("--annex-files");
   const annexUnresolved = value("--annex-unresolved");
   if (!report || !validation || !annexFiles || !annexUnresolved) return { error: "paths_required" };
-  return { report, validation, annexFiles, annexUnresolved };
+  return {
+    report,
+    validation,
+    annexFiles,
+    annexUnresolved,
+    symlinksRemoved: value("--symlinks-removed") ?? null,
+  };
 }
 
 /** The pinned validator version, or null when the pin cannot be read. */
@@ -72,6 +79,12 @@ export function pinnedValidatorVersion(pin: string = VALIDATOR_PIN): string | nu
   } catch {
     return null;
   }
+}
+
+/** The prune step's count as a fact, when the file holds a whole number. */
+function symlinkCount(text: string | null | undefined): { symlinks_removed?: number } {
+  const n = text === null || text === undefined ? Number.NaN : Number(text.trim());
+  return Number.isInteger(n) && n >= 0 ? { symlinks_removed: n } : {};
 }
 
 const readOrNull = (path: string): string | null =>
@@ -103,6 +116,8 @@ export async function addConformance(
     annexFiles: string | null;
     annexUnresolved: string | null;
     validatorVersion: string | null;
+    /** The prune step's count of symlinks removed from the tree, or null when not known. */
+    symlinksRemoved?: string | null;
   },
   computedAt: string = nowUtc(),
 ): Promise<{ report: QualityReport; summary: string }> {
@@ -138,7 +153,10 @@ export async function addConformance(
       ...report.documents,
       conformance: reduced.document as unknown as Record<string, unknown>,
     },
-    facts: { ...report.facts, conformance: reduced.facts },
+    facts: {
+      ...report.facts,
+      conformance: { ...reduced.facts, ...symlinkCount(inputs.symlinksRemoved) },
+    },
   };
   const encoder = new TextEncoder();
   if (
@@ -180,6 +198,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     annexFiles: readOrNull(args.annexFiles),
     annexUnresolved: readOrNull(args.annexUnresolved),
     validatorVersion: pinnedValidatorVersion(),
+    symlinksRemoved: args.symlinksRemoved === null ? null : readOrNull(args.symlinksRemoved),
   });
   writeFileSync(args.report, JSON.stringify(report));
   console.log(`conformance: ${report.dataset_id}@${report.version} ${summary}`);

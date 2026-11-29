@@ -19,6 +19,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -104,11 +105,12 @@ const INSTALL = "Install the checker's dependencies";
 const CHECK = "Check the metadata";
 const LAYOUT = "Lay out the dataset's working tree";
 const DENO = "Set up Deno";
+const PRUNE = "Remove the tree's symlinks";
 const FETCH_VALIDATOR = "Fetch the BIDS validator";
 const VALIDATOR = "Run the BIDS validator";
 const COLLECT = "Collect the annex pointer files";
 const REDUCE = "Reduce the validator output";
-const VALIDATOR_STAGE = [LAYOUT, DENO, FETCH_VALIDATOR, VALIDATOR, COLLECT, REDUCE];
+const VALIDATOR_STAGE = [LAYOUT, PRUNE, DENO, FETCH_VALIDATOR, VALIDATOR, COLLECT, REDUCE];
 const POST = "Post the report";
 const FAILED = "Report that the job failed";
 const TOKEN_EXPR = "${{ github.event.client_payload.callback_token }}";
@@ -891,7 +893,7 @@ describe("the shell steps, run for real", () => {
   // package.json, an .npmrc, vendor/ and node_modules/. Skips visibly without Deno.
   const deno = spawnSync("deno", ["--version"]).status === 0;
   test.skipIf(!deno)(
-    "validator stage: the tree's deno.json, deno.lock, package.json, vendor and node_modules are ignored, and the permissions hold",
+    "validator stage: the tree's deno.json, deno.lock, package.json, vendor and node_modules are ignored, symlinks out of the tree are gone, and the permissions hold",
     async () => {
       const dir = tmp("mq-deno-");
       const tree = join(dir, "repo");
@@ -917,6 +919,21 @@ describe("the shell steps, run for real", () => {
         join(tree, "evil.ts"),
         'Deno.writeTextFileSync("/tmp/nemar-deno-probe-pwned", "x");\n',
       );
+      // Symlinks the dataset could commit: to a file outside the tree, to /, and one that looks like an
+      // annex link but escapes with ..; and a genuine annex link whose content is here.
+      writeFileSync(join(dir, "claim.json"), '{"secret":"claim"}');
+      writeFileSync(join(dir, "outside.json"), '{"secret":"outside"}');
+      mkdirSync(join(tree, "sub-01"), { recursive: true });
+      symlinkSync(join(dir, "outside.json"), join(tree, "out-link.json"));
+      symlinkSync("/", join(tree, "root-link"));
+      symlinkSync(
+        "../.git/annex/objects/../../../outside.json",
+        join(tree, "sub-01", "escape.edf"),
+      );
+      const key = "SHA256E-s4--abcd.edf";
+      mkdirSync(join(tree, ".git", "annex", "objects", "aa", "bb", key), { recursive: true });
+      writeFileSync(join(tree, ".git", "annex", "objects", "aa", "bb", key, key), "DATA");
+      symlinkSync(`../.git/annex/objects/aa/bb/${key}/${key}`, join(tree, "sub-01", "good.edf"));
       const probe = join(dir, "probe.ts");
       writeFileSync(
         probe,
@@ -925,6 +942,11 @@ const tree = Deno.args[0];
 try { await import("probe-dep"); out.config = "used"; } catch { out.config = "ignored"; }
 try { Deno.readTextFileSync(tree + "/dataset_description.json"); out.read = "allowed"; } catch { out.read = "denied"; }
 try { Deno.readTextFileSync("/etc/hosts"); out.outside = "allowed"; } catch { out.outside = "denied"; }
+const tryRead = (p: string) => { try { Deno.readTextFileSync(tree + "/" + p); return "allowed"; } catch { return "denied"; } };
+out.outLink = tryRead("out-link.json");
+out.rootLink = tryRead("root-link/etc/hosts");
+out.escape = tryRead("sub-01/escape.edf");
+out.annex = tryRead("sub-01/good.edf");
 try { Deno.writeTextFileSync(tree + "/written", "x"); out.write = "allowed"; } catch { out.write = "denied"; }
 try { await fetch("https://example.com/"); out.net = "allowed"; } catch { out.net = "denied"; }
 try { new Deno.Command("true").outputSync(); out.run = "allowed"; } catch { out.run = "denied"; }
@@ -937,6 +959,16 @@ console.log(JSON.stringify(out));
       writeFileSync(join(dir, "validator-version"), "3.0.2\n");
       writeFileSync(join(dir, "tree-ready"), "");
       mkdirSync(join(dir, "deno-home"));
+      const pruned = await runStep(PRUNE, { ...GOOD }, dir);
+      expect(pruned.status, pruned.stderr).toBe(0);
+      expect(pruned.stdout).toContain("3 symlinks removed");
+      expect(readFileSync(join(dir, "symlinks-removed"), "utf8")).toBe("3");
+      expect(existsSync(join(dir, "tree-pruned"))).toBe(true);
+      expect(existsSync(join(dir, "claim.json"))).toBe(false);
+      for (const gone of ["out-link.json", "root-link", "sub-01/escape.edf"]) {
+        expect(() => lstatSync(join(tree, gone)), gone).toThrow();
+      }
+      expect(lstatSync(join(tree, "sub-01", "good.edf")).isSymbolicLink()).toBe(true);
       const run = (step(VALIDATOR).run ?? "").replace(
         '"jsr:@bids/validator@${version}"',
         '"$PROBE"',
@@ -968,6 +1000,10 @@ console.log(JSON.stringify(out));
         net: "denied",
         run: "denied",
         env: "denied",
+        outLink: "denied",
+        rootLink: "denied",
+        escape: "denied",
+        annex: "allowed",
         // The environment is emptied: a variable of the runner never reaches the validator.
         term: "undefined",
         args: "--json --max-rows -1",
