@@ -1229,6 +1229,11 @@ export interface RegistryBases {
   github: string;
   /** OSF's file server (WaterButler); a file is at `/v1/resources/<guid>/providers/osfstorage/<id>`. */
   osfFiles: string;
+  /**
+   * Mendeley Data's origin; a version's files are at `/public-api/datasets/<id>/files`. Read only
+   * for a public-upstream acknowledgment's file list (`shared/upstream-held.ts`), never for a license.
+   */
+  mendeley: string;
 }
 
 export const DEFAULT_BASES: RegistryBases = {
@@ -1245,6 +1250,7 @@ export const DEFAULT_BASES: RegistryBases = {
   rda: "https://researchdata.edu.au",
   github: "https://api.github.com",
   osfFiles: "https://files.osf.io",
+  mendeley: "https://data.mendeley.com",
 };
 
 /**
@@ -2852,7 +2858,31 @@ export const DATAVERSE_HOSTS: ReadonlySet<string> = new Set([
   "archaeology.datastations.nl",
   "dataverse.nl",
   "dataverse.harvard.edu",
+  // DR-NTU (Data), Nanyang Technological University (`10.21979`): three queued datasets' upstream.
+  "researchdata.ntu.edu.sg",
 ]);
+
+/**
+ * A DataCite landing page on a Dataverse installation of {@link DATAVERSE_HOSTS}: its host and the
+ * persistent id as the installation registered it; null for any other page, or one whose id is not
+ * `doi`.
+ */
+export function dataverseLandingOf(
+  landing: string,
+  doi: string,
+): { host: string; pid: string } | null {
+  const m = DATAVERSE_LANDING.exec(landing);
+  if (m === null) return null;
+  const host = (m[1] as string).toLowerCase();
+  let pid: string;
+  try {
+    pid = decodeURIComponent(m[2] as string);
+  } catch {
+    return null;
+  }
+  if (!DATAVERSE_HOSTS.has(host) || normalizeDoiKey(pid) !== doi) return null;
+  return { host, pid };
+}
 
 /** A Dataverse landing page: its host and the persistent id, as the installation registered it. */
 const DATAVERSE_LANDING =
