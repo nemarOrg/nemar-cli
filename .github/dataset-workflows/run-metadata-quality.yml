@@ -7,9 +7,10 @@
 # administrator's catalog run (`nemar admin fleet sweep metadata-quality`). The dispatch names the
 # dataset, the version, the commit of the version's tag the Worker read, an environment NAME and a
 # one-shot callback token. This job CLAIMS the run, fetches that one commit as git data, runs NEMAR's
-# metadata completeness checker over the metadata files it names, and posts the neuroschema
-# `metadataQuality` document back to the Worker, which checks it and stores it. Nothing is written to
-# GitHub: no check-run, comment, label, tag or commit.
+# metadata completeness checker over the metadata files it names, then (phase 1a.3) lays out the commit's
+# working tree, runs the pinned BIDS validator over it and reduces its output to the neuroschema
+# `conformance` document, and posts both documents back to the Worker, which checks them and stores them
+# together. Nothing is written to GitHub: no check-run, comment, label, tag or commit.
 #
 # THE SCRIPT RUNS FROM MAIN, AND MUST BE RELEASED FIRST. The checker is checked out of
 # nemarOrg/nemar-cli at `main`, never from a ref in the dispatch payload, so a checker change reaches
@@ -46,7 +47,10 @@
 # the token is never needed again once code from the tool checkout runs, and nothing the dependency tree
 # does at run time can reach it. test/metadata-quality-workflow.test.ts runs this very step over every
 # checker fixture and holds what it fetched to cover `requiredTexts`. Accepted: the batch downloads each
-# selected blob whole, whatever its size; the checker's 4 MiB ceiling applies after the download.
+# selected blob whole, whatever its size; the checker's 4 MiB ceiling applies after the download. For the
+# validator stage the same step then refetches the commit with every blob (annexed files are symlinks or
+# pointer files, so this is the git-tracked content only) and, best effort, the `git-annex` branch, so the
+# working tree the validator reads is laid out later with no credential and no lazy fetch.
 #
 # THE TAG IS CHECKED, NOT TRUSTED. The commit is fetched by its id; then `git ls-remote --tags` must show
 # that the version's tag (`v<version>`, else `<version>`, peeled when annotated) names that same commit,
@@ -54,9 +58,11 @@
 # commit than the one it dispatched.
 #
 # NOTHING FROM THE DATASET IS EXECUTED. The repository is fetched with init and fetch, never checkout, so
-# it has no working tree and no hook, filter or script in it can run. The checker reads it with git
-# (`git ls-tree`, `git cat-file`) with hooks off, no lazy fetch and literal pathspecs, and reads no data
-# file. The only code that runs is checked out of nemarOrg/nemar-cli main into ./tool, installed with
+# it has no working tree while the checker runs and no hook, filter or script in it can run. The checker
+# reads it with git (`git ls-tree`, `git cat-file`) with hooks off, no lazy fetch and literal pathspecs,
+# and reads no data file. The validator stage then checks the commit out into that repository with hooks
+# off and lazy fetching off (a filter the dataset names has no driver configured, so it does not run);
+# the validator reads files and executes none of them. The only code that runs is checked out of nemarOrg/nemar-cli main into ./tool, installed with
 # `bun install --frozen-lockfile --ignore-scripts` (no lifecycle script, the repository's or a
 # dependency's). Every action is pinned to a full commit with its version in a trailing comment.
 #
@@ -69,8 +75,16 @@
 # origin is chosen from a fixed table by the environment's NAME, never built from the payload
 # (`METADATA_QUALITY_ORIGINS` in nemar-cli's shared/contract/quality-records.ts holds the same table).
 #
+# THE VALIDATOR STAGE NEVER FAILS THE RUN. The validator runs at the version the TOOL checkout's
+# `validator-version.json` pins (never a payload field), WITHOUT `--ignoreWarnings` (warnings are counted
+# here; the pull request check keeps its own flags), with no token in its environment and a 15-minute
+# limit. Its steps continue on error: a validator that leaves no parseable output, or a reducer that
+# cannot reduce it, gives a report without a conformance document and with the word for why
+# (`validator_failed`, `validator_output_unexpected`), and the metadata record is still posted.
+#
 # THIS LOG IS PUBLIC. Nothing here prints a dataset's content, a path, a value or the report; the steps
-# print the dataset id, the version, counts, fixed words and HTTP statuses.
+# print the dataset id, the version, counts, fixed words and HTTP statuses. The validator's own output
+# goes to a file, never to the log.
 
 name: Run Metadata Quality
 
@@ -294,6 +308,18 @@ jobs:
               --recurse-submodules=no --filter=blob:none --stdin origin < "$RUNNER_TEMP/blobs.txt" \
               || fail fetch_failed
           fi
+          # The validator stage reads a working tree of the commit: every git-tracked blob, fetched now
+          # while the credential is held, and the git-annex branch, best effort (with it the validator
+          # resolves an annexed symlink whose key has a public special remote).
+          # (--no-filter: a refetch would otherwise reuse the blob:none filter the first fetch recorded.)
+          gitauth fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --depth=1 --refetch \
+            --no-filter origin "$COMMIT" || fail fetch_failed
+          if gitauth fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --depth=1 \
+               origin git-annex:git-annex 2> /dev/null; then
+            echo "metadata check $DATASET_ID@$VERSION: fetched the git-annex branch"
+          else
+            echo "metadata check $DATASET_ID@$VERSION: no git-annex branch"
+          fi
           echo "fetched=true" >> "$GITHUB_OUTPUT"
           echo "metadata check $DATASET_ID@$VERSION: fetched $(wc -l < "$RUNNER_TEMP/blobs.txt") metadata blobs"
 
@@ -360,6 +386,85 @@ jobs:
             args+=(--reader-index "$RUNNER_TEMP/reader-index.json")
           fi
           bun run scripts/ci/metadata-quality.ts "${args[@]}"
+
+      # The validator stage (phase 1a.3). No step here holds a token, and none of them ends the run in
+      # failure: each continues on error, and the reducer turns whatever is missing into the word for why.
+      - name: Lay out the dataset's working tree
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo"
+          # Hooks off and no lazy fetch: every blob is already here, and no credential is.
+          GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=/dev/null -c advice.detachedHead=false \
+            checkout -q --detach "$COMMIT"
+          echo "metadata check $DATASET_ID@$VERSION: working tree laid out"
+
+      - name: Set up Deno
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.8
+
+      # The version is the TOOL checkout's pin, checked for shape; the output goes to a file and its
+      # standard error nowhere (both can quote paths). No --ignoreWarnings: warnings are counted.
+      - name: Run the BIDS validator
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -uo pipefail
+          version="$(jq -r '.version // empty' tool/validator-version.json 2> /dev/null || true)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "metadata check $DATASET_ID@$VERSION: no validator pin"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/repo"
+          deno run -A "jsr:@bids/validator@${version}" . --json --max-rows -1 \
+            > "$RUNNER_TEMP/validation.json" 2> /dev/null || true
+          echo "metadata check $DATASET_ID@$VERSION: validator ${version} wrote $(wc -c < "$RUNNER_TEMP/validation.json") bytes"
+
+      # The annex lists the reducer's classifier reads, by the shell of the pull request check's
+      # "Collect git-annex pointer files" step (run-bids-validation.yml), with GNU find: every annex
+      # pointer, and those whose content the validator could not read.
+      - name: Collect the annex pointer files
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          ANNEX_DIR="$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/repo"
+          FIND=$(command -v gfind || echo find)
+          "$FIND" . -type l -not -path './.git/*' -printf '/%P\t%l\n' > "$ANNEX_DIR/annex-links.tsv" 2>/dev/null || true
+          "$FIND" . -type f -not -path './.git/*' -size -1024c -exec grep -l '^/annex/objects/' {} + 2>/dev/null | sed 's|^\./|/|' > "$ANNEX_DIR/annex-pointer-files.txt" || true
+          { cut -f1 "$ANNEX_DIR/annex-links.tsv"; cat "$ANNEX_DIR/annex-pointer-files.txt"; } | sort -u > "$ANNEX_DIR/annex-files.txt"
+          : > "$ANNEX_DIR/annex-rmet-keys.txt"
+          if git rev-parse --verify -q refs/heads/git-annex > /dev/null; then
+            git ls-tree -r --name-only git-annex | awk -F/ '/\.log\.rmet$/ { sub(/\.log\.rmet$/, "", $NF); print $NF }' | sort -u > "$ANNEX_DIR/annex-rmet-keys.txt"
+          fi
+          {
+            cat "$ANNEX_DIR/annex-pointer-files.txt"
+            awk -F'\t' 'FILENAME == ARGV[1] { have[$0] = 1; next } { n = split($2, a, "/"); if (!(a[n] in have)) print $1 }' \
+              "$ANNEX_DIR/annex-rmet-keys.txt" "$ANNEX_DIR/annex-links.tsv"
+          } | sort -u > "$ANNEX_DIR/annex-unresolved.txt"
+          echo "metadata check $DATASET_ID@$VERSION: $(wc -l < "$ANNEX_DIR/annex-files.txt" | tr -d ' ') annex pointers, $(wc -l < "$ANNEX_DIR/annex-unresolved.txt" | tr -d ' ') unreadable"
+
+      # No token of any kind. Adds the conformance document, or the word for why there is none, to the
+      # report the metadata check wrote, and prints counts and words only.
+      - name: Reduce the validator output
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        working-directory: tool
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bun run scripts/ci/conformance.ts --report "$RUNNER_TEMP/report.json" \
+            --validation "$RUNNER_TEMP/validation.json" \
+            --annex-files "$RUNNER_TEMP/annex-files.txt" \
+            --annex-unresolved "$RUNNER_TEMP/annex-unresolved.txt"
 
       # Post the report. Three tries for a Worker that is briefly unreachable; any answer below 500 is
       # final. A report the Worker refused, or an error outcome, fails the job after posting, so the run

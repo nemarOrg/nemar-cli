@@ -16,7 +16,7 @@
  */
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -99,6 +99,12 @@ const CHECKOUT = "Check out the checker";
 const BUN = "Set up Bun";
 const INSTALL = "Install the checker's dependencies";
 const CHECK = "Check the metadata";
+const LAYOUT = "Lay out the dataset's working tree";
+const DENO = "Set up Deno";
+const VALIDATOR = "Run the BIDS validator";
+const COLLECT = "Collect the annex pointer files";
+const REDUCE = "Reduce the validator output";
+const VALIDATOR_STAGE = [LAYOUT, DENO, VALIDATOR, COLLECT, REDUCE];
 const POST = "Post the report";
 const FAILED = "Report that the job failed";
 const TOKEN_EXPR = "${{ github.event.client_payload.callback_token }}";
@@ -225,6 +231,7 @@ describe("the order: claim first, the credential spent before tool code runs", (
       BUN,
       INSTALL,
       CHECK,
+      ...VALIDATOR_STAGE,
       POST,
       FAILED,
     ]);
@@ -272,16 +279,66 @@ describe("every action is pinned to a full commit, with its version in a comment
   const lines = SRC.split("\n").filter((l) => /^\s+uses:/.test(l));
 
   test("each is owner/name@<40 hex> # vX", () => {
-    expect(lines.length).toBe(4);
+    expect(lines.length).toBe(5);
     for (const l of lines) expect(l).toMatch(/uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
   });
 
-  test("the actions are the four the publication review already pins, at the same commits", () => {
+  test("four are the ones the publication review already pins, at the same commits; the fifth is Deno", () => {
     const review = readFileSync(
       join(REPO_ROOT, ".github", "dataset-workflows", "run-publication-review.yml"),
       "utf8",
     );
-    for (const l of lines) expect(review).toContain(l.trim());
+    const others = lines.filter((l) => !l.includes("denoland/setup-deno@"));
+    expect(others.length).toBe(4);
+    for (const l of others) expect(review).toContain(l.trim());
+  });
+});
+
+describe("the validator stage (phase 1a.3)", () => {
+  test("the validator version comes from the tool checkout's pin, never the payload", () => {
+    const run = step(VALIDATOR).run ?? "";
+    expect(run).toContain("tool/validator-version.json");
+    expect(run).toContain('"jsr:@bids/validator@${version}"');
+    expect(JSON.stringify(step(VALIDATOR))).not.toContain("client_payload");
+    expect(run).not.toContain("VALIDATOR_VERSION");
+  });
+
+  test("warnings are counted: no --ignoreWarnings anywhere; --json and every row", () => {
+    for (const s of job.steps) expect(s.run ?? "", s.name).not.toContain("--ignoreWarnings");
+    expect(step(VALIDATOR).run).toContain(". --json --max-rows -1");
+  });
+
+  test("Deno is pinned by commit, at an exact version", () => {
+    expect(step(DENO).uses).toMatch(/^denoland\/setup-deno@[0-9a-f]{40}$/);
+    expect(String(step(DENO).with?.["deno-version"])).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  test("no step of the stage holds a token, and the validator is limited to 15 minutes", () => {
+    for (const name of VALIDATOR_STAGE) {
+      const s = step(name);
+      expect(s.env, name).toBeUndefined();
+      expect(JSON.stringify(s), name).not.toMatch(/token|secrets\.|GH_TOKEN/i);
+    }
+    expect(step(VALIDATOR)["timeout-minutes"]).toBe(15);
+  });
+
+  test("no step of the stage can fail the run; each runs only when the run was claimed", () => {
+    for (const name of VALIDATOR_STAGE) {
+      expect((step(name) as { "continue-on-error"?: boolean })["continue-on-error"], name).toBe(
+        true,
+      );
+      expect(step(name).if, name).toBe("steps.claim.outputs.claimed == 'true'");
+    }
+  });
+
+  test("the reducer runs from the tool checkout over the files the earlier steps write", () => {
+    expect(step(REDUCE)["working-directory"]).toBe("tool");
+    const run = step(REDUCE).run ?? "";
+    expect(run).toContain("bun run scripts/ci/conformance.ts");
+    for (const f of ["report.json", "validation.json", "annex-files.txt", "annex-unresolved.txt"]) {
+      expect(run).toContain(`"$RUNNER_TEMP/${f}"`);
+    }
+    expect(step(VALIDATOR).run).toContain('> "$RUNNER_TEMP/validation.json"');
   });
 });
 
@@ -677,6 +734,62 @@ describe("the shell steps, run for real", () => {
       expect(blobs).not.toContain(derivative);
     });
   }
+
+  /** The fetch and layout steps over a served fixture with annexed paths; the directory and step env. */
+  async function laidOut() {
+    const remote = servedFrom("broken", (run) => run("tag", "-a", "v1.0.0", "-m", "1.0.0", "HEAD"));
+    const dir = tmp("mq-stage-");
+    const fetched = await runStep(FETCH, fetchEnv(remote, remote.commit), dir);
+    expect(fetched.status, fetched.stderr).toBe(0);
+    // No URL rewrite and no credential here: a blob the fetch left behind could not be fetched lazily.
+    const { METADATA_QUALITY_CALLBACK_TOKEN: _none, ...payload } = GOOD;
+    const env = { ...payload, COMMIT: remote.commit };
+    const laid = await runStep(LAYOUT, env, dir);
+    expect(laid.status, laid.stderr).toBe(0);
+    return { dir, env, remote, laid };
+  }
+
+  test("validator stage: the fetched commit is laid out with no remote and no lazy fetch", async () => {
+    const { dir, remote, laid } = await laidOut();
+    const repo = join(dir, "repo");
+    expect(readFileSync(join(repo, "dataset_description.json"), "utf8").length).toBeGreaterThan(0);
+    expect(
+      execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe(remote.commit);
+    expect(laid.stdout).toContain("working tree laid out");
+    expect(laid.stdout).not.toContain("sub-0");
+  });
+
+  // The collect step uses GNU find's -printf, as on the ubuntu runners; it skips visibly without one.
+  const gnuFind =
+    spawnSync("gfind", ["--version"]).status === 0 ||
+    spawnSync("find", ["/dev/null", "-maxdepth", "0", "-printf", ""]).status === 0;
+  test.skipIf(!gnuFind)(
+    "validator stage: the annex lists name the laid-out tree's pointers, all unreadable without a git-annex branch",
+    async () => {
+      const { dir, env } = await laidOut();
+      const collected = await runStep(COLLECT, env, dir);
+      expect(collected.status, collected.stderr).toBe(0);
+      const want = [
+        "/README",
+        "/sub-02/sub-02_task-rest_eeg.json",
+        "/sub-03/eeg/sub-03_task-rest_eeg.edf",
+      ];
+      const lines = (f: string) => readFileSync(join(dir, f), "utf8").split("\n").filter(Boolean);
+      expect(lines("annex-files.txt")).toEqual(want);
+      expect(lines("annex-unresolved.txt")).toEqual(want);
+      expect(collected.stdout).toContain("3 annex pointers, 3 unreadable");
+      expect(collected.stdout).not.toContain("sub-0");
+    },
+  );
+
+  test("validator stage: without a pin the validator step writes nothing and still succeeds", async () => {
+    const dir = tmp("mq-stage-");
+    const r = await runStep(VALIDATOR, { ...GOOD }, dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("no validator pin");
+    expect(existsSync(join(dir, "validation.json"))).toBe(false);
+  });
 
   test("fetch: a lightweight tag, or a tag without its v, that names the commit is accepted", async () => {
     for (const tag of [
