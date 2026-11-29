@@ -1453,17 +1453,12 @@ export type AfterStore = (env: Bindings, reviewId: number) => Promise<void>;
 
 /**
  * Whether a report was made on the model and effort its row asks for: a first run on one of the
- * review's models but never in the confirming run's exact shape ({@link CONFIRMING_MODEL} at
- * {@link CONFIRMING_EFFORT}), so a confirming report cannot pass as a first run; a confirming run
- * in that shape, recorded as its one call.
+ * review's models; a confirming run on {@link CONFIRMING_MODEL} at {@link CONFIRMING_EFFORT},
+ * recorded as its one call. Since 2026-11-29 both runs are Opus 5.5 at medium, so the row, not the
+ * report's shape, says which run a report is: the callback's nonce binds it to its row.
  */
 function reportFitsRow(report: PublicationReviewReport, row: PublicationReviewRow): boolean {
-  if (row.confirmOf === null) {
-    const confirmingShape = (report.record?.models ?? []).some(
-      (c) => c.model === CONFIRMING_MODEL && c.effort === CONFIRMING_EFFORT,
-    );
-    return isOneOf(PUBLICATION_REVIEW_MODELS, report.model) && !confirmingShape;
-  }
+  if (row.confirmOf === null) return isOneOf(PUBLICATION_REVIEW_MODELS, report.model);
   const calls = report.record?.models ?? [];
   return (
     report.model === CONFIRMING_MODEL &&

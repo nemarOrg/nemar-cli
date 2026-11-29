@@ -99,6 +99,7 @@ import {
   type ReasonCode,
   type ReviewRowView,
   START_CURE_REASONS,
+  STORED_REVIEW_MODELS,
   TAG_STATES,
   VERSION_SHAPES,
   WORKER_ONLY_RUN_ERRORS,
@@ -555,16 +556,13 @@ describe("the closed lists are the ones ADR 0102 and the design note name", () =
     ]);
     expect([...PUBLICATION_DECLINE_DETAILS]).toEqual(["depositor_limit", "platform_limit"]);
     expect([...PUBLICATION_OUTCOMES]).toEqual(["pass", "fail", "action_required"]);
-    expect([...PUBLICATION_REVIEW_MODELS]).toEqual([
+    expect([...PUBLICATION_REVIEW_MODELS]).toEqual(["claude-opus-5-5"]);
+    expect([...STORED_REVIEW_MODELS]).toEqual([
+      "claude-opus-5-5",
       "claude-haiku-5-5",
       "claude-sonnet-5-5",
-      "claude-opus-5-5",
     ]);
-    expect([...CALIBRATION_MODELS]).toEqual([
-      "claude-haiku-5-5",
-      "claude-sonnet-5-5",
-      "claude-opus-5-5",
-    ]);
+    expect([...CALIBRATION_MODELS]).toEqual([...STORED_REVIEW_MODELS]);
     expect([...PUBLICATION_REPORT_ERRORS]).toEqual([
       "not_an_object",
       "unknown_key",

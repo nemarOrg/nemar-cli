@@ -1545,8 +1545,8 @@ describe("the shell steps, run for real", () => {
         // The review's own request, or nothing: a stand-in that answered anything would let a
         // wrong model, effort or a non-streamed call pass this chain.
         if (
-          body.model !== "claude-haiku-5-5" ||
-          (body.output_config as { effort?: string } | undefined)?.effort !== "max" ||
+          body.model !== "claude-opus-5-5" ||
+          (body.output_config as { effort?: string } | undefined)?.effort !== "medium" ||
           body.stream !== true ||
           "tools" in body
         ) {

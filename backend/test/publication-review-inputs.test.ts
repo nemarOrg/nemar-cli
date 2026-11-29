@@ -507,7 +507,7 @@ describe("the reproducibility record is stored with the report", () => {
       note_answer: "not_asked",
       record: {
         prompt_version: PUBLICATION_PROMPT_VERSION,
-        models: [{ model: "claude-haiku-5-5", effort: "high" }],
+        models: [{ model: "claude-opus-5-5", effort: "medium" }],
         input_digest: digest,
         resolver_version: RESOLVER_VERSION,
         enrichment_source: "2026-11-20 10:00:00",
@@ -520,7 +520,7 @@ describe("the reproducibility record is stored with the report", () => {
       scanner_id: "identifier-scan@abcdef1",
       reader_versions: null,
       resolver_version: RESOLVER_VERSION,
-      models: JSON.stringify([{ model: "claude-haiku-5-5", effort: "high" }]),
+      models: JSON.stringify([{ model: "claude-opus-5-5", effort: "medium" }]),
       prompt_version: PUBLICATION_PROMPT_VERSION,
       input_digest: digest,
       enrichment_source: "2026-11-20 10:00:00",

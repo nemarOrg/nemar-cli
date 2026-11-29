@@ -18,6 +18,7 @@ import {
   AUTO_DENY_RESUME_BATCH,
   AUTO_DENY_RESUME_MAX_HOURS,
   AUTO_DENY_STATE_COPY,
+  CONFIRMING_EFFORT,
   CONFIRMING_MODEL,
 } from "../../shared/publication-auto-deny";
 import {
@@ -64,7 +65,9 @@ const ADMIN_EMAIL = "autodenyadmin@example.org";
 const OWNER_EMAIL = "autodenyowner@example.org";
 const DIGEST = "ab".repeat(32);
 const ABSENT_INPUTS = Object.fromEntries(REVIEW_INPUTS.map((i) => [i, "absent"]));
-const HAIKU = "claude-haiku-5-5";
+/** The first run: the review's own model and effort, Opus 5.5 at medium since 2026-11-29. */
+const FIRST = "claude-opus-5-5";
+const FIRST_EFFORT = "medium";
 
 interface BodyOptions {
   model?: string;
@@ -85,7 +88,7 @@ interface BodyOptions {
  * and every finding's note. A first run's body is checked by the shared helper's production parse.
  */
 function reportBody(o: BodyOptions = {}): Record<string, unknown> {
-  const model = o.model ?? HAIKU;
+  const model = o.model ?? FIRST;
   const blockers = o.blockers ?? ["readme_missing_or_stub"];
   const failed = blockers.length > 0;
   const record = (m: string, effort: string) => ({
@@ -118,11 +121,11 @@ function reportBody(o: BodyOptions = {}): Record<string, unknown> {
       lineage: o.lineage ?? null,
     },
     note_answer: "not_asked",
-    record: record(HAIKU, "high"),
+    record: record(FIRST, FIRST_EFFORT),
   });
-  if (model !== HAIKU) {
+  if (o.model !== undefined || o.effort !== undefined) {
     body.model = model;
-    body.record = record(model, o.effort ?? "max");
+    body.record = record(model, o.effort ?? FIRST_EFFORT);
   }
   return body;
 }
@@ -325,7 +328,7 @@ describe("on: a confirmed fail denies, as nemarAdmin, and says so", () => {
         verdict: "fail",
         auto_deny_state: "none",
         input_digest: DIGEST,
-        models: JSON.stringify([{ model: CONFIRMING_MODEL, effort: "max" }]),
+        models: JSON.stringify([{ model: CONFIRMING_MODEL, effort: CONFIRMING_EFFORT }]),
       });
       const audit = auditRows(AUTO_DENY_AUDIT_ACTION);
       expect(audit).toHaveLength(1);
@@ -344,8 +347,8 @@ describe("on: a confirmed fail denies, as nemarAdmin, and says so", () => {
         codes: ["readme_missing_or_stub"],
       });
       expect(details.models).toEqual([
-        [{ model: HAIKU, effort: "high" }],
-        [{ model: CONFIRMING_MODEL, effort: "max" }],
+        [{ model: FIRST, effort: FIRST_EFFORT }],
+        [{ model: CONFIRMING_MODEL, effort: CONFIRMING_EFFORT }],
       ]);
 
       // The requester and the owner, once each; no administrator is mailed about it now.
@@ -365,8 +368,8 @@ describe("on: a confirmed fail denies, as nemarAdmin, and says so", () => {
       expect(text).toContain("nemar dataset screen --committed");
       expect(text).toContain("nemar dataset license-check");
       expect(text).toContain(`Reviewed commit: ${SCREENED_HEAD}`);
-      expect(text).toContain(`Models: ${HAIKU} (effort high)`);
-      expect(text).toContain(`Models: ${CONFIRMING_MODEL} (effort max)`);
+      expect(text).toContain(`Models: ${FIRST} (effort ${FIRST_EFFORT})`);
+      expect(text).toContain(`Models: ${CONFIRMING_MODEL} (effort ${CONFIRMING_EFFORT})`);
       expect(text).toContain(`Input digest (SHA-256): ${DIGEST}`);
       expect(text).toContain(
         "A model's verdict may differ on another run; the inputs are what you can check.",
@@ -625,38 +628,31 @@ describe("disagreement goes to the administrators", () => {
     });
   });
 
-  test("a confirming row's report on the first run's model, or a first run's on the confirming model, is refused", async () => {
-    await accounts();
-    h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
-    await withFakeResend(async () => {
-      const { requestId, firstId } = await firstRun();
-      const confirmId = await confirmRun(firstId, { outcome: "reported", report: reportBody() });
-      expect(h.review(confirmId)).toMatchObject({ state: "errored", detail: "report_invalid" });
-      expect(h.review(firstId).auto_deny_state).toBe("confirm_failed");
-      expect(h.requestRow(requestId).status).toBe("requested");
-    });
-    await withFakeResend(async () => {
-      const { requestId } = seedScreenedRequest(h.db, { datasetId: "nm000481", mailed: false });
-      const id = seedPublicationReview(h.db, {
-        requestId,
-        datasetId: "nm000481",
-        state: "dispatched",
-        claimed: true,
+  // Since 2026-11-29 both runs are Opus 5.5 at medium, and a confirming row takes exactly that call:
+  // a report on the retired confirming model, or at another effort, is refused.
+  const offShape: Array<[string, BodyOptions]> = [
+    ["the retired Sonnet 5.5", { model: "claude-sonnet-5-5", effort: "max" }],
+    ["another effort", { model: CONFIRMING_MODEL, effort: "max" }],
+  ];
+  for (const [label, shape] of offShape) {
+    test(`a confirming row's report on ${label} is refused`, async () => {
+      await accounts();
+      h.envOverrides = { PUBLICATION_AUTO_DENY_MODE: "on" };
+      await withFakeResend(async () => {
+        const { requestId, firstId } = await firstRun();
+        const confirmId = await confirmRun(firstId, {
+          outcome: "reported",
+          report: reportBody(shape),
+        });
+        expect(h.review(confirmId)).toMatchObject({ state: "errored", detail: "report_invalid" });
+        expect(h.review(firstId).auto_deny_state).toBe("confirm_failed");
+        expect(h.requestRow(requestId).status).toBe("requested");
       });
-      await h.result(
-        id,
-        { outcome: "reported", report: confirmingBody() },
-        undefined,
-        undefined,
-        "nm000481",
-      );
-      expect(h.review(id)).toMatchObject({ state: "errored", detail: "report_invalid" });
     });
-  });
+  }
 
-  // The owner compares models on the real queue (2026-11-27): a first run on any listed model, at
-  // any effort, is stored; one in the confirming run's exact shape (the case above), one whose record
-  // names that shape among several calls, and one on an unlisted model are refused.
+  // A first run on the review's model, at any effort, is stored; one on a retired or unlisted model
+  // is refused (Haiku 5.5 and Sonnet 5.5 were retired on 2026-11-29).
   async function storeFirst(dataset: string, model: string, calls: Array<[string, string]>) {
     const { requestId } = seedScreenedRequest(h.db, { datasetId: dataset, mailed: false });
     const id = seedPublicationReview(h.db, {
@@ -677,8 +673,6 @@ describe("disagreement goes to the administrators", () => {
   const stored: Array<[string, string, string]> = [
     ["claude-opus-5-5", "medium", "nm000482"],
     ["claude-opus-5-5", "max", "nm000485"],
-    ["claude-sonnet-5-5", "high", "nm000483"],
-    ["claude-haiku-5-5", "max", "nm000484"],
   ];
   for (const [model, effort, dataset] of stored) {
     test(`a first run on ${model} at ${effort} is stored as reported`, async () => {
@@ -694,14 +688,29 @@ describe("disagreement goes to the administrators", () => {
     });
   }
 
-  test("a first run whose record names the confirming shape among several calls is refused", async () => {
+  // Haiku 5.5 and Sonnet 5.5 were retired on 2026-11-29 (owner): a new report on either is refused.
+  const retired: Array<[string, string, string]> = [
+    ["claude-haiku-5-5", "max", "nm000484"],
+    ["claude-sonnet-5-5", "high", "nm000483"],
+  ];
+  for (const [model, effort, dataset] of retired) {
+    test(`a first run on the retired ${model} is refused`, async () => {
+      await accounts();
+      await withFakeResend(async () => {
+        const row = await storeFirst(dataset, model, [[model, effort]]);
+        expect(row).toMatchObject({ state: "errored", detail: "report_invalid" });
+      });
+    });
+  }
+
+  // Both runs are Opus 5.5 at medium: the row, not the report's shape, says which run it is.
+  test("a first run in the confirming run's exact shape is stored as a first run", async () => {
     await accounts();
     await withFakeResend(async () => {
-      const row = await storeFirst("nm000486", "claude-haiku-5-5", [
-        ["claude-haiku-5-5", "high"],
-        [CONFIRMING_MODEL, "max"],
+      const row = await storeFirst("nm000486", CONFIRMING_MODEL, [
+        [CONFIRMING_MODEL, CONFIRMING_EFFORT],
       ]);
-      expect(row).toMatchObject({ state: "errored", detail: "report_invalid" });
+      expect(row).toMatchObject({ state: "reported" });
     });
   });
 
@@ -729,8 +738,6 @@ describe("never eligible: no confirming run is started", () => {
       "license lineage that needs action",
       { blockers: [], lineage: { outcome: "needs_permission", credited: false } },
     ],
-    // ADR 0139: two different models must agree; the confirming model cannot confirm itself.
-    ["a fail made on the confirming model itself", { model: CONFIRMING_MODEL, effort: "high" }],
     // ADR 0139, amended 2026-11-27: the steering flag with no blocker finding of it (nm000622).
     ["a steering flag with no blocker finding of it", { blockers: [], steering: true }],
     // A License field is set (the harness's evidence), so "no license" is not true (nm001019).
@@ -1042,7 +1049,10 @@ describe("the confirming run's inputs name its model", () => {
       expect((await h.claim(confirmId)).status).toBe(200);
       const confirming = await inputs(confirmId);
       expect(confirming.status).toBe(200);
-      expect(confirming.body.confirm).toEqual({ model: CONFIRMING_MODEL, effort: "max" });
+      expect(confirming.body.confirm).toEqual({
+        model: CONFIRMING_MODEL,
+        effort: CONFIRMING_EFFORT,
+      });
 
       const { requestId } = seedScreenedRequest(h.db, { datasetId: "nm000481" });
       const plain = seedPublicationReview(h.db, {

@@ -109,7 +109,7 @@ function reportBody(lineage: string | null, o: { fail?: boolean } = {}): Record<
     note_answer: "not_asked",
     record: {
       prompt_version: PUBLICATION_PROMPT_VERSION,
-      models: [{ model: "claude-haiku-5-5", effort: "high" }],
+      models: [{ model: "claude-opus-5-5", effort: "medium" }],
       input_digest: "cd".repeat(32),
       resolver_version: null,
       enrichment_source: null,

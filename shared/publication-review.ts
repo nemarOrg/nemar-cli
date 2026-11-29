@@ -89,41 +89,48 @@ export type PublicationReportVersion = (typeof PUBLICATION_REPORT_VERSIONS)[numb
 export const PUBLICATION_PROMPT_VERSION = "publication-review-prompt/5";
 
 /**
- * The effort every call of the review is made at. One word, recorded with the model. `max` since
- * 2026-11-27 (owner): on 37 queue requests it gave the same verdicts as Opus 5.5 at medium.
+ * The effort every call of the review is made at. One word, recorded with the model. `medium` on
+ * Opus 5.5 since 2026-11-29 (owner); Haiku 5.5 at `max` from 2026-11-27 had given the same verdicts
+ * as Opus 5.5 at medium on 37 queue requests.
  */
-export const PUBLICATION_REVIEW_EFFORT = "max";
+export const PUBLICATION_REVIEW_EFFORT = "medium";
 
 /**
  * Every effort a record may name: the review's, and the others a call can be made at (the
- * confirming run of ADR 0139 decision 1 is made at `max`). A closed list, so a record keeps the
+ * confirming run of ADR 0139 decision 1 is made at `medium`). A closed list, so a record keeps the
  * effort it was made at whatever the review's effort is now.
  */
 export const RECORDED_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type RecordedEffort = (typeof RECORDED_EFFORTS)[number];
 
 /**
- * The models a production report may name. A closed set, so a model change is a reviewed code change.
- * The first is the one the review calls; the others are accepted so the owner can compare models on
- * the real queue (2026-11-27) by changing which model the workflow's script calls, and so a record
- * made on any of them still reads back.
+ * The models a new production report may name: Opus 5.5 alone since 2026-11-29 (owner), which
+ * retired Haiku 5.5 and Sonnet 5.5. A closed set, so a model change is a reviewed code change. The
+ * first is the one the review calls.
  */
-export const PUBLICATION_REVIEW_MODELS = [
+export const PUBLICATION_REVIEW_MODELS = ["claude-opus-5-5"] as const;
+
+/**
+ * The models a STORED first-run report may name when it is read back: every model the review has
+ * ever been made on, so a record made before a model was retired still reads (its card, its
+ * verdict, the denial it may have caused). Never the list a new report is held to.
+ */
+export const STORED_REVIEW_MODELS = [
+  "claude-opus-5-5",
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
-  "claude-opus-5-5",
 ] as const;
-export type PublicationReviewModel = (typeof PUBLICATION_REVIEW_MODELS)[number];
+export type PublicationReviewModel = (typeof STORED_REVIEW_MODELS)[number];
 
 /**
  * The models the offline calibration may compare (ADR 0102's call 6). Since 2026-11-27 it names the
- * same three models as {@link PUBLICATION_REVIEW_MODELS}; the parser still requires a report's model
+ * same three models as {@link STORED_REVIEW_MODELS}; the parser still requires a report's model
  * to be on both, so a model added to only one list is refused.
  */
 export const CALIBRATION_MODELS = [
+  "claude-opus-5-5",
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
-  "claude-opus-5-5",
 ] as const;
 export type CalibrationModel = (typeof CALIBRATION_MODELS)[number];
 
@@ -1701,7 +1708,9 @@ export function parsePublicationReviewReport(
   // A version-2 or version-3 report carries the fifth answer and the record; a version-1 one
   // carries neither, or (read back after a store) carries them as `not_asked` and null.
   if (v !== 1 && v1Keys) throw new PublicationReviewReportError("unknown_key");
-  const models = options.models ?? PUBLICATION_REVIEW_MODELS;
+  // Any model a report has ever been made on reads; the store holds a NEW report to the review's
+  // current model (`reportFitsRow` in the Worker), so a retired model's report is refused there.
+  const models = options.models ?? STORED_REVIEW_MODELS;
   if (!isOneOf(models, raw.model) || !isOneOf(CALIBRATION_MODELS, raw.model)) {
     throw new PublicationReviewReportError("bad_model");
   }
@@ -3248,7 +3257,8 @@ export type PublicationCallbackOutcome =
  * write ({@link WORKER_ONLY_RUN_ERRORS}), is `workflow_failed`, and so is anything else (a missing
  * or unknown `outcome`, `"pass"` included): it can never become a verdict. `options.models` is the
  * confirming run's model list, which the route passes for a row that confirms another (ADR 0139);
- * every other report is held to the production list.
+ * every other report is parsed against {@link STORED_REVIEW_MODELS}, and the Worker's store then
+ * holds a first run to {@link PUBLICATION_REVIEW_MODELS}, the review's current model.
  */
 export function parsePublicationCallbackOutcome(
   body: { outcome: unknown; report: unknown; error: unknown },

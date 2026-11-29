@@ -96,6 +96,7 @@ import {
   REASON_CODES,
   REVIEW_DOCUMENTS,
   type ReviewDocument,
+  STORED_REVIEW_MODELS,
   parsePublicationReviewReport,
   reportReasons,
 } from "../shared/publication-review";
@@ -1105,7 +1106,7 @@ describe("calibrate runs the production review over every entry and records one 
     expect(records.map((r) => r.id)).toEqual(ids);
     expect(result).toMatchObject({ records: ids.length, errors: 0 });
     for (const r of records) {
-      expect(r.model).toBe("claude-haiku-5-5");
+      expect(r.model).toBe("claude-opus-5-5");
       expect(r.input_tokens).toBe(USAGE.input_tokens);
       expect(r.output_tokens).toBe(USAGE.output_tokens);
       expect(Number.isFinite(r.ms) && r.ms >= 0).toBe(true);
@@ -1115,12 +1116,12 @@ describe("calibrate runs the production review over every entry and records one 
     expect(new Set(records.map((r) => r.label)).size).toBe(1 + DEFECTS.length);
   });
 
-  test("the request is the production request: Haiku, max effort, streamed, 128,000 tokens, no tools", async () => {
+  test("the request is the production request: Opus, medium effort, streamed, 128,000 tokens, no tools", async () => {
     await run(oneEntryCorpus("nm000001"));
     expect(modelRequests).toHaveLength(1);
     const body = (modelRequests[0] as ModelRequest).body;
-    expect(body.model).toBe("claude-haiku-5-5");
-    expect((body.output_config as { effort: string }).effort).toBe("max");
+    expect(body.model).toBe("claude-opus-5-5");
+    expect((body.output_config as { effort: string }).effort).toBe("medium");
     expect(body.max_tokens).toBe(128_000);
     expect(body.stream).toBe(true);
     expect(Object.keys(body)).not.toContain("tools");
@@ -1522,7 +1523,7 @@ describe("the calibration model: a listed model is accepted, an unlisted one is 
         expect((e as PublicationReviewReportError).code).toBe("bad_model");
       }
     }
-    expect([...CALIBRATION_MODELS]).toEqual([...PUBLICATION_REVIEW_MODELS]);
+    expect([...CALIBRATION_MODELS]).toEqual([...STORED_REVIEW_MODELS]);
   });
 
   test("calibrate sends the model it was given and records it", async () => {
@@ -1544,7 +1545,7 @@ describe("the calibration model: a listed model is accepted, an unlisted one is 
     expect(answer).toEqual(PASS_OUTPUT);
     expect((modelRequests[0] as ModelRequest).body.model).toBe(SONNET);
     expect(await callPublicationReviewModel("system", "user")).toEqual(PASS_OUTPUT);
-    expect((modelRequests[1] as ModelRequest).body.model).toBe("claude-haiku-5-5");
+    expect((modelRequests[1] as ModelRequest).body.model).toBe("claude-opus-5-5");
   });
 });
 

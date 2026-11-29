@@ -29,13 +29,14 @@ import {
   type ScreenState,
   screenGate,
 } from "../../../shared/identifier-screen-report.js";
-import { CONFIRMING_MODELS } from "../../../shared/publication-auto-deny.js";
+import { STORED_CONFIRMING_MODELS } from "../../../shared/publication-auto-deny.js";
 import {
   PUBLICATION_REVIEW_DEADLINE_MINUTES,
   type PublicationReviewReport,
   PublicationReviewReportError,
   REVIEW_OVERDUE_VIEW_MINUTES,
   type ReviewRowView,
+  STORED_REVIEW_MODELS,
   isPublicationDeclineDetail,
   isPublicationOutcome,
   isPublicationReviewState,
@@ -377,11 +378,11 @@ function sqliteTimeMs(text: string): number {
  */
 function storedReport(row: PublicationReviewRow): PublicationReviewReport | null {
   try {
-    // A confirming row's report names the confirming model, which only a confirming row may.
-    const report = parsePublicationReviewReport(
-      JSON.parse(row.report ?? "null"),
-      row.confirmOf === null ? {} : { models: CONFIRMING_MODELS },
-    );
+    // Read back against every model a stored report of its kind may name, retired ones included,
+    // so a record made before a model was retired still reads.
+    const report = parsePublicationReviewReport(JSON.parse(row.report ?? "null"), {
+      models: row.confirmOf === null ? STORED_REVIEW_MODELS : STORED_CONFIRMING_MODELS,
+    });
     if (report.evidence.head !== row.headSha || report.evidence.anonymous !== row.anonymous) {
       console.warn(
         `[publication-review] review ${row.id}: stored report refused (evidence_mismatch)`,

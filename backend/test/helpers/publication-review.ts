@@ -161,7 +161,7 @@ export function evidenceFor(
 export function goodPublicationReport(over: Record<string, unknown> = {}): Record<string, unknown> {
   const body: Record<string, unknown> = {
     v: 1,
-    model: "claude-haiku-5-5",
+    model: "claude-opus-5-5",
     questions: {
       complete_and_honest: "pass",
       meets_standards: "pass",
@@ -201,7 +201,7 @@ export function v3PublicationReport(
     note_answer: "not_asked",
     record: {
       prompt_version: PUBLICATION_PROMPT_VERSION,
-      models: [{ model: "claude-haiku-5-5", effort: "max" }],
+      models: [{ model: "claude-opus-5-5", effort: "medium" }],
       input_digest: "ab".repeat(32),
       resolver_version: null,
       enrichment_source: null,
