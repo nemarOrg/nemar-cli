@@ -69,20 +69,28 @@ export async function readUpstreamAccess(
   if (zenodo) {
     const z = await getJson(`${bases.zenodo}/records/${zenodo[1]}`);
     if (!z.ok) return "unknown";
-    words.push(zenodoAccessWord(z.body));
+    const word = zenodoAccessWord(z.body);
+    // A repository record that answers but says nothing (or a state it does not release) is
+    // unknown: DataCite's word never stands in for the repository's own.
+    if (word === null) return "unknown";
+    words.push(word);
   } else if (figshare) {
     const f = await getJson(
       `${bases.figshare}/v2/articles/${figshare[1]}${figshare[2] ? `/versions/${figshare[2]}` : ""}`,
     );
     if (!f.ok) return "unknown";
-    words.push(figshareAccessWord(f.body));
+    const word = figshareAccessWord(f.body);
+    if (word === null) return "unknown";
+    words.push(word);
   } else if (dataverse && DATAVERSE_HOSTS.has((dataverse[1] as string).toLowerCase())) {
     const host = (dataverse[1] as string).toLowerCase();
     const v = await getJson(
       `${bases.dataverse}${host}/api/datasets/:persistentId/?persistentId=${encodeURIComponent(decodeURIComponent(dataverse[2] as string))}`,
     );
     if (!v.ok) return "unknown";
-    words.push(dataverseAccessWord(v.body));
+    const word = dataverseAccessWord(v.body);
+    if (word === null) return "unknown";
+    words.push(word);
   }
   return combineAccess(words);
 }

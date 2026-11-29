@@ -526,8 +526,12 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
     }
     // Which readers fell short, from the report's own tally: only the date readers may.
     const tallies = Object.entries(scan.read_by_format ?? {}) as Array<
-      [string, { partial: number; failed: number } | undefined]
+      [string, { files: number; read: number; partial: number; failed: number } | undefined]
     >;
+    // A tally that leaves files unaccounted for (sampled, never attempted) places nothing.
+    if (tallies.some(([, t]) => !t || t.read + t.partial + t.failed !== t.files)) {
+      return { eligible: false, reason: "screen_incomplete" };
+    }
     const short = tallies.filter(([, t]) => (t?.partial ?? 0) > 0 || (t?.failed ?? 0) > 0);
     if (short.length === 0 || short.some(([id]) => !ACK_DATE_READERS.has(id))) {
       return { eligible: false, reason: "screen_incomplete" };
