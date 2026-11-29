@@ -256,3 +256,20 @@ What differs:
 - **Ctrl-C** stops dispatching and closes the batch on the screens already started; the requests never dispatched are named as not having reported.
 
 A screen started any other way (a single `screen`, a depositor's request, a re-pull) resets the request's batch membership with the rest of its screen columns, and mails as it always did.
+
+## Amendment 2026-11-28 (owner): a finding the public upstream release holds is acknowledged in the batch
+
+Direction of the owner, 2026-11-28: the depositor converted datasets that are already public elsewhere and named where each is published, so anything the screen flags that is part of that public upstream release may be acknowledged on NEMAR's side; only content that is not in the upstream needs a person.
+
+The batch acknowledgment of 2026-11-25 therefore also covers a recording finding (any finding a format reader emits: an EDF/BDF header, BrainVision, NIRx, SNIRF, HDF5, MATLAB, Homer or EEGLAB finding) and a recording the screen read only in part, under these conditions, on top of every condition of 2026-11-25:
+
+- **Every file it could come from is upstream.** The report carries kinds and counts, never paths, so the rule names every screened file of the readers that can emit the kind (and every archive, whose members every reader reads), or, for a partial read, every file of each reader whose tally shows one; and the number of such files must equal the screen's own count per reader, so a file routed by its storage key or read from the history cannot hide.
+  Each of those files must be a file of the upstream release: the same path (at the root or under `sourcedata/<one folder>/`), the same size in bytes, and the same checksum wherever both sides give one of the same algorithm (SHA-256 from OSF and Mendeley Data against the git-annex key).
+  A name match alone never counts.
+- **The release is the dataset's own named source**: the first source the lineage read from its own record with an open, compatible license (the existing lineage rule), and its file list is read from that repository's own API (Zenodo, figshare, Mendeley Data with no folders, OSF storage, or a Dataverse installation found through DataCite's landing page), public files only.
+  Any other repository, files that are not public, or a read that fails or exceeds its caps leaves the request not eligible (`upstream_unlisted`); a count or size that cannot be established is `upstream_unaccounted`; a file the release does not hold is `upstream_absent`, and a person decides.
+- **Never covered**: a direct identifier (still `identifier`, still blocking); a finding read outside recordings (a local user path, a dated scans table, an identifier key, a name-like path label, a participants column), because those files are NEMAR's or the depositor's own; an unread sidecar, table, text or code file; a failed side read; a request not in the publication-queue measurement, since the history it did not measure is not in any upstream file list.
+- **The record**: the reason names the upstream's id and license, the unread formats and, for this part, the release's URL, the number of files matched and the kinds and reasons covered; the audit row keeps the release, the first hundred matched files (path, upstream path, size, how matched) and a SHA-256 over every match.
+
+The rule is `shared/upstream-held.ts`; its reads are `backend/src/services/upstream-release.ts`.
+

@@ -17,6 +17,12 @@ earlier releases are described only by their generated notes.
 
 ### Changed
 
+- **The public-upstream batch acknowledgment covers findings that are in the upstream release (owner, 2026-11-28; ADR 0086 amendment).**
+  `nemar admin dataset publish acknowledge-batch` now also covers a recording finding (EDF/BDF, BrainVision, NIRx, SNIRF, HDF5, MATLAB, Homer or EEGLAB) and a recording the screen read only in part, when every screened file it could come from is a file of the dataset's own named public upstream release: the same path (at the root or under `sourcedata/<folder>/`) and size, and the same SHA-256 where the repository gives one, read from Zenodo, figshare, Mendeley Data, OSF or a Dataverse installation.
+  A file the release does not hold (a converted recording), a finding outside recordings (a local user path, a dated scans table, an identifier key), an unread sidecar or code file, a failed read or a repository NEMAR does not read leaves the request to a person, with the new outcomes `upstream_absent`, `upstream_unaccounted` and `upstream_unlisted`.
+  The recorded reason names the release's URL and what was matched; the audit row lists the matched files with a digest over all of them.
+  DR-NTU (Data) is added to the Dataverse installations the license lineage reads.
+
 - **A capped automatic denial no longer waits for a person (owner, 2026-11-28; ADR 0139 amendment).**
   A request whose review and confirming run agreed while the automatic-denial limit had no room is denied when the 24-hour window has room, unless a person decides first.
   The publication cron tick (every 30 minutes, production only, only in mode `on`) takes such requests oldest first, at most 10 a tick, and checks each again without a new model call: the request still waits and is named, the review is still the one in force over the same input digest, and the stored reasons are still eligible under today's rules.
