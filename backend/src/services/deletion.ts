@@ -231,6 +231,12 @@ export async function deleteDatasetCascade(
         .bind(datasetId),
       db.prepare("DELETE FROM compute_quality_documents WHERE dataset_id = ?").bind(datasetId),
       db.prepare("DELETE FROM compute_pipeline_stamps WHERE dataset_id = ?").bind(datasetId),
+      // The dataset's quality records (migration 0168, ADR 0146 decision 11): append-only everywhere
+      // else, no foreign key, so they go here with the dataset. This is the one statement in backend/src
+      // that removes one (backend/test/metadata-quality-append-only.test.ts).
+      db
+        .prepare("DELETE FROM dataset_quality_records WHERE dataset_id = ?")
+        .bind(datasetId),
       // The derivative store (migration 0143, ADR 0123 decision 5): a deleted dataset's `canary` and
       // `catalog` derivatives are due now (the store's next sync marks them `expired` and deletes their
       // objects, the rows staying), and its `published` ones are KEPT, never touched by code. The count of
