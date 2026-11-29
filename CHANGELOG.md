@@ -22,6 +22,8 @@ earlier releases are described only by their generated notes.
   Haiku 5.5 and Sonnet 5.5 are retired: the Worker refuses a new report on either (`report_invalid`), while every stored report on them still reads back, so earlier cards, verdicts and denials are unchanged (`STORED_REVIEW_MODELS`, `STORED_CONFIRMING_MODELS`).
   A first run on the confirming model is now confirmed (it was `not_eligible` while the two models had to differ), and the depositor's denial mail says "Two independent automated reviews" instead of "on two different models".
   The job and the Worker must agree on the confirming call, so the job (which checks out nemar-cli `main`) and the Worker change together with this release; a confirming run dispatched across the deploy ends `confirm_failed` and a person decides.
+  The staging Worker deploys from `dev` while the job still checks out `main`, so from this change's merge into `dev` until the release every staging first run is a Haiku report and is refused (`report_invalid`); production is not affected.
+  The offline calibration (`publication-review-calibrate`) calls the production shape by default, now Opus 5.5 at `medium`; a run on another model is made at that effort unless the caller passes a shape.
 
 ## 0.10.63 - 2026-11-29
 

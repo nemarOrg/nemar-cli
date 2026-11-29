@@ -1154,6 +1154,8 @@ The review still calls Haiku 5.5 at high effort (the first entry of `PUBLICATION
 The Worker now also accepts a first run's report made on Sonnet 5.5 or Opus 5.5, at any recorded effort, so the owner can compare models and efforts on the real queue without a release: a branch of the review script that calls another model, checked out by the workflow in `nemarDatasets/.github`, reports results the Worker accepts.
 A first run in the confirming run's exact shape (ADR 0139: Sonnet 5.5 at `max`) is still refused, so a confirming report cannot pass as a first run.
 A first run made on Sonnet 5.5, at any effort, never starts a confirming run: the automatic denial rests on two different models agreeing, and the depositor's mail says so.
+
+*Superseded in part by ADR 0139's amendment of 2026-11-29:* both runs are Opus 5.5 at `medium`, Haiku 5.5 and Sonnet 5.5 are retired for new reports, a first run in the confirming run's shape is stored as a first run, and a first run on the confirming model is confirmed.
 Every record names its model and effort, so the comparison is readable from the stored reviews.
 
 ## Amendment 2026-11-27 (owner): the platform cap is 500

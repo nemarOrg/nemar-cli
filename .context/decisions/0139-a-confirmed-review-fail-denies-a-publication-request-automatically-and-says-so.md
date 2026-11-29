@@ -27,7 +27,7 @@ ADR 0102 §2's ban on data content, header values, `.tsv` files, identifier find
    - that review reported a derived verdict of `fail`, with at least one reason that the reason table marks `auto_deny_eligible`;
      eligible reasons are about metadata only, and none is derived from screen coverage, an `acknowledge` gate, license lineage, or infrastructure;
    - the run completed: the model output parsed against its schema, and it was not refused, truncated or timed out;
-   - a second, confirming run on `claude-sonnet-5-5` at effort max, over the same inputs, also derived `fail` with at least one eligible reason in common;
+   - a second, confirming run on `claude-sonnet-5-5` at effort max, over the same inputs, also derived `fail` with at least one eligible reason in common (since the amendment of 2026-11-29, on Opus 5.5 at `medium`, the review's own call);
    - the request is not anonymous (ADR 0065), and the dataset has fewer than two earlier automatic denials.
      A third failing request goes to an administrator.
 
