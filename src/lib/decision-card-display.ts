@@ -93,7 +93,6 @@ function lineageLine(which: string, l: CardLineage | null | undefined): string[]
   return out;
 }
 
-/** The card as the lines `show` prints first. Pure. */
 /** A run's finding as `code(DOC)`, or the bare code for a finding about no document or one this CLI lacks. */
 function codeWithDocument(code: string, document: unknown): string {
   const doc =
@@ -169,6 +168,7 @@ export function confirmingRunLines(autoDeny: unknown, unicode = true): string[] 
   ];
 }
 
+/** The card as the lines `show` prints first. Pure. */
 export function decisionCardLines(card: unknown): string[] {
   if (!readsAsCard(card)) return [];
   const out: string[] = [chalk.bold("Decision card")];
