@@ -112,6 +112,12 @@ Detail: [`.rules/release-and-repull.md`](.rules/release-and-repull.md).
 and only the owner adds one, in a reviewed pull request that edits that test.
 Compute crons are production-only (ADR 0118).
 
+### The metadata-quality switch is the owner's
+
+`METADATA_QUALITY_DISPATCH` is a dark switch: it stays out of `backend/wrangler-sccn.toml` (`backend/test/metadata-quality-switch-flag.test.ts` fails a change that adds it),
+and only the owner adds it, in a reviewed pull request that edits that test; its first run is on `nm099999` only.
+It adds no cron (ADR 0146).
+
 ### Account copy and the profile-gap matrix are declared once
 
 Every sentence about tiers, upload access or a missing field comes from [`shared/contract/account-copy.ts`](shared/contract/account-copy.ts),
