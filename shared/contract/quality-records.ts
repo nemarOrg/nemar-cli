@@ -116,6 +116,9 @@ const LegacyProfileSchema = z
   })
   .strict();
 
+/** The legacy profile's line names, in the profile's order. */
+export const LEGACY_PROFILE_KEYS = Object.freeze(Object.keys(LegacyProfileSchema.shape));
+
 /** What the metadata checker computed beside its document (`MetadataCheckResult` without the document). */
 export const MetadataQualityFactsSchema = z
   .object({

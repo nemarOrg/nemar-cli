@@ -53,6 +53,8 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // on auth (see catalog.ts's GET /facets doc comment), so there is only one
   // handler in the chain, unlike every other GET here.
   "GET /facets": 1,
+  // Epic #2524 phase 1a.3: the archive-wide metadata tally, public and identical for every caller.
+  "GET /quality/metadata": 1,
   "GET /resolve/:sourceId": 2,
   "GET /:id": 2,
 
@@ -97,6 +99,7 @@ const EXPECTED_CHAINS: Record<string, string[]> = {
   "GET /": ["optionalAuth", "handler"],
   "GET /search": ["optionalAuth", "handler"],
   "GET /facets": ["handler"],
+  "GET /quality/metadata": ["handler"],
   "GET /resolve/:sourceId": ["optionalAuth", "handler"],
   "GET /:id": ["optionalAuth", "handler"],
   "POST /:id/request-access": ["auth", "handler"],
@@ -136,7 +139,7 @@ describe("datasets route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(datasetRoutes.routes.length).toBe(64);
+    expect(datasetRoutes.routes.length).toBe(65);
   });
 
   test("middleware identity per chain slot is pinned", () => {

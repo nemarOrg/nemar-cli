@@ -54,6 +54,7 @@ import {
   ZARR_VERIFY_STATUS_PATH,
 } from "../../services/sweep-stamps";
 import { type Bindings, hasRole } from "../../types/bindings";
+import { registerQualityArchiveRoutes } from "./quality-archive";
 import type { DatasetsRouter } from "./shared";
 
 /**
@@ -1374,6 +1375,10 @@ export function registerCatalogRoutes(datasetRoutes: DatasetsRouter): void {
 
     return c.json({ ...vocabulary, ...(warning ? { warning } : {}) });
   });
+
+  // GET /datasets/quality/metadata (ADR 0146, epic #2524 phase 1a.3): the archive-wide metadata tally,
+  // registered here so it precedes `GET /:id` like the literal routes above.
+  registerQualityArchiveRoutes(datasetRoutes);
 
   /**
    * GET /datasets/resolve/:sourceId - Resolve an OpenNeuro source ID to its NEMAR counterpart
