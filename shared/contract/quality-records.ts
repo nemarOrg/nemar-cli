@@ -5,14 +5,19 @@
  * {@link parseQualityReport} before it writes it; `backend/src/routes/callbacks/metadata-quality.ts`
  * parses it again, since every field arrives untrusted.
  *
- * The report carries the namespace's document (checked by the Worker against the vendored neuroschema
- * schema, not here) and, beside it, the checker's facts the closed 0.7.0 schema has no member for: the
- * recording tally, the reader the result relied on and the legacy profile. Counts and booleans only.
- * Every object is closed: an unknown key is refused. Pure: no I/O.
+ * The report carries each namespace's document (checked by the Worker against the vendored neuroschema
+ * schema, not here) and, beside it, the facts the closed 0.7.0 schema has no member for: for
+ * `metadataQuality` the recording tally, the reader the result relied on, the legacy profile and, when
+ * the same run's validator stage produced no conformance document, the word for why
+ * (`conformance_failure`); for `conformance` (phase 1a.3) the errors set apart as unreadable annexed
+ * content. A `conformance` document and its facts come together or not at all, and never beside a
+ * `conformance_failure`. Counts, booleans and closed words only. Every object is closed: an unknown key
+ * is refused. Pure: no I/O.
  */
 
 import { z } from "zod";
 import { RECORDING_DATATYPES } from "../bids/recordings";
+import { CONFORMANCE_FAILURES } from "../conformance/reduce";
 import { LEGACY_PROFILE_ID } from "../metadata-quality/version";
 
 /** The largest document a record keeps, in UTF-8 bytes of its `JSON.stringify`, as for a `dataQuality` summary. */
@@ -24,7 +29,7 @@ export const QUALITY_FACTS_MAX_BYTES = 16_384;
 /** The largest report the result route reads, in bytes: the callback body cap (`MAX_CALLBACK_BODY_BYTES`). */
 export const QUALITY_REPORT_MAX_BYTES = 256 * 1024;
 
-/** The namespaces a record may hold (the table's CHECK); 1a.2 writes `metadataQuality` only. */
+/** The namespaces a record may hold (the table's CHECK); `annotationQuality` is not written yet. */
 export const QUALITY_NAMESPACES = ["metadataQuality", "conformance", "annotationQuality"] as const;
 export type QualityNamespace = (typeof QUALITY_NAMESPACES)[number];
 
@@ -134,9 +139,17 @@ export const MetadataQualityFactsSchema = z
       .strict()
       .nullable(),
     profiles: z.object({ [LEGACY_PROFILE_ID]: LegacyProfileSchema.optional() }).strict(),
+    /** The same run's validator stage produced no conformance document, and why (phase 1a.3). */
+    conformance_failure: z.enum(CONFORMANCE_FAILURES).optional(),
   })
   .strict();
 export type MetadataQualityFacts = z.infer<typeof MetadataQualityFactsSchema>;
+
+/** What the conformance reduction computed beside its document: the errors set apart, by count. */
+export const ConformanceFactsSchema = z
+  .object({ skipped: z.object({ annex_unreadable: count }).strict() })
+  .strict();
+export type ConformanceFactsReported = z.infer<typeof ConformanceFactsSchema>;
 
 /** A JSON object; its members are checked by the Worker against the namespace's vendored schema. */
 const DocumentSchema = z.record(z.string(), z.unknown());
@@ -148,8 +161,15 @@ const ReportedSchema = z
     outcome: z.literal("reported"),
     source_commit: z.string().regex(COMMIT),
     tool_commit: z.string().regex(COMMIT),
-    documents: z.object({ metadataQuality: DocumentSchema }).strict(),
-    facts: z.object({ metadataQuality: MetadataQualityFactsSchema }).strict(),
+    documents: z
+      .object({ metadataQuality: DocumentSchema, conformance: DocumentSchema.optional() })
+      .strict(),
+    facts: z
+      .object({
+        metadataQuality: MetadataQualityFactsSchema,
+        conformance: ConformanceFactsSchema.optional(),
+      })
+      .strict(),
   })
   .strict();
 
@@ -166,12 +186,24 @@ export const QualityReportSchema = z.discriminatedUnion("outcome", [ReportedSche
 export type QualityReport = z.infer<typeof QualityReportSchema>;
 export type QualityReportReported = z.infer<typeof ReportedSchema>;
 
-/** The report, or `report_invalid` for anything outside the contract (an unknown key included). */
+/**
+ * The report, or `report_invalid` for anything outside the contract (an unknown key included, a
+ * conformance document without its facts or the other way round, or one beside a `conformance_failure`).
+ */
 export function parseQualityReport(
   body: unknown,
 ): { ok: true; report: QualityReport } | { ok: false; reason: "report_invalid" } {
   const parsed = QualityReportSchema.safeParse(body);
-  return parsed.success
-    ? { ok: true, report: parsed.data }
-    : { ok: false, reason: "report_invalid" };
+  if (!parsed.success) return { ok: false, reason: "report_invalid" };
+  const report = parsed.data;
+  if (report.outcome === "reported") {
+    const hasDocument = report.documents.conformance !== undefined;
+    if (hasDocument !== (report.facts.conformance !== undefined)) {
+      return { ok: false, reason: "report_invalid" };
+    }
+    if (hasDocument && report.facts.metadataQuality.conformance_failure !== undefined) {
+      return { ok: false, reason: "report_invalid" };
+    }
+  }
+  return { ok: true, report };
 }
