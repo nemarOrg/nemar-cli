@@ -21,6 +21,7 @@ import { registerIdentifierSweepCallbackRoutes } from "../callbacks/identifier-s
 import { registerImportStateRoutes } from "../callbacks/import-state.js";
 import { registerLlmEnrichRoutes } from "../callbacks/llm-enrich.js";
 import { registerManifestCallbackRoutes } from "../callbacks/manifest.js";
+import { registerMetadataQualityRoutes } from "../callbacks/metadata-quality.js";
 import { registerPrReviewRoutes } from "../callbacks/pr-review.js";
 import { registerPrescreenRoutes } from "../callbacks/prescreen.js";
 import { registerPublicationReviewRoutes } from "../callbacks/publication-review.js";
@@ -42,6 +43,7 @@ registerManifestCallbackRoutes(webhooks);
 registerPrescreenRoutes(webhooks);
 registerPrReviewRoutes(webhooks);
 registerPublicationReviewRoutes(webhooks);
+registerMetadataQualityRoutes(webhooks);
 registerApprovalReleaseRoutes(webhooks);
 registerIdentifierScreenRoutes(webhooks);
 registerIdentifierSweepCallbackRoutes(webhooks);

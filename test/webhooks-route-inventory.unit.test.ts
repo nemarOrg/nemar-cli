@@ -50,6 +50,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /publication-review-inputs": 1,
   "POST /publication-review-result": 1,
 
+  // Metadata-quality callbacks (domain-tagged token, same secret; ADR 0146, epic #2524 phase 1a.2)
+  "POST /metadata-quality-claim": 1,
+  "POST /metadata-quality-result": 1,
+
   // Web approval release (the dispatch token alone authenticates; ADR 0105, decision 9)
   "POST /approval-release": 1,
 
@@ -83,7 +87,7 @@ describe("webhooks route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(webhooks.routes.length).toBe(22);
+    expect(webhooks.routes.length).toBe(24);
   });
 
   // The webhooks router has NO router-level middleware: every route does its
