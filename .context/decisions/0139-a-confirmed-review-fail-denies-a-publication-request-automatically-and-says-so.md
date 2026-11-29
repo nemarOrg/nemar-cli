@@ -427,3 +427,11 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
 - **Concurrent ticks deny once.**
   The claim is the cap's own guarded write, from `capped` and under the window's count, so two ticks cannot both take a row or the last place.
 - The capped copy follows the mode the row was capped in and promises the re-check, never the denial: for `on`, "Recommended: deny. The automatic-denial limit (N in 24 hours) was reached. This request is still pending; NEMAR checks it again when the limit has room."; for `shadow` or a row from before migration 0167, "... This request is still pending; a person decides."
+
+## Amendment 2026-11-29 (lead, 0.10.63 seam review): the resume never acts on a stale commit or an old row
+
+- **The current commit.** Before a resumed denial, the resume reads the dataset repository's `main` with the approval gate's own check (`verifyScreenHead`, one try, no sleep). A `main` that is no longer the reviewed commit ends the row `not_eligible` as `head_moved`. A read that fails (no credential, GitHub unavailable) decides nothing and denies nothing; the row stays `capped` and the next tick reads again.
+- **The age limit.** A row capped more than 72 hours ago (`AUTO_DENY_RESUME_MAX_HOURS`) ends as `expired` and is never denied, so switching the mode back to `on` cannot deny requests capped long ago.
+- **An acknowledgment is an administrator's act.** An identifier-screen acknowledgment recorded after the row was capped ends it as `administrator_decided`.
+- A request the resume did not deny names no mail reason on the decision card or in `publish show`: nothing was mailed.
+- Migration 0168 replaces `auto_deny_resume_why` with the same column under a wider CHECK (0167 shipped and is not edited), keeping every value.
