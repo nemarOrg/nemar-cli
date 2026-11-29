@@ -1,0 +1,2 @@
+/sub-01/eeg/sub-01_task-rest_events.tsv
+/task-rest_eeg.json

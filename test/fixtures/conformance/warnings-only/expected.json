@@ -1,0 +1,39 @@
+{
+  "annex": {
+    "real_errors": 0,
+    "annex_errors": 0,
+    "annex_located_errors": 0
+  },
+  "reduction": {
+    "passed": true,
+    "counts": {
+      "error": 0,
+      "warning": 4
+    },
+    "issues": [
+      {
+        "code": "README_FILE_SMALL",
+        "sub_code": null,
+        "severity": "warning",
+        "count": 1
+      },
+      {
+        "code": "SIDECAR_KEY_RECOMMENDED",
+        "sub_code": "EEGReference",
+        "severity": "warning",
+        "count": 1
+      },
+      {
+        "code": "SIDECAR_KEY_RECOMMENDED",
+        "sub_code": "PowerLineFrequency",
+        "severity": "warning",
+        "count": 2
+      }
+    ],
+    "issues_truncated": 0,
+    "skipped": {
+      "annex_unreadable": 0
+    },
+    "bids_schema_version": "1.2.1"
+  }
+}

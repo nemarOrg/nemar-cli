@@ -1,0 +1,70 @@
+{
+ "issues": {
+  "issues": [
+   {
+    "code": "SIDECAR_KEY_RECOMMENDED",
+    "severity": "warning",
+    "location": "/sub-01/eeg/sub-01_task-rest_eeg.json",
+    "issueMessage": "Planted message about /sub-01/eeg/sub-01_task-rest_eeg.json",
+    "rule": "rules.example",
+    "subCode": "PowerLineFrequency"
+   },
+   {
+    "code": "SIDECAR_KEY_RECOMMENDED",
+    "severity": "warning",
+    "location": "/sub-02/eeg/sub-02_task-rest_eeg.json",
+    "issueMessage": "Planted message about /sub-02/eeg/sub-02_task-rest_eeg.json",
+    "rule": "rules.example",
+    "subCode": "PowerLineFrequency"
+   },
+   {
+    "code": "SIDECAR_KEY_RECOMMENDED",
+    "severity": "warning",
+    "location": "/sub-02/eeg/sub-02_task-rest_eeg.json",
+    "issueMessage": "Planted message about /sub-02/eeg/sub-02_task-rest_eeg.json",
+    "rule": "rules.example",
+    "subCode": "EEGReference"
+   },
+   {
+    "code": "README_FILE_SMALL",
+    "severity": "warning",
+    "location": "/README",
+    "issueMessage": "Planted message about /README",
+    "rule": "rules.example"
+   },
+   {
+    "code": "CITATION_CFF_VALIDATION_ERROR",
+    "severity": "ignore",
+    "location": "/CITATION.cff",
+    "issueMessage": "Planted message about /CITATION.cff",
+    "rule": "rules.example"
+   }
+  ],
+  "codeMessages": {
+   "README_FILE_SMALL": "The README is small: /README"
+  }
+ },
+ "summary": {
+  "sessions": [],
+  "subjects": [
+   "01",
+   "02"
+  ],
+  "subjectMetadata": [],
+  "tasks": [
+   "rest"
+  ],
+  "modalities": [
+   "eeg"
+  ],
+  "secondaryModalities": [],
+  "totalFiles": 14,
+  "size": 20480,
+  "dataProcessed": false,
+  "pet": {},
+  "dataTypes": [
+   "eeg"
+  ],
+  "schemaVersion": "1.2.1"
+ }
+}

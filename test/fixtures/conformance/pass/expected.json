@@ -1,0 +1,20 @@
+{
+  "annex": {
+    "real_errors": 0,
+    "annex_errors": 0,
+    "annex_located_errors": 0
+  },
+  "reduction": {
+    "passed": true,
+    "counts": {
+      "error": 0,
+      "warning": 0
+    },
+    "issues": [],
+    "issues_truncated": 0,
+    "skipped": {
+      "annex_unreadable": 0
+    },
+    "bids_schema_version": "1.2.1"
+  }
+}

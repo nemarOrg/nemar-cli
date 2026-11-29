@@ -1,0 +1,45 @@
+{
+  "annex": {
+    "real_errors": 2,
+    "annex_errors": 2,
+    "annex_located_errors": 1
+  },
+  "reduction": {
+    "passed": false,
+    "counts": {
+      "error": 2,
+      "warning": 2
+    },
+    "issues": [
+      {
+        "code": "FILENAME_MISMATCH",
+        "sub_code": null,
+        "severity": "error",
+        "count": 1
+      },
+      {
+        "code": "JSON_KEY_REQUIRED",
+        "sub_code": "Name",
+        "severity": "error",
+        "count": 1
+      },
+      {
+        "code": "SIDECAR_KEY_RECOMMENDED",
+        "sub_code": "PowerLineFrequency",
+        "severity": "warning",
+        "count": 1
+      },
+      {
+        "code": "TSV_ADDITIONAL_COLUMNS_UNDEFINED",
+        "sub_code": null,
+        "severity": "warning",
+        "count": 1
+      }
+    ],
+    "issues_truncated": 0,
+    "skipped": {
+      "annex_unreadable": 2
+    },
+    "bids_schema_version": "1.2.1"
+  }
+}

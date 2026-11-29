@@ -1,0 +1,10 @@
+{
+  "annex": {
+    "real_errors": 1,
+    "annex_errors": 2,
+    "annex_located_errors": 0
+  },
+  "reduction": {
+    "failed": "validator_output_unexpected"
+  }
+}

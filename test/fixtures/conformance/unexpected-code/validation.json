@@ -1,0 +1,36 @@
+{
+ "issues": {
+  "issues": [
+   {
+    "code": "lowercase code /sub-01/x",
+    "severity": "error",
+    "location": "/sub-01/x",
+    "issueMessage": "Planted message about /sub-01/x",
+    "rule": "rules.example"
+   }
+  ]
+ },
+ "summary": {
+  "sessions": [],
+  "subjects": [
+   "01",
+   "02"
+  ],
+  "subjectMetadata": [],
+  "tasks": [
+   "rest"
+  ],
+  "modalities": [
+   "eeg"
+  ],
+  "secondaryModalities": [],
+  "totalFiles": 14,
+  "size": 20480,
+  "dataProcessed": false,
+  "pet": {},
+  "dataTypes": [
+   "eeg"
+  ],
+  "schemaVersion": "1.2.1"
+ }
+}

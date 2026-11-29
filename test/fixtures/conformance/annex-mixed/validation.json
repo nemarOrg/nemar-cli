@@ -1,0 +1,77 @@
+{
+ "issues": {
+  "issues": [
+   {
+    "code": "TSV_COLUMN_MISSING",
+    "severity": "error",
+    "location": "/sub-01/eeg/sub-01_task-rest_events.tsv",
+    "issueMessage": "Planted message about /sub-01/eeg/sub-01_task-rest_events.tsv",
+    "rule": "rules.example",
+    "subCode": "onset"
+   },
+   {
+    "code": "SIDECAR_KEY_REQUIRED",
+    "severity": "error",
+    "location": "/sub-02/eeg/sub-02_task-rest_eeg.edf",
+    "issueMessage": "Planted message about /sub-02/eeg/sub-02_task-rest_eeg.edf",
+    "rule": "rules.example",
+    "subCode": "SamplingFrequency"
+   },
+   {
+    "code": "JSON_KEY_REQUIRED",
+    "severity": "error",
+    "location": "/dataset_description.json",
+    "issueMessage": "Planted message about /dataset_description.json",
+    "rule": "rules.example",
+    "subCode": "Name"
+   },
+   {
+    "code": "FILENAME_MISMATCH",
+    "severity": "error",
+    "location": "/sub-01/eeg/sub-01_task-rest_events.tsv",
+    "issueMessage": "Planted message about /sub-01/eeg/sub-01_task-rest_events.tsv",
+    "rule": "rules.example"
+   },
+   {
+    "code": "SIDECAR_KEY_RECOMMENDED",
+    "severity": "warning",
+    "location": "/sub-01/eeg/sub-01_task-rest_eeg.edf",
+    "issueMessage": "Planted message about /sub-01/eeg/sub-01_task-rest_eeg.edf",
+    "rule": "rules.example",
+    "subCode": "PowerLineFrequency"
+   },
+   {
+    "code": "TSV_ADDITIONAL_COLUMNS_UNDEFINED",
+    "severity": "warning",
+    "location": "/participants.tsv",
+    "issueMessage": "Planted message about /participants.tsv",
+    "rule": "rules.example",
+    "subCode": "has.dot sub code"
+   }
+  ],
+  "codeMessages": {}
+ },
+ "summary": {
+  "sessions": [],
+  "subjects": [
+   "01",
+   "02"
+  ],
+  "subjectMetadata": [],
+  "tasks": [
+   "rest"
+  ],
+  "modalities": [
+   "eeg"
+  ],
+  "secondaryModalities": [],
+  "totalFiles": 14,
+  "size": 20480,
+  "dataProcessed": false,
+  "pet": {},
+  "dataTypes": [
+   "eeg"
+  ],
+  "schemaVersion": "1.2.1"
+ }
+}
