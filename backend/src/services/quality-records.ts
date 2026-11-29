@@ -1,6 +1,6 @@
 /**
  * The quality records of a dataset version (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2): the
- * one append-only table `dataset_quality_records` (migration 0168), its insert, the pure selection of
+ * one append-only table `dataset_quality_records` (migration 0169), its insert, the pure selection of
  * the record a page shows, and the projection that builds `extensions.metadataQuality` of
  * `/<id>/metadata.json` and of the page bundle on read.
  *

@@ -221,7 +221,7 @@ export const IDENTIFIER_SWEEP_FINDING_PATH = "$.identifier_sweep_finding";
 // The metadata completeness check (ADR 0146, epic #2524 phase 1a.2)
 // ============================================================================
 //
-// The run's ATTEMPT only: the records themselves live in `dataset_quality_records` (migration 0168),
+// The run's ATTEMPT only: the records themselves live in `dataset_quality_records` (migration 0169),
 // never here. Keeping the one-shot nonce and the attempt on the dataset row is what keeps the phase
 // at one new table, as the identifier sweep's stamps do. Written by
 // services/metadata-quality-dispatch.ts and read by it and by the callback routes; nothing else.

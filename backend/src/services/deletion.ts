@@ -236,7 +236,7 @@ export async function deleteDatasetCascade(
         .bind(datasetId),
       db.prepare("DELETE FROM compute_quality_documents WHERE dataset_id = ?").bind(datasetId),
       db.prepare("DELETE FROM compute_pipeline_stamps WHERE dataset_id = ?").bind(datasetId),
-      // The dataset's quality records (migration 0168, ADR 0146 decision 11): append-only everywhere
+      // The dataset's quality records (migration 0169, ADR 0146 decision 11): append-only everywhere
       // else, no foreign key, so they go here with the dataset. This is the one statement in backend/src
       // that removes one (backend/test/metadata-quality-append-only.test.ts).
       db

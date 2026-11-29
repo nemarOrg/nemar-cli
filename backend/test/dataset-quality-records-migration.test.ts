@@ -1,5 +1,5 @@
 /**
- * Migration 0168_dataset_quality_records.sql (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2), on two
+ * Migration 0169_dataset_quality_records.sql (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2), on two
  * engines: bun:sqlite and Miniflare's D1. bun:sqlite is more permissive than the SQLite D1 ships, so a CHECK
  * proven only on the first is not proven.
  *
@@ -17,7 +17,7 @@ import { INSERT_QUALITY_RECORD_SQL } from "../src/services/quality-records";
 import { type Engine, startEngines } from "./helpers/compute-engines";
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 
-const FILE = "0168_dataset_quality_records.sql";
+const FILE = "0169_dataset_quality_records.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
 
 type Row = Record<string, unknown>;
