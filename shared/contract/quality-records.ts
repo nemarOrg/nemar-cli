@@ -15,13 +15,13 @@ import { z } from "zod";
 import { RECORDING_DATATYPES } from "../bids/recordings";
 import { LEGACY_PROFILE_ID } from "../metadata-quality/version";
 
-/** The largest document a record keeps (`JSON.stringify` length), as for a `dataQuality` summary. */
+/** The largest document a record keeps, in UTF-8 bytes of its `JSON.stringify`, as for a `dataQuality` summary. */
 export const QUALITY_DOCUMENT_MAX_BYTES = 65_536;
 
-/** The largest `facts` a record keeps (`JSON.stringify` length). A real one is a few hundred bytes. */
+/** The largest `facts` a record keeps, in UTF-8 bytes of its `JSON.stringify`. A real one is a few hundred. */
 export const QUALITY_FACTS_MAX_BYTES = 16_384;
 
-/** The largest report the result route reads: the callback body cap (`MAX_CALLBACK_BODY_BYTES`). */
+/** The largest report the result route reads, in bytes: the callback body cap (`MAX_CALLBACK_BODY_BYTES`). */
 export const QUALITY_REPORT_MAX_BYTES = 256 * 1024;
 
 /** The namespaces a record may hold (the table's CHECK); 1a.2 writes `metadataQuality` only. */
@@ -68,9 +68,11 @@ export type MetadataQualityReportError = (typeof METADATA_QUALITY_REPORT_ERRORS)
  * document is not valid against the vendored schema (`document_invalid`); its provenance names another
  * version or commit (`identity_mismatch`); its checker is not the namespace's (`checker_unknown`); its
  * item ids are not the inventory's (`items_mismatch`); or a row breaks the item checks
- * (`items_inconsistent`). Logged with ids; the answer is a fixed 422 body with the word.
+ * (`items_inconsistent`). Before all of them, a result posted longer after its claim than the result
+ * deadline is refused (`result_late`). Logged with ids; the answer is a fixed 422 body with the word.
  */
 export const METADATA_QUALITY_REFUSALS = [
+  "result_late",
   "report_invalid",
   "commit_mismatch",
   "document_too_large",

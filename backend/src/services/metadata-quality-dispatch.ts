@@ -73,6 +73,13 @@ export const METADATA_QUALITY_REPORT_DEADLINE_MINUTES = 60;
 /** Hours a dataset waits after an attempt, by its count of consecutive failures (1, 2, ... 5 and more). */
 export const METADATA_QUALITY_BACKOFF_HOURS: readonly number[] = [6, 12, 24, 48, 96];
 
+/**
+ * A result is accepted for this long after its run claimed the attempt, and refused (`result_late`)
+ * after: the workflow's job timeout (30 minutes) plus 30 minutes for its three posting tries and clock
+ * skew. A result that late is not one this run is still sending.
+ */
+export const METADATA_QUALITY_RESULT_DEADLINE_MINUTES = 60;
+
 /** How long a dispatch waits for GitHub. */
 export const METADATA_QUALITY_DISPATCH_TIMEOUT_MS = 10_000;
 
@@ -225,6 +232,8 @@ export const METADATA_QUALITY_ATTEMPT_SQL = `SELECT ${stamp(METADATA_QUALITY_NON
           ${stamp(METADATA_QUALITY_ATTEMPT_VERSION_PATH)} AS version,
           ${stamp(METADATA_QUALITY_ATTEMPT_COMMIT_PATH)} AS attempt_commit,
           ${stamp(METADATA_QUALITY_CLAIMED_AT_PATH)} AS claimed_at,
+          COALESCE(${stamp(METADATA_QUALITY_CLAIMED_AT_PATH)}
+            < datetime('now', '-${METADATA_QUALITY_RESULT_DEADLINE_MINUTES} minutes'), 0) AS late,
           d.zarr_source_commit
      FROM datasets d
     WHERE d.dataset_id = ? AND ${stamp(METADATA_QUALITY_NONCE_PATH)} IS NOT NULL`;
@@ -604,6 +613,8 @@ export interface MetadataQualityAttempt {
   version: string;
   commit: string;
   claimed: boolean;
+  /** Claimed longer ago than {@link METADATA_QUALITY_RESULT_DEADLINE_MINUTES}. */
+  late: boolean;
   zarrSourceCommit: string | null;
 }
 
@@ -617,6 +628,7 @@ export async function pendingMetadataQualityAttempt(
     version: unknown;
     attempt_commit: unknown;
     claimed_at: unknown;
+    late: number;
     zarr_source_commit: string | null;
   }>();
   if (
@@ -632,6 +644,7 @@ export async function pendingMetadataQualityAttempt(
     version: row.version,
     commit: row.attempt_commit,
     claimed: row.claimed_at !== null && row.claimed_at !== undefined,
+    late: row.late === 1,
     zarrSourceCommit: row.zarr_source_commit,
   };
 }

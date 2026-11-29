@@ -28,6 +28,7 @@ import {
   signIdentifierSweepCallbackToken,
   signPublicationReviewCallbackToken,
 } from "../src/services/github/callback-tokens";
+import { METADATA_QUALITY_RESULT_DEADLINE_MINUTES } from "../src/services/metadata-quality-dispatch";
 import { freshDb } from "./helpers/d1";
 import {
   CALLBACK_SECRET,
@@ -358,11 +359,14 @@ describe("the result", () => {
     });
   }
 
-  test("every refusal word but one is reached through the route above; that one only by its function", () => {
+  test("every refusal word is reached: through the cases above, the deadline's own case, or its function", () => {
     const reached = new Set(REFUSALS.map(([w]) => w));
     // A facts object over its cap cannot pass the report's closed schema, so the route cannot see one;
     // the check stays as a second guard and is reached here.
-    expect(METADATA_QUALITY_REFUSALS.filter((w) => !reached.has(w))).toEqual(["facts_too_large"]);
+    expect(METADATA_QUALITY_REFUSALS.filter((w) => !reached.has(w))).toEqual([
+      "result_late",
+      "facts_too_large",
+    ]);
   });
 
   test("facts_too_large: the second guard, by the pure check", async () => {
@@ -370,6 +374,48 @@ describe("the result", () => {
     report.facts.metadataQuality.profiles = { big: "x".repeat(20_000) };
     expect(refusalOf(report as never, { version: VERSION, commit: COMMIT })).toEqual({
       refusal: "facts_too_large",
+    });
+  });
+
+  test("result_late: a result posted past the deadline after its claim is refused, and stores nothing", async () => {
+    const report = await goodReport(DS, VERSION, COMMIT);
+    // The deadline is the job's 30-minute timeout plus 30 minutes for its posting tries.
+    expect(METADATA_QUALITY_RESULT_DEADLINE_MINUTES).toBe(60);
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true, claimedMinutesAgo: 59 });
+    expect((await result(report)).body.stored).toBe("stored");
+    stampAttempt(db, DS, VERSION, COMMIT, {
+      claimed: true,
+      claimedMinutesAgo: 61,
+      nonce: "m".repeat(64),
+    });
+    const late = await result(await goodReport(DS, VERSION, COMMIT, "eeg-placeholders"));
+    expect(late).toEqual({ status: 422, body: { ok: false, refused: "result_late" } });
+    expect(records()).toHaveLength(1);
+    expect(stampsOf(db, DS)).toMatchObject({ metadata_quality_error: "result_late" });
+    // An error word posted late is refused the same way.
+    stampAttempt(db, DS, VERSION, COMMIT, {
+      claimed: true,
+      claimedMinutesAgo: 61,
+      nonce: "k".repeat(64),
+    });
+    const lateError = await result({
+      dataset_id: DS,
+      version: VERSION,
+      outcome: "error",
+      error: "checker_failed",
+    });
+    expect(lateError.body).toEqual({ ok: false, refused: "result_late" });
+  });
+
+  test("the document cap is UTF-8 bytes, not characters", async () => {
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+    const report = (await goodReport(DS, VERSION, COMMIT)) as Loose;
+    // About 40,000 characters and 80,000 bytes: under the cap in characters, over it in bytes.
+    report.documents.metadataQuality.padding = "\u00e9".repeat(40_000);
+    expect(JSON.stringify(report.documents.metadataQuality).length).toBeLessThan(65_536);
+    expect(await result(report)).toEqual({
+      status: 422,
+      body: { ok: false, refused: "document_too_large" },
     });
   });
 

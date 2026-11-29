@@ -210,7 +210,14 @@ export function stampAttempt(
   id: string,
   version: string,
   commit: string,
-  o: { claimed?: boolean; nonce?: string; minutesAgo?: number; failures?: number } = {},
+  o: {
+    claimed?: boolean;
+    /** How long ago the claim was taken (default now). */
+    claimedMinutesAgo?: number;
+    nonce?: string;
+    minutesAgo?: number;
+    failures?: number;
+  } = {},
 ): void {
   const at = `datetime('now', '-${o.minutesAgo ?? 0} minutes')`;
   db.run(
@@ -224,7 +231,8 @@ export function stampAttempt(
   );
   if (o.claimed) {
     db.run(
-      `UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.metadata_quality_claimed_at', datetime('now'))
+      `UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.metadata_quality_claimed_at',
+         datetime('now', '-${o.claimedMinutesAgo ?? 0} minutes'))
        WHERE dataset_id = ?`,
       [id],
     );

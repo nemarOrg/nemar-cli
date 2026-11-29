@@ -15,7 +15,8 @@
  * stamped {dataset_id, version, commit, nonce} with PRESCREEN_CALLBACK_SECRET under the
  * `metadata-quality` domain tag. The token is spent by the RESULT: storing anything (a record, its
  * duplicate, an error word or a refusal) clears the nonce, so a replayed or late result finds nothing
- * to verify and gets 401. The CLAIM is one-shot by `$.metadata_quality_claimed_at`.
+ * to verify and gets 401. The CLAIM is one-shot by `$.metadata_quality_claimed_at`, and a result is
+ * taken only within `METADATA_QUALITY_RESULT_DEADLINE_MINUTES` of it (else `result_late`).
  *
  * Body: `{ dataset_id, version, ... }` (the claim) and the report of `shared/contract/quality-records.ts`
  * (the result). Every field is untrusted: `dataset_id` and `version` are shape-checked before they are
@@ -32,6 +33,7 @@
 
 import {
   type MetadataQualityRefusal,
+  type MetadataQualityReportError,
   QUALITY_DOCUMENT_MAX_BYTES,
   QUALITY_FACTS_MAX_BYTES,
   type QualityReportReported,
@@ -124,10 +126,16 @@ async function verify(c: WebhookContext, route: string): Promise<Verified | Resp
 /** A string holds a lone surrogate, which is not UTF-8 and would not survive storage as itself. */
 const NOT_UTF8 = /\p{Cs}/u;
 
+const encoder = new TextEncoder();
+
+/** The UTF-8 length of a string, in bytes. */
+const utf8Bytes = (text: string): number => encoder.encode(text).length;
+
 /** The facts and document the result route stores for one namespace, once checked. */
 interface Checked {
   document: string;
   facts: string;
+  toolCommit: string;
   inputSha256: string;
   checkerVersion: string;
   computedAt: string;
@@ -146,11 +154,12 @@ export function refusalOf(
     return { refusal: "commit_mismatch" };
   }
   const doc = report.documents.metadataQuality;
+  // The caps are UTF-8 bytes of what is stored, not characters.
   const document = JSON.stringify(doc);
-  if (document.length > QUALITY_DOCUMENT_MAX_BYTES) return { refusal: "document_too_large" };
+  if (utf8Bytes(document) > QUALITY_DOCUMENT_MAX_BYTES) return { refusal: "document_too_large" };
   const factsObject = report.facts.metadataQuality;
   const facts = JSON.stringify(factsObject);
-  if (facts.length > QUALITY_FACTS_MAX_BYTES) return { refusal: "facts_too_large" };
+  if (utf8Bytes(facts) > QUALITY_FACTS_MAX_BYTES) return { refusal: "facts_too_large" };
   if (NOT_UTF8.test(document) || !qualitySchemaValid("metadataQuality", doc)) {
     return { refusal: "document_invalid" };
   }
@@ -183,6 +192,7 @@ export function refusalOf(
     checked: {
       document,
       facts,
+      toolCommit: report.tool_commit,
       inputSha256: p.input_sha256,
       checkerVersion: p.checker.version,
       computedAt: p.computed_at,
@@ -244,14 +254,27 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
       console.warn(`${route} ${v.datasetId}@${v.version}: report refused (not_claimed)`);
       return c.json(UNAUTHORIZED, 401);
     }
+    // A result is taken within the deadline after its claim (the job's timeout and its posting tries),
+    // never later: a late report is refused and closes the attempt like any other refusal.
+    let outcome:
+      | { kind: "refused"; word: MetadataQualityRefusal }
+      | { kind: "error"; word: MetadataQualityReportError }
+      | { kind: "store"; checked: Checked };
     const parsed = parseQualityReport(v.body);
-    let outcome: { refusal: MetadataQualityRefusal } | { checked: Checked } | { error: string };
-    if (!parsed.ok) outcome = { refusal: parsed.reason };
-    else if (parsed.report.outcome === "error") outcome = { error: parsed.report.error };
-    else outcome = refusalOf(parsed.report, v.attempt);
+    if (v.attempt.late) outcome = { kind: "refused", word: "result_late" };
+    else if (!parsed.ok) outcome = { kind: "refused", word: parsed.reason };
+    else if (parsed.report.outcome === "error")
+      outcome = { kind: "error", word: parsed.report.error };
+    else {
+      const checked = refusalOf(parsed.report, v.attempt);
+      outcome =
+        "refusal" in checked
+          ? { kind: "refused", word: checked.refusal }
+          : { kind: "store", checked: checked.checked };
+    }
 
     try {
-      if ("checked" in outcome && parsed.ok && parsed.report.outcome === "reported") {
+      if (outcome.kind === "store") {
         const k = outcome.checked;
         const [inserted] = await c.env.DB.batch([
           insertQualityRecordStatement(c.env.DB, {
@@ -261,7 +284,7 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
             checkerName: METADATA_CHECKER.name,
             checkerVersion: k.checkerVersion,
             sourceCommit: v.attempt.commit,
-            toolCommit: parsed.report.tool_commit,
+            toolCommit: k.toolCommit,
             inputSha256: k.inputSha256,
             document: k.document,
             facts: k.facts,
@@ -273,14 +296,13 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
         console.log(`${route} ${v.datasetId}@${v.version}: ${stored}`);
         return c.json({ ok: true, dataset_id: v.datasetId, stored });
       }
-      const word = "refusal" in outcome ? outcome.refusal : (outcome as { error: string }).error;
-      await closeFailedAttempt(c.env.DB, v.datasetId, v.attempt.nonce, word);
-      if ("refusal" in outcome) {
-        console.warn(`${route} ${v.datasetId}@${v.version}: report refused (${word})`);
-        return c.json({ ok: false, refused: word }, 422);
+      await closeFailedAttempt(c.env.DB, v.datasetId, v.attempt.nonce, outcome.word);
+      if (outcome.kind === "refused") {
+        console.warn(`${route} ${v.datasetId}@${v.version}: report refused (${outcome.word})`);
+        return c.json({ ok: false, refused: outcome.word }, 422);
       }
-      console.log(`${route} ${v.datasetId}@${v.version}: error (${word})`);
-      return c.json({ ok: true, dataset_id: v.datasetId, stored: "none", error: word });
+      console.log(`${route} ${v.datasetId}@${v.version}: error (${outcome.word})`);
+      return c.json({ ok: true, dataset_id: v.datasetId, stored: "none", error: outcome.word });
     } catch (err) {
       // Nothing was stored and the token is not spent (a batch is one transaction), so the job may
       // try again.

@@ -115,7 +115,7 @@ export async function buildReport(
       },
     };
     if (!parseQualityReport(report).ok) return errorReport("checker_failed");
-    if (JSON.stringify(report).length > QUALITY_REPORT_MAX_BYTES) {
+    if (new TextEncoder().encode(JSON.stringify(report)).length > QUALITY_REPORT_MAX_BYTES) {
       return errorReport("report_too_large");
     }
     const unread = [...input.texts.values()].filter((t) => t.kind !== "text").length;
@@ -140,7 +140,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const text = JSON.stringify(report);
   writeFileSync(args.out, text);
   console.log(
-    `metadata-quality: ${args.datasetId}@${args.version} ${summary} (${text.length} bytes)`,
+    `metadata-quality: ${args.datasetId}@${args.version} ${summary} (${new TextEncoder().encode(text).length} bytes)`,
   );
   return 0;
 }
