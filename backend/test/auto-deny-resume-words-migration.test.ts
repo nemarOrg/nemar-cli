@@ -17,6 +17,31 @@ import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
 const FILE = "0168_publication_auto_deny_resume_words.sql";
 const HEAD = "a".repeat(40);
 
+/** The table's columns (name, type, NOT NULL, default) and its indexes (name, SQL) as D1 reports them. */
+interface Shape {
+  columns: { name: string; type: string; notnull: number; dflt_value: unknown }[];
+  indexes: { name: string; sql: string | null }[];
+}
+
+async function shapeOf(): Promise<Shape> {
+  const columns = (
+    await d1
+      .prepare(
+        "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('publication_reviews')",
+      )
+      .all<Shape["columns"][number]>()
+  ).results;
+  const indexes = (
+    await d1
+      .prepare(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'publication_reviews' ORDER BY name",
+      )
+      .all<Shape["indexes"][number]>()
+  ).results;
+  return { columns, indexes };
+}
+
+let before: Shape;
 let mf: Miniflare;
 let d1: Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
@@ -66,6 +91,7 @@ beforeAll(async () => {
   // A row the resume ended under 0167, and one with no word.
   await insert(1, "decided");
   await insert(2, null);
+  before = await shapeOf();
   await applyMigrations(
     d1,
     migrationFiles().filter((f) => f >= FILE),
@@ -77,6 +103,30 @@ afterAll(async () => {
 });
 
 describe("0168 on D1", () => {
+  test("every other column and every index of publication_reviews is as it was", async () => {
+    const after = await shapeOf();
+    // The replaced column keeps its name, type and default.
+    const others = (s: Shape) => s.columns.filter((c) => c.name !== "auto_deny_resume_why");
+    expect(others(after)).toEqual(others(before));
+    expect(after.columns.find((c) => c.name === "auto_deny_resume_why")).toEqual(
+      before.columns.find((c) => c.name === "auto_deny_resume_why"),
+    );
+    expect(after.columns).toHaveLength(before.columns.length);
+    expect(after.indexes).toEqual(before.indexes);
+    // The five indexes 0153 declares (depositor, state, key, confirm, auto_deny), each still there.
+    const named = after.indexes.map((i) => i.name).filter((n) => n.startsWith("idx_"));
+    expect(named).toEqual(
+      expect.arrayContaining([
+        "idx_publication_reviews_depositor",
+        "idx_publication_reviews_state",
+        "idx_publication_reviews_key",
+        "idx_publication_reviews_confirm",
+        "idx_publication_reviews_auto_deny",
+      ]),
+    );
+    expect(named.length).toBeGreaterThanOrEqual(5);
+  });
+
   test("the words written before survive the column's replacement", async () => {
     const { results } = await d1
       .prepare("SELECT id, auto_deny_resume_why AS why FROM publication_reviews ORDER BY id")
