@@ -1064,6 +1064,7 @@
     "test/upload-track-data.unit.test.ts": 4768,
     "test/upload-transfer-recovery.unit.test.ts": 11049,
     "test/upstream-ack.unit.test.ts": 40,
+    "test/upstream-credit.unit.test.ts": 60,
     "test/upstream-measure.test.ts": 75,
     "test/upstream-measure.unit.test.ts": 21,
     "test/upstream-staleness.unit.test.ts": 9,

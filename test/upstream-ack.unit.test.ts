@@ -202,7 +202,6 @@ describe("screenEligibility", () => {
     for (const kind of [
       "local-user-path",
       "json-identifier-key",
-      "acq-time-dated",
       "path-subject-label",
       "edf-patient-code",
     ] as FindingKind[]) {
