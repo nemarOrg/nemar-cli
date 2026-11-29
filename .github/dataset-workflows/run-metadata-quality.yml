@@ -49,8 +49,12 @@
 # checker fixture and holds what it fetched to cover `requiredTexts`. Accepted: the batch downloads each
 # selected blob whole, whatever its size; the checker's 4 MiB ceiling applies after the download. For the
 # validator stage the same step then refetches the commit with every blob (annexed files are symlinks or
-# pointer files, so this is the git-tracked content only) and, best effort, the `git-annex` branch, so the
-# working tree the validator reads is laid out later with no credential and no lazy fetch.
+# pointer files, so this is the git-tracked content only) and the `git-annex` branch, both best effort, so
+# the working tree the validator reads is laid out later with no credential and no lazy fetch.
+#
+# EVERY STEP HAS A LIMIT, AND THEIR SUM IS UNDER THE JOB'S. The job's 65 minutes is more than every step's
+# limit together, so the report is always posted before the job is cut off, and the Worker takes a result
+# up to 80 minutes after its claim (the job plus its posting tries).
 #
 # THE TAG IS CHECKED, NOT TRUSTED. The commit is fetched by its id; then `git ls-remote --tags` must show
 # that the version's tag (`v<version>`, else `<version>`, peeled when annotated) names that same commit,
@@ -61,8 +65,13 @@
 # it has no working tree while the checker runs and no hook, filter or script in it can run. The checker
 # reads it with git (`git ls-tree`, `git cat-file`) with hooks off, no lazy fetch and literal pathspecs,
 # and reads no data file. The validator stage then checks the commit out into that repository with hooks
-# off and lazy fetching off (a filter the dataset names has no driver configured, so it does not run);
-# the validator reads files and executes none of them. The only code that runs is checked out of nemarOrg/nemar-cli main into ./tool, installed with
+# off and lazy fetching off (a filter the dataset names has no driver configured, so it does not run).
+# The validator treats the tree as data only: Deno runs from an empty directory outside it, reads no
+# configuration, lockfile, package.json, node_modules or vendor directory, loads only the modules a
+# previous step cached from the registry, and may read the tree, reach s3.amazonaws.com (the public S3
+# special remote host) and look up a fixed list of unset environment variables: nothing else, no write
+# and no subprocess. The annex lists come from git (symlinks into .git/annex/objects at the commit),
+# never from a file's content. The only code that runs is checked out of nemarOrg/nemar-cli main into ./tool, installed with
 # `bun install --frozen-lockfile --ignore-scripts` (no lifecycle script, the repository's or a
 # dependency's). Every action is pinned to a full commit with its version in a trailing comment.
 #
@@ -77,8 +86,8 @@
 #
 # THE VALIDATOR STAGE NEVER FAILS THE RUN. The validator runs at the version the TOOL checkout's
 # `validator-version.json` pins (never a payload field), WITHOUT `--ignoreWarnings` (warnings are counted
-# here; the pull request check keeps its own flags), with no token in its environment and a 15-minute
-# limit. Its steps continue on error: a validator that leaves no parseable output, or a reducer that
+# here; the pull request check keeps its own flags), with an empty environment and a 12-minute limit.
+# Its steps continue on error: a validator that leaves no parseable output, or a reducer that
 # cannot reduce it, gives a report without a conformance document and with the word for why
 # (`validator_failed`, `validator_output_unexpected`), and the metadata record is still posted.
 #
@@ -105,7 +114,7 @@ jobs:
   check:
     name: Check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 65
     permissions:
       contents: read
     # Not secret. The callback token is deliberately NOT here: see the header.
@@ -118,6 +127,7 @@ jobs:
       # First, with no env at all: after this step the token is a registered secret, and every later
       # step's log (its header included) shows it as ***.
       - name: Mask the callback token
+        timeout-minutes: 1
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           script: |
@@ -125,6 +135,7 @@ jobs:
             if (typeof token === 'string' && token.length > 0) core.setSecret(token);
 
       - name: Validate the dispatch
+        timeout-minutes: 1
         env:
           METADATA_QUALITY_CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
         run: |
@@ -168,6 +179,7 @@ jobs:
       # means the Worker could not decide: the job fails. A transient error is retried first. The
       # answer is kept in a file and never printed: it holds a presigned address.
       - name: Claim the run
+        timeout-minutes: 3
         id: claim
         env:
           METADATA_QUALITY_CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
@@ -210,6 +222,7 @@ jobs:
       # Read-only, one repository. This token is handed to the fetch step and to no other, and is
       # written to no configuration file (see the header).
       - name: Mint a read-only token for the dataset repository
+        timeout-minutes: 2
         if: steps.claim.outputs.claimed == 'true'
         id: app-token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
@@ -229,7 +242,7 @@ jobs:
       - name: Fetch the dataset as git data
         if: steps.claim.outputs.claimed == 'true'
         id: fetch
-        timeout-minutes: 15
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
@@ -312,8 +325,14 @@ jobs:
           # while the credential is held, and the git-annex branch, best effort (with it the validator
           # resolves an annexed symlink whose key has a public special remote).
           # (--no-filter: a refetch would otherwise reuse the blob:none filter the first fetch recorded.)
-          gitauth fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --depth=1 --refetch \
-            --no-filter origin "$COMMIT" || fail fetch_failed
+          # Best effort: the metadata check needs none of it, so a failure only leaves the validator stage
+          # without a working tree (no `full-fetch` marker), never fails the run.
+          if gitauth fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --depth=1 --refetch \
+               --no-filter origin "$COMMIT" 2> /dev/null; then
+            touch "$RUNNER_TEMP/full-fetch"
+          else
+            echo "metadata check $DATASET_ID@$VERSION: full fetch failed; the validator will not run"
+          fi
           if gitauth fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --depth=1 \
                origin git-annex:git-annex 2> /dev/null; then
             echo "metadata check $DATASET_ID@$VERSION: fetched the git-annex branch"
@@ -328,7 +347,7 @@ jobs:
       # a failed job. The address is masked and never printed.
       - name: Download the reader index
         if: steps.claim.outputs.claimed == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
           set -uo pipefail
           url="$(jq -r '.reader_index_url // empty' "$RUNNER_TEMP/claim.json" 2> /dev/null || true)"
@@ -350,6 +369,7 @@ jobs:
       # setup actions and, in the check step, the checker's dependency tree. The dataset token is no
       # longer needed by any step.
       - name: Check out the checker
+        timeout-minutes: 2
         if: steps.claim.outputs.claimed == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -359,6 +379,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Bun
+        timeout-minutes: 2
         if: steps.claim.outputs.claimed == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -367,6 +388,7 @@ jobs:
       # No lifecycle script runs: neither the repository's own (`prepare`, `postinstall`) nor any
       # dependency's (`--ignore-scripts` skips both). The checker needs no build step.
       - name: Install the checker's dependencies
+        timeout-minutes: 3
         if: steps.claim.outputs.claimed == 'true'
         working-directory: tool
         run: bun install --frozen-lockfile --ignore-scripts
@@ -376,7 +398,7 @@ jobs:
       - name: Check the metadata
         if: steps.claim.outputs.claimed == 'true'
         working-directory: tool
-        timeout-minutes: 10
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           tool_commit="$(git rev-parse HEAD)"
@@ -389,31 +411,40 @@ jobs:
 
       # The validator stage (phase 1a.3). No step here holds a token, and none of them ends the run in
       # failure: each continues on error, and the reducer turns whatever is missing into the word for why.
+      # A working tree exists only when every blob was fetched; the marker file says so, and without it the
+      # validator does not run (an empty tree would be validated as an empty dataset).
       - name: Lay out the dataset's working tree
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 2
         run: |
           set -euo pipefail
+          if [ ! -f "$RUNNER_TEMP/full-fetch" ]; then
+            echo "metadata check $DATASET_ID@$VERSION: no full fetch; no working tree"
+            exit 1
+          fi
           cd "$RUNNER_TEMP/repo"
           # Hooks off and no lazy fetch: every blob is already here, and no credential is.
           GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=/dev/null -c advice.detachedHead=false \
             checkout -q --detach "$COMMIT"
+          touch "$RUNNER_TEMP/tree-ready"
           echo "metadata check $DATASET_ID@$VERSION: working tree laid out"
 
       - name: Set up Deno
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
+        timeout-minutes: 2
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.8
 
-      # The version is the TOOL checkout's pin, checked for shape; the output goes to a file and its
-      # standard error nowhere (both can quote paths). No --ignoreWarnings: warnings are counted.
-      - name: Run the BIDS validator
+      # The validator's modules are fetched here, with the network, into a Deno directory outside the
+      # dataset tree, from an empty working directory, with no configuration, lockfile or package.json
+      # read and no lifecycle script run. The version is the TOOL checkout's pin, checked for shape.
+      - name: Fetch the BIDS validator
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 3
         run: |
           set -uo pipefail
           version="$(jq -r '.version // empty' tool/validator-version.json 2> /dev/null || true)"
@@ -421,36 +452,58 @@ jobs:
             echo "metadata check $DATASET_ID@$VERSION: no validator pin"
             exit 0
           fi
-          cd "$RUNNER_TEMP/repo"
-          deno run -A "jsr:@bids/validator@${version}" . --json --max-rows -1 \
+          echo "$version" > "$RUNNER_TEMP/validator-version"
+          mkdir -p "$RUNNER_TEMP/deno-dir" "$RUNNER_TEMP/deno-home"
+          cd "$RUNNER_TEMP/deno-home"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/deno-home" DENO_DIR="$RUNNER_TEMP/deno-dir" \
+            DENO_NO_PACKAGE_JSON=1 NO_COLOR=1 \
+            deno cache --no-config --no-lock --node-modules-dir=none \
+            "jsr:@bids/validator@${version}" > /dev/null 2>&1 \
+            && echo "metadata check $DATASET_ID@$VERSION: validator ${version} fetched" \
+            || echo "metadata check $DATASET_ID@$VERSION: validator ${version} could not be fetched"
+
+      # The dataset is DATA here, never configuration or code: Deno runs from an empty directory outside
+      # the tree with no configuration, lockfile, package.json, node_modules or vendor directory read
+      # (--no-config, --no-lock, --node-modules-dir=none, DENO_NO_PACKAGE_JSON), only the modules the
+      # previous step cached (--cached-only), and an empty environment (env -i). Its permissions are the
+      # least the validator needs: read the tree; reach s3.amazonaws.com, the host a public S3 special
+      # remote of a NEMAR or OpenNeuro dataset names, for annexed content; read the environment
+      # variables the validator and its dependencies look up (none set, so none carries anything); no
+      # write, no subprocess, no FFI, and --no-prompt. The output goes to a file through the shell, its
+      # standard error nowhere (both can quote paths). No --ignoreWarnings: warnings are counted.
+      - name: Run the BIDS validator
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          set -uo pipefail
+          version="$(cat "$RUNNER_TEMP/validator-version" 2> /dev/null || true)"
+          if [ -z "$version" ] || [ ! -f "$RUNNER_TEMP/tree-ready" ]; then
+            echo "metadata check $DATASET_ID@$VERSION: validator not run"
+            exit 0
+          fi
+          tree="$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/deno-home"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/deno-home" DENO_DIR="$RUNNER_TEMP/deno-dir" \
+            DENO_NO_PACKAGE_JSON=1 NO_COLOR=1 \
+            deno run --cached-only --no-config --no-lock --node-modules-dir=none --no-prompt \
+            --allow-read="$tree" --allow-net=s3.amazonaws.com \
+            --allow-env=BIDS_SCHEMA,FORCE_COLOR,IGNORE_TEST_WIN32,TF_BUILD,TERM,CI,TEAMCITY_VERSION,COLORTERM,CURSOR_TRACE_ID,FORCE_HYPERLINK,NETLIFY,TERM_PROGRAM,TERM_PROGRAM_VERSION,VTE_VERSION \
+            "jsr:@bids/validator@${version}" "$tree" --json --max-rows -1 \
             > "$RUNNER_TEMP/validation.json" 2> /dev/null || true
           echo "metadata check $DATASET_ID@$VERSION: validator ${version} wrote $(wc -c < "$RUNNER_TEMP/validation.json") bytes"
 
-      # The annex lists the reducer's classifier reads, by the shell of the pull request check's
-      # "Collect git-annex pointer files" step (run-bids-validation.yml), with GNU find: every annex
-      # pointer, and those whose content the validator could not read.
+      # The annex lists the reducer's classifier reads, taken from git (annexed symlinks of the commit and
+      # the git-annex branch's rmet logs), never from a file's content, and written NUL-delimited.
       - name: Collect the annex pointer files
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
-        timeout-minutes: 5
+        working-directory: tool
+        timeout-minutes: 2
         run: |
           set -euo pipefail
-          ANNEX_DIR="$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/repo"
-          FIND=$(command -v gfind || echo find)
-          "$FIND" . -type l -not -path './.git/*' -printf '/%P\t%l\n' > "$ANNEX_DIR/annex-links.tsv" 2>/dev/null || true
-          "$FIND" . -type f -not -path './.git/*' -size -1024c -exec grep -l '^/annex/objects/' {} + 2>/dev/null | sed 's|^\./|/|' > "$ANNEX_DIR/annex-pointer-files.txt" || true
-          { cut -f1 "$ANNEX_DIR/annex-links.tsv"; cat "$ANNEX_DIR/annex-pointer-files.txt"; } | sort -u > "$ANNEX_DIR/annex-files.txt"
-          : > "$ANNEX_DIR/annex-rmet-keys.txt"
-          if git rev-parse --verify -q refs/heads/git-annex > /dev/null; then
-            git ls-tree -r --name-only git-annex | awk -F/ '/\.log\.rmet$/ { sub(/\.log\.rmet$/, "", $NF); print $NF }' | sort -u > "$ANNEX_DIR/annex-rmet-keys.txt"
-          fi
-          {
-            cat "$ANNEX_DIR/annex-pointer-files.txt"
-            awk -F'\t' 'FILENAME == ARGV[1] { have[$0] = 1; next } { n = split($2, a, "/"); if (!(a[n] in have)) print $1 }' \
-              "$ANNEX_DIR/annex-rmet-keys.txt" "$ANNEX_DIR/annex-links.tsv"
-          } | sort -u > "$ANNEX_DIR/annex-unresolved.txt"
-          echo "metadata check $DATASET_ID@$VERSION: $(wc -l < "$ANNEX_DIR/annex-files.txt" | tr -d ' ') annex pointers, $(wc -l < "$ANNEX_DIR/annex-unresolved.txt" | tr -d ' ') unreadable"
+          bun run scripts/ci/conformance-annex.ts --repo-dir "$RUNNER_TEMP/repo" --commit "$COMMIT" \
+            --out-files "$RUNNER_TEMP/annex-files" --out-unresolved "$RUNNER_TEMP/annex-unresolved"
 
       # No token of any kind. Adds the conformance document, or the word for why there is none, to the
       # report the metadata check wrote, and prints counts and words only.
@@ -458,18 +511,19 @@ jobs:
         if: steps.claim.outputs.claimed == 'true'
         continue-on-error: true
         working-directory: tool
-        timeout-minutes: 5
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           bun run scripts/ci/conformance.ts --report "$RUNNER_TEMP/report.json" \
             --validation "$RUNNER_TEMP/validation.json" \
-            --annex-files "$RUNNER_TEMP/annex-files.txt" \
-            --annex-unresolved "$RUNNER_TEMP/annex-unresolved.txt"
+            --annex-files "$RUNNER_TEMP/annex-files" \
+            --annex-unresolved "$RUNNER_TEMP/annex-unresolved"
 
       # Post the report. Three tries for a Worker that is briefly unreachable; any answer below 500 is
       # final. A report the Worker refused, or an error outcome, fails the job after posting, so the run
       # says so.
       - name: Post the report
+        timeout-minutes: 4
         if: steps.claim.outputs.claimed == 'true'
         env:
           METADATA_QUALITY_CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
@@ -503,6 +557,7 @@ jobs:
       # delivered makes this a harmless 401 (the token is spent); a job that never claimed has nothing
       # to report.
       - name: Report that the job failed
+        timeout-minutes: 2
         if: (failure() || cancelled()) && steps.claim.outputs.claimed == 'true'
         env:
           METADATA_QUALITY_CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}

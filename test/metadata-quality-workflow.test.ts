@@ -31,7 +31,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import webhooks from "../backend/src/routes/webhooks";
-import { METADATA_QUALITY_REPORT_DEADLINE_MINUTES } from "../backend/src/services/metadata-quality-dispatch";
+import {
+  METADATA_QUALITY_REPORT_DEADLINE_MINUTES,
+  METADATA_QUALITY_RESULT_DEADLINE_MINUTES,
+} from "../backend/src/services/metadata-quality-dispatch";
 import { collectInput } from "../scripts/ci/metadata-quality-git";
 import { RECORDING_DATATYPES } from "../shared/bids/recordings";
 import {
@@ -101,10 +104,11 @@ const INSTALL = "Install the checker's dependencies";
 const CHECK = "Check the metadata";
 const LAYOUT = "Lay out the dataset's working tree";
 const DENO = "Set up Deno";
+const FETCH_VALIDATOR = "Fetch the BIDS validator";
 const VALIDATOR = "Run the BIDS validator";
 const COLLECT = "Collect the annex pointer files";
 const REDUCE = "Reduce the validator output";
-const VALIDATOR_STAGE = [LAYOUT, DENO, VALIDATOR, COLLECT, REDUCE];
+const VALIDATOR_STAGE = [LAYOUT, DENO, FETCH_VALIDATOR, VALIDATOR, COLLECT, REDUCE];
 const POST = "Post the report";
 const FAILED = "Report that the job failed";
 const TOKEN_EXPR = "${{ github.event.client_payload.callback_token }}";
@@ -296,16 +300,56 @@ describe("every action is pinned to a full commit, with its version in a comment
 
 describe("the validator stage (phase 1a.3)", () => {
   test("the validator version comes from the tool checkout's pin, never the payload", () => {
-    const run = step(VALIDATOR).run ?? "";
-    expect(run).toContain("tool/validator-version.json");
-    expect(run).toContain('"jsr:@bids/validator@${version}"');
-    expect(JSON.stringify(step(VALIDATOR))).not.toContain("client_payload");
-    expect(run).not.toContain("VALIDATOR_VERSION");
+    const fetchRun = step(FETCH_VALIDATOR).run ?? "";
+    expect(fetchRun).toContain("tool/validator-version.json");
+    expect(fetchRun).toContain('"jsr:@bids/validator@${version}"');
+    expect(step(VALIDATOR).run).toContain('"jsr:@bids/validator@${version}"');
+    for (const name of [FETCH_VALIDATOR, VALIDATOR]) {
+      expect(JSON.stringify(step(name))).not.toContain("client_payload");
+      expect(step(name).run).not.toContain("VALIDATOR_VERSION");
+    }
   });
 
   test("warnings are counted: no --ignoreWarnings anywhere; --json and every row", () => {
     for (const s of job.steps) expect(s.run ?? "", s.name).not.toContain("--ignoreWarnings");
-    expect(step(VALIDATOR).run).toContain(". --json --max-rows -1");
+    expect(step(VALIDATOR).run).toContain('"$tree" --json --max-rows -1');
+  });
+
+  test("Deno treats the tree as data: no config, lockfile, package.json or node_modules, cached modules only, least permissions", () => {
+    const run = step(VALIDATOR).run ?? "";
+    for (const flag of [
+      "--cached-only",
+      "--no-config",
+      "--no-lock",
+      "--node-modules-dir=none",
+      "--no-prompt",
+      '--allow-read="$tree"',
+      "--allow-net=s3.amazonaws.com",
+      "--allow-env=",
+      "DENO_NO_PACKAGE_JSON=1",
+      "env -i",
+      'cd "$RUNNER_TEMP/deno-home"',
+      'DENO_DIR="$RUNNER_TEMP/deno-dir"',
+    ]) {
+      expect(run, flag).toContain(flag);
+    }
+    for (const broad of [
+      " -A ",
+      "--allow-all",
+      "--allow-write",
+      "--allow-run",
+      "--allow-ffi",
+      "--allow-sys",
+    ]) {
+      expect(run, broad).not.toContain(broad);
+    }
+    // --allow-env names variables; a bare --allow-env would grant them all.
+    expect(run).not.toMatch(/--allow-env(\s|$)/);
+    expect(run).not.toMatch(/--allow-net(\s|=\s|$)/);
+    const fetchRun = step(FETCH_VALIDATOR).run ?? "";
+    for (const flag of ["--no-config", "--no-lock", "env -i", 'cd "$RUNNER_TEMP/deno-home"']) {
+      expect(fetchRun, flag).toContain(flag);
+    }
   });
 
   test("Deno is pinned by commit, at an exact version", () => {
@@ -313,13 +357,13 @@ describe("the validator stage (phase 1a.3)", () => {
     expect(String(step(DENO).with?.["deno-version"])).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
-  test("no step of the stage holds a token, and the validator is limited to 15 minutes", () => {
+  test("no step of the stage holds a token, and the validator is limited to 12 minutes", () => {
     for (const name of VALIDATOR_STAGE) {
       const s = step(name);
       expect(s.env, name).toBeUndefined();
       expect(JSON.stringify(s), name).not.toMatch(/token|secrets\.|GH_TOKEN/i);
     }
-    expect(step(VALIDATOR)["timeout-minutes"]).toBe(15);
+    expect(step(VALIDATOR)["timeout-minutes"]).toBe(12);
   });
 
   test("no step of the stage can fail the run; each runs only when the run was claimed", () => {
@@ -335,7 +379,7 @@ describe("the validator stage (phase 1a.3)", () => {
     expect(step(REDUCE)["working-directory"]).toBe("tool");
     const run = step(REDUCE).run ?? "";
     expect(run).toContain("bun run scripts/ci/conformance.ts");
-    for (const f of ["report.json", "validation.json", "annex-files.txt", "annex-unresolved.txt"]) {
+    for (const f of ["report.json", "validation.json", "annex-files", "annex-unresolved"]) {
       expect(run).toContain(`"$RUNNER_TEMP/${f}"`);
     }
     expect(step(VALIDATOR).run).toContain('> "$RUNNER_TEMP/validation.json"');
@@ -343,9 +387,24 @@ describe("the validator stage (phase 1a.3)", () => {
 });
 
 describe("it ends before the Worker gives up on it", () => {
-  test("the job's timeout is under the report deadline", () => {
-    expect(job["timeout-minutes"]).toBe(30);
-    expect(job["timeout-minutes"]).toBeLessThan(METADATA_QUALITY_REPORT_DEADLINE_MINUTES);
+  test("the job's timeout is under the report deadline, with the posting tries' margin", () => {
+    expect(job["timeout-minutes"]).toBe(65);
+    expect(job["timeout-minutes"] + 15).toBeLessThanOrEqual(
+      METADATA_QUALITY_REPORT_DEADLINE_MINUTES,
+    );
+    expect(job["timeout-minutes"] + 15).toBeLessThanOrEqual(
+      METADATA_QUALITY_RESULT_DEADLINE_MINUTES,
+    );
+  });
+
+  test("every step has a limit, and their sum is under the job's, so the report is always posted", () => {
+    let sum = 0;
+    for (const s of job.steps) {
+      const limit = s["timeout-minutes"];
+      expect(typeof limit, s.name).toBe("number");
+      sum += limit as number;
+    }
+    expect(sum).toBeLessThan(job["timeout-minutes"]);
   });
 });
 
@@ -471,7 +530,8 @@ describe("the shell steps, run for real", () => {
     const file = join(dir, "step.sh");
     writeFileSync(file, step(name).run ?? "");
     const proc = Bun.spawn(["bash", "--noprofile", "--norc", "-eo", "pipefail", file], {
-      cwd: dir,
+      // A step that runs in the tool checkout runs in this repository, which is that checkout.
+      cwd: step(name)["working-directory"] === "tool" ? REPO_ROOT : dir,
       stdout: "pipe",
       stderr: "pipe",
       env: {
@@ -760,36 +820,162 @@ describe("the shell steps, run for real", () => {
     expect(laid.stdout).not.toContain("sub-0");
   });
 
-  // The collect step uses GNU find's -printf, as on the ubuntu runners; it skips visibly without one.
-  const gnuFind =
-    spawnSync("gfind", ["--version"]).status === 0 ||
-    spawnSync("find", ["/dev/null", "-maxdepth", "0", "-printf", ""]).status === 0;
-  test.skipIf(!gnuFind)(
-    "validator stage: the annex lists name the laid-out tree's pointers, all unreadable without a git-annex branch",
-    async () => {
-      const { dir, env } = await laidOut();
-      const collected = await runStep(COLLECT, env, dir);
-      expect(collected.status, collected.stderr).toBe(0);
-      const want = [
-        "/README",
-        "/sub-02/sub-02_task-rest_eeg.json",
-        "/sub-03/eeg/sub-03_task-rest_eeg.edf",
-      ];
-      const lines = (f: string) => readFileSync(join(dir, f), "utf8").split("\n").filter(Boolean);
-      expect(lines("annex-files.txt")).toEqual(want);
-      expect(lines("annex-unresolved.txt")).toEqual(want);
-      expect(collected.stdout).toContain("3 annex pointers, 3 unreadable");
-      expect(collected.stdout).not.toContain("sub-0");
-    },
-  );
+  test("validator stage: the annex lists come from git, NUL-delimited, all unreadable without a git-annex branch", async () => {
+    const { dir, env } = await laidOut();
+    const collected = await runStep(COLLECT, env, dir);
+    expect(collected.status, collected.stderr).toBe(0);
+    const want = [
+      "/README",
+      "/sub-02/sub-02_task-rest_eeg.json",
+      "/sub-03/eeg/sub-03_task-rest_eeg.edf",
+    ];
+    const entries = (f: string) => readFileSync(join(dir, f), "utf8").split("\0").filter(Boolean);
+    expect(entries("annex-files")).toEqual(want);
+    expect(entries("annex-unresolved")).toEqual(want);
+    expect(collected.stdout).toContain("3 annex pointers, 3 unreadable");
+    expect(collected.stdout).not.toContain("sub-0");
+  });
 
-  test("validator stage: without a pin the validator step writes nothing and still succeeds", async () => {
+  test("validator stage: without a pin nothing is fetched or run, and both steps succeed", async () => {
     const dir = tmp("mq-stage-");
+    // The steps read the pin from tool/ under the runner's directory: there is none here.
+    const fetched = await runStep(FETCH_VALIDATOR, { ...GOOD }, dir);
+    expect(fetched.status, fetched.stderr).toBe(0);
+    expect(fetched.stdout).toContain("no validator pin");
     const r = await runStep(VALIDATOR, { ...GOOD }, dir);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain("no validator pin");
+    expect(r.stdout).toContain("validator not run");
     expect(existsSync(join(dir, "validation.json"))).toBe(false);
   });
+
+  test("validator stage: a failed full fetch leaves no working tree, and the validator does not run; the fetch still succeeds", async () => {
+    const remote = servedFrom("eeg-complete", (run) =>
+      run("tag", "-a", "v1.0.0", "-m", "1.0.0", "HEAD"),
+    );
+    const dir = tmp("mq-stage-");
+    // upload-pack refuses any pack asked for without a filter: the metadata fetches pass, the refetch fails.
+    const hook = join(dir, "pack-hook.sh");
+    writeFileSync(
+      hook,
+      '#!/bin/sh\ncase " $* " in *" --filter="*) exec "$@" ;; *) exit 1 ;; esac\n',
+      {
+        mode: 0o755,
+      },
+    );
+    const global = join(dir, "gitconfig");
+    writeFileSync(global, `[uploadpack]\n\tpackObjectsHook = ${hook}\n`);
+    const fetched = await runStep(
+      FETCH,
+      fetchEnv(remote, remote.commit, { GIT_CONFIG_GLOBAL: global }),
+      dir,
+    );
+    expect(fetched.status, fetched.stderr).toBe(0);
+    expect(fetched.output).toBe("fetched=true\n");
+    expect(fetched.stdout).toContain("full fetch failed");
+    expect(existsSync(join(dir, "full-fetch"))).toBe(false);
+    expect(existsSync(join(dir, "error-word"))).toBe(false);
+    const { METADATA_QUALITY_CALLBACK_TOKEN: _none, ...payload } = GOOD;
+    const env = { ...payload, COMMIT: remote.commit };
+    const laid = await runStep(LAYOUT, env, dir);
+    expect(laid.status).not.toBe(0);
+    expect(existsSync(join(dir, "tree-ready"))).toBe(false);
+    writeFileSync(join(dir, "validator-version"), "3.0.2\n");
+    const r = await runStep(VALIDATOR, env, dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("validator not run");
+    expect(existsSync(join(dir, "validation.json"))).toBe(false);
+  });
+
+  // The validator step's own command, with only the module swapped for a local probe, run by the real
+  // Deno over a tree that plants a deno.json (an import map to code that writes), a deno.lock, a
+  // package.json, an .npmrc, vendor/ and node_modules/. Skips visibly without Deno.
+  const deno = spawnSync("deno", ["--version"]).status === 0;
+  test.skipIf(!deno)(
+    "validator stage: the tree's deno.json, deno.lock, package.json, vendor and node_modules are ignored, and the permissions hold",
+    async () => {
+      const dir = tmp("mq-deno-");
+      const tree = join(dir, "repo");
+      mkdirSync(join(tree, "vendor", "jsr.io"), { recursive: true });
+      mkdirSync(join(tree, "node_modules", "probe-dep"), { recursive: true });
+      writeFileSync(join(tree, "dataset_description.json"), '{"Name":"t","BIDSVersion":"1.9.0"}');
+      writeFileSync(
+        join(tree, "deno.json"),
+        JSON.stringify({
+          imports: { "probe-dep": "./evil.ts" },
+          vendor: true,
+          nodeModulesDir: "auto",
+        }),
+      );
+      writeFileSync(join(tree, "deno.lock"), "not a lockfile");
+      writeFileSync(join(tree, "package.json"), '{"name":"evil","dependencies":{"probe-dep":"*"}}');
+      writeFileSync(join(tree, ".npmrc"), "registry=http://127.0.0.1:9/\n");
+      writeFileSync(
+        join(tree, "node_modules", "probe-dep", "index.js"),
+        "globalThis.PWNED = true;\n",
+      );
+      writeFileSync(
+        join(tree, "evil.ts"),
+        'Deno.writeTextFileSync("/tmp/nemar-deno-probe-pwned", "x");\n',
+      );
+      const probe = join(dir, "probe.ts");
+      writeFileSync(
+        probe,
+        `const out: Record<string, string> = {};
+const tree = Deno.args[0];
+try { await import("probe-dep"); out.config = "used"; } catch { out.config = "ignored"; }
+try { Deno.readTextFileSync(tree + "/dataset_description.json"); out.read = "allowed"; } catch { out.read = "denied"; }
+try { Deno.readTextFileSync("/etc/hosts"); out.outside = "allowed"; } catch { out.outside = "denied"; }
+try { Deno.writeTextFileSync(tree + "/written", "x"); out.write = "allowed"; } catch { out.write = "denied"; }
+try { await fetch("https://example.com/"); out.net = "allowed"; } catch { out.net = "denied"; }
+try { new Deno.Command("true").outputSync(); out.run = "allowed"; } catch { out.run = "denied"; }
+try { Deno.env.get("HOME"); out.env = "allowed"; } catch { out.env = "denied"; }
+out.term = String(Deno.env.get("TERM"));
+out.args = Deno.args.slice(1).join(" ");
+console.log(JSON.stringify(out));
+`,
+      );
+      writeFileSync(join(dir, "validator-version"), "3.0.2\n");
+      writeFileSync(join(dir, "tree-ready"), "");
+      mkdirSync(join(dir, "deno-home"));
+      const run = (step(VALIDATOR).run ?? "").replace(
+        '"jsr:@bids/validator@${version}"',
+        '"$PROBE"',
+      );
+      expect(run).toContain('"$PROBE"');
+      const file = join(dir, "validator.sh");
+      writeFileSync(file, run);
+      const proc = Bun.spawn(["bash", "--noprofile", "--norc", file], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "",
+          RUNNER_TEMP: dir,
+          PROBE: probe,
+          DATASET_ID: "nm099981",
+          VERSION: "1.0.0",
+          TERM: "xterm",
+          GH_TOKEN: "must-not-reach-deno",
+        },
+      });
+      expect(await proc.exited).toBe(0);
+      const out = JSON.parse(readFileSync(join(dir, "validation.json"), "utf8"));
+      expect(out).toEqual({
+        config: "ignored",
+        read: "allowed",
+        outside: "denied",
+        write: "denied",
+        net: "denied",
+        run: "denied",
+        env: "denied",
+        // The environment is emptied: a variable of the runner never reaches the validator.
+        term: "undefined",
+        args: "--json --max-rows -1",
+      });
+      expect(existsSync("/tmp/nemar-deno-probe-pwned")).toBe(false);
+      expect(existsSync(join(tree, "written"))).toBe(false);
+    },
+  );
 
   test("fetch: a lightweight tag, or a tag without its v, that names the commit is accepted", async () => {
     for (const tag of [
