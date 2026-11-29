@@ -47,7 +47,6 @@ import {
   type AutoDenyResumeWhy,
   type AutoDenyState,
   CAPPED_STATES,
-  CONFIRMING_MODEL,
   DENIAL_MAIL_MAX_ATTEMPTS,
   DIGEST_STATES,
   type DenialMailState,

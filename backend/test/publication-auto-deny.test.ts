@@ -37,6 +37,7 @@ import {
 } from "../src/services/publication-auto-deny";
 import { sweepPublicationReviews } from "../src/services/publication-review";
 import { RECORD_OVERRIDE_SQL } from "../src/services/publication-review-gate";
+import { readReview, rowViewOf } from "../src/services/publication-review-rows";
 import type { Bindings } from "../src/types/bindings";
 import { realD1 } from "./helpers/d1";
 import { mainRefAnswer } from "./helpers/identifier-screen";
@@ -361,6 +362,7 @@ describe("on: a confirmed fail denies, as nemarAdmin, and says so", () => {
 
       const text = textOf(mails[0]?.html ?? "");
       expect(text).toContain("An automated agent reviewed this request and denied it");
+      expect(text).toContain("Two independent automated reviews found the following");
       expect(text).toContain(
         "The README is missing, or is a stub that does not describe the dataset.",
       );
@@ -704,6 +706,45 @@ describe("disagreement goes to the administrators", () => {
   }
 
   // Both runs are Opus 5.5 at medium: the row, not the report's shape, says which run it is.
+  // The retirement refuses NEW reports only: a stored Haiku first run and a stored Sonnet
+  // confirmation, made before 2026-11-29, still read back through the one read path (`rowViewOf`),
+  // so their cards, verdicts and denials stand.
+  test("a stored Haiku first run and a stored Sonnet confirmation still read back", async () => {
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: "nm000488", mailed: false });
+    const stored = (model: string, effort: string) =>
+      JSON.stringify({
+        ...reportBody({ model, effort }),
+      });
+    const firstId = seedPublicationReview(h.db, {
+      requestId,
+      datasetId: "nm000488",
+      state: "reported",
+      rawReport: stored("claude-haiku-5-5", "max"),
+      verdict: "fail",
+    });
+    // The seed helper writes a first run's row; one of another request is made the confirmation
+    // below (a request holds one first run per commit).
+    const other = seedScreenedRequest(h.db, { datasetId: "nm000489", mailed: false });
+    const confirmId = seedPublicationReview(h.db, {
+      requestId: other.requestId,
+      datasetId: "nm000489",
+      state: "reported",
+      rawReport: stored("claude-sonnet-5-5", "max"),
+      verdict: "fail",
+    });
+    h.db.run("UPDATE publication_reviews SET confirm_of = ? WHERE id = ?", [firstId, confirmId]);
+    for (const [id, model] of [
+      [firstId, "claude-haiku-5-5"],
+      [confirmId, "claude-sonnet-5-5"],
+    ] as const) {
+      const row = await readReview(realD1(h.db), id);
+      expect(row).not.toBeNull();
+      const view = rowViewOf(row as NonNullable<typeof row>, Date.now());
+      expect(view.kind).toBe("reported");
+      expect(view.kind === "reported" ? view.report?.model : null).toBe(model);
+    }
+  });
+
   test("a first run in the confirming run's exact shape is stored as a first run", async () => {
     await accounts();
     await withFakeResend(async () => {

@@ -1355,8 +1355,9 @@ export async function storePublicationReviewResult(
     outcomeToStore = { kind: "error", error: "report_invalid" };
   }
   // A first run answers on the review's model and a confirming run on the confirming model at its
-  // effort (ADR 0139, decision 1), and neither may stand in for the other: a report made on the
-  // wrong one is not the review this row is, so it is refused like any report about something else.
+  // effort (ADR 0139, decision 1; since 2026-11-29 the same call): a report on a retired model, or a
+  // confirming report in another shape, is not the review this row is, so it is refused like any
+  // report about something else.
   if (outcomeToStore.kind === "reported" && !reportFitsRow(outcomeToStore.report, row)) {
     console.warn(
       `[publication-review] review ${reviewId} (${datasetId}): report refused (model_mismatch)`,
