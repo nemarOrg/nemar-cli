@@ -178,6 +178,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "listPrReviews",
     "listUsers",
     "markMailTicketSpam",
+    "metadataQualitySweep",
     "neurobagelRegenerate",
     "neurobagelVerify",
     "publishVersionDoi",
@@ -384,6 +385,7 @@ const POST_SPLIT_ADDITIONS = [
   "signalDefaultsSweepReset", // #1194, CLI wrapper for the signal-defaults sweep reset
   "uploadTierOf", // #1251, ADR 0040: upload / browse / unknown from a listed row
   "zarrFidelitySweep", // #1068, epic #1181 phase 8: POST /admin/datasets/zarr-fidelity-sweep
+  "metadataQualitySweep", // epic #2524 phase 1a.2, ADR 0146: POST /admin/datasets/metadata-quality-sweep (dry run by default)
   "upstreamBackfill", // #1908, epic #1046 phase 2, ADR 0111: POST /admin/datasets/upstream-backfill
   "getLicenseLineage", // epic #2182 card D1, ADR 0139: GET /admin/datasets/:id/license-lineage
   "acknowledgeBatch", // epic #2182 card D3: POST /admin/publish/acknowledge-batch
