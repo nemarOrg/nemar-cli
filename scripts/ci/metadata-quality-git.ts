@@ -34,7 +34,7 @@ export const READER_INDEX_MAX_BYTES = 64 * 1024 * 1024;
 const MODES: ReadonlySet<string> = new Set(["100644", "100755", "120000", "160000"]);
 
 /** Run git over the repository with nothing of the dataset or the host able to change what it does. */
-function git(repoDir: string, args: readonly string[], input?: string): Buffer {
+export function git(repoDir: string, args: readonly string[], input?: string): Buffer {
   const res = spawnSync(
     "git",
     [

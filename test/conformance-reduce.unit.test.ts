@@ -11,6 +11,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   CONFORMANCE_CHECKER,
+  CONFORMANCE_DOCUMENT_MAX_BYTES,
   CONFORMANCE_MAX_ISSUES,
   CONFORMANCE_VALIDATOR_NAME,
   type ReduceInput,
@@ -20,6 +21,7 @@ import {
 } from "../shared/conformance/reduce";
 import bundle from "../shared/contract/neuroschema/dataset.bundle.json" with { type: "json" };
 import { checkConformance } from "../shared/contract/quality-checks";
+import { QUALITY_DOCUMENT_MAX_BYTES } from "../shared/contract/quality-records";
 import { SchemaSet, schemasReachableFrom } from "../shared/contract/schema-check";
 
 const ROOT = join(import.meta.dir, "fixtures", "conformance");
@@ -191,5 +193,34 @@ describe("the input digest", () => {
       await conformanceInputSha256({ ...base, validationText: `${base.validationText} ` }),
     ).not.toBe(a);
     expect(await conformanceInputSha256({ ...base, annexUnresolved: ["/x"] })).not.toBe(a);
+  });
+});
+
+describe("the stored record's byte cap", () => {
+  test("the reduction's cap is the stored record's", () => {
+    expect(CONFORMANCE_DOCUMENT_MAX_BYTES).toBe(QUALITY_DOCUMENT_MAX_BYTES);
+  });
+
+  test("600 codes of the longest shape are truncated further until the document fits, and stay valid", () => {
+    const issues = Array.from({ length: 600 }, (_, i) => ({
+      code: `C${String(i).padStart(4, "0")}${"X".repeat(91)}`,
+      subCode: `S${"y".repeat(95)}`,
+      severity: i < 5 ? "error" : "warning",
+      location: `/f-${i}`,
+    }));
+    const got = reduceValidatorOutput(
+      inputOf("pass", {
+        validationText: JSON.stringify({ issues: { issues }, summary: { schemaVersion: "1.2.7" } }),
+      }),
+    );
+    if (!got.ok) throw new Error(got.reason);
+    const bytes = new TextEncoder().encode(JSON.stringify(got.document)).length;
+    expect(bytes).toBeLessThanOrEqual(QUALITY_DOCUMENT_MAX_BYTES);
+    expect(got.document.issues.length).toBeLessThan(CONFORMANCE_MAX_ISSUES);
+    expect(got.document.issues.length + got.document.issues_truncated).toBe(600);
+    // The errors are listed first, so they are the last to go.
+    expect(got.document.issues.slice(0, 5).every((i) => i.severity === "error")).toBe(true);
+    expect(schemas.check(SCHEMA, got.document).valid).toBe(true);
+    expect(checkConformance(got.document)).toEqual([]);
   });
 });

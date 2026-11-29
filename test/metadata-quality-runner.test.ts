@@ -30,6 +30,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { annexLists, main as annexMain } from "../scripts/ci/conformance-annex";
 import { buildReport, main, parseArgs } from "../scripts/ci/metadata-quality";
 import {
   READER_INDEX_MAX_BYTES,
@@ -39,7 +40,8 @@ import {
   readTexts,
   readerFactsOf,
 } from "../scripts/ci/metadata-quality-git";
-import { parseQualityReport } from "../shared/contract/quality-records";
+import { listLines, listNul } from "../shared/conformance/reduce";
+import { QUALITY_DOCUMENT_MAX_BYTES, parseQualityReport } from "../shared/contract/quality-records";
 import { checkMetadata, inputSha256, requiredTexts } from "../shared/metadata-quality";
 import {
   FIXTURE_CLOCK,
@@ -380,10 +382,21 @@ describe("the conformance reducer script (phase 1a.3)", () => {
     return { dir, report };
   }
 
-  /** Run the script as the workflow does over a conformance fixture case's three files. */
-  function reduce(report: string, fixture: string | null) {
-    const at = (f: string) =>
-      fixture === null ? join(tmp("mq-none-"), f) : join(CONFORMANCE_FIXTURES, fixture, f);
+  /**
+   * Run the script as the workflow does over a conformance fixture case's three files, the annex lists
+   * rewritten NUL-delimited as the collect step writes them (the fixtures keep the deployed check's
+   * newline form). `missing` leaves out the named inputs, as a failed step would.
+   */
+  function reduce(report: string, fixture: string | null, missing: string[] = []) {
+    const none = tmp("mq-none-");
+    const at = (f: string) => {
+      if (fixture === null || missing.includes(f)) return join(none, f);
+      const src = join(CONFORMANCE_FIXTURES, fixture, f);
+      if (f === "validation.json") return src;
+      const nul = join(tmp("mq-nul-"), f);
+      writeFileSync(nul, listLines(readFileSync(src, "utf8")).join("\0"));
+      return nul;
+    };
     return spawnSync(
       "bun",
       [
@@ -492,5 +505,237 @@ describe("the conformance reducer script (phase 1a.3)", () => {
     });
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain("conformance: paths_required");
+  });
+});
+
+describe("the conformance stage's edges (review round 1)", () => {
+  const TOOL = "7".repeat(40);
+
+  function report(): string {
+    const { dir: repo, commit } = repoOf(fixtureFiles("eeg-complete"));
+    const out = join(tmp("mq-edge-"), "report.json");
+    const res = spawnSync(
+      "bun",
+      [
+        "run",
+        "scripts/ci/metadata-quality.ts",
+        "--repo-dir",
+        repo,
+        "--commit",
+        commit,
+        "--dataset",
+        "nm099981",
+        "--version",
+        "1.0.0",
+        "--tool-commit",
+        TOOL,
+        "--out",
+        out,
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: repo } },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    return out;
+  }
+
+  function run(reportPath: string, files: Record<string, string | null>) {
+    const dir = tmp("mq-edge-in-");
+    const path = (name: string) => {
+      const p = join(dir, name);
+      const text = files[name];
+      if (text !== null && text !== undefined) writeFileSync(p, text);
+      return p;
+    };
+    return spawnSync(
+      "bun",
+      [
+        "run",
+        "scripts/ci/conformance.ts",
+        "--report",
+        reportPath,
+        "--validation",
+        path("validation.json"),
+        "--annex-files",
+        path("annex-files"),
+        "--annex-unresolved",
+        path("annex-unresolved"),
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: tmpdir() } },
+    );
+  }
+
+  const SUMMARY = { schemaVersion: "1.2.7" };
+
+  test("a missing annex list is validator_failed, never a record that counts every annex error as real", () => {
+    const validation = JSON.stringify({
+      issues: { issues: [{ code: "JSON_INVALID", severity: "error", location: "/a.json" }] },
+      summary: SUMMARY,
+    });
+    for (const absent of ["annex-files", "annex-unresolved"]) {
+      const r = report();
+      const files: Record<string, string | null> = {
+        "validation.json": validation,
+        "annex-files": "/a.json",
+        "annex-unresolved": "/a.json",
+      };
+      files[absent] = null;
+      const res = run(r, files);
+      expect(res.status, res.stderr).toBe(0);
+      const out = JSON.parse(readFileSync(r, "utf8"));
+      expect(out.documents.conformance, absent).toBeUndefined();
+      expect(out.facts.metadataQuality.conformance_failure, absent).toBe("validator_failed");
+    }
+  });
+
+  test("600 codes of the longest shape still give a stored document under the 64 KiB cap, truncated", () => {
+    const issues = Array.from({ length: 600 }, (_, i) => ({
+      code: `C${String(i).padStart(4, "0")}${"X".repeat(91)}`,
+      subCode: `S${"y".repeat(95)}`,
+      severity: "warning",
+      location: `/f-${i}`,
+    }));
+    const r = report();
+    const res = run(r, {
+      "validation.json": JSON.stringify({ issues: { issues }, summary: SUMMARY }),
+      "annex-files": "",
+      "annex-unresolved": "",
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const out = JSON.parse(readFileSync(r, "utf8"));
+    expect(parseQualityReport(out).ok).toBe(true);
+    const doc = out.documents.conformance;
+    expect(new TextEncoder().encode(JSON.stringify(doc)).length).toBeLessThanOrEqual(
+      QUALITY_DOCUMENT_MAX_BYTES,
+    );
+    expect(doc.issues.length).toBeLessThan(512);
+    expect(doc.issues.length + doc.issues_truncated).toBe(600);
+    expect(doc.counts.warning).toBe(600);
+  });
+
+  /** A real repository with annexed symlinks, a symlink named with a newline, and a pointer look-alike. */
+  function annexRepo(): { dir: string; commit: string } {
+    const dir = tmp("mq-annex-");
+    git(dir, "init", "-q", "-b", "main");
+    const key = (n: string) => `SHA256E-s9--${n.repeat(64).slice(0, 64)}.edf`;
+    const link = (path: string, k: string) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      const depth = path.split("/").length - 1;
+      symlinkSync(`${"../".repeat(depth)}.git/annex/objects/aa/bb/${k}/${k}`, join(dir, path));
+    };
+    link("sub-01/eeg/a.edf", key("a"));
+    link("sub-01/eeg/b\nc.edf", key("b"));
+    mkdirSync(join(dir, "sub-01", "eeg"), { recursive: true });
+    // A regular tracked file whose CONTENT looks like an annex pointer: it stays a regular file.
+    writeFileSync(
+      join(dir, "sub-01", "eeg", "sub-01_events.tsv"),
+      "/annex/objects/SHA256E-s9--ccc.tsv\n",
+    );
+    // A symlink that is not into the annex.
+    symlinkSync("README", join(dir, "LINK"));
+    writeFileSync(join(dir, "README"), "readme\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "dataset");
+    const commit = git(dir, "rev-parse", "HEAD");
+    // The git-annex branch knows a's key only.
+    git(dir, "checkout", "-q", "--orphan", "git-annex");
+    git(dir, "rm", "-rq", "--cached", ".");
+    mkdirSync(join(dir, "123", "456"), { recursive: true });
+    writeFileSync(join(dir, "123", "456", `${key("a")}.log.rmet`), "x\n");
+    git(dir, "add", "123");
+    git(dir, "commit", "-q", "-m", "annex");
+    git(dir, "checkout", "-q", "-f", "main");
+    return { dir, commit };
+  }
+
+  test("annex lists come from git: symlinks into the annex only, a newline in a name kept, a look-alike regular file not annexed", () => {
+    const { dir, commit } = annexRepo();
+    expect(annexLists(dir, commit)).toEqual({
+      files: ["/sub-01/eeg/a.edf", "/sub-01/eeg/b\nc.edf"],
+      unresolved: ["/sub-01/eeg/b\nc.edf"],
+    });
+  });
+
+  test("the collect script writes them NUL-delimited, and the reducer reads them so: a look-alike's error stays real", () => {
+    const { dir, commit } = annexRepo();
+    const out = tmp("mq-annex-out-");
+    const logged: string[] = [];
+    const real = console.log;
+    console.log = (...a: unknown[]) => void logged.push(a.join(" "));
+    try {
+      expect(
+        annexMain([
+          "--repo-dir",
+          dir,
+          "--commit",
+          commit,
+          "--out-files",
+          join(out, "annex-files"),
+          "--out-unresolved",
+          join(out, "annex-unresolved"),
+        ]),
+      ).toBe(0);
+    } finally {
+      console.log = real;
+    }
+    expect(logged).toEqual(["conformance-annex: 2 annex pointers, 1 unreadable"]);
+    const files = readFileSync(join(out, "annex-files"), "utf8");
+    expect(listNul(files)).toEqual(["/sub-01/eeg/a.edf", "/sub-01/eeg/b\nc.edf"]);
+    const r = report();
+    const res = run(r, {
+      "validation.json": JSON.stringify({
+        issues: {
+          issues: [
+            // On the unreadable annexed file with a newline in its name: set apart.
+            {
+              code: "NIFTI_HEADER_UNREADABLE",
+              severity: "error",
+              location: "/sub-01/eeg/b\nc.edf",
+            },
+            // On the regular file that only looks like a pointer: real.
+            {
+              code: "TSV_COLUMN_MISSING",
+              severity: "error",
+              location: "/sub-01/eeg/sub-01_events.tsv",
+            },
+          ],
+        },
+        summary: SUMMARY,
+      }),
+      "annex-files": files,
+      "annex-unresolved": readFileSync(join(out, "annex-unresolved"), "utf8"),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const doc = JSON.parse(readFileSync(r, "utf8"));
+    expect(doc.documents.conformance.issues).toEqual([
+      { code: "TSV_COLUMN_MISSING", sub_code: null, severity: "error", count: 1 },
+    ]);
+    expect(doc.facts.conformance).toEqual({ skipped: { annex_unreadable: 1 } });
+  });
+
+  test("the collect script writes nothing when git cannot list the commit, and bad arguments exit 2", () => {
+    const out = tmp("mq-annex-out-");
+    const real = console.log;
+    const realErr = console.error;
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      expect(
+        annexMain([
+          "--repo-dir",
+          tmp("mq-empty-"),
+          "--commit",
+          "a".repeat(40),
+          "--out-files",
+          join(out, "f"),
+          "--out-unresolved",
+          join(out, "u"),
+        ]),
+      ).toBe(1);
+      expect(annexMain(["--repo-dir", "/r"])).toBe(2);
+    } finally {
+      console.log = real;
+      console.error = realErr;
+    }
+    expect(existsSync(join(out, "f"))).toBe(false);
   });
 });

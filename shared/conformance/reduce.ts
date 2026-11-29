@@ -85,10 +85,22 @@ export type ReduceResult =
   | { ok: true; document: ConformanceDocument; facts: ConformanceFacts }
   | { ok: false; reason: ConformanceFailure };
 
-/** The lines of an annex list file (empty lines dropped). */
+/** The lines of a newline-delimited annex list (the deployed check's fixtures; empty lines dropped). */
 export function listLines(text: string | null): string[] {
   return (text ?? "").split("\n").filter((l) => l.length > 0);
 }
+
+/** The entries of a NUL-delimited annex list (what the workflow's collect step writes). */
+export function listNul(text: string | null): string[] {
+  return (text ?? "").split("\0").filter((l) => l.length > 0);
+}
+
+/**
+ * The largest document the reduction returns, in UTF-8 bytes of its `JSON.stringify`: the stored
+ * record's cap (`QUALITY_DOCUMENT_MAX_BYTES` of shared/contract/quality-records.ts, which imports this
+ * module; a test holds the two equal). Past it, more issue entries are left out and counted as truncated.
+ */
+export const CONFORMANCE_DOCUMENT_MAX_BYTES = 65_536;
 
 /**
  * The digest of what the reduction read: the validator version, its output and the two annex lists. A
@@ -116,6 +128,8 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 const SEVERITY_ORDER = { error: 0, warning: 1 } as const;
+
+const encoder = new TextEncoder();
 
 /** Code-unit order, the same on every runtime (no locale). */
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -216,6 +230,16 @@ export function reduceValidatorOutput(input: ReduceInput): ReduceResult {
     issues: all.slice(0, CONFORMANCE_MAX_ISSUES),
     issues_truncated: Math.max(all.length - CONFORMANCE_MAX_ISSUES, 0),
   };
+  // Past the stored record's byte cap, leave out more entries (the last first: warnings before errors),
+  // each counted as truncated, so the document is stored rather than refused.
+  const bytes = (d: ConformanceDocument) => encoder.encode(JSON.stringify(d)).length;
+  while (bytes(document) > CONFORMANCE_DOCUMENT_MAX_BYTES && document.issues.length > 0) {
+    const over = bytes(document) - CONFORMANCE_DOCUMENT_MAX_BYTES;
+    // Each entry is at least ~60 bytes; drop enough at once to converge in a few rounds.
+    const drop = Math.max(1, Math.min(document.issues.length, Math.ceil(over / 400)));
+    document.issues = document.issues.slice(0, document.issues.length - drop);
+    document.issues_truncated += drop;
+  }
   // The reduction's own invariant (the issues add up to the counts); a breach is a bug, not a dataset.
   if (checkConformance(document).length > 0) return unexpected;
   return { ok: true, document, facts: { skipped: { annex_unreadable: skipped } } };
