@@ -15,6 +15,15 @@ earlier releases are described only by their generated notes.
 
 ## Unreleased
 
+### Added
+
+- **The administrator sees the confirming run's findings (owner request, 2026-11-28; ADR 0139).**
+  Many requests end `disagreed`: both runs answer fail, but the confirming run names no eligible code in common with the first, so a person decides, and until now only the first run's findings could be read.
+  The decision card's `auto_deny` of a first run with a confirming run now carries `confirm` (`review_id`, `state`, `verdict`, the four `questions`, `eligible_codes` as `eligibleCodesOf` finds them in its report, and `finding_codes`, every blocker and concern as `{code, question, document}` with no note) and, beside it, `first_verdict`, `first_eligible_codes` and `first_finding_codes`.
+  `nemar admin dataset publish show` prints one line under the automatic-denial line for each run (`first: fail · eligible changes_inconsistent(CHANGES)`, `confirming: fail · eligible readme_missing_or_stub(README) · also readme_mismatch(README)`), and `publish next` prints the same two lines for a `disagreed` request only.
+  `--json` is additive: the new fields are optional and appear only under `decision_card.auto_deny`, which only administrators read.
+  The agreement rule, the cap, the depositor's mail and the denial reasons are unchanged; the mail names the agreed codes alone.
+
 ### Changed
 
 - **A capped automatic denial no longer waits for a person (owner, 2026-11-28; ADR 0139 amendment).**
