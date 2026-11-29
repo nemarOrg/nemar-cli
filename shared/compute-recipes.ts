@@ -296,12 +296,18 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     engine: RECIPE_ENGINE,
     partition: "gpu-shared",
     nodes: 1,
+    // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147): five workers
+    // and the command's own process fit in 10 cores.
     cores: 10,
-    // The floor's memory: a runner job without it would run unbounded under Apptainer on a shared workstation.
-    // It is recipe-wide, so it is also what a BIDS job on Tapis asks `gpu-shared` for (`submitMemoryForQueue`),
-    // in place of the gpus x 94208 MB default; Tapis is parked (card S3c), and card SZ revises the value.
+    // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
+    // and what a claim checks against the registration. It holds K fits at once with a margin: five fits at once
+    // peaked at 8240 MiB of summed resident memory, and max(16384, ceil(1.5 * 8240 / 1024) * 1024) =
+    // max(16384, 13312) = 16384, the floor's value. It is recipe-wide, so it is also what a BIDS job on Tapis asks
+    // `gpu-shared` for (`submitMemoryForQueue`), in place of the gpus x 94208 MB default; Tapis is parked (card
+    // S3c), and card SZ revises the value from a staging job's measured memory.
     memoryMb: 16384,
-    // On a runner one GPU is a ceiling the runner may leave unused (the recipe's device is `auto`).
+    // On a runner one GPU is a ceiling the runner may leave unused (the recipe's device is `auto`). The K fits
+    // share that one GPU inside the job; a registration still counts whole GPUs (ADR 0147).
     gpus: 1,
     minutes: 720,
     // Zarr is registered after PX-11 (a store's declared electrode positions reach eegprep) and PZ (owner Q50 A,
