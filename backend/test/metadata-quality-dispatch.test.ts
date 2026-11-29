@@ -314,6 +314,30 @@ describe("the dispatch", () => {
     expect(stampsOf(db, ON).metadata_quality_queued_version).toBeUndefined();
   });
 
+  test("a queued version is cleared by a stamp at or above it, so the dataset no longer heads the catalog run", async () => {
+    seed(ON, {}, ["1.0.0", "1.1.0", "1.2.0"]);
+    seed(ON2);
+    db.run(
+      `UPDATE datasets SET sweep_stamps = json_object('metadata_quality_queued_version', '1.1.0')
+        WHERE dataset_id = ?`,
+      [ON],
+    );
+    const env = envFor(db);
+    // A stamp below the queued version leaves it queued.
+    expect(await dispatchMetadataQuality(env, ON, "1.0.0", "admin", { named: true })).toBe(
+      "dispatched",
+    );
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBe("1.1.0");
+    // A later version's stamp (what the catalog run dispatches: the latest) clears it.
+    stampAttempt(db, ON, "1.0.0", "a".repeat(40), { minutesAgo: 61 });
+    expect(await dispatchMetadataQuality(env, ON, "1.2.0", "catalog")).toBe("dispatched");
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBeUndefined();
+    // Its run ends unreported: ON is a candidate again, but no longer ahead of ON2, never attempted.
+    stampAttempt(db, ON, "1.2.0", "a".repeat(40), { minutesAgo: 61 });
+    const dry = await runMetadataQualitySweep(env, {});
+    expect(dry.candidates.map((c) => c.dataset_id)).toEqual([ON2, ON]);
+  });
+
   test("a version hook whose stamp loses a race to another version's run or to the cap is queued all the same", async () => {
     seed(ON, {}, ["1.0.0", "1.1.0"]);
     expect(

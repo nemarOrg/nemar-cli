@@ -245,6 +245,7 @@ This clarifies decisions 11 and 12 for the metadata axis; it changes neither.
   The triggers are a new version row, a Zarr conversion that brings the reader's facts for a commit already checked without them, and an administrator's catalog run, under a daily cap; there is no cron.
 - The backoff after failed attempts is per version: it holds back a retry of the version that failed, never the check of a newer one, and an attempt for another version starts the count again.
   A new version that meets another version's run in flight, or the daily cap, is queued on the dataset, and the catalog run takes queued datasets first; with no cron, the next catalog run is when it runs.
+  The queue is cleared by an attempt, or a stored record, of that version or a later one.
   An attempt that could not get the tag's commit (the tag is absent, or GitHub could not answer) is stamped with its word, so the catalog run moves past it.
 - The projection shows the selected record or nothing: when the selected record (the newest checker's of the latest version that has records) fails the schema or the item checks on read, the namespace is left out and the page bundle is marked degraded; an earlier version's record never stands in for it.
 

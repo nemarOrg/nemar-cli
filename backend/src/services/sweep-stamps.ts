@@ -263,7 +263,7 @@ export const METADATA_QUALITY_DAY_PATH = "$.metadata_quality_day";
 
 /**
  * A new version a version hook could not dispatch at once (another version's run in flight, or the daily
- * cap). The catalog run takes datasets with a queued version first; the stamp of an attempt for that
- * version clears it.
+ * cap). The catalog run takes datasets with a queued version first. Cleared by the stamp of an attempt
+ * for that version or a later one, and by a record of that version or a later one landing.
  */
 export const METADATA_QUALITY_QUEUED_VERSION_PATH = "$.metadata_quality_queued_version";

@@ -206,6 +206,25 @@ describe("the result", () => {
     expect(records()).toHaveLength(1);
   });
 
+  test("a record landing clears a queued version it is at or above, and keeps a later one", async () => {
+    const queue = (version: string) =>
+      db.run(
+        `UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.metadata_quality_queued_version', ?)
+          WHERE dataset_id = ?`,
+        [version, DS],
+      );
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });
+    queue("0.9.0");
+    expect((await result(await goodReport(DS, VERSION, COMMIT))).body.stored).toBe("stored");
+    expect(stampsOf(db, DS).metadata_quality_queued_version).toBeUndefined();
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true, nonce: "m".repeat(64) });
+    queue("1.1.0");
+    expect(
+      (await result(await goodReport(DS, VERSION, COMMIT, "eeg-placeholders"))).body.stored,
+    ).toBe("stored");
+    expect(stampsOf(db, DS).metadata_quality_queued_version).toBe("1.1.0");
+  });
+
   test("the same input after a new dispatch is a duplicate: no second row, the attempt closed", async () => {
     const report = await goodReport(DS, VERSION, COMMIT);
     stampAttempt(db, DS, VERSION, COMMIT, { claimed: true });

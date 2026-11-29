@@ -290,7 +290,7 @@ export function registerMetadataQualityRoutes(webhooks: WebhookRouter): void {
             facts: k.facts,
             computedAt: k.computedAt,
           }),
-          closeStoredStatement(c.env.DB, v.datasetId, v.attempt.nonce),
+          closeStoredStatement(c.env.DB, v.datasetId, v.attempt),
         ]);
         const stored = (inserted.meta.changes ?? 0) === 1 ? "stored" : "duplicate";
         console.log(`${route} ${v.datasetId}@${v.version}: ${stored}`);

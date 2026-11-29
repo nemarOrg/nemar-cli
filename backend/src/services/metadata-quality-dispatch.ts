@@ -42,6 +42,7 @@ import {
   triggerMetadataQualityRun,
 } from "./github/dispatch.js";
 import { QUALITY_DATASET_GATE_SQL } from "./quality-documents.js";
+import { compareVersions } from "./quality-records.js";
 import {
   METADATA_QUALITY_ATTEMPTED_AT_PATH,
   METADATA_QUALITY_ATTEMPT_COMMIT_PATH,
@@ -187,6 +188,7 @@ export const METADATA_QUALITY_ELIGIBILITY_SQL = `SELECT d.status, d.ezid_status,
                    WHERE dv.dataset_id = d.dataset_id AND dv.version = ?2) AS has_version,
           ${inFlightSql()} AS in_flight,
           ${stamp(METADATA_QUALITY_ATTEMPT_VERSION_PATH)} AS attempt_version,
+          ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH)} AS queued_version,
           ${backoffSql("?2")} AS backoff,
           ${othersTodaySql("d.dataset_id")} AS others_today
      FROM datasets d WHERE d.dataset_id = ?1`;
@@ -211,7 +213,8 @@ const NOTE_SQL = `UPDATE datasets
 /**
  * A new version that could not be dispatched now (another version's run in flight, or the daily cap):
  * it is recorded, and the catalog run takes datasets with a queued version first. Cleared by the stamp
- * of an attempt for that version. Bind: version, dataset id.
+ * of an attempt for that version or a later one, and by a record of that version or a later one landing.
+ * Bind: version, dataset id.
  */
 const QUEUE_SQL = `UPDATE datasets
       SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'),
@@ -220,11 +223,12 @@ const QUEUE_SQL = `UPDATE datasets
 
 /**
  * Stamp the attempt: a fresh nonce, the version and commit it is for, the time and the day; the claim
- * and the last error cleared, and a queued version cleared when this is it. The failures: a pending
- * attempt of the same version it replaces (unreported) is counted; an attempt for another version starts
- * the count again at 0. The one conditional write, re-checking the dataset, the run in flight and the
- * daily cap, so two concurrent dispatches stamp at most one attempt. Bind: ?1 nonce, ?2 version, ?3
- * commit, ?4 dataset id.
+ * and the last error cleared, and the queued version cleared when it is ?5 (the caller passes the queued
+ * version it read when this attempt's version is at or above it, else NULL, so a version queued after
+ * that read is kept). The failures: a pending attempt of the same version it replaces (unreported) is
+ * counted; an attempt for another version starts the count again at 0. The one conditional write,
+ * re-checking the dataset, the run in flight and the daily cap, so two concurrent dispatches stamp at
+ * most one attempt. Bind: ?1 nonce, ?2 version, ?3 commit, ?4 dataset id, ?5 queued version to clear.
  */
 export const METADATA_QUALITY_STAMP_SQL = `UPDATE datasets
       SET sweep_stamps = json_remove(
@@ -241,7 +245,7 @@ export const METADATA_QUALITY_STAMP_SQL = `UPDATE datasets
               '${METADATA_QUALITY_DAY_PATH}', date('now')),
             '${METADATA_QUALITY_CLAIMED_AT_PATH}',
             '${METADATA_QUALITY_ERROR_PATH}',
-            CASE WHEN ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH, "")} = ?2
+            CASE WHEN ?5 IS NOT NULL AND ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH, "")} = ?5
                  THEN '${METADATA_QUALITY_QUEUED_VERSION_PATH}' ELSE '$.metadata_quality_none' END)
     WHERE dataset_id = ?4
       AND status = 'active'
@@ -269,6 +273,7 @@ export const METADATA_QUALITY_ATTEMPT_SQL = `SELECT ${stamp(METADATA_QUALITY_NON
           ${stamp(METADATA_QUALITY_CLAIMED_AT_PATH)} AS claimed_at,
           COALESCE(${stamp(METADATA_QUALITY_CLAIMED_AT_PATH)}
             < datetime('now', '-${METADATA_QUALITY_RESULT_DEADLINE_MINUTES} minutes'), 0) AS late,
+          ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH)} AS queued_version,
           d.zarr_source_commit
      FROM datasets d
     WHERE d.dataset_id = ? AND ${stamp(METADATA_QUALITY_NONCE_PATH)} IS NOT NULL`;
@@ -283,14 +288,18 @@ const CLAIM_SQL = `UPDATE datasets
 
 /**
  * A result landed (a record stored, or its duplicate): the attempt is closed and the failures and the
- * last error are cleared. Compare-and-set on the nonce. Bind: dataset id, nonce.
+ * last error are cleared, and the queued version too when it is ?3 (the caller passes the queued version
+ * it read when the record's version is at or above it, else NULL). Compare-and-set on the nonce.
+ * Bind: ?1 dataset id, ?2 nonce, ?3 queued version to clear.
  */
 const CLOSE_STORED_SQL = `UPDATE datasets
       SET sweep_stamps = json_remove(sweep_stamps,
             '${METADATA_QUALITY_NONCE_PATH}',
             '${METADATA_QUALITY_ERROR_PATH}',
-            '${METADATA_QUALITY_FAILURES_PATH}')
-    WHERE dataset_id = ? AND ${stamp(METADATA_QUALITY_NONCE_PATH, "")} = ?`;
+            '${METADATA_QUALITY_FAILURES_PATH}',
+            CASE WHEN ?3 IS NOT NULL AND ${stamp(METADATA_QUALITY_QUEUED_VERSION_PATH, "")} = ?3
+                 THEN '${METADATA_QUALITY_QUEUED_VERSION_PATH}' ELSE '$.metadata_quality_none' END)
+    WHERE dataset_id = ?1 AND ${stamp(METADATA_QUALITY_NONCE_PATH, "")} = ?2`;
 
 /**
  * The run reported an error, or its report was refused: the word recorded, the failure counted, the
@@ -354,8 +363,17 @@ interface EligibilityRow {
   has_version: number;
   in_flight: number;
   attempt_version: string | null;
+  queued_version: string | null;
   backoff: number;
   others_today: number;
+}
+
+/**
+ * The queued version a check of `version` satisfies (`version` is at or above it), to be cleared; else
+ * null.
+ */
+function queuedSatisfiedBy(queued: string | null | undefined, version: string): string | null {
+  return typeof queued === "string" && compareVersions(version, queued) >= 0 ? queued : null;
 }
 
 /** A row that cannot be dispatched for what it is (not for what is going on with it). */
@@ -460,7 +478,7 @@ export async function dispatchMetadataQuality(
   const nonce = freshNonce();
   const stamped = await db
     .prepare(METADATA_QUALITY_STAMP_SQL)
-    .bind(nonce, version, tagged.commit, datasetId)
+    .bind(nonce, version, tagged.commit, datasetId, queuedSatisfiedBy(row.queued_version, version))
     .run();
   if ((stamped.meta.changes ?? 0) !== 1) {
     // Something changed between the read and the write: read again to say what.
@@ -681,6 +699,8 @@ export interface MetadataQualityAttempt {
   claimed: boolean;
   /** Claimed longer ago than {@link METADATA_QUALITY_RESULT_DEADLINE_MINUTES}. */
   late: boolean;
+  /** The version a version hook queued, if any (see `METADATA_QUALITY_QUEUED_VERSION_PATH`). */
+  queuedVersion: string | null;
   zarrSourceCommit: string | null;
 }
 
@@ -695,6 +715,7 @@ export async function pendingMetadataQualityAttempt(
     attempt_commit: unknown;
     claimed_at: unknown;
     late: number;
+    queued_version: unknown;
     zarr_source_commit: string | null;
   }>();
   if (
@@ -711,6 +732,7 @@ export async function pendingMetadataQualityAttempt(
     commit: row.attempt_commit,
     claimed: row.claimed_at !== null && row.claimed_at !== undefined,
     late: row.late === 1,
+    queuedVersion: typeof row.queued_version === "string" ? row.queued_version : null,
     zarrSourceCommit: row.zarr_source_commit,
   };
 }
@@ -727,13 +749,18 @@ export async function claimMetadataQualityRun(
   return attempt?.claimed ? "already_claimed" : "expired";
 }
 
-/** The close of an attempt whose record was stored (or was a duplicate), for the store's batch. */
+/**
+ * The close of an attempt whose record was stored (or was a duplicate), for the store's batch: a queued
+ * version the record's version is at or above is cleared with it.
+ */
 export function closeStoredStatement(
   db: D1Database,
   datasetId: string,
-  nonce: string,
+  attempt: Pick<MetadataQualityAttempt, "nonce" | "version" | "queuedVersion">,
 ): D1PreparedStatement {
-  return db.prepare(CLOSE_STORED_SQL).bind(datasetId, nonce);
+  return db
+    .prepare(CLOSE_STORED_SQL)
+    .bind(datasetId, attempt.nonce, queuedSatisfiedBy(attempt.queuedVersion, attempt.version));
 }
 
 /** Close an attempt that stored nothing, with its word; the failure is counted. */
