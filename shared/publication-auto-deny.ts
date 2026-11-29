@@ -502,6 +502,12 @@ export const CAPPED_STATES = [
  */
 export const AUTO_DENY_RESUME_BATCH = 10;
 
+/**
+ * The oldest a capped row may be and still be resumed, in hours since it was capped. An older row
+ * ends `expired`, so switching the mode back to `on` never denies requests capped long ago.
+ */
+export const AUTO_DENY_RESUME_MAX_HOURS = 72;
+
 /** The modes a `capped` row records it was capped in (migration 0167, `auto_deny_capped_mode`). */
 export const AUTO_DENY_CAPPED_MODES = ["shadow", "on"] as const;
 
@@ -518,11 +524,16 @@ export const AUTO_DENY_RESUME_WHY = [
   "review_changed",
   "rules_changed",
   "decided",
+  "head_moved",
+  "expired",
 ] as const;
 export type AutoDenyResumeWhy = (typeof AUTO_DENY_RESUME_WHY)[number];
 
 /** What each word says, finishing "When the limit had room, ...". A `Record`, so a word without one fails the build. */
 export const AUTO_DENY_RESUME_WHY_COPY: Record<AutoDenyResumeWhy, string> = {
+  head_moved:
+    "the dataset repository's main branch was no longer the reviewed commit, so the review is about content that has since changed",
+  expired: `the request had waited more than ${AUTO_DENY_RESUME_MAX_HOURS} hours, and a request that old is never denied automatically`,
   administrator_decided:
     "an administrator had recorded a decision over the review (an approval over its fail)",
   not_requested:

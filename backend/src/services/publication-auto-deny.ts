@@ -40,6 +40,7 @@ import { isOneOf } from "../../../shared/pr-review.js";
 import {
   AUTO_DENY_REASON_CODES,
   AUTO_DENY_RESUME_BATCH,
+  AUTO_DENY_RESUME_MAX_HOURS,
   type AutoDenyCode,
   type AutoDenyMode,
   type AutoDenyReasonCode,
@@ -82,7 +83,9 @@ import {
   sendAutoDenyDigestEmail,
 } from "./email.js";
 import { isNonProductionEnv } from "./environment.js";
+import { LOOKUP_ONCE } from "./github/contents.js";
 import { readStoredReport } from "./identifier-screen-stored.js";
+import { verifyScreenHead } from "./identifier-screen.js";
 import { denyPublicationRequest } from "./publication-deny.js";
 import { errorWords } from "./publication-review-log.js";
 import {
@@ -226,6 +229,8 @@ export type AfterStoreOutcome =
   | "confirm_not_started"
   /** A resumed claim found the row already denied by another tick: nothing was done here. */
   | "taken"
+  /** The resume could not read the repository's `main` (no credential, GitHub failed): nothing was decided. */
+  | "head_unverified"
   | AutoDenyState;
 
 /**
@@ -597,21 +602,28 @@ export async function resumeCappedDenials(
   if (most === 0) return result;
   const { results } = await db
     .prepare(
-      `SELECT ${ROW_COLUMNS} FROM publication_reviews
+      `SELECT ${ROW_COLUMNS}, (auto_deny_at < datetime('now', ?)) AS resume_expired
+         FROM publication_reviews
         WHERE confirm_of IS NULL AND auto_deny_state = 'capped' AND auto_deny_capped_mode = 'on'
         ORDER BY auto_deny_at, id LIMIT ?`,
     )
-    .bind(RESUME_SCAN_LIMIT)
+    .bind(`-${AUTO_DENY_RESUME_MAX_HOURS} hours`, RESUME_SCAN_LIMIT)
     .all<Record<string, unknown>>();
   for (const raw of results ?? []) {
     if (result.denied >= most) break;
     result.read++;
-    const outcome = await resumeOne(env, toRow(raw), cap);
+    const outcome = await resumeOne(env, toRow(raw), cap, Number(raw.resume_expired) === 1);
     if (outcome === "denied") result.denied++;
     else if (outcome === "not_eligible") result.ended++;
-    // The window filled (another denial took the place), the mode changed, or the service account
-    // is missing: nothing more this tick.
-    else if (outcome === "capped" || outcome === "off" || outcome === "no_service_account") break;
+    // The window filled (another denial took the place), the mode changed, the service account is
+    // missing, or GitHub could not be read: nothing more this tick (a failed read denies nothing).
+    else if (
+      outcome === "capped" ||
+      outcome === "off" ||
+      outcome === "no_service_account" ||
+      outcome === "head_unverified"
+    )
+      break;
   }
   return result;
 }
@@ -630,6 +642,7 @@ async function resumeOne(
   env: Bindings,
   first: PublicationReviewRow,
   cap: number,
+  expired: boolean,
 ): Promise<AfterStoreOutcome> {
   const db = env.DB;
   const confirm = toRowOrNull(
@@ -645,6 +658,18 @@ async function resumeOne(
   // An administrator recorded a decision over this review (an approval over its fail, whose
   // dispatch may have failed and left the request waiting): it wins, and nothing denies.
   if (first.overrideBy !== null || first.overrideAt !== null) return end("administrator_decided");
+  // An identifier-screen acknowledgment recorded after the row was capped is an administrator's
+  // act on the request too.
+  const acked = await db
+    .prepare(
+      `SELECT 1 AS found FROM publication_requests
+        WHERE id = ? AND identifier_screen_ack_at IS NOT NULL AND identifier_screen_ack_at > ?`,
+    )
+    .bind(first.requestId, first.autoDenyAt)
+    .first<{ found: number }>();
+  if (acked !== null) return end("administrator_decided");
+  // Capped too long ago: never resumed, so switching the mode back to `on` denies no old request.
+  if (expired) return end("expired");
   if (
     confirm === null ||
     confirm.state !== "reported" ||
@@ -669,11 +694,44 @@ async function resumeOne(
   if (!agreement.agrees || !stored.every((c) => agreement.codes.includes(c))) {
     return end("rules_changed");
   }
+  // The repository's `main` must still be the reviewed commit (the approval gate's own read,
+  // `verifyScreenHead`, once, with no sleep): a moved head ends the wait, and a read that fails
+  // decides nothing and denies nothing, so the next tick tries again.
+  const head = await resumeHeadCheck(env, first);
+  if (head === "moved") return end("head_moved");
+  if (head === "unverified") return "head_unverified";
   // Read again at the moment of acting: only exactly `on` denies.
   if (autoDenyMode(env) !== "on") return "off";
   const under = new Set(stored.map(reasonOfCode));
   const reasons = AUTO_DENY_REASON_CODES.filter((r) => under.has(r));
   return denyAutomatically(env, first, confirm, stored, reasons, cap, "capped");
+}
+
+/**
+ * Whether the dataset repository's `main` is still the commit the request's identifier screen read
+ * (which the re-check has just found to be the reviewed commit): `current`, `moved`, or `unverified`
+ * when the stored screen names no commit, no GitHub credential is available or the read failed.
+ */
+async function resumeHeadCheck(
+  env: Bindings,
+  first: PublicationReviewRow,
+): Promise<"current" | "moved" | "unverified"> {
+  const row = await env.DB.prepare(
+    `SELECT identifier_screen_status, identifier_screen_report, identifier_screen_ack_at,
+            identifier_screen_ack_by
+       FROM publication_requests WHERE id = ?`,
+  )
+    .bind(first.requestId)
+    .first<{
+      identifier_screen_status: string | null;
+      identifier_screen_report: string | null;
+      identifier_screen_ack_at: string | null;
+      identifier_screen_ack_by: number | null;
+    }>();
+  if (!row) return "unverified";
+  const outcome = await verifyScreenHead(env, first.datasetId, row, undefined, LOOKUP_ONCE);
+  if (outcome.ok) return "current";
+  return outcome.refusal.gate === "stale" ? "moved" : "unverified";
 }
 
 // ---------------------------------------------------------------------------------------------

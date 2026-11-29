@@ -1224,7 +1224,9 @@ function autoDenyOf(
 ): DecisionCard["auto_deny"] {
   if (state === null || state === "none") return null;
   if (!(AUTO_DENY_STATES as readonly string[]).includes(state)) return null;
-  const codes = autoDenyCodesOf(rawCodes) ?? [];
+  // A row the resume ended `not_eligible` keeps the agreed codes in its column, but no mail was or
+  // will be sent, so the card names no mail reason for it.
+  const codes = state === "not_eligible" ? [] : (autoDenyCodesOf(rawCodes) ?? []);
   return {
     state,
     line: autoDenyStateStatement(state as AutoDenyState, {
