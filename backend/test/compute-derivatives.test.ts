@@ -686,7 +686,7 @@ describe("a finished Zarr job becomes a stored derivative", () => {
         version: "v1.0.0",
         recipe: "nemar-floor",
         recipe_version: "1.0.0-b2",
-        engine: "eegprep@0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3",
+        engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
         input: "zarr",
         profile: "serving",
         input_digest: row.input_digest,

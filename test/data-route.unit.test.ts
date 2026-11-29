@@ -941,8 +941,8 @@ describe("buildDatasetMetadata", () => {
       latestManifest: null,
       githubOrg: "nemarDatasets",
     });
-    // neuroschema 0.6.1 (#2411): 0.6.0 (ADR 0137, epic #2324) with the sensor vectors at eegprep 871bc7f8.
-    expect(out.schema_version).toBe("0.6.1");
+    // neuroschema 0.6.2: 0.6.0 (ADR 0137, epic #2324) with the sensor vectors at eegprep 4df5bbe8 (#2547).
+    expect(out.schema_version).toBe("0.6.2");
     expect(out.doc_type).toBe("dataset");
     expect(out.dataset_id).toBe("nm099999");
     expect(out.source).toBe("nemar");

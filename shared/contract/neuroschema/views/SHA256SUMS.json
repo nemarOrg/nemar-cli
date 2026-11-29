@@ -3,8 +3,8 @@
   "description": "The neuroschema view files vendored beside dataset.bundle.json, byte for byte: each copy's path under views/, its path in the neuroschema repository at source_commit, its size and its SHA-256.",
   "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
   "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-  "neuroschema_version": "0.6.1",
-  "source_commit": "86f28d186ade3bad5250e112812f79a5133f9f36",
+  "neuroschema_version": "0.6.2",
+  "source_commit": "e14a548c98a85846b2d412c714aa4a4e1bf6a9d0",
   "files": [
     {
       "path": "examples/dataquality-record-nemar-ica.json",
@@ -214,7 +214,7 @@
       "path": "vectors/sensor-field.v1.json",
       "source": "views/vectors/sensor-field.v1.json",
       "size": 2338575,
-      "sha256": "9ebe1663c957172871a2491a09bace2d9908434231989c1d362ef49222255c6c"
+      "sha256": "bf54bb927578eec972b69dbd638ed2d83fde489bd45058d6fdb9a68fe20ce7cc"
     },
     {
       "path": "vectors/sensor-labels.v1.json",
@@ -226,7 +226,7 @@
       "path": "vectors/sensor-layout.v1.json",
       "source": "views/vectors/sensor-layout.v1.json",
       "size": 273484,
-      "sha256": "8dc97434e60b9ba3b177bb06d8a2af88a0fbc47e4f739e5531480d26040eed79"
+      "sha256": "f31189ff4017e859b95c069d84d0e65a2e47132a4aea806874c41bdbdbe52bd0"
     },
     {
       "path": "vectors/view-digest.v1.json",

@@ -1584,10 +1584,10 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
 });
 
 describe("neuroschema dataset schema", () => {
-  test("pins the v0.6.1 envelope + required identity fields", () => {
-    expect(NEUROSCHEMA_VERSION).toBe("0.6.1");
+  test("pins the v0.6.2 envelope + required identity fields", () => {
+    expect(NEUROSCHEMA_VERSION).toBe("0.6.2");
     const ds = {
-      schema_version: "0.6.1",
+      schema_version: "0.6.2",
       doc_type: "dataset",
       dataset_id: "nm000108",
       name: "Test",
@@ -1599,7 +1599,7 @@ describe("neuroschema dataset schema", () => {
 
   test("rejects a wrong schema_version or empty modality", () => {
     const base = {
-      schema_version: "0.6.1",
+      schema_version: "0.6.2",
       doc_type: "dataset",
       dataset_id: "nm000108",
       name: "T",

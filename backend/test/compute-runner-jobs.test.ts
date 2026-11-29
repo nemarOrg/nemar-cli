@@ -377,7 +377,7 @@ describe("the recipe registry", () => {
     expect(r).toMatchObject({
       name: "nemar-floor",
       version: "1.0.0-b2",
-      engine: "eegprep@0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3",
+      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
       partition: "shared",
       nodes: 1,
       cores: 4,
@@ -880,7 +880,7 @@ describe("a runner job through the admin route", () => {
       state: "dispatched",
       job_id: job.id,
       recipe: "nemar-floor",
-      engine: "eegprep@0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3",
+      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
       input: "zarr",
     });
     expect(fx.tapis.log).toEqual([]);

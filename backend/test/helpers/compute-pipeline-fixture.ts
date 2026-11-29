@@ -133,7 +133,7 @@ export function recipeRecord(over: Record<string, unknown> = {}): string {
     extensions: {
       nemar: {
         recipe: { id: "nemar-floor", version: "1.0.0-b2" },
-        engine: { package: "eegprep", version: "0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3" },
+        engine: { package: "eegprep", version: "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4" },
         counts: { discovered: 2, succeeded: 2, failed: 0, skipped: 0 },
         ...over,
       },
