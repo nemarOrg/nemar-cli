@@ -435,3 +435,17 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
 - **An acknowledgment is an administrator's act.** An identifier-screen acknowledgment recorded after the row was capped ends it as `administrator_decided`.
 - A request the resume did not deny names no mail reason on the decision card or in `publish show`: nothing was mailed.
 - Migration 0168 replaces `auto_deny_resume_why` with the same column under a wider CHECK (0167 shipped and is not edited), keeping every value.
+
+## Amendment 2026-11-29 (owner): both runs are Opus 5.5 at medium
+
+- **Decision 1's confirming run is the review's own call.**
+  The first run is Opus 5.5 at `medium` (it was Haiku 5.5 at `max` since 2026-11-27), and the confirming run is the same Opus 5.5 at `medium` (it was `claude-sonnet-5-5` at `max`): a second, independent run over the same input digest, not a second model.
+  On the 2026-11-29 queue the two different models mostly disagreed on how serious the same finding was (Sonnet filed the CHANGES inconsistency Haiku called a blocker as a concern and passed the question), not on what the documents say; the owner chose one model for both runs.
+  The confirmation still requires both runs to fail a question themselves and to share an eligible code; it now checks a run's consistency, not a second model's independence, and the cap and the switch bound it as before.
+- **Haiku 5.5 and Sonnet 5.5 are retired.**
+  A new report on either is refused at the store (`reportFitsRow`, `report_invalid`); a stored report on either still reads back (`STORED_REVIEW_MODELS` for a first run, `STORED_CONFIRMING_MODELS` for a confirming run), so the decisions made on them stand.
+- **What a report is follows from its row.**
+  With one call shape for both runs, the store no longer refuses a first run in the confirming run's shape; the callback's nonce binds a report to its row, and the row says which run it is.
+  A first run on the confirming model is confirmed (the "a model cannot confirm itself" refusal is removed).
+- The depositor's mail says "Two independent automated reviews found the following", not "on two different models".
+- The owner re-reviews the whole queue on the new model after the release; denials already sent stand, and a depositor resubmits.
