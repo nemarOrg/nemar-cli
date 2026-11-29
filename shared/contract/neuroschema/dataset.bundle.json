@@ -3,8 +3,8 @@
     "source": "https://github.com/nemarOrg/neuroschema",
     "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
     "note": "Do not hand-edit; regenerate from the neuroschema repo.",
-    "neuroschema_version": "0.6.1",
-    "source_commit": "86f28d186ade3bad5250e112812f79a5133f9f36"
+    "neuroschema_version": "0.6.2",
+    "source_commit": "b008a69150bec0bccf20c31dd5105ee471f9663d"
   },
   "root": "nsc:/core/dataset.schema.json",
   "roots": {

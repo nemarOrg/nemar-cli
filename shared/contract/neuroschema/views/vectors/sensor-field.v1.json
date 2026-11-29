@@ -5,7 +5,7 @@
   "reference": {
     "implementation": "eegprep",
     "repository": "https://github.com/sccn/eegprep",
-    "commit": "871bc7f8a03b6d925330c598e8dcd18b835614d3",
+    "commit": "4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
     "numpy": "2.5.5",
     "scipy": "1.18.1"
   },
