@@ -239,12 +239,13 @@ describe("the order: claim first, the credential spent before tool code runs", (
     );
   });
 
-  test("the fetch step reads GH_TOKEN once, into the header, and unsets it before any other command", () => {
+  test("the fetch step reads GH_TOKEN into the header and an unexported variable, then unsets it before any other command", () => {
     const lines = (step(FETCH).run ?? "").split("\n").map((l) => l.trim());
     const read = lines.findIndex((l) => l.includes('"$GH_TOKEN"'));
     const unset = lines.indexOf("unset GH_TOKEN");
     expect(lines[read]).toContain("env -u GH_TOKEN base64");
-    expect(unset).toBe(read + 2);
+    expect(lines[read + 1]).toBe('bearer="$GH_TOKEN"');
+    expect(unset).toBe(read + 3);
     expect(lines.slice(unset + 1).join("\n")).not.toContain("GH_TOKEN");
     expect(lines.findIndex((l) => l.startsWith("git "))).toBeGreaterThan(unset);
   });
@@ -350,7 +351,11 @@ describe("the fetch step's selection is the checker's file kinds", () => {
     expect(run).toContain("trap revoke EXIT");
     expect(run).toContain("-X DELETE");
     expect(run).toContain('"${GITHUB_API_URL:-https://api.github.com}/installation/token"');
-    expect(run).toMatch(/printf 'header = "Authorization: Basic %s"\\n' "\$auth" \| curl -sS -K -/);
+    expect(run).toMatch(
+      /printf 'header = "Authorization: Bearer %s"\\n' "\$bearer" \| curl -sS -K -/,
+    );
+    // The token kept for the revoke is a shell variable, never exported to a command's environment.
+    expect(run).not.toMatch(/export\s+bearer|declare\s+-x\s+bearer/);
   });
 
   test("it holds no callback token: its error word goes to a file the failure report posts", () => {
@@ -609,7 +614,6 @@ describe("the shell steps, run for real", () => {
   }
 
   const TOKEN = "ghs_read_only_for_the_test";
-  const AUTH = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
   /** The fetch step's environment as production gives it: the dataset token, and NO callback token. */
   function fetchEnv(remote: { dir: string }, commit: string, over: Record<string, string> = {}) {
     const { METADATA_QUALITY_CALLBACK_TOKEN: _none, ...payload } = GOOD;
@@ -637,7 +641,7 @@ describe("the shell steps, run for real", () => {
       expect(r.output).toBe("fetched=true\n");
       // The token was revoked as the step ended, with the header it used.
       expect(seen.map((x) => [x.method, x.path, x.authorization])).toEqual([
-        ["DELETE", "/installation/token", `Basic ${AUTH}`],
+        ["DELETE", "/installation/token", `Bearer ${TOKEN}`],
       ]);
       const repo = join(dir, "repo");
       expect(readdirSync(repo)).toEqual([".git"]);

@@ -28,10 +28,11 @@
 #
 # WHAT EACH STEP CAN HOLD. The GitHub App's private key is used by exactly one step, which mints a
 # read-only token (contents: read) for ONE dataset repository. That token is passed to the fetch step and
-# to no other, as GH_TOKEN; the step reads it into an authorization header, unsets it before any other
-# command starts, and gives the header to each git command that needs it through that command's own
-# environment, never through the repository's configuration and never on a command line, and revokes the
-# token when it ends (curl reads the header from standard input). The callback token is in the
+# to no other, as GH_TOKEN; the step reads it into an authorization header (and a shell variable it never
+# exports, for the revoke), unsets it before any other command starts, and gives the header to each git
+# command that needs it through that command's own environment, never through the repository's
+# configuration and never on a command line, and revokes the token as a Bearer credential when it ends
+# (curl reads that header from standard input). The callback token is in the
 # environment of the steps that post to the Worker only: the fetch step has none, so it leaves its error
 # word in a file and the failure report posts it. The checker step has neither token. The job has no
 # OIDC token (`id-token` is not granted) and no credential that can write to GitHub.
@@ -225,17 +226,20 @@ jobs:
             printf '%s\n' "$1" > "$RUNNER_TEMP/error-word"
             exit 1
           }
-          # The token is read once, here, to make the header, and is gone from this step's environment
-          # before any other command starts: not even the encoder is given it.
+          # The token is read once, here, to make the git header and to keep for the revoke in a shell
+          # variable that is never exported, and is gone from this step's environment before any other
+          # command starts: not even the encoder is given it.
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | env -u GH_TOKEN base64 -w0)"
+          bearer="$GH_TOKEN"
           echo "::add-mask::$auth"
           unset GH_TOKEN
           # The dataset token is revoked when this step ends, however it ends: no later step needs it.
-          # curl reads the header from its standard input (printf is a shell builtin), so it is on no
-          # command line. A revoke that fails is logged and the step goes on: the token expires within
-          # the hour, and the mint action's own post step tries again (and only warns when it is gone).
+          # GitHub documents DELETE /installation/token with the token as a Bearer credential. curl reads
+          # the header from its standard input (printf is a shell builtin), so it is on no command line.
+          # A revoke that fails is logged and the step goes on: the token expires within the hour, and
+          # the mint action's own post step tries again (and only warns when it is gone).
           revoke() {
-            code=$(printf 'header = "Authorization: Basic %s"\n' "$auth" | curl -sS -K - -o /dev/null \
+            code=$(printf 'header = "Authorization: Bearer %s"\n' "$bearer" | curl -sS -K - -o /dev/null \
               -w '%{http_code}' --max-time 15 -X DELETE -H 'Accept: application/vnd.github+json' \
               "${GITHUB_API_URL:-https://api.github.com}/installation/token" 2> /dev/null) || code=000
             echo "dataset token revoke: HTTP $code"
