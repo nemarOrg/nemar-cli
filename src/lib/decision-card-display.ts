@@ -306,7 +306,9 @@ export function decisionCardLines(card: unknown): string[] {
   if (isRecord(card.auto_deny)) {
     out.push(`  Automatic denial: ${plain(card.auto_deny.line)}`);
     // The reasons the two runs agreed on: what the depositor's mail says, or would say in shadow mode.
-    const codes = Array.isArray(card.auto_deny.codes) ? card.auto_deny.codes : [];
+    // A request that was not denied (`not_eligible`) is mailed nothing, so it names no mail reason.
+    const mailed = card.auto_deny.state !== "not_eligible";
+    const codes = mailed && Array.isArray(card.auto_deny.codes) ? card.auto_deny.codes : [];
     const reasons = Array.isArray(card.auto_deny.reasons) ? card.auto_deny.reasons : [];
     codes.forEach((code, i) => {
       const reason = plain(reasons[i]);

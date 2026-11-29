@@ -198,6 +198,20 @@ describe("the decision card in show", () => {
     ]);
   });
 
+  test("a request the resume did not deny names no mail reason: nothing was mailed", () => {
+    const card = fixtureCard() as unknown as { auto_deny: Record<string, unknown> };
+    card.auto_deny = {
+      state: "not_eligible",
+      line: "Not denied automatically: a confirming run agreed and the request waited for the automatic-denial limit, but when the limit had room the dataset repository's main branch was no longer the reviewed commit.",
+      // Even a card that still carried the codes prints no mail reason for it.
+      codes: ["readme_missing_or_stub"],
+      reasons: ["The README is missing, or is a stub that does not describe the dataset."],
+    };
+    const lines = decisionCardLines(card);
+    expect(lines.at(-1)).toStartWith("  Automatic denial: Not denied automatically:");
+    expect(lines.some((l) => l.includes("Mail reason"))).toBe(false);
+  });
+
   test("a recommendation is printed on its own line, apart from the questions", () => {
     // ADR 0139, amendment of 2026-11-28: an incomplete ethics statement is not a fail.
     const card = fixtureCard() as unknown as { recommendations: unknown };
