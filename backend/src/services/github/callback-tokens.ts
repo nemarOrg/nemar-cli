@@ -556,6 +556,87 @@ export async function verifyPublicationReviewCallbackToken(
 }
 
 // ============================================================================
+// Metadata-quality callback HMAC tokens (ADR 0146, epic #2524 phase 1a.2)
+// ============================================================================
+//
+// The `run-metadata-quality` workflow claims its run at /webhooks/metadata-quality-claim and posts
+// its report to /webhooks/metadata-quality-result with one token. Signed with the same secret as
+// every other callback (PRESCREEN_CALLBACK_SECRET) and DOMAIN-SEPARATED the same way: the message
+// begins with a tag line no other kind's message can begin with (`publication-review`, `pr-review`,
+// `identifier-screen`, `identifier-sweep`, `identifier-repull`, `repull-dispatch` and
+// `approval-dispatch` all differ from it, and a pre-screen or manifest message begins with a dataset
+// id, which is never the tag), so a token minted for any other callback cannot answer for a metadata
+// check, and a metadata-check token cannot answer for them.
+//
+// The token binds the dataset, the version, the commit of the version's tag that the dispatch read
+// (ADR 0143) and the attempt's nonce, all from the dataset row's stamps (`$.metadata_quality_*`,
+// services/sweep-stamps.ts). Single use is enforced by the row (the nonce is cleared when a result
+// is stored and replaced by the next dispatch), not by the HMAC. It grants nothing beyond posting that
+// one run's claim and report, and joins no revocation list.
+//
+// The message is five lines, so no field may carry a line break; the signer refuses such a field and
+// the verifier answers false for it.
+
+/** The first line of every metadata-quality message. Never shared with another token kind. */
+export const METADATA_QUALITY_TOKEN_DOMAIN = "metadata-quality";
+
+export interface MetadataQualityCallbackPayload {
+  datasetId: string;
+  version: string;
+  commit: string;
+  nonce: string;
+}
+
+function metadataQualityHasLineBreak(payload: MetadataQualityCallbackPayload): boolean {
+  return [payload.datasetId, payload.version, payload.commit, payload.nonce].some((field) =>
+    /[\r\n]/.test(field),
+  );
+}
+
+/** Canonical, domain-tagged payload encoding, pinned so signer and verifier agree. */
+function encodeMetadataQualityCallbackPayload(payload: MetadataQualityCallbackPayload): string {
+  return `${METADATA_QUALITY_TOKEN_DOMAIN}\n${payload.datasetId}\n${payload.version}\n${payload.commit}\n${payload.nonce}`;
+}
+
+/** Sign a metadata-quality callback payload with HMAC-SHA256 (hex digest). */
+export async function signMetadataQualityCallbackToken(
+  payload: MetadataQualityCallbackPayload,
+  secret: string,
+): Promise<string> {
+  if (!secret) {
+    throw new Error("signMetadataQualityCallbackToken: secret is required");
+  }
+  if (metadataQualityHasLineBreak(payload)) {
+    throw new Error("signMetadataQualityCallbackToken: a field holds a line break");
+  }
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(encodeMetadataQualityCallbackPayload(payload)),
+  );
+  return toHex(signature);
+}
+
+/** Verify a metadata-quality callback token (constant-time). */
+export async function verifyMetadataQualityCallbackToken(
+  token: string,
+  payload: MetadataQualityCallbackPayload,
+  secret: string,
+): Promise<boolean> {
+  if (!token || !secret || metadataQualityHasLineBreak(payload)) return false;
+  const expected = await signMetadataQualityCallbackToken(payload, secret);
+  return timingSafeEqual(token, expected);
+}
+
+// ============================================================================
 // Approval-dispatch HMAC tokens (ADR 0105, decisions 1 to 3)
 // ============================================================================
 //
