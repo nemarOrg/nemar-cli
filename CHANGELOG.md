@@ -20,7 +20,7 @@ earlier releases are described only by their generated notes.
 - **The recipe registry's engine follows the eegprep pin of nemar-process #123 (FX3; owner, 2026-11-28).**
   `nemar-floor` and `nemar-ica` now declare `eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4` (the commit of sccn/eegprep#832, the ASR reconstruction fix) in place of `...+871bc7f8a03b6d925330c598e8dcd18b835614d3`; both recipe versions stay `1.0.0-b2`, as nemar-process left them. A runner or Tapis record from an image that still carries the old engine holds as `tuple_mismatch` until the image `COMPUTE_RUNTIME_IMAGE` names is repinned to the nemar-process build with the new pin.
 - **neuroschema 0.6.2 is vendored (`NEUROSCHEMA_VERSION` 0.6.2).**
-  0.6.1's schemas with the sensor-field and sensor-layout vectors regenerated at eegprep `4df5bbe8` (nemarOrg/neuroschema#51), so the vectors' reference commit stays the recipes' engine; every number in the vectors is unchanged, and the served `metadata.json` says 0.6.2. The vendored commit is the pull request's head; it moves to the `v0.6.2` merge commit when that release is tagged.
+  0.6.1's schemas with the sensor-field and sensor-layout vectors regenerated at eegprep `4df5bbe8` (nemarOrg/neuroschema#51), so the vectors' reference commit stays the recipes' engine; every number in the vectors is unchanged, and the served `metadata.json` says 0.6.2.
 
 ## 0.10.62 - 2026-11-28
 

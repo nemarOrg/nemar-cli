@@ -493,9 +493,9 @@ describe("neuroschema 0.6.0: views and the vendored view files", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const VIEWS_DIR = join(VENDOR_DIR, "views");
   // neuroschema 0.6.2: 0.6.0's schemas with the sensor vectors regenerated at the recipes' eegprep
-  // commit, 4df5bbe8 (nemarOrg/neuroschema#51, #2547; 0.6.1, nemarOrg/neuroschema#40, did the same
+  // commit, 4df5bbe8 (tag v0.6.2, nemarOrg/neuroschema#51, #2547; 0.6.1, nemarOrg/neuroschema#40, did the same
   // at 871bc7f8 for #2411).
-  const RELEASE_COMMIT = "b008a69150bec0bccf20c31dd5105ee471f9663d";
+  const RELEASE_COMMIT = "e14a548c98a85846b2d412c714aa4a4e1bf6a9d0";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
     _provenance: { neuroschema_version: string; source_commit: string };
     schemas: { $id: string }[];

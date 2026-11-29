@@ -4,7 +4,7 @@
     "generated_by": "shared/contract/neuroschema/build-vendor.mjs",
     "note": "Do not hand-edit; regenerate from the neuroschema repo.",
     "neuroschema_version": "0.6.2",
-    "source_commit": "b008a69150bec0bccf20c31dd5105ee471f9663d"
+    "source_commit": "e14a548c98a85846b2d412c714aa4a4e1bf6a9d0"
   },
   "root": "nsc:/core/dataset.schema.json",
   "roots": {
