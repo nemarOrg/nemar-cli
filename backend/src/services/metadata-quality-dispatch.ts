@@ -428,15 +428,21 @@ export async function dispatchMetadataQuality(
     await db.prepare(QUEUE_SQL).bind(version, datasetId).run();
     console.log(`${LOG} ${trigger} ${datasetId}@${version}: ${word}, queued for the catalog run`);
   };
-  if (row.in_flight === 1) {
-    if (trigger === "hook:version" && row.attempt_version !== version) await queue("in_flight");
-    return "in_flight";
-  }
-  if (row.backoff === 1 && !named) return "backoff";
-  if (row.others_today >= METADATA_QUALITY_DAILY_CAP) {
+  // Another version's run in flight, or the cap, stops a dispatch; a version hook's version is then
+  // queued. The same rule after the first read and after a stamp that matched no row.
+  const inFlight = async (r: EligibilityRow) => {
+    if (r.in_flight !== 1) return false;
+    if (trigger === "hook:version" && r.attempt_version !== version) await queue("in_flight");
+    return true;
+  };
+  const capped = async (r: EligibilityRow) => {
+    if (r.others_today < METADATA_QUALITY_DAILY_CAP) return false;
     if (trigger === "hook:version") await queue("cap_reached");
-    return "cap_reached";
-  }
+    return true;
+  };
+  if (await inFlight(row)) return "in_flight";
+  if (row.backoff === 1 && !named) return "backoff";
+  if (await capped(row)) return "cap_reached";
 
   const secret = env.PRESCREEN_CALLBACK_SECRET;
   if (!secret) return "dispatch_unconfigured";
@@ -460,8 +466,8 @@ export async function dispatchMetadataQuality(
     // Something changed between the read and the write: read again to say what.
     const now = await read();
     if (now === null || ineligible(now)) return "not_eligible";
-    if (now.in_flight === 1) return "in_flight";
-    if (now.others_today >= METADATA_QUALITY_DAILY_CAP) return "cap_reached";
+    if (await inFlight(now)) return "in_flight";
+    if (await capped(now)) return "cap_reached";
     return "not_stamped";
   }
 

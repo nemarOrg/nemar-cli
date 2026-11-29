@@ -314,6 +314,38 @@ describe("the dispatch", () => {
     expect(stampsOf(db, ON).metadata_quality_queued_version).toBeUndefined();
   });
 
+  test("a version hook whose stamp loses a race to another version's run or to the cap is queued all the same", async () => {
+    seed(ON, {}, ["1.0.0", "1.1.0"]);
+    expect(
+      await dispatchMetadataQuality(
+        racing(() => stampAttempt(db, ON, "1.0.0", "a".repeat(40))),
+        ON,
+        "1.1.0",
+        "hook:version",
+      ),
+    ).toBe("in_flight");
+    expect(stampsOf(db, ON).metadata_quality_queued_version).toBe("1.1.0");
+    seed(ON2);
+    expect(
+      await dispatchMetadataQuality(
+        racing(() => {
+          for (let i = 0; i < METADATA_QUALITY_DAILY_CAP; i++) {
+            db.run(
+              `INSERT OR IGNORE INTO datasets (dataset_id, name, owner_user_id, sweep_stamps)
+               VALUES (?, 'x', -1, json_object('metadata_quality_day', date('now')))`,
+              [`xx0${String(10000 + i).padStart(5, "0")}`],
+            );
+          }
+        }),
+        ON2,
+        V,
+        "hook:version",
+      ),
+    ).toBe("cap_reached");
+    expect(stampsOf(db, ON2).metadata_quality_queued_version).toBe(V);
+    expect(gh.dispatches()).toEqual([]);
+  });
+
   test("a new version that meets the daily cap is queued too; the catalog run picks it up later", async () => {
     seed(ON);
     for (let i = 0; i < METADATA_QUALITY_DAILY_CAP; i++) {
