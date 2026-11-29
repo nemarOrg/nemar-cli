@@ -233,6 +233,16 @@ Subject-level rollups of signal quality stay off public pages until a small-cell
 - Once metadata completeness ships, EEGDash is asked to read NEMAR's axis documents or to label its percentage as its own catalog completeness.
 - No attainment, badge, percentile or reference snapshot is built by this ADR.
 
+## Amendment 2026-11-28: how the metadata check is run (epic #2524 phase 1a.2)
+
+This clarifies decisions 11 and 12 for the metadata axis; it changes neither.
+
+- The checker runs in a central `nemarDatasets/.github` workflow (`run-metadata-quality`, authored in nemar-cli `.github/dataset-workflows/`), checked out of nemar-cli `main` and never from a ref the dispatch names, over the commit of the version's tag (ADR 0143), read as git data with nothing from the dataset executed.
+  The Worker dispatches it with a one-shot callback token and stores what its result route accepts, append-only, in `dataset_quality_records`.
+- The record carries, beside the closed `metadataQuality` document, the checker's facts the 0.7.0 schema has no member for (the recording tally, the reader it relied on, the legacy profile), counts and booleans only; they are not projected.
+- Dispatch is gated by `METADATA_QUALITY_DISPATCH`, the owner's dark switch: absent from `backend/wrangler-sccn.toml` (a test refuses it there), set only after the workflow is deployed, and first exercised on `nm099999` alone.
+  The triggers are a new version row, a Zarr conversion that brings the reader's facts for a commit already checked without them, and an administrator's catalog run, under a daily cap; there is no cron.
+
 ## Alternatives considered
 
 - **One score or completeness percentage:** hides which fact is missing, rewards the cheapest fix, and is undefined for unsupported modalities and mirrors.
