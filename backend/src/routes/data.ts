@@ -1914,10 +1914,14 @@ async function metadataJsonHandler(
     }
     // The quality records (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2): the selected
     // `metadataQuality` document, behind the same gate and the same anonymous rule, in its own guard
-    // so a failed read leaves it out and the rest of the document stands. The page bundle serves the
-    // same read (`readQualityExtensions`).
+    // so a failed read leaves it out and the rest of the document stands. A selected record that fails
+    // its check is left out too, never replaced by an older one. The page bundle serves the same read
+    // (`readQualityExtensions`).
     try {
-      Object.assign(payload.extensions, await readQualityExtensions(env.DB, datasetId));
+      Object.assign(
+        payload.extensions,
+        (await readQualityExtensions(env.DB, datasetId)).extensions,
+      );
     } catch (err) {
       console.warn(
         `[data] metadata.json: quality records unavailable dataset=${datasetId} class=${err instanceof Error ? err.name : typeof err}`,

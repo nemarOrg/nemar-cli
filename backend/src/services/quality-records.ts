@@ -202,24 +202,36 @@ export interface QualityExtensions {
   conformance?: unknown;
 }
 
+/** What the projection read: the namespaces to serve, and whether a selected record failed its check. */
+export interface QualityRead {
+  extensions: QualityExtensions;
+  /**
+   * A selected record failed the schema or the item checks on read: its namespace is left out, and
+   * NOTHING older stands in for it (the page would show an earlier version's facts as the current one's).
+   * The page bundle reports it as `quality_degraded`, so it is not cached.
+   */
+  degraded: boolean;
+}
+
 /**
  * The quality namespaces of a dataset document, as `/<id>/metadata.json` and the page bundle both serve
  * them: for each projected namespace, the selected record's document, checked against the vendored
- * schema and the item checks; a stored document that fails is left out with a fixed-word log line. Two
- * reads: the record keys and the versions in one batch, then only the selected documents, so a dataset
- * with many records never reads more than one document per namespace. The caller gates the dataset first
- * (public, and never a concealed deposit); the statements gate it again. A failed read throws.
+ * schema and the item checks. A selected document that fails is left out with a fixed-word log line and
+ * makes the read `degraded`; the selection never falls back to an earlier record. Two reads: the record
+ * keys and the versions in one batch, then only the selected documents, so a dataset with many records
+ * never reads more than one document per namespace. The caller gates the dataset first (public, and
+ * never a concealed deposit); the statements gate it again. A failed read throws.
  */
 export async function readQualityExtensions(
   db: D1Database,
   datasetId: string,
-): Promise<QualityExtensions> {
+): Promise<QualityRead> {
   const [keys, versions] = await db.batch([
     db.prepare(QUALITY_RECORD_KEYS_SQL).bind(datasetId),
     db.prepare(QUALITY_VERSIONS_SQL).bind(datasetId),
   ]);
   const rows = (keys.results ?? []) as (QualityRecordKey & { namespace: QualityNamespace })[];
-  if (rows.length === 0) return {};
+  if (rows.length === 0) return { extensions: {}, degraded: false };
   const order = ((versions.results ?? []) as { version: string }[]).map((v) => v.version);
   const chosen: number[] = [];
   for (const namespace of PROJECTED_QUALITY_NAMESPACES) {
@@ -229,12 +241,13 @@ export async function readQualityExtensions(
     );
     if (pick !== null) chosen.push(pick.id);
   }
-  if (chosen.length === 0) return {};
+  if (chosen.length === 0) return { extensions: {}, degraded: false };
   const docs = await db
     .prepare(documentsSql(chosen.length))
     .bind(datasetId, ...chosen)
     .all<{ id: number; namespace: QualityNamespace; document: string }>();
   const out: QualityExtensions = {};
+  let degraded = false;
   for (const row of docs.results ?? []) {
     let document: unknown;
     try {
@@ -246,10 +259,11 @@ export async function readQualityExtensions(
       console.warn(
         `${LOG} quality_record_invalid dataset=${datasetId} namespace=${row.namespace} id=${row.id}`,
       );
+      degraded = true;
       continue;
     }
     if (row.namespace === "metadataQuality") out.metadataQuality = document;
     else if (row.namespace === "conformance") out.conformance = document;
   }
-  return out;
+  return { extensions: out, degraded };
 }

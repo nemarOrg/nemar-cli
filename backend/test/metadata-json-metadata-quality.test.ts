@@ -10,7 +10,8 @@
  *    validate against the vendored neuroschema;
  *  - the record of the latest version wins, else the newest earlier version's; a newer checker's wins;
  *  - private (404), anonymous, withdrawn, tombstoned and never-published datasets show none;
- *  - a stored document that fails the schema or the item checks is left out and the rest stands;
+ *  - a selected document that fails the schema or the item checks is left out, the rest stands, the
+ *    bundle is `quality_degraded`, and no earlier version's record stands in for it;
  *  - a failed read leaves the namespace out of `metadata.json` and sets `quality_degraded`, so the
  *    bundle is not `complete` and is not cached;
  *  - no `stale` member is ever added.
@@ -224,6 +225,40 @@ describe("what fails on read", () => {
       },
     });
     expect(await quality("on099982")).toBeUndefined();
+  });
+
+  test("a selected record that fails its check marks the bundle degraded, so the gap is not cached", async () => {
+    console.warn = () => {};
+    seedDataset(db, ID);
+    seedVersion(db, ID, "1.0.0");
+    await store(ID, "1.0.0", {
+      change: (doc) => {
+        doc.provenance.input_sha256 = undefined;
+      },
+    });
+    const b = await bundle(ID);
+    expect(b.status).toBe(200);
+    expect(b.data?.extensions.metadataQuality).toBeUndefined();
+    expect(b.qualityDegraded).toBe(true);
+    expect(b.complete).toBe(false);
+    expect(b.cacheControl).toContain("no-store");
+  });
+
+  test("an invalid record of the latest version is never replaced by an earlier version's valid one", async () => {
+    console.warn = () => {};
+    seedDataset(db, ID);
+    seedVersion(db, ID, "1.0.0", "2026-02-01 00:00:00");
+    seedVersion(db, ID, "1.1.0", "2026-03-01 00:00:00");
+    await store(ID, "1.0.0");
+    await store(ID, "1.1.0", {
+      change: (doc) => {
+        doc.provenance.computed_at = "yesterday";
+      },
+    });
+    expect(await quality(ID)).toBeUndefined();
+    const b = await bundle(ID);
+    expect(b.data?.extensions.metadataQuality).toBeUndefined();
+    expect(b.qualityDegraded).toBe(true);
   });
 
   test("a failed read leaves it out of metadata.json and sets quality_degraded on the bundle", async () => {

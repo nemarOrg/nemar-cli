@@ -79,9 +79,10 @@ export interface PageBundle {
    */
   pipeline_degraded: boolean;
   /**
-   * True when the quality records (`extensions.metadataQuality`, ADR 0146 decision 11) could not be read:
-   * the metadata is served without them, and the bundle is not `complete`, so it is never cached without
-   * them. The rest of the metadata stands.
+   * True when the quality records (`extensions.metadataQuality`, ADR 0146 decision 11) could not be read,
+   * or the selected record failed its check on read: the metadata is served without the namespace (never
+   * with an older record in its place), and the bundle is not `complete`, so it is never cached without
+   * it. The rest of the metadata stands.
    */
   quality_degraded: boolean;
   summary: PageBundleComponent<unknown>;
@@ -321,7 +322,11 @@ async function loadEnrichedMetadata(
     // `/<id>/metadata.json` serves, in a guard of their own: a failed read leaves them out and flags
     // them missing, so the bundle is not `complete` and is never cached without them.
     try {
-      Object.assign(metadata.extensions, await readQualityExtensions(env.DB, datasetId));
+      const quality = await readQualityExtensions(env.DB, datasetId);
+      Object.assign(metadata.extensions, quality.extensions);
+      // A selected record that failed its check is left out, never replaced by an older one, and the
+      // bundle is not `complete`, so the gap is not cached.
+      qualityDegraded = quality.degraded;
     } catch (err) {
       qualityDegraded = true;
       console.error(
