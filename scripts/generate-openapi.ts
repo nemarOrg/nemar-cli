@@ -84,6 +84,7 @@ import {
   datasetListEnvelopeSchema,
   datasetSearchEnvelopeSchema,
 } from "../shared/contract/dataset.js";
+import { MetadataArchiveAnswerSchema } from "../shared/contract/quality-archive.js";
 import { strictVersionTagSchema } from "../shared/contract/version.js";
 import { FACETS, type FacetDefinition, type FacetValueKind } from "../shared/facets.js";
 import {
@@ -95,7 +96,7 @@ extendZodWithOpenApi(z);
 
 /** Fixed literal -- see the module doc's `info.version` note above. Bump
  *  when the documented contract's shape changes, not on a package release. */
-const OPENAPI_DOCUMENT_VERSION = "1.0.0";
+const OPENAPI_DOCUMENT_VERSION = "1.1.0";
 
 /**
  * One query-string parameter schema per facet in `shared/facets.ts`, keyed
@@ -398,6 +399,42 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
   });
 
+  const MetadataArchiveAnswer = registry.register(
+    "MetadataArchiveAnswer",
+    MetadataArchiveAnswerSchema.openapi({
+      description:
+        "GET /datasets/quality/metadata response: the archive-wide metadata tally, counts only.",
+    }),
+  );
+
+  registry.registerPath({
+    method: "get",
+    path: "/datasets/quality/metadata",
+    summary: "Archive-wide metadata completeness tally (counts per item, no score)",
+    description:
+      "Over the newest metadata record of each public dataset: how many datasets fall in each " +
+      "bucket of every metadata element (the buckets add up to datasets_public), the legacy " +
+      "eeg-bids-metadata-stats-2024 profile's true and null counts, the BIDS validator's passing " +
+      "and failing counts, and the checker, item-set and validator version spreads. No query " +
+      "parameters; the response is identical for every caller and carries no percentage, rank " +
+      "or score.",
+    tags: ["Datasets"],
+    responses: {
+      200: {
+        description: "The tally.",
+        content: { "application/json": { schema: MetadataArchiveAnswer } },
+      },
+      400: {
+        description: "A query parameter was sent; the route takes none.",
+        content: { "application/json": { schema: ErrorResponse } },
+      },
+      503: {
+        description: "The records could not be read; retry after the Retry-After seconds.",
+        content: { "application/json": { schema: ErrorResponse } },
+      },
+    },
+  });
+
   registry.registerPath({
     method: "get",
     path: "/datasets/{id}",
@@ -440,7 +477,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
       description:
         "Public read surface of api.nemar.org's dataset catalog, generated from the shared " +
         "wire contract (shared/contract/) rather than hand-written (issue #937). Covers the " +
-        "catalog list, detail, search, and facet-vocabulary endpoints only -- write routes, " +
+        "catalog list, detail, search, facet-vocabulary and metadata-tally endpoints only -- write routes, " +
         "auth, admin, and sandbox endpoints are not documented here.",
     },
     servers: [

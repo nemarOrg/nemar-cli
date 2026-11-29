@@ -13,7 +13,8 @@
  * live schemas and asserts it deep-equals this file.
  *
  * Covers the public catalog READ surface only (GET /datasets, GET
- * /datasets/{id}, GET /datasets/search, GET /datasets/facets) -- see
+ * /datasets/{id}, GET /datasets/search, GET /datasets/facets, GET
+ * /datasets/quality/metadata) -- see
  * scripts/generate-openapi.ts for what is and is not documented and why.
  */
 

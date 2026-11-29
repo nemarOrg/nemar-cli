@@ -155,6 +155,8 @@ describe("shared/openapi.json: public catalog route coverage", () => {
     "/": "/datasets",
     "/search": "/datasets/search",
     "/facets": "/datasets/facets",
+    // Epic #2524 phase 1a.3: the archive-wide metadata tally, a public catalog read.
+    "/quality/metadata": "/datasets/quality/metadata",
     "/:id": "/datasets/{id}",
   };
 
@@ -214,7 +216,7 @@ describe("shared/openapi.json: public catalog route coverage", () => {
     for (const openApiPath of Object.values(DOCUMENTED_GET_ROUTES)) {
       expect(doc.paths?.[openApiPath]?.get, `missing GET ${openApiPath}`).toBeTruthy();
     }
-    // And nothing else: exactly the four routes, no accidental extras.
+    // And nothing else: exactly the documented routes, no accidental extras.
     expect(Object.keys(doc.paths ?? {}).sort()).toEqual(
       Object.values(DOCUMENTED_GET_ROUTES).sort(),
     );

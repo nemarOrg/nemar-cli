@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "NEMAR API",
-    "version": "1.0.0",
-    "description": "Public read surface of api.nemar.org's dataset catalog, generated from the shared wire contract (shared/contract/) rather than hand-written (issue #937). Covers the catalog list, detail, search, and facet-vocabulary endpoints only -- write routes, auth, admin, and sandbox endpoints are not documented here."
+    "version": "1.1.0",
+    "description": "Public read surface of api.nemar.org's dataset catalog, generated from the shared wire contract (shared/contract/) rather than hand-written (issue #937). Covers the catalog list, detail, search, facet-vocabulary and metadata-tally endpoints only -- write routes, auth, admin, and sandbox endpoints are not documented here."
   },
   "servers": [
     {
@@ -1403,6 +1403,186 @@
           }
         },
         "description": "GET /datasets/facets response envelope: the declared facet vocabulary with counts."
+      },
+      "MetadataArchiveAnswer": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "nemar.metadata-quality-archive.v1"
+            ]
+          },
+          "datasets_public": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "datasets_counted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checker_versions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "item_set_versions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "all": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "some": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "none": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "placeholder_only": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "not_applicable": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "not_supported": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "not_computable": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "unknown": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "withheld": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "not_processed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "failed": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "all",
+                "some",
+                "none",
+                "placeholder_only",
+                "not_applicable",
+                "not_supported",
+                "not_computable",
+                "unknown",
+                "withheld",
+                "not_processed",
+                "failed"
+              ]
+            }
+          },
+          "profiles": {
+            "type": "object",
+            "properties": {
+              "eeg-bids-metadata-stats-2024": {
+                "type": "object",
+                "properties": {
+                  "datasets": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "true_counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "null_counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "required": [
+                  "datasets",
+                  "true_counts",
+                  "null_counts"
+                ]
+              }
+            },
+            "required": [
+              "eeg-bids-metadata-stats-2024"
+            ]
+          },
+          "conformance": {
+            "type": "object",
+            "properties": {
+              "datasets_counted": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "passing": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failing": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "validator_versions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "datasets_counted",
+              "passing",
+              "failing",
+              "failed",
+              "validator_versions"
+            ]
+          }
+        },
+        "required": [
+          "format",
+          "datasets_public",
+          "datasets_counted",
+          "checker_versions",
+          "item_set_versions",
+          "items",
+          "profiles",
+          "conformance"
+        ],
+        "description": "GET /datasets/quality/metadata response: the archive-wide metadata tally, counts only."
       }
     },
     "parameters": {}
@@ -2339,6 +2519,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DatasetFacetsEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/datasets/quality/metadata": {
+      "get": {
+        "summary": "Archive-wide metadata completeness tally (counts per item, no score)",
+        "description": "Over the newest metadata record of each public dataset: how many datasets fall in each bucket of every metadata element (the buckets add up to datasets_public), the legacy eeg-bids-metadata-stats-2024 profile's true and null counts, the BIDS validator's passing and failing counts, and the checker, item-set and validator version spreads. No query parameters; the response is identical for every caller and carries no percentage, rank or score.",
+        "tags": [
+          "Datasets"
+        ],
+        "responses": {
+          "200": {
+            "description": "The tally.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataArchiveAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter was sent; the route takes none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The records could not be read; retry after the Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
