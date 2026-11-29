@@ -30,7 +30,10 @@ import {
   signIdentifierSweepCallbackToken,
   signPublicationReviewCallbackToken,
 } from "../src/services/github/callback-tokens";
-import { METADATA_QUALITY_RESULT_DEADLINE_MINUTES } from "../src/services/metadata-quality-dispatch";
+import {
+  METADATA_QUALITY_REPORT_DEADLINE_MINUTES,
+  METADATA_QUALITY_RESULT_DEADLINE_MINUTES,
+} from "../src/services/metadata-quality-dispatch";
 import { freshDb } from "./helpers/d1";
 import {
   CALLBACK_SECRET,
@@ -266,7 +269,9 @@ describe("the claim", () => {
   });
 
   test("is refused past the deadline, and the attempt is left for the next dispatch", async () => {
-    stampAttempt(db, DS, VERSION, COMMIT, { minutesAgo: 61 });
+    stampAttempt(db, DS, VERSION, COMMIT, {
+      minutesAgo: METADATA_QUALITY_REPORT_DEADLINE_MINUTES + 1,
+    });
     expect(await claim()).toEqual({
       status: 409,
       body: { ok: false, claimed: false, reason: "expired" },
@@ -535,13 +540,14 @@ describe("the result", () => {
 
   test("result_late: a result posted past the deadline after its claim is refused, and stores nothing", async () => {
     const report = await goodReport(DS, VERSION, COMMIT);
-    // The deadline is the job's 30-minute timeout plus 30 minutes for its posting tries.
-    expect(METADATA_QUALITY_RESULT_DEADLINE_MINUTES).toBe(60);
-    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true, claimedMinutesAgo: 59 });
+    // The deadline is the job's 65-minute timeout plus 15 minutes for its posting tries.
+    expect(METADATA_QUALITY_RESULT_DEADLINE_MINUTES).toBe(80);
+    const D = METADATA_QUALITY_RESULT_DEADLINE_MINUTES;
+    stampAttempt(db, DS, VERSION, COMMIT, { claimed: true, claimedMinutesAgo: D - 1 });
     expect((await result(report)).body.stored).toBe("stored");
     stampAttempt(db, DS, VERSION, COMMIT, {
       claimed: true,
-      claimedMinutesAgo: 61,
+      claimedMinutesAgo: D + 1,
       nonce: "m".repeat(64),
     });
     const late = await result(await goodReport(DS, VERSION, COMMIT, "eeg-placeholders"));
@@ -551,7 +557,7 @@ describe("the result", () => {
     // An error word posted late is refused the same way.
     stampAttempt(db, DS, VERSION, COMMIT, {
       claimed: true,
-      claimedMinutesAgo: 61,
+      claimedMinutesAgo: D + 1,
       nonce: "k".repeat(64),
     });
     const lateError = await result({
