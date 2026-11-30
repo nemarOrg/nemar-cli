@@ -1511,7 +1511,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
     return r.jobId;
   }
 
-  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 16384 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
+  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 13312 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
     const e = { ...env, COMPUTE_RUNTIME_IMAGE: CUDA_REF };
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
     expect(poolOfRecipe(ica)).toBe("gpu");
@@ -1524,7 +1524,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
       memory_mb: number;
     })[];
     expect(jobs.map((j) => [j.id, j.memory_mb, j.image.digest])).toEqual([
-      [jobId, 16384, CUDA_DIGEST],
+      [jobId, 13312, CUDA_DIGEST],
     ]);
     const decoded = decodeLaunchSpecEnv((jobs[0] as Claimed).launch_spec_env);
     if (!decoded.ok) throw new Error(`no specification: ${decoded.reason}`);

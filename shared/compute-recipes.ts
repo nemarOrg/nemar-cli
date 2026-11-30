@@ -273,6 +273,10 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     cores: 4,
     memoryMb: 16384,
     gpus: 0,
+    // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the 240 recordings of
+    // the canary (nm000132 v1.1.1) with need = ceil((1.5 * N * T + O) / 60): a staging job measured only a mean of
+    // 9.5 s per recording, so T = 2 * 9.5 = 19 s, N = 240 and O = 600 s (no per-recording times), need =
+    // ceil(7440 / 60) = 124 minutes, under the 360 kept (max(360, 180) = 360).
     minutes: 360,
     inputs: Object.freeze(["bids", "zarr"] as const),
     executors: Object.freeze(["tapis", "runner"] as const),
@@ -300,16 +304,20 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // and the command's own process fit in 10 cores.
     cores: 10,
     // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
-    // and what a claim checks against the registration. It holds K fits at once with a margin: five fits at once
-    // peaked at 8240 MiB of summed resident memory, and max(16384, ceil(1.5 * 8240 / 1024) * 1024) =
-    // max(16384, 13312) = 16384, the floor's value. It is recipe-wide, so it is also what a BIDS job on Tapis asks
-    // `gpu-shared` for (`submitMemoryForQueue`), in place of the gpus x 94208 MB default; Tapis is parked (card
-    // S3c), and card SZ revises the value from a staging job's measured memory.
-    memoryMb: 16384,
+    // and what a claim checks against the registration. Sized by card SZ (2026-11) from P, the larger of a staging
+    // job's largest sampled memory.current (7680 MiB, five fits at once) and the summed resident peak of five fits
+    // at once on the same GPU (8240 MiB): max(4096, ceil(1.5 * 8240 / 1024) * 1024) = 13312. It is recipe-wide, so
+    // it is also what a BIDS job on Tapis asks `gpu-shared` for (`submitMemoryForQueue`), in place of the
+    // gpus x 94208 MB default; Tapis is parked (card S3c).
+    memoryMb: 13312,
     // On a runner one GPU is a ceiling the runner may leave unused (the recipe's device is `auto`). The K fits
     // share that one GPU inside the job; a registration still counts whole GPUs (ADR 0147).
     gpus: 1,
-    minutes: 720,
+    // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the canary's 240
+    // recordings: T = 646.1 s, the longest recording's wall while five fits shared the GPU (above twice the
+    // staging job's 116 s mean); N = ceil(240 / 5) = 48 at the width W = 5 that the job ran at and the width rule
+    // gives the canary; O = 600 s; need = ceil((1.5 * 48 * 646.1 + 600) / 60) = 786, rounded up to 840.
+    minutes: 840,
     // Zarr is registered after PX-11 (a store's declared electrode positions reach eegprep) and PZ (owner Q50 A,
     // P20). On both inputs the decomposition reads fully preprocessed data, and on Zarr its record names the store
     // it read by content digest. The browser multiplies the serving copy by `_servingunmixing.tsv` and does no
