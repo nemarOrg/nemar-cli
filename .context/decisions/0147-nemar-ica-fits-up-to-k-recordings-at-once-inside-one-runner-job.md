@@ -40,7 +40,9 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
 - A dataset's job runs at width W, at most K, set by decision 2 from the run's channel count, its longest recording and the job's GPU memory, and takes about `ceil(N / W)` recording times instead of N.
   So a time gate counts `ceil(N / W)` recording slots, each measured under sharing; `ceil(N / K)` is the best case, and a gate is sized from the width a job was measured to run at.
 - `memoryMb` grows with K: it must hold K fits' summed resident memory with a margin.
-  At K = 5 it is `max(16384, ceil(1.5 * 8240 / 1024) * 1024)` = 16384 MiB, the value already registered, and a staging job's measured memory revises it.
+  At K = 5 it was first set to `max(16384, ceil(1.5 * 8240 / 1024) * 1024)` = 16384 MiB, the value already registered, pending a staging job's measured memory.
+  That revision (card SZ, 2026-11) is `max(4096, ceil(1.5 * P / 1024) * 1024)` with P = 8240 MiB, the larger of a staging job's largest sampled `memory.current` (7680 MiB, five fits at once) and the summed resident peak of five fits at once (8240 MiB): 13312 MiB.
+  The same revision sets `minutes` to 840: `need = ceil((1.5 * 48 * 646.1 + 600) / 60)` = 786 minutes for the canary's 240 recordings at width 5 (`ceil(240 / 5)` = 48 slots), rounded up to the next multiple of 60.
   A larger K, or a revised `memoryMb`, makes every registration that holds `nemar-ica` be registered again with the new memory.
 - A single dataset's job is shorter; several datasets on one GPU still run one after another, one job at a time.
 - The CPU path and the floor are untouched.
@@ -57,4 +59,4 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
 ## Receipts
 
 - nemarOrg/nemar-process#121 (the recipe change) and nemar-process 0.1.4, whose `docs/recipes.md` section "Recordings at once" states the rule, the limit, the events and the run facts.
-- `shared/compute-recipes.ts`, the `nemar-ica` entry: `cores` 10 (five workers and the command's process), `memoryMb` 16384 with the arithmetic above, `gpus` 1.
+- `shared/compute-recipes.ts`, the `nemar-ica` entry: `cores` 10 (five workers and the command's process), `memoryMb` 13312 (card SZ's revision of the first 16384) and `minutes` 840, with the arithmetic above, `gpus` 1.
