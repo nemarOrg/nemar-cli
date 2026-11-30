@@ -337,6 +337,10 @@ async function uploadAs(
     files?: Array<{ path: string; content: string }>;
     /** Declare and upload, but never call outputs-complete (a runner that went silent first). */
     skipComplete?: boolean;
+    /** The image digest the launcher records (the job's own for a recipe that pins another image). */
+    imageDigest?: string;
+    /** The runner's device decision, which the launcher records only when one was made. */
+    device?: Record<string, unknown>;
   } = {},
 ): Promise<Uploaded> {
   const decoded = decodeLaunchSpecEnv(entry.launch_spec_env);
@@ -357,12 +361,13 @@ async function uploadAs(
       // What the launcher hashed: the text it decoded, never a number the Worker stored.
       launch_spec_digest: await sha(decoded.text),
       bundle_digest: null,
-      image: { uri: spec.image.uri, digest: RUNTIME_IMAGE_DIGEST },
+      image: { uri: spec.image.uri, digest: o.imageDigest ?? RUNTIME_IMAGE_DIGEST },
       runtime_version: "queue-test 1.0",
       staging: [],
       timings: { run: 1 },
       slurm_job_id: null,
       entry_exit_code: 0,
+      ...(o.device === undefined ? {} : { device: o.device }),
     }),
     [LAUNCHER_FILES.manifest]: JSON.stringify({
       job_id: entry.id,
@@ -1529,6 +1534,34 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
     );
     expect(spec.datasets).toEqual([]);
     expect(spec.args.filter((a) => a.startsWith("--ica-"))).toEqual([]);
+  });
+
+  test("a GPU runner's provenance with its device decision verifies: finished, and the record shows the device (MUTATION: drop device from LauncherProvenanceSchema or PROVENANCE_FIELDS)", async () => {
+    const e = { ...env, COMPUTE_RUNTIME_IMAGE: CUDA_REF };
+    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const r = await runner(e, { pool: poolOfRecipe(ica), gpus: 1 });
+    const jobId = await dispatchIca(e);
+    const entry = await claimOne(r);
+    expect(entry.id).toBe(jobId);
+    expect((await heartbeat(r, jobId, entry.lease_id, "started")).status).toBe(200);
+    // The device block a staging GPU runner's launcher wrote for a nemar-ica job (nemar-process 240980d).
+    const device = { device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258 };
+    const up = await uploadAs(entry, { imageDigest: CUDA_DIGEST, device });
+    expect([up.outputs, up.complete]).toEqual([200, 200]);
+    expect(up.puts.every((s) => s === 200)).toBe(true);
+    expect((await heartbeat(r, jobId, entry.lease_id, "uploading")).status).toBe(200);
+    const done = await complete(r, jobId, entry.lease_id);
+    expect(done.status).toBe(200);
+    await flush();
+    expect(await row(jobId)).toMatchObject({
+      state: "finished",
+      failure_code: null,
+      failure_detail: null,
+    });
+    expect((await row(jobId)).results_verified_at).not.toBeNull();
+    const record = await admin("GET", `/compute/records/${jobId}`);
+    expect(record.status).toBe(200);
+    expect(record.body.provenance.device).toEqual(device);
   });
 
   test("a runner of that pool registered with no GPU claims nothing, and the job stays waiting (MUTATION: drop the gpus term)", async () => {
