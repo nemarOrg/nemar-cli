@@ -332,8 +332,10 @@ function planFor(existing: PublicationReviewRow | null, admin: boolean, again: b
 }
 
 /**
- * What a restart's write is conditioned on: the row is the one that was read (state, word and
- * claim, so the call it is charged for is the call that was made), and a `dispatched` row is past
+ * What a restart's write is conditioned on: the row is the one that was read (state, word, claim
+ * and serve, so the call it is charged for is the call that was made: a serve that lands between
+ * the read and the write would otherwise let the old job call the model uncounted), and a
+ * `dispatched` row is past
  * its deadline. One rule for every restart, whether it hands the review over or records that it
  * cannot be handed over.
  */
@@ -346,8 +348,8 @@ function restartGuard(row: PublicationReviewRow): {
       ? ` AND created_at < datetime('now', '-${PUBLICATION_REVIEW_DEADLINE_MINUTES} minutes')`
       : "";
   return {
-    sql: `id = ? AND state = ? AND detail IS ? AND claimed_at IS ?${overdue}`,
-    binds: [row.id, row.state, row.detail, row.claimedAt],
+    sql: `id = ? AND state = ? AND detail IS ? AND claimed_at IS ? AND inputs_served_at IS ?${overdue}`,
+    binds: [row.id, row.state, row.detail, row.claimedAt, row.inputsServedAt],
   };
 }
 

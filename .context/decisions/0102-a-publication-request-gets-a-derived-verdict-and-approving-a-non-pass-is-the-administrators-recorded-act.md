@@ -387,7 +387,7 @@ the authors half of its question is answered by the fact that ADR 0065's inverte
   `attempts` is one slot per attempt, and a restart of an attempt that reached a model adds one,
   so nothing that happens to an attempt (a decline, a failed dispatch, the watchdog giving up) lowers what the calls before it cost.
   An attempt counts when it is still `dispatched`, has reported, or took its claim and did not end in a word that says no model was reached;
-  one nobody claimed (the workflow undeployed, Actions down) held no model, because the claim precedes any model spend, and does not count.
+  one nobody claimed (the workflow undeployed, Actions down) held no model, because the claim precedes any model spend, and does not count (since the amendment of 2026-11-29, #2554, a claimed run counts only once its inputs were served).
   Over a cap the row is `declined`, with the detail `depositor_limit` or `platform_limit`, both shown as `review_limit_reached`.
   An administrator's `start` is held by the platform's cap only; the call still counts toward the depositor's tally,
   because it costs the platform and bounds the depositor's own next request.

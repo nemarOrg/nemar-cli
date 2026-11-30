@@ -1762,6 +1762,67 @@ describe("an administrator's start", () => {
     expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 2 });
   });
 
+  // #2554: no model is called before the Worker serves the inputs, so a claimed attempt that
+  // stopped before them (a moved `main`) spent nothing, and its restart costs no second call.
+  test("restarts a claimed row whose inputs were never served without a second call", async () => {
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+    const reviewId = seedPublicationReview(h.db, {
+      requestId,
+      datasetId: PROD_DATASET,
+      state: "unreported",
+      claimed: true,
+      served: false,
+    });
+    expect(
+      (
+        h.db
+          .query(`SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews WHERE id = ?`)
+          .get(reviewId) as { n: number }
+      ).n,
+    ).toBe(0);
+    const out = await startPublicationReview(h.env(), {
+      requestId,
+      datasetId: PROD_DATASET,
+      ...admin,
+    });
+    expect(out.reason).toBe("redispatched");
+    expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 1 });
+  });
+
+  test("a serve that lands between the restart's read and its write is still charged", async () => {
+    // The restart read the row unserved (no call spent); the old job is then served its inputs
+    // and may call the model. The restart's compare-and-set names the serve stamp, so it misses,
+    // reads the row again and charges that call.
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+    const reviewId = seedPublicationReview(h.db, {
+      requestId,
+      datasetId: PROD_DATASET,
+      state: "unreported",
+      claimed: true,
+      served: false,
+    });
+    let served = false;
+    const racing = hookedD1(realD1(h.db), {
+      statement: (sql) => {
+        if (!served && /SET state = 'dispatched', detail = NULL, nonce = \?/.test(sql)) {
+          served = true;
+          h.db.run(
+            "UPDATE publication_reviews SET inputs_served_at = datetime('now') WHERE id = ?",
+            [reviewId],
+          );
+        }
+      },
+    });
+    const out = await startPublicationReview(h.env({ DB: racing }), {
+      requestId,
+      datasetId: PROD_DATASET,
+      ...admin,
+    });
+    expect(served).toBe(true);
+    expect(out.reason).toBe("redispatched");
+    expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 2 });
+  });
+
   test("restarts an unreported row, and the older run can no longer answer", async () => {
     // The older run took its claim, so it may be mid-call: that call is spent and the restart is a second.
     const { requestId, reviewId } = startable("unreported", undefined, 0, PROD_DATASET, true);
