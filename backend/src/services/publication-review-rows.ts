@@ -63,6 +63,8 @@ export interface PublicationReviewRow {
   detail: string | null;
   report: string | null;
   claimedAt: string | null;
+  /** When the Worker first served the job its inputs; no model is called before (ADR 0139, decision 6). */
+  inputsServedAt: string | null;
   attempts: number;
   overrideBy: number | null;
   overrideAt: string | null;
@@ -126,7 +128,7 @@ export const ROW_COLUMNS =
   "created_at, decided_at, scanner_id, reader_versions, resolver_version, models, " +
   "prompt_version, input_digest, enrichment_source, confirm_of, auto_deny_state, auto_deny_at, " +
   "lineage_basis, superseded_at, superseded_by, license_matcher, auto_deny_codes, " +
-  "auto_deny_resume_why, auto_deny_capped_mode";
+  "auto_deny_resume_why, auto_deny_capped_mode, inputs_served_at";
 
 const num = (v: unknown): number => Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -147,6 +149,7 @@ export function toRow(raw: Record<string, unknown>): PublicationReviewRow {
     detail: strOrNull(raw.detail),
     report: strOrNull(raw.report),
     claimedAt: strOrNull(raw.claimed_at),
+    inputsServedAt: strOrNull(raw.inputs_served_at),
     attempts: num(raw.attempts),
     overrideBy: numOrNull(raw.override_by),
     overrideAt: strOrNull(raw.override_at),

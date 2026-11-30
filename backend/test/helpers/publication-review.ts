@@ -232,6 +232,12 @@ export interface SeedReview {
   /** Defaults to a fresh random nonce for a row that may still be answered, and NULL otherwise. */
   nonce?: string | null;
   claimed?: boolean;
+  /**
+   * A claimed row's inputs were served (`inputs_served_at`), as every run that reached a model's
+   * were: no model is called before. Defaults to `claimed`; `false` seeds a run that stopped after
+   * its claim and before its inputs (a moved `main`, #2554).
+   */
+  served?: boolean;
   attempts?: number;
   /**
    * An override recorded on the row, as the approval gate writes it: the administrator and the
@@ -310,6 +316,9 @@ export function seedPublicationReview(db: Database, r: SeedReview): number {
       r.override ? JSON.stringify(r.override.reasons) : null,
     );
   if (!row) throw new Error("seedPublicationReview inserted nothing");
+  if (r.claimed && r.served !== false) {
+    db.run("UPDATE publication_reviews SET inputs_served_at = claimed_at WHERE id = ?", [row.id]);
+  }
   return row.id;
 }
 

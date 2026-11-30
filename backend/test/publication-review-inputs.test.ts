@@ -68,6 +68,8 @@ function review(
     anonymous: o.anonymous,
     state: o.state ?? "dispatched",
     claimed: o.claimed ?? true,
+    // These tests serve the inputs through the route itself, so the row starts unserved.
+    served: false,
     ...(o.state === "reported"
       ? { report: goodPublicationReport({ evidence: evidenceFor(SCREENED_HEAD, o.anonymous) }) }
       : {}),

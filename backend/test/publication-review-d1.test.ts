@@ -111,17 +111,19 @@ async function nonceOf(d1: D1Database, id: number): Promise<string> {
   return row?.nonce as string;
 }
 
-/** A counted call by another depositor: an errored row whose run claimed, so it reached a model. */
+/** A counted call by another depositor: an errored row whose run claimed and was served its inputs, so it reached a model. */
 async function spend(d1: D1Database, n: number, requestedBy: number, from = 1000) {
   // One D1 batch, not one round trip per row: at the platform cap of 500 a row-by-row fill took
   // longer than the test's timeout on a loaded runner.
   const insert = d1.prepare(
     `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous, requested_by,
-                                      state, detail, claimed_at, decided_at)
+                                      state, detail, claimed_at, inputs_served_at, decided_at)
      VALUES (?, 'nm000491', ?, 0, ?, 'errored', 'model_unavailable', datetime('now'),
-             datetime('now'))`,
+             datetime('now'), datetime('now'))`,
   );
-  const rows = Array.from({ length: n }, (_, i) => insert.bind(from + i, SCREENED_HEAD, requestedBy));
+  const rows = Array.from({ length: n }, (_, i) =>
+    insert.bind(from + i, SCREENED_HEAD, requestedBy),
+  );
   for (let i = 0; i < rows.length; i += 100) await d1.batch(rows.slice(i, i + 100));
 }
 
@@ -240,6 +242,11 @@ describe("the review's statements on D1", () => {
     const id = started.reviewId as number;
     const nonce = await nonceOf(d1, id);
     expect(await claimPublicationReview(env(d1), id, DATASET, nonce)).toBe("claimed");
+    // Its inputs were served: no model is called before (#2554).
+    await d1
+      .prepare("UPDATE publication_reviews SET inputs_served_at = datetime('now') WHERE id = ?")
+      .bind(id)
+      .run();
     await storePublicationReviewResult(env(d1), id, DATASET, nonce, {
       kind: "error",
       error: "model_unavailable",
@@ -514,6 +521,11 @@ describe("the review's statements on D1", () => {
     const nonce = first;
     // The run took its claim, so the error it reports came after a model was reached.
     expect(await claimPublicationReview(env(d1), id, DATASET, nonce)).toBe("claimed");
+    // Its inputs were served: no model is called before (#2554).
+    await d1
+      .prepare("UPDATE publication_reviews SET inputs_served_at = datetime('now') WHERE id = ?")
+      .bind(id)
+      .run();
     await storePublicationReviewResult(env(d1), id, DATASET, nonce, {
       kind: "error",
       error: "model_unavailable",

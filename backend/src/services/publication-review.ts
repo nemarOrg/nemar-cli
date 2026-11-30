@@ -146,14 +146,18 @@ async function tryMailAfterAnswer(
  * failed dispatch, the watchdog giving up) can change what the calls before it cost.
  *
  * An attempt reached a model, or may yet, when it is still `dispatched` (the job may claim it) or
- * has reported, or a claim was taken and it did not end in a word that says no model was reached.
- * The claim precedes any model spend, so a row nobody claimed (the workflow undeployed, Actions
- * down) held no model: it does not count, and five of them do not exhaust a depositor.
- * Derived from `NEVER_REACHED_MODEL`, so the cap and the restart rule cannot disagree about which
- * attempts were free.
+ * has reported, or its claim was taken AND the Worker served it its inputs, and it did not end in a
+ * word that says no model was reached. The job builds the prompt from the inputs the Worker serves
+ * (ADR 0139, decision 6), so no model is called before `inputs_served_at`: a row nobody claimed
+ * (the workflow undeployed, Actions down), or one claimed whose job stopped before its inputs (a
+ * `main` that moved since the dispatch, a checkout that failed), held no model. It does not count,
+ * and five of them do not exhaust a depositor (#2554: 87 moved branches spent 87 slots on
+ * 2026-11-29). `inputs_served_at` keeps the first serve of a row, so a restart of a row that was
+ * once served counts, which over-counts and never under-counts. Derived from `NEVER_REACHED_MODEL`,
+ * so the cap and the restart rule cannot disagree about which attempts were free.
  */
 const ATTEMPT_REACHED_SQL = `(state IN ('dispatched', 'reported')
-    OR (claimed_at IS NOT NULL AND (state = 'unreported'
+    OR (claimed_at IS NOT NULL AND inputs_served_at IS NOT NULL AND (state = 'unreported'
         OR (state = 'errored' AND detail NOT IN (${NEVER_REACHED_MODEL.map(sqlWord).join(", ")})))))`;
 
 /**
@@ -215,12 +219,20 @@ function endedBeforeAModel(row: PublicationReviewRow): boolean {
 
 /**
  * Whether a row's attempt reached a model, as far as a restart can tell. A restart replaces the
- * nonce, so an attempt that is not claimed by then never can be: a `dispatched` row counts here
- * only once a claim was taken. (The allowance counts a `dispatched` row whole, because there the
- * job may still claim it.)
+ * nonce, so an attempt that is not claimed and served by then never can be: a `dispatched` row
+ * counts here only once a claim was taken and its inputs served, as in {@link ATTEMPT_REACHED_SQL}.
+ * (The allowance counts a `dispatched` row whole, because there the job may still claim it.)
  */
 function attemptReachedModel(row: PublicationReviewRow): boolean {
-  return row.claimedAt !== null && row.state !== "declined" && !endedBeforeAModel(row);
+  // A report was made by a model, whatever the row's serve stamp says (rows from before migration
+  // 0152 have none).
+  if (row.state === "reported") return true;
+  return (
+    row.claimedAt !== null &&
+    row.inputsServedAt !== null &&
+    row.state !== "declined" &&
+    !endedBeforeAModel(row)
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1224,12 +1236,13 @@ export const STORE_RESULT_SQL_MARKER = "SET state = ?, verdict = ?";
 /**
  * The write of a result, keyed on the nonce and on the state the row waits in.
  *
- * `stale_head` is the word for an attempt that was refused its claim, and so never reached a model
- * (it is in `NEVER_REACHED_MODEL`, which gives the attempt's slot back to the caps). A job can post
- * it, because it is not a Worker-only word, but only before it has claimed: once `claimed_at` is
- * set the run may have called the model, and the word would make that call free. The word is read
- * against the row in the same statement (so a claim that lands between the read and the write is
- * seen) and a claimed row records `workflow_failed` instead, which counts.
+ * `stale_head` is the word for an attempt whose `main` moved since the dispatch, and so never
+ * reached a model (it is in `NEVER_REACHED_MODEL`, which gives the attempt's slot back to the caps).
+ * A job can post it, because it is not a Worker-only word, and the job checks the head before it
+ * asks for its inputs, after its claim (#2554). Once the Worker has served the inputs
+ * (`inputs_served_at`) the run may have called the model, and the word would make that call free,
+ * so a served row records `workflow_failed` instead, which counts. The word is read against the
+ * row in the same statement, so a serve that lands between the read and the write is seen.
  *
  * The reproducibility record (ADR 0139, decision 9) is written in the same statement, so a stored
  * report and its record cannot part: the seven columns of migration 0152 and migration 0162's
@@ -1245,7 +1258,7 @@ export const STORE_RESULT_SQL_MARKER = "SET state = ?, verdict = ?";
 function storeSql(from: "unreported" | "dispatched", needsClaim: boolean): string {
   return `UPDATE publication_reviews
       ${STORE_RESULT_SQL_MARKER},
-          detail = CASE WHEN claimed_at IS NOT NULL AND ? = 'stale_head'
+          detail = CASE WHEN inputs_served_at IS NOT NULL AND ? = 'stale_head'
                           THEN 'workflow_failed'
                         WHEN inputs_served_at IS NOT NULL AND ? = 'inputs_unavailable'
                           THEN 'workflow_failed'

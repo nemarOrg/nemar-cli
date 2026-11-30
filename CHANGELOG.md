@@ -13,6 +13,16 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Fixed
+
+- **A review that stopped before its inputs costs no review slot (#2554).**
+  The review job checks that the dataset's `main` is still the screened commit after it claims the review and before it asks the Worker for its inputs, and no model is called before the Worker serves them (ADR 0139, decision 6).
+  The Worker counted a claimed run as a model call, so on 2026-11-29 the 87 requests whose branch had moved since the request each spent one of the platform's 500 daily reviews (`stale_head`, stored as `workflow_failed`), and 24 later reviews were declined for the limit.
+  The daily allowances now count a claimed run only once its inputs were served (`inputs_served_at`); a `stale_head` from a run whose inputs were never served is stored as `stale_head`, so the card says the screened commit changed and a new screen result restarts it free; after the inputs were served it is still `workflow_failed` and counts.
+  The allowances are computed when they are read, so the slots those runs held are back as soon as this deploys.
+
 ## 0.10.64 - 2026-11-29
 
 ### Changed

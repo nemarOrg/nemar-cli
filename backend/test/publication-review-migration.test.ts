@@ -620,6 +620,7 @@ describe("the row module", () => {
         "detail",
         "report",
         "claimedAt",
+        "inputsServedAt",
         "attempts",
         "overrideBy",
         "overrideAt",
