@@ -150,10 +150,11 @@ export const REVIEW_OVERDUE_VIEW_MINUTES = 60;
 export const DEPOSITOR_DAILY_CAP = 5;
 
 /**
- * Model calls the whole platform may spend in any 24 hours: 500 from 2026-11-27 (owner, to clear the
+ * Model calls the whole platform may spend in any 24 hours: 1,000 from 2026-11-30 (owner, to finish
+ * the Opus 5.5 re-review of the whole queue in one night), 500 from 2026-11-27 (owner, to clear the
  * queue of more than 360 requests), 150 from 2026-11-25 (epic #2182); ADR 0102 decided 50.
  */
-export const PLATFORM_DAILY_CAP = 500;
+export const PLATFORM_DAILY_CAP = 1000;
 
 /**
  * The line every rendering of a review ends with. ADR 0065 leaves README, Funding,

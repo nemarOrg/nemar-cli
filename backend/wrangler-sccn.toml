@@ -313,14 +313,15 @@ VECTORIZE_VISIBILITY_FILTER = "1"
 #   it on; there must be none.
 PUBLICATION_REVIEW_ENABLED = "1"
 # Automatic denial (ADR 0139), on by the owner's decision of 2026-11-28 (shadow from 2026-11-27):
-# an eligible fail gets its confirming run (Sonnet 5.5 at max), and when both agree the request is
-# denied as nemarAdmin and the depositor is mailed the agreed reasons. At most 100 in any 24 hours
+# an eligible fail gets its confirming run (Opus 5.5 at medium, since 2026-11-29), and when both agree
+# the request is denied as nemarAdmin and the depositor is mailed the agreed reasons. At most 400 in
+# any 24 hours (owner, 2026-11-30, for the Opus re-review of the queue; 100 from 2026-11-28)
 # (a rolling window, not a UTC day, whatever the variable's name); a request over it waits, and the
 # publication cron tick denies it when the window has room, unless a person decides first.
 # Only the owner changes these lines, in a reviewed change that edits
 # backend/test/auto-deny-switch-flag.test.ts. To pause it: set the mode to "shadow" and release.
 PUBLICATION_AUTO_DENY_MODE = "on"
-PUBLICATION_AUTO_DENY_DAILY_CAP = "100"
+PUBLICATION_AUTO_DENY_DAILY_CAP = "400"
 # License evidence before the request (ADR 0139 decision 7, amendment of 2026-11-28), on by the
 # owner's decision: a request whose license lineage needs evidence no recorded permission covers is
 # refused, and an open one is closed by its review as license_evidence_needed. Only the exact word

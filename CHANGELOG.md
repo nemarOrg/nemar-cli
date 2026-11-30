@@ -13,6 +13,14 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Changed
+
+- **Higher review and automatic-denial limits for the Opus re-review of the queue (owner, 2026-11-30).**
+  The platform's allowance of publication reviews is 1,000 model calls in any 24 hours (was 500, `PLATFORM_DAILY_CAP`), and production may record 400 automatic denials in any 24 hours (was 100, `PUBLICATION_AUTO_DENY_DAILY_CAP`), so the whole waiting queue is reviewed and decided in one night instead of over two days.
+  The depositor's own allowance (5 in 24 hours) is unchanged.
+
 ## 0.10.65 - 2026-11-30
 
 ### Fixed
