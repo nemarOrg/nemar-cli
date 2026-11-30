@@ -1243,9 +1243,58 @@ const stagingRecordSchema = z
   })
   .strict();
 
+/** The one reason a runner's `cuda` decision has (nemar-process `DEVICE_REASON_CUDA`). */
+export const LAUNCHER_DEVICE_CUDA_REASON = "gpu_idle";
+
+/**
+ * The reasons a runner's `cpu` decision may give, for a job that asked for a GPU and got the CPU
+ * (nemar-process `DEVICE_REASONS_CPU`, in its order).
+ */
+export const LAUNCHER_DEVICE_CPU_REASONS = [
+  "gpu_disabled",
+  "gpu_unsupported_runtime",
+  "gpu_reserved",
+  "gpu_check_failed",
+  "gpu_busy",
+  "gpu_memory_short",
+  "gpu_in_use",
+] as const;
+
+/** The largest GPU index the launcher accepts in `NEMAR_GPU_INDEX` (`0|[1-9][0-9]{0,2}`). */
+export const LAUNCHER_GPU_INDEX_MAX = 999;
+/** The largest allocator limit the launcher accepts in `NEMAR_GPU_MEMORY_MB` (`[1-9][0-9]{0,8}`). */
+export const LAUNCHER_GPU_MEMORY_MB_MAX = 999_999_999;
+
+/**
+ * Provenance `device`: what a runner decided for a job that asked for a GPU, recorded by the launcher
+ * only when a decision was made and the container was about to start (nemar-process
+ * `settings.Device.record`). A `cuda` decision names the GPU's index and the limit of the job's
+ * allocator in MB; a `cpu` decision names neither (both null). The GPU's identifier is never in it.
+ */
+export const LauncherDeviceSchema = z.discriminatedUnion("device", [
+  z
+    .object({
+      device: z.literal("cuda"),
+      reason: z.literal(LAUNCHER_DEVICE_CUDA_REASON),
+      gpu_index: z.number().int().min(0).max(LAUNCHER_GPU_INDEX_MAX),
+      memory_mb: z.number().int().min(1).max(LAUNCHER_GPU_MEMORY_MB_MAX),
+    })
+    .strict(),
+  z
+    .object({
+      device: z.literal("cpu"),
+      reason: z.enum(LAUNCHER_DEVICE_CPU_REASONS),
+      gpu_index: z.null(),
+      memory_mb: z.null(),
+    })
+    .strict(),
+]);
+
 /**
  * `launcher/provenance.json`, written from outside the container: what ran and how. Nothing the
- * container wrote is in it.
+ * container wrote is in it. `device` is there only when a runner decided the device
+ * ({@link LauncherDeviceSchema}); a Tapis or SLURM launch, and a runner job that asked for no GPU,
+ * has none.
  *
  * `launch_spec_digest` is the SHA-256, in lowercase hex, of the exact bytes of the launch
  * specification's JSON TEXT: what the `NEMAR_LAUNCH_SPEC` environment value (base64url, see
@@ -1276,5 +1325,6 @@ export const LauncherProvenanceSchema = z
       .regex(/^[0-9A-Za-z_+.-]{1,64}$/)
       .nullable(),
     entry_exit_code: entryExitCodeSchema,
+    device: LauncherDeviceSchema.optional(),
   })
   .strict();

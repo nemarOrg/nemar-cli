@@ -44,10 +44,14 @@ import {
   JOB_RUNTIMES,
   type JobSpec,
   JobSpecSchema,
+  LAUNCHER_DEVICE_CPU_REASONS,
+  LAUNCHER_DEVICE_CUDA_REASON,
   LAUNCHER_DIR,
   LAUNCHER_ENV,
   LAUNCHER_FILES,
   LAUNCHER_FILE_NAMES,
+  LAUNCHER_GPU_INDEX_MAX,
+  LAUNCHER_GPU_MEMORY_MB_MAX,
   LAUNCHER_OUTPUTS_DIR,
   LAUNCHER_WORK_DIR,
   LAUNCH_VARIABLE_BYTES_MAX,
@@ -1856,6 +1860,53 @@ describe("the launcher contract", () => {
     }
   });
 
+  test("provenance.json from a GPU runner job, with its device block as observed, is accepted", () => {
+    // A staging GPU runner's nemar-ica job (6 recordings, all ran) was failed as provenance_missing
+    // because the closed schema did not know `device` (nemar-process 240980d, L3). The `device` text
+    // is verbatim from that job; the other fields are this file's fixtures.
+    const observed = JSON.parse(
+      `{"job_id":"${JOB_ID}","launch_spec_digest":"${HEX_A}","bundle_digest":null,"image":{"uri":"docker://ghcr.io/nemarorg/nemar-ica","digest":"sha256:${HEX_B}"},"runtime_version":"docker 27.5.1","staging":[{"id":"nm000104","version":"1.0.2","mode":"download","files":6,"bytes":123456}],"timings":{"staging":3.2,"run":812.5,"upload":2.1},"slurm_job_id":null,"entry_exit_code":0,"device":{"device":"cuda","reason":"gpu_idle","gpu_index":0,"memory_mb":11258}}`,
+    );
+    const parsed = LauncherProvenanceSchema.safeParse(observed);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.device).toEqual({
+      device: "cuda",
+      reason: "gpu_idle",
+      gpu_index: 0,
+      memory_mb: 11258,
+    });
+    // A CPU-path job writes no device at all, and stays accepted.
+    const { device: _device, ...cpuPath } = observed;
+    expect(LauncherProvenanceSchema.safeParse(cpuPath).success).toBe(true);
+  });
+
+  test("the device words and bounds are the launcher's, in the zod and the JSON Schema alike", () => {
+    // nemar-process launcher/nemar_launch/codes.py and settings.py (`_GPU_INDEX`, `_MEMORY_MB`).
+    expect(LAUNCHER_DEVICE_CUDA_REASON).toBe("gpu_idle");
+    expect([...LAUNCHER_DEVICE_CPU_REASONS]).toEqual([
+      "gpu_disabled",
+      "gpu_unsupported_runtime",
+      "gpu_reserved",
+      "gpu_check_failed",
+      "gpu_busy",
+      "gpu_memory_short",
+      "gpu_in_use",
+    ]);
+    const device = (launchSchema as Doc).$defs.provenance.properties.device;
+    const [cuda, cpu] = device.oneOf;
+    expect(cuda.properties.device.const).toBe("cuda");
+    expect(cuda.properties.reason.const).toBe(LAUNCHER_DEVICE_CUDA_REASON);
+    expect(cuda.properties.gpu_index.maximum).toBe(LAUNCHER_GPU_INDEX_MAX);
+    expect(cuda.properties.memory_mb.maximum).toBe(LAUNCHER_GPU_MEMORY_MB_MAX);
+    expect(cpu.properties.device.const).toBe("cpu");
+    expect(cpu.properties.reason.enum).toEqual([...LAUNCHER_DEVICE_CPU_REASONS]);
+    for (const branch of [cuda, cpu]) {
+      expect(branch.additionalProperties).toBe(false);
+      expect([...branch.required].sort()).toEqual(["device", "gpu_index", "memory_mb", "reason"]);
+    }
+    expect((launchSchema as Doc).$defs.provenance.required).not.toContain("device");
+  });
+
   test("provenance.json carries what the launcher recorded, from outside the container", () => {
     const doc = {
       job_id: JOB_ID,
@@ -1884,6 +1935,10 @@ describe("the launcher contract", () => {
       { timings: { "Bad Phase": 1 } },
       { timings: { run: -1 } },
       { extra: 1 },
+      { device: { device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258, x: 1 } },
+      { device: { device: "cuda", reason: "gpu_busy", gpu_index: 0, memory_mb: 11258 } },
+      { device: { device: "cuda", reason: "gpu_idle", gpu_index: -1, memory_mb: 11258 } },
+      { device: { device: "cuda", reason: "gpu_idle", gpu_index: 0 } },
     ]) {
       expect(
         LauncherProvenanceSchema.safeParse({ ...doc, ...patch }).success,
@@ -3933,6 +3988,7 @@ describe("the launch specification on the wire: base64url in the shell-inert alp
       // wire form was added, so a change to a key, a type, a pattern or a bound shows here, and a change
       // to a sentence does not. A structural change is nemar-process's to copy too: update this with it.
       // Moved with version 2 (ADR 0141): the optional serving_index and the serving_index_response.
+      // Moved again for the provenance's optional `device`, a runner's GPU decision (nemar-process L3).
       const strip = (node: unknown): unknown =>
         Array.isArray(node)
           ? node.map(strip)
@@ -3947,7 +4003,7 @@ describe("the launch specification on the wire: base64url in the shell-inert alp
         createHash("sha256")
           .update(JSON.stringify(strip(launchSchema)))
           .digest("hex"),
-      ).toBe("9739f5d8863058aa52c3620f9111c5e5fe83f2a2731a7ae7e2251dad66022dab");
+      ).toBe("b1ccbe96185d4b8657a811d66a8f2a6ecb14c6f38d0583fdc6b55a0d770875d1");
     });
   });
 });
@@ -4327,6 +4383,8 @@ describe("the launcher's own documents in the schema's $defs", () => {
     slurm_job_id: "1234567",
     entry_exit_code: 0,
   };
+  const CUDA = { device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258 };
+  const CPU = { device: "cpu", reason: "gpu_busy", gpu_index: null, memory_mb: null };
   const PROVENANCE_CASES: readonly Case[] = [
     ["provenance", PROVENANCE, true],
     ["a bundle digest", set(PROVENANCE, "bundle_digest", HEX_B), true],
@@ -4362,6 +4420,52 @@ describe("the launcher's own documents in the schema's $defs", () => {
     ],
     ["a timing named with a space", set(PROVENANCE, "timings", { "a b": 1 }), false],
     ["an extra key", { ...PROVENANCE, extra: 1 }, false],
+    // A runner's device decision (nemar-process `settings.Device.record`).
+    ["a cuda decision", { ...PROVENANCE, device: CUDA }, true],
+    ...LAUNCHER_DEVICE_CPU_REASONS.map(
+      (reason): Case => [
+        `a cpu decision, ${reason}`,
+        { ...PROVENANCE, device: { ...CPU, reason } },
+        true,
+      ],
+    ),
+    [
+      "a device with an unknown key",
+      { ...PROVENANCE, device: { ...CUDA, gpu_id: "GPU-0" } },
+      false,
+    ],
+    [
+      "a device that is neither cpu nor cuda",
+      { ...PROVENANCE, device: { ...CUDA, device: "rocm" } },
+      false,
+    ],
+    ["cuda with a cpu reason", { ...PROVENANCE, device: { ...CUDA, reason: "gpu_busy" } }, false],
+    ["cpu with gpu_idle", { ...PROVENANCE, device: { ...CPU, reason: "gpu_idle" } }, false],
+    [
+      "cpu with an unknown reason",
+      { ...PROVENANCE, device: { ...CPU, reason: "gpu_tired" } },
+      false,
+    ],
+    ["cuda without gpu_index", { ...PROVENANCE, device: set(CUDA, "gpu_index", undefined) }, false],
+    ["cuda without memory_mb", { ...PROVENANCE, device: set(CUDA, "memory_mb", undefined) }, false],
+    ["cuda with a null gpu_index", { ...PROVENANCE, device: { ...CUDA, gpu_index: null } }, false],
+    ["cuda with a null memory_mb", { ...PROVENANCE, device: { ...CUDA, memory_mb: null } }, false],
+    [
+      "cuda with a negative gpu_index",
+      { ...PROVENANCE, device: { ...CUDA, gpu_index: -1 } },
+      false,
+    ],
+    [
+      "cuda with a fractional memory_mb",
+      { ...PROVENANCE, device: { ...CUDA, memory_mb: 1.5 } },
+      false,
+    ],
+    ["cuda with a string gpu_index", { ...PROVENANCE, device: { ...CUDA, gpu_index: "0" } }, false],
+    ["cpu with a gpu_index", { ...PROVENANCE, device: { ...CPU, gpu_index: 0 } }, false],
+    ["cpu with memory_mb", { ...PROVENANCE, device: { ...CPU, memory_mb: 1024 } }, false],
+    ["cpu without gpu_index", { ...PROVENANCE, device: set(CPU, "gpu_index", undefined) }, false],
+    ["a device without a reason", { ...PROVENANCE, device: set(CUDA, "reason", undefined) }, false],
+    ["a null device", { ...PROVENANCE, device: null }, false],
   ];
 
   test("result.json", () => {
@@ -4428,6 +4532,8 @@ const RESULT_BASE = {
   entry_exit_code: 0,
 };
 const MANIFEST_BASE = { job_id: JOB_ID, files: [OUTPUT] };
+/** The `device` a staging GPU runner's launcher wrote for a nemar-ica job, as observed. */
+const CUDA_DEVICE = { device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258 };
 const PROVENANCE_BASE = {
   job_id: JOB_ID,
   launch_spec_digest: HASH,
@@ -4855,6 +4961,34 @@ const MAIN_BOUNDS: readonly Bound[] = [
     kind: "min",
     at: -255,
     build: (n) => ({ ...PROVENANCE_BASE, entry_exit_code: n }),
+  },
+  {
+    label: "provenance device gpu_index",
+    target: "provenance",
+    kind: "max",
+    at: 999,
+    build: (n) => ({ ...PROVENANCE_BASE, device: { ...CUDA_DEVICE, gpu_index: n } }),
+  },
+  {
+    label: "provenance device gpu_index, at least",
+    target: "provenance",
+    kind: "min",
+    at: 0,
+    build: (n) => ({ ...PROVENANCE_BASE, device: { ...CUDA_DEVICE, gpu_index: n } }),
+  },
+  {
+    label: "provenance device memory_mb",
+    target: "provenance",
+    kind: "max",
+    at: 999_999_999,
+    build: (n) => ({ ...PROVENANCE_BASE, device: { ...CUDA_DEVICE, memory_mb: n } }),
+  },
+  {
+    label: "provenance device memory_mb, at least",
+    target: "provenance",
+    kind: "min",
+    at: 1,
+    build: (n) => ({ ...PROVENANCE_BASE, device: { ...CUDA_DEVICE, memory_mb: n } }),
   },
 ];
 

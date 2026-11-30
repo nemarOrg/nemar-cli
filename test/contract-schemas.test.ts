@@ -725,6 +725,12 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
         entry_exit_code: 0,
       }),
     },
+    // A union of two closed objects (cuda, cpu): the unknown key goes on the decision itself.
+    LauncherDeviceSchema: {
+      side: "strict",
+      valid: () => ({ device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258 }),
+      withUnknown: (doc) => ({ ...(doc as object), zz_unknown_key: 1 }),
+    },
     LauncherProvenanceSchema: {
       side: "strict",
       valid: () => ({
@@ -1496,7 +1502,7 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
   ];
 
   test("the import guard flags every shape of taking a strict compute schema, and only those", () => {
-    expect(STRICT_NAMES).toHaveLength(35);
+    expect(STRICT_NAMES).toHaveLength(36);
     expect(IMPORT_PROBES.length).toBeGreaterThan(55);
     for (const [label, file, text, offends] of IMPORT_PROBES) {
       const found = strictComputeTakes(CONTRACT_DIR, file, text, STRICT_NAMES);
