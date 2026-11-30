@@ -37,7 +37,8 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
 ## Consequences
 
 - Registrations stay whole GPUs, and one dataset stays one job: no registration, claim, lease or accounting rule changes.
-- A dataset's job takes about `ceil(N / K)` recording times instead of N, so a time gate counts `ceil(N / K)` recording slots, measured under sharing.
+- A dataset's job runs at width W, at most K, set by decision 2 from the run's channel count, its longest recording and the job's GPU memory, and takes about `ceil(N / W)` recording times instead of N.
+  So a time gate counts `ceil(N / W)` recording slots, each measured under sharing; `ceil(N / K)` is the best case, and a gate is sized from the width a job was measured to run at.
 - `memoryMb` grows with K: it must hold K fits' summed resident memory with a margin.
   At K = 5 it is `max(16384, ceil(1.5 * 8240 / 1024) * 1024)` = 16384 MiB, the value already registered, and a staging job's measured memory revises it.
   A larger K, or a revised `memoryMb`, makes every registration that holds `nemar-ica` be registered again with the new memory.
