@@ -1865,7 +1865,7 @@ describe("the launcher contract", () => {
     // because the closed schema did not know `device` (nemar-process 240980d, L3). The `device` text
     // is verbatim from that job; the other fields are this file's fixtures.
     const observed = JSON.parse(
-      `{"job_id":"${JOB_ID}","launch_spec_digest":"${HEX_A}","bundle_digest":null,"image":{"uri":"docker://ghcr.io/nemarorg/nemar-ica","digest":"sha256:${HEX_B}"},"runtime_version":"docker 27.5.1","staging":[{"id":"nm000104","version":"1.0.2","mode":"download","files":6,"bytes":123456}],"timings":{"staging":3.2,"run":812.5,"upload":2.1},"slurm_job_id":null,"entry_exit_code":0,"device":{"device":"cuda","reason":"gpu_idle","gpu_index":0,"memory_mb":11258}}`,
+      `{"job_id":"${JOB_ID}","launch_spec_digest":"${HEX_A}","bundle_digest":null,"image":{"uri":"docker://ghcr.io/nemarorg/nemar-ica","digest":"sha256:${HEX_B}"},"runtime_version":"docker 27.5.1","staging":[{"id":"nm099996","version":"1.0.2","mode":"download","files":6,"bytes":123456}],"timings":{"staging":3.2,"run":812.5,"upload":2.1},"slurm_job_id":null,"entry_exit_code":0,"device":{"device":"cuda","reason":"gpu_idle","gpu_index":0,"memory_mb":11258}}`,
     );
     const parsed = LauncherProvenanceSchema.safeParse(observed);
     expect(parsed.success).toBe(true);
@@ -1875,7 +1875,8 @@ describe("the launcher contract", () => {
       gpu_index: 0,
       memory_mb: 11258,
     });
-    // A CPU-path job writes no device at all, and stays accepted.
+    // A job that asked for no GPU, or a Tapis or SLURM launch, writes no device at all, and stays
+    // accepted. (A GPU job the runner gave the CPU writes the `cpu` shape, with null index and limit.)
     const { device: _device, ...cpuPath } = observed;
     expect(LauncherProvenanceSchema.safeParse(cpuPath).success).toBe(true);
   });
