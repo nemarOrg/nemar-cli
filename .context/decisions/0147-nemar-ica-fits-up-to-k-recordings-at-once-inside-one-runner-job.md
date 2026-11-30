@@ -30,8 +30,9 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
    Contention is growth of GPU memory outside a worker's allocator beyond what the job's other fits may hold (`256 + (W - 1) * (L + C)` MiB); beyond it the memory is another process's, and the rest of the job moves to the CPU.
 5. **The progress file names one running entry**: the earliest started of the recordings still running, with its step, so the launcher's reader and the Worker's one current checkpoint are unchanged.
 6. **On the CPU the job runs at width 1**, today's run of one recording at a time in the command's own process; so does any run the rule gives one.
-7. **A width-1 run and a wider run on the same device give equal products.**
-   The recordings table is the same bytes at every width; only the records state the width (`parallel_width`), and `record_content_sha256` leaves it out.
+7. **A width-1 run and a wider run on the same device give equal products, in the sense nemar-process 0.1.4 claims for each device.**
+   On the CPU every array, state file, view, `_ica.json` and the recordings table are the same bytes at every width, and only the records differ: in the width facts (`parallel_width` and `gpu_allocator_limit_mb`, which `record_content_sha256` leaves out), the clock, and the dataQuality document's digests of the records' bytes.
+   On the GPU the claim is what was measured: equal iterations, stop reasons and log-likelihoods at five fits at once and at one, not equal bytes; arrays fitted on a GPU are not claimed byte-equal across widths.
 
 ## Consequences
 
