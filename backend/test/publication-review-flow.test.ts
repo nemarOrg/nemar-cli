@@ -644,21 +644,36 @@ describe("the daily caps", () => {
       ids.push([pending(dataset).requestId, dataset]);
     }
     const slow = h.env({ DB: yieldingD1(realD1(h.db)) });
-    await Promise.all(ids.map(([id, dataset]) => h.screenResult(id, dataset, { bindings: slow })));
+    // A thousand simultaneous loopback connections to the GitHub stand-in exhaust the local
+    // sockets (fetch throws a TypeError and the row is recorded dispatch_failed, which frees its
+    // slot and would make the count depend on timing). The hand-overs still go to the real
+    // stand-in over HTTP, at most 64 at a time.
+    const realFetch = globalThis.fetch;
+    let inFlight = 0;
+    const waiting: (() => void)[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      while (inFlight >= 64) await new Promise<void>((resolve) => waiting.push(resolve));
+      inFlight++;
+      try {
+        return await realFetch(input, init);
+      } finally {
+        inFlight--;
+        waiting.shift()?.();
+      }
+    }) as typeof fetch;
+    try {
+      await Promise.all(
+        ids.map(([id, dataset]) => h.screenResult(id, dataset, { bindings: slow })),
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
     const rows = h.reviews();
     expect(rows).toHaveLength(total);
-    // Exactly the allowance is admitted and exactly the six over it are declined. At 1,000
-    // concurrent hand-overs the local GitHub stand-in drops some connections, and those rows are
-    // recorded `dispatch_failed`, the Worker's own word for a hand-over that did not take; that is
-    // the stand-in's limit, not the allowance's, so an admitted row is one that was handed over or
-    // recorded as such, and every one of them reached the stand-in or failed to.
-    const admitted = rows.filter((r) => r.detail !== "platform_limit");
-    expect(admitted).toHaveLength(PLATFORM_DAILY_CAP);
-    for (const r of admitted) {
-      expect(r.state === "dispatched" || r.detail === "dispatch_failed").toBe(true);
-    }
+    expect(rows.filter((r) => r.detail === "dispatch_failed")).toHaveLength(0);
+    expect(rows.filter((r) => r.state === "dispatched")).toHaveLength(PLATFORM_DAILY_CAP);
     expect(rows.filter((r) => r.detail === "platform_limit")).toHaveLength(6);
-    expect(h.dispatches().length).toBe(rows.filter((r) => r.state === "dispatched").length);
+    expect(h.dispatches()).toHaveLength(PLATFORM_DAILY_CAP);
     // Hundreds of concurrent starts against a yielding D1: give it room on a loaded runner.
   }, 60_000);
 });

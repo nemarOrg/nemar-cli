@@ -113,7 +113,7 @@ async function nonceOf(d1: D1Database, id: number): Promise<string> {
 
 /** A counted call by another depositor: an errored row whose run claimed and was served its inputs, so it reached a model. */
 async function spend(d1: D1Database, n: number, requestedBy: number, from = 1000) {
-  // One D1 batch, not one round trip per row: at the platform cap of 500 a row-by-row fill took
+  // One D1 batch, not one round trip per row: at the platform cap a row-by-row fill took
   // longer than the test's timeout on a loaded runner.
   const insert = d1.prepare(
     `INSERT INTO publication_reviews (request_id, dataset_id, head_sha, anonymous, requested_by,

@@ -1214,3 +1214,8 @@ The allowances count a model call from the point one can be made: a claimed run 
 A run that stopped after its claim and before its inputs (a `main` that moved since the dispatch, a checkout that failed) is free, as an unclaimed one is; a `stale_head` from such a run is stored as `stale_head`, and after a serve it is stored as `workflow_failed` and counts, as before.
 On 2026-11-29 the earlier rule (the claim as the point of spend) let 87 moved branches spend 87 of the platform's 500 daily reviews.
 `inputs_served_at` keeps the first serve, so a restarted row that was once served counts, which over-counts and never under-counts.
+
+## Amendment 2026-11-30 (owner): the platform cap is 1,000
+
+`PLATFORM_DAILY_CAP` is 1,000 model calls in any 24 hours (it was 500 from 2026-11-27), so the Opus 5.5 re-review of the whole waiting queue (about 320 requests, with their confirming runs) finishes in one night.
+The depositor's allowance stays 5.

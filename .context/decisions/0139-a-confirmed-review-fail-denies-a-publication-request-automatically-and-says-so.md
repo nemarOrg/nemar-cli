@@ -449,3 +449,8 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
   A first run on the confirming model is confirmed (the "a model cannot confirm itself" refusal is removed).
 - The depositor's mail says "Two independent automated reviews found the following", not "on two different models".
 - The owner re-reviews the whole queue on the new model after the release; denials already sent stand, and a depositor resubmits.
+
+## Amendment 2026-11-30 (owner): at most 400 automatic denials in 24 hours
+
+Production's `PUBLICATION_AUTO_DENY_DAILY_CAP` is 400 (it was 100 from 2026-11-28), within `AUTO_DENY_MAX_DAILY_CAP` (1,000), so the Opus re-review of the queue is decided in one night; a request over it still waits as `capped` and is resumed when the window has room.
+The owner changes it in a reviewed change that edits `backend/test/auto-deny-switch-flag.test.ts`, as before.
