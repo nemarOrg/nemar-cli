@@ -45,26 +45,36 @@ A floor product also takes many passes to become `stored` (the store copies at m
    Beyond ADR 0123's checks, a run whose recipe requires a parent takes its key only when its recorded specification named the parent, its record states the digest of the file it read and that digest is the staged one, and no row of its recordings table ended `floor_refused`; otherwise it is not keyed (`parent_unattested`).
    The child's key lines do not change: while one child version pins one parent version, the dataset, version, input, profile and input digest already fix which parent it read.
 7. **Staleness.**
-   A parent rerun on the same input adds nothing (it takes the same key); a reconverted serving copy gives the next parent a new key and refuses the child `parent_stale` until it is stored; a parent version bump forces a child version bump (decision 1); an expired parent leaves the child's `parent_key` naming an `expired` row, whose decisions are also inside the child's own product; a newer stored parent marks the child derivative `parent_superseded` on read, never by a write.
+   A parent rerun on the same input adds nothing (it takes the same key); a reconverted serving copy gives the next parent a new key and refuses the child `parent_stale` until it is stored; a parent version bump forces a child version bump (decision 1); an expired parent leaves the child's `parent_key` naming an `expired` row, whose decisions are also inside the child's own product, and a later run of the parent on the same input may store that key again (decision 10), after which the child's `parent_key` names a row made by another job of the same key; a child kept as `catalog` or `published` keeps its parents with it (decision 11); a newer stored parent marks the child derivative `parent_superseded` on read, never by a write.
 8. **Rollback.**
    Removing `requires` from the registry entry and reverting the image pin returns the dispatcher to staging nothing and writing no member; `nemar-ica` 1.0.0-b3 handed no floor runs the floor in the job with the floor's own values, which its tests prove equal to the replay, and is keyed with no `parent_key`.
    The columns are additive and stay.
 9. **A large product is stored in hours (card C2).**
-   Beside the daily pass, the derivative store runs a storing pass on the 30-minute tick, production only and self-fenced like the daily one: it keys at most 5 stamps and copies at most 75 objects (300 of the invocation's 1,000 subrequests, beside the tick's other sweeps), and leaves expiry, the cleanup of ended rows and the checkpoint-map fill to the daily pass.
-   A 1,500-file product is stored in 20 ticks, about ten hours, where the daily pass alone took about 15 days.
+   Beside the daily pass, the derivative store runs a storing pass on the 30-minute tick, production only and self-fenced like the daily one.
+   It keys at most 2 stamps, works on at most 3 copying rows and copies at most 50 objects, so it makes at most 300 subrequests by its own count (`derivativeTickWorstCase`, held by a test and checked against a measured pass).
+   It runs no expiry, no cleanup of other ended rows and no checkpoint-map fill, which stay the daily pass's; a row it ends `failed` has one batch of its own objects deleted.
+   A 1,500-file product is stored in 30 ticks, about 15 hours, where the daily pass alone took about 15 days.
+   The allowance is Workers Paid's default of 10,000 subrequests an invocation (Cloudflare's limits page; this Worker sets no `[limits]`), shared by every job of the tick.
+   The tick's worst, from each job's stated bound or its row cap times a few calls: auto-import 30, identifier-screen watchdog 160, pull-request review watchdog 100, publication-review watchdog 100, auto-deny resume 110, identifier sweep 30 and its weekly report 15, re-pull advance 90, compute advance 800, cancellations 40, upload expiry 40, runner leases 600, ACCESS reports 35, hold reaper 300, tenant sweep 165, logout retries 25, and this pass 300: about 2,950, inside 10,000.
+   It is over the 1,000 that older comments here cite even without this pass; while Tapis is parked the four Tapis jobs list nothing and the rest is about 1,650.
 10. **A key whose `canary` row failed or expired is stored again by a later run (card C2b).**
     A later stamp whose key equals a `failed` or `expired` `canary` row's key starts that row again: it takes the new stamp's job, stamp, image digest, product counts and `parent_key`, and goes back to `copying` from 0 with no date, failure or turns, so it is copied whole and stored afresh under the same key.
-    It does so only once every object of the old life is deleted and a day has passed since the row ended (`copied = 0`); until then the stamp is left undecided and met again.
+    It does so only once every object of the old life is deleted and a day has passed since the row ended (`copied = 0`), and only while the dataset is eligible; until then the stamp is not read (the scan passes over a stamp of a tuple and input digest whose canary row is still being cleaned), so waiting stamps cannot fill the tick's window.
     The stamp that held the row before is remembered as a `duplicate_key` skip held by the new stamp, and every earlier duplicate held by the old stamp is held by the new one, so their runs read the derivative that holds the key now.
-    A `copying` or `stored` row, and any `catalog` or `published` row (an expired `catalog` row included), keeps its key held as before: a second stamp of it is a `duplicate_key` skip.
+    A `copying` or `stored` row, and any `catalog` or `published` row (an expired `catalog` row included, and any row with a DOI), keeps its key held as before: a second stamp of it is a `duplicate_key` skip.
     A duplicate skipped before this rule stands; a new run is the way to store the key again.
-11. **Promoting a child never promotes its parent.**
-    A promotion raises exactly the row it names; the parent keeps its class and its date and may expire while the child is kept, which decision 7 already allows (the child's product carries the decisions it read).
+11. **Promoting a child promotes its parents.**
+    A child is kept only with what it was made from, so promoting a derivative raises every ancestor its `parent_key` chain names (at most 8) to at least the child's new class, with no date: a `canary` or `catalog` ancestor becomes `catalog` or `published` as the child does, a superseded `catalog` ancestor loses its date, and an ancestor already at that class or above keeps its class (none is lowered).
+    Each raised ancestor is audited, an ancestor raised to `catalog` supersedes the other `catalog` rows of its own dataset, recipe, input and profile, and everything is one batch in which the child's statement holds only if every ancestor stands raised when it runs.
+    The owner rule for `published` is unchanged: only the owner publishes a child, and so its parents.
+    A child whose ancestor is missing, expired or past its date, failed or still copying, of a dataset no longer eligible, or in a loop or a chain past 8 is refused `parent_not_promotable`, with the word (`parent_missing`, `parent_expired`, `parent_not_stored`, `parent_ineligible`, `parent_chain_invalid`) and the ancestor's key in the answer, and nothing is written.
+    Until the dispatcher records parents (card C3) every row's `parent_key` is NULL and this changes nothing.
 
 ## Consequences
 
 - The ICA product and the stored floor agree by construction, and one set of floor decisions is computed once per dataset version, with lineage a reader can check.
 - A child now waits for its parent to be `stored`; the storing tick (decision 9) makes that hours for a large floor, and a parent key whose canary row failed or expired can be stored again by rerunning the parent (decision 10).
+- Promoting a derivative can now change rows other than the one named (its parents); the answer lists them and each is audited.
 - The storing tick and the daily pass can meet at 03:00 UTC; the store's guarded statements (one advance of a row's count per copy, a restore held by the stamp it read) keep that safe, at the price of a copy made twice at worst.
 - The staged copies, like ADR 0141's, sit outside a job's records prefix and its retention, and none is swept; a future sweep must never remove a copy a live job's recorded specification names.
 - Under rollback a child run with no parent and one with a parent take one key, so whichever is stored first stands; their products are equal by the recipe's own gate, and `parent_key` says which one it was.
