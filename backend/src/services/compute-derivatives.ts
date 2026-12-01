@@ -961,15 +961,39 @@ const promoteCatalogSql = (
 export const PROMOTE_CATALOG_SQL = promoteCatalogSql(PIPELINE_ELIGIBLE_SQL);
 
 /**
+ * A `catalog` row that a kept row names as its parent is never dated by a supersede (ADR 0148 decision 11): a
+ * `published` row, or a `catalog` row not itself superseded, keeps its parents. A parent is let go only once
+ * every child that names it is superseded or gone.
+ */
+const NOT_A_KEPT_PARENT_SQL = `NOT EXISTS (SELECT 1 FROM compute_derivatives k
+     WHERE k.parent_key = compute_derivatives.key AND k.state = 'stored'
+       AND (k.retention = 'published' OR (k.retention = 'catalog' AND k.superseded_at IS NULL)))`;
+
+/**
  * A later `catalog` row supersedes every other one of its dataset, recipe, input and profile: it is dated
- * `SUPERSEDED_GRACE_DAYS` ahead, once. It runs right after the promotion's audit row and only if that
- * inserted one, which it does only if the promotion changed a row (`changes()`), so a promotion that matched
- * nothing supersedes nothing. `?1` dataset, `?2` recipe, `?3` input, `?4` profile, `?5` the promoted key.
+ * `SUPERSEDED_GRACE_DAYS` ahead, once, unless a kept row names it as its parent. It runs right after the
+ * promotion's audit row and only if that inserted one, which it does only if the promotion changed a row
+ * (`changes()`), so a promotion that matched nothing supersedes nothing. `?1` dataset, `?2` recipe, `?3` input,
+ * `?4` profile, `?5` the promoted key.
  */
 export const SUPERSEDE_CATALOG_SQL = `UPDATE compute_derivatives
    SET superseded_at = datetime('now'), expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')
  WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4
-   AND retention = 'catalog' AND superseded_at IS NULL AND key <> ?5 AND changes() > 0`;
+   AND retention = 'catalog' AND superseded_at IS NULL AND key <> ?5
+   AND ${NOT_A_KEPT_PARENT_SQL} AND changes() > 0`;
+
+/**
+ * The supersede of an ancestor a promotion raised to `catalog`: the same rule, run at the end of the batch (after
+ * the child's own supersede, so an earlier child the promotion dated no longer keeps its parent) and only if the
+ * child now stands at `catalog`, which it can only have reached in this batch. `?1` to `?5` as above, `?6` the
+ * child's key.
+ */
+export const SUPERSEDE_ANCESTOR_SQL = `UPDATE compute_derivatives
+   SET superseded_at = datetime('now'), expires_at = datetime('now', '+${SUPERSEDED_GRACE_DAYS} days')
+ WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4
+   AND retention = 'catalog' AND superseded_at IS NULL AND key <> ?5
+   AND ${NOT_A_KEPT_PARENT_SQL}
+   AND EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?6 AND c.retention = 'catalog')`;
 
 /** `catalog` to `published`, only a stored catalog row that is not due; it never expires after this. `?1` key. */
 const promotePublishedSql = (
@@ -1827,7 +1851,7 @@ export type PromoteResult =
       parent_key: string;
     };
 
-/** An ancestor as the promotion reads it: its row, whether its date has passed, and whether its dataset is live. */
+/** A row as the promotion reads it: its row, whether its date has passed, and whether its dataset is live. */
 type Ancestor = DerivativeRow & { due: number; live: number };
 
 const ancestorSql = (eligible: string): string => `SELECT ${DERIVATIVE_COLUMNS},
@@ -1835,25 +1859,53 @@ const ancestorSql = (eligible: string): string => `SELECT ${DERIVATIVE_COLUMNS},
     EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id AND ${eligible}) AS live
   FROM compute_derivatives WHERE key = ?1`;
 
-/**
- * Raise an ancestor to `catalog`: a stored, live row not yet due, of class `canary` or `catalog`; its date is
- * cleared, so it is kept as long as the child (a superseded `catalog` parent is kept too). `?1` key.
- */
-const raiseAncestorCatalogSql = (eligible: string): string => `UPDATE compute_derivatives
-   SET retention = 'catalog', expires_at = NULL
- WHERE key = ?1 AND retention IN ('canary', 'catalog') AND state = 'stored'
-   AND (expires_at IS NULL OR expires_at > datetime('now')) ${liveSql(eligible)}`;
+/** Whether row `alias`'s dataset passes the eligibility predicate. */
+const liveOf = (alias: string, eligible: string): string =>
+  `EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ${alias}.dataset_id AND ${eligible})`;
 
-/** Raise an ancestor to `published`: a stored, live `canary` or `catalog` row not yet due. `?1` key. */
-const raiseAncestorPublishedSql = (eligible: string): string => `UPDATE compute_derivatives
-   SET retention = 'published', expires_at = NULL
+/**
+ * THE WHOLE PROMOTION HOLDS, as a condition every ancestor's statement carries, so the batch is all or nothing:
+ * the child (`?2`) still stands where it was read (the class it is raised from, stored, not due, its dataset
+ * live), and every ancestor (from `?3`) is stored, not due and live. Evaluated inside the batch's one
+ * transaction: a row that moved after the read leaves every statement of the batch matching nothing.
+ */
+const promotionHoldsSql = (
+  count: number,
+  to: "catalog" | "published",
+  eligible: string,
+): string => {
+  const childDate =
+    to === "catalog"
+      ? "c.expires_at > datetime('now')"
+      : "(c.expires_at IS NULL OR c.expires_at > datetime('now'))";
+  const child = `EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?2
+       AND c.retention = '${to === "catalog" ? "canary" : "catalog"}' AND c.state = 'stored'
+       AND ${childDate} AND ${liveOf("c", eligible)})`;
+  const ancestors = Array.from(
+    { length: count },
+    (_, i) => `EXISTS (SELECT 1 FROM compute_derivatives a WHERE a.key = ?${i + 3}
+       AND a.state = 'stored' AND (a.expires_at IS NULL OR a.expires_at > datetime('now'))
+       AND ${liveOf("a", eligible)})`,
+  );
+  return [child, ...ancestors].map((t) => `AND ${t}`).join("\n   ");
+};
+
+/**
+ * Raise an ancestor to `catalog` (from `canary`, or a `catalog` row's date cleared, so it is kept as long as
+ * the child) or to `published` (from `canary` or `catalog`), only while the whole promotion holds. `?1` the
+ * ancestor, `?2` the child, `?3` on every ancestor.
+ */
+const raiseAncestorSql = (
+  count: number,
+  to: "catalog" | "published",
+  eligible: string,
+): string => `UPDATE compute_derivatives SET retention = '${to}', expires_at = NULL
  WHERE key = ?1 AND retention IN ('canary', 'catalog') AND state = 'stored'
-   AND (expires_at IS NULL OR expires_at > datetime('now')) ${liveSql(eligible)}`;
+   ${promotionHoldsSql(count, to, eligible)}`;
 
 /**
  * The child's promotion holds only if every ancestor now stands at the target class or above, stored and with no
- * date: the guard the child's statement carries, after the ancestors' statements in the same batch, so a parent
- * that moved between the read and the batch leaves the child unpromoted. Ancestor keys from `?2`.
+ * date, after the ancestors' statements in the same batch. Ancestor keys from `?2`.
  */
 const ancestorsRaisedSql = (count: number, to: "catalog" | "published"): string =>
   Array.from(
@@ -1864,9 +1916,9 @@ const ancestorsRaisedSql = (count: number, to: "catalog" | "published"): string 
   ).join("\n   ");
 
 /**
- * The ancestors of a row through `parent_key`, nearest first, or the refusal of the first that cannot be raised to
- * `to`: missing (`parent_missing`), expired or due (`parent_expired`), failed or still copying
- * (`parent_not_stored`), its dataset gone or no longer eligible (`parent_ineligible`), or a loop or a chain past
+ * The ancestors of a row through `parent_key`, nearest first, or the refusal of the first that cannot be raised:
+ * missing (`parent_missing`), expired or due (`parent_expired`), failed or still copying (`parent_not_stored`),
+ * its dataset gone or no longer eligible (`parent_ineligible`), or a loop or a chain past
  * {@link DERIVATIVE_PARENT_CHAIN_MAX} (`parent_chain_invalid`).
  */
 async function ancestorsOf(
@@ -1905,18 +1957,21 @@ const ancestorNeedsRaise = (row: Ancestor, to: "catalog" | "published"): boolean
 /**
  * Raise a derivative's class, one step, and its ancestors with it (ADR 0148 decision 11).
  *
- * The step: `catalog` (any administrator, only a stored `canary` row; every other `catalog` row of its dataset,
- * recipe, input and profile is superseded in the same batch) or `published` (the OWNER only, only a stored
- * `catalog` row). No path lowers a class. THE OWNER RULE IS HERE and nowhere else, before any row is read, so no
- * route can forget it; the audit row is written in the same batch and only if the promotion changed a row.
+ * The step: `catalog` (any administrator, only a stored `canary` row not yet due whose dataset is live; every
+ * other `catalog` row of its dataset, recipe, input and profile is superseded in the same batch, unless a kept
+ * row names it as its parent) or `published` (the OWNER only, only such a `catalog` row). No path lowers a class.
+ * THE OWNER RULE IS HERE and nowhere else, before any row is read, so no route can forget it; the audit rows are
+ * written in the same batch and only for a row the promotion changed.
  *
  * The parents: a child (an ICA derivative) is kept only with what it was made from, so promoting it raises every
  * ancestor its `parent_key` chain names to at least the child's new class, with no date (an ancestor already at
  * that class or above keeps its class; none is ever lowered), each audited, and an ancestor raised to `catalog`
- * supersedes the other `catalog` rows of its own dataset, recipe, input and profile. All of it is one batch, and
- * the child's statement holds only if every ancestor stands raised when it runs. A child whose ancestor cannot be
- * raised is refused `parent_not_promotable`, with the word and the ancestor's key, and nothing is written. Until
- * the dispatcher records parents (card C3) every row's `parent_key` is NULL and this changes nothing.
+ * supersedes the other `catalog` rows of its own dataset, recipe, input and profile. ALL OR NOTHING: the child is
+ * read first (a child past its date or of a dataset no longer eligible is refused `not_promotable`), then every
+ * ancestor (one that cannot be raised refuses the child `parent_not_promotable`, with the word and the ancestor's
+ * key), and every statement of the one batch carries the condition that the whole promotion still holds, so a
+ * row that moves between the reads and the batch leaves the batch writing nothing. Until the dispatcher records
+ * parents (card C3) every row's `parent_key` is NULL and the promotion is the child's alone.
  */
 export async function promoteDerivative(
   env: Bindings,
@@ -1925,12 +1980,13 @@ export async function promoteDerivative(
   if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
   if (input.to === "published" && input.role !== "owner") return { ok: false, code: "owner_only" };
   const db = env.DB;
-  const row = await getDerivative(db, input.key);
+  const eligible = pipelineEligibleSql(env);
+  const row = await db.prepare(ancestorSql(eligible)).bind(input.key).first<Ancestor>();
   if (row === null) return { ok: false, code: "derivative_not_found" };
   const from = input.to === "catalog" ? "canary" : "catalog";
-  if (row.retention !== from || row.state !== "stored")
+  if (row.retention !== from || row.state !== "stored" || row.due === 1 || row.live !== 1) {
     return { ok: false, code: "not_promotable" };
-  const eligible = pipelineEligibleSql(env);
+  }
   const chain = await ancestorsOf(db, eligible, row);
   if (!chain.ok) {
     return {
@@ -1951,33 +2007,23 @@ export async function promoteDerivative(
         details: JSON.stringify(details),
       }),
     );
+  const keys = chain.ancestors.map((a) => a.key);
   const statements: D1PreparedStatement[] = [];
-  const raised: string[] = [];
+  const raised: Ancestor[] = [];
   for (const a of chain.ancestors) {
     if (!ancestorNeedsRaise(a, input.to)) continue;
-    raised.push(a.key);
+    raised.push(a);
     statements.push(
-      db
-        .prepare(
-          input.to === "catalog"
-            ? raiseAncestorCatalogSql(eligible)
-            : raiseAncestorPublishedSql(eligible),
-        )
-        .bind(a.key),
+      db.prepare(raiseAncestorSql(keys.length, input.to, eligible)).bind(a.key, input.key, ...keys),
       audit(a.key, { from: a.retention, to: input.to, with_child: row.key }),
     );
-    if (input.to === "catalog" && a.retention === "canary") {
-      statements.push(
-        db.prepare(SUPERSEDE_CATALOG_SQL).bind(a.dataset_id, a.recipe, a.input, a.profile, a.key),
-      );
-    }
   }
-  const keys = chain.ancestors.map((a) => a.key);
-  const guard = ancestorsRaisedSql(keys.length, input.to);
   const childAt = statements.length;
   statements.push(
     db
-      .prepare(`${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${guard}`)
+      .prepare(
+        `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${ancestorsRaisedSql(keys.length, input.to)}`,
+      )
       .bind(input.key, ...keys),
     audit(input.key, { from, to: input.to }),
   );
@@ -1987,16 +2033,26 @@ export async function promoteDerivative(
         .prepare(SUPERSEDE_CATALOG_SQL)
         .bind(row.dataset_id, row.recipe, row.input, row.profile, row.key),
     );
+    for (const a of raised) {
+      if (a.retention !== "canary") continue;
+      statements.push(
+        db
+          .prepare(SUPERSEDE_ANCESTOR_SQL)
+          .bind(a.dataset_id, a.recipe, a.input, a.profile, a.key, row.key),
+      );
+    }
   }
   const results = await db.batch(statements);
   const now = await getDerivative(db, input.key);
   if ((results[childAt]?.meta?.changes ?? 0) === 0 || now === null) {
-    if (raised.length > 0) {
+    const wrote = results.slice(0, childAt).some((r) => (r.meta?.changes ?? 0) > 0);
+    if (wrote) {
+      // Cannot happen while every ancestor statement carries the promotion's condition; said if it ever does.
       console.error(
-        `[compute-derivatives] parents_raised_without_child key=${input.key.slice(0, 12)} parents=${raised.length}`,
+        `[compute-derivatives] parents_raised_without_child key=${input.key.slice(0, 12)}`,
       );
     }
     return { ok: false, code: now === null ? "derivative_not_found" : "not_promotable" };
   }
-  return { ok: true, row: now, parents: raised };
+  return { ok: true, row: now, parents: raised.map((a) => a.key) };
 }
