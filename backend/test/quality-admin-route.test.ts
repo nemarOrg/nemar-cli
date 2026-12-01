@@ -342,27 +342,19 @@ describe("where a run's derivative stands, one word each", () => {
     expect((await quality(d.stampId)).body.dataset_public).toBe(false);
   });
 
-  test("a rerun skipped as duplicate_key stands where the derivative holding its key stands, with its own skip word; another word or digest does not (MUTATION: drop the duplicate_key branch, its word or its digest term)", async () => {
-    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the holder's stamp does too.
+  test("a stamp skipped as duplicate_key stands where the derivative recorded as holding its key stands, with its own skip word, even beside another of the same tuple and digest; no holder does not (MUTATION: match the holder on the tuple; read only the stamp's own derivative)", async () => {
+    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the stamps do too.
     const version = "v1.0.0";
     const digest = `git:${"5".repeat(40)}`;
-    const holderJob = newJobId();
-    const holder = await seedIcaStamp(realD1(db), {
+    const first = await seedIcaStamp(realD1(db), {
       datasetId: DATASET,
-      jobId: holderJob,
+      jobId: newJobId(),
       version,
     });
-    const key = await seedDerivative(realD1(db), {
-      retention: "canary",
-      datasetId: DATASET,
-      stampId: holder,
-      jobId: holderJob,
-    });
-    await bucket.put(`d/${key}/${TABLE_PATH}`, REAL_TABLE);
-    // A rerun: the same tuple, written failed and ended succeeded following the success before it.
-    let follows = holder;
+    db.run("UPDATE compute_pipeline_stamps SET input_digest = ? WHERE id = ?", [digest, first]);
+    let follows = first;
     let attempt = 2;
-    const rerun = async (word: string, inputDigest: string) => {
+    const later = async (skip: { word: string; heldBy: number | null } | null) => {
       const id = await seedIcaStamp(realD1(db), {
         datasetId: DATASET,
         jobId: newJobId(),
@@ -372,29 +364,64 @@ describe("where a run's derivative stands, one word each", () => {
       });
       db.run(
         "UPDATE compute_pipeline_stamps SET state = 'succeeded', refusal_code = NULL, input_digest = ?, rerun_of = ? WHERE id = ?",
-        [inputDigest, follows, id],
+        [digest, follows, id],
       );
       follows = id;
-      db.run("INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?, ?)", [id, word]);
+      if (skip !== null) {
+        db.run("INSERT INTO compute_derivative_skips (stamp_id, word, held_by) VALUES (?, ?, ?)", [
+          id,
+          skip.word,
+          skip.heldBy,
+        ]);
+      }
       return id;
     };
-    const duplicate = await rerun("duplicate_key", digest);
-    const r = await quality(duplicate);
-    expect(r.status).toBe(200);
-    expect(ComputeRunQualityResponseSchema.safeParse(r.body).success).toBe(true);
-    expect(r.body).toMatchObject({
-      stamp_id: duplicate,
-      quality: "canary",
-      skip: "duplicate_key",
-      derivative: { key, state: "stored", retention: "canary" },
-    });
-    expect(r.body.recordings.state).not.toBe("not_stored");
+    const derived = async (
+      stampId: number,
+      servingIndex: string,
+      retention: "canary" | "catalog",
+    ) => {
+      const job = (
+        db.query("SELECT job_id FROM compute_pipeline_stamps WHERE id = ?").get(stampId) as {
+          job_id: string;
+        }
+      ).job_id;
+      const key = await seedDerivative(realD1(db), {
+        retention,
+        datasetId: DATASET,
+        stampId,
+        jobId: job,
+      });
+      db.run("UPDATE compute_derivatives SET serving_index = ? WHERE key = ?", [servingIndex, key]);
+      await bucket.put(`d/${key}/${TABLE_PATH}`, REAL_TABLE);
+      return key;
+    };
+    // Two derivatives of one tuple and input digest, differing only in the serving index the run was handed.
+    const withoutIndex = await derived(first, "none", "canary");
+    const indexed = await later(null);
+    const withIndex = await derived(indexed, `sha256:${"7".repeat(64)}`, "catalog");
 
-    for (const [word, inputDigest] of [
-      ["transient_failure", digest],
-      ["duplicate_key", `git:${"6".repeat(40)}`],
+    const ofFirst = await later({ word: "duplicate_key", heldBy: first });
+    const ofIndexed = await later({ word: "duplicate_key", heldBy: indexed });
+    for (const [stampId, key, quality_] of [
+      [ofFirst, withoutIndex, "canary"],
+      [ofIndexed, withIndex, "current"],
     ] as const) {
-      const other = await quality(await rerun(word, inputDigest));
+      const r = await quality(stampId);
+      expect(r.status).toBe(200);
+      expect(ComputeRunQualityResponseSchema.safeParse(r.body).success).toBe(true);
+      expect([stampId, r.body.quality, r.body.skip, r.body.derivative?.key]).toEqual([
+        stampId,
+        quality_,
+        "duplicate_key",
+        key,
+      ]);
+      expect(r.body.recordings.state).not.toBe("not_stored");
+    }
+
+    // A skip written before migration 0169 has no holder, and another word never has one.
+    for (const word of ["duplicate_key", "transient_failure"]) {
+      const other = await quality(await later({ word, heldBy: null }));
       expect([word, other.body.quality, other.body.derivative]).toEqual([word, "not_keyed", null]);
     }
   });

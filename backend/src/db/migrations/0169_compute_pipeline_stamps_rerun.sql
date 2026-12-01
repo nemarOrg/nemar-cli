@@ -33,3 +33,13 @@ DROP INDEX compute_pipeline_stamps_live;
 CREATE UNIQUE INDEX compute_pipeline_stamps_live
   ON compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, input, rerun_of)
   WHERE state IN ('dispatched', 'succeeded');
+
+-- WHICH DERIVATIVE A DUPLICATE READS. A stamp the derivative store skips as `duplicate_key` (a rerun that read what
+-- an earlier run read, or any second stamp of a key) has no derivative of its own; its run's quality page and views
+-- read the derivative that holds its key. The skip now records that derivative's stamp, `held_by`, when it is
+-- written, because the key cannot be rebuilt from the stamp: two derivatives of one tuple and input digest can
+-- differ in the serving index a run of the archive was handed. A skip written before this migration keeps
+-- `held_by` NULL (its key was not recorded, so its holder cannot be derived exactly) and reads as not keyed.
+ALTER TABLE compute_derivative_skips ADD COLUMN held_by INTEGER
+  CONSTRAINT compute_derivative_skips_held_by CHECK (
+    held_by IS NULL OR (typeof(held_by) = 'integer' AND held_by >= 1 AND word = 'duplicate_key'));

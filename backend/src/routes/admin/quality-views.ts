@@ -56,8 +56,8 @@ import type { AdminRouter } from "./shared.js";
 /**
  * The stamp and its derivative, with whether its date has passed: `?1` the stamp id. The derivative is the stamp's
  * own, or, for a stamp the derivative store skipped as `duplicate_key` (an administrator's rerun that read what an
- * earlier run read; ADR 0118, amendment of 2026-11-30), the derivative that holds its key: the same dataset,
- * version, recipe, recipe version, engine, input and input digest (the input decides the profile).
+ * earlier run read; ADR 0118, amendment of 2026-11-30), the derivative that held its key when the skip was written
+ * (`DERIVATIVE_STAMP_OF_SQL`).
  */
 export const RUN_VIEW_DERIVATIVE_SQL = `SELECT s.id AS stamp_id,
        cd.key, cd.dataset_id, cd.recipe, cd.version, cd.recipe_version, cd.input, cd.retention, cd.stored_at,

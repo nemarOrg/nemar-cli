@@ -61,7 +61,7 @@ import {
 
 /**
  * The stamp, its derivative, its skip word and the two judgments the word needs: `?1` the stamp id. The derivative
- * is the stamp's own, or, for a `duplicate_key` rerun, the one that holds its key (`DERIVATIVE_STAMP_OF_SQL`), as the
+ * is the stamp's own, or, for a `duplicate_key` skip, the one that held its key (`DERIVATIVE_STAMP_OF_SQL`), as the
  * run's quality views read it; the skip word is still the stamp's own.
  */
 export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input,

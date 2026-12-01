@@ -391,54 +391,77 @@ describe("only a stored, in-date derivative of the run is read", () => {
     expect(runViewRefusal({ ...row, state: "archived" })).toBe("derivative_not_keyed");
   });
 
-  test("a rerun the store skipped as duplicate_key reads the derivative that holds its key; another skip word does not (MUTATION: drop the duplicate_key branch; drop its digest term)", async () => {
-    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the holder's stamp does too.
+  test("a stamp the store skipped as duplicate_key reads the derivative recorded as holding its key, even beside another of the same tuple and digest; another word, or no holder, does not (MUTATION: match the holder on the tuple; drop the held_by branch)", async () => {
+    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the stamps do too.
     const version = "v1.0.0";
     const digest = `git:${"5".repeat(40)}`;
-    const holderJob = newJobId();
-    const holderStamp = await seedIcaStamp(realD1(db), {
+    const first = await seedIcaStamp(realD1(db), {
       datasetId: DATASET,
-      jobId: holderJob,
+      jobId: newJobId(),
       version,
     });
-    const holder = {
-      stampId: holderStamp,
-      key: await seedDerivative(realD1(db), {
-        datasetId: DATASET,
-        stampId: holderStamp,
-        jobId: holderJob,
-      }),
-    };
-    for (const [path, bytes] of PRODUCT) await bucket.put(`d/${holder.key}/${path}`, bytes);
-    // A rerun: the same tuple and digest, its own job, no derivative row of its own. Each follows the success
-    // before it (the live index's key), so it is written failed and then ended succeeded with its rerun_of.
-    let follows = holder.stampId;
-    const rerun = async (word: string, inputDigest: string) => {
+    db.run("UPDATE compute_pipeline_stamps SET input_digest = ? WHERE id = ?", [digest, first]);
+    // Every later stamp follows the success before it (the live index's key): written failed, then ended
+    // succeeded with its rerun_of, and skipped with the word and the holder given (none for a holder).
+    let follows = first;
+    let attempt = 2;
+    const later = async (skip: { word: string; heldBy: number | null } | null) => {
       const id = await seedIcaStamp(realD1(db), {
         datasetId: DATASET,
         jobId: newJobId(),
         version,
-        attempt: 2 + runs++,
+        attempt: attempt++,
         state: "failed",
       });
       db.run(
         "UPDATE compute_pipeline_stamps SET state = 'succeeded', refusal_code = NULL, input_digest = ?, rerun_of = ? WHERE id = ?",
-        [inputDigest, follows, id],
+        [digest, follows, id],
       );
       follows = id;
-      db.run("INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?, ?)", [id, word]);
+      if (skip !== null) {
+        db.run("INSERT INTO compute_derivative_skips (stamp_id, word, held_by) VALUES (?, ?, ?)", [
+          id,
+          skip.word,
+          skip.heldBy,
+        ]);
+      }
       return id;
     };
-    const duplicate = await rerun("duplicate_key", digest);
-    const answer = await record(duplicate);
-    expect(answer.status).toBe(200);
-    expect(answer.body.derivative).toMatchObject({ key: holder.key });
-    expect((await file(duplicate, SPECTRUM[0])).status).toBe(200);
+    const derived = async (stampId: number, servingIndex: string) => {
+      const job = (
+        db.query("SELECT job_id FROM compute_pipeline_stamps WHERE id = ?").get(stampId) as {
+          job_id: string;
+        }
+      ).job_id;
+      const key = await seedDerivative(realD1(db), { datasetId: DATASET, stampId, jobId: job });
+      db.run("UPDATE compute_derivatives SET serving_index = ? WHERE key = ?", [servingIndex, key]);
+      for (const [path, bytes] of PRODUCT) await bucket.put(`d/${key}/${path}`, bytes);
+      return key;
+    };
+    // Two derivatives of one tuple and input digest, differing only in the serving index the run was handed.
+    const withoutIndex = await derived(first, "none");
+    const indexed = await later(null);
+    const withIndex = await derived(indexed, `sha256:${"7".repeat(64)}`);
+
+    const ofFirst = await later({ word: "duplicate_key", heldBy: first });
+    const ofIndexed = await later({ word: "duplicate_key", heldBy: indexed });
+    for (const [stampId, key] of [
+      [ofFirst, withoutIndex],
+      [ofIndexed, withIndex],
+    ] as const) {
+      const answer = await record(stampId);
+      expect([stampId, answer.status, answer.body.derivative?.key]).toEqual([stampId, 200, key]);
+      expect((await file(stampId, SPECTRUM[0])).status).toBe(200);
+    }
 
     reads = 0;
-    expectWord(await record(await rerun("transient_failure", digest)), "derivative_not_keyed");
+    // A skip written before migration 0169 has no holder, and another word never has one.
     expectWord(
-      await record(await rerun("duplicate_key", `git:${"6".repeat(40)}`)),
+      await record(await later({ word: "duplicate_key", heldBy: null })),
+      "derivative_not_keyed",
+    );
+    expectWord(
+      await record(await later({ word: "transient_failure", heldBy: null })),
       "derivative_not_keyed",
     );
     expect(reads).toBe(0);

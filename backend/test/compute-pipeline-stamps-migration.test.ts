@@ -920,7 +920,7 @@ describe("migration 0169 over rows that exist", () => {
     await started?.dispose();
   }, 30_000);
 
-  test("every row gets rerun_of 0 and keeps its columns, the live index is rebuilt with rerun_of, and an ordinary claim is still refused on the succeeded and the live tuple (MUTATION: leave the old index in place)", async () => {
+  test("every row gets rerun_of 0 and keeps its columns, every skip gets no holder, the live index is rebuilt with rerun_of, and an ordinary claim is still refused on the succeeded and the live tuple (MUTATION: leave the old index in place)", async () => {
     expect(started.engines).toHaveLength(2);
     for (const e of started.engines) {
       try {
@@ -933,11 +933,49 @@ describe("migration 0169 over rows that exist", () => {
             ),
           ).toBeNull();
         }
+        // A skip the derivative store wrote under 0168: a stamp and its word, no holder.
+        expect(
+          await e.run(
+            "INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?, 'duplicate_key'), (?, 'key_invalid')",
+            9001,
+            9002,
+          ),
+        ).toBeNull();
         const readAll = () => e.all<Row>("SELECT * FROM compute_pipeline_stamps ORDER BY id");
         const was = await readAll();
         expect(was.every((r) => !("rerun_of" in r))).toBe(true);
 
         expect(await e.migrate()).toBeNull();
+
+        // The skips keep their words and get no holder: theirs cannot be derived, so they read as not keyed.
+        expect(
+          await e.all(
+            "SELECT stamp_id, word, held_by FROM compute_derivative_skips WHERE stamp_id IN (9001, 9002) ORDER BY stamp_id",
+          ),
+        ).toEqual([
+          { stamp_id: 9001, word: "duplicate_key", held_by: null },
+          { stamp_id: 9002, word: "key_invalid", held_by: null },
+        ]);
+        // A holder is a stamp id, and only a duplicate has one.
+        const skip = (id: number, word: string, heldBy: unknown) =>
+          e.run(
+            "INSERT INTO compute_derivative_skips (stamp_id, word, held_by) VALUES (?, ?, ?)",
+            id,
+            word,
+            heldBy,
+          );
+        expect(await skip(9003, "duplicate_key", 7)).toBeNull();
+        for (const [id, word, heldBy] of [
+          [9004, "key_invalid", 7],
+          [9005, "duplicate_key", 0],
+          [9006, "duplicate_key", 1.5],
+        ] as const) {
+          expect([word, heldBy, await skip(id, word, heldBy)]).toEqual([
+            word,
+            heldBy,
+            expect.stringMatching(NAMED("compute_derivative_skips_held_by")),
+          ]);
+        }
 
         const now = await readAll();
         expect(now.map((r) => r.rerun_of)).toEqual(before.map(() => 0));

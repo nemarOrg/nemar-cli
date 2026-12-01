@@ -72,8 +72,12 @@ const NEWEST_ANY_STAMP_SQL = `SELECT x.id FROM compute_pipeline_stamps x
  * The row's run (ADR 0118, amendment of 2026-11-30): the newest stamp, unless it has ended and its tuple has a
  * succeeded stamp, which an administrator's rerun can leave behind a newer attempt. Then the run is the tuple's
  * succeeded stamp that holds a derivative (a rerun that read the same input adds none, `duplicate_key`), else its
- * newest succeeded stamp. A live stamp is always the run. Without reruns no ended stamp follows a success of its
- * own tuple, so the newest stamp is the run as before. The run filters apply to the succeeded stamp too.
+ * newest succeeded stamp. A live stamp is always the run. The run filters apply to the succeeded stamp too.
+ *
+ * Without reruns this changes the run in one case only: a success that a record rewrote into the tuple (claimed under
+ * an older registry tuple, so with a LOWER id than a newer attempt of this one that ended failed). The newest stamp is
+ * then that failed attempt, and the grid shows the success, which is what the tuple holds. Otherwise no ended stamp
+ * of a tuple follows its success, and the newest stamp is the run.
  */
 const NEWEST_STAMP_SQL = `SELECT COALESCE((
     SELECT y.id FROM compute_pipeline_stamps y

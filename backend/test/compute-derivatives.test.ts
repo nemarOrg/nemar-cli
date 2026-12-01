@@ -816,10 +816,12 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(await keysUnder(row.key)).toEqual(stored);
     expect(copiesMade()).toBe(copies);
     const skip = await env.DB.prepare(
-      "SELECT word FROM compute_derivative_skips WHERE stamp_id = ?1",
+      "SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1",
     )
       .bind(second.stampId)
-      .first<{ word: string }>();
+      .first<{ word: string; held_by: number | null }>();
+    // The skip records the stamp whose derivative holds the key (MUTATION: drop held_by from the skip).
+    expect(skip?.held_by).toBe(first.stampId);
     expect(skip?.word).toBe("duplicate_key");
   });
 
@@ -2158,7 +2160,9 @@ describe("what the world does while a copy is in flight", () => {
     const env = envOf();
     const made = await zarrJob();
     await syncAll(env);
-    expect((await sql(env, SKIP_STAMP_SQL, made.stampId, "duplicate_key")).meta.changes).toBe(0);
+    expect((await sql(env, SKIP_STAMP_SQL, made.stampId, "duplicate_key", null)).meta.changes).toBe(
+      0,
+    );
     expect(
       (
         await env.DB.prepare("SELECT COUNT(*) AS n FROM compute_derivative_skips").first<{
@@ -2167,9 +2171,9 @@ describe("what the world does while a copy is in flight", () => {
       )?.n,
     ).toBe(0);
     // A stamp with no row of its own is remembered.
-    expect((await sql(env, SKIP_STAMP_SQL, made.stampId + 1000, "key_invalid")).meta.changes).toBe(
-      1,
-    );
+    expect(
+      (await sql(env, SKIP_STAMP_SQL, made.stampId + 1000, "key_invalid", null)).meta.changes,
+    ).toBe(1);
   });
 });
 
