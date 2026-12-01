@@ -1266,9 +1266,15 @@ That rule stays the default, because it is what keeps the daily dispatcher and t
    A stamp that is `dispatched` was claimed when that same stamp was the newest success, so it holds the same key and the rerun is still refused `live_attempt_exists`: two jobs never race on one tuple.
    An ordinary claim is still refused after a rerun, because every tuple with a live or succeeded stamp holds one whose `rerun_of` is 0.
    A rerun of a tuple that never succeeded is an ordinary claim.
-   A rerun whose record names another version or engine has `rerun_of` recomputed against the tuple it lands in when it succeeds, so the rule holds there too.
+   A rerun whose record names another version or engine has `rerun_of` set to 0 when it succeeds, so it meets that tuple as a rewritten ordinary stamp does: it becomes the tuple's success, or ends `tuple_already_stamped` when the tuple already holds a live or succeeded stamp.
+   A rerun that is deferred (`source_commit_deferred`, `serving_index_deferred`) records the deferral as any run does, but nothing retries it: the cron and the queue never rerun, so its answer says the administrator issues the rerun again.
 3. **The record says it was a rerun.**
    The new stamp has the next attempt number (and so its own idempotency key) and its `rerun_of`; the run's answer and the stamp view show `rerun_of`, and the audit row of the run carries `rerun: true`.
 4. **A rerun never overwrites a derivative.**
    The derivative key does not contain the stamp or the attempt, so a rerun that read the same input has the same key: its insert adds nothing (`ON CONFLICT(key) DO NOTHING`), the stamp is recorded as a `duplicate_key` skip, and the first derivative stands.
    A rerun that read something else (another serving index digest, say) has a key of its own and makes its own `canary` row, under the retention rules of ADR 0123.
+5. **What the grid and the run views show after a rerun.**
+   A row's run on the pipeline grid is the newest stamp while it is live, so a live rerun shows as live.
+   When the newest stamp has ended and its tuple has a succeeded stamp, the row's run is the tuple's succeeded stamp that holds a derivative, else its newest succeeded stamp, else the newest attempt; a failed rerun therefore leaves the success it followed on the grid, and a `duplicate_key` rerun leaves the run whose derivative stands.
+   The quality views of a run (`RUN_VIEW_DERIVATIVE_SQL`) read the run's own derivative, or, for a run the store skipped as `duplicate_key`, the derivative that holds its key.
+   The drill-down and the quality page of a stamp still describe that stamp.
