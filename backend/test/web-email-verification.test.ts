@@ -274,6 +274,27 @@ describe("POST /auth/orcid/finalize", () => {
     expect(row?.service_access).toBe(0);
   });
 
+  test("stores the public name from the ORCID record, after the response", async () => {
+    // The INSERT writes no name; the refresh behind the response reads the
+    // public record from orcid-mock, so a real wait on the row, not on the
+    // response, is what proves the read and the parse both happened.
+    const res = await finalize();
+    expect(res.status).toBe(200);
+    const id = ((await res.json()) as { user: { id: number } }).user.id;
+
+    let row: { given_name: string | null; family_name: string | null } | null = null;
+    for (let i = 0; i < 200 && !row?.given_name; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      row = db
+        .query<{ given_name: string | null; family_name: string | null }, [number]>(
+          "SELECT given_name, family_name FROM users WHERE id = ?",
+        )
+        .get(id);
+    }
+    // The public name `mintUser` gave the record in beforeAll.
+    expect(row).toEqual({ given_name: "Ada", family_name: "Lovelace" });
+  });
+
   test("mails exactly one verification code, bound to the new account", async () => {
     const res = await finalize();
     const body = await res.json();
