@@ -177,7 +177,7 @@ describe("the compute switch is read in one place that gates", () => {
   // The review of #2578 adds `submitPersonJob` and `reserveHold`: each reads it only to ORDER its refusals,
   // so a new Tapis job on a Worker with no Tapis is `tapis_unconfigured` while compute is on and still
   // `compute_disabled` (from `createJob`) while it is off. Neither moves or writes anything on either word.
-  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, and nothing else reads it", () => {
+  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, the person submit and the partner reserve read it only to order their refusals, and nothing else reads it", () => {
     expect(switchFindings(real)).toEqual({
       calls: [
         "routes/admin/compute-pipeline.ts:registerComputePipelineAdminRoutes",
