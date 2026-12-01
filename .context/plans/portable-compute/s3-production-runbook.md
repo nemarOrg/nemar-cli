@@ -257,18 +257,21 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    | `prod_b_cpu` | B | cpu | 4 | 16384 | 0 | `$S_B` | `lab_b` |
    | `prod_b_gpu` | B | gpu | 10 | 13312 | 1 | `$S_B` | `lab_b` |
 
-   Each secret is shown once, and goes straight from the answer to its file on the workstation, never echoed or saved elsewhere.
-   For `prod_a_cpu`:
+   `register --json` answers `{ runner_id, secret }`.
+   Each secret is shown once, and goes straight from the answer to its file on the workstation over standard input: never echoed, never on a command line, never saved elsewhere.
+   The target directory must exist first (item 4 created it).
+   For `prod_a_cpu`, on the owner's machine with `$SCRATCH_A` set locally:
 
    ```bash
    R=$(env -u TEST_API_URL nemar admin compute runners register prod_a_cpu --pool cpu --cores 4 --memory-mb 16384 --gpus 0 --scratch-gb "$S_A" --backend local --runtime apptainer --arch amd64 --site lab_a --trust lab --json)
-   printf '%s' "$R" | jq -r .id
-   printf '%s' "$R" | jq -r .secret | <a shell on workstation A> 'umask 077; cat > "$SCRATCH_A/prod-cpu/secret"'
+   printf '%s' "$R" | jq -r .runner_id
+   printf '%s' "$R" | jq -r .secret | <a shell on workstation A> "umask 077; cat > '$SCRATCH_A/prod-cpu/secret'"
    unset R
    ```
 
-   where `<a shell on workstation A>` is however the owner reaches that workstation, reading the secret from standard input.
-   The other three are the same with the table's numbers, `prod-gpu` for a GPU registration, and `$SCRATCH_B` on workstation B; record each `id`.
+   where `<a shell on workstation A>` is however the owner reaches that workstation, running the quoted command there with the secret on its standard input.
+   The outer double quotes expand `$SCRATCH_A` locally, so the workstation receives the literal path in single quotes.
+   The other three are the same with the table's numbers, `prod-gpu` for a GPU registration, and `$SCRATCH_B` for workstation B; record each `runner_id`.
 6. Each production configuration, copied from its staging role with only `api_base`, `root` and `secret_file` changed (everything else kept: `sif_root`, `sif_pull` false, `cosign_path`, `install_prefix`, `self_update`, `availability` with the shared reservation directory, `gpu` on the GPU role):
 
    ```bash
@@ -345,7 +348,7 @@ The options used here were checked against `bun run src/index.ts admin compute p
    ```
 
    Then the record shows `executor` `runner`, `accounting` `none`, `charged_milli` 0, `image_digest` `sha256:$IMAGE_HEX`, and `ledger` empty.
-4. Once the record shows the floor job claimed by `prod_b_cpu`, start workstation A's CPU role, on workstation A:
+4. Once the record's `runner_id` equals the `runner_id` recorded for `prod_b_cpu` in section 5 (the record shows ids, not names), start workstation A's CPU role, on workstation A:
 
    ```bash
    systemctl --user enable --now nemar-runner-prod-cpu.service
@@ -386,7 +389,7 @@ Recovery, in order:
    rm -f "$SCRATCH_X/prod-cpu/secret" "$SCRATCH_X/prod-gpu/secret"
    ```
 
-2. Revoke the four production registrations: `env -u TEST_API_URL nemar admin compute runners revoke <id>` for each.
+2. Revoke the four production registrations: `env -u TEST_API_URL nemar admin compute runners revoke <runner_id>` for each recorded `runner_id`.
 3. Revert the switch change through a release: a reviewed pull request that edits the test again, merged normally.
 4. Only when the Worker is rolled back below a release that reads the `runners` policy key while a cap from step 3 is stored:
    the recovery of ADR 0118's P2 amendment (2026-11-10, #2121, item 7), a policy version written without the key by that Worker's own `policy set`.
