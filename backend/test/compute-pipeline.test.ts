@@ -1271,3 +1271,146 @@ describe("the launcher's files", () => {
     expect(await ledgerKinds(env, r.jobId)).toEqual(["hold", "charge"]);
   });
 });
+
+describe("an administrator's rerun (ADR 0118, amendment of 2026-11-30)", () => {
+  /** A run of nm000104 that finished and whose stamp the sync ended `succeeded`. */
+  async function succeeded(env: Bindings, over: Partial<Parameters<typeof run>[1]> = {}) {
+    const result = await run(env, over);
+    if (!result.ok) throw new Error(`not dispatched: ${result.code}`);
+    await finishAtTapis(fx, env, result.jobId, { outputs: floorOutputs() });
+    await syncPipelineStamps(env);
+    expect((await getStamp(env.DB, result.stampId))?.state).toBe("succeeded");
+    return result;
+  }
+
+  test("passes a succeeded tuple with the next attempt, names the success it follows, and the default still refuses (MUTATION: claim with CLAIM_STAMP_SQL for a rerun; drop rerun_of from the live index)", async () => {
+    const { env } = await world();
+    const first = await succeeded(env);
+    expect(first.rerunOf).toBeNull();
+    expect(await run(env)).toMatchObject({ ok: false, code: "live_attempt_exists" });
+
+    const second = await run(env, { rerun: true });
+    expect(second).toMatchObject({ ok: true, attempt: 2, rerunOf: first.stampId });
+    if (!second.ok) throw new Error("unreachable");
+    // Its own attempt, so its own idempotency key and its own job.
+    const stamps = await stampsOf(env);
+    expect(stamps.map((s) => [s.attempt, s.state, s.rerun_of])).toEqual([
+      [1, "succeeded", 0],
+      [2, "dispatched", first.stampId],
+    ]);
+    expect(await pipelineKey(stamps[0] as StampRow)).not.toBe(
+      await pipelineKey(stamps[1] as StampRow),
+    );
+    expect(await jobCount(env)).toBe(2);
+
+    // The rerun succeeds beside the first success, and the default STILL refuses the tuple after it.
+    await finishAtTapis(fx, env, second.jobId, { outputs: floorOutputs() });
+    expect(await syncPipelineStamps(env)).toMatchObject({ succeeded: 1, failed: 0 });
+    expect(await getStamp(env.DB, second.stampId)).toMatchObject({
+      state: "succeeded",
+      rerun_of: first.stampId,
+    });
+    expect(await run(env)).toMatchObject({ ok: false, code: "live_attempt_exists" });
+    // A third run follows the newest success.
+    expect(await run(env, { rerun: true })).toMatchObject({
+      ok: true,
+      attempt: 3,
+      rerunOf: second.stampId,
+    });
+  });
+
+  test("is refused while a run of the tuple is live, the first run's or another rerun's (MUTATION: read rerun_of over stamps of any state, not only succeeded ones)", async () => {
+    const { env } = await world();
+    // A live ordinary run: no success yet, so a rerun is an ordinary claim and meets it.
+    const live = await run(env);
+    expect(live.ok).toBe(true);
+    expect(await run(env, { rerun: true })).toMatchObject({
+      ok: false,
+      code: "live_attempt_exists",
+    });
+    expect(await stampsOf(env)).toHaveLength(1);
+  });
+
+  test("three concurrent reruns of a succeeded tuple make one stamp and one job", async () => {
+    const { env } = await world();
+    await succeeded(env);
+    const before = await jobCount(env);
+    const results = await Promise.all([
+      run(env, { rerun: true }),
+      run(env, { rerun: true }),
+      run(env, { rerun: true }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok).map((r) => (r as { code: string }).code)).toEqual([
+      "live_attempt_exists",
+      "live_attempt_exists",
+    ]);
+    expect(await stampsOf(env)).toHaveLength(2);
+    expect(await jobCount(env)).toBe(before + 1);
+  });
+
+  test("a rerun of a tuple that never succeeded is an ordinary claim (rerun_of 0)", async () => {
+    const { env } = await world();
+    const first = await run(env);
+    if (!first.ok) throw new Error("not dispatched");
+    const job = await reread(env, first.jobId);
+    await drive(fx, env, job.id, job.tapis_uuid as string, "FAILED", "JOB_LAUNCH_FAILURE");
+    await syncPipelineStamps(env);
+    const again = await run(env, { rerun: true });
+    expect(again).toMatchObject({ ok: true, attempt: 2, rerunOf: null });
+    expect((await stampsOf(env)).map((s) => s.rerun_of)).toEqual([0, 0]);
+    // And it holds the tuple as an ordinary run does.
+    expect(await run(env)).toMatchObject({ ok: false, code: "live_attempt_exists" });
+  });
+
+  test("the cron may not rerun: invalid_spec naming rerun, nothing written (MUTATION: drop the actor guard)", async () => {
+    const { env } = await world();
+    await succeeded(env);
+    const before = [(await stampsOf(env)).length, await jobCount(env), submits()];
+    expect(
+      await dispatchPipelineJob(env, {
+        recipe: "nemar-floor",
+        datasetId: "nm000104",
+        actor: { kind: "cron" },
+        rerun: true,
+      }),
+    ).toMatchObject({ ok: false, code: "invalid_spec", field: "rerun" });
+    expect([(await stampsOf(env)).length, await jobCount(env), submits()]).toEqual(before);
+    // The queue passes no rerun: a succeeded tuple is not a candidate, whoever runs it.
+    expect(
+      await dispatchEligible(env, { recipe: "nemar-floor", limit: 3, actor: ADMIN }),
+    ).toMatchObject({ dispatched: 0 });
+  });
+
+  test("a rerun whose record names a tuple with no success becomes that tuple's ordinary success (MUTATION: keep rerun_of on success)", async () => {
+    const { env } = await world();
+    await succeeded(env);
+    const second = await run(env, { rerun: true });
+    if (!second.ok) throw new Error("not dispatched");
+    await finishAtTapis(fx, env, second.jobId, {
+      outputs: floorOutputs(
+        recipeRecord({
+          recipe: { id: "nemar-floor", version: "1.0.1" },
+          engine: { package: "eegprep", version: "0.5.1" },
+        }),
+      ),
+    });
+    await syncPipelineStamps(env);
+    expect(await getStamp(env.DB, second.stampId)).toMatchObject({
+      state: "succeeded",
+      recipe_version: "1.0.1",
+      engine: "eegprep@0.5.1",
+      rerun_of: 0,
+    });
+    // So an ordinary claim of that tuple is refused, as for any succeeded tuple.
+    let refused = "";
+    try {
+      await env.DB.prepare(CLAIM_STAMP_SQL)
+        .bind("nm000104", "v1.0.0", "nemar-floor", "1.0.1", "eegprep@0.5.1", "bids")
+        .run();
+    } catch (err) {
+      refused = String(err);
+    }
+    expect(refused).toMatch(/UNIQUE constraint failed/);
+  });
+});

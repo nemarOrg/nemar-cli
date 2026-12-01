@@ -26,7 +26,13 @@ import {
   PIPELINE_STAMP_STATES,
   RECIPE_INPUTS,
 } from "../../shared/compute-recipes";
-import { HOLD_TUPLE_SQL, TUPLE_HELD_SQL } from "../src/services/compute-pipeline";
+import {
+  CLAIM_STAMP_SQL,
+  HOLD_TUPLE_SQL,
+  RERUN_CLAIM_STAMP_SQL,
+  SUCCEED_STAMP_SQL,
+  TUPLE_HELD_SQL,
+} from "../src/services/compute-pipeline";
 import { type Engine, startEngines } from "./helpers/compute-engines";
 import {
   MIGRATIONS_DIR,
@@ -39,6 +45,8 @@ const FILE = "0117_compute_pipeline_stamps.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
 const INPUT_FILE = "0141_compute_pipeline_stamps_input.sql";
 const INPUT_SQL = readFileSync(join(MIGRATIONS_DIR, INPUT_FILE), "utf-8");
+const RERUN_FILE = "0169_compute_pipeline_stamps_rerun.sql";
+const RERUN_SQL = readFileSync(join(MIGRATIONS_DIR, RERUN_FILE), "utf-8");
 
 type Row = Record<string, unknown>;
 
@@ -544,6 +552,7 @@ describe("the rule: one live or succeeded stamp per tuple", () => {
         "recipe",
         "recipe_version",
         "refusal_code",
+        "rerun_of",
         "state",
         "updated_at",
         "version",
@@ -791,4 +800,86 @@ describe("migration 0141 over rows that exist", () => {
       ]).toEqual([e.name, 1, 0]);
     }
   });
+});
+
+describe("migration 0169: an administrator's rerun (ADR 0118, amendment of 2026-11-30)", () => {
+  test("the live index keeps the live states and puts rerun_of last in its key", () => {
+    const m =
+      /CREATE UNIQUE INDEX compute_pipeline_stamps_live\s+ON compute_pipeline_stamps \(([^)]*)\)\s+WHERE state IN \(([^)]*)\)/.exec(
+        RERUN_SQL,
+      );
+    expect([...(m?.[2] ?? "").matchAll(/'([a-z0-9_]+)'/g)].map((x) => x[1])).toEqual([
+      ...PIPELINE_LIVE_STAMP_STATES,
+    ]);
+    expect((m?.[1] ?? "").split(",").map((c) => c.trim())).toEqual([
+      "dataset_id",
+      "version",
+      "recipe",
+      "recipe_version",
+      "engine",
+      "input",
+      "rerun_of",
+    ]);
+    expect(RERUN_SQL).not.toMatch(/REFERENCES/i);
+  });
+
+  onEveryEngine("rerun_of is a whole number from 0, and 0 by default", async (e) => {
+    const row = stamp();
+    expect(await insertStamp(e, row)).toBeNull();
+    const [got] = await e.all<Row>(
+      "SELECT rerun_of FROM compute_pipeline_stamps WHERE dataset_id = ?",
+      row.dataset_id,
+    );
+    expect(got?.rerun_of).toBe(0);
+    // A text "1" is stored as the integer 1 (the column's affinity), so it is not a case here.
+    for (const bad of [-1, 1.5, "x"]) {
+      expect([bad, await insertStamp(e, stamp({ rerun_of: bad }))]).toEqual([
+        bad,
+        expect.stringMatching(NAMED("compute_pipeline_stamps_rerun_of")),
+      ]);
+    }
+  });
+
+  onEveryEngine(
+    "through the Worker's statements: a rerun passes a success and meets a live stamp, and an ordinary claim meets both (MUTATION: leave rerun_of out of the live index)",
+    async (e) => {
+      const dataset = `nm${String(next()).padStart(6, "0")}`;
+      const tuple = [dataset, "v1.0.0", "nemar-floor", "1.0.0", "eegprep@0.5.0", "bids"] as const;
+      const rows = () =>
+        e.all<{ id: number; attempt: number; state: string; rerun_of: number }>(
+          "SELECT id, attempt, state, rerun_of FROM compute_pipeline_stamps WHERE dataset_id = ? ORDER BY id",
+          dataset,
+        );
+      const succeed = async (id: number) => {
+        expect(
+          await e.run("UPDATE compute_pipeline_stamps SET job_id = ? WHERE id = ?", jobId(), id),
+        ).toBeNull();
+        expect(
+          await e.run(SUCCEED_STAMP_SQL, id, "1.0.0", "eegprep@0.5.0", null, null, null),
+        ).toBeNull();
+      };
+
+      // A rerun of a tuple that never succeeded is an ordinary claim.
+      expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...tuple)).toBeNull();
+      const first = (await rows())[0]?.id as number;
+      expect(await e.run(CLAIM_STAMP_SQL, ...tuple)).toMatch(UNIQUE);
+      await succeed(first);
+
+      expect(await e.run(CLAIM_STAMP_SQL, ...tuple)).toMatch(UNIQUE);
+      expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...tuple)).toBeNull();
+      // The rerun is live: another rerun and an ordinary claim both meet it.
+      expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...tuple)).toMatch(UNIQUE);
+      expect(await e.run(CLAIM_STAMP_SQL, ...tuple)).toMatch(UNIQUE);
+      const second = (await rows())[1]?.id as number;
+      await succeed(second);
+      expect(await e.run(CLAIM_STAMP_SQL, ...tuple)).toMatch(UNIQUE);
+      expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...tuple)).toBeNull();
+
+      expect((await rows()).map((r) => [r.attempt, r.state, r.rerun_of])).toEqual([
+        [1, "succeeded", 0],
+        [2, "succeeded", first],
+        [3, "dispatched", second],
+      ]);
+    },
+  );
 });

@@ -270,6 +270,13 @@ export interface DispatchInput {
    * run, is `invalid_spec` naming `input`, refused before anything is claimed.
    */
   input?: RecipeInput;
+  /**
+   * An administrator's rerun (ADR 0118, amendment of 2026-11-30): the claim passes a tuple whose newest stamps
+   * are finished (`succeeded` or `failed`), and is still refused `live_attempt_exists` while one is `dispatched`.
+   * The stamp records it in `rerun_of` and its attempt number. The cron never sets it: a cron dispatch that does
+   * is `invalid_spec` naming `rerun`, before anything is read.
+   */
+  rerun?: boolean;
 }
 
 export type DispatchResult =
@@ -281,6 +288,8 @@ export type DispatchResult =
       version: string;
       recipe: string;
       attempt: number;
+      /** A rerun: the id of the succeeded stamp it follows; null for an ordinary claim. */
+      rerunOf: number | null;
       /**
        * What the immediate submit said; a job that waits is submitted by the 30-minute tick. A runner job is
        * never submitted: `waiting_for_runner` says it waits to be pulled.
@@ -334,12 +343,18 @@ export interface StampRow {
   input_engine: string | null;
   /** A succeeded stamp: `sha256:` and what a Zarr run read, or `git:` and the commit a BIDS run read; null otherwise. */
   input_digest: string | null;
+  /**
+   * An administrator's rerun (migration 0169): the id of the newest succeeded stamp of the tuple when it was
+   * claimed, and 0 for every ordinary claim. Part of the live index's key, so a rerun is not refused by the
+   * success it follows, and an ordinary claim still is.
+   */
+  rerun_of: number;
   created_at: string;
   updated_at: string;
 }
 
 export const STAMP_COLUMNS = `id, dataset_id, version, recipe, recipe_version, engine, input, attempt,
-  state, job_id, refusal_code, reader, input_engine, input_digest, created_at, updated_at`;
+  state, job_id, refusal_code, reader, input_engine, input_digest, rerun_of, created_at, updated_at`;
 
 /**
  * Claim a tuple: `?1` dataset, `?2` version tag, `?3` recipe, `?4` recipe version, `?5` engine, `?6` input.
@@ -353,6 +368,28 @@ export const CLAIM_STAMP_SQL = `INSERT INTO compute_pipeline_stamps
                     WHERE s.dataset_id = ?1 AND s.version = ?2 AND s.recipe = ?3
                       AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6), 0) + 1,
          'dispatched'`;
+
+/**
+ * Claim a tuple for an administrator's RERUN (ADR 0118, amendment of 2026-11-30), with the binds of
+ * {@link CLAIM_STAMP_SQL}. `rerun_of` is the id of the tuple's newest succeeded stamp, read inside the statement
+ * (0 when there is none, and then this is an ordinary claim). A live stamp of the tuple holds the same key (it was
+ * claimed when that stamp was the newest success), so the insert still fails on the live index while a run is in
+ * flight; a finished one no longer refuses it.
+ */
+export const RERUN_CLAIM_STAMP_SQL = `INSERT INTO compute_pipeline_stamps
+  (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, rerun_of)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6,
+         COALESCE((SELECT MAX(s.attempt) FROM compute_pipeline_stamps s
+                    WHERE s.dataset_id = ?1 AND s.version = ?2 AND s.recipe = ?3
+                      AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6), 0) + 1,
+         'dispatched',
+         COALESCE((SELECT MAX(s.id) FROM compute_pipeline_stamps s
+                    WHERE s.dataset_id = ?1 AND s.version = ?2 AND s.recipe = ?3
+                      AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6
+                      AND s.state = 'succeeded'), 0)`;
+
+/** The claim statement of a dispatch: the rerun's only when an administrator asked for one. */
+const claimSql = (rerun: boolean): string => (rerun ? RERUN_CLAIM_STAMP_SQL : CLAIM_STAMP_SQL);
 
 const STAMP_BY_ID_SQL = `SELECT ${STAMP_COLUMNS} FROM compute_pipeline_stamps WHERE id = ?1`;
 
@@ -371,10 +408,24 @@ export const END_STAMP_SQL = `UPDATE compute_pipeline_stamps
  * version, `?3` engine, `?4` reader, `?5` Zarr engine version, `?6` input digest (each of the last three NULL
  * or in the shape of its column: `stampInputFields` made it so). The stamp's `input` is the claim's and is
  * never rewritten. May meet the partial unique index, which the caller handles.
+ *
+ * A rerun stamp (`rerun_of` not 0) takes as `rerun_of` the newest OTHER succeeded stamp of the tuple it lands in:
+ * the one it was claimed after when its tuple is unchanged, and, when its record names another version or engine,
+ * that tuple's newest success (0 when it has none, so it becomes that tuple's ordinary success and an ordinary
+ * claim of it is refused). An ordinary stamp keeps 0 and meets the index exactly as before reruns existed.
  */
 export const SUCCEED_STAMP_SQL = `UPDATE compute_pipeline_stamps
    SET state = 'succeeded', recipe_version = ?2, engine = ?3, refusal_code = NULL,
-       reader = ?4, input_engine = ?5, input_digest = ?6, updated_at = datetime('now')
+       reader = ?4, input_engine = ?5, input_digest = ?6,
+       rerun_of = CASE WHEN rerun_of = 0 THEN 0 ELSE COALESCE((
+         SELECT MAX(b.id) FROM compute_pipeline_stamps b
+          WHERE b.dataset_id = compute_pipeline_stamps.dataset_id
+            AND b.version = compute_pipeline_stamps.version
+            AND b.recipe = compute_pipeline_stamps.recipe
+            AND b.recipe_version = ?2 AND b.engine = ?3
+            AND b.input = compute_pipeline_stamps.input
+            AND b.state = 'succeeded' AND b.id <> ?1), 0) END,
+       updated_at = datetime('now')
  WHERE id = ?1 AND state = 'dispatched' AND job_id IS NOT NULL`;
 
 const looksUnique = (err: unknown) => /UNIQUE constraint failed/i.test(String(err));
@@ -759,11 +810,12 @@ async function deferTuple(
   db: D1Database,
   tuple: readonly [string, string, string, string, string, RecipeInput],
   word: string,
+  rerun: boolean,
 ): Promise<number | null> {
   let stampId: number;
   try {
     const claimed = await db
-      .prepare(CLAIM_STAMP_SQL)
+      .prepare(claimSql(rerun))
       .bind(...tuple)
       .run();
     const id = claimed.meta?.last_row_id;
@@ -809,6 +861,7 @@ export async function sourceCommitForRun(
   input: RecipeInput,
   datasetId: string,
   tag: string,
+  rerun = false,
 ): Promise<SourceCommitDecision> {
   const read = await versionTagCommit(env, datasetId, tag);
   if (read.ok) return { kind: "commit", commit: read.commit };
@@ -817,7 +870,7 @@ export async function sourceCommitForRun(
     return { kind: "tag_absent" };
   }
   const tuple = [datasetId, tag, recipe.name, recipe.version, recipe.engine, input] as const;
-  const stampId = await deferTuple(env.DB, tuple, SOURCE_COMMIT_DEFERRED_WORD);
+  const stampId = await deferTuple(env.DB, tuple, SOURCE_COMMIT_DEFERRED_WORD, rerun);
   if (stampId === null) return { kind: "live_attempt_exists" };
   console.error(
     `[compute-pipeline] source_commit_deferred dataset=${datasetId} reason=${read.reason} stamp=${stampId}`,
@@ -927,6 +980,7 @@ export async function servingIndexForRun(
   datasetId: string,
   tag: string,
   tagCommit: string,
+  rerun = false,
 ): Promise<ServingIndexDecision> {
   const staged = await stageServingIndex(env, datasetId, tagCommit);
   if (staged.staged) return { kind: "run", servingIndex: staged };
@@ -947,7 +1001,7 @@ export async function servingIndexForRun(
     );
     return { kind: "run", servingIndex: staged };
   }
-  const stampId = await deferTuple(env.DB, tuple, SERVING_INDEX_DEFERRED_WORD);
+  const stampId = await deferTuple(env.DB, tuple, SERVING_INDEX_DEFERRED_WORD, rerun);
   if (stampId === null) return { kind: "live_attempt_exists" };
   console.error(
     `[compute-pipeline] serving_index_deferred dataset=${datasetId} reason=${staged.reason} stamp=${stampId}`,
@@ -992,6 +1046,12 @@ export async function dispatchPipelineJob(
   if (!computeEnabled(env)) return fail("compute_disabled", datasetId);
   if (input.actor.kind === "cron" && !recipe.autoDispatch) {
     return fail("recipe_not_automatic", datasetId);
+  }
+  // A rerun is an administrator's, of one named dataset: the daily dispatcher never passes a finished tuple
+  // (ADR 0118, amendment of 2026-11-30). Before anything is read or written.
+  const rerun = input.rerun === true;
+  if (rerun && input.actor.kind !== "admin") {
+    return fail("invalid_spec", datasetId, { field: "rerun" });
   }
   // The executor, decided from the registry: a recipe is run only where it lists, and a runner needs its
   // switch. The route has said so already in its own words; this is the boundary that holds if another caller
@@ -1043,7 +1103,7 @@ export async function dispatchPipelineJob(
   // for why; an index fault defers it (ADR 0141, amended). Before the claim, like the specification.
   let sourceCommit: string | undefined;
   if (recipeInput === "bids") {
-    const decided = await sourceCommitForRun(env, recipe, recipeInput, datasetId, tag);
+    const decided = await sourceCommitForRun(env, recipe, recipeInput, datasetId, tag, rerun);
     if (decided.kind !== "commit") return sourceCommitRefusal(decided, datasetId, tag);
     sourceCommit = decided.commit;
   }
@@ -1056,6 +1116,7 @@ export async function dispatchPipelineJob(
       datasetId,
       tag,
       sourceCommit as string,
+      rerun,
     );
     if (decided.kind !== "run") return servingIndexRefusal(decided, datasetId, tag);
     servingIndex = decided.servingIndex;
@@ -1082,11 +1143,11 @@ export async function dispatchPipelineJob(
     return fail("invalid_spec", datasetId, { version: tag });
   }
 
-  // The claim, first: a live or succeeded stamp for the tuple refuses it.
+  // The claim, first: a live or succeeded stamp for the tuple refuses it (a rerun: a live one only).
   let stampId: number;
   try {
     const claimed = await db
-      .prepare(CLAIM_STAMP_SQL)
+      .prepare(claimSql(rerun))
       .bind(datasetId, tag, recipe.name, recipe.version, recipe.engine, recipeInput)
       .run();
     const id = claimed.meta?.last_row_id;
@@ -1168,6 +1229,7 @@ export async function dispatchPipelineJob(
         version: tag,
         recipe: recipe.name,
         attempt: stamp.attempt,
+        rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
         submit: executor === "runner" ? "waiting_for_runner" : "unavailable",
       };
     }
@@ -1199,6 +1261,7 @@ export async function dispatchPipelineJob(
       version: tag,
       recipe: recipe.name,
       attempt: stamp.attempt,
+      rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
       submit: created.recordsWritten ? "waiting_for_runner" : "records_not_written",
       recordsWritten: created.recordsWritten,
     };
@@ -1220,6 +1283,7 @@ export async function dispatchPipelineJob(
     version: tag,
     recipe: recipe.name,
     attempt: stamp.attempt,
+    rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
     submit,
   };
 }
