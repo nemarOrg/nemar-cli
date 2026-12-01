@@ -570,12 +570,15 @@ describe("the rule: one live or succeeded stamp per tuple", () => {
  * Miniflare's D1 through the same call the other migrations reach it by.
  */
 interface Pre extends Engine {
-  /** Apply migration 0141 to this engine; the error text when it was refused. */
+  /** Apply the migration under test (0141 by default) to this engine; the error text when it was refused. */
   migrate(): Promise<string | null>;
 }
 
-async function preMigrationEngines(): Promise<{ engines: Pre[]; dispose(): Promise<void> }> {
-  const before = migrationFiles().filter((f) => f < INPUT_FILE);
+async function preMigrationEngines(
+  file = INPUT_FILE,
+  migration = INPUT_SQL,
+): Promise<{ engines: Pre[]; dispose(): Promise<void> }> {
+  const before = migrationFiles().filter((f) => f < file);
   const db = new Database(":memory:");
   for (const f of before) db.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf-8"));
   const mf = new Miniflare({
@@ -603,7 +606,7 @@ async function preMigrationEngines(): Promise<{ engines: Pre[]; dispose(): Promi
       },
       async migrate() {
         try {
-          db.exec(INPUT_SQL);
+          db.exec(migration);
           return null;
         } catch (err) {
           return String(err);
@@ -634,7 +637,7 @@ async function preMigrationEngines(): Promise<{ engines: Pre[]; dispose(): Promi
       },
       async migrate() {
         try {
-          await d1.prepare(migrationCall(INPUT_SQL)).run();
+          await d1.prepare(migrationCall(migration)).run();
           return null;
         } catch (err) {
           return String(err);
@@ -882,4 +885,93 @@ describe("migration 0169: an administrator's rerun (ADR 0118, amendment of 2026-
       ]);
     },
   );
+});
+
+describe("migration 0169 over rows that exist", () => {
+  const ROW_JOB = (n: number) => `job_${(0x900 + n).toString(16).padStart(24, "0")}`;
+  const tuple = (dataset: string) => ({
+    dataset_id: dataset,
+    version: "v1.0.0",
+    recipe: "nemar-floor",
+    recipe_version: "1.0.0",
+    engine: "eegprep@0.5.0",
+    input: "bids",
+  });
+  /** What the Worker wrote under 0168: a live run, a success, failed history and a hold. */
+  const before: Row[] = [
+    { ...tuple("nm000201"), attempt: 1, state: "dispatched", job_id: ROW_JOB(1) },
+    { ...tuple("nm000202"), attempt: 1, state: "failed", refusal_code: "launch_failed" },
+    { ...tuple("nm000202"), attempt: 2, state: "succeeded", job_id: ROW_JOB(2) },
+    {
+      ...tuple("nm000203"),
+      attempt: 1,
+      state: "failed",
+      job_id: ROW_JOB(3),
+      refusal_code: "tuple_mismatch",
+    },
+    { ...tuple("nm000203"), attempt: 2, state: "refused", refusal_code: "source_commit_deferred" },
+  ];
+
+  let started: Awaited<ReturnType<typeof preMigrationEngines>>;
+  beforeAll(async () => {
+    started = await preMigrationEngines(RERUN_FILE, RERUN_SQL);
+  }, 60_000);
+  afterAll(async () => {
+    await started?.dispose();
+  }, 30_000);
+
+  test("every row gets rerun_of 0 and keeps its columns, the live index is rebuilt with rerun_of, and an ordinary claim is still refused on the succeeded and the live tuple (MUTATION: leave the old index in place)", async () => {
+    expect(started.engines).toHaveLength(2);
+    for (const e of started.engines) {
+      try {
+        for (const row of before) {
+          const cols = Object.keys(row);
+          expect(
+            await e.run(
+              `INSERT INTO compute_pipeline_stamps (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+              ...cols.map((c) => row[c]),
+            ),
+          ).toBeNull();
+        }
+        const readAll = () => e.all<Row>("SELECT * FROM compute_pipeline_stamps ORDER BY id");
+        const was = await readAll();
+        expect(was.every((r) => !("rerun_of" in r))).toBe(true);
+
+        expect(await e.migrate()).toBeNull();
+
+        const now = await readAll();
+        expect(now.map((r) => r.rerun_of)).toEqual(before.map(() => 0));
+        expect(now.map(({ rerun_of: _, ...rest }) => rest)).toEqual(was);
+        const cols = await e.all<{ name: string }>(
+          "SELECT name FROM pragma_index_info('compute_pipeline_stamps_live') ORDER BY seqno",
+        );
+        expect(cols.map((c) => c.name)).toEqual([
+          "dataset_id",
+          "version",
+          "recipe",
+          "recipe_version",
+          "engine",
+          "input",
+          "rerun_of",
+        ]);
+
+        const bind = (d: string) => Object.values(tuple(d));
+        // The live run and the success still refuse an ordinary claim; a rerun passes only the success.
+        expect(await e.run(CLAIM_STAMP_SQL, ...bind("nm000201"))).toMatch(UNIQUE);
+        expect(await e.run(CLAIM_STAMP_SQL, ...bind("nm000202"))).toMatch(UNIQUE);
+        expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...bind("nm000201"))).toMatch(UNIQUE);
+        expect(await e.run(RERUN_CLAIM_STAMP_SQL, ...bind("nm000202"))).toBeNull();
+        // The held tuple's failed and refused rows block nothing, as before.
+        expect(await e.run(CLAIM_STAMP_SQL, ...bind("nm000203"))).toBeNull();
+        const succeeded = now.find((r) => r.state === "succeeded")?.id;
+        expect(
+          await e.all(
+            "SELECT attempt, rerun_of FROM compute_pipeline_stamps WHERE dataset_id = 'nm000202' AND state = 'dispatched'",
+          ),
+        ).toEqual([{ attempt: 3, rerun_of: succeeded }]);
+      } catch (err) {
+        throw new Error(`${e.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  });
 });
