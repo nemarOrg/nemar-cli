@@ -16,7 +16,9 @@ earlier releases are described only by their generated notes.
 ## 0.10.67 - 2026-12-01
 
 **Deploy note.**
-Migration 0169 applies with the release: the deploy workflow applies it before the Worker deploys, with no manual step. It adds two columns and rebuilds the live-stamp index, and the previous Worker's claims still write the default `rerun_of = 0`; a `duplicate_key` skip the previous Worker writes between the migration and the deploy keeps `held_by` NULL and reads as not keyed, like one written before 0169.
+Migrations 0169 and 0170 apply with the release: the deploy workflow applies both before the Worker deploys, with no manual step.
+0169 adds two columns and rebuilds the live-stamp index, and the previous Worker's claims still write the default `rerun_of = 0`; a `duplicate_key` skip the previous Worker writes between the migration and the deploy keeps `held_by` NULL and reads as not keyed, like one written before 0169.
+0170 rebuilds `publication_reviews` with every row and id copied verbatim; `depositor_limit`, which the previous Worker still writes until the deploy, stays a valid stored word.
 With the compute switches on (see Changed), runner jobs are dispatched by hand only, with `nemar admin compute pipeline run`: the daily pipeline dispatcher (`COMPUTE_PIPELINES_DISPATCH_ENABLED`) stays off, and so does Tapis.
 The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner job can dispatch.
 
@@ -39,7 +41,7 @@ The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner
   `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are set to `"1"` in the production `[vars]` table of `backend/wrangler-sccn.toml`, so registered runners can claim jobs that an administrator dispatches.
   The daily pipeline dispatcher's switch, `COMPUTE_PIPELINES_DISPATCH_ENABLED`, stays absent from every table, and no Tapis or ACCESS credential is set, so Tapis stays off; staging's switches are unchanged (Worker secrets).
   `backend/test/compute-switches-flag.test.ts` now pins exactly these two production lines, each `"1"`, and fails any other switch line.
-  With Tapis unconfigured, a person's compute submission or a partner's hold is refused `tapis_unconfigured` before any write (#TBD), so only runner pipeline jobs run.
+  With Tapis unconfigured, a person's compute submission or a partner's hold is refused `tapis_unconfigured` before any write (#2582; ADR 0118 amendment), so only runner pipeline jobs run.
 - **`nemar-ica` runner jobs are sized from the staging measurements (#2572; ADR 0147 amended).**
   For one job over the 240 recordings of the canary dataset, with a 1.5 margin, `nemar-ica`'s deadline is 840 minutes (was 720; 786 needed) and its memory 13312 MB (was 16384; 1.5 times the 8240 MiB peak of five fits at once, rounded up to a whole GiB).
   `nemar-floor` keeps 360 minutes (124 needed), and no other recipe field changes.
@@ -48,6 +50,13 @@ The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner
 
 ### Fixed
 
+- **Automatic publication reviews are limited per dataset, not per depositor (#2581, fixes #2574; ADR 0102 amendment of 2026-12-01; migration 0170).**
+  A screen-started review is declined `repository_limit` once the automatic reviews of its dataset (`dataset_id`, the dataset's one repository) have cost 5 model calls in any 7 days, whoever requested; it was declined `depositor_limit` once the depositor's requests had cost 5 calls in 24 hours, so one depositor with several datasets was held by the others' reviews, and one repository whose branch kept moving could spend a slot for every screened commit each day.
+  Every request, commit, release kind and depositor of a dataset shares its tally, and a depositor's other datasets do not; the window is read on the row's `created_at`, and a restarted row's earlier calls count from the restart (an over-count, never an under-count).
+  Unchanged: the platform's allowance (1,000 in any 24 hours), what counts as a call, the ranking after the insert, and an administrator's start by name, which only the platform's allowance holds but which still counts in the dataset's tally; a confirming run counts only against the platform's.
+  Both read as `review_limit_reached` (the card now says "review limit reached", not "daily"), and the decline text names "this dataset's limit of 5 automated reviews in any 7 days".
+  Rows declined `depositor_limit` keep their word, are worded as the earlier rule and are not started again; an administrator's `start` may still restart one.
+  Migration 0170 rebuilds `publication_reviews` to admit the new word and adds `idx_publication_reviews_dataset (dataset_id, created_at)`.
 - **A runner's device decision is accepted in the launcher provenance (#2571, fixes #2570).**
   The launcher records whether a job ran on a GPU or on the CPU, and why, under `device` in its provenance, and the Worker's closed provenance schema refused the key, so the first GPU runner job on staging ended `result_verification_failed` (`provenance_missing`).
   The launch schema (`compute-launch.schema.json`, and its zod twin) now accepts `device`: `cuda` with `gpu_idle`, the GPU index and the memory limit, or `cpu` with one of seven fixed reasons; anything else in the provenance is still refused, and a CPU-path record without `device` still passes.
