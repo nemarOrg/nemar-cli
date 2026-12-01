@@ -1276,5 +1276,5 @@ That rule stays the default, because it is what keeps the daily dispatcher and t
 5. **What the grid and the run views show after a rerun.**
    A row's run on the pipeline grid is the newest stamp while it is live, so a live rerun shows as live.
    When the newest stamp has ended and its tuple has a succeeded stamp, the row's run is the tuple's succeeded stamp that holds a derivative, else its newest succeeded stamp, else the newest attempt; a failed rerun therefore leaves the success it followed on the grid, and a `duplicate_key` rerun leaves the run whose derivative stands.
-   The quality views of a run (`RUN_VIEW_DERIVATIVE_SQL`) read the run's own derivative, or, for a run the store skipped as `duplicate_key`, the derivative that holds its key.
-   The drill-down and the quality page of a stamp still describe that stamp.
+   A run's quality page (`RUN_QUALITY_SQL`) and its quality views (`RUN_VIEW_DERIVATIVE_SQL`) read the run's own derivative, or, for a run the store skipped as `duplicate_key`, the derivative that holds its key (the same tuple and input digest, `DERIVATIVE_STAMP_OF_SQL`); the quality page still shows the run's own skip word.
+   The drill-down of a stamp still describes that stamp.
