@@ -508,6 +508,29 @@ describe("the status", () => {
 });
 
 describe("an administrator's rerun (ADR 0118, amendment of 2026-11-30)", () => {
+  test("a deferred rerun says that nothing retries it; an ordinary deferral says a later dispatch does (MUTATION: drop the rerun sentence)", async () => {
+    const env = await world(["nm000104", "nm000105"]);
+    const made = await run("admin", { recipe: "nemar-floor", dataset: "nm000104" }, env);
+    await finishAtTapis(fx, env, made.body.results[0].job_id, { outputs: floorOutputs() });
+    await status("admin", "", env);
+    const bare = fx.env({ GITHUB_APP_ID: undefined, GITHUB_APP_PRIVATE_KEY: undefined });
+    const rerun = await run(
+      "admin",
+      { recipe: "nemar-floor", dataset: "nm000104", rerun: true },
+      bare,
+    );
+    expect([rerun.status, rerun.body.code, rerun.body.reason]).toEqual([
+      503,
+      "source_commit_deferred",
+      "no_github_credentials",
+    ]);
+    expect(rerun.body.error).toContain("Nothing retries a rerun");
+    expect(rerun.body.error).not.toContain("a later dispatch tries again");
+    const plain = await run("admin", { recipe: "nemar-floor", dataset: "nm000105" }, bare);
+    expect(plain.body.code).toBe("source_commit_deferred");
+    expect(plain.body.error).toContain("a later dispatch tries again");
+  });
+
   test("passes a succeeded run, names it, and is audited as a rerun; a live run still refuses it (MUTATION: drop rerun from the dispatch call; drop rerun from the audit)", async () => {
     const env = await world(["nm000104"]);
     const body = { recipe: "nemar-floor", dataset: "nm000104" };

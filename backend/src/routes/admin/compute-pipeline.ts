@@ -100,6 +100,7 @@ import {
   dispatchPipelineJob,
   listPipelineStamps,
   pipelineDryRun,
+  rerunOfView,
   syncPipelineStamps,
 } from "../../services/compute-pipeline.js";
 import { fieldPath } from "../../services/compute-policy.js";
@@ -175,11 +176,32 @@ const everyWordHasAStatus: [Exclude<PipelineRefusal, ComputePipelineRefusal>] ex
   : Exclude<PipelineRefusal, ComputePipelineRefusal> = true;
 void everyWordHasAStatus;
 
-const refuse = (c: Ctx, code: SentencedRefusal, extra: object = {}) =>
-  c.json(
-    { error: SENTENCES[code], code, ...extra },
-    COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode,
-  );
+const refuse = (
+  c: Ctx,
+  code: SentencedRefusal,
+  extra: object = {},
+  error: string = SENTENCES[code],
+) =>
+  c.json({ error, code, ...extra }, COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode);
+
+/**
+ * A deferred RERUN (ADR 0118, amendment of 2026-11-30) is not retried by anything: the daily dispatcher and the
+ * queue never rerun a finished tuple, so the sentence says the administrator issues the rerun again. The word,
+ * the status and the stamp that records the deferral are the ordinary deferral's.
+ */
+const RERUN_DEFERRAL_SENTENCES: Readonly<
+  Record<"serving_index_deferred" | "source_commit_deferred", string>
+> = {
+  serving_index_deferred:
+    "The serving index could not be staged because of a temporary fault, so the rerun is deferred, not failed: its stamp records the deferral. Nothing retries a rerun; run it again with rerun once the fault has passed (24 hours after the first deferral a rerun goes ahead without the index).",
+  source_commit_deferred:
+    "GitHub could not give the commit of that version's tag, so the rerun is deferred, not failed: its stamp records the deferral. Nothing retries a rerun; run it again with rerun once the fault has passed.",
+};
+
+const rerunSentence = (code: PipelineRefusal): string | undefined =>
+  code === "serving_index_deferred" || code === "source_commit_deferred"
+    ? RERUN_DEFERRAL_SENTENCES[code]
+    : undefined;
 
 /**
  * An input the recipe does not read, or one the executor does not run, in `invalid_spec`'s own status and
@@ -367,7 +389,7 @@ function stampView(row: StampRow): ComputePipelineStampView {
     reader: row.reader,
     input_engine: row.input_engine,
     input_digest: row.input_digest,
-    rerun_of: row.rerun_of === 0 ? null : row.rerun_of,
+    rerun_of: rerunOfView(row.rerun_of),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -524,7 +546,10 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
           body.rerun === true,
         );
         const pending = audited ? {} : { audit_pending: true };
-        if (!result.ok) return refuse(c, result.code, { ...resultView(result), ...pending });
+        if (!result.ok) {
+          const sentence = body.rerun === true ? rerunSentence(result.code) : undefined;
+          return refuse(c, result.code, { ...resultView(result), ...pending }, sentence);
+        }
         return c.json(
           {
             ok: true,
