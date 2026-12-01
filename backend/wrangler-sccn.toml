@@ -280,8 +280,8 @@ COMPUTE_RECORDS_BUCKET_NAME = "nemar-compute-records"
 COMPUTE_RESULTS_BUCKET_NAME = "nemar-compute-results"
 COMPUTE_DERIVATIVES_BUCKET_NAME = "nemar-compute-derivatives"
 # Runner compute in production (ADR 0121; ADR 0118, amendment of 2026-11-14, items 2 and 6): runner
-# jobs only, with no Tapis credential in this Worker, turned on by the owner on 2026-11-30 in the
-# release after 0.10.67-dev5. COMPUTE_PIPELINES_DISPATCH_ENABLED (the daily dispatcher) stays absent:
+# jobs only, with no Tapis credential in this Worker, decided by the owner on 2026-11-30 and turned
+# on in release 0.10.67. COMPUTE_PIPELINES_DISPATCH_ENABLED (the daily dispatcher) stays absent:
 # runner jobs are dispatched by hand. backend/test/compute-switches-flag.test.ts pins exactly these
 # two lines.
 COMPUTE_ENABLED = "1"

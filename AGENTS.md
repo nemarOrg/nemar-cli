@@ -109,7 +109,7 @@ Detail: [`.rules/release-and-repull.md`](.rules/release-and-repull.md).
 ### The compute switches are the owner's
 
 `COMPUTE_ENABLED`, `COMPUTE_PIPELINES_DISPATCH_ENABLED` and `COMPUTE_RUNNERS_ENABLED` (registered runners; it also needs `COMPUTE_ENABLED`) are the owner's switches:
-`COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are on in production's `[vars]` from the release after 0.10.67-dev5 (runner jobs only, no Tapis credential), `COMPUTE_PIPELINES_DISPATCH_ENABLED` stays out of `backend/wrangler-sccn.toml`, and `backend/test/compute-switches-flag.test.ts` fails any other change;
+`COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are on in production's `[vars]` from release 0.10.67, as decided by the owner on 2026-11-30 (runner jobs only, no Tapis credential), `COMPUTE_PIPELINES_DISPATCH_ENABLED` stays out of `backend/wrangler-sccn.toml`, and `backend/test/compute-switches-flag.test.ts` fails any other change;
 only the owner changes one, in a reviewed pull request that edits that test.
 Compute crons are production-only (ADR 0118).
 
