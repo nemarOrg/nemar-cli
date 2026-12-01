@@ -548,6 +548,7 @@ describe("the rule: one live or succeeded stamp per tuple", () => {
         "input_digest",
         "input_engine",
         "job_id",
+        "parent_key",
         "reader",
         "recipe",
         "recipe_version",
