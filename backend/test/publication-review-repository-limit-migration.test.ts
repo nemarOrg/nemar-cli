@@ -16,7 +16,6 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { REPOSITORY_REVIEW_CAP } from "../../shared/publication-review";
 import { REPOSITORY_RANK_SQL } from "../src/services/publication-review";
-import { freshDb } from "./helpers/d1";
 import {
   MIGRATIONS_DIR,
   applyMigrations,
@@ -166,7 +165,13 @@ describe("0170 on bun:sqlite", () => {
         }[]
       ).map((o) => o.name);
     expect(names(db).filter((n) => n.includes("bak") || n.endsWith("_new"))).toEqual([]);
-    expect(names(db)).toEqual(names(freshDb()));
+    // Against a template migrated through 0170 only, as the other migration suites do: a later migration
+    // (0171 adds an index) adds objects of its own, which are its own suite's to pin.
+    const through = new Database(":memory:");
+    for (const f of migrationFiles().filter((f) => f <= MIGRATION)) {
+      through.exec(readFileSync(join(MIGRATIONS_DIR, f), "utf8"));
+    }
+    expect(names(db)).toEqual(names(through));
   });
 });
 
