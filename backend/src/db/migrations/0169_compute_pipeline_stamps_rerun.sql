@@ -16,8 +16,9 @@
 -- another or is itself `rerun_of = 0`; stamps never leave `succeeded`, and only the dataset cascade deletes
 -- them (all of the dataset's at once). So a tuple that holds any live or succeeded stamp holds one with
 -- `rerun_of = 0`, and an ordinary claim is still refused. A rerun stamp whose success is rewritten into
--- another tuple (its record names another version or engine) has its `rerun_of` recomputed against that tuple
--- by the success statement, so the rule holds there too.
+-- another tuple (its record names another version or engine) has its `rerun_of` set to 0 by the success
+-- statement, so it meets that tuple as a rewritten ordinary stamp does: it becomes the tuple's success, or ends
+-- `tuple_already_stamped` when the tuple already holds a live or succeeded stamp.
 --
 -- Every CHECK is named and every term is TRUE or FALSE, never NULL (as 0117 requires). No foreign key: the
 -- column is a stamp id of the same table, kept as a plain integer like `stamp_id` elsewhere.

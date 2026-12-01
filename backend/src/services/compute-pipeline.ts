@@ -388,6 +388,9 @@ export const RERUN_CLAIM_STAMP_SQL = `INSERT INTO compute_pipeline_stamps
                       AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6
                       AND s.state = 'succeeded'), 0)`;
 
+/** A stamp's `rerun_of` as the answers show it: the stamp a rerun follows, or null for an ordinary run (0). */
+export const rerunOfView = (rerunOf: number): number | null => (rerunOf === 0 ? null : rerunOf);
+
 /** The claim statement of a dispatch: the rerun's only when an administrator asked for one. */
 const claimSql = (rerun: boolean): string => (rerun ? RERUN_CLAIM_STAMP_SQL : CLAIM_STAMP_SQL);
 
@@ -409,22 +412,15 @@ export const END_STAMP_SQL = `UPDATE compute_pipeline_stamps
  * or in the shape of its column: `stampInputFields` made it so). The stamp's `input` is the claim's and is
  * never rewritten. May meet the partial unique index, which the caller handles.
  *
- * A rerun stamp (`rerun_of` not 0) takes as `rerun_of` the newest OTHER succeeded stamp of the tuple it lands in:
- * the one it was claimed after when its tuple is unchanged, and, when its record names another version or engine,
- * that tuple's newest success (0 when it has none, so it becomes that tuple's ordinary success and an ordinary
- * claim of it is refused). An ordinary stamp keeps 0 and meets the index exactly as before reruns existed.
+ * A rerun stamp keeps its `rerun_of` while its record names the tuple it claimed. When the record names another
+ * version or engine, `rerun_of` becomes 0, so the rewritten rerun meets the live index exactly as a rewritten
+ * ordinary stamp does: it becomes that tuple's success, or ends `tuple_already_stamped` when the tuple already holds
+ * a live or succeeded stamp. Nothing is recomputed against the other tuple, so no rerun key of it can be taken.
  */
 export const SUCCEED_STAMP_SQL = `UPDATE compute_pipeline_stamps
    SET state = 'succeeded', recipe_version = ?2, engine = ?3, refusal_code = NULL,
        reader = ?4, input_engine = ?5, input_digest = ?6,
-       rerun_of = CASE WHEN rerun_of = 0 THEN 0 ELSE COALESCE((
-         SELECT MAX(b.id) FROM compute_pipeline_stamps b
-          WHERE b.dataset_id = compute_pipeline_stamps.dataset_id
-            AND b.version = compute_pipeline_stamps.version
-            AND b.recipe = compute_pipeline_stamps.recipe
-            AND b.recipe_version = ?2 AND b.engine = ?3
-            AND b.input = compute_pipeline_stamps.input
-            AND b.state = 'succeeded' AND b.id <> ?1), 0) END,
+       rerun_of = CASE WHEN recipe_version = ?2 AND engine = ?3 THEN rerun_of ELSE 0 END,
        updated_at = datetime('now')
  WHERE id = ?1 AND state = 'dispatched' AND job_id IS NOT NULL`;
 
@@ -1229,7 +1225,7 @@ export async function dispatchPipelineJob(
         version: tag,
         recipe: recipe.name,
         attempt: stamp.attempt,
-        rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
+        rerunOf: rerunOfView(stamp.rerun_of),
         submit: executor === "runner" ? "waiting_for_runner" : "unavailable",
       };
     }
@@ -1261,7 +1257,7 @@ export async function dispatchPipelineJob(
       version: tag,
       recipe: recipe.name,
       attempt: stamp.attempt,
-      rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
+      rerunOf: rerunOfView(stamp.rerun_of),
       submit: created.recordsWritten ? "waiting_for_runner" : "records_not_written",
       recordsWritten: created.recordsWritten,
     };
@@ -1283,7 +1279,7 @@ export async function dispatchPipelineJob(
     version: tag,
     recipe: recipe.name,
     attempt: stamp.attempt,
-    rerunOf: stamp.rerun_of === 0 ? null : stamp.rerun_of,
+    rerunOf: rerunOfView(stamp.rerun_of),
     submit,
   };
 }
