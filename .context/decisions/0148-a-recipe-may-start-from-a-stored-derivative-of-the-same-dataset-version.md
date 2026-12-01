@@ -49,11 +49,23 @@ A floor product also takes many passes to become `stored` (the store copies at m
 8. **Rollback.**
    Removing `requires` from the registry entry and reverting the image pin returns the dispatcher to staging nothing and writing no member; `nemar-ica` 1.0.0-b3 handed no floor runs the floor in the job with the floor's own values, which its tests prove equal to the replay, and is keyed with no `parent_key`.
    The columns are additive and stay.
+9. **A large product is stored in hours (card C2).**
+   Beside the daily pass, the derivative store runs a storing pass on the 30-minute tick, production only and self-fenced like the daily one: it keys at most 5 stamps and copies at most 75 objects (300 of the invocation's 1,000 subrequests, beside the tick's other sweeps), and leaves expiry, the cleanup of ended rows and the checkpoint-map fill to the daily pass.
+   A 1,500-file product is stored in 20 ticks, about ten hours, where the daily pass alone took about 15 days.
+10. **A key whose `canary` row failed or expired is stored again by a later run (card C2b).**
+    A later stamp whose key equals a `failed` or `expired` `canary` row's key starts that row again: it takes the new stamp's job, stamp, image digest, product counts and `parent_key`, and goes back to `copying` from 0 with no date, failure or turns, so it is copied whole and stored afresh under the same key.
+    It does so only once every object of the old life is deleted and a day has passed since the row ended (`copied = 0`); until then the stamp is left undecided and met again.
+    The stamp that held the row before is remembered as a `duplicate_key` skip held by the new stamp, and every earlier duplicate held by the old stamp is held by the new one, so their runs read the derivative that holds the key now.
+    A `copying` or `stored` row, and any `catalog` or `published` row (an expired `catalog` row included), keeps its key held as before: a second stamp of it is a `duplicate_key` skip.
+    A duplicate skipped before this rule stands; a new run is the way to store the key again.
+11. **Promoting a child never promotes its parent.**
+    A promotion raises exactly the row it names; the parent keeps its class and its date and may expire while the child is kept, which decision 7 already allows (the child's product carries the decisions it read).
 
 ## Consequences
 
 - The ICA product and the stored floor agree by construction, and one set of floor decisions is computed once per dataset version, with lineage a reader can check.
-- A child now waits for its parent to be `stored`, which a large floor reaches only after many store passes; prompt storing and re-storing an expired or failed key are their own cards.
+- A child now waits for its parent to be `stored`; the storing tick (decision 9) makes that hours for a large floor, and a parent key whose canary row failed or expired can be stored again by rerunning the parent (decision 10).
+- The storing tick and the daily pass can meet at 03:00 UTC; the store's guarded statements (one advance of a row's count per copy, a restore held by the stamp it read) keep that safe, at the price of a copy made twice at worst.
 - The staged copies, like ADR 0141's, sit outside a job's records prefix and its retention, and none is swept; a future sweep must never remove a copy a live job's recorded specification names.
 - Under rollback a child run with no parent and one with a parent take one key, so whichever is stored first stands; their products are equal by the recipe's own gate, and `parent_key` says which one it was.
 - The signal is still read again by the child; a shared input cache between runners is a separate decision.
@@ -71,3 +83,4 @@ A floor product also takes many passes to become `stored` (the store copies at m
 
 - nemarOrg/nemar-cli#2584, nemarOrg/nemar-process#137 (cards P0 to P3), nemarOrg/nemar-process#136.
 - `shared/contract/compute.ts` (`DerivativeInputSchema`, `COMPUTE_DERIVATIVE_INPUT_MAX_BYTES`), `shared/contract/compute-launch.ts` and `compute-launch.schema.json` (version 3, `derivative_input_request`, `derivative_input_response`, `/data/derived`), `shared/compute-recipes.ts` (`RECIPE_FLOOR_DECISIONS_FLAG`), `shared/compute-state.ts` (`derivative_input_mismatch`), `test/compute-derivative-input-contract.unit.test.ts`.
+- Decisions 9 to 11: migration `0171_compute_parent_key.sql`, `backend/src/services/compute-derivatives.ts` (`runComputeDerivativesTickCron`, `RESTORE_KEY_SQL`), `backend/test/compute-derivatives.test.ts`, `backend/test/compute-parent-key-migration.test.ts`.
