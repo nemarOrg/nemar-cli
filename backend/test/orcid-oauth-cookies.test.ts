@@ -11,8 +11,9 @@
  * cleared.
  *
  * Real engine throughout: the real routes over bun:sqlite with every migration applied, and ORCID's
- * token endpoint and public record served by orcid-mock, with a real authorization code per callback. Names and attribute
- * strings are literals: a test that imported the constants would agree with whatever they said.
+ * token endpoint and public record served by orcid-mock, with a real authorization code per
+ * callback. Names and attribute strings are literals: a test that imported the constants would
+ * agree with whatever they said.
  */
 
 import type { Database } from "bun:sqlite";

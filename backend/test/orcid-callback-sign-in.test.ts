@@ -5,8 +5,9 @@
  * Real route tests in the shape of `orcid-relink-route.test.ts`: bun:sqlite behind `realD1` with
  * every migration, real sessions from `issueSession`, real state cookies from `encodeState`, the real
  * routes through `app.request`, and orcid-mock standing in for ORCID (the only external boundary),
- * which issues a real authorization code for each callback. Nothing here depends on the authorization endpoint, so the rules can ship
- * on their own; `oidc-authorize-sign-in-loop.test.ts` drives the same callback from the check route.
+ * which issues a real authorization code for each callback. Nothing here depends on the
+ * authorization endpoint, so the rules can ship on their own; `oidc-authorize-sign-in-loop.test.ts`
+ * drives the same callback from the check route.
  *
  *   1. A plain sign-in (`mode=login`) never attaches the finished iD to the account a cookie already
  *      in the browser names, under either cookie name and whether `HOST_PREFIXED_SESSION_COOKIE` is

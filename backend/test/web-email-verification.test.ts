@@ -228,9 +228,9 @@ beforeEach(() => {
 });
 
 describe("POST /auth/orcid/finalize", () => {
-  async function finalize(email = USER_EMAIL): Promise<Response> {
+  async function finalize(email = USER_EMAIL, iD = orcidId): Promise<Response> {
     const pending = await signPending(
-      { orcid: orcidId, name: "Ada Lovelace", exp: Date.now() + 60_000 },
+      { orcid: iD, name: "Ada Lovelace", exp: Date.now() + 60_000 },
       ENCRYPTION_KEY,
     );
     return app.request(
@@ -277,13 +277,17 @@ describe("POST /auth/orcid/finalize", () => {
   test("stores the public name from the ORCID record, after the response", async () => {
     // The INSERT writes no name; the refresh behind the response reads the
     // public record from orcid-mock, so a real wait on the row, not on the
-    // response, is what proves the read and the parse both happened.
-    const res = await finalize();
+    // response, is what proves the read and the parse both happened. The
+    // record's name differs from the pending token's ("Ada Lovelace"), so only
+    // a name read from the record can pass.
+    const grace = await orcid.mintUser({ given: "Grace", family: "Hopper" });
+    const res = await finalize(USER_EMAIL, grace);
     expect(res.status).toBe(200);
     const id = ((await res.json()) as { user: { id: number } }).user.id;
 
     let row: { given_name: string | null; family_name: string | null } | null = null;
-    for (let i = 0; i < 200 && !row?.given_name; i++) {
+    const deadline = Date.now() + 5_000;
+    while (!row?.given_name && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 5));
       row = db
         .query<{ given_name: string | null; family_name: string | null }, [number]>(
@@ -291,8 +295,7 @@ describe("POST /auth/orcid/finalize", () => {
         )
         .get(id);
     }
-    // The public name `mintUser` gave the record in beforeAll.
-    expect(row).toEqual({ given_name: "Ada", family_name: "Lovelace" });
+    expect(row).toEqual({ given_name: "Grace", family_name: "Hopper" });
   });
 
   test("mails exactly one verification code, bound to the new account", async () => {

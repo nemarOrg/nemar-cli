@@ -35,14 +35,20 @@ export interface OrcidUserSpec {
   family?: string | null;
   /** The published name, which ORCID's token reply prefers to given and family names. */
   credit?: string;
-  /** Default "public"; "private" or "limited" withholds the name from the token reply and the record. */
+  /**
+   * Default "public"; "private" or "limited" withholds the name from the token reply and the
+   * record.
+   */
   visibility?: OrcidVisibility;
 }
 
 export interface OrcidMock {
   /** The mock's base URL, for both `ORCID_API_BASE` and `ORCID_PUB_API_BASE`. */
   readonly url: string;
-  /** Creates a record (`POST /__admin/users`) and returns its iD, minted unless `spec.orcid` names one. */
+  /**
+   * Creates a record (`POST /__admin/users`) and returns its iD, minted unless `spec.orcid` names
+   * one.
+   */
   mintUser(spec?: OrcidUserSpec): Promise<string>;
   /** A one-use authorization code for `orcid`, as ORCID's sign-in would issue it. */
   code(orcid: string): Promise<string>;
@@ -148,6 +154,7 @@ export function useOrcidOutage(status: 500 | 502 | 503 | 504): OrcidOutage {
   beforeAll(() => {
     server = Bun.serve({
       port: 0,
+      hostname: "127.0.0.1",
       fetch() {
         calls += 1;
         return new Response(null, { status });
@@ -163,7 +170,7 @@ export function useOrcidOutage(status: 500 | 502 | 503 | 504): OrcidOutage {
   return {
     get url() {
       if (!server) throw new Error("the ORCID outage stand-in is not running");
-      return `http://localhost:${server.port}`;
+      return `http://127.0.0.1:${server.port}`;
     },
     get calls() {
       return calls;

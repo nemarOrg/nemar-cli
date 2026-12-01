@@ -54,7 +54,7 @@ function lookup(query: string): Promise<Response> {
 }
 
 /** The route, reading ORCID's public API from the fault-only stand-in. */
-function lookupDuringOutage(query: string): Promise<Response> {
+async function lookupDuringOutage(query: string): Promise<Response> {
   return app.request(`/auth/orcid-name${query}`, {}, env(outage.url));
 }
 
