@@ -119,16 +119,30 @@ describe("what a job's specification records of the derivative it starts from", 
   test("a recipe never starts from its own derivative, and no two entries name one file", () => {
     for (const inputs of [
       [{ ...FLOOR, recipe: "nemar-ica" }],
-      [FLOOR, { ...FLOOR, key: "b".repeat(64), sha256: "d".repeat(64) }],
+      [FLOOR, { ...FLOOR, sha256: "d".repeat(64) }],
     ]) {
       const refused = JobSpecSchema.safeParse(icaJob({ derivative_inputs: inputs }));
       expect(refused.success, JSON.stringify(inputs)).toBe(false);
       expect(refused.error?.issues.map((i) => i.path.join("."))).toEqual(["derivative_inputs"]);
     }
-    // The same file name from two recipes has two places.
+  });
+
+  test("every entry names one parent recipe and one parent key; the launch specification stays general", () => {
+    const two = { ...FLOOR, path: "other.json", sha256: "d".repeat(64) };
+    expect(JobSpecSchema.safeParse(icaJob({ derivative_inputs: [FLOOR, two] })).success).toBe(true);
+    for (const other of [
+      { ...two, key: "b".repeat(64) },
+      { ...two, recipe: "nemar-other" },
+      { ...FLOOR, recipe: "nemar-other" },
+    ]) {
+      const refused = JobSpecSchema.safeParse(icaJob({ derivative_inputs: [FLOOR, other] }));
+      expect(refused.success, JSON.stringify(other)).toBe(false);
+      expect(refused.error?.issues.map((i) => i.path.join("."))).toEqual(["derivative_inputs"]);
+    }
+    // The launch specification takes files of two parents, and the same name from two recipes.
     expect(
-      JobSpecSchema.safeParse(
-        icaJob({ derivative_inputs: [FLOOR, { ...FLOOR, recipe: "nemar-other" }] }),
+      LaunchSpecSchema.safeParse(
+        withInputs([FLOOR, { ...FLOOR, recipe: "nemar-other", key: "b".repeat(64) }]),
       ).success,
     ).toBe(true);
   });
@@ -300,6 +314,18 @@ describe("launch specification version 3 is version 2 and one optional member", 
     expect(text).toContain(
       `"serving_index":{"sha256":"${HEX}","size":812},"derivative_inputs":[{"recipe":"nemar-floor","key":"${KEY}","path":"${DECISIONS}","sha256":"${HEX}","size":8000000}],"datasets"`,
     );
+  });
+
+  test("the root description names every open response, before nemar-process copies the bytes", () => {
+    for (const name of [
+      "bundle_response",
+      "outputs_response",
+      "serving_index_response",
+      "derivative_input_response",
+    ]) {
+      expect(launchSchema.description).toContain(name);
+    }
+    expect(launchSchema.description).toContain("the four responses");
   });
 
   test("the schema's bounds and patterns are the contract's", () => {

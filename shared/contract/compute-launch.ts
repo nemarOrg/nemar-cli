@@ -95,7 +95,11 @@ import {
  *
  * Version 3 (ADR 0148) adds one optional member, `derivative_inputs`, and nothing else: every version 2
  * document is a version 3 document with the same bytes. A launcher that reads version 2 refuses a document
- * that carries it, so the Worker writes it only once every launcher that can claim the job reads version 3.
+ * that carries it, so the Worker writes it only where a version 3 launcher is guaranteed: a job carrying it is
+ * offered only to a runner whose claim states a `runner_version` at or above the release whose launcher reads
+ * version 3 (the claim's `runner_version` and the answer's `min_runner_version`, `./compute-runner.ts`), and
+ * Tapis is parked: the Worker writes no `derivative_inputs` for a Tapis job until a launcher bundle that reads
+ * version 3 is pinned for Tapis.
  */
 export const LAUNCH_SPEC_VERSION = "nemar.launch-spec.v3";
 

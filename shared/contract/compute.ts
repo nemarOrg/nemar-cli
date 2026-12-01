@@ -990,6 +990,12 @@ export const JobSpecSchema = z
       if (repeatedDerivativeInput(spec.derivative_inputs) >= 0) {
         refuse("derivative_inputs", "two derivative inputs name one file");
       }
+      // One parent per job (ADR 0148 decision 5): the stamp's and the derivative's `parent_key` is its key.
+      // The launch specification stays general.
+      const [first] = spec.derivative_inputs;
+      if (spec.derivative_inputs.some((d) => d.recipe !== first.recipe || d.key !== first.key)) {
+        refuse("derivative_inputs", "every derivative input names one parent recipe and key");
+      }
     }
     if (launchVariableBytes(spec) > LAUNCH_VARIABLE_BYTES_MAX) {
       ctx.addIssue({
