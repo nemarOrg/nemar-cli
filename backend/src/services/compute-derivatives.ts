@@ -133,10 +133,11 @@ export const DERIVATIVE_STAMPS_PER_CALL = 20;
 /**
  * THE STORING TICK'S BOUNDS (card C2, ADR 0148 decision 9), and the subrequests of the tick it rides.
  *
- * The allowance. Cloudflare's limits page gives Workers Paid 10,000 subrequests an invocation by default
- * (configurable, up to ten million; Free has 50), and every call to D1, R2 or a fetch counts. This Worker sets
- * no `[limits]`, so the default applies; a scheduled event is one invocation, and every job the 30-minute tick
- * hands `ctx.waitUntil` shares it. Older comments in this repository cite 1,000, the earlier figure.
+ * The allowances. Cloudflare's limits page gives Workers Paid 10,000 subrequests an invocation by default
+ * (configurable, up to ten million; Free has 50), and every call to D1, R2 or a fetch counts; and D1 takes
+ * 1,000 queries an invocation on Workers Paid, a batch counting as one. This Worker sets no `[limits]`, so the
+ * defaults apply; a scheduled event is one invocation, and every job the 30-minute tick hands `ctx.waitUntil`
+ * shares both.
  *
  * The whole 30-minute tick at its worst, each figure the bound its module states, or its row cap times a few
  * statements and requests where it states none (an estimate, not a measurement):
@@ -151,8 +152,9 @@ export const DERIVATIVE_STAMPS_PER_CALL = 20;
  *   pass. While Tapis is parked (ADR 0118, amendment of 2026-11-14) the four Tapis jobs (advance,
  *   cancellations, reaper, tenant sweep) list nothing and cost a few statements, and the rest is about 1,650.
  *
- * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below and a
- * test pins it at or under 300, about a tenth of the tick's worst and of the allowance's earlier 1,000 a third.
+ * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below, a test
+ * pins it at or under 300 and measures real passes against it, about a tenth of the tick's worst. Of those, the
+ * D1 queries (`derivativeTickWorstCaseD1()`) are at most 100, a tenth of D1's 1,000.
  * 48 ticks a day move 2,400 objects: a 1,500-file product is stored in 30 ticks, about 15 hours, where the
  * daily pass alone took about 15 days.
  */
@@ -171,8 +173,8 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  * The subrequests of one storing pass at its worst, from its bounds. Each D1 statement or batch, R2 call and
  * server-side copy is one:
  *   the candidate scan, the copying-row scan and the stored-checkpoint scan, 1 each;
- *   a stamp: its specification (1), recordings table (2), record (2) and manifest (2) read, then the insert, the
- *     read of the row that holds its key and the restore batch or the skip and the dataset read, 3: 10;
+ *   a stamp: its specification (1), recordings table (2), record (2) and manifest (2) read, then the insert and
+ *     the read of the row that holds its key, and at the dearest (no holder) the dataset read and the skip: 11;
  *   a copying row: its turn and its manifest (3), and its end at the dearest, the description (the record 2, the
  *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
  *     listing, a delete and a count of its own key);
@@ -188,10 +190,27 @@ export function derivativeTickWorstCase(
 ): number {
   return (
     3 +
-    10 * bounds.stamps +
+    11 * bounds.stamps +
     10 * bounds.rows +
     4 * bounds.objects +
     5 * (bounds.stamps + bounds.rows)
+  );
+}
+
+/**
+ * The D1 queries of one storing pass at its worst (a batch is one): the three scans; a stamp's insert, holder
+ * read and dataset read and skip (4); a copying row's turn, version read, store and late-object read (4); an
+ * object's count (1); a stored checkpoint resolved (5).
+ */
+export function derivativeTickWorstCaseD1(
+  bounds: { stamps: number; rows: number; objects: number } = {
+    stamps: DERIVATIVE_TICK_STAMPS,
+    rows: DERIVATIVE_TICK_ROWS,
+    objects: DERIVATIVE_TICK_MAX_OBJECTS,
+  },
+): number {
+  return (
+    3 + 4 * bounds.stamps + 4 * bounds.rows + bounds.objects + 5 * (bounds.stamps + bounds.rows)
   );
 }
 
@@ -727,7 +746,10 @@ export function checkpointMapOf(recipe: string, recipeVersion: string): string |
  * The stamps to decide: succeeded, with a finished job, no derivative of their own and no decision in the
  * skip log, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
  * key a restore would take once its objects are gone, card C2b; such a stamp would only be read and left
- * `later`, and a few of them would fill the tick's window), whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
+ * `later`, and a few of them would fill the tick's window). The match is the key's fields the stamp carries:
+ * the profile follows from the input, and the serving index of a recipe that keys it is in the specification,
+ * not the stamp, so a stamp of the same tuple and digest with another serving index also waits, for the same
+ * bound, which is accepted rather than a read of every candidate's specification. And whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
  * made anonymous or tombstoned after its job finished is neither keyed nor copied), oldest first. `?1` the most
  * to read.
  */
@@ -774,12 +796,32 @@ export const INSERT_DERIVATIVE_SQL = insertDerivativeSql(PIPELINE_ELIGIBLE_SQL);
  * the new stamp's job, stamp and product and starts a new life, `copying` from 0 with no date, no failure and no
  * turns. Only a `canary` row is taken (a `failed` row is always one; an `expired` `catalog` row, superseded or
  * dated by its dataset's deletion, keeps its key held), never a `copying` or `stored` row and never a `catalog`
- * or `published` one, and only once every object of its old life is deleted and a day has passed since it
- * ended (`copied = 0`, which the cleanup sets only then), so no old object and no late copy can stand under the
- * new life's prefix. `?10` is the stamp the row held when it was read, so two calls cannot both take it. The
+ * or `published` one, and only once the row's count is 0 (`copied = 0`), so no old object and no late copy can
+ * stand under the new life's prefix. The count reaches 0 when the daily pass's cleanup (at most 1,000 keys and
+ * 10 rows a pass, oldest row first) lists the prefix empty at a pass a day or more after the row ended: a day at
+ * the least, and longer while the cleanup has a backlog or its deletes fail (`RESTORE_WAITING_SQL` says so). `?10` is the stamp the row held when it was read, so two calls cannot both take it. The
  * key, its eight or nine fields and the retention class are unchanged. `?1` key, `?2` job, `?3` stamp, `?4`
  * image digest, `?5` file count, `?6` bytes, `?7` quality plugins, `?8` checkpoint map, `?9` parent key.
  */
+/** How long a stamp may wait on a cleanup before the daily pass says so at warning level. */
+export const RESTORE_WAIT_WARN_DAYS = 3;
+
+/**
+ * The stamps the scan passes over because a canary row of their tuple and input digest is still being cleaned,
+ * whose row ended more than `RESTORE_WAIT_WARN_DAYS` days ago (its deletes keep failing, or the cleanup has a
+ * backlog): how many, and the oldest wait in days. The daily pass logs it, so a held key is seen, not silent.
+ */
+export const RESTORE_WAITING_SQL = `SELECT COUNT(*) AS stamps,
+       CAST(MAX(julianday('now') - julianday(w.ended_at)) AS INTEGER) AS days
+  FROM compute_pipeline_stamps s JOIN compute_derivatives w
+    ON w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe AND w.input = s.input
+   AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
+ WHERE s.state = 'succeeded'
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
+   AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
+   AND w.state IN ('failed', 'expired') AND w.retention = 'canary' AND w.copied > 0
+   AND w.ended_at <= datetime('now', '-${RESTORE_WAIT_WARN_DAYS} days')`;
+
 const restoreKeySql = (eligible: string): string => `UPDATE compute_derivatives
    SET job_id = ?2, stamp_id = ?3, image_digest = ?4, object_count = ?5, bytes = ?6, quality_plugins = ?7,
        checkpoint_map = ?8, parent_key = ?9, state = 'copying', failure = NULL, copied = 0, attempts = 0,
@@ -1551,6 +1593,21 @@ export async function syncDerivatives(
       await cleanRows(stores, db, budgets.deletes, counts);
     } catch (err) {
       console.error(`[compute-derivatives] expire_failed error=${errorName(err)}`);
+      counts.errored++;
+    }
+
+    // 1a. Stamps held back by a cleanup that has taken too long are said, at warning level.
+    try {
+      const waiting = await db
+        .prepare(RESTORE_WAITING_SQL)
+        .first<{ stamps: number; days: number | null }>();
+      if (waiting !== null && waiting.stamps > 0) {
+        console.warn(
+          `[compute-derivatives] restore_waiting stamps=${waiting.stamps} oldest_days=${waiting.days ?? 0}`,
+        );
+      }
+    } catch (err) {
+      console.error(`[compute-derivatives] restore_waiting_failed error=${errorName(err)}`);
       counts.errored++;
     }
 
