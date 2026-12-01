@@ -641,6 +641,9 @@ export const COMPUTE_REFUSAL_CODES = [
   // ADR 0134 (epic #2324 phase 2): a pipeline job reported its live progress sooner than the floor after
   // its last accepted report. Retryable after `Retry-After`; nothing was stored.
   "report_too_soon",
+  // ADR 0118 (amendment of 2026-11-14 item 2): a Tapis job (a person's, a partner's hold, a pipeline's run)
+  // while the Worker has no usable Tapis configuration. Nothing was written; retryable once Tapis is set.
+  "tapis_unconfigured",
 ] as const;
 
 export type ComputeRefusalCode = (typeof COMPUTE_REFUSAL_CODES)[number];
@@ -698,6 +701,8 @@ export const COMPUTE_REFUSAL_STATUS = {
   platform_busy: 409,
   // 429: a progress report sooner than the floor after the last accepted one (ADR 0134).
   report_too_soon: 429,
+  // 503: the platform is not configured for a Tapis job (the administrator's pipeline route says so too).
+  tapis_unconfigured: 503,
 } as const satisfies Record<ComputeRefusalCode, number>;
 
 /**
@@ -722,6 +727,9 @@ export const COMPUTE_ROUTE_SENTENCES = {
   report_too_soon:
     "A progress report came sooner than the floor after the last one; ask again later.",
   storage_unavailable: "Compute storage could not be reached just now; ask again shortly.",
+  // A Tapis job while the Worker cannot submit to Tapis: a person's job, and the administrator's pipeline run.
+  tapis_unconfigured:
+    "Tapis is not configured on this Worker, so a Tapis job cannot be submitted; nothing was written.",
 } as const satisfies Partial<Record<ComputeRefusalCode, string>>;
 
 export type ComputeRouteSentenceCode = keyof typeof COMPUTE_ROUTE_SENTENCES;

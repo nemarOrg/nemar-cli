@@ -203,6 +203,10 @@ describe("0098 adds one table and two indexes, and no column anywhere else", () 
 });
 
 describe("0098: the vocabularies of the migration and the code are the same lists", () => {
+  // Migration 0170 (#2574) added `repository_limit`; 0098 and 0152 name every other decline word.
+  const DECLINE_DETAILS_BEFORE_0170 = PUBLICATION_DECLINE_DETAILS.filter(
+    (d) => d !== "repository_limit",
+  );
   const listAfter = (re: RegExp): string[] => {
     const m = SQL.match(re);
     if (!m) throw new Error(`no match for ${re}`);
@@ -218,22 +222,22 @@ describe("0098: the vocabularies of the migration and the code are the same list
     ]);
     // 0098's list is every run error but the one migration 0152 added; 0152's is the whole list.
     expect(listAfter(/detail TEXT CHECK \(detail IS NULL OR detail IN \(([^)]*)\)/)).toEqual([
-      ...PUBLICATION_DECLINE_DETAILS,
+      ...DECLINE_DETAILS_BEFORE_0170,
       ...PUBLICATION_RUN_ERRORS.filter((e) => e !== "inputs_unavailable"),
     ]);
     const m = RECORD_SQL.match(/detail TEXT CHECK \(detail IS NULL OR detail IN \(([^)]*)\)/);
     expect([...(m?.[1] ?? "").matchAll(/'([a-z_]+)'/g)].map((x) => x[1])).toEqual([
-      ...PUBLICATION_DECLINE_DETAILS,
+      ...DECLINE_DETAILS_BEFORE_0170,
       ...PUBLICATION_RUN_ERRORS,
     ]);
   });
 
   test("the declined and errored kinds name exactly the decline details", () => {
     expect(listAfter(/state <> 'declined' OR detail IN \(([^)]*)\)/)).toEqual([
-      ...PUBLICATION_DECLINE_DETAILS,
+      ...DECLINE_DETAILS_BEFORE_0170,
     ]);
     expect(listAfter(/state <> 'errored' OR detail NOT IN \(([^)]*)\)/)).toEqual([
-      ...PUBLICATION_DECLINE_DETAILS,
+      ...DECLINE_DETAILS_BEFORE_0170,
     ]);
   });
 });

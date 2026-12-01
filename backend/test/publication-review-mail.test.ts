@@ -215,10 +215,19 @@ describe("the mail waits for a review that is in flight", () => {
     },
     {
       name: "declined",
+      seed: { state: "declined", detail: "repository_limit" },
+      headline: "Publication review: action required",
+      reasons: ["review_limit_reached"],
+      words: ["this dataset's limit of 5 automated reviews in any 7 days"],
+      next: "nemar admin dataset publish start",
+    },
+    {
+      // A row declined before #2574 is worded as the rule it was declined under.
+      name: "declined under the retired per-depositor rule",
       seed: { state: "declined", detail: "depositor_limit" },
       headline: "Publication review: action required",
       reasons: ["review_limit_reached"],
-      words: ["this depositor's daily limit"],
+      words: ["this depositor's daily limit, the rule before the per-dataset limit"],
       next: "nemar admin dataset publish start",
     },
     {

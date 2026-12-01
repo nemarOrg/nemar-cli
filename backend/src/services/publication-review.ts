@@ -47,15 +47,16 @@ import { screenGate } from "../../../shared/identifier-screen-report.js";
 import { isOneOf } from "../../../shared/pr-review.js";
 import { CONFIRMING_EFFORT, CONFIRMING_MODEL } from "../../../shared/publication-auto-deny.js";
 import {
-  DEPOSITOR_DAILY_CAP,
   NEVER_REACHED_MODEL,
   PLATFORM_DAILY_CAP,
   PUBLICATION_REVIEW_DEADLINE_MINUTES,
   PUBLICATION_REVIEW_MODELS,
   type PublicationCallbackOutcome,
-  type PublicationDeclineDetail,
   type PublicationReviewReport,
   type PublicationReviewState,
+  REPOSITORY_REVIEW_CAP,
+  REPOSITORY_WINDOW_DAYS,
+  type WrittenDeclineDetail,
   reportReasons,
   verdictOf,
 } from "../../../shared/publication-review.js";
@@ -151,7 +152,7 @@ async function tryMailAfterAnswer(
  * (ADR 0139, decision 6), so no model is called before `inputs_served_at`: a row nobody claimed
  * (the workflow undeployed, Actions down), or one claimed whose job stopped before its inputs (a
  * `main` that moved since the dispatch, a checkout that failed), held no model. It does not count,
- * and five of them do not exhaust a depositor (#2554: 87 moved branches spent 87 slots on
+ * and five of them do not exhaust a dataset's allowance (#2554: 87 moved branches spent 87 slots on
  * 2026-11-29). `inputs_served_at` keeps the first serve of a row, so a restart of a row that was
  * once served counts, which over-counts and never under-counts. Derived from `NEVER_REACHED_MODEL`,
  * so the cap and the restart rule cannot disagree about which attempts were free.
@@ -173,37 +174,47 @@ export const CAP_CALLS_SQL = `COALESCE(SUM(attempts), 0)
  * slots in the same write), so two starts that race each see the other and at most the cap
  * survive; checking before inserting let a burst all pass the same check.
  *
- * The depositor's tally includes calls an administrator started on the depositor's requests, and
- * it is intended: an administrator is not held by the depositor's allowance (it exists to stop a
- * depositor spending the platform's money), but the call still costs the platform, so it bounds
- * the depositor's own next request. See `capDecision`. A confirming run (ADR 0139, `confirm_of`
- * set) is the platform's own check, so it is left out of the depositor's tally; the platform's
- * allowance still counts it.
+ * The repository's tally (#2574) is keyed by `dataset_id`, the dataset's one repository, so every
+ * request, commit, release kind and depositor of the dataset shares it, and a depositor's other
+ * datasets do not. It includes calls an administrator started on the dataset, and it is intended:
+ * an administrator is not held by the repository's allowance (it exists to stop automatic reviews
+ * of one repository spending the platform's money), but the call still costs the platform, so it
+ * bounds the dataset's next automatic review. See `capDecision`. A confirming run (ADR 0139,
+ * `confirm_of` set) is the platform's own check, so it is left out of the repository's tally; the
+ * platform's allowance still counts it.
+ *
+ * The window is read on `created_at`, which D1 stamps to the second, and the bound is inclusive:
+ * a call stamped exactly seven days ago, to the second, still counts. A restart re-stamps its row's
+ * `created_at` and keeps its earlier calls in `attempts`, so a restarted row's earlier calls are
+ * counted from the restart, not from when they were made: the tally can over-count, never
+ * under-count. A superseded row keeps its stamp and its calls.
  */
-export const DEPOSITOR_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
-  WHERE requested_by = ? AND confirm_of IS NULL AND created_at >= datetime('now', '-1 day')
+export const REPOSITORY_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
+  WHERE dataset_id = ? AND confirm_of IS NULL
+    AND created_at >= datetime('now', '-${REPOSITORY_WINDOW_DAYS} days')
     AND id <= ?`;
 export const PLATFORM_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
   WHERE created_at >= datetime('now', '-1 day') AND id <= ?`;
 
 /**
  * Which allowance, if any, the row just inserted (or restarted) is over. An administrator who
- * starts a review by name is held by the platform's allowance only: the depositor's exists to
- * stop a depositor spending the platform's money, and an administrator is not one. The call still
- * counts toward the depositor's tally (see {@link DEPOSITOR_RANK_SQL}).
+ * starts a review by name, and a confirming run, are held by the platform's allowance only: the
+ * repository's exists to stop automatic reviews of one repository spending the platform's money.
+ * An administrator's call still counts toward the repository's tally (see
+ * {@link REPOSITORY_RANK_SQL}). The dataset is the request's stored `dataset_id`, never a caller's.
  */
 async function capDecision(
   db: Db,
-  row: { requestedBy: number },
+  row: { datasetId: string },
   rankId: number,
-  skipDepositorCap: boolean,
-): Promise<PublicationDeclineDetail | null> {
-  if (!skipDepositorCap) {
-    const depositor = await db
-      .prepare(DEPOSITOR_RANK_SQL)
-      .bind(row.requestedBy, rankId)
+  skipRepositoryCap: boolean,
+): Promise<WrittenDeclineDetail | null> {
+  if (!skipRepositoryCap) {
+    const repository = await db
+      .prepare(REPOSITORY_RANK_SQL)
+      .bind(row.datasetId, rankId)
       .first<{ n: number }>();
-    if ((depositor?.n ?? 0) > DEPOSITOR_DAILY_CAP) return "depositor_limit";
+    if ((repository?.n ?? 0) > REPOSITORY_REVIEW_CAP) return "repository_limit";
   }
   const platform = await db.prepare(PLATFORM_RANK_SQL).bind(rankId).first<{ n: number }>();
   if ((platform?.n ?? 0) > PLATFORM_DAILY_CAP) return "platform_limit";
@@ -243,8 +254,8 @@ function attemptReachedModel(row: PublicationReviewRow): boolean {
  * Every word a start can answer with: the admin contract's (a run went, a request that cannot be
  * started, a hand-over that failed), plus two that belong to a screen result's start alone.
  * `duplicate`: a screen result found a review of its commit and release kind already on record,
- * which is not an error and buys nothing. `depositor_limit`: the depositor's allowance, which holds
- * a screen result's start and never an administrator's, because an administrator is held by the
+ * which is not an error and buys nothing. `repository_limit`: the dataset's allowance (#2574),
+ * which holds a screen result's start and never an administrator's, because an administrator is held by the
  * platform's allowance only. An administrator's start restarts what can be restarted and names
  * what cannot (`running`, `has_result`), so it answers neither of the two.
  */
@@ -253,7 +264,7 @@ export const START_RESULTS = [
   ...START_REFUSED_REASONS,
   ...START_NOT_HANDED_OVER_REASONS,
   "duplicate",
-  "depositor_limit",
+  "repository_limit",
 ] as const;
 export type StartResult = (typeof START_RESULTS)[number];
 
@@ -376,7 +387,7 @@ export async function startPublicationReviewForScreen(
     // repeat), which would otherwise print a line for every screen result.
     if (
       out.started ||
-      out.reason === "depositor_limit" ||
+      out.reason === "repository_limit" ||
       out.reason === "platform_limit" ||
       out.reason === "dispatch_failed" ||
       out.reason === "dispatch_unconfigured"
@@ -855,8 +866,8 @@ async function markDispatchFailed(db: Db, reviewId: number, nonce: string): Prom
  * (the inputs route tells it which model, so the workflow and its payload are unchanged).
  *
  * At most one per first run (the partial unique index of migration 0153). The platform's allowance
- * holds it and the depositor's does not: the call is the platform's own check, not the depositor's
- * spend, so it is left out of the depositor's tally too (`DEPOSITOR_RANK_SQL`). The
+ * holds it and the repository's does not: the call is the platform's own check, not the dataset's
+ * automatic spend, so it is left out of the repository's tally too (`REPOSITORY_RANK_SQL`). The
  * request's mail is never tried here: the caller tries it next, and the live row holds it until the
  * confirming run decides. Writes and dispatches nothing when the Worker cannot hand a review over.
  */
@@ -947,7 +958,7 @@ interface HandOver {
 /** Everything after the row is written: the allowances, then the dispatch. */
 async function handOver(env: Bindings, h: HandOver): Promise<StartOutcome> {
   const db = env.DB;
-  const over = await capDecision(db, { requestedBy: h.request.requested_by }, h.rankId, h.admin);
+  const over = await capDecision(db, { datasetId: h.request.dataset_id }, h.rankId, h.admin);
   if (over) {
     await db
       .prepare(

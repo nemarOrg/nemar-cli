@@ -146,8 +146,18 @@ export const PUBLICATION_REVIEW_DEADLINE_MINUTES = 30;
  */
 export const REVIEW_OVERDUE_VIEW_MINUTES = 60;
 
-/** Model calls one depositor's requests may cost in any 24 hours. */
-export const DEPOSITOR_DAILY_CAP = 5;
+/**
+ * Model calls the automatic (screen-started) reviews of one dataset may cost in any
+ * {@link REPOSITORY_WINDOW_DAYS} days (#2574). Counted per `dataset_id`, which names the dataset's
+ * one repository (`nemarDatasets/<dataset_id>`), whoever requested: every request, commit,
+ * release kind and depositor of the dataset shares it. It replaced an allowance of 5 per depositor
+ * account in 24 hours, which let one repository whose branch kept moving spend a slot per screened
+ * commit every day, while one depositor with several datasets was held by the others' reviews.
+ */
+export const REPOSITORY_REVIEW_CAP = 5;
+
+/** The rolling window of {@link REPOSITORY_REVIEW_CAP}, in days. */
+export const REPOSITORY_WINDOW_DAYS = 7;
 
 /**
  * Model calls the whole platform may spend in any 24 hours: 1,000 from 2026-11-30 (owner, to finish
@@ -2019,9 +2029,28 @@ export const PUBLICATION_REVIEW_STATES = [
 ] as const;
 export type PublicationReviewState = (typeof PUBLICATION_REVIEW_STATES)[number];
 
-/** Which cap declined a review. Both read as `review_limit_reached`; the word says whether a start can help. */
-export const PUBLICATION_DECLINE_DETAILS = ["depositor_limit", "platform_limit"] as const;
+/**
+ * Which cap declined a review. Every one reads as `review_limit_reached`; the word says which
+ * limit, and so whether an administrator's start can help (only `platform_limit` holds one).
+ *
+ * `depositor_limit` is a stored word only: the per-depositor daily allowance it names was replaced
+ * by the per-dataset one (`repository_limit`, #2574, migration 0170), and nothing writes it any
+ * more. A row declined under it keeps its word and is read and worded as it was declined, never
+ * rewritten or started again by the change.
+ */
+export const PUBLICATION_DECLINE_DETAILS = [
+  "depositor_limit",
+  "platform_limit",
+  "repository_limit",
+] as const;
 export type PublicationDeclineDetail = (typeof PUBLICATION_DECLINE_DETAILS)[number];
+
+/** The decline words a start may still write: every one but the retired `depositor_limit`. */
+export const WRITTEN_DECLINE_DETAILS = [
+  "platform_limit",
+  "repository_limit",
+] as const satisfies readonly PublicationDeclineDetail[];
+export type WrittenDeclineDetail = (typeof WRITTEN_DECLINE_DETAILS)[number];
 
 /** Why a review ended without a report. Some are the Worker's own words ({@link WORKER_ONLY_RUN_ERRORS}). */
 export const PUBLICATION_RUN_ERRORS = [
@@ -2314,7 +2343,7 @@ export const REASONS: Record<ReasonCode, ReasonRule> = {
   review_limit_reached: {
     class: "unknown",
     clearedBy: "override",
-    sentence: "The daily limit of automated reviews was reached.",
+    sentence: "A limit on automated reviews was reached.",
     cure: `Start it later: ${COMMAND_START}; an administrator's start is held by the platform's limit only. ${OVERRIDE}`,
     command: COMMAND_START,
     cureNotStartable: NOT_STARTABLE,
@@ -2845,8 +2874,10 @@ export const PUBLICATION_RUN_ERROR_TEXT: Record<PublicationRunError, string> = {
 };
 
 export const PUBLICATION_DECLINE_TEXT: Record<PublicationDeclineDetail, string> = {
-  depositor_limit: "this depositor's daily limit",
+  // Only on a row declined before #2574: the rule it was declined under, said as that rule.
+  depositor_limit: "this depositor's daily limit, the rule before the per-dataset limit",
   platform_limit: "the platform's daily limit",
+  repository_limit: `this dataset's limit of ${REPOSITORY_REVIEW_CAP} automated reviews in any ${REPOSITORY_WINDOW_DAYS} days`,
 };
 
 const OUTCOME_WORD: Record<PublicationOutcome, string> = {

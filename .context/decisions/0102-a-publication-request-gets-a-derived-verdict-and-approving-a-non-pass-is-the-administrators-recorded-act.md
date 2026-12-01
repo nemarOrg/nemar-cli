@@ -1219,3 +1219,17 @@ On 2026-11-29 the earlier rule (the claim as the point of spend) let 87 moved br
 
 `PLATFORM_DAILY_CAP` is 1,000 model calls in any 24 hours (it was 500 from 2026-11-27), so the Opus 5.5 re-review of the whole waiting queue (about 320 requests, with their confirming runs) finishes in one night.
 The depositor's allowance stays 5.
+
+## Amendment 2026-12-01 (#2574): the depositor's allowance becomes the dataset's, 5 in any 7 days
+
+The automatic review's second allowance is no longer the depositor's (5 model calls in 24 hours, `depositor_limit`) but the dataset's: the screen-started reviews of one `dataset_id` may cost 5 model calls in any rolling 7 days (`REPOSITORY_REVIEW_CAP`, `REPOSITORY_WINDOW_DAYS`, `REPOSITORY_RANK_SQL`), and one over it is `declined` / `repository_limit`, shown as `review_limit_reached`.
+`dataset_id` names the dataset's one repository (`nemarDatasets/<dataset_id>`), and the tally binds the request's stored `dataset_id`, never a caller's: every request, commit, release kind and depositor of the dataset shares it, and a depositor's other datasets do not.
+The per-account rule let one repository whose branch kept moving spend a slot for every screened commit each day, and held a depositor with several datasets by the others' reviews.
+
+Unchanged: the platform's allowance (`PLATFORM_DAILY_CAP`, 1,000 in any 24 hours) and its accounting; the ranking after the insert, so concurrent starts cannot all slip under; what counts as a call (the amendment of 2026-11-29: a run counts once its inputs are served); the duplicate rule; an administrator's start by name is held by the platform's allowance only and still counts in the dataset's tally; a confirming run (ADR 0139) is left out of the dataset's tally and counted by the platform's.
+
+The window is read on `created_at`, to the second, and inclusive; a restart re-stamps `created_at` and keeps its earlier calls in `attempts`, so a restarted row's earlier calls count from the restart (an over-count, never an under-count).
+
+Migration 0170 rebuilds `publication_reviews` to admit the word (a CHECK cannot be widened in place) and adds `idx_publication_reviews_dataset (dataset_id, created_at)`.
+`depositor_limit` stays a valid stored word that nothing writes: rows declined under it are copied verbatim, read and worded as the earlier rule, and not started again; a screen result never restarts a declined row, and an administrator's `start` may, as before.
+Where this ADR says "a depositor's requests may cost 5 model calls in any 24 hours", "the depositor's tally" or `depositor_limit` for a new decline, this is the later text.

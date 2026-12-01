@@ -565,8 +565,9 @@ export function tapisAccess(
 /**
  * Whether this Worker can submit a job to Tapis at all: the gate's and the submitter's one definition.
  * `submitComputeJob` answers `unconfigured` at its Tapis access check exactly when it is false (it can
- * answer `unconfigured` again later, when the launch itself is not configured), and a pipeline run's
- * refusal `tapis_unconfigured` (the route and `dispatchPipelineJob`) is decided here, so a run is never
+ * answer `unconfigured` again later, when the launch itself is not configured), and the refusal
+ * `tapis_unconfigured` of a pipeline run (the route and `dispatchPipelineJob`), a person's job
+ * (`submitPersonJob`) and a partner's new reservation (`reserveHold`) is decided here, so no Tapis job is
  * made that the submitter would leave waiting forever. It reads configuration only and makes no request.
  */
 export function tapisSubmitConfigured(env: Bindings): boolean {

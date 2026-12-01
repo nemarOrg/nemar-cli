@@ -174,16 +174,21 @@ describe("the compute switch is read in one place that gates", () => {
   // progress report (503 `compute_disabled`), after the token door and before it reads or writes anything.
   // It is a report, not a lifecycle move: refusing it moves no job, strands nothing on a cluster, and the
   // run's counts are reconciled from its recordings table when it ends, whatever the switch says.
-  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, and nothing else reads it", () => {
+  // The review of #2578 adds `submitPersonJob` and `reserveHold`: each reads it only to ORDER its refusals,
+  // so a new Tapis job on a Worker with no Tapis is `tapis_unconfigured` while compute is on and still
+  // `compute_disabled` (from `createJob`) while it is off. Neither moves or writes anything on either word.
+  test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, the person submit and the partner reserve read it only to order their refusals, and nothing else reads it", () => {
     expect(switchFindings(real)).toEqual({
       calls: [
         "routes/admin/compute-pipeline.ts:registerComputePipelineAdminRoutes",
         "routes/callbacks/compute-job-callbacks.ts:registerComputeJobCallbackRoutes",
         "services/compute-jobs.ts:createJob",
         "services/compute-lifecycle.ts:submitLeased",
+        "services/compute-partner.ts:reserveHold",
         "services/compute-pipeline.ts:dispatchPipelineJob",
         "services/compute-pipeline.ts:pipelineDryRun",
         "services/compute-status.ts:computeStatus",
+        "services/compute-submit.ts:submitPersonJob",
         "services/compute-tenant-sweep.ts:sweepTenantJobs",
       ],
       otherMentions: [],

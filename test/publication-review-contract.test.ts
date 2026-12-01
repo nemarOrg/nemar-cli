@@ -52,7 +52,6 @@ import {
   BIDS_STATES,
   CALIBRATION_MODELS,
   DEFAULT_PUBLICATION_VERSION,
-  DEPOSITOR_DAILY_CAP,
   DESCRIPTION_KEYS_NOT_SHOWN_WORDS,
   DESCRIPTION_KEYS_SHOWN,
   DOCUMENT_CHAR_CAPS,
@@ -66,6 +65,7 @@ import {
   OVERRIDE_REASONS,
   PLATFORM_DAILY_CAP,
   PUBLICATION_DECLINE_DETAILS,
+  PUBLICATION_DECLINE_TEXT,
   PUBLICATION_FINDING_CODES,
   PUBLICATION_OUTCOMES,
   PUBLICATION_PROMPT_VERSION,
@@ -87,6 +87,8 @@ import {
   type Question,
   REASONS,
   REASON_CODES,
+  REPOSITORY_REVIEW_CAP,
+  REPOSITORY_WINDOW_DAYS,
   REVIEW_DATATYPES,
   REVIEW_DOCUMENTS,
   REVIEW_FORMATS,
@@ -103,6 +105,7 @@ import {
   TAG_STATES,
   VERSION_SHAPES,
   WORKER_ONLY_RUN_ERRORS,
+  WRITTEN_DECLINE_DETAILS,
   answersOf,
   cureOf,
   describePublicationReview,
@@ -554,7 +557,13 @@ describe("the closed lists are the ones ADR 0102 and the design note name", () =
       "dispatch_unconfigured",
       "review_disabled",
     ]);
-    expect([...PUBLICATION_DECLINE_DETAILS]).toEqual(["depositor_limit", "platform_limit"]);
+    // `depositor_limit` stays readable on rows declined before #2574; nothing writes it now.
+    expect([...PUBLICATION_DECLINE_DETAILS]).toEqual([
+      "depositor_limit",
+      "platform_limit",
+      "repository_limit",
+    ]);
+    expect([...WRITTEN_DECLINE_DETAILS]).toEqual(["platform_limit", "repository_limit"]);
     expect([...PUBLICATION_OUTCOMES]).toEqual(["pass", "fail", "action_required"]);
     expect([...PUBLICATION_REVIEW_MODELS]).toEqual(["claude-opus-5-5"]);
     expect([...STORED_REVIEW_MODELS]).toEqual([
@@ -627,8 +636,15 @@ describe("the closed lists are the ones ADR 0102 and the design note name", () =
   });
 
   test("caps, timings and the standing line", () => {
-    expect(DEPOSITOR_DAILY_CAP).toBe(5);
+    expect(REPOSITORY_REVIEW_CAP).toBe(5);
+    expect(REPOSITORY_WINDOW_DAYS).toBe(7);
     expect(PLATFORM_DAILY_CAP).toBe(1000);
+    // The words each decline is shown with: the legacy one says it was the earlier rule.
+    expect(PUBLICATION_DECLINE_TEXT).toEqual({
+      depositor_limit: "this depositor's daily limit, the rule before the per-dataset limit",
+      platform_limit: "the platform's daily limit",
+      repository_limit: "this dataset's limit of 5 automated reviews in any 7 days",
+    });
     expect(PUBLICATION_REVIEW_DEADLINE_MINUTES).toBe(30);
     expect(REVIEW_OVERDUE_VIEW_MINUTES).toBe(PUBLICATION_REVIEW_DEADLINE_MINUTES + 30);
     expect(NOT_ASSESSED_LINE).toBe("Not assessed: whether the text names the depositors.");
@@ -659,12 +675,14 @@ describe("the closed lists are the ones ADR 0102 and the design note name", () =
       "dispatch_failed",
       "dispatch_unconfigured",
     ]);
-    // `depositor_limit` is a screen result's answer, never an administrator's: not in the contract.
+    // `repository_limit` is a screen result's answer, never an administrator's: not in the
+    // contract, and neither is the retired `depositor_limit`.
     expect([...START_REASONS]).toEqual([
       ...START_STARTED_REASONS,
       ...START_REFUSED_REASONS,
       ...START_NOT_HANDED_OVER_REASONS,
     ]);
+    expect(START_REASONS as readonly string[]).not.toContain("repository_limit");
     expect(START_REASONS as readonly string[]).not.toContain("depositor_limit");
     expect([...PUBLICATION_REVIEW_ERROR_CODES]).toEqual([
       "bad_dataset",

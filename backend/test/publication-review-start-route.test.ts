@@ -33,8 +33,8 @@ import {
 } from "../../shared/contract/publication-review-admin";
 import { isOneOf } from "../../shared/pr-review";
 import {
-  DEPOSITOR_DAILY_CAP,
   PLATFORM_DAILY_CAP,
+  REPOSITORY_REVIEW_CAP,
   PUBLICATION_REVIEW_DEADLINE_MINUTES as REVIEW_DEADLINE_MINUTES,
 } from "../../shared/publication-review";
 import { ORIGIN_NOT_ALLOWED_MESSAGE } from "../src/middleware/auth";
@@ -572,16 +572,17 @@ describe("starting again", () => {
 // ============================================================================
 
 describe("the caps", () => {
-  test("the depositor's allowance does not hold an administrator's start", async () => {
-    // Five model calls by one depositor in a day is the depositor's whole allowance.
-    expect(DEPOSITOR_DAILY_CAP).toBe(5);
+  test("the dataset's allowance does not hold an administrator's start", async () => {
+    // Five model calls on one dataset in seven days is the dataset's whole allowance.
+    expect(REPOSITORY_REVIEW_CAP).toBe(5);
     const { requestId, userId } = request();
-    for (let i = 0; i < DEPOSITOR_DAILY_CAP; i++) {
-      const datasetId = ds(400 + i);
-      const r = request(datasetId, { requestedBy: userId });
+    for (let i = 0; i < REPOSITORY_REVIEW_CAP; i++) {
+      // Earlier requests of the same dataset, each with its own first run.
+      const r = request(PROD_DATASET, { requestedBy: userId });
+      h.db.run("UPDATE publication_requests SET status = 'denied' WHERE id = ?", [r.requestId]);
       seedPublicationReview(h.db, {
         requestId: r.requestId,
-        datasetId,
+        datasetId: PROD_DATASET,
         state: "reported",
         claimed: true,
       });
@@ -843,7 +844,7 @@ describe("what a response carries", () => {
   test("every word the service can answer a start with has exactly one answer, from the contract's words", () => {
     // Over EVERY word of the service's result, not a sample: the route's mapping is total, and the
     // words it puts in a body are the contract's. `duplicate` (a screen result's own answer) and
-    // `depositor_limit` (the depositor's allowance, which holds only a screen result's start) are
+    // `repository_limit` (the dataset's allowance, which holds only a screen result's start) are
     // never an administrator's, so they are the route's unexpected branch: a 500, not a made-up
     // 2xx or 4xx, and not a word the contract does not list.
     const statusOf = new Map<StartResult, number>();
@@ -893,7 +894,7 @@ describe("what a response carries", () => {
     expect(answeredWith(202)).toEqual([...START_STARTED_REASONS]);
     expect(answeredWith(409)).toEqual([...START_REFUSED_REASONS]);
     expect(answeredWith(502)).toEqual([...START_NOT_HANDED_OVER_REASONS]);
-    expect(answeredWith(500)).toEqual(["duplicate", "depositor_limit"]);
+    expect(answeredWith(500)).toEqual(["duplicate", "repository_limit"]);
   });
 });
 

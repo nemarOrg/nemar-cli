@@ -423,11 +423,13 @@ describe("refusal codes", () => {
     ["platform_busy", 409],
     // ADR 0134 (epic #2324 phase 2): a progress report sooner than the floor.
     ["report_too_soon", 429],
+    // ADR 0118 (amendment of 2026-11-14 item 2): a Tapis job while the Worker cannot submit to Tapis.
+    ["tapis_unconfigured", 503],
   ];
 
-  test("the list is the seven of section 6 plus the seventeen the phase names, the ledger's one, the outputs route's, phase D3's nine, the tenant ceiling's and the progress route's", () => {
+  test("the list is the seven of section 6 plus the seventeen the phase names, the ledger's one, the outputs route's, phase D3's nine, the tenant ceiling's, the progress route's and the Tapis gate's", () => {
     expect([...COMPUTE_REFUSAL_CODES] as string[]).toEqual(EXPECTED.map(([c]) => c));
-    expect(COMPUTE_REFUSAL_CODES).toHaveLength(38);
+    expect(COMPUTE_REFUSAL_CODES).toHaveLength(39);
     // The per-job limit refusal is `over_job_limit`; there is no second word for it.
     expect(COMPUTE_REFUSAL_CODES).not.toContain("over_ceiling");
   });
@@ -1021,6 +1023,7 @@ describe("the words the job routes and the lifecycle share", () => {
       "results_quota_exceeded",
       "results_too_large",
       "storage_unavailable",
+      "tapis_unconfigured",
       "too_many_outputs",
     ]);
     for (const [code, sentence] of Object.entries(COMPUTE_ROUTE_SENTENCES)) {
