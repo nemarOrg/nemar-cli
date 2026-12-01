@@ -61,7 +61,11 @@ import {
   runComputeAdvanceCron,
   sweepComputeCancellations,
 } from "./services/compute-advance";
-import { derivativesLogLine, runComputeDerivativesCron } from "./services/compute-derivatives";
+import {
+  derivativesLogLine,
+  runComputeDerivativesCron,
+  runComputeDerivativesTickCron,
+} from "./services/compute-derivatives";
 import { holdReaperLogLine, reapExpiredHolds } from "./services/compute-hold-reaper";
 import {
   pipelineDispatchLogLine,
@@ -1324,6 +1328,28 @@ export default {
             .catch((err) =>
               console.error(
                 "[compute-runner-queue] tick failed:",
+                err instanceof Error ? err.name : typeof err,
+              ),
+            ),
+        );
+        // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing
+        // tick. A child recipe waits for its parent to be `stored`, and the daily pass copies 100 objects a
+        // day, so a 1,443-file floor took about 15 days. This pass keys at most 5 stamps and copies at most 75
+        // objects every 30 minutes (a 1,500-file product is stored in about ten hours); expiry and the cleanup
+        // of ended rows stay the daily pass's. PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for
+        // the daily pass's reason: it writes to and deletes from a private bucket. It also refuses outside
+        // exact production on its own, is dark wherever the derivatives bucket is not bound, reads no compute
+        // switch, makes no DOI and sends no mail. One line, only when it did something.
+        ctx.waitUntil(
+          runComputeDerivativesTickCron(env)
+            .then((r) => {
+              const log = r ? derivativesLogLine(r) : null;
+              if (log?.level === "error") console.error(log.line);
+              else if (log) console.log(log.line);
+            })
+            .catch((err) =>
+              console.error(
+                "[compute-derivatives] tick failed:",
                 err instanceof Error ? err.name : typeof err,
               ),
             ),

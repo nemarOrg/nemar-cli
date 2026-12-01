@@ -204,6 +204,11 @@ const SWEEP_WIRING: Record<
   // private bucket, so it is production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact
   // production; with the bucket unbound it does nothing, and it reads no switch.
   runComputeDerivativesCron: "prod-only",
+  // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing tick, a
+  // smaller keying-and-copy pass every 30 minutes so a large product is stored in hours. It copies into and
+  // deletes from the same private bucket, so it rides the 30-minute tick's production guard, is absent from
+  // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
+  runComputeDerivativesTickCron: "tick-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
   // #1789: tombstones the live integration tests' accounts. It runs ONLY outside production,
   // from a section of scheduledCleanup (`cleanUpLiveTestAccounts`); the dedicated block at the
