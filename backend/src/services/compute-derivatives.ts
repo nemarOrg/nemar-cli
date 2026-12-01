@@ -33,9 +33,10 @@
  *  - BOUNDED. A call copies at most `maxObjects` objects (each copy is four subrequests: the source's head,
  *    the copy, the target's head and the count in D1), deletes at most `maxDeletes` keys (a budget of its own,
  *    so a large expiry cannot starve copying, and one R2 delete call takes up to 1,000 keys), and examines at
- *    most `DERIVATIVE_STAMPS_PER_CALL` stamps, because the Worker makes at most 1,000 subrequests per
- *    invocation and the daily tick shares them. The storing tick (`runComputeDerivativesTickCron`, every 30
- *    minutes) takes a smaller share of its own invocation, so a large product is stored in hours (card C2).
+ *    most `DERIVATIVE_STAMPS_PER_CALL` stamps, because an invocation has a fixed subrequest allowance and the
+ *    daily tick shares it. The storing tick (`runComputeDerivativesTickCron`, every 30 minutes) takes a small,
+ *    counted share of its own invocation (at most `DERIVATIVE_TICK_SUBREQUEST_CEILING`; the allowance and the
+ *    whole tick are counted beside the bounds), so a large product is stored in hours (card C2).
  *    The progress is in D1: `copied` is the copy cursor of a row, a decided stamp leaves the candidate set,
  *    and the rows take turns (`last_attempt_at`).
  *  - ISOLATION. The bucket is reached by this binding and by a server-side copy only; no address is ever
@@ -129,15 +130,69 @@ export const DERIVATIVE_MAX_ATTEMPTS = 5;
 export const DERIVATIVE_STAMPS_PER_CALL = 20;
 
 /**
- * What the 30-minute storing tick copies at most (`runComputeDerivativesTickCron`). The tick's invocation also runs
- * the other half-hourly sweeps, so it spends 300 of the Worker's 1,000 subrequests on copies (four each) and
- * leaves the rest: 48 ticks a day move 3,600 objects, and a 1,500-file product is stored in 20 ticks, about ten
- * hours.
+ * THE STORING TICK'S BOUNDS (card C2, ADR 0148 decision 9), and the subrequests of the tick it rides.
+ *
+ * The allowance. Cloudflare's limits page gives Workers Paid 10,000 subrequests an invocation by default
+ * (configurable, up to ten million; Free has 50), and every call to D1, R2 or a fetch counts. This Worker sets
+ * no `[limits]`, so the default applies; a scheduled event is one invocation, and every job the 30-minute tick
+ * hands `ctx.waitUntil` shares it. Older comments in this repository cite 1,000, the earlier figure.
+ *
+ * The whole 30-minute tick at its worst, each figure the bound its module states, or its row cap times a few
+ * statements and requests where it states none (an estimate, not a measurement):
+ *   auto-import 30; identifier-screen watchdog 160 (two passes of 10 rows, mail per admin); pull-request review
+ *   watchdog 100 (20 rows); publication-review watchdog 100 (20 rows); auto-deny resume 110 (a scan of 50, 10
+ *   denials); identifier sweep 30 (3 dispatches); its weekly report 15; re-pull advance 90 (stated: 62
+ *   statements and 25 GitHub requests, plus a token); compute advance 800 (stated, four Tapis lists of 10);
+ *   cancellations 40; upload expiry 40 (10 rows); runner leases 600 (seven steps of 10 rows, verifies and
+ *   copies the dearest); ACCESS reports 35 (10 rows); hold reaper 300 (25 rows a list, Tapis lookups); tenant
+ *   sweep 165 (five pages, 25 jobs); logout retries 25 (20 deliveries); this pass at most
+ *   `DERIVATIVE_TICK_SUBREQUEST_CEILING`. About 2,950 in all: inside 10,000, and over 1,000 even without this
+ *   pass. While Tapis is parked (ADR 0118, amendment of 2026-11-14) the four Tapis jobs (advance,
+ *   cancellations, reaper, tenant sweep) list nothing and cost a few statements, and the rest is about 1,650.
+ *
+ * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below and a
+ * test pins it at or under 300, about a tenth of the tick's worst and of the allowance's earlier 1,000 a third.
+ * 48 ticks a day move 2,400 objects: a 1,500-file product is stored in 30 ticks, about 15 hours, where the
+ * daily pass alone took about 15 days.
  */
-export const DERIVATIVE_TICK_MAX_OBJECTS = 75;
+export const DERIVATIVE_TICK_MAX_OBJECTS = 50;
 
-/** The stamps the storing tick examines at most (about seven reads each, at the worst). */
-export const DERIVATIVE_TICK_STAMPS = 5;
+/** The stamps the storing tick examines at most. */
+export const DERIVATIVE_TICK_STAMPS = 2;
+
+/** The copying rows the storing tick works on at most. */
+export const DERIVATIVE_TICK_ROWS = 3;
+
+/** What the storing tick may spend at most, in subrequests (`derivativeTickWorstCase`). */
+export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
+
+/**
+ * The subrequests of one storing pass at its worst, from its bounds. Each D1 statement or batch, R2 call and
+ * server-side copy is one:
+ *   the candidate scan, the copying-row scan and the stored-checkpoint scan, 1 each;
+ *   a stamp: its specification (1), recordings table (2), record (2) and manifest (2) read, then the insert, the
+ *     read of the row that holds its key and the restore batch or the skip and the dataset read, 3: 10;
+ *   a copying row: its turn and its manifest (3), and its end at the dearest, the description (the record 2, the
+ *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
+ *     listing, a delete and a count of its own key);
+ *   an object: the source's head, the copy, the target's head and the count, 4;
+ *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each.
+ */
+export function derivativeTickWorstCase(
+  bounds: { stamps: number; rows: number; objects: number } = {
+    stamps: DERIVATIVE_TICK_STAMPS,
+    rows: DERIVATIVE_TICK_ROWS,
+    objects: DERIVATIVE_TICK_MAX_OBJECTS,
+  },
+): number {
+  return (
+    3 +
+    10 * bounds.stamps +
+    10 * bounds.rows +
+    4 * bounds.objects +
+    5 * (bounds.stamps + bounds.rows)
+  );
+}
 
 /** The failed or expired rows one call cleans at most. */
 export const DERIVATIVE_ROWS_PER_CLEANUP = 10;
@@ -669,7 +724,9 @@ export function checkpointMapOf(recipe: string, recipeVersion: string): string |
 
 /**
  * The stamps to decide: succeeded, with a finished job, no derivative of their own and no decision in the
- * skip log, whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
+ * skip log, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
+ * key a restore would take once its objects are gone, card C2b; such a stamp would only be read and left
+ * `later`, and a few of them would fill the tick's window), whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
  * made anonymous or tombstoned after its job finished is neither keyed nor copied), oldest first. `?1` the most
  * to read.
  */
@@ -681,6 +738,11 @@ const candidateStampsSql = (
  WHERE s.state = 'succeeded' AND j.state = 'finished'
    AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
    AND NOT EXISTS (SELECT 1 FROM compute_derivative_skips k WHERE k.stamp_id = s.id)
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives w
+     WHERE w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe
+       AND w.input = s.input AND w.state IN ('failed', 'expired')
+       AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
+       AND w.retention = 'canary' AND w.copied > 0)
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible})
  ORDER BY s.id ASC LIMIT ?1`;
 
@@ -952,6 +1014,11 @@ interface Budget {
 interface Budgets {
   copies: Budget;
   deletes: Budget;
+  /**
+   * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
+   * daily pass), or only its own key (`own`, the storing tick, whose subrequests are counted per row).
+   */
+  cleanup: "all" | "own";
 }
 
 const errorName = (err: unknown): string => (err instanceof Error ? err.name : typeof err);
@@ -994,30 +1061,44 @@ async function cleanRows(
   ).results;
   for (const row of rows) {
     if (budget.left < 1) return;
-    try {
-      const { deleted, done } = await deleteSome(stores.derivatives, prefixOf(row.key), budget);
-      counts.deleted += deleted;
-      if (!done) {
-        await db
-          .prepare(
-            "UPDATE compute_derivatives SET copied = MAX(copied - ?2, 1) WHERE key = ?1 AND state IN ('failed', 'expired')",
-          )
-          .bind(row.key, deleted)
-          .run();
-      } else if (row.settled === 1) {
-        await db
-          .prepare(
-            "UPDATE compute_derivatives SET copied = 0 WHERE key = ?1 AND state IN ('failed', 'expired')",
-          )
-          .bind(row.key)
-          .run();
-      }
-    } catch (err) {
-      console.error(
-        `[compute-derivatives] clean_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
-      );
-      counts.errored++;
+    await cleanRow(stores, db, row, budget, counts);
+  }
+}
+
+/**
+ * Delete one batch of a failed or expired row's objects and count the row down (at most three subrequests: the
+ * listing, the delete and the count). `settled` as in {@link cleanRows}.
+ */
+async function cleanRow(
+  stores: Stores,
+  db: D1Database,
+  row: { key: string; settled: number },
+  budget: Budget,
+  counts: DerivativeSyncCounts,
+): Promise<void> {
+  try {
+    const { deleted, done } = await deleteSome(stores.derivatives, prefixOf(row.key), budget);
+    counts.deleted += deleted;
+    if (!done) {
+      await db
+        .prepare(
+          "UPDATE compute_derivatives SET copied = MAX(copied - ?2, 1) WHERE key = ?1 AND state IN ('failed', 'expired')",
+        )
+        .bind(row.key, deleted)
+        .run();
+    } else if (row.settled === 1) {
+      await db
+        .prepare(
+          "UPDATE compute_derivatives SET copied = 0 WHERE key = ?1 AND state IN ('failed', 'expired')",
+        )
+        .bind(row.key)
+        .run();
     }
+  } catch (err) {
+    console.error(
+      `[compute-derivatives] clean_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
+    );
+    counts.errored++;
   }
 }
 
@@ -1195,6 +1276,14 @@ async function failRow(
     console.warn(
       `[compute-derivatives] derivative_failed key=${row.key.slice(0, 12)} dataset=${row.dataset_id} word=${word}`,
     );
+  }
+  // The tick cleans only the row it just ended (one listing and delete, no scan of the other ended rows); the
+  // daily pass cleans whatever is left, this row included, on its own budget.
+  if (budgets.cleanup === "own") {
+    if (budgets.deletes.left > 0) {
+      await cleanRow(stores, db, { key: row.key, settled: 0 }, budgets.deletes, counts);
+    }
+    return;
   }
   await cleanRows(stores, db, budgets.deletes, counts);
 }
@@ -1396,10 +1485,12 @@ export interface DerivativeSyncOptions {
   maxDeletes?: number;
   /** Stamps examined at most this call. Default and most `DERIVATIVE_STAMPS_PER_CALL`. */
   maxStamps?: number;
+  /** Copying rows worked on at most this call. Default and most `DERIVATIVE_ROWS_PER_CLEANUP`. */
+  maxRows?: number;
   /**
-   * False for the storing tick (`runComputeDerivativesTickCron`): no expiry, no cleanup of failed or expired rows and
-   * no checkpoint-map fill, which stay the daily pass's. A row that fails during the pass is still cleaned. Default
-   * true.
+   * False for the storing tick (`runComputeDerivativesTickCron`): no expiry, no cleanup of failed or expired rows
+   * and no checkpoint-map fill, which stay the daily pass's; a row that fails during the pass has one batch of its
+   * own objects deleted and nothing else. Default true.
    */
   retention?: boolean;
 }
@@ -1434,6 +1525,7 @@ export async function syncDerivatives(
         DERIVATIVE_DELETE_KEYS_PER_CALL,
       ),
     },
+    cleanup: options.retention === false ? "own" : "all",
   };
   const db = env.DB;
   const counts = emptyCounts();
@@ -1443,6 +1535,11 @@ export async function syncDerivatives(
     DERIVATIVE_STAMPS_PER_CALL,
   );
   const retention = options.retention !== false;
+  const maxRows = bounded(
+    options.maxRows,
+    DERIVATIVE_ROWS_PER_CLEANUP,
+    DERIVATIVE_ROWS_PER_CLEANUP,
+  );
 
   // 1. What is due goes: the date passes (or the dataset was deleted), the row stays. Deleting has a budget
   //    of its own, so a large expiry cannot take the copies' turn.
@@ -1486,9 +1583,7 @@ export async function syncDerivatives(
 
   // 3. Rows copy, the row that waited longest first, with what is left of the copy budget.
   try {
-    const rows = (
-      await db.prepare(COPYING_ROWS_SQL).bind(DERIVATIVE_ROWS_PER_CLEANUP).all<DerivativeRow>()
-    ).results;
+    const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows).all<DerivativeRow>()).results;
     for (const row of rows) {
       if (budgets.copies.left < 1) break;
       try {
@@ -1515,7 +1610,7 @@ export async function syncDerivatives(
   //    checkpoint resolved now, as many as this pass can have decided, so the grid, the coverage and a run's
   //    detail (which never sync) read the decision at once; the stamp sync resolves any left over. It never
   //    throws: a row that cannot be resolved is logged and counted by it.
-  const stored = await resolveDecidedStored(db, maxStamps + DERIVATIVE_ROWS_PER_CLEANUP);
+  const stored = await resolveDecidedStored(db, maxStamps + maxRows);
   counts.errored += stored.errored;
   return { available: true, ...counts };
 }
@@ -1533,12 +1628,13 @@ export async function runComputeDerivativesCron(
 }
 
 /**
- * The storing tick (card C2, plan finding F3): a pass on the 30-minute tick, so a large product reaches `stored`
- * in hours and not in weeks of daily passes (a 1,443-file product took about 15 daily passes of 100 objects).
- * It keys at most `DERIVATIVE_TICK_STAMPS` stamps and copies at most `DERIVATIVE_TICK_MAX_OBJECTS` objects, and
- * leaves expiry, the cleanup of ended rows and the checkpoint-map fill to the daily pass. Production only, like
- * the daily pass: it refuses anywhere else by itself, and the tick places it in the production block. Null when
- * it did not run.
+ * The storing tick (card C2, plan finding F3, ADR 0148 decision 9): a pass on the 30-minute tick, so a large
+ * product reaches `stored` in hours and not in weeks of daily passes. It keys at most `DERIVATIVE_TICK_STAMPS`
+ * stamps, works on at most `DERIVATIVE_TICK_ROWS` copying rows and copies at most `DERIVATIVE_TICK_MAX_OBJECTS`
+ * objects (at most `DERIVATIVE_TICK_SUBREQUEST_CEILING` subrequests, see the bounds). It runs no expiry, no
+ * cleanup of ended rows and no checkpoint-map fill, which stay the daily pass's; a row it ends `failed` has one
+ * batch of its own objects deleted and nothing else. Production only, like the daily pass: it refuses anywhere
+ * else by itself, and the tick places it in the production block. Null when it did not run.
  */
 export async function runComputeDerivativesTickCron(
   env: Bindings,
@@ -1547,14 +1643,19 @@ export async function runComputeDerivativesTickCron(
   const result = await syncDerivatives(env, {
     maxObjects: DERIVATIVE_TICK_MAX_OBJECTS,
     maxStamps: DERIVATIVE_TICK_STAMPS,
+    maxRows: DERIVATIVE_TICK_ROWS,
     retention: false,
   });
   return result.available ? result : null;
 }
 
-/** The one log line of a daily call, only when something happened: counts, never a key or a path. */
+/**
+ * The one log line of a pass, only when something happened: which pass (`tick` or `daily`) and counts, never a
+ * key or a path.
+ */
 export function derivativesLogLine(
   result: DerivativeSyncResult,
+  pass: "tick" | "daily",
 ): { level: "error" | "log"; line: string } | null {
   if (!result.available) return null;
   const unkeyable = Object.values(result.derivative_unkeyable).reduce((a, b) => a + (b ?? 0), 0);
@@ -1574,7 +1675,7 @@ export function derivativesLogLine(
   return {
     level: result.errored > 0 ? "error" : "log",
     line:
-      `[compute-derivatives] examined=${result.examined} created=${result.created} restored=${result.restored} duplicate=${result.duplicate} ` +
+      `[compute-derivatives] pass=${pass} examined=${result.examined} created=${result.created} restored=${result.restored} duplicate=${result.duplicate} ` +
       `unkeyable=${unkeyable} copied=${result.copied} stored=${result.stored} failed=${result.failed} ` +
       `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored}`,
   };

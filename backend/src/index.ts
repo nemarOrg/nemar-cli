@@ -1334,16 +1334,17 @@ export default {
         );
         // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing
         // tick. A child recipe waits for its parent to be `stored`, and the daily pass copies 100 objects a
-        // day, so a 1,443-file floor took about 15 days. This pass keys at most 5 stamps and copies at most 75
-        // objects every 30 minutes (a 1,500-file product is stored in about ten hours); expiry and the cleanup
-        // of ended rows stay the daily pass's. PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for
-        // the daily pass's reason: it writes to and deletes from a private bucket. It also refuses outside
-        // exact production on its own, is dark wherever the derivatives bucket is not bound, reads no compute
-        // switch, makes no DOI and sends no mail. One line, only when it did something.
+        // day. This pass keys at most 2 stamps, works on at most 3 copying rows and copies at most 50 objects
+        // every 30 minutes, at most 300 subrequests (`derivativeTickWorstCase`, which also counts this whole
+        // tick's worst against the allowance); expiry and the cleanup of ended rows stay the daily pass's.
+        // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for the daily pass's reason: it writes to
+        // and deletes from a private bucket. It also refuses outside exact production on its own, is dark
+        // wherever the derivatives bucket is not bound, reads no compute switch, makes no DOI and sends no mail.
+        // One line, only when it did something.
         ctx.waitUntil(
           runComputeDerivativesTickCron(env)
             .then((r) => {
-              const log = r ? derivativesLogLine(r) : null;
+              const log = r ? derivativesLogLine(r, "tick") : null;
               if (log?.level === "error") console.error(log.line);
               else if (log) console.log(log.line);
             })
@@ -1656,7 +1657,7 @@ export default {
       ctx.waitUntil(
         runComputeDerivativesCron(env)
           .then((r) => {
-            const log = r ? derivativesLogLine(r) : null;
+            const log = r ? derivativesLogLine(r, "daily") : null;
             if (log?.level === "error") console.error(log.line);
             else if (log) console.log(log.line);
           })
