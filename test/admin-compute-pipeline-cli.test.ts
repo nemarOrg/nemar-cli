@@ -277,6 +277,26 @@ describe("run --dataset", () => {
     expect(named.stdout).toContain("nm000104 v1.0.0: dispatched");
   });
 
+  test("--rerun runs a finished dataset again and says which stamp it follows; without it the Worker refuses (MUTATION: drop request.rerun)", async () => {
+    const env = await world(["nm000104"]);
+    const first = await runCli("admin", ["run", "nemar-floor", "--dataset", "nm000104", "--json"]);
+    expect(first.exitCode).toBe(0);
+    const made = JSON.parse(first.stdout).results[0];
+    await finishAtTapis(fx, env, made.job_id, { outputs: floorOutputs() });
+
+    const plain = await runCli("admin", ["run", "nemar-floor", "--dataset", "nm000104"]);
+    expect(plain.exitCode).toBe(1);
+    expect(plain.stderr + plain.stdout).toContain("live_attempt_exists");
+
+    const again = await runCli("admin", ["run", "nemar-floor", "--dataset", "nm000104", "--rerun"]);
+    expect(again.exitCode).toBe(0);
+    expect(again.stdout).toContain(
+      `nm000104 v1.0.0: dispatched (attempt 2, rerun of stamp ${made.stamp_id}`,
+    );
+    const stamps = await runCli("admin", ["stamps"]);
+    expect(stamps.stdout).toContain(`attempt 2 (rerun of ${made.stamp_id})`);
+  });
+
   test("a refused dataset exits 1 with the Worker's word and the terms that block it", async () => {
     const env = await world(["nm000104"]);
     await seedEegDataset(env, "nm000105", { visibility: "private", modalities: "meg" });
@@ -446,6 +466,11 @@ describe("refusals before anything is sent", () => {
     ["a limit of 0", ["run", "nemar-floor", "--eligible", "--limit", "0"]],
     ["a limit over the maximum", ["run", "nemar-floor", "--eligible", "--limit", "101"]],
     ["a fractional limit", ["run", "nemar-floor", "--eligible", "--limit", "1.5"]],
+    ["a rerun of the eligible datasets", ["run", "nemar-floor", "--eligible", "--rerun"]],
+    [
+      "a rerun that is a dry run",
+      ["run", "nemar-floor", "--dataset", "nm000104", "--rerun", "--dry-run"],
+    ],
     ["a stamps state that is not one", ["stamps", "--state", "done"]],
     ["a stamps dataset that is not one", ["stamps", "--dataset", "nope"]],
     ["a stamps limit over the maximum", ["stamps", "--limit", "201"]],
