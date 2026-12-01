@@ -21,6 +21,8 @@
  *      (`invalid_spec`, `bundle_too_many_files`, `bundle_too_large`, `entry_not_in_bundle`);
  *   9. the datasets, through the SAME gate the pipelines use (`resolveRun`): `dataset_not_eligible`,
  *      `version_not_found`, `version_untagged`, `too_many_files`, all before any hold;
+ *   9b. with compute on, a Worker that cannot submit to Tapis (`tapisSubmitConfigured`):
+ *      `tapis_unconfigured` (503), before the hold (ADR 0118, amendment of 2026-11-14 item 2);
  *  10. THE HOLD (`createJob`, with `requireActiveAccess` read in the hold's own statement): `no_compute_access`
  *      or `suspended` again if the access ended in between, `insufficient_balance`, `over_concurrency`,
  *      `platform_budget_exhausted`.
@@ -65,7 +67,7 @@ import {
   getJob,
   jobCeilingRefusal,
 } from "./compute-jobs.js";
-import { endUploadExpired, submitComputeJob } from "./compute-lifecycle.js";
+import { endUploadExpired, submitComputeJob, tapisSubmitConfigured } from "./compute-lifecycle.js";
 import { PERSON_EXCEPT_TERMS } from "./compute-pipeline-eligibility.js";
 import { resolveRun } from "./compute-pipeline.js";
 import { fieldPath, getPolicy } from "./compute-policy.js";
@@ -80,6 +82,7 @@ import {
 } from "./compute-records.js";
 import { readRuntimeImage } from "./compute-runtime-image.js";
 import { ComputeS3Error } from "./compute-s3.js";
+import { computeEnabled } from "./compute-switches.js";
 import { uploadWindowPassed } from "./compute-uploads.js";
 import { readRecordedSpec } from "./compute-verify.js";
 import { nemarJobTag } from "./tapis/client.js";
@@ -452,6 +455,11 @@ export async function submitPersonJob(
   }
   const dataset = await datasetRefusal(env, spec);
   if (dataset) return dataset;
+
+  // 9b. A person's job is a Tapis job: on a Worker that cannot submit to Tapis it would hold its balance
+  // until `submit_timeout`, so it is refused before the hold. With compute off `createJob` answers
+  // `compute_disabled` first, as the pipeline route does.
+  if (computeEnabled(env) && !tapisSubmitConfigured(env)) return refuse("tapis_unconfigured");
 
   // 10. The hold.
   let created: Awaited<ReturnType<typeof createJob>>;

@@ -62,7 +62,12 @@ import {
   getJob,
   jobCeilingRefusal,
 } from "./compute-jobs.js";
-import { REQUEST_READ, endPartnerReservation, tapisAccess } from "./compute-lifecycle.js";
+import {
+  REQUEST_READ,
+  endPartnerReservation,
+  tapisAccess,
+  tapisSubmitConfigured,
+} from "./compute-lifecycle.js";
 import { fieldPath, getPolicy } from "./compute-policy.js";
 import {
   type DeclaredFile,
@@ -78,6 +83,7 @@ import {
   verifyBoundJob,
 } from "./compute-report-verify.js";
 import { ComputeS3Error } from "./compute-s3.js";
+import { computeEnabled } from "./compute-switches.js";
 import { getClient } from "./oidc-clients.js";
 import { type TapisJob, getJob as getTapisJob } from "./tapis/client.js";
 import { TapisError } from "./tapis/errors.js";
@@ -221,6 +227,8 @@ export type ReserveResult =
  *   3b. a NEW reservation needs the owner's confirmation (`policy.partner`): `partner_not_enabled`;
  *   4. the owner's ceilings (`partition_not_offered`, `over_job_limit`);
  *   5. the person's live jobs against the owner's limit (`over_concurrency`);
+ *   5b. with compute on, a NEW reservation on a Worker that cannot submit to Tapis (`tapisSubmitConfigured`):
+ *      `tapis_unconfigured` (503), before the hold (ADR 0118, amendment of 2026-11-14 item 2);
  *   6. THE HOLD, one conditional INSERT that also carries the client's caps, the platform budget and the
  *      tenant ceiling: `no_compute_access` or `suspended` again if access ended in between,
  *      `insufficient_balance`, `platform_budget_exhausted`, `over_concurrency`, `client_cap_reached` and,
@@ -298,6 +306,13 @@ export async function reserveHold(
     ) {
       return refuse(early);
     }
+  }
+
+  // 5b. A NEW reservation is a Tapis job NEMAR must watch and settle: on a Worker that cannot use Tapis its
+  // hold would stand until it expires, so it is refused before the hold. With compute off `createJob`
+  // answers `compute_disabled` first; a repeated key replays its reservation as above.
+  if (claimed === null && computeEnabled(env) && !tapisSubmitConfigured(env)) {
+    return refuse("tapis_unconfigured");
   }
 
   // 6. The hold.
