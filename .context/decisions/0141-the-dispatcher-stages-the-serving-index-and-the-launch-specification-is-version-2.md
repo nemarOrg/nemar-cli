@@ -14,6 +14,8 @@ Refined by [ADR 0143](0143-every-worker-dispatched-run-of-the-archive-is-handed-
 
 Decision 2 is superseded in part by [ADR 0144](0144-a-serving-index-ahead-of-its-tag-by-nemars-own-metadata-is-staged-as-the-tags.md) (2026-11-27): an index whose commit is ahead of the tag's by NEMAR-owned metadata only (`.nemar/`, `.github/`, and a `.gitattributes` edit that cannot change checkout bytes) is staged as the tag's, its own commit recorded as provenance, and the run is still handed the tag's commit; any other commit is refused with a word that says why.
 
+Refined by [ADR 0148](0148-a-recipe-may-start-from-a-stored-derivative-of-the-same-dataset-version.md) (2026-12-01), a pointer only, with no text below changed: the launch specification is `nemar.launch-spec.v3`, version 2 and one optional member, `derivative_inputs`, so every version 2 document keeps its bytes; a stored derivative file is staged as decision 2 stages the index (kept content-addressed in the records bucket before the job exists) and fetched through its own job-token route as in decision 5.
+
 ## Context
 
 A run of nemar-ica on the archive copy (`--input bids`) declares the views of the serving copy only when it is handed the serving copy's index as a file (`--serving-index`), together with `--dataset-id` and `--source-commit`, and it uses a row of the index only when the index's `source_commit` is exactly the run's `--source-commit` (nemarOrg/nemar-process#95).

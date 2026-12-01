@@ -1,0 +1,71 @@
+# ADR 0148: A recipe may start from a stored derivative of the same dataset version; the dispatcher orders it, stages the declared file, and records the parent
+
+**Status:** proposed
+**Date:** 2026-12-01
+**Owner:** Seyed Yahya Shirazi
+
+nemarOrg/nemar-cli#2584 and nemarOrg/nemar-process#137.
+Refines [ADR 0123](0123-derivatives-live-in-a-keyed-store-named-by-what-they-read.md) (the dispatcher becomes a second reader of the derivatives bucket, through the Worker's binding), [ADR 0141](0141-the-dispatcher-stages-the-serving-index-and-the-launch-specification-is-version-2.md) (launch specification version 3), [ADR 0134](0134-pipelines-report-checkpoints-live-and-quality-metrics-are-reviewed-plugins.md) (a grid row may wait on a parent) and [ADR 0147](0147-nemar-ica-fits-up-to-k-recordings-at-once-inside-one-runner-job.md) (a nemar-ica job no longer runs the floor's searches).
+Supersedes nothing; every key, every launch specification of version 2 and every job without the new member keeps its bytes.
+
+## Context
+
+`nemar-ica` 1.0.0-b2 runs a floor inside its job with three values that differ from the stored `nemar-floor` 1.0.0-b2 (a FIR high-pass instead of `clean_drifts`, RANSAC `corr_threshold` 0.85 instead of 0.8, `max_broken_time` 0.5 instead of 0.4), so the bad channels and windows an ICA product rests on can differ from the floor NEMAR stores for the same recordings.
+The decision is to adopt the stored floor as it is: `nemar-floor` 1.0.0-b3 writes one dataset-level file at the root of its product, `desc-nemarfloor_decisions.json` (format `nemar.floor-decisions-dataset.v1`: every recording's decision files, record and table row, each with its SHA-256), and `nemar-ica` 1.0.0-b3 takes it with `--floor-decisions <file>`, replays the decisions, and refuses a recording whose decisions do not verify (`floor_refused`).
+The platform has no rule for running one recipe after another, a job's network is fenced, and ADR 0123 never signs an address into the derivatives bucket.
+A floor product also takes many passes to become `stored` (the store copies at most 100 objects a call), and an `expired` or `failed` row still holds its key.
+
+## Decision
+
+1. **A recipe declares the derivative it starts from, and the dispatcher orders it.**
+   A registry entry may carry `requires`: the parent recipe at the parent's registry version, and the file of its product the child reads (`nemar-ica` requires `nemar-floor` and `desc-nemarfloor_decisions.json`).
+   A test fails a parent version bump that does not bump every child that requires it, so one child version pins one parent version.
+   At dispatch the parent is the newest `stored`, unexpired derivative of that recipe and version for the same dataset, dataset version, input and profile, whose input digest is the one the child will read.
+   Dispatching a child never dispatches its parent; an automatic chain is a later decision.
+2. **A child with no usable parent is refused, and nothing is written.**
+   The answer is `parent_not_stored` with one reason: `parent_not_run` (no run of the parent for the tuple), `parent_running` (a parent run in flight), `parent_storing` (keyed and still copying, with the copied and total counts), `parent_failed` (the newest parent run failed, or its row is `failed`), `parent_unkeyable` (the parent run succeeded and its keying check refused it), `parent_expired` (the newest parent row expired), `parent_stale` (the serving copy moved since the parent read it, so the parent's input digest is not the current one) or `parent_file_unusable` (a stored product without the declared file, or one over 256 MiB).
+   No stamp, hold or job is written for a refusal.
+   A fault reading D1, the parent's file or writing the staged copy is a deferral, not a refusal: a `refused` stamp with the word `derivative_input_deferred`, which holds no slot and never counts toward the cooldown or the cap (as `serving_index_deferred` in ADR 0141 decision 3), and which defers without end, because a child run without its parent would lose its lineage.
+   The daily candidates and the dry run skip such a dataset and count it `waiting_on_parent`; the grid shows `waiting_on` for its row, derived on read; a rerun takes the newest stored parent.
+3. **The Worker stages one copy of the declared file; nothing signs an address into the derivatives bucket (delivery W).**
+   At dispatch, before the job exists, the Worker reads the file from the derivatives bucket through its own binding, refuses it over `COMPUTE_DERIVATIVE_INPUT_MAX_BYTES` (256 MiB), and writes the bytes to the records bucket under `derivative-input/<sha256>`, content-addressed and create-only: an object already there is kept and checked by size, never overwritten.
+   The job's specification records each staged file as `derivative_inputs: [{recipe, key, path, sha256, size}]` (at most four, recipe jobs only, never the job's own recipe, no two with one recipe and path).
+   `POST /compute/jobs/<id>/derivative-input`, with the job token (and a runner job's lease) and the body `{sha256}`, answers a ten-minute presigned GET of exactly the copy that entry of the job's RECORDED specification names; any other request gets the door's one refusal.
+   The launcher fetches each copy before the network fence, checks size and SHA-256 (`dataset_fetch_failed` with the platform's detail `derivative_input_mismatch` otherwise), and binds `/data/derived` read-only, the file at `/data/derived/<recipe>/<path>`, the path the Worker hands the recipe (`--floor-decisions` for nemar-ica).
+4. **The launch specification is `nemar.launch-spec.v3`.**
+   Version 3 is version 2 and one optional member, `derivative_inputs`, with the same five members per entry, and the route's request and answer in `$defs`; every version 2 document is a version 3 document with the same bytes.
+   A launcher that reads version 2 refuses the member, so the Worker writes it only once every launcher that can claim a requiring recipe's job reads version 3.
+   The schema stays one file shared byte for byte, copied to nemar-process as `launcher/schema/launch-spec.v3.json`.
+5. **The parent is recorded where the key is decided.**
+   The pipeline stamp and the derivative row gain a nullable `parent_key` (64 lowercase hexadecimal digits), read from the job's recorded specification, never from the run's record; `derivative.json` gains `DerivedFrom`, the parent's recipe, key, path and file digest.
+   In this first cut every entry of one job names one parent key, and `parent_key` is it.
+6. **A child is keyed only when its parent is attested.**
+   Beyond ADR 0123's checks, a run whose recipe requires a parent takes its key only when its recorded specification named the parent, its record states the digest of the file it read and that digest is the staged one, and no row of its recordings table ended `floor_refused`; otherwise it is not keyed (`parent_unattested`).
+   The child's key lines do not change: while one child version pins one parent version, the dataset, version, input, profile and input digest already fix which parent it read.
+7. **Staleness.**
+   A parent rerun on the same input adds nothing (it takes the same key); a reconverted serving copy gives the next parent a new key and refuses the child `parent_stale` until it is stored; a parent version bump forces a child version bump (decision 1); an expired parent leaves the child's `parent_key` naming an `expired` row, whose decisions are also inside the child's own product; a newer stored parent marks the child derivative `parent_superseded` on read, never by a write.
+8. **Rollback.**
+   Removing `requires` from the registry entry and reverting the image pin returns the dispatcher to staging nothing and writing no member; `nemar-ica` 1.0.0-b3 handed no floor runs the floor in the job with the floor's own values, which its tests prove equal to the replay, and is keyed with no `parent_key`.
+   The columns are additive and stay.
+
+## Consequences
+
+- The ICA product and the stored floor agree by construction, and one set of floor decisions is computed once per dataset version, with lineage a reader can check.
+- A child now waits for its parent to be `stored`, which a large floor reaches only after many store passes; prompt storing and re-storing an expired or failed key are their own cards.
+- The staged copies, like ADR 0141's, sit outside a job's records prefix and its retention, and none is swept; a future sweep must never remove a copy a live job's recorded specification names.
+- Under rollback a child run with no parent and one with a parent take one key, so whichever is stored first stands; their products are equal by the recipe's own gate, and `parent_key` says which one it was.
+- The signal is still read again by the child; a shared input cache between runners is a separate decision.
+- Release order matters: the contract first (inert), then the recipes and the launcher that read version 3, the runners upgraded, then the dispatcher's staging, then the registry pin.
+
+## Alternatives considered
+
+- **Signed reads of the parent's objects in the derivatives bucket (S):** reverses ADR 0123's rule that no address into that bucket is ever signed.
+- **Placement affinity (L):** a child on the runner that ran its parent reads the parent's local copy; it needs runners to keep products and the claim to prefer them, and still needs W when another runner claims.
+- **A shared network cache (C):** helps the large cost, re-reading the signal, for every recipe, and is orthogonal to the decisions file.
+- **Hand the child the parent's cleaned signal:** no recipe writes samples, and the decisions are about 8 MB for 240 recordings.
+- **Keep the floor inside the ICA job:** two floors for one dataset version, which is the finding this decision removes.
+
+## Receipts
+
+- nemarOrg/nemar-cli#2584, nemarOrg/nemar-process#137 (cards P0 to P3), nemarOrg/nemar-process#136.
+- `shared/contract/compute.ts` (`DerivativeInputSchema`, `COMPUTE_DERIVATIVE_INPUT_MAX_BYTES`), `shared/contract/compute-launch.ts` and `compute-launch.schema.json` (version 3, `derivative_input_request`, `derivative_input_response`, `/data/derived`), `shared/compute-recipes.ts` (`RECIPE_FLOOR_DECISIONS_FLAG`), `shared/compute-state.ts` (`derivative_input_mismatch`), `test/compute-derivative-input-contract.unit.test.ts`.

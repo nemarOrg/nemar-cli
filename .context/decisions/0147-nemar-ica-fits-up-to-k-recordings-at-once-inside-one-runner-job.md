@@ -9,6 +9,8 @@ Refines nothing and supersedes nothing.
 [ADR 0134](0134-pipelines-report-checkpoints-live-and-quality-metrics-are-reviewed-plugins.md) stands as it is: the progress contract keeps one running recording.
 The recipe side is nemarOrg/nemar-process#121, released in nemar-process 0.1.4 (`docs/recipes.md`, "Recordings at once").
 
+Refined by [ADR 0148](0148-a-recipe-may-start-from-a-stored-derivative-of-the-same-dataset-version.md) (2026-12-01), a pointer only, with no text below changed: a `nemar-ica` run handed the stored floor's decisions does not run the floor's searches in its job, so its `cores`, `memoryMb` and time are measured again for that run; the rule of this record stands.
+
 ## Context
 
 One dataset is one `nemar-ica` job, and until nemar-process 0.1.4 that job decomposed its recordings one at a time.
