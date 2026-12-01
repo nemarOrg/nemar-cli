@@ -3,7 +3,7 @@
 Card S3b of the portable compute plan.
 It runs section 7 of `s3a-switch-inventory.md` once against the staging API and records each observed answer beside the expected one.
 Run on 2026-12-01 (UTC), between 02:18 and 02:21.
-Abbreviations: Cloudflare's SQLite database (D1); HTTP status (status).
+Abbreviations: Cloudflare's SQLite database (D1).
 
 **Verdict: all fail closed.**
 Every probe row is `pass`, the `compute_ledger` count is unchanged (0 before, 0 after), and the throwaway runner `probe_s3b` is revoked.
@@ -25,7 +25,7 @@ Every probe row is `pass`, the `compute_ledger` count is unchanged (0 before, 0 
 |---|---|
 | 1. administrator header in a mode-0700 directory | done; no key printed |
 | 2. owner's isolated configuration against staging | done |
-| 3. register `probe_s3b` (`--pool cpu --cores 1 --memory-mb 1024 --gpus 0 --scratch-gb 1 --backend local --runtime docker --arch amd64 --site probe --trust lab`) | `runner_id` `rnr_4ff5d1066dfae0d2b122fa4e`; secret kept on disk, never printed |
+| 3. register `probe_s3b` (`--pool cpu --cores 1 --memory-mb 1024 --gpus 0 --scratch-gb 1 --backend local --runtime docker --arch amd64 --site probe --trust lab`) | a `rnr_` id; secret kept on disk, never printed |
 | 4. exchange the secret (`POST /compute/runners/token`) | 200, `access_token` and `expires_at` |
 | 5. revoke (`admin compute runners revoke`) | `revoked: true`, `already_revoked: false` |
 
