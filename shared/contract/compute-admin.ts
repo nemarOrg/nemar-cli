@@ -563,6 +563,12 @@ export interface ComputePipelineRunRequest {
   eligible?: boolean;
   limit?: number;
   dry_run?: boolean;
+  /**
+   * An administrator's rerun of ONE named dataset (ADR 0118, amendment of 2026-11-30), never with `eligible` or
+   * `dry_run`: the run may claim a tuple whose last run finished (`succeeded` or `failed`), and is still refused
+   * `live_attempt_exists` while a run of the tuple is in flight. The daily dispatcher never sets it.
+   */
+  rerun?: boolean;
 }
 
 /**
@@ -654,6 +660,8 @@ export const ComputePipelineResultSchema = z
     job_id: z.string().optional(),
     stamp_id: z.number().int().optional(),
     attempt: z.number().int().optional(),
+    /** A rerun only: the id of the succeeded stamp it follows. */
+    rerun_of: z.number().int().optional(),
     submit: z.string().optional(),
     /** A runner job only: false when its records did not land (`submit` is then `records_not_written`). */
     records_written: z.boolean().optional(),
@@ -778,6 +786,8 @@ export const ComputePipelineStampViewSchema = z
     input_engine: nullableString.optional(),
     /** A succeeded stamp: `sha256:` and what a Zarr run read, or `git:` and the commit a BIDS run read. */
     input_digest: nullableString.optional(),
+    /** An administrator's rerun: the id of the succeeded stamp it follows; null for an ordinary run. */
+    rerun_of: z.number().int().nullable().optional(),
     created_at: z.string(),
     /** While `dispatched`: when the Worker last examined the stamp. Once ended: when it ended. */
     updated_at: z.string(),

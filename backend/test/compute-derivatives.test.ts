@@ -322,6 +322,8 @@ interface ZarrJobOptions {
   /** More product files, by relative path (a manifest that lists `derivative.json`, say). */
   names?: string[];
   process?: unknown;
+  /** Dispatch as an administrator's rerun (ADR 0118, amendment of 2026-11-30). */
+  rerun?: boolean;
 }
 
 interface Made {
@@ -377,7 +379,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
   await seedPipelinesAccount(env, { reuse: true });
   await fundPipelines(env);
   const id = o.id ?? (await dataset());
-  const r = await dispatch(env, id, { executor: "runner" });
+  const r = await dispatch(env, id, { executor: "runner", rerun: o.rerun === true });
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
   const version = r.version;
   const rows = o.rows ?? rowsOf(STORES);
@@ -779,6 +781,46 @@ describe("a finished Zarr job becomes a stored derivative", () => {
       .first<{ word: string }>();
     expect(skip?.word).toBe("duplicate_key");
     expect(await syncAll(env)).toMatchObject({ examined: 0, duplicate: 0 });
+  });
+
+  test("an administrator's rerun that read the same input adds no row and overwrites nothing: the first derivative stands (MUTATION: remove the conflict clause on key)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    expect(row.state).toBe("stored");
+    const stored = await keysUnder(row.key);
+    const copies = copiesMade();
+    // The first stamp stays succeeded: the rerun is dispatched past it, not after a repair.
+    const second = await zarrJob({ id: first.id, rerun: true });
+    const stamps = (
+      await env.DB.prepare(
+        "SELECT id, state, rerun_of FROM compute_pipeline_stamps WHERE dataset_id = ?1 ORDER BY id",
+      )
+        .bind(first.id)
+        .all<{ id: number; state: string; rerun_of: number }>()
+    ).results;
+    expect(stamps).toEqual([
+      { id: first.stampId, state: "succeeded", rerun_of: 0 },
+      { id: second.stampId, state: "succeeded", rerun_of: first.stampId },
+    ]);
+    expect(await keyOfStamp(env, second.stampId)).toBe(row.key);
+
+    expect(await syncAll(env)).toMatchObject({ examined: 1, created: 0, duplicate: 1, copied: 0 });
+    expect(await all(env)).toHaveLength(1);
+    expect(await one(env)).toMatchObject({
+      key: row.key,
+      stamp_id: first.stampId,
+      state: "stored",
+    });
+    expect(await keysUnder(row.key)).toEqual(stored);
+    expect(copiesMade()).toBe(copies);
+    const skip = await env.DB.prepare(
+      "SELECT word FROM compute_derivative_skips WHERE stamp_id = ?1",
+    )
+      .bind(second.stampId)
+      .first<{ word: string }>();
+    expect(skip?.word).toBe("duplicate_key");
   });
 
   test("a copy the bucket stored short ends the row failed with copy_mismatch and nothing is left under the key", async () => {
