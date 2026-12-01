@@ -12,7 +12,7 @@
  * applied, real Hono dispatch, real session issuance via issueSession(), real
  * HMAC code hashing via the production hashAuthCode, orcid-mock standing in
  * for ORCID's public record API (helpers/orcid-mock.ts), and a local Bun.serve
- * standing in for Resend (helpers/resend.ts) — the two external boundaries.
+ * standing in for Resend (helpers/resend.ts): the two external boundaries.
  * No mocks.
  */
 
