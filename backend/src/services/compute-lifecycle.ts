@@ -1307,7 +1307,8 @@ export type BuildResult =
   | { ok: false; why: "unconfigured" | "unbuildable" };
 
 /**
- * Build the launch specification for a job (`nemar.launch-spec.v2`, ADR 0141): from the job's RECORDED
+ * Build the launch specification for a job (`nemar.launch-spec.v2`, ADR 0141; never yet `derivative_inputs`,
+ * the one member version 3 adds, ADR 0148): from the job's RECORDED
  * specification (read back from the records bucket and accepted only if its bytes are the ones whose
  * digest the row holds), each dataset version as its data-plane tag (`dataTagForVersion`; a null
  * refuses the job here, never at the launcher), the image (the job's own for an `image` runtime, the

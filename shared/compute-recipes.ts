@@ -463,6 +463,14 @@ export const RECIPES_KEYING_SERVING_INDEX: readonly string[] = Object.freeze(["n
 /** The flag a run of the archive is handed the serving index with (nemar-process `nemar_ica/options.py`). */
 export const RECIPE_SERVING_INDEX_FLAG = "--serving-index";
 
+/**
+ * The flag a recipe that starts from the stored `nemar-floor` product is handed that product's decisions file
+ * with (ADR 0148; nemar-process `nemar_ica`, card P2 of nemarOrg/nemar-process#137): followed by the file's
+ * container path, `/data/derived/nemar-floor/desc-nemarfloor_decisions.json`. Declared ahead of its use:
+ * nothing hands it yet.
+ */
+export const RECIPE_FLOOR_DECISIONS_FLAG = "--floor-decisions";
+
 /** Whether a recipe's derivative key on this input carries `serving_index` (a version 2 key, ADR 0140). */
 export function recipeKeysServingIndex(
   recipe: Pick<ComputeRecipe, "name">,
