@@ -3,9 +3,10 @@
  * ADR 0118 decision 8 and the amendment of 2026-11-14).
  *
  * `COMPUTE_ENABLED`, `COMPUTE_PIPELINES_DISPATCH_ENABLED` and (portable compute, card DM-05)
- * `COMPUTE_RUNNERS_ENABLED`: the owner set `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` to "1" in
- * the production `[vars]` table of `backend/wrangler-sccn.toml` on 2026-11-30 (runner jobs only,
- * no Tapis credential), and `COMPUTE_PIPELINES_DISPATCH_ENABLED` appears in no table. Any other line
+ * `COMPUTE_RUNNERS_ENABLED`: `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are "1" in the
+ * production `[vars]` table of `backend/wrangler-sccn.toml`, decided by the owner on 2026-11-30, on in
+ * release 0.10.67 (runner jobs only, no Tapis credential), and `COMPUTE_PIPELINES_DISPATCH_ENABLED`
+ * appears in no table. Any other line
  * would turn compute on somewhere nobody decided it should be, and that is what this test refuses;
  * a change to the switches edits this test in a reviewed change.
  *
