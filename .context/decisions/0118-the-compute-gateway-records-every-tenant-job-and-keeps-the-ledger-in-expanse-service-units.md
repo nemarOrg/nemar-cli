@@ -1250,3 +1250,25 @@ A route may still answer an earlier refusal of its own (an invalid specification
 The routes answer it as they already answered `compute_disabled` (503, the shared sentence), and `compute-source-scan.test.ts` names `createJob` among the switch's readers.
 Nothing that moves an existing job reads it: a job held before compute was turned off is still settled, reaped or expired as before, and only its submit waits for the switch.
 No switch, no wrangler file and no version changes.
+
+## Amendment 2026-11-30: an administrator may rerun a finished tuple
+
+Item 2 of the amendment of 2026-11-05 (#2011, phase A6) keeps one live or succeeded stamp per tuple, so a tuple that succeeded can never run again.
+That rule stays the default, because it is what keeps the daily dispatcher and the queue from spending the same run twice, but it blocks repeat drills and re-measurement on staging.
+
+1. **`rerun` is an administrator's, of one named dataset.**
+   `POST /admin/compute/pipeline/run` takes `rerun: true` with `dataset` only, never with `eligible` or `dry_run` (`invalid_body` naming `rerun`), and the command line is `nemar admin compute pipeline run <recipe> --dataset <id> --rerun`.
+   `dispatchPipelineJob` refuses a `rerun` from any actor but an administrator as `invalid_spec` naming `rerun`, before anything is read; `dispatchEligible` never passes it, so the cron and the queue keep the default.
+   Every other refusal is unchanged, `tapis_unconfigured` for a Tapis run on a Worker that cannot submit included.
+2. **A rerun passes a finished tuple, never a live one.**
+   Migration 0169 adds `rerun_of` to the stamp (0 for every ordinary claim) and puts it last in the key of the live index.
+   A rerun's claim sets `rerun_of` to the id of the tuple's newest succeeded stamp, read inside the insert, so the success it follows does not refuse it.
+   A stamp that is `dispatched` was claimed when that same stamp was the newest success, so it holds the same key and the rerun is still refused `live_attempt_exists`: two jobs never race on one tuple.
+   An ordinary claim is still refused after a rerun, because every tuple with a live or succeeded stamp holds one whose `rerun_of` is 0.
+   A rerun of a tuple that never succeeded is an ordinary claim.
+   A rerun whose record names another version or engine has `rerun_of` recomputed against the tuple it lands in when it succeeds, so the rule holds there too.
+3. **The record says it was a rerun.**
+   The new stamp has the next attempt number (and so its own idempotency key) and its `rerun_of`; the run's answer and the stamp view show `rerun_of`, and the audit row of the run carries `rerun: true`.
+4. **A rerun never overwrites a derivative.**
+   The derivative key does not contain the stamp or the attempt, so a rerun that read the same input has the same key: its insert adds nothing (`ON CONFLICT(key) DO NOTHING`), the stamp is recorded as a `duplicate_key` skip, and the first derivative stands.
+   A rerun that read something else (another serving index digest, say) has a key of its own and makes its own `canary` row, under the retention rules of ADR 0123.
