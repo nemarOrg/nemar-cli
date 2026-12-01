@@ -16,15 +16,15 @@ earlier releases are described only by their generated notes.
 ## 0.10.67 - 2026-12-01
 
 **Deploy note.**
-Migration 0169 applies before the Worker deploys; it adds two columns and rebuilds the live-stamp index, and the previous Worker's claims still write the default `rerun_of = 0`.
+Migration 0169 applies with the release: the deploy workflow applies it before the Worker deploys, with no manual step. It adds two columns and rebuilds the live-stamp index, and the previous Worker's claims still write the default `rerun_of = 0`; a `duplicate_key` skip the previous Worker writes between the migration and the deploy keeps `held_by` NULL and reads as not keyed, like one written before 0169.
 With the compute switches on (see Changed), runner jobs are dispatched by hand only, with `nemar admin compute pipeline run`: the daily pipeline dispatcher (`COMPUTE_PIPELINES_DISPATCH_ENABLED`) stays off, and so does Tapis.
 The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner job can dispatch.
 
 ### Added
 
 - **An administrator can run a pipeline tuple again (#2575; ADR 0118 amendment of 2026-11-30; migration 0169).**
-  `nemar admin compute pipeline run <recipe> --dataset <id> --rerun` (`rerun: true` on `POST /admin/compute/pipeline/run`) runs a dataset version, recipe, engine and input again after its last run finished, where it was refused as `live_attempt_exists`; the one-attempt rule stays the default for the cron, the queue and every run without the flag.
-  A run still in flight still refuses it (`live_attempt_exists`), so concurrent reruns make one stamp and one job; `--rerun` with `--eligible` or `--dry-run` is refused (`invalid_body`), any actor but an administrator is refused (`invalid_spec`), and a Tapis rerun is refused `tapis_unconfigured` before anything is written.
+  `nemar admin compute pipeline run <recipe> --dataset <id> --rerun` (`rerun: true` on `POST /admin/compute/pipeline/run`) runs a dataset version, recipe, engine and input again after a run of it succeeded, where it was refused as `live_attempt_exists` (a tuple with only failed runs was never refused); the one-attempt rule stays the default for the cron, the queue and every run without the flag.
+  A run still in flight still refuses it (`live_attempt_exists`), so concurrent reruns make one stamp and one job; the route refuses `rerun` with `eligible` or `dry_run` as `invalid_body` (the CLI refuses both before sending), the service refuses a rerun from the cron or the queue as `invalid_spec`, and a Tapis rerun is refused `tapis_unconfigured` before anything is written while Tapis is unconfigured (as it is in production).
   The new stamp takes the next attempt number and records the succeeded stamp it follows (`rerun_of`, printed as "rerun of stamp N"), and the audit row carries `rerun: true`.
   A rerun that read the same input gets the same derivative key, so no second derivative is stored: the stamp is a `duplicate_key` skip and the first derivative stands; a rerun that read a different input gets its own `canary` derivative.
   A deferred rerun (`source_commit_deferred`, `serving_index_deferred`) is not retried by anything, and the answer says to issue it again.
@@ -39,6 +39,7 @@ The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner
   `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are set to `"1"` in the production `[vars]` table of `backend/wrangler-sccn.toml`, so registered runners can claim jobs that an administrator dispatches.
   The daily pipeline dispatcher's switch, `COMPUTE_PIPELINES_DISPATCH_ENABLED`, stays absent from every table, and no Tapis or ACCESS credential is set, so Tapis stays off; staging's switches are unchanged (Worker secrets).
   `backend/test/compute-switches-flag.test.ts` now pins exactly these two production lines, each `"1"`, and fails any other switch line.
+  With Tapis unconfigured, a person's compute submission or a partner's hold is refused `tapis_unconfigured` before any write (#TBD), so only runner pipeline jobs run.
 - **`nemar-ica` runner jobs are sized from the staging measurements (#2572; ADR 0147 amended).**
   For one job over the 240 recordings of the canary dataset, with a 1.5 margin, `nemar-ica`'s deadline is 840 minutes (was 720; 786 needed) and its memory 13312 MB (was 16384; 1.5 times the 8240 MiB peak of five fits at once, rounded up to a whole GiB).
   `nemar-floor` keeps 360 minutes (124 needed), and no other recipe field changes.
@@ -48,7 +49,7 @@ The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner
 ### Fixed
 
 - **A runner's device decision is accepted in the launcher provenance (#2571, fixes #2570).**
-  The launcher records whether a job ran on a GPU or on the CPU, and why, under `device` in its provenance, and the Worker's closed provenance schema refused the key, so the first GPU runner job ended `result_verification_failed` (`provenance_missing`).
+  The launcher records whether a job ran on a GPU or on the CPU, and why, under `device` in its provenance, and the Worker's closed provenance schema refused the key, so the first GPU runner job on staging ended `result_verification_failed` (`provenance_missing`).
   The launch schema (`compute-launch.schema.json`, and its zod twin) now accepts `device`: `cuda` with `gpu_idle`, the GPU index and the memory limit, or `cpu` with one of seven fixed reasons; anything else in the provenance is still refused, and a CPU-path record without `device` still passes.
   `nemar admin compute jobs record` shows the decision (a GPU index and an allocator limit, never the GPU's identifier).
   nemar-process copies the shared schema next; until it does, only its advisory drift job warns.
