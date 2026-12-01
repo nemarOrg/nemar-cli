@@ -391,6 +391,59 @@ describe("only a stored, in-date derivative of the run is read", () => {
     expect(runViewRefusal({ ...row, state: "archived" })).toBe("derivative_not_keyed");
   });
 
+  test("a rerun the store skipped as duplicate_key reads the derivative that holds its key; another skip word does not (MUTATION: drop the duplicate_key branch; drop its digest term)", async () => {
+    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the holder's stamp does too.
+    const version = "v1.0.0";
+    const digest = `git:${"5".repeat(40)}`;
+    const holderJob = newJobId();
+    const holderStamp = await seedIcaStamp(realD1(db), {
+      datasetId: DATASET,
+      jobId: holderJob,
+      version,
+    });
+    const holder = {
+      stampId: holderStamp,
+      key: await seedDerivative(realD1(db), {
+        datasetId: DATASET,
+        stampId: holderStamp,
+        jobId: holderJob,
+      }),
+    };
+    for (const [path, bytes] of PRODUCT) await bucket.put(`d/${holder.key}/${path}`, bytes);
+    // A rerun: the same tuple and digest, its own job, no derivative row of its own. Each follows the success
+    // before it (the live index's key), so it is written failed and then ended succeeded with its rerun_of.
+    let follows = holder.stampId;
+    const rerun = async (word: string, inputDigest: string) => {
+      const id = await seedIcaStamp(realD1(db), {
+        datasetId: DATASET,
+        jobId: newJobId(),
+        version,
+        attempt: 2 + runs++,
+        state: "failed",
+      });
+      db.run(
+        "UPDATE compute_pipeline_stamps SET state = 'succeeded', refusal_code = NULL, input_digest = ?, rerun_of = ? WHERE id = ?",
+        [inputDigest, follows, id],
+      );
+      follows = id;
+      db.run("INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?, ?)", [id, word]);
+      return id;
+    };
+    const duplicate = await rerun("duplicate_key", digest);
+    const answer = await record(duplicate);
+    expect(answer.status).toBe(200);
+    expect(answer.body.derivative).toMatchObject({ key: holder.key });
+    expect((await file(duplicate, SPECTRUM[0])).status).toBe(200);
+
+    reads = 0;
+    expectWord(await record(await rerun("transient_failure", digest)), "derivative_not_keyed");
+    expectWord(
+      await record(await rerun("duplicate_key", `git:${"6".repeat(40)}`)),
+      "derivative_not_keyed",
+    );
+    expect(reads).toBe(0);
+  });
+
   test("a derivative row of another dataset than its stamp's is never the run's", async () => {
     seedDataset(OTHER);
     const { stampId } = await derivative({ stampDataset: OTHER, rowDataset: DATASET });

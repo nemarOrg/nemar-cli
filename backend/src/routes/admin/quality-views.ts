@@ -53,14 +53,25 @@ import { derivativesBound } from "../../services/compute-derivatives.js";
 import { type ServedDerivative, serveRecordingViews } from "../../services/quality-serve.js";
 import type { AdminRouter } from "./shared.js";
 
-/** The stamp and its derivative, with whether its date has passed: `?1` the stamp id. */
+/**
+ * The stamp and its derivative, with whether its date has passed: `?1` the stamp id. The derivative is the stamp's
+ * own, or, for a stamp the derivative store skipped as `duplicate_key` (an administrator's rerun that read what an
+ * earlier run read; ADR 0118, amendment of 2026-11-30), the derivative that holds its key: the same dataset,
+ * version, recipe, recipe version, engine, input and input digest (the input decides the profile).
+ */
 export const RUN_VIEW_DERIVATIVE_SQL = `SELECT s.id AS stamp_id,
        cd.key, cd.dataset_id, cd.recipe, cd.version, cd.recipe_version, cd.input, cd.retention, cd.stored_at,
        cd.quality_plugins, cd.state,
        CASE WHEN cd.key IS NOT NULL AND (cd.state = 'expired'
               OR (cd.expires_at IS NOT NULL AND cd.expires_at <= datetime('now'))) THEN 1 ELSE 0 END AS past
   FROM compute_pipeline_stamps s
-  LEFT JOIN compute_derivatives cd ON cd.stamp_id = s.id AND cd.dataset_id = s.dataset_id
+  LEFT JOIN compute_derivatives cd ON cd.dataset_id = s.dataset_id AND cd.stamp_id = COALESCE(
+    (SELECT o.stamp_id FROM compute_derivatives o WHERE o.stamp_id = s.id),
+    (SELECT h.stamp_id FROM compute_derivatives h
+       JOIN compute_derivative_skips k ON k.stamp_id = s.id AND k.word = 'duplicate_key'
+      WHERE h.dataset_id = s.dataset_id AND h.version = s.version AND h.recipe = s.recipe
+        AND h.recipe_version = s.recipe_version AND h.engine = s.engine AND h.input = s.input
+        AND h.input_digest = s.input_digest))
  WHERE s.id = ?1`;
 
 type RunViewRow =
