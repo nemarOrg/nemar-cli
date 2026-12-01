@@ -46,9 +46,13 @@ K, the most fits at once, is 5: throughput still rose at 5, and nothing above 5 
   A larger K, or a revised `memoryMb`, makes every registration that holds `nemar-ica` be registered again with the new memory.
 - `cores` was first set to 10: five workers and the command's own process.
   That revision (card R0, 2026-12) is 6, from a staging job of six recordings over the Zarr serving copy at width 5 on one RTX 4090, at 4, 6, 8 and 10 cores with default options, under a rule fixed before the runs: the smallest core count with throughput at least 0.95 of 10 cores' and fewer than 5 percent of periods throttled.
-  At 4 cores the job ran 36.8 recordings an hour with 74 percent of periods throttled; at 6, 37.3 (0.996 of 10 cores' 37.5) with 1.96 percent; at 8, 37.5 with 1.47 percent; at 10, 37.5 with 1.12 percent.
-  At 6 cores or more the job kept about 4.1 cores busy and its GPU about 94 percent busy, its peak memory was 7877 MiB (so `memoryMb` 13312 stands), and its outputs were the same bytes in every cell.
-  A registration of 10 cores still claims a 6-core job, since a claim is bounded by capacity; registering it again at 6 follows the one-job-size rule and is an operations step.
+  From the mean recordings an hour of each core count's valid runs, with ratios taken before rounding: at 4 cores 36.85 (0.983 of 10 cores') with 74 percent of periods throttled; at 6, 37.35 (0.996) with 1.96 percent; at 8, 37.50 (1.000) with 1.47 percent; at 10, 37.50 with 1.12 percent.
+  At 6 cores or more the job kept about 4.1 cores busy and its GPU about 94 percent busy.
+  The highest peak memory in any run was 7877 MiB (at 4 cores; 7578 MiB at 6 cores or more), and `1.5 * 7877` = 11815.5 rounds up to 12288 MiB by the memory rule, below 13312, so `memoryMb` stands.
+  The recordings table was the same bytes, and every recording had the same iterations, stop reason and log-likelihood, in every valid run (one 8-core run voided for a transient read failure and rerun).
+  These averages cover a six-recording job that ran partly at width 1 (its second slot held one recording alone); the canary's sustained width 5 is not measured, and `cores` is revised if a later job's throttling reaches 5 percent.
+  `cores` is recipe-wide, so it is also what a BIDS job on Tapis asks `gpu-shared` for, unmeasured there; Tapis is parked.
+  A registration of 10 cores still claims a 6-core job, since a claim is bounded by capacity; registering it again at 6 is an operations step, since every registration is one job's size (the production runbook, step 5).
 - A single dataset's job is shorter; several datasets on one GPU still run one after another, one job at a time.
 - The CPU path and the floor are untouched.
 - K, C and the allocator table were measured on one GPU model; another model may want other values, which are nemar-process's to change.

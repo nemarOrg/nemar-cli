@@ -302,9 +302,12 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     nodes: 1,
     // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147). Sized by card R0
     // (2026-12) from a staging job of six recordings at width 5, at C = 4, 6, 8 and 10 cores: the smallest C with
-    // throughput at least 0.95 of C = 10's and under 5% of periods throttled. C = 6 gave 37.3 recordings an hour
-    // (0.996 of C = 10's 37.5) with 1.96% throttled, and C = 4 was throttled in 74% of periods; the job kept about
-    // 4.1 cores busy at C >= 6, its GPU about 94% busy, and its outputs were the same bytes in every cell.
+    // throughput at least 0.95 of C = 10's and under 5% of periods throttled. C = 6 gave 37.35 recordings an hour
+    // (0.996 of C = 10's 37.50) with 1.96% throttled, and C = 4 was throttled in 74% of periods; the job kept about
+    // 4.1 cores busy at C >= 6 and its GPU about 94% busy. The recordings table was the same bytes, and every
+    // recording had the same iterations, stop reason and log-likelihood, in every valid run (one 8-core run voided
+    // for a transient read failure and rerun). It is recipe-wide, so it is also what a BIDS job on Tapis asks
+    // `gpu-shared` for, unmeasured there; Tapis is parked (card S3c).
     cores: 6,
     // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
     // and what a claim checks against the registration. Sized by card SZ (2026-11) from P, the larger of a staging
