@@ -706,6 +706,7 @@
     "test/compute-admin-contract.unit.test.ts": 24,
     "test/compute-checkpoints.unit.test.ts": 280,
     "test/compute-contract.unit.test.ts": 2678,
+    "test/compute-derivative-input-contract.unit.test.ts": 60,
     "test/compute-header-resolve.unit.test.ts": 16,
     "test/compute-header.unit.test.ts": 22,
     "test/compute-job-environment.unit.test.ts": 150,
