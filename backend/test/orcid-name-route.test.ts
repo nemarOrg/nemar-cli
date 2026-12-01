@@ -18,43 +18,28 @@
  * for records each case mints with the name and visibility it needs. No mocks.
  *
  * Two kinds of case need what orcid-mock cannot give, an outage (a 5xx) and a
- * count of the calls that reach ORCID, so they read from a fault-only stand-in
- * that answers every request 500 and counts it (nemarOrg/orcid-mock#17 leaves
- * it to the lead whether it may stay).
+ * count of the calls that reach ORCID, so they read from the fault-only
+ * stand-in in helpers/orcid-mock.ts, which answers every request 500 with an
+ * empty body and counts it.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { authRoutes } from "../src/routes/auth";
 import type { Bindings, Variables } from "../src/types/bindings";
-import { useOrcidMock } from "./helpers/orcid-mock";
+import { useOrcidMock, useOrcidOutage } from "./helpers/orcid-mock";
 
 const orcid = useOrcidMock({
   clientId: "APP-TEST",
   clientSecret: "test-secret",
   redirectUri: "https://app.nemar.org/auth/orcid/callback",
 });
-/** How many times the fault-only stand-in was asked, to prove a 400 never calls ORCID. */
-let outageCalls = 0;
-let outage: ReturnType<typeof Bun.serve>;
+/** ORCID down; its request count proves a 400 never calls ORCID. */
+const outage = useOrcidOutage(500);
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 
-beforeAll(() => {
-  outage = Bun.serve({
-    port: 0,
-    fetch() {
-      outageCalls += 1;
-      return Response.json({}, { status: 500 });
-    },
-  });
-});
-
-afterAll(() => {
-  outage.stop(true);
-});
-
 beforeEach(() => {
-  outageCalls = 0;
+  outage.resetCalls();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/auth", authRoutes);
 });
@@ -70,7 +55,7 @@ function lookup(query: string): Promise<Response> {
 
 /** The route, reading ORCID's public API from the fault-only stand-in. */
 function lookupDuringOutage(query: string): Promise<Response> {
-  return app.request(`/auth/orcid-name${query}`, {}, env(`http://localhost:${outage.port}`));
+  return app.request(`/auth/orcid-name${query}`, {}, env(outage.url));
 }
 
 describe("GET /auth/orcid-name", () => {
@@ -100,6 +85,7 @@ describe("GET /auth/orcid-name", () => {
     // The distinction the caller's wording depends on: an outage must not be
     // reported to the user as "your record hides your name".
     const res = await lookupDuringOutage("?orcid=0000-0002-1825-0097");
+    expect(outage.calls).toBe(1);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { status: string }).status).toBe("lookup_failed");
   });
@@ -107,13 +93,13 @@ describe("GET /auth/orcid-name", () => {
   test("400 on a malformed iD, without calling ORCID", async () => {
     const res = await lookupDuringOutage("?orcid=not-an-orcid");
     expect(res.status).toBe(400);
-    expect(outageCalls).toBe(0);
+    expect(outage.calls).toBe(0);
   });
 
   test("400 when the iD is missing", async () => {
     const res = await lookupDuringOutage("");
     expect(res.status).toBe(400);
-    expect(outageCalls).toBe(0);
+    expect(outage.calls).toBe(0);
   });
 
   test("status 'no_public_name' when only one name part is published", async () => {

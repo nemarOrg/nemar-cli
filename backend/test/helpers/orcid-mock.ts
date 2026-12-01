@@ -123,3 +123,53 @@ export function useOrcidMock(client: OrcidMockClient): OrcidMock {
     },
   };
 }
+
+/** ORCID during an outage, for the cases orcid-mock cannot serve. */
+export interface OrcidOutage {
+  /** The stand-in's base URL, for `ORCID_PUB_API_BASE`. */
+  readonly url: string;
+  /** How many requests reached it since the last `resetCalls()`. */
+  readonly calls: number;
+  resetCalls(): void;
+}
+
+/**
+ * A fault-only stand-in for ORCID, started before the file's tests and stopped after them.
+ *
+ * orcid-mock has no fault mode: it answers no 5xx and does not count the requests it receives. So
+ * the outage cases, and the cases that prove a request never reaches ORCID, read from this server
+ * instead (the lead's ruling lead-a6-1 on nemarOrg/orcid-mock#17). It answers every request with
+ * `status` and an empty body, never a 2xx and never an ORCID-shaped body, and counts what it gets.
+ */
+export function useOrcidOutage(status: 500 | 502 | 503 | 504): OrcidOutage {
+  let server: ReturnType<typeof Bun.serve> | null = null;
+  let calls = 0;
+
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      fetch() {
+        calls += 1;
+        return new Response(null, { status });
+      },
+    });
+  });
+
+  afterAll(() => {
+    server?.stop(true);
+    server = null;
+  });
+
+  return {
+    get url() {
+      if (!server) throw new Error("the ORCID outage stand-in is not running");
+      return `http://localhost:${server.port}`;
+    },
+    get calls() {
+      return calls;
+    },
+    resetCalls() {
+      calls = 0;
+    },
+  };
+}

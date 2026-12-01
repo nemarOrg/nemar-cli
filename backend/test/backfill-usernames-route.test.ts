@@ -24,14 +24,14 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import { hashApiKey } from "../src/services/token";
 import { USERNAME_SUFFIX_LIMIT } from "../src/services/username";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
-import { useOrcidMock } from "./helpers/orcid-mock";
+import { useOrcidMock, useOrcidOutage } from "./helpers/orcid-mock";
 import { withFakeResend } from "./helpers/resend";
 
 const ADMIN_KEY = "backfill-usernames-admin-key-0123456789abcd";
@@ -41,26 +41,13 @@ const orcid = useOrcidMock({
   clientSecret: "test-secret",
   redirectUri: "https://app.nemar.org/auth/orcid/callback",
 });
-/**
- * ORCID's public API during an outage: every read answers 503. orcid-mock
- * answers no 5xx, so this fault-only stand-in serves the one transient-failure
- * case (nemarOrg/orcid-mock#17 leaves it to the lead whether it may stay).
- */
-let outage: ReturnType<typeof Bun.serve>;
+/** ORCID's public API during an outage, for the one transient-failure case. */
+const outage = useOrcidOutage(503);
 /** Where the next run reads ORCID's public API: the mock unless a case moves it. */
 let pubBase: string;
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
-
-beforeAll(() => {
-  outage = Bun.serve({
-    port: 0,
-    fetch: () => Response.json({ error: "upstream" }, { status: 503 }),
-  });
-});
-
-afterAll(() => outage.stop(true));
 
 function env(): Bindings {
   return {
@@ -368,7 +355,8 @@ describe("backfill-usernames: rows it will not guess at", () => {
   });
 
   test("an ORCID read failure is transient, not a verdict", async () => {
-    pubBase = `http://localhost:${outage.port}`;
+    pubBase = outage.url;
+    outage.resetCalls();
     const id = seedCandidate("flaky@nemar.test", {
       given_name: null,
       family_name: null,
@@ -376,6 +364,7 @@ describe("backfill-usernames: rows it will not guess at", () => {
     });
 
     const body = await (await withFakeResend(() => run({ apply: true }))).json();
+    expect(outage.calls).toBe(1);
     expect(body.lookup_failed).toBe(1);
     expect(body.no_name).toBe(0);
     expect(usernameOf(id)).toBeNull();
