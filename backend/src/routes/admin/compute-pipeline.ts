@@ -121,8 +121,7 @@ const SENTENCES = {
   recipe_not_automatic: "That recipe is not run automatically.",
   recipe_placeholder: "That recipe is a placeholder and cannot be run.",
   runners_disabled: "Runners are not switched on.",
-  tapis_unconfigured:
-    "Tapis is not configured on this Worker, so a Tapis job cannot be submitted; nothing was written.",
+  tapis_unconfigured: COMPUTE_ROUTE_SENTENCES.tapis_unconfigured,
   registry_drift:
     "A finished run reported another recipe version, engine or input than the registry names, so the recipe is held for that input.",
   dataset_not_eligible: "That dataset is not eligible for processing.",
