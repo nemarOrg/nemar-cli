@@ -40,8 +40,11 @@ import {
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
   ADVANCE_COPIED_SQL,
+  DERIVATIVE_TICK_MAX_OBJECTS,
+  DERIVATIVE_TICK_STAMPS,
   INSERT_DERIVATIVE_SQL,
   PROMOTE_CATALOG_SQL,
+  RESTORE_KEY_SQL,
   SKIP_STAMP_SQL,
   STORE_ROW_SQL,
   SUPERSEDE_CATALOG_SQL,
@@ -49,6 +52,7 @@ import {
   derivativesLogLine,
   promoteDerivative,
   runComputeDerivativesCron,
+  runComputeDerivativesTickCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
 import {
@@ -532,6 +536,7 @@ interface Der {
   job_id: string;
   image_digest: string;
   input_digest: string;
+  parent_key: string | null;
 }
 
 const all = async (env: Bindings, where = "1 = 1"): Promise<Der[]> =>
@@ -1633,6 +1638,7 @@ describe("every keying check of the ADR, each failed alone", () => {
         "expired",
         "failed",
         "later",
+        "restored",
         "stored",
       ].sort(),
     );
@@ -2400,6 +2406,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
           row.serving_index,
           row.quality_plugins,
           row.checkpoint_map,
+          null,
         )
         .run();
     expect((await insert("a".repeat(64))).meta.changes).toBe(0);
@@ -3009,5 +3016,290 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     await expect(
       sql(env, "UPDATE compute_derivatives SET serving_index = 'none' WHERE key = ?1", zarr.key),
     ).rejects.toThrow();
+  });
+});
+
+// --- Card C2: the storing tick ----------------------------------------------------------------------------------------
+
+describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
+  const prod = () => envOf({ ENVIRONMENT: "production" });
+
+  test("the tick refuses anywhere but exact production and writes nothing there, and runs there", async () => {
+    await zarrJob();
+    expect(await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "development" }))).toBeNull();
+    expect(await runComputeDerivativesTickCron(envOf({ ENVIRONMENT: "staging" }))).toBeNull();
+    expect(await all(envOf())).toHaveLength(0);
+    expect(copiesMade()).toBe(0);
+    const ran = await runComputeDerivativesTickCron(prod());
+    expect(ran).toMatchObject({ available: true, created: 1, copied: 5, stored: 1 });
+    expect(derivativesLogLine(ran as NonNullable<typeof ran>)?.line).toContain("stored=1");
+  });
+
+  test(`a tick keys at most ${DERIVATIVE_TICK_STAMPS} stamps and copies at most ${DERIVATIVE_TICK_MAX_OBJECTS} objects (MUTATION: run the tick at the daily bounds)`, async () => {
+    for (let n = 0; n < DERIVATIVE_TICK_STAMPS + 1; n++) await zarrJob({ extra: 20 });
+    const ran = await runComputeDerivativesTickCron(prod());
+    expect(ran).toMatchObject({
+      examined: DERIVATIVE_TICK_STAMPS,
+      created: DERIVATIVE_TICK_STAMPS,
+      copied: DERIVATIVE_TICK_MAX_OBJECTS,
+    });
+    expect(copiesMade()).toBe(DERIVATIVE_TICK_MAX_OBJECTS);
+  });
+
+  test("a tick leaves expiry and cleanup to the daily pass (MUTATION: run the retention steps on the tick)", async () => {
+    const env = envOf();
+    await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      row.key,
+    );
+    expect(await runComputeDerivativesTickCron(prod())).toMatchObject({ expired: 0, deleted: 0 });
+    expect((await one(env)).state).toBe("stored");
+    expect(await keysUnder(row.key)).toHaveLength(6);
+    expect(await runComputeDerivativesCron(prod())).toMatchObject({ expired: 1, deleted: 6 });
+  });
+
+  test(`a 1,500-file product is stored by the tick in ${Math.ceil(1500 / DERIVATIVE_TICK_MAX_OBJECTS)} passes, each within its bound, every object copied once`, async () => {
+    const env = envOf();
+    // The record and the table, and 1,498 more files: 1,500 in all.
+    const made = await zarrJob({ extra: 1498 });
+    expect(made.files.size).toBe(1500);
+    const most = Math.ceil(1500 / DERIVATIVE_TICK_MAX_OBJECTS);
+    let passes = 0;
+    while (passes < most + 5) {
+      passes++;
+      const r = await runComputeDerivativesTickCron(prod());
+      expect(r).not.toBeNull();
+      expect((r as NonNullable<typeof r>).copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
+      expect((r as NonNullable<typeof r>).errored).toBe(0);
+      if ((await one(env)).state === "stored") break;
+    }
+    expect(passes).toBe(most);
+    const row = await one(env);
+    expect(row).toMatchObject({ state: "stored", copied: 1500, object_count: 1500 });
+    expect(copiesMade()).toBe(1500);
+    // A listing answers at most 1,000 keys a page.
+    let under = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await derivatives.list({ prefix: `d/${row.key}/`, cursor });
+      under += page.objects.length;
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    expect(under).toBe(1501);
+  }, 240_000);
+});
+
+// --- Card C2b: a later run stores again a key whose row failed or expired ----------------------------------------------
+
+describe("a key whose canary row failed or expired is stored again by a later run (card C2b, ADR 0148 decision 10)", () => {
+  const skipOf = (env: Bindings, stampId: number) =>
+    env.DB.prepare("SELECT word, held_by FROM compute_derivative_skips WHERE stamp_id = ?1")
+      .bind(stampId)
+      .first<{ word: string; held_by: number | null }>();
+
+  test("a failed row is started again by a later stamp of its key: copied whole, stored, and its old stamp reads it (MUTATION: keep ON CONFLICT DO NOTHING as the only answer)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    lossy.truncate = (k) => k.endsWith("sub-01_qc.json");
+    await syncAll(env);
+    const failed = await one(env);
+    expect(failed).toMatchObject({ state: "failed", failure: "copy_mismatch" });
+    lossy.truncate = () => false;
+    await settle(env, failed.key);
+    await syncAll(env);
+    expect((await one(env)).copied).toBe(0);
+
+    const second = await zarrJob({ id: first.id, rerun: true });
+    expect(await keyOfStamp(env, second.stampId)).toBe(failed.key);
+    const r = await syncAll(env);
+    expect(r).toMatchObject({ restored: 1, created: 0, duplicate: 0, copied: 5, stored: 1 });
+    const row = await one(env);
+    expect(row).toMatchObject({
+      key: failed.key,
+      state: "stored",
+      retention: "canary",
+      failure: null,
+      attempts: 0,
+      ended_at: null,
+      superseded_at: null,
+      copied: 5,
+      object_count: 5,
+      stamp_id: second.stampId,
+      job_id: second.jobId,
+    });
+    expect(row.stored_at).not.toBeNull();
+    expect(row.expires_at).not.toBeNull();
+    expect(await keysUnder(row.key)).toHaveLength(6);
+    const description = JSON.parse(
+      (await (await derivatives.get(`d/${row.key}/derivative.json`))?.text()) as string,
+    );
+    expect(description.GeneratedBy.job_id).toBe(second.jobId);
+    // The stamp that held the key before reads the derivative that holds it now, and is never examined again.
+    expect(await skipOf(env, first.stampId)).toEqual({
+      word: "duplicate_key",
+      held_by: second.stampId,
+    });
+    expect(await syncAll(env)).toMatchObject({ examined: 0, restored: 0, copied: 0 });
+  });
+
+  test("an expired canary row waits until its old objects are gone, then is started again, and earlier duplicates follow it (MUTATION: drop the repoint of the earlier duplicates)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    await syncAll(env);
+    const stored = await one(env);
+    // A duplicate while the row is stored: held by the first stamp.
+    const dup = await zarrJob({ id: first.id, rerun: true });
+    expect(await syncAll(env)).toMatchObject({ duplicate: 1 });
+    expect((await skipOf(env, dup.stampId))?.held_by).toBe(first.stampId);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      stored.key,
+    );
+    expect(await syncAll(env)).toMatchObject({ expired: 1, deleted: 6 });
+
+    // Its objects are deleted but a day has not passed: a later stamp is left undecided, not skipped.
+    const later = await zarrJob({ id: first.id, rerun: true });
+    const waiting = await syncAll(env);
+    expect(waiting).toMatchObject({ examined: 1, restored: 0, later: 1, duplicate: 0 });
+    expect(await skipOf(env, later.stampId)).toBeNull();
+    expect(await one(env)).toMatchObject({ state: "expired", stamp_id: first.stampId });
+
+    // A day on, the cleanup sets the count to 0 and the same pass starts the row again.
+    await settle(env, stored.key);
+    const r = await syncAll(env);
+    expect(r).toMatchObject({ restored: 1, copied: 5, stored: 1 });
+    expect(await one(env)).toMatchObject({
+      key: stored.key,
+      state: "stored",
+      retention: "canary",
+      stamp_id: later.stampId,
+    });
+    expect(await skipOf(env, first.stampId)).toEqual({
+      word: "duplicate_key",
+      held_by: later.stampId,
+    });
+    expect((await skipOf(env, dup.stampId))?.held_by).toBe(later.stampId);
+  });
+
+  test("an expired catalog row keeps its key held, and a stored row is never started again (MUTATION: drop the canary term of the restore)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      row.key,
+    );
+    await syncAll(env);
+    await settle(env, row.key);
+    await syncAll(env);
+    expect(await one(env)).toMatchObject({ state: "expired", retention: "catalog", copied: 0 });
+    const second = await zarrJob({ id: first.id, rerun: true });
+    expect(await syncAll(env)).toMatchObject({ restored: 0, duplicate: 1, copied: 0 });
+    expect(await one(env)).toMatchObject({
+      state: "expired",
+      retention: "catalog",
+      stamp_id: first.stampId,
+    });
+    expect((await skipOf(env, second.stampId))?.held_by).toBe(first.stampId);
+  });
+
+  test("the restore statement takes only a failed or expired canary row with nothing left, held by the stamp read (MUTATION: widen any term)", async () => {
+    const env = envOf();
+    const made = await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    const restore = (heldBy: number) =>
+      env.DB.prepare(RESTORE_KEY_SQL)
+        .bind(
+          row.key,
+          made.jobId,
+          999_999,
+          row.image_digest,
+          5,
+          row.bytes,
+          null,
+          null,
+          null,
+          heldBy,
+        )
+        .run();
+    const set = (text: string) =>
+      sql(env, `UPDATE compute_derivatives SET ${text} WHERE key = ?1`, row.key);
+    // Stored: never.
+    expect((await restore(made.stampId)).meta.changes).toBe(0);
+    // Expired with objects that may still stand: not yet.
+    await set("state = 'expired', ended_at = datetime('now')");
+    expect((await restore(made.stampId)).meta.changes).toBe(0);
+    await set("copied = 0");
+    // Held by another stamp than the one read: another call took it.
+    expect((await restore(made.stampId + 1)).meta.changes).toBe(0);
+    // Catalog: never.
+    await set("retention = 'catalog'");
+    expect((await restore(made.stampId)).meta.changes).toBe(0);
+    await set("retention = 'canary'");
+    // Copying: never.
+    await set("state = 'copying', ended_at = NULL");
+    expect((await restore(made.stampId)).meta.changes).toBe(0);
+    await set("state = 'expired', ended_at = datetime('now')");
+    expect((await restore(made.stampId)).meta.changes).toBe(1);
+    expect(await one(env)).toMatchObject({ state: "copying", copied: 0, stamp_id: 999_999 });
+  });
+});
+
+// --- ADR 0148: the parent a derivative names -----------------------------------------------------------------------------
+
+describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
+  test("a row takes its parent's key from its stamp, and a stamp with none gives none", async () => {
+    const env = envOf();
+    const parent = await zarrJob();
+    await syncAll(env);
+    const parentRow = await one(env);
+    expect(parentRow.parent_key).toBeNull();
+    const child = await zarrJob();
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET parent_key = ?1 WHERE id = ?2",
+      parentRow.key,
+      child.stampId,
+    );
+    await syncAll(env);
+    expect((await one(env, `stamp_id = ${child.stampId}`)).parent_key).toBe(parentRow.key);
+    void parent;
+  });
+
+  test("promoting a child never promotes its parent: the parent keeps its class and its date (MUTATION: promote the parent too)", async () => {
+    const env = envOf();
+    await zarrJob();
+    await syncAll(env);
+    const parentRow = await one(env);
+    const child = await zarrJob();
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET parent_key = ?1 WHERE id = ?2",
+      parentRow.key,
+      child.stampId,
+    );
+    await syncAll(env);
+    const childRow = await one(env, `stamp_id = ${child.stampId}`);
+    const promoted = await promoteDerivative(env, {
+      key: childRow.key,
+      to: "catalog",
+      userId: 1,
+      role: "admin",
+    });
+    expect(promoted).toMatchObject({ ok: true, row: { retention: "catalog" } });
+    expect(await one(env, `key = '${parentRow.key}'`)).toMatchObject({
+      retention: "canary",
+      expires_at: parentRow.expires_at,
+      superseded_at: null,
+    });
   });
 });
