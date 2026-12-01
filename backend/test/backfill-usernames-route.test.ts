@@ -11,9 +11,10 @@
  * Real engine: bun:sqlite behind realD1 with every migration applied, the real
  * admin router (authMiddleware + adminMiddleware, real hashed tokens), real zod
  * validation, the real `issueEmailVerificationCode` including its non-production
- * fence. ORCID's public API and Resend are local `Bun.serve()` instances
- * (helpers/resend.ts), so `fetchOrcidName`'s own parse runs and a failing record
- * is a real HTTP failure rather than a thrown stub.
+ * fence. ORCID's public API is orcid-mock (helpers/orcid-mock.ts) and Resend a
+ * local `Bun.serve()` (helpers/resend.ts), so `fetchOrcidName`'s own parse runs
+ * on ORCID's response shapes and a failing record is a real HTTP failure rather
+ * than a thrown stub.
  *
  * The load-bearing assertions are about restraint: a dry run writes nothing, a
  * one-part name is never guessed at, and in a non-production environment no
@@ -30,49 +31,42 @@ import { hashApiKey } from "../src/services/token";
 import { USERNAME_SUFFIX_LIMIT } from "../src/services/username";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { useOrcidMock } from "./helpers/orcid-mock";
 import { withFakeResend } from "./helpers/resend";
 
 const ADMIN_KEY = "backfill-usernames-admin-key-0123456789abcd";
 
-/** ORCID iD -> what the local public API returns for it. */
-let records: Record<string, { status: number; body: unknown }>;
-let server: ReturnType<typeof Bun.serve>;
-let base: string;
+const orcid = useOrcidMock({
+  clientId: "APP-TEST",
+  clientSecret: "test-secret",
+  redirectUri: "https://app.nemar.org/auth/orcid/callback",
+});
+/**
+ * ORCID's public API during an outage: every read answers 503. orcid-mock
+ * answers no 5xx, so this fault-only stand-in serves the one transient-failure
+ * case (nemarOrg/orcid-mock#17 leaves it to the lead whether it may stay).
+ */
+let outage: ReturnType<typeof Bun.serve>;
+/** Where the next run reads ORCID's public API: the mock unless a case moves it. */
+let pubBase: string;
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 
-function fullName(given: string, family: string) {
-  return {
-    status: 200,
-    body: { name: { "given-names": { value: given }, "family-name": { value: family } } },
-  };
-}
-
 beforeAll(() => {
-  server = Bun.serve({
+  outage = Bun.serve({
     port: 0,
-    fetch(req) {
-      const url = new URL(req.url);
-      const m = url.pathname.match(/\/v3\.0\/([^/]+)\/personal-details$/);
-      const record = m ? records[m[1]] : undefined;
-      if (!record) return new Response("not found", { status: 404 });
-      return new Response(JSON.stringify(record.body), {
-        status: record.status,
-        headers: { "Content-Type": "application/json" },
-      });
-    },
+    fetch: () => Response.json({ error: "upstream" }, { status: 503 }),
   });
-  base = `http://localhost:${server.port}`;
 });
 
-afterAll(() => server.stop(true));
+afterAll(() => outage.stop(true));
 
 function env(): Bindings {
   return {
     DB: realD1(db),
     ENVIRONMENT: "test",
-    ORCID_PUB_API_BASE: base,
+    ORCID_PUB_API_BASE: pubBase,
     RESEND_API_KEY: "fake-resend-key",
     // Everything the fence would let through in a non-production environment.
     // The synthetic-target rule inside issueEmailVerificationCode is narrower
@@ -177,7 +171,7 @@ function codesFor(email: string): number {
 
 beforeEach(async () => {
   db = freshDb();
-  records = {};
+  pubBase = orcid.url;
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   await seedAdmin();
@@ -360,11 +354,11 @@ describe("backfill-usernames: rows it will not guess at", () => {
   });
 
   test("reads a missing family name from the ORCID record", async () => {
-    records["0000-0002-1825-0097"] = fullName("Ada", "Lovelace");
+    const ada = await orcid.mintUser({ given: "Ada", family: "Lovelace" });
     const id = seedCandidate("orcidname@nemar.test", {
       given_name: null,
       family_name: null,
-      orcid: "0000-0002-1825-0097",
+      orcid: ada,
       email_verified: 1,
     });
 
@@ -374,7 +368,7 @@ describe("backfill-usernames: rows it will not guess at", () => {
   });
 
   test("an ORCID read failure is transient, not a verdict", async () => {
-    records["0000-0002-1825-0097"] = { status: 503, body: { error: "upstream" } };
+    pubBase = `http://localhost:${outage.port}`;
     const id = seedCandidate("flaky@nemar.test", {
       given_name: null,
       family_name: null,
