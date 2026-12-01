@@ -41,7 +41,7 @@ The production `COMPUTE_RUNTIME_IMAGE` Worker secret must be set before a runner
   `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are set to `"1"` in the production `[vars]` table of `backend/wrangler-sccn.toml`, so registered runners can claim jobs that an administrator dispatches.
   The daily pipeline dispatcher's switch, `COMPUTE_PIPELINES_DISPATCH_ENABLED`, stays absent from every table, and no Tapis or ACCESS credential is set, so Tapis stays off; staging's switches are unchanged (Worker secrets).
   `backend/test/compute-switches-flag.test.ts` now pins exactly these two production lines, each `"1"`, and fails any other switch line.
-  With Tapis unconfigured, a person's compute submission or a partner's hold is refused `tapis_unconfigured` before any write (#2582; ADR 0118 amendment), so only runner pipeline jobs run.
+  With Tapis unconfigured, a person's compute submission or a partner's new hold is refused `tapis_unconfigured` before any write (#2582; ADR 0118, amendment of 2026-11-14, item 2), so only runner pipeline jobs run.
 - **`nemar-ica` runner jobs are sized from the staging measurements (#2572; ADR 0147 amended).**
   For one job over the 240 recordings of the canary dataset, with a 1.5 margin, `nemar-ica`'s deadline is 840 minutes (was 720; 786 needed) and its memory 13312 MB (was 16384; 1.5 times the 8240 MiB peak of five fits at once, rounded up to a whole GiB).
   `nemar-floor` keeps 360 minutes (124 needed), and no other recipe field changes.
