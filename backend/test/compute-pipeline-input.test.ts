@@ -617,7 +617,7 @@ describe("an input the executor does not run is refused before anything is writt
   test("where it runs, nemar-ica is no longer refused as a placeholder: the dry run gives the run's verdict and an administrator's run dispatches it on Tapis, recording that the index it could not use was not staged (MUTATION: set placeholder back to true)", async () => {
     const [w] = worlds() as [World];
     await ready(w);
-    // Its pool is the GPU allocation: a job of 10 cores and a GPU for 12 hours is held against it.
+    // Its pool is the GPU allocation: a job of 6 cores and a GPU for 12 hours is held against it.
     await fundPipelines(w.env(), 100_000_000, true);
     const env = w.env();
     // The world's index names the tag's commit but lists no stores, which the recipe could not use.

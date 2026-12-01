@@ -402,7 +402,7 @@ After the canary, in either case: remove `gpu0` from workstation B's reservation
 For the people who share the two workstations, in plain words:
 
 - Each workstation runs two NEMAR runners, one for CPU work and one for GPU work.
-  A CPU job takes at most 4 cores and 16 GiB of memory; a GPU job takes at most 10 cores, 13 GiB of memory and the one GPU.
+  A CPU job takes at most 4 cores and 16 GiB of memory; a GPU job takes at most 6 cores, 13 GiB of memory and the one GPU.
   Each runner runs one job at a time.
 - They run at the lowest CPU and disk priority, and they start a job only when the machine is idle:
   enough free memory, and on workstation A a low load.

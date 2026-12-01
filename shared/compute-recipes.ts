@@ -300,9 +300,12 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     engine: RECIPE_ENGINE,
     partition: "gpu-shared",
     nodes: 1,
-    // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147): five workers
-    // and the command's own process fit in 10 cores.
-    cores: 10,
+    // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147). Sized by card R0
+    // (2026-12) from a staging job of six recordings at width 5, at C = 4, 6, 8 and 10 cores: the smallest C with
+    // throughput at least 0.95 of C = 10's and under 5% of periods throttled. C = 6 gave 37.3 recordings an hour
+    // (0.996 of C = 10's 37.5) with 1.96% throttled, and C = 4 was throttled in 74% of periods; the job kept about
+    // 4.1 cores busy at C >= 6, its GPU about 94% busy, and its outputs were the same bytes in every cell.
+    cores: 6,
     // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
     // and what a claim checks against the registration. Sized by card SZ (2026-11) from P, the larger of a staging
     // job's largest sampled memory.current (7680 MiB, five fits at once) and the summed resident peak of five fits

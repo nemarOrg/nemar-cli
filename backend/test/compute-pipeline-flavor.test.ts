@@ -242,7 +242,7 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
     expect(job).toEqual({
       executor: "tapis",
       partition: "gpu-shared",
-      cores_per_node: 10,
+      cores_per_node: 6,
       memory_mb: 13312,
       gpus: 1,
     });
