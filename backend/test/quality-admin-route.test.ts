@@ -342,6 +342,63 @@ describe("where a run's derivative stands, one word each", () => {
     expect((await quality(d.stampId)).body.dataset_public).toBe(false);
   });
 
+  test("a rerun skipped as duplicate_key stands where the derivative holding its key stands, with its own skip word; another word or digest does not (MUTATION: drop the duplicate_key branch, its word or its digest term)", async () => {
+    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the holder's stamp does too.
+    const version = "v1.0.0";
+    const digest = `git:${"5".repeat(40)}`;
+    const holderJob = newJobId();
+    const holder = await seedIcaStamp(realD1(db), {
+      datasetId: DATASET,
+      jobId: holderJob,
+      version,
+    });
+    const key = await seedDerivative(realD1(db), {
+      retention: "canary",
+      datasetId: DATASET,
+      stampId: holder,
+      jobId: holderJob,
+    });
+    await bucket.put(`d/${key}/${TABLE_PATH}`, REAL_TABLE);
+    // A rerun: the same tuple, written failed and ended succeeded following the success before it.
+    let follows = holder;
+    let attempt = 2;
+    const rerun = async (word: string, inputDigest: string) => {
+      const id = await seedIcaStamp(realD1(db), {
+        datasetId: DATASET,
+        jobId: newJobId(),
+        version,
+        attempt: attempt++,
+        state: "failed",
+      });
+      db.run(
+        "UPDATE compute_pipeline_stamps SET state = 'succeeded', refusal_code = NULL, input_digest = ?, rerun_of = ? WHERE id = ?",
+        [inputDigest, follows, id],
+      );
+      follows = id;
+      db.run("INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?, ?)", [id, word]);
+      return id;
+    };
+    const duplicate = await rerun("duplicate_key", digest);
+    const r = await quality(duplicate);
+    expect(r.status).toBe(200);
+    expect(ComputeRunQualityResponseSchema.safeParse(r.body).success).toBe(true);
+    expect(r.body).toMatchObject({
+      stamp_id: duplicate,
+      quality: "canary",
+      skip: "duplicate_key",
+      derivative: { key, state: "stored", retention: "canary" },
+    });
+    expect(r.body.recordings.state).not.toBe("not_stored");
+
+    for (const [word, inputDigest] of [
+      ["transient_failure", digest],
+      ["duplicate_key", `git:${"6".repeat(40)}`],
+    ] as const) {
+      const other = await quality(await rerun(word, inputDigest));
+      expect([word, other.body.quality, other.body.derivative]).toEqual([word, "not_keyed", null]);
+    }
+  });
+
   test("a succeeded stamp the store decided not to key is not_keyed with the skip word; one undecided is awaiting_derivative", async () => {
     const undecided = await stamp();
     expect((await quality(undecided)).body.quality).toBe("awaiting_derivative");

@@ -49,7 +49,7 @@ import {
   type QualityAdminRouteWord,
   qualityAdminRest,
 } from "../../../../shared/contract/quality-route.js";
-import { derivativesBound } from "../../services/compute-derivatives.js";
+import { DERIVATIVE_STAMP_OF_SQL, derivativesBound } from "../../services/compute-derivatives.js";
 import { type ServedDerivative, serveRecordingViews } from "../../services/quality-serve.js";
 import type { AdminRouter } from "./shared.js";
 
@@ -65,13 +65,8 @@ export const RUN_VIEW_DERIVATIVE_SQL = `SELECT s.id AS stamp_id,
        CASE WHEN cd.key IS NOT NULL AND (cd.state = 'expired'
               OR (cd.expires_at IS NOT NULL AND cd.expires_at <= datetime('now'))) THEN 1 ELSE 0 END AS past
   FROM compute_pipeline_stamps s
-  LEFT JOIN compute_derivatives cd ON cd.dataset_id = s.dataset_id AND cd.stamp_id = COALESCE(
-    (SELECT o.stamp_id FROM compute_derivatives o WHERE o.stamp_id = s.id),
-    (SELECT h.stamp_id FROM compute_derivatives h
-       JOIN compute_derivative_skips k ON k.stamp_id = s.id AND k.word = 'duplicate_key'
-      WHERE h.dataset_id = s.dataset_id AND h.version = s.version AND h.recipe = s.recipe
-        AND h.recipe_version = s.recipe_version AND h.engine = s.engine AND h.input = s.input
-        AND h.input_digest = s.input_digest))
+  LEFT JOIN compute_derivatives cd
+    ON cd.dataset_id = s.dataset_id AND cd.stamp_id = ${DERIVATIVE_STAMP_OF_SQL("s")}
  WHERE s.id = ?1`;
 
 type RunViewRow =

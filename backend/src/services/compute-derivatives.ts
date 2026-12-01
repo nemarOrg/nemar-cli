@@ -690,6 +690,20 @@ export const FILL_CHECKPOINT_MAP_SQL = `UPDATE compute_derivatives SET checkpoin
   WHERE checkpoint_map IS NULL AND recipe = ?2 AND recipe_version = ?3`;
 
 /**
+ * The stamp whose derivative a run of stamp alias `s` reads (ADR 0118, amendment of 2026-11-30): the run's own, or,
+ * for a run the store skipped as `duplicate_key` (an administrator's rerun that read what an earlier run read), the
+ * stamp of the derivative that holds its key: the same dataset, version, recipe, recipe version, engine, input and
+ * input digest (the input decides the profile, so at most one row matches). NULL when there is neither.
+ */
+export const DERIVATIVE_STAMP_OF_SQL = (s: string): string => `COALESCE(
+    (SELECT o.stamp_id FROM compute_derivatives o WHERE o.stamp_id = ${s}.id),
+    (SELECT h.stamp_id FROM compute_derivatives h
+       JOIN compute_derivative_skips k ON k.stamp_id = ${s}.id AND k.word = 'duplicate_key'
+      WHERE h.dataset_id = ${s}.dataset_id AND h.version = ${s}.version AND h.recipe = ${s}.recipe
+        AND h.recipe_version = ${s}.recipe_version AND h.engine = ${s}.engine AND h.input = ${s}.input
+        AND h.input_digest = ${s}.input_digest))`;
+
+/**
  * Remember a stamp decided without a derivative. `?1` the stamp, `?2` the word. Not for a stamp that has a
  * derivative of its own (a second call made it between the read and here): its row says what became of it.
  */
