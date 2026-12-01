@@ -1276,5 +1276,8 @@ That rule stays the default, because it is what keeps the daily dispatcher and t
 5. **What the grid and the run views show after a rerun.**
    A row's run on the pipeline grid is the newest stamp while it is live, so a live rerun shows as live.
    When the newest stamp has ended and its tuple has a succeeded stamp, the row's run is the tuple's succeeded stamp that holds a derivative, else its newest succeeded stamp, else the newest attempt; a failed rerun therefore leaves the success it followed on the grid, and a `duplicate_key` rerun leaves the run whose derivative stands.
-   A run's quality page (`RUN_QUALITY_SQL`) and its quality views (`RUN_VIEW_DERIVATIVE_SQL`) read the run's own derivative, or, for a run the store skipped as `duplicate_key`, the derivative that holds its key (the same tuple and input digest, `DERIVATIVE_STAMP_OF_SQL`); the quality page still shows the run's own skip word.
+   A run's quality page (`RUN_QUALITY_SQL`) and its quality views (`RUN_VIEW_DERIVATIVE_SQL`) read the run's own derivative, or, for a run the store skipped as `duplicate_key`, the derivative that held its key when the skip was written (`DERIVATIVE_STAMP_OF_SQL`); the quality page still shows the run's own skip word.
+   The shared lookup covers any `duplicate_key` skip, not only a rerun's.
+   The holder is recorded with the skip (`compute_derivative_skips.held_by`, migration 0169), never matched from the stamp: two derivatives of one tuple and input digest can differ in the serving index a run of the archive was handed, so the tuple can name more than one.
+   A skip written before migration 0169 has no recorded holder (its key was not stored, so the holder cannot be derived exactly) and reads as not keyed.
    The drill-down of a stamp still describes that stamp.
