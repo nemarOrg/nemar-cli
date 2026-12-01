@@ -52,6 +52,7 @@ import {
   SUPERSEDE_CATALOG_SQL,
   UNKEYABLE_WORDS,
   derivativeTickWorstCase,
+  derivativeTickWorstCaseD1,
   derivativesLogLine,
   promoteDerivative,
   runComputeDerivativesCron,
@@ -1706,7 +1707,7 @@ describe("what an administrator reads", () => {
     await zarrJob();
     const bad = await call("POST", "/compute/derivatives/sync", "admin", { max_objects: 0 });
     expect(bad.status).toBe(400);
-    // A copy is four subrequests and a Worker invocation makes 1,000: 150 is the most, and 151 is refused.
+    // A copy is four subrequests, and one call copies at most DERIVATIVE_MAX_OBJECTS (150): 151 is refused.
     expect(
       (await call("POST", "/compute/derivatives/sync", "admin", { max_objects: 151 })).status,
     ).toBe(400);
@@ -3030,16 +3031,19 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
  * The env of a production tick whose D1 statements and batches, R2 calls and server-side copies are counted: the
  * subrequests the pass makes, measured on NEMAR's real code.
  */
-function countedEnv(): { env: Bindings; count(): number } {
+function countedEnv(): { env: Bindings; count(): number; d1(): number } {
   const base = envOf({ ENVIRONMENT: "production" });
   let n = 0;
+  let queries = 0;
   const wrapped = wrapD1(base.DB, () => {
     n++;
+    queries++;
   }) as unknown as { prepare: D1Database["prepare"]; batch: D1Database["batch"] };
   const db = {
     prepare: (sqlText: string) => wrapped.prepare(sqlText),
     batch: (stmts: D1PreparedStatement[]) => {
       n++;
+      queries++;
       return wrapped.batch(stmts);
     },
   } as unknown as D1Database;
@@ -3065,7 +3069,7 @@ function countedEnv(): { env: Bindings; count(): number } {
     COMPUTE_DERIVATIVES: bucket(base.COMPUTE_DERIVATIVES),
   } as Bindings;
   const copiesBefore = standin.log.length;
-  return { env, count: () => n + standin.log.slice(copiesBefore).length };
+  return { env, count: () => n + standin.log.slice(copiesBefore).length, d1: () => queries };
 }
 
 describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
@@ -3084,8 +3088,10 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(line).toContain("stored=1");
   });
 
-  test(`the tick's bounds cost at most ${DERIVATIVE_TICK_SUBREQUEST_CEILING} subrequests by its own count (MUTATION: raise a bound)`, () => {
+  test(`the tick's bounds cost at most ${DERIVATIVE_TICK_SUBREQUEST_CEILING} subrequests and 100 D1 queries by its own count (MUTATION: raise a bound)`, () => {
     expect(derivativeTickWorstCase()).toBeLessThanOrEqual(DERIVATIVE_TICK_SUBREQUEST_CEILING);
+    expect(derivativeTickWorstCase()).toBe(280);
+    expect(derivativeTickWorstCaseD1()).toBeLessThanOrEqual(100);
     expect({
       stamps: DERIVATIVE_TICK_STAMPS,
       rows: DERIVATIVE_TICK_ROWS,
@@ -3094,7 +3100,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     }).toEqual({ stamps: 2, rows: 3, objects: 50, ceiling: 300 });
   });
 
-  test(`a tick keys at most ${DERIVATIVE_TICK_STAMPS} stamps, works on ${DERIVATIVE_TICK_ROWS} rows and copies at most ${DERIVATIVE_TICK_MAX_OBJECTS} objects, and every tick, measured, stays inside its count (MUTATION: run the tick at the daily bounds)`, async () => {
+  test(`a tick keys at most ${DERIVATIVE_TICK_STAMPS} stamps, works on ${DERIVATIVE_TICK_ROWS} rows and copies at most ${DERIVATIVE_TICK_MAX_OBJECTS} objects, and every tick, measured with a copy that fails among them, stays inside its counts (MUTATION: run the tick at the daily bounds)`, async () => {
     for (let n = 0; n < 6; n++) await zarrJob({ extra: 30 });
     const first = await runComputeDerivativesTickCron(prod());
     expect(first).toMatchObject({
@@ -3103,21 +3109,32 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
       copied: DERIVATIVE_TICK_MAX_OBJECTS,
     });
     expect(copiesMade()).toBe(DERIVATIVE_TICK_MAX_OBJECTS);
+    // The next copy of a first quality file is stored short: one row ends failed on a measured tick.
+    let shortened = false;
+    lossy.truncate = (k) => {
+      if (shortened || !k.endsWith("sub-01_qc.json")) return false;
+      shortened = true;
+      return true;
+    };
     let most = 0;
+    let mostD1 = 0;
+    let failedOnAMeasuredTick = false;
     for (let tick = 0; tick < 20; tick++) {
       const counted = countedEnv();
       const r = await runComputeDerivativesTickCron(counted.env);
       expect(r).not.toBeNull();
+      if (((r as NonNullable<typeof r>).failed ?? 0) > 0) failedOnAMeasuredTick = true;
       most = Math.max(most, counted.count());
-      if (
-        (await all(envOf())).every((row) => row.state === "stored") &&
-        (await all(envOf())).length === 6
-      )
-        break;
+      mostD1 = Math.max(mostD1, counted.d1());
+      const rows = await all(envOf());
+      if (rows.length === 6 && rows.every((row) => row.state !== "copying")) break;
     }
-    expect((await all(envOf())).map((row) => row.state)).toEqual(Array(6).fill("stored"));
+    const states = (await all(envOf())).map((row) => row.state).sort();
+    expect(states).toEqual(["failed", "stored", "stored", "stored", "stored", "stored"]);
+    expect(failedOnAMeasuredTick).toBe(true);
     expect(most).toBeGreaterThan(DERIVATIVE_TICK_MAX_OBJECTS * 4);
     expect(most).toBeLessThanOrEqual(derivativeTickWorstCase());
+    expect(mostD1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
   });
 
   test("a tick leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the tick)", async () => {
@@ -3284,6 +3301,41 @@ describe("a key whose canary row failed or expired is stored again by a later ru
       held_by: later.stampId,
     });
     expect((await skipOf(env, dup.stampId))?.held_by).toBe(later.stampId);
+  });
+
+  test("a stamp held back by a cleanup that has taken more than three days is said by the daily pass, and the tick says nothing (MUTATION: drop the warning)", async () => {
+    const env = envOf();
+    const first = await zarrJob();
+    await syncAll(env);
+    const row = await one(env);
+    // The row ended four days ago and its objects are still counted: its deletes keep failing.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET state = 'expired', copied = object_count, ended_at = datetime('now', '-4 days') WHERE key = ?1",
+      row.key,
+    );
+    await zarrJob({ id: first.id, rerun: true });
+    // The deletes fail: the listing of the derivatives bucket throws for this pass.
+    const failing = envOf({
+      COMPUTE_DERIVATIVES: {
+        ...derivatives,
+        list: async () => {
+          throw new Error("refused");
+        },
+        head: (k: string) => derivatives.head(k),
+        get: (k: string) => derivatives.get(k),
+        put: (k: string, v: never, o?: never) => derivatives.put(k, v, o),
+        delete: (k: string | string[]) => derivatives.delete(k),
+      } as unknown as R2Bucket,
+    });
+    const tick = await logged(async () => {
+      await runComputeDerivativesTickCron({ ...failing, ENVIRONMENT: "production" } as Bindings);
+    });
+    expect(tick.some((l) => l.includes("restore_waiting"))).toBe(false);
+    const daily = await logged(async () => {
+      await syncDerivatives(failing);
+    });
+    expect(daily).toContain("[compute-derivatives] restore_waiting stamps=1 oldest_days=4");
   });
 
   test("stamps waiting on a cleanup do not fill the tick's window: a stamp behind them is keyed (MUTATION: drop the waiting term of the scan)", async () => {
@@ -3569,6 +3621,113 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     });
   }
 
+  /** A batch that runs `first` before the statements it was handed: the world moving after the reads. */
+  const racingEnv = (first: () => Promise<unknown>): Bindings => {
+    const env = envOf();
+    const realBatch = env.DB.batch.bind(env.DB);
+    return {
+      ...env,
+      DB: {
+        prepare: env.DB.prepare.bind(env.DB),
+        batch: async (stmts: D1PreparedStatement[]) => {
+          await first();
+          return realBatch(stmts);
+        },
+      } as unknown as D1Database,
+    } as Bindings;
+  };
+  const promotionAudits = async () =>
+    (
+      await envOf()
+        .DB.prepare(
+          "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'compute.derivative.promoted'",
+        )
+        .first<{ n: number }>()
+    )?.n;
+
+  test("a child past its date is refused and nothing is written, its parent included (held by the read and again by the batch's condition)", async () => {
+    const [parent, child] = (await chain(2)) as [Der, Der];
+    await sql(
+      envOf(),
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+      child.key,
+    );
+    const r = await retention(child.key, "admin", "catalog");
+    expect(r).toMatchObject({ status: 409, body: { code: "not_promotable" } });
+    expect(await rowOf(parent.key)).toMatchObject({
+      retention: "canary",
+      expires_at: parent.expires_at,
+    });
+    expect(await promotionAudits()).toBe(0);
+  });
+
+  test("a child of a dataset no longer eligible is refused and nothing is written, its parent included (held by the read and again by the batch's condition)", async () => {
+    const [parent, child] = (await chain(2)) as [Der, Der];
+    await sql(
+      envOf(),
+      "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1",
+      child.dataset_id,
+    );
+    const r = await retention(child.key, "admin", "catalog");
+    expect(r).toMatchObject({ status: 409, body: { code: "not_promotable" } });
+    expect(await rowOf(parent.key)).toMatchObject({
+      retention: "canary",
+      expires_at: parent.expires_at,
+    });
+    expect(await promotionAudits()).toBe(0);
+  });
+
+  test("in a chain of three, a grandparent that expires between the reads and the batch leaves every row as it was and no audit (MUTATION: drop the promotion's condition from the ancestors' statements)", async () => {
+    const [grand, parent, child] = (await chain(3)) as [Der, Der, Der];
+    const env = racingEnv(() =>
+      sql(
+        envOf(),
+        "UPDATE compute_derivatives SET state = 'expired', ended_at = datetime('now') WHERE key = ?1",
+        grand.key,
+      ),
+    );
+    const r = await promoteDerivative(env, {
+      key: child.key,
+      to: "catalog",
+      userId: 1,
+      role: "admin",
+    });
+    expect(r).toEqual({ ok: false, code: "not_promotable" });
+    expect(await rowOf(parent.key)).toMatchObject({
+      retention: "canary",
+      expires_at: parent.expires_at,
+    });
+    expect(await rowOf(child.key)).toMatchObject({
+      retention: "canary",
+      expires_at: child.expires_at,
+    });
+    expect(await rowOf(grand.key)).toMatchObject({ retention: "canary", state: "expired" });
+    expect(await promotionAudits()).toBe(0);
+  });
+
+  test("a child that moves between the reads and the batch leaves its parents as they were (MUTATION: drop the child's term from the ancestors' statements)", async () => {
+    const [parent, child] = (await chain(2)) as [Der, Der];
+    const env = racingEnv(() =>
+      sql(
+        envOf(),
+        "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 days') WHERE key = ?1",
+        child.key,
+      ),
+    );
+    const r = await promoteDerivative(env, {
+      key: child.key,
+      to: "catalog",
+      userId: 1,
+      role: "admin",
+    });
+    expect(r).toEqual({ ok: false, code: "not_promotable" });
+    expect(await rowOf(parent.key)).toMatchObject({
+      retention: "canary",
+      expires_at: parent.expires_at,
+    });
+    expect(await promotionAudits()).toBe(0);
+  });
+
   test("a parent that moves between the read and the batch leaves the child unpromoted (MUTATION: drop the child's ancestor guard)", async () => {
     const [parent, child] = (await chain(2)) as [Der, Der];
     // The parent's dataset is made private by the batch itself: its first statement, the parent's raise,
@@ -3598,6 +3757,57 @@ describe("the parent a derivative names (ADR 0148 decisions 5 and 11)", () => {
     expect(r).toEqual({ ok: false, code: "not_promotable" });
     expect(await rowOf(child.key)).toMatchObject({ retention: "canary" });
     expect(await rowOf(parent.key)).toMatchObject({ retention: "canary" });
+  });
+
+  test("a catalog parent that a kept child names is never dated by a supersede, and is once that child is superseded (MUTATION: drop the kept-parent term)", async () => {
+    const env = envOf();
+    const [f1, c1] = (await chain(2)) as [Der, Der];
+    expect((await retention(c1.key, "admin", "catalog")).status).toBe(200);
+    expect(await rowOf(f1.key)).toMatchObject({ retention: "catalog", expires_at: null });
+    // A newer floor of F1's dataset, promoted on its own: F1 is named by a kept child and keeps no date.
+    await newerVersion(f1.dataset_id, "1.1.0");
+    const f2Made = await zarrJob({ id: f1.dataset_id });
+    await syncAll(env);
+    const f2 = await one(env, `stamp_id = ${f2Made.stampId}`);
+    // A newer child of C1's dataset, made from F2.
+    await newerVersion(c1.dataset_id, "1.1.0");
+    const c2Made = await zarrJob({ id: c1.dataset_id });
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET parent_key = ?1 WHERE id = ?2",
+      f2.key,
+      c2Made.stampId,
+    );
+    await syncAll(env);
+    const c2 = await one(env, `stamp_id = ${c2Made.stampId}`);
+    expect(c2.parent_key).toBe(f2.key);
+    // Promoting C2 raises F2, supersedes C1, and only then F1, which no kept row names any more.
+    const r = await retention(c2.key, "admin", "catalog");
+    expect(r.status).toBe(200);
+    expect(r.body.parents).toEqual([f2.key]);
+    expect((await rowOf(c1.key)).superseded_at).not.toBeNull();
+    expect((await rowOf(f1.key)).superseded_at).not.toBeNull();
+    expect(await rowOf(f2.key)).toMatchObject({
+      retention: "catalog",
+      superseded_at: null,
+      expires_at: null,
+    });
+  });
+
+  test("a newer catalog row promoted on its own leaves a parent a kept child names undated", async () => {
+    const env = envOf();
+    const [f1, c1] = (await chain(2)) as [Der, Der];
+    expect((await retention(c1.key, "admin", "catalog")).status).toBe(200);
+    await newerVersion(f1.dataset_id, "1.1.0");
+    const f2Made = await zarrJob({ id: f1.dataset_id });
+    await syncAll(env);
+    const f2 = await one(env, `stamp_id = ${f2Made.stampId}`);
+    expect((await retention(f2.key, "admin", "catalog")).status).toBe(200);
+    expect(await rowOf(f1.key)).toMatchObject({
+      retention: "catalog",
+      superseded_at: null,
+      expires_at: null,
+    });
   });
 
   test("a row with no parent is promoted as before, naming none", async () => {
