@@ -14,6 +14,7 @@ Every step from section 2 on is the owner's.
 Names used here: "workstation A" and "workstation B";
 `$SCRATCH_A` and `$SCRATCH_B` (each workstation's runner cache directory, card H0),
 written `$SCRATCH_X` where a step runs on both;
+`$S_A` and `$S_B`, the scratch sizes in GB that card H0's rule gives on the day;
 `$PROD_API`, the production API's base address, which the owner fills in;
 and `$IMAGE_HEX`, `c20cecd68abdb7d5b76790575188e7424bab431302c2f0284966f7daa36b3f73`,
 the 64 hexadecimal digits of the CUDA runtime image digest.
@@ -32,15 +33,15 @@ This reading is the manager's, recorded on 2026-11-30.
 
 | # | Item | State | Evidence |
 |---|---|---|---|
-| 1 | H0: both workstations ready for rootless Apptainer runners | met | Card H0, board row done 2026-11-27 (gates rerun by the manager); refreshed to the `v0.1.4` image (SIF of `$IMAGE_HEX` verified on both) 2026-11-29. Apptainer 1.5.5, rootless, `cpu` and `memory` delegated; `S_A` 22 (last refresh), `S_B` 200. |
+| 1 | H0: both workstations ready for rootless Apptainer runners | met | Card H0, board row done 2026-11-27 (gates rerun by the manager); refreshed 2026-11-29 to the image `sha256:$IMAGE_HEX` (its SIF verified on both workstations). Apptainer 1.5.5, rootless, `cpu` and `memory` delegated; `$S_A` 22 (last refresh), `$S_B` 200. |
 | 2 | S2G: AMICA profiled on the GPU | met | Card S2G, board row done 2026-11-28: block 131072, K = 5 fits at once, 646 s for five fits against 942 s run one after another (1.46x), summed resident peak 8240 MiB. |
 | 3 | BS1: block-size rule | met | Closed without a pull request as "block 131072 kept" (the lead's board record: block 4096 ran at 71.7% of block 131072's speed at best). |
 | 4 | GC1: one job fits K recordings at once on its GPU | met | [nemar-process#121](https://github.com/nemarOrg/nemar-process/pull/121), merged (`34289362`); ADR 0147. |
-| 5 | The `nemar-process` release carrying them | met | `v0.1.5` = `3d6783bd` (release pull request [nemar-process#131](https://github.com/nemarOrg/nemar-process/pull/131)); runner 0.1.2, tag `nemar-runner-v0.1.2` on the same commit, signed by its release run. It carries BS1's "131072 kept", GC1 (#121), LN1 (#119), FX2 (#118), FX3 (#123) and #114. Image `sha256:$IMAGE_HEX`: the dev Worker's `COMPUTE_RUNTIME_IMAGE`, and its SIF is on both workstations. |
+| 5 | The `nemar-process` releases carrying them | met | The image `sha256:$IMAGE_HEX` was built by `nemar-process` `v0.1.4`, which carries GC1 (#121), FX3 (#123), LN1 (#119), FX2 (#118) and BS1's "131072 kept". `v0.1.5` = `3d6783bd` (release pull request [nemar-process#131](https://github.com/nemarOrg/nemar-process/pull/131)) is the runner release: runner 0.1.2, tag `nemar-runner-v0.1.2` on the same commit, signed by its release run, carrying #128 and #130; it builds no new image, and the canary keeps `$IMAGE_HEX`. That image is the dev Worker's `COMPUTE_RUNTIME_IMAGE`, and its SIF is on both workstations. |
 | 6 | RG1: registry copies the new `nemar-ica` version | met | [nemar-cli#2564](https://github.com/nemarOrg/nemar-cli/pull/2564), merged (`66a6a7fe`); already on `main` (`0.10.66`). |
 | 7 | S2K: staging `nemar-ica` at the new configuration | met | By the owner's ruling of 2026-11-30, S2K's run is S2I part 1 (same release, image, workstation B, width 5); S2K's install checks passed on both workstations. |
-| 8 | S2S: staging `nemar-floor` on workstation A's CPU runner | met | Job `e2c99f93`: `finished`, 6 of 6 recordings, derivative `stored` (board row done 2026-11-29). |
-| 9 | S2I part 1: staging `nemar-ica` on workstation B's GPU runner | met | Job `job_c3ae8825a0ab0557c29427c3`: `finished`, CUDA, `gpu_idle`, 6 of 6, 4000 iterations each, peak memory 7.7 GiB, derivative `stored`. |
+| 8 | S2S: staging `nemar-floor` on workstation A's CPU runner | met | Job `e2c99f93` (the short id of the manager's record): `finished`, 6 of 6 recordings, derivative `stored` (board row done 2026-11-29). |
+| 9 | S2I part 1: staging `nemar-ica` on workstation B's GPU runner | met | Job `job_c3ae8825a0ab0557c29427c3`: `finished`, CUDA, `gpu_idle`, 6 of 6, 4000 iterations each; sampled `memory.current` 7680 MiB, `memory.peak` 7782 MiB (about 7.6 GiB); derivative `stored`. |
 | 10 | S2I part 2: staging `nemar-ica` on workstation A's GPU runner | met | Job `job_3252862e6656cd465707cd09` (fixture `1.1.2`): `finished`, CUDA, 6 of 6, derivative `stored`. |
 | 11 | S2D: drills with the signed runner as per-role services | met, with two lead notes | See the S2D rows below. |
 | 12 | S3b: every switch path fails closed on staging without Tapis | met | [nemar-cli#2573](https://github.com/nemarOrg/nemar-cli/pull/2573), `s3b-staging-probes.md`: 13 of 13 probes fail closed, ledger unchanged. |
@@ -73,15 +74,15 @@ S2D in detail (item 11), with runner 0.1.2 installed from its signed release on 
 
 Also satisfied (card S3, Depends): S3a and the ADR 0118 amendment of 2026-11-14 (#2176); production without Tapis (Q6); the runner cap's rollback rule (Q27 B; production has deployed many releases that read `policy.runners`); rootless Apptainer (Q30 A); the gated runner runbook (W2, docs#139, merged 2026-11-23); L2, C2, L1 and S4 in the signed runner release.
 
-**One check the owner makes before step 4.**
-ADR 0118, amendment of 2026-11-14, item 4, says the first production Apptainer runner waits for the `--no-mount hostfs` item.
-The launcher at `v0.1.5` does not add that flag;
-LN1's measurement found workstation A's Apptainer configuration at `mount hostfs = no`, which leaves nothing for the flag to remove there.
-Workstation B's reading is not in the retained evidence: step 4 below reads it on both workstations, and any answer but `no` stops the sequence for the owner.
+**ADR 0118, amendment of 2026-11-14, item 4 (`--no-mount hostfs`): NOT met as written.**
+The item says the first production Apptainer runner waits for the launcher to pass `--no-mount hostfs`, and the launcher at `v0.1.5` does not pass it.
+On record instead: the manager read, 2026-11-30, `mount hostfs = no` in the Apptainer configuration of both workstations (Apptainer 1.5.5), so on these two hosts the flag would remove nothing.
+Proceeding on that configuration is an **owner decision**, recorded before step 4 (the box at the top of section 5); an ADR 0118 amendment saying so is its clean form.
+It is not one of card S3's bar items, so it does not end this document.
 
 **TQ has landed** (#2501, already on `main`): with `COMPUTE_ENABLED` on and no Tapis credential, the production tenant sweep is quiet (no `errors=unconfigured` line every 30 minutes) while no Tapis job is live.
 
-## 2. Owner step 1: the release
+## 2. Owner step 1: the release and the runtime image
 
 1. Open the release pull request from `dev` to `main` that carries #2571, #2572, #2573 and #2575 (and everything on `dev` before them).
    Merge it normally, never with an administrator's merge; do not hand-bump the version (ADR 0016).
@@ -95,6 +96,14 @@ Workstation B's reading is not in the retained evidence: step 4 below reads it o
 
    The two newest deployments both read `policy.runners` (every release since the epic does).
    Mark bar items 15 and 17 met with the release's version and the deploy run.
+4. Set the production runtime image as a Worker secret: a digest-pinned reference of the same form as the dev Worker's, naming `sha256:$IMAGE_HEX`, typed at the prompt:
+
+   ```bash
+   bunx cfman wrangler --account sccn secret put COMPUTE_RUNTIME_IMAGE -c backend/wrangler-sccn.toml
+   ```
+
+   It is never a line of the file (`compute-switches-flag.test.ts` pins that).
+   If it is ever changed, both workstations first place the new image's verified SIF in `$SCRATCH_X/sif` (card H0, step 6), because the runners never pull.
 
 ## 3. Owner step 2: the switch pull request
 
@@ -102,6 +111,9 @@ On a branch of the owner's own, from `dev`, open a pull request with exactly thi
 It turns on exactly `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` in the production `[vars]` table and nothing else:
 `COMPUTE_PIPELINES_DISPATCH_ENABLED` (the daily dispatcher) and every Tapis or ACCESS secret stay absent, so runner jobs are dispatched by hand.
 Staging's switches stay as dev Worker secrets (configuration B of S3a), so no `[env.dev.vars]` line is added.
+
+Card S3 also offers Worker secrets for the production switches.
+That conflicts with ADR 0118, amendment of 2026-11-14, item 6 (a production switch is set in a reviewed pull request that edits the dark-switch test, and nothing else sets one) and with `AGENTS.md`; the ADR wins, so this runbook gives the pull request only.
 
 `backend/wrangler-sccn.toml`, in the production `[vars]` table, after `COMPUTE_DERIVATIVES_BUCKET_NAME`:
 
@@ -127,10 +139,28 @@ and the switch sentence of the secrets comment:
 +# table. Any change to them edits backend/test/compute-switches-flag.test.ts in a reviewed change.
 ```
 
-`backend/test/compute-switches-flag.test.ts`: the header's sentence "appear in no table of `backend/wrangler-sccn.toml`, so the file turns compute on nowhere" becomes
-"`COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are set, as the string "1", in the production `[vars]` table only (the owner, <release date>, runner jobs without Tapis);
-`COMPUTE_PIPELINES_DISPATCH_ENABLED` appears in no table",
-and the test "no switch is set in any table of the file" is replaced by:
+`backend/test/compute-switches-flag.test.ts`, the header:
+
+```diff
+- * The compute gateway's two dark switches, and where they are NOT set (epic #2005 phase A4, #2009;
+- * ADR 0118 decision 8).
++ * The compute gateway's switches, and where they are set (epic #2005 phase A4, #2009;
++ * ADR 0118 decision 8 and the amendment of 2026-11-14).
+  *
+  * `COMPUTE_ENABLED`, `COMPUTE_PIPELINES_DISPATCH_ENABLED` and (portable compute, card DM-05)
+- * `COMPUTE_RUNNERS_ENABLED` appear in no table of
+- * `backend/wrangler-sccn.toml`, so the file turns compute on nowhere. The owner adds them in a
+- * reviewed change after the first real job has run by hand; a line added by any other change would
+- * turn compute on somewhere nobody decided it should be, and that is what this test refuses. It is
+- * pinned until that change, which edits this test.
++ * `COMPUTE_RUNNERS_ENABLED`: the owner set `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` to "1" in
++ * the production `[vars]` table of `backend/wrangler-sccn.toml` on <release date> (runner jobs only,
++ * no Tapis credential), and `COMPUTE_PIPELINES_DISPATCH_ENABLED` appears in no table. Any other line
++ * would turn compute on somewhere nobody decided it should be, and that is what this test refuses;
++ * a change to the switches edits this test in a reviewed change.
+```
+
+and the test "no switch is set in any table of the file" replaced by:
 
 ```ts
   test("only the production runner switches are set, each exactly '1'", () => {
@@ -147,47 +177,49 @@ and the test "no switch is set in any table of the file" is replaced by:
   });
 ```
 
-`AGENTS.md`, the rule "The compute switches are the owner's", gains one sentence:
-"`COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are on in production's `[vars]` from release <version> (runner jobs only, no Tapis credential); `COMPUTE_PIPELINES_DISPATCH_ENABLED` stays out."
+`AGENTS.md`, the rule "The compute switches are the owner's" (its opening clause rewritten, the rest unchanged):
 
-**If the owner prefers Worker secrets for production** instead of the file:
-
-```bash
-bunx cfman wrangler --account sccn secret put COMPUTE_ENABLED -c backend/wrangler-sccn.toml
-bunx cfman wrangler --account sccn secret put COMPUTE_RUNNERS_ENABLED -c backend/wrangler-sccn.toml
+```diff
+-`COMPUTE_ENABLED`, `COMPUTE_PIPELINES_DISPATCH_ENABLED` and `COMPUTE_RUNNERS_ENABLED` (registered runners; it also needs `COMPUTE_ENABLED`) are dark switches: they stay out of `backend/wrangler-sccn.toml` (`backend/test/compute-switches-flag.test.ts` fails a change that adds one),
+-and only the owner adds one, in a reviewed pull request that edits that test.
++`COMPUTE_ENABLED`, `COMPUTE_PIPELINES_DISPATCH_ENABLED` and `COMPUTE_RUNNERS_ENABLED` (registered runners; it also needs `COMPUTE_ENABLED`) are the owner's switches:
++`COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are on in production's `[vars]` from release <version> (runner jobs only, no Tapis credential), `COMPUTE_PIPELINES_DISPATCH_ENABLED` stays out of `backend/wrangler-sccn.toml`, and `backend/test/compute-switches-flag.test.ts` fails any other change;
++only the owner changes one, in a reviewed pull request that edits that test.
+ Compute crons are production-only (ADR 0118).
 ```
 
-each with the value `1` typed at the prompt.
-A later file line of the same name then needs the secret deleted first (`secret delete <name>`), or the deploy refuses the clash.
-
-After the deploy, with the released command-line tool, `TEST_API_URL` unset and the owner's production configuration:
+**Gate before step 4**, after the switch release's deploy, with the released command-line tool, `TEST_API_URL` unset and the owner's production configuration:
 
 ```bash
 env -u TEST_API_URL nemar admin compute status --json
 ```
 
-shows `compute_enabled` true, `runners_enabled` true, `pipelines_dispatch_enabled` false, `tapis.configured` false, and `runtime_image` set to `sha256:$IMAGE_HEX`
-(the production Worker's `COMPUTE_RUNTIME_IMAGE` must name this image before the canary; if it is ever changed, both workstations first place the new image's verified SIF in `$SCRATCH_X/sif`, card H0 step 6, because the runners never pull).
+shows `switches.compute_enabled` true, `switches.pipelines_dispatch_enabled` false, `tapis.configured` false,
+and `runtime_image.set` true, `runtime_image.valid` true and `runtime_image.digest` `sha256:$IMAGE_HEX`.
 `prerequisites.pipelines_account` must be true; if it is false, the owner creates the production pipelines service account before step 5.
+`runners_enabled` is not in this answer: section 6 step 1's dry run shows it (`config.runners_enabled` true).
 
 ## 4. Owner step 3: the cap (optional)
 
 Only after step 1's deployment list shows two releases that read `policy.runners` (ADR 0118, amendment of 2026-11-14, item 7).
+Without this step the code default `RUNNERS_POLICY_DEFAULT` applies: `maxLiveJobs` `cpu` 64 and `gpu` 8.
 
 ```bash
 env -u TEST_API_URL nemar admin compute policy show --json > policy-current.json
 ```
 
-Write `policy-next.json` as the current policy plus `"runners": {"maxLiveJobs": {"cpu": 2, "gpu": 2}}`, nothing else changed, then:
+Write `policy-next.json` as the `.policy` object of `policy-current.json` plus `"runners": {"maxLiveJobs": {"cpu": 2, "gpu": 2}}`, nothing else changed, then:
 
 ```bash
 env -u TEST_API_URL nemar admin compute policy set --file policy-next.json --note "Runner canary cap: 2 live jobs per pool"
 env -u TEST_API_URL nemar admin compute policy show --json
 ```
 
-Without this step the code default (`RUNNERS_POLICY_DEFAULT`) applies.
-
 ## 5. Owner step 4: the production runners
+
+> **Owner decision, recorded before this step:** proceed with the launcher at `v0.1.5`, which does not pass `--no-mount hostfs` (ADR 0118, amendment of 2026-11-14, item 4, not met as written),
+> on the strength of `mount hostfs = no` in both workstations' Apptainer configuration (manager read, 2026-11-30).
+> The owner records the decision (an ADR 0118 amendment is its clean form) and confirms the reading in item 3 below.
 
 Run every workstation command under `umask 077`, as the runner's account, on A and then on B.
 
@@ -203,7 +235,7 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    touch "$SCRATCH_B/reservations/gpu0"
    ```
 
-3. The `hostfs` reading of section 1, on both workstations; it must print `mount hostfs = no`:
+3. Confirm the `hostfs` reading on both workstations: the command prints `mount hostfs = no`, or nothing (Apptainer's default is `no`); any `yes` stops the sequence.
 
    ```bash
    C=$(apptainer buildcfg | sed -n 's/^SYSCONFDIR=//p')
@@ -216,17 +248,27 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    mkdir -p -m 0700 "$SCRATCH_X/prod-cpu" "$SCRATCH_X/prod-gpu"
    ```
 
-5. The four registrations, with the owner's production key, from the owner's machine (card H0's table with SZ's memory for the GPU pool: claims are bound by capacity and every registration is one job's size).
-   `S_A` and `S_B` are H0's rule read on the day (22 and 200 at the last refresh).
+5. The four registrations, with the owner's production key, from the owner's machine (card H0's table with SZ's memory for the GPU pool: claims are bound by capacity and every registration is one job's size):
+
+   | Name | Workstation | Pool | Cores | Memory MB | GPUs | Scratch GB | Site |
+   |---|---|---|---|---|---|---|---|
+   | `prod_a_cpu` | A | cpu | 4 | 16384 | 0 | `$S_A` | `lab_a` |
+   | `prod_a_gpu` | A | gpu | 10 | 13312 | 1 | `$S_A` | `lab_a` |
+   | `prod_b_cpu` | B | cpu | 4 | 16384 | 0 | `$S_B` | `lab_b` |
+   | `prod_b_gpu` | B | gpu | 10 | 13312 | 1 | `$S_B` | `lab_b` |
+
+   Each secret is shown once, and goes straight from the answer to its file on the workstation, never echoed or saved elsewhere.
+   For `prod_a_cpu`:
 
    ```bash
-   env -u TEST_API_URL nemar admin compute runners register prod_a_cpu --pool cpu --cores 4 --memory-mb 16384 --gpus 0 --scratch-gb S_A --backend local --runtime apptainer --arch amd64 --site lab_a --trust lab --json
-   env -u TEST_API_URL nemar admin compute runners register prod_a_gpu --pool gpu --cores 10 --memory-mb 13312 --gpus 1 --scratch-gb S_A --backend local --runtime apptainer --arch amd64 --site lab_a --trust lab --json
-   env -u TEST_API_URL nemar admin compute runners register prod_b_cpu --pool cpu --cores 4 --memory-mb 16384 --gpus 0 --scratch-gb S_B --backend local --runtime apptainer --arch amd64 --site lab_b --trust lab --json
-   env -u TEST_API_URL nemar admin compute runners register prod_b_gpu --pool gpu --cores 10 --memory-mb 13312 --gpus 1 --scratch-gb S_B --backend local --runtime apptainer --arch amd64 --site lab_b --trust lab --json
+   R=$(env -u TEST_API_URL nemar admin compute runners register prod_a_cpu --pool cpu --cores 4 --memory-mb 16384 --gpus 0 --scratch-gb "$S_A" --backend local --runtime apptainer --arch amd64 --site lab_a --trust lab --json)
+   printf '%s' "$R" | jq -r .id
+   printf '%s' "$R" | jq -r .secret | <a shell on workstation A> 'umask 077; cat > "$SCRATCH_A/prod-cpu/secret"'
+   unset R
    ```
 
-   Record each `id`. Each secret is shown once: pipe only its `secret` field into its root's `secret` file on the right workstation under `umask 077` (mode 0600), never echoed or saved elsewhere.
+   where `<a shell on workstation A>` is however the owner reaches that workstation, reading the secret from standard input.
+   The other three are the same with the table's numbers, `prod-gpu` for a GPU registration, and `$SCRATCH_B` on workstation B; record each `id`.
 6. Each production configuration, copied from its staging role with only `api_base`, `root` and `secret_file` changed (everything else kept: `sif_root`, `sif_pull` false, `cosign_path`, `install_prefix`, `self_update`, `availability` with the shared reservation directory, `gpu` on the GPU role):
 
    ```bash
@@ -263,23 +305,28 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    /usr/bin/python3 -I -S "$SCRATCH_X/install/bin/boot.py" doctor --config "$SCRATCH_X/prod-gpu/config.json"
    ```
 
-9. Start them:
+9. Start them.
+   On workstation A, only the GPU role for now (its CPU role starts in section 6, after the floor job is claimed on B):
+
+   ```bash
+   systemctl --user enable --now nemar-runner-prod-gpu.service
+   ```
+
+   On workstation B, both roles, with `gpu0` present:
 
    ```bash
    systemctl --user enable --now nemar-runner-prod-cpu.service nemar-runner-prod-gpu.service
-   systemctl --user show nemar-runner-prod-cpu.service nemar-runner-prod-gpu.service -p Nice -p IOSchedulingClass -p ActiveState
    ```
 
-   Both `active`, `Nice=19`, `IOSchedulingClass=3`.
+   For each started unit, `systemctl --user show <unit> -p Nice -p IOSchedulingClass -p ActiveState` prints `ActiveState=active`, `Nice=19` and `IOSchedulingClass=3`.
    Workstation B's GPU runner logs `claim_skipped` for the `gpu0` reservation and claims nothing.
-   `nemar-floor` may be claimed by either CPU runner; to keep it on workstation B as the owner ruled, start workstation A's `nemar-runner-prod-cpu.service` after the floor job is claimed.
 
 ## 6. Owner step 5: the canary
 
 All commands with the released command-line tool, `TEST_API_URL` unset and the owner's production configuration.
-Checked against `bun run src/index.ts admin compute pipeline run --help` on `dev` at `b1622db8` (options `--dataset`, `--executor`, `--input`, `--rerun`, `--dry-run`, `--json`); re-check on the released head.
+The options used here were checked against `bun run src/index.ts admin compute pipeline run --help` (and the help of `jobs record`, `derivatives sync`, `derivatives list` and `derivatives promote`) on `dev` at `b1622db8`; re-check them on the released head.
 
-1. Dry run, no refusal (`compute_enabled` and `runners_enabled` true; a `zarr_source_mismatch`, `zarr_source_unverifiable` or other refusal is reported with its word and stops the sequence):
+1. Dry run, no refusal, and `config.runners_enabled` true (a `zarr_source_mismatch`, `zarr_source_unverifiable` or other refusal is reported with its word and stops the sequence):
 
    ```bash
    env -u TEST_API_URL nemar admin compute pipeline run nemar-floor --dataset nm000132@1.1.1 --executor runner --input zarr --dry-run --json
@@ -297,8 +344,14 @@ Checked against `bun run src/index.ts admin compute pipeline run --help` on `dev
    env -u TEST_API_URL nemar admin compute jobs record <job> --json
    ```
 
-   Then the record shows `executor` `runner`, `accounting` `none`, `charged_milli` 0 and `image_digest` `sha256:$IMAGE_HEX`.
-4. The same three commands for `nemar-ica` (deadline 840 minutes; SZ's measurement puts it near nine hours on workstation A's GPU):
+   Then the record shows `executor` `runner`, `accounting` `none`, `charged_milli` 0, `image_digest` `sha256:$IMAGE_HEX`, and `ledger` empty.
+4. Once the record shows the floor job claimed by `prod_b_cpu`, start workstation A's CPU role, on workstation A:
+
+   ```bash
+   systemctl --user enable --now nemar-runner-prod-cpu.service
+   ```
+
+5. The same dry run, dispatch and record checks for `nemar-ica` (deadline 840 minutes; SZ's measurement puts it near nine hours on workstation A's GPU):
 
    ```bash
    env -u TEST_API_URL nemar admin compute pipeline run nemar-ica --dataset nm000132@1.1.1 --executor runner --input zarr --dry-run --json
@@ -306,15 +359,15 @@ Checked against `bun run src/index.ts admin compute pipeline run --help` on `dev
    env -u TEST_API_URL nemar admin compute jobs record <job> --json
    ```
 
-5. The derivative store: a 240-recording product is thousands of objects and one pass copies at most 150, so repeat the pass until both rows are `stored`:
+6. The derivative store: a 240-recording product is thousands of objects and one pass copies at most 150, so repeat the pass until both rows are `stored`:
 
    ```bash
    env -u TEST_API_URL nemar admin compute derivatives sync --max-objects 150 --json
    env -u TEST_API_URL nemar admin compute derivatives list --dataset nm000132 --json
    ```
 
-   A row `failed` after five passes means a copy the token cannot make; it is not retried, and it stops the sequence.
-6. Optional: `env -u TEST_API_URL nemar admin compute derivatives promote <key>` raises a row to `catalog`.
+   A row ends `failed` after five failed passes in a row (a copy the token cannot make); it is not retried, and it stops the sequence.
+7. Optional: `env -u TEST_API_URL nemar admin compute derivatives promote <key>` raises a row to `catalog`.
    `published` is the owner's alone and mints nothing by itself.
 
 A job dispatched while the workstations are busy waits `created` until one is idle: that is expected, not a stop.
@@ -326,10 +379,18 @@ The canary passes when both jobs are `finished`, no job ended `runner_lost`, the
 Stop the sequence on any `runner_lost`, any ledger row for a runner job, or any refusal the dataset does not explain.
 Recovery, in order:
 
-1. On both workstations: `systemctl --user stop nemar-runner-prod-cpu.service nemar-runner-prod-gpu.service`.
+1. On both workstations:
+
+   ```bash
+   systemctl --user disable --now nemar-runner-prod-cpu.service nemar-runner-prod-gpu.service
+   rm -f "$SCRATCH_X/prod-cpu/secret" "$SCRATCH_X/prod-gpu/secret"
+   ```
+
 2. Revoke the four production registrations: `env -u TEST_API_URL nemar admin compute runners revoke <id>` for each.
-3. Revert the switch change through a release (merged normally), or, if the switches were set as secrets, `bunx cfman wrangler --account sccn secret delete COMPUTE_RUNNERS_ENABLED -c backend/wrangler-sccn.toml` and the same for `COMPUTE_ENABLED`.
-4. With a cap stored in step 3, the policy recovery of ADR 0118 (a version written without the key, by the Worker's own `policy set`).
+3. Revert the switch change through a release: a reviewed pull request that edits the test again, merged normally.
+4. Only when the Worker is rolled back below a release that reads the `runners` policy key while a cap from step 3 is stored:
+   the recovery of ADR 0118's P2 amendment (2026-11-10, #2121, item 7), a policy version written without the key by that Worker's own `policy set`.
+   Any other rollback needs no policy change.
 
 After the canary, in either case: remove `gpu0` from workstation B's reservation directory, and start the staging role units again if wanted (workstation B's staging GPU unit stays stopped and disabled by the owner's ruling).
 
@@ -344,7 +405,8 @@ For the people who share the two workstations, in plain words:
   enough free memory, and on workstation A a low load.
   They never stop or slow a job someone has already started; a running NEMAR job finishes or is cancelled.
 - To stop both runners on a workstation from taking new work, create a file named `pause` in that workstation's runner reservation directory (`touch`); to keep the GPU runner off the GPU only, create `gpu0`.
-  Remove the file when done. During the canary, workstation B's GPU stays reserved this way, for the people who use it.
+  Remove the file when done.
+  During the canary, workstation B's GPU stays reserved this way, for the people who use it.
 - Workstation A also runs NEMAR's Zarr conversion; the runners there keep 16 GiB of memory and half the CPUs free for it and for people.
 - Questions go to the owner.
   The gated runner runbook's etiquette section (W2) has the longer version.
