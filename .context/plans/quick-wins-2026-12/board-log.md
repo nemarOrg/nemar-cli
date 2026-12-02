@@ -34,6 +34,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:29-08:00 | Owner 2026-12-02 (second decision): #2142 is fixed by fork guards plus an automated maintainer mirror (workflow_dispatch, reviewed SHA, contrib/ branch, same-repo PR); the label-gated pull_request_target design is rejected for main-scope cache poisoning | owner |  |
 | 2026-12-02T13:50-08:00 | Owner: the fork mirror uses a dedicated fine-grained MIRROR_PR_TOKEN in a fork-mirror environment, not the nemarAdmin GH_TOKEN | owner |  |
 | 2026-12-02T13:51-08:00 | Owner 2026-12-02: the manager may drive the fine-grained token setup; complete the Infisical migration (epic #885 phases 2-5) as part of this round | owner |  |
+| 2026-12-02T13:59-08:00 | Owner: Infisical finish plan approved; read-only steps (S0, S1, G0, H1) start next; Q-A: restore live callback values into prod/shared first; G4: the manager drives the browser to create the nemar-ci-mirror App, the owner generates and stores its private key | owner |  |
 
 ## Log
 
@@ -79,3 +80,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T12:56-08:00 | Merged 9: #2611 #2613 #2614 #2619 #2620 #2621 #2623 #2625 #2626; closed 9 issues on dev. #2606 conflicts (openapi): sent back |
 | 2026-12-02T12:58-08:00 | Manager error: ran a local git merge inside qw-d22 (worker's worktree) while diagnosing; reset to the pushed head 8c3cd711 at once; nothing pushed |
 | 2026-12-02T13:50-08:00 | Merged #2606 #2612 #2627 #2629; closed #1744 #1479 #633 #1548 #1427 #1318. #2631 security fix round sent; filed #2632 (.deb verification) |
+| 2026-12-02T14:03-08:00 | Follow-up idea: auto-close the original fork PR when its mirror merges (manual for now, per ADR 0149) |

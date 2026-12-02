@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Create the nemar-ci-mirror GitHub App</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}button{font-size:1rem;padding:.6rem 1.2rem}pre{background:#f4f4f4;padding:1rem;overflow:auto}</style></head>
+<body>
+<h1>Create the nemar-ci-mirror GitHub App</h1>
+<p>This page posts a GitHub App manifest to nemarOrg. GitHub shows you the settings and you confirm with its own Create button. Nothing here holds a secret.</p>
+<pre id="m"></pre>
+<form id="f" action="https://github.com/organizations/nemarOrg/settings/apps/new" method="post">
+  <input type="hidden" name="manifest" id="manifest">
+  <button type="submit">Review on GitHub</button>
+</form>
+<p>After GitHub creates the App: open its settings, <b>Generate a private key</b>, then <b>Install App</b> on nemarOrg with only the <code>nemar-cli</code> repository. Ignore the <code>code</code> GitHub appends to the redirect URL; it is not needed and expires within an hour.</p>
+<script>
+const manifest = {
+  name: "nemar-ci-mirror",
+  url: "https://github.com/nemarOrg/nemar-cli",
+  description: "Mirrors a reviewed fork pull request commit to a same-repository branch so CI runs with secrets (ADR 0149).",
+  public: false,
+  hook_attributes: { url: "https://github.com/nemarOrg/nemar-cli", active: false },
+  redirect_url: "https://github.com/nemarOrg/nemar-cli",
+  default_permissions: { contents: "write", pull_requests: "write", workflows: "write" },
+  default_events: []
+};
+document.getElementById("manifest").value = JSON.stringify(manifest);
+document.getElementById("m").textContent = JSON.stringify(manifest, null, 2);
+</script>
+</body></html>
