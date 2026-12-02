@@ -56,9 +56,7 @@ async function redirectKey(path: string): Promise<string> {
 
 describe("the path is decoded once (#2150)", () => {
   test("%2525 is the two characters %25, not a bare %", async () => {
-    expect(await redirectKey(`/${ID}/zarr/store.zarr/a%2525b`)).toBe(
-      `${ID}/zarr/store.zarr/a%25b`,
-    );
+    expect(await redirectKey(`/${ID}/zarr/store.zarr/a%2525b`)).toBe(`${ID}/zarr/store.zarr/a%25b`);
   });
 
   test("%25 is one literal %", async () => {
