@@ -549,6 +549,116 @@ describe("a failed login exits non-zero (#1257 item 23)", () => {
   });
 });
 
+describe("--debug records a failing step outside the upload flow (#1259)", () => {
+  // `printStepFailure` only feeds the log from the dataset-upload flow. These commands fail
+  // through a bare `spinner.fail(...)`, which left the bundle at `Failing step: (none recorded)`.
+  // Each family below is a different call site: a command in the auth, dataset and admin groups.
+  // The stand-in answers every request with a 500 so the failure is the command's own.
+  function makeFailingServer() {
+    return Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(JSON.stringify({ error: "stand-in failure" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+  }
+
+  async function failingStepOf(args: string[]): Promise<{ result: RunResult; log: string }> {
+    const configDir = makeConfigDir();
+    const server = makeFailingServer();
+    try {
+      writeConfig(configDir, {
+        activeAccount: "alice",
+        accounts: {
+          alice: {
+            apiKey: "sk-fake-failing-step-key-0000000000",
+            apiUrl: `http://localhost:${server.port}`,
+            username: "alice",
+            role: "admin",
+          },
+        },
+      });
+      const result = await runCli(
+        ["--debug", ...args],
+        configDir,
+        `http://localhost:${server.port}`,
+      );
+      const logsDir = join(configDir, "logs");
+      const logFiles = readdirSync(logsDir);
+      expect(logFiles.length).toBe(1);
+      return { result, log: readFileSync(join(logsDir, logFiles[0]), "utf8") };
+    } finally {
+      server.stop(true);
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }
+
+  test("auth family: a profile fetch that fails names its step", async () => {
+    const { result, log } = await failingStepOf(["auth", "profile"]);
+    expect(result.exitCode).toBe(1);
+    expect(log).toMatch(/Failing step: Could not fetch your profile: .+/);
+    expect(log).not.toContain("(none recorded)");
+  });
+
+  test("dataset family: a dataset list that fails names its step", async () => {
+    const { result, log } = await failingStepOf(["dataset", "list"]);
+    expect(result.exitCode).toBe(1);
+    expect(log).toContain("Failing step: Failed to fetch datasets");
+  });
+
+  test("admin family: a users listing that fails names its step", async () => {
+    // A plain `admin users` listing keeps exit code 0 on failure (admin.ts), so only the step is asserted.
+    const { log } = await failingStepOf(["admin", "users"]);
+    expect(log).toMatch(/Failing step: .*(stand-in failure|Failed to fetch users)/);
+    expect(log).not.toContain("(none recorded)");
+  });
+
+  test("a label that carries a secret is scrubbed before it reaches the log", async () => {
+    const configDir = makeConfigDir();
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(
+          JSON.stringify({
+            error: "denied for dev.person@example.org with Bearer abcdef0123456789",
+          }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    try {
+      writeConfig(configDir, {
+        activeAccount: "alice",
+        accounts: {
+          alice: {
+            apiKey: "sk-fake-failing-step-key-0000000000",
+            apiUrl: `http://localhost:${server.port}`,
+            username: "alice",
+          },
+        },
+      });
+      const result = await runCli(
+        ["--debug", "auth", "profile"],
+        configDir,
+        `http://localhost:${server.port}`,
+      );
+      expect(result.exitCode).toBe(1);
+      const logsDir = join(configDir, "logs");
+      const log = readFileSync(join(logsDir, readdirSync(logsDir)[0]), "utf8");
+      const step = log.split("\n").find((l) => l.startsWith("Failing step:")) ?? "";
+      expect(step).toContain("Could not fetch your profile");
+      expect(step).not.toContain("dev.person@example.org");
+      expect(step).not.toContain("abcdef0123456789");
+    } finally {
+      server.stop(true);
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("log rotation (#1256)", () => {
   test("keeps only the 10 most recent debug logs", async () => {
     const configDir = makeConfigDir();
