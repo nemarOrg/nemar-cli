@@ -150,7 +150,7 @@ describe("the passwordless suite runs after a successful dev deploy, nowhere els
 
   test("it needs a successful push run on dev and a successful deploy-dev job in it", () => {
     expect(condition).toBe(
-      "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'dev' && github.event.workflow_run.event == 'push'",
+      "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'dev' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository",
     );
     const deployed = steps.find((s) => s.name === "Did this run deploy the dev Worker?");
     expect(deployed?.run).toContain('endswith("deploy-dev")');
@@ -175,6 +175,7 @@ describe("the passwordless suite runs after a successful dev deploy, nowhere els
       "Passwordless Auth (dev) at ${{ github.event.workflow_run.head_sha }}",
     );
     expect(steps[0]?.with?.["fetch-depth"]).toBe(0);
+    expect(steps[0]?.with?.["persist-credentials"]).toBe(false);
     const script = steps.find((s) => s.name === "Did the push touch the email surface?")?.run ?? "";
     expect(script).toContain(
       "repos/$GH_REPO/actions/workflows/passwordless-auth.yml/runs?status=success&per_page=20",
