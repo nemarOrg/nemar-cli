@@ -1,5 +1,5 @@
 {
-  "_comment": "One real `git annex calckey` key per hash backend, for the 23 backends of ANNEX_DIGEST_HEX_LENGTH, same schema as annex-key-vectors.json (git-annex 10.20261113, file content: nemar annex key vector). Not yet mirrored in the central generator's repository (nemarOrg/nemar-cli#2125); to join the shared file, append these entries to both copies in one step.",
+  "_comment": "One real `git annex calckey` key per hash backend, for the 23 backends of ANNEX_DIGEST_HEX_LENGTH, same schema as annex-key-vectors.json (git-annex 10.20261113, file content: nemar annex key vector). Not yet mirrored in the central generator's repository (nemarOrg/nemar-cli#2125); to join the shared file, append these entries to both copies in one step (nemarOrg/nemar-cli#2658).",
   "vectors": [
     {
       "key": "MD5E-s23--31b38bf36c6320ce702d27290d924de0.edf",

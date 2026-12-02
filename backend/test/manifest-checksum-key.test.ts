@@ -23,6 +23,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { REQUIRE_TOOLS, toolOrFail } from "../../test/scrub/helpers/require-tools";
 import { dataRoutes } from "../src/routes/data";
 import {
   ANNEX_DIGEST_HEX_LENGTH,
@@ -166,10 +167,12 @@ describe("extractChecksumFromKey on real annex key shapes", () => {
     expect(Object.keys(ANNEX_DIGEST_HEX_LENGTH).length).toBe(23);
   });
 
-  test.skipIf(!HAS_GIT_ANNEX)(
+  // Skipped without git-annex, never passed; under NEMAR_REQUIRE_SCRUB_TOOLS=1 (every CI job that
+  // installs git-annex) it runs and FAILS on a missing git-annex instead of skipping.
+  test.skipIf(!HAS_GIT_ANNEX && !REQUIRE_TOOLS)(
     "the digest length table matches git-annex itself, for every backend, E or not",
     () => {
-      // Real git-annex. Without it this test is reported as skipped, never as passed.
+      toolOrFail("git-annex", HAS_GIT_ANNEX);
       const dir = mkdtempSync(join(tmpdir(), "annex-lengths-"));
       try {
         spawnSync("git", ["init", "-q", dir]);
@@ -248,7 +251,8 @@ describe("the shared annex key vectors", () => {
 /**
  * `fixtures/annex-backend-vectors.json`: one real `git annex calckey` key for each of the 23 backends
  * (issue #2125), so every backend's length is exercised through the parser with no git-annex installed.
- * Same schema as the shared file; not yet mirrored in the central repository.
+ * Same schema as the shared file; not yet mirrored in the central repository (the 23 entries move into
+ * both shared files in one step, nemarOrg/nemar-cli#2658).
  */
 describe("one real key per hash backend", () => {
   const backendVectors = (

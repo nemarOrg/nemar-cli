@@ -185,7 +185,7 @@ describe.skipIf(vectorsCentral === null)(
             ? `same lines but different length: authoring ${a.length}, central ${b.length}`
             : `first difference at line ${i + 1}:\n  authoring: ${JSON.stringify(a[i])}\n  central:   ${JSON.stringify(b[i])}`;
         throw new Error(
-          `annex-key-vectors.json has drifted from nemarDatasets/.github's ${VECTORS_CENTRAL_RELATIVE}.\n${detail}\n\nBoth parsers are held to these vectors, so a vector added to one side only is a key the other side has never been asked about. Change both files in one step.`,
+          `annex-key-vectors.json has drifted from nemarDatasets/.github's ${VECTORS_CENTRAL_RELATIVE}.\n${detail}\n\nBoth parsers are held to these vectors, so a vector added to one side only is a key the other side has never been asked about. nemarDatasets/.github main is the reference: copy its scripts/fixtures/annex_key_vectors.json over backend/test/fixtures/annex-key-vectors.json in a PR to dev (or revert the central change). Edit nemar-cli first, then the central repo.`,
         );
       }
       expect(local).toBe(central);
