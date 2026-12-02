@@ -89,7 +89,7 @@ describe("the maintenance refusal line", () => {
     expect(lines).toEqual([]);
   });
 
-  test("the maintenance middleware's refusal line does not hold the token either (full mode refuses the route)", async () => {
+  test("the maintenance middleware's refusal line does not hold the token (full mode refuses the route)", async () => {
     const a = app();
     const lines = await logged(async () => {
       expect((await call(a, `/webhooks/tapis/${JOB}/${TOKEN}`, "POST", "full")).status).toBe(503);
@@ -115,10 +115,10 @@ describe("the Worker mounts no per-request logger (#2634)", () => {
     expect(sources.some((f) => f.startsWith("test/helpers/"))).toBe(true);
   });
 
-  test("no source imports `hono/logger` or names `accessLogger`", () => {
+  test("no source names `hono/logger` (static, dynamic or required) or `accessLogger`", () => {
     const offenders = sources.filter((file) => {
       const text = readFileSync(join(backend, file), "utf8");
-      return /from "hono\/logger"/.test(text) || /\baccessLogger\b/.test(text);
+      return /hono\/logger/.test(text) || /\baccessLogger\b/.test(text);
     });
     expect(offenders).toEqual([]);
   });
