@@ -202,6 +202,7 @@ jobs:
               - 'backend/src/db/migrations/0015_email_preferences.sql'
               - 'backend/src/db/migrations/0017_broadcast_emails.sql'
               - 'test/auth-passwordless.test.ts'
+              - 'test/helpers/passwordless-sign-in.ts'
               - '.github/workflows/test.yml'
             # ADRs and the index that lists them. `test/adr-index.unit.test.ts`
             # exists to validate exactly these files -- gapless numbering, every
@@ -1807,25 +1808,32 @@ jobs:
           ZENODO_SANDBOX_API_KEY: ${{ secrets.ZENODO_SANDBOX_API_KEY }}
         run: bun test test/zenodo-sandbox.test.ts
 
-  # Passwordless email-code auth tests - only on PRs/pushes to main.
-  # Each run triggers real Resend API calls (even to .test addresses),
-  # so running on every dev PR exhausts the daily email quota quickly.
+  # Passwordless email-code auth tests, against the DEV Worker, on every push to
+  # dev that touches the email surface (#1318). It used to run only on pull
+  # requests into main, so in practice only on release pull requests: premises
+  # went stale across whole epics without a run, and a release PR reruns its
+  # suite on every push to dev, which spent the 5-an-hour code budget of the
+  # suite's fixed address and failed the release PR with a 429 (#1427).
   #
-  # Path-gated on the `email` filter so PRs that don't touch the
-  # passwordless or email surface (the vast majority of nemar-cli
-  # changes) skip the suite entirely. Without the filter, a backend
-  # change in any unrelated file would re-trigger this job on the dev
-  # branch and burn the daily Resend quota even though no email code
-  # was touched. The main-branch / PR-base-main gate stays in place as
-  # a second backstop.
+  # Not on pull requests into dev: the PR's own backend change is not on the dev
+  # Worker until it merges, so the run would test the old code. So the job runs
+  # on the push the merge makes, and its first step waits until the dev Worker
+  # serves the version that push's bump deploys, or a later one
+  # (auto-bump-dev.yml bumps the version and deploys it behind deploy-backend's
+  # test gate, about 20 minutes).
+  #
+  # Path-gated on the `email` filter: each run makes real Resend API calls (in
+  # test mode, to .test addresses), so a push that touches no email or
+  # passwordless code skips the suite. Only the GitHub-handle test still signs
+  # in as a fixed address, one code per run against its 5-an-hour budget.
   passwordless-auth-test:
     runs-on: ubuntu-latest
-    # p95 0.5 min (2 green runs to 2026-10-13); 10 is the floor.
-    timeout-minutes: 10
+    # Up to 45 minutes waiting for the dev deploy, then p95 0.5 min of tests.
+    timeout-minutes: 55
     needs: changes
     if: |
       needs.changes.outputs.email == 'true' &&
-      (github.ref == 'refs/heads/main' || github.base_ref == 'main')
+      github.event_name == 'push' && github.ref == 'refs/heads/dev'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -1842,6 +1850,45 @@ jobs:
 
       - name: Install dependencies
         run: bun install
+
+      # A merge into dev carries the version of the bump before it, V = B-devN;
+      # auto-bump-dev.yml then pushes B-devN+1 and deploys it. Wait until the dev
+      # Worker serves a version past V: this push's deploy, or a later push's,
+      # which carries this push's code too. Not "any version but V": while an
+      # earlier push is still deploying, the Worker serves an even older one. A
+      # push with no -devN version is not bumped; it deploys V itself. A deploy
+      # that never lands fails the job with that reason, not with test failures
+      # against the old Worker.
+      - name: Wait for the dev Worker to deploy this push
+        run: |
+          V="$(jq -r .version package.json)"
+          URL="https://nemar-api-dev.sccn-org.workers.dev/health"
+          deployed() {
+            local got="$1"
+            [ -n "$got" ] || return 1
+            if [[ "$V" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-dev([0-9]+)$ ]]; then
+              local base="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
+              if [[ "$got" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-dev([0-9]+))?$ ]]; then
+                local gbase="${BASH_REMATCH[1]}" gn="${BASH_REMATCH[3]}"
+                [ "$gbase" = "$base" ] && [ -n "$gn" ] && [ "$gn" -gt "$n" ] && return 0
+                [ "$gbase" != "$base" ] && [ "$(printf '%s\n%s\n' "$base" "$gbase" | sort -V | tail -1)" = "$gbase" ] && return 0
+              fi
+              return 1
+            fi
+            [ "$got" = "$V" ]
+          }
+          echo "This push is at $V; waiting for $URL to serve a later version"
+          GOT=""
+          for i in $(seq 1 90); do
+            GOT="$(curl -fsS --max-time 15 "$URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+            if deployed "$GOT"; then
+              echo "::notice::dev Worker serves $GOT (this push is at $V), attempt $i"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::after 45 minutes the dev Worker still serves '${GOT:-<none>}', not a version past $V: this push's deploy (auto-bump-dev.yml, deploy-backend.yml) has not landed, so the passwordless suite would test the old code"
+          exit 1
 
       - name: Run passwordless auth tests
         env:
