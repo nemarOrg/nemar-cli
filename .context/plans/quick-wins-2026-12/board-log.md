@@ -16,6 +16,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:04-08:00 | Plan pack approved with defaults (3 worker slots, 40 agents/day, 6 advisor consults); scope all triage quick wins; merge authority step PRs plus #2173/#2231 into dev; closing verified issues with receipts | owner |  |
 | 2026-12-02T11:08-08:00 | Owner raised worker slots to 6 and Agents today to 100 (2026-12-02 11:10) | owner |  |
 | 2026-12-02T11:12-08:00 | Owner 2026-12-02: the 6 claude-worker slots count implementers only; pr-review-toolkit reviewers, delta reviewers and fix rounds run outside the slots (they still spend Agents today) | owner |  |
+| 2026-12-02T11:16-08:00 | Owner: accept P2, pre-screen all remaining todo issues against origin/dev before dispatch | owner |  |
+| 2026-12-02T11:16-08:00 | Owner: keep #1585 open as the external-conversations tracker | owner |  |
+| 2026-12-02T11:16-08:00 | Lead: B3 sets 10_000 on exactly the two tests #1885 names (its own suggestion); the 3x-measured rule and the fails-on-dev test are waived for this card (starvation is not reproducible); the revert check is showing both tests have no timeout on dev | lead |  |
+| 2026-12-02T11:16-08:00 | Lead: #1548 remainder (loadVersionJson ignores endpointUrl; page-bundle s3OptionsFromEnv drops S3_ENDPOINT_URL) folds into D22, which owns the shared s3OptionsFromEnv; B2 stays Refs #1548 | lead |  |
 
 ## Log
 
@@ -30,3 +34,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:13-08:00 | B1: all three already fixed (37bd199d, 79069b56, bfdd4e35, all in main); manager verified, closed, no PR |
 | 2026-12-02T11:13-08:00 | proposal P2 opened: Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch |
 | 2026-12-02T11:13-08:00 | Dispatched B3; slots 6/6; agents today 10/100 |
+| 2026-12-02T11:19-08:00 | Reviews: #2210 delta clean; #2596, #2598, #2597 fix rounds sent; #2599 review dispatched; PS1, PS2, C1, D1 dispatched |
