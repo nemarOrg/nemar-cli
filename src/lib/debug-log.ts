@@ -69,15 +69,18 @@ export function shouldEnableDebug(argv: string[], env: NodeJS.ProcessEnv = proce
  *
  * The label can carry an error message a caller interpolated, and the log is
  * the file users attach to public issues, so it is scrubbed of terminal color
- * codes and of the secret patterns {@link redactUrl} masks before it is kept.
+ * codes and of the secret patterns {@link scrubSecretPatterns} masks (tokens,
+ * emails, home-directory paths) before it is kept.
  *
- * Cheap enough to call unconditionally; it is a no-op string assignment
- * when debug mode is off.
+ * Does nothing unless debug mode is on: the bundle is only written then.
  */
 export function recordStep(label: string): void {
+  if (!debugEnabled) return;
   const clean = scrubSecretPatterns(label.replace(ANSI_RE, ""));
-  // printStepFailure fails the spinner (recorded by the hook below) and then records
-  // its title again; one line per step is enough.
+  // Dedup compares with the LAST label only. printStepFailure fails the spinner (recorded by
+  // the hook below) and then records its title again, so the same label arrives twice in a
+  // row. Nothing is lost: "Failing step" shows only the last label, and a repeat of it leaves
+  // that line as it was; a different label in between is kept in the usual way.
   if (clean === lastStep) return;
   lastStep = clean;
   dlog(`Step: ${clean}`);
@@ -101,6 +104,12 @@ let spinnerFailRecorderInstalled = false;
  * this logs under `--debug` and leaves the log as it was, and
  * test/debug-log-cli.test.ts fails against the installed `ora`.
  * Installed only when debug mode is on, so a normal run is untouched. Idempotent.
+ *
+ * Own-property case: the assignment below puts `fail` on the prototype object itself, so it
+ * also shadows a `fail` that `ora` one day inherits from a base class. An INSTANCE that
+ * defines its own `fail` (ora does not today) would bypass the wrapper; the test in
+ * test/debug-log-cli.test.ts asserts the wrapper is what a fresh spinner's `fail` resolves
+ * to, so that change fails a test instead of silently emptying the log.
  */
 export function installSpinnerFailRecorder(): void {
   if (spinnerFailRecorderInstalled) return;
@@ -296,6 +305,18 @@ const AWS_SECRET_ASSIGN_RE =
 const PRESIGNED_PARAM_RE =
   /([?&])(X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|Signature|AWSAccessKeyId)=[^&\s"']+/gi;
 
+// Tokens by their shape, for text that names no field (a failing step's label, an error message
+// a caller interpolated): NEMAR's own API key (`nm_` + 43 base64url characters, the format of
+// `generateApiKey` in the Worker; see lib/compute/secret-scan.ts), the OIDC access and refresh
+// tokens (`nmo_at_`, `nmo_rt_`), and `sk_`/`sk-` and GitHub (`ghp_`, `gho_`, `ghs_`,
+// `github_pat_`) prefixed tokens.
+const TOKEN_SHAPE_RE =
+  /(?<![A-Za-z0-9_-])(?:nm_[A-Za-z0-9_-]{43}|nmo_(?:at|rt)_[A-Za-z0-9_-]{16,}|(?:sk|ghp|gho|ghs|github_pat)[_-][A-Za-z0-9_-]{16,})/g;
+// The account name inside a home-directory path: it is a person's login, and the log is attached
+// to public issues.
+const HOME_PATH_RE = /(\/(?:Users|home)\/)[^/\s]+/g;
+const WINDOWS_HOME_PATH_RE = /([A-Za-z]:\\Users\\)[^\\\s]+/g;
+
 /** Regex-only secret scrubbing, usable on JSON, a URL, or arbitrary text. */
 function scrubSecretPatterns(text: string): string {
   return text
@@ -303,6 +324,9 @@ function scrubSecretPatterns(text: string): string {
     .replace(AWS_ACCESS_KEY_RE, "[REDACTED_AWS_KEY]")
     .replace(AWS_SECRET_ASSIGN_RE, "$1[REDACTED]")
     .replace(PRESIGNED_PARAM_RE, "$1$2=[REDACTED]")
+    .replace(TOKEN_SHAPE_RE, "[redacted]")
+    .replace(HOME_PATH_RE, "$1[user]")
+    .replace(WINDOWS_HOME_PATH_RE, "$1[user]")
     .replace(EMAIL_RE, maskEmail);
 }
 

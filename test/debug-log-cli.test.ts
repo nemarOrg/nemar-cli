@@ -15,7 +15,15 @@
  */
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
@@ -612,7 +620,7 @@ describe("--debug records a failing step outside the upload flow (#1259)", () =>
   test("admin family: a users listing that fails names its step", async () => {
     // A plain `admin users` listing keeps exit code 0 on failure (admin.ts), so only the step is asserted.
     const { log } = await failingStepOf(["admin", "users"]);
-    expect(log).toMatch(/Failing step: .*(stand-in failure|Failed to fetch users)/);
+    expect(log).toContain("Failing step: stand-in failure\n");
     expect(log).not.toContain("(none recorded)");
   });
 
@@ -656,6 +664,127 @@ describe("--debug records a failing step outside the upload flow (#1259)", () =>
       server.stop(true);
       rmSync(configDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("failing-step hook on ora (#1259)", () => {
+  const DEBUG_LOG_MODULE = JSON.stringify(join(REPO_ROOT, "src/lib/debug-log"));
+  const CLI_OUTPUT_MODULE = JSON.stringify(join(REPO_ROOT, "src/lib/cli-output"));
+
+  /** Runs `body` in a fresh Bun process (the hook is process-wide state on ora's prototype). */
+  async function runScript(body: string, debug = true): Promise<RunResult & { logs: string[] }> {
+    const configDir = makeConfigDir();
+    const script = `
+      const dbg = await import(${DEBUG_LOG_MODULE});
+      const out = await import(${CLI_OUTPUT_MODULE});
+      const { default: ora } = await import("ora");
+      ${debug ? "dbg.enableDebug();" : ""}
+      ${body}
+    `;
+    try {
+      const proc = spawn({
+        cmd: ["bun", "-e", script],
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          NEMAR_CONFIG_DIR: configDir,
+          TEST_API_URL: UNREACHABLE,
+          NEMAR_NO_UPDATE_CHECK: "1",
+          NO_COLOR: "1",
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stdout = await new Response(proc.stdout).text();
+      const stderr = await new Response(proc.stderr).text();
+      const exitCode = await proc.exited;
+      const logsDir = join(configDir, "logs");
+      const logs = existsSync(logsDir)
+        ? readdirSync(logsDir).map((f) => readFileSync(join(logsDir, f), "utf8"))
+        : [];
+      return { stdout, stderr, exitCode, logs };
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  }
+
+  const stepLines = (stderr: string) =>
+    stderr.split("\n").filter((l) => l.startsWith("[debug] Step:"));
+
+  test("a label with a home path and API keys is scrubbed in the log", async () => {
+    const result = await runScript(
+      `
+      ora({ isSilent: true }).fail(
+        "cannot read /Users/jdoe/data/x and /home/jdoe/y and C:\\\\Users\\\\jdoe\\\\z with nm_" + "A".repeat(43) +
+          " ghp_" + "b".repeat(30) + " sk-live-" + "c".repeat(20) + " nmo_at_" + "d".repeat(20),
+      );
+      dbg.writeDebugLogSync(["x"], 1);
+      `,
+    );
+    expect(result.exitCode).toBe(0);
+    const step = result.logs[0].split("\n").find((l) => l.startsWith("Failing step:")) ?? "";
+    expect(step).toContain("/Users/[user]/data/x");
+    expect(step).toContain("/home/[user]/y");
+    expect(step).toContain("C:\\Users\\[user]\\z");
+    expect(step).not.toContain("jdoe");
+    expect(step).not.toMatch(/nm_A|ghp_b|sk-live|nmo_at_d/);
+    expect(step).toContain("[redacted]");
+  });
+
+  test("after enableDebug(), a fresh spinner's fail is the wrapper (fails if the patch stops applying)", async () => {
+    const result = await runScript(
+      "console.log(JSON.stringify(Object.getPrototypeOf(ora({ isSilent: true })).fail.name));",
+    );
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toBe("recordingFail");
+  });
+
+  test("a run without --debug leaves ora's prototype fail untouched and records nothing", async () => {
+    const result = await runScript(
+      `
+      const before = Object.getPrototypeOf(ora({ isSilent: true })).fail;
+      ora({ isSilent: true }).fail("quiet failure");
+      dbg.recordStep("direct");
+      console.log(JSON.stringify({ name: before.name, same: before === Object.getPrototypeOf(ora({ isSilent: true })).fail }));
+      console.log(JSON.stringify(dbg.writeDebugLogSync([], 1)));
+      `,
+      false,
+    );
+    expect(result.exitCode).toBe(0);
+    const [first, second] = result.stdout.trim().split("\n");
+    expect(JSON.parse(first)).toEqual({ name: "fail", same: true });
+    expect(second).toBe("null");
+    expect(result.stderr).not.toContain("Step:");
+    expect(result.logs).toEqual([]);
+  });
+
+  test("enableDebug() twice, then one spinner.fail, records exactly one step line", async () => {
+    const result = await runScript(`dbg.enableDebug(); ora({ isSilent: true }).fail("only once");`);
+    expect(result.exitCode).toBe(0);
+    expect(stepLines(result.stderr)).toEqual(["[debug] Step: only once"]);
+  });
+
+  test("printStepFailure records exactly one step line", async () => {
+    const result = await runScript(
+      `out.printStepFailure(ora({ isSilent: true }), "Failed to do it", new Error("because"));`,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(stepLines(result.stderr)).toEqual(["[debug] Step: Failed to do it"]);
+  });
+
+  test("a color-coded label is stored without the escape codes", async () => {
+    const result = await runScript(
+      `
+      ora({ isSilent: true }).fail("\u001b[31mboom\u001b[39m happened");
+      dbg.writeDebugLogSync(["x"], 1);
+      `,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(stepLines(result.stderr)).toEqual(["[debug] Step: boom happened"]);
+    expect(result.logs.length).toBe(1);
+    expect(result.logs[0]).toContain("Failing step: boom happened\n");
+    expect(result.logs[0]).not.toContain("\u001b");
   });
 });
 
