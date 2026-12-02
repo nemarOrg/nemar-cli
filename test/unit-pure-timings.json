@@ -211,6 +211,7 @@
     "backend/test/dataset-create-test-kind.test.ts": 227,
     "backend/test/dataset-detail-contract.test.ts": 308,
     "backend/test/dataset-id-partition.test.ts": 4375,
+    "backend/test/dataset-name-trim.test.ts": 846,
     "backend/test/dataset-versions-source-version.test.ts": 216,
     "backend/test/datasets-column-budget.test.ts": 172,
     "backend/test/decision-card-migration.test.ts": 515,
