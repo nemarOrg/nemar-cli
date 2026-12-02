@@ -903,6 +903,7 @@
     "test/partial-download-annex.unit.test.ts": 3323,
     "test/partial-download.unit.test.ts": 31,
     "test/participants-tsv.unit.test.ts": 11,
+    "test/passwordless-auth-ci.unit.test.ts": 38,
     "test/plugin-manifest-contract.unit.test.ts": 187,
     "test/plugin-manifest-vectors.unit.test.ts": 85,
     "test/poll-ci-validation.test.ts": 162,
