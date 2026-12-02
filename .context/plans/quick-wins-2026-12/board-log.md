@@ -19,3 +19,4 @@ The manager reads the newest rows through `status`, never the whole file.
 
 | Time | Event |
 |---|---|
+| 2026-12-02T11:05-08:00 | Tick 1: reconcile clean (nothing in flight); dispatched A1, A2, A3 (verify-and-close) on Sonnet; agents today 3/40 |

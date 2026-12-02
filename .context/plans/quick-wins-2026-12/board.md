@@ -16,11 +16,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Plan | /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/quick-wins-loop/.context/plans/quick-wins-2026-12/plan.md |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | dev |
-| Manager id | - |
-| State | paused |
+| Manager id | mba-claude-opus |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-02T11:05-08:00 |
+| Next tick | 2026-12-02T11:35-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,9 +60,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #2136, #1166) | - | worker | - | - | todo | - | - |  | - | 1h | - |
-| A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | - | todo | - | - |  | - | 1h | - |
-| A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #2136, #1166) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
+| A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
+| A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
 | A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | todo | - | - |  | - | 4h | - |
@@ -163,3 +163,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
+| impl-A1 | implementer | claude-worker | Sonnet xhigh | A1 | 2026-12-02 11:08 | running |
+| impl-A2 | implementer | claude-worker | Sonnet xhigh | A2 | 2026-12-02 11:08 | running |
+| impl-A3 | implementer | claude-worker | Sonnet xhigh | A3 | 2026-12-02 11:08 | running |
