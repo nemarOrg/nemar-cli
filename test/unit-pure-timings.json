@@ -709,6 +709,7 @@
     "test/catalog-sync-from-enrichment.unit.test.ts": 2,
     "test/changelog-format.unit.test.ts": 4,
     "test/channel-montage.unit.test.ts": 4,
+    "test/check-summary-drift-corrupt.unit.test.ts": 407,
     "test/chunked-key-availability.unit.test.ts": 11,
     "test/ci-tier-routing.unit.test.ts": 127,
     "test/citation-counts-manifest-bounds.unit.test.ts": 33,
