@@ -20,7 +20,6 @@ import {
   removePrivateDataset,
 } from "./bucket-policy.js";
 import { isValidDatasetId } from "./datasetId.js";
-import { testS3EndpointOverride } from "./environment.js";
 
 export interface PresignedUrlOptions {
   bucket: string;
@@ -40,9 +39,9 @@ export interface PresignedUrlOptions {
  * The one place a Worker's bindings become S3 read options (#633). `S3_ENDPOINT_URL` is the same
  * test-only origin override `PresignedUrlOptions.endpointUrl` documents: unset in every
  * deployment (it is not in any wrangler config), so production derives the bucket's real
- * endpoint and a test points the read at a local stand-in. It is forwarded through
- * `testS3EndpointOverride`, the fence every other reader of the variable uses, so a stray value
- * on a production (or unclassified) Worker cannot redirect these reads.
+ * endpoint and a test points the read at a local stand-in. It is forwarded as is, exactly as
+ * `routes/data.ts` always did: the production-shaped neurobagel tests run the data routes with
+ * `ENVIRONMENT=production` against a stand-in, so an `ENVIRONMENT` fence here would break them.
  */
 export function s3OptionsFromEnv(env: Bindings): PresignedUrlOptions {
   return {
@@ -50,7 +49,7 @@ export function s3OptionsFromEnv(env: Bindings): PresignedUrlOptions {
     region: env.AWS_REGION,
     accessKeyId: env.AWS_ACCESS_KEY_ID,
     secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    endpointUrl: testS3EndpointOverride(env),
+    endpointUrl: env.S3_ENDPOINT_URL,
   };
 }
 

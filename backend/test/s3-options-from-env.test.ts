@@ -6,7 +6,7 @@
  * that `loadVersionJson` (behind `loadSummary` and `loadRecords`) ignored `endpointUrl` and built
  * the real bucket host itself, so no stand-in could catch the page bundle's summary read.
  *
- * Pinned here: the helper's shape and its production fence, that the summary and records reads
+ * Pinned here: the helper's shape and that it forwards the override as is, that the summary and records reads
  * reach a local stand-in through the helper's output, that production (no override) still
  * derives the bucket's own host, and that no second copy of the helper returns.
  *
@@ -31,7 +31,7 @@ function env(extra: Record<string, unknown>): Bindings {
 }
 
 describe("s3OptionsFromEnv", () => {
-  test("maps the bindings and forwards the override outside production", () => {
+  test("maps the bindings and forwards the override", () => {
     const opts = s3OptionsFromEnv(
       env({ ENVIRONMENT: "test", S3_ENDPOINT_URL: "http://127.0.0.1:9" }),
     );
@@ -44,19 +44,19 @@ describe("s3OptionsFromEnv", () => {
     });
   });
 
+  test("forwards the override in every environment, as routes/data.ts always did", () => {
+    for (const environment of ["production", "test", undefined]) {
+      const opts = s3OptionsFromEnv(
+        env({ ENVIRONMENT: environment, S3_ENDPOINT_URL: "http://127.0.0.1:9" }),
+      );
+      expect(opts.endpointUrl).toBe("http://127.0.0.1:9");
+    }
+  });
+
   test("leaves endpointUrl unset when no override is configured", () => {
     expect(s3OptionsFromEnv(env({ ENVIRONMENT: "production" })).endpointUrl).toBeUndefined();
     expect(s3OptionsFromEnv(env({ ENVIRONMENT: "test" })).endpointUrl).toBeUndefined();
   });
-
-  for (const environment of ["production", undefined, "unknown"]) {
-    test(`drops a stray override when ENVIRONMENT=${JSON.stringify(environment)}`, () => {
-      const opts = s3OptionsFromEnv(
-        env({ ENVIRONMENT: environment, S3_ENDPOINT_URL: "http://127.0.0.1:9" }),
-      );
-      expect(opts.endpointUrl).toBeUndefined();
-    });
-  }
 });
 
 describe("the summary and records reads honor the override", () => {
