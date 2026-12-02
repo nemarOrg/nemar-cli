@@ -2056,7 +2056,18 @@ async function qaHandler(
     // is already the BIDS name. No Content-Disposition override needed
     // here — that fix in #513 only applies to annex-keyed dataset files
     // where the S3 key is content-addressed (`SHA256E-...`).
-    const url = await generatePresignedGetUrl(s3, resolved.key, 3600);
+    let url: string;
+    try {
+      url = await generatePresignedGetUrl(s3, resolved.key, 3600);
+    } catch (err) {
+      // A mirrored object whose real key cannot be presigned (a literal `#` or `?`, or a bare `%`,
+      // #1530) is unreachable through this route: answer as the resolve branch does, not a 500.
+      console.error(
+        `[data] QA presign refused dataset=${datasetId} key=${resolved.key}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return notFound("QA path not found");
+    }
     return new Response(null, {
       status: 302,
       headers: {

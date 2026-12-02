@@ -394,7 +394,7 @@ export async function listObjectsWithDelimiter(
   prefix: string,
   maxKeys = 1000,
 ): Promise<S3ListResult> {
-  const { bucket, region } = options;
+  const { bucket, region, endpointUrl } = options;
   const aws = createS3Client(options);
 
   const params = new URLSearchParams({
@@ -403,7 +403,12 @@ export async function listObjectsWithDelimiter(
     delimiter: "/",
     "max-keys": String(maxKeys),
   });
-  const url = `https://${bucket}.s3.${region}.amazonaws.com/?${params.toString()}`;
+  // `endpointUrl` is unset in every deployment; it lets a test list against a local server.
+  const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
+    /\/+$/,
+    "",
+  );
+  const url = `${origin}/?${params.toString()}`;
   const signed = await aws.sign(url, { method: "GET" });
   const res = await fetch(signed);
   if (!res.ok) {
