@@ -420,9 +420,3 @@ And issue #1616 became the acquisition-date warning (ADR 0090), not admin triage
 The converter's partial-frame opt-in writes a fifth technical flag when it reads a BrainVision file that ends in a partial frame and declares no positive `DataPoints` count: `brainvision_dropped_bytes`, the number of bytes dropped. The count in the Allowed bullet above is five, not four: `channel_labels_deduplicated`, `brainvision_header_recovered`, `eeglab_fdt_recovered`, `edf_tolerant_read` and `brainvision_dropped_bytes`.
 
 The verdict stands. None of the five is in `KNOWN_BENIGN`, so a store that carries one refuses until `--allow-member` names it. Whether to add them to the list is still the maintainer's decision; adding them would change the verdict and would need a superseding ADR.
-
-## Amendment 2026-12-02 (#1838): the five flags are one exported list
-
-The converter writes five technical flags, not the four the Allowed bullet counts: the 2026-10-18 amendment added `brainvision_dropped_bytes`, and this one records that the code and the documents now agree on it.
-`CONVERTER_TECHNICAL_FLAGS` in `scripts/scrub/s3/zarr-json.ts` is the one list of the five (`channel_labels_deduplicated`, `brainvision_header_recovered`, `eeglab_fdt_recovered`, `edf_tolerant_read` and `brainvision_dropped_bytes`), and `test/scrub/s3/zarr-json.test.ts` fails if the scrub runbook or this ADR stops naming one of them.
-The decision text above is unchanged: none of the five is in `KNOWN_BENIGN`, and a store that carries one refuses until `--allow-member` names it.

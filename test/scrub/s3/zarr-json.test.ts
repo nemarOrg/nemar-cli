@@ -12,7 +12,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CONVERTER_TECHNICAL_FLAGS,
+  ADR_0085_TECHNICAL_FLAGS,
   EDF_MIRROR_MEMBERS,
   KNOWN_BENIGN,
   ZarrJsonError,
@@ -460,9 +460,7 @@ describe("unknownRecordingMembers: what recording metadata may hold (I10)", () =
     // partial-frame opt-in (ADR 0085, amendment of 2026-10-18, #1838). None is in KNOWN_BENIGN, so
     // a store that carries one refuses until --allow-member names it; the operator's set holds
     // canonical names.
-    expect(CONVERTER_TECHNICAL_FLAGS).toHaveLength(5);
-    expect(CONVERTER_TECHNICAL_FLAGS).toContain("brainvision_dropped_bytes");
-    for (const flag of CONVERTER_TECHNICAL_FLAGS) {
+    for (const flag of ADR_0085_TECHNICAL_FLAGS) {
       const meta = doc({ startdate: "01.01.90", [flag]: 1 });
       expect(KNOWN_BENIGN.has(canonical(flag))).toBe(false);
       expect(unknownRecordingMembers(meta, new Set())).toEqual([flag]);
@@ -470,14 +468,24 @@ describe("unknownRecordingMembers: what recording metadata may hold (I10)", () =
     }
   });
 
-  test("the scrub runbook and ADR 0085 name every converter technical flag", async () => {
+  test("a companion member of a technical flag is refused too", () => {
+    // edf_tolerant_read_reason is written beside edf_tolerant_read and is in no list: the scrub
+    // fails closed on it until the operator names it.
+    const meta = doc({ startdate: "01.01.90", edf_tolerant_read_reason: "late_timekeeping_onset" });
+    expect(unknownRecordingMembers(meta, new Set())).toEqual(["edf_tolerant_read_reason"]);
+    expect(unknownRecordingMembers(meta, new Set([canonical("edf_tolerant_read_reason")]))).toEqual(
+      [],
+    );
+  });
+
+  test("the scrub runbook and ADR 0085 name every technical flag ADR 0085 names", async () => {
     const root = join(import.meta.dir, "..", "..", "..");
     const runbook = await Bun.file(join(root, ".context", "scrub-runbook.md")).text();
     const adrDir = join(root, ".context", "decisions");
     const adrFile = readdirSync(adrDir).find((f) => f.startsWith("0085-"));
     expect(adrFile).toBeDefined();
     const adr = await Bun.file(join(adrDir, adrFile as string)).text();
-    for (const flag of CONVERTER_TECHNICAL_FLAGS) {
+    for (const flag of ADR_0085_TECHNICAL_FLAGS) {
       expect(runbook).toContain(`\`${flag}\``);
       expect(adr).toContain(`\`${flag}\``);
     }
