@@ -30,6 +30,7 @@ import {
   MODALITY_FILTER_EXAMPLES,
   MODALITY_VOCABULARY_NOTE,
 } from "../shared/modality-filter";
+import { BIDS_DATATYPES } from "../src/lib/import-openneuro";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -577,6 +578,10 @@ describe("--modality (#1711)", () => {
     } finally {
       server.stop();
     }
+  });
+
+  test("every declared example is a BIDS datatype, so a typo fails", () => {
+    for (const value of MODALITY_FILTER_EXAMPLES) expect(BIDS_DATATYPES).toContain(value);
   });
 
   test("the help and the note name every declared example", () => {
