@@ -254,15 +254,16 @@ function decodeJsonString(literal: string): string {
  *  cannot hide an author's name. Names and values are decoded as JSON
  *  strings (`"Jos\u00e9"` is `José`). An object is an author only when it is
  *  a direct child of the top-level `authors` object (an unkeyed object
- *  directly inside `authors`, from a doubled `{`, is looked through), its key is not a
- *  metadata field name, and it holds `orcid`, `affiliation` or
+ *  directly inside `authors`, from a doubled `{`, is looked through), its
+ *  key is not a metadata field name, and it holds `orcid`, `affiliation` or
  *  `affiliations`; it is kept with its ORCID when that ORCID is well formed.
+ *  When a name repeats, its last occurrence wins, as in JSON.parse.
  *
  *  Recovery is partial, never a mis-pair: an ORCID is only ever paired with
  *  the author object that directly holds it. When the typo moves the
  *  structure (a stray `}` closes `authors` early), the authors after it are
- *  not recovered; they still come back
- *  from dataset_description.json, only without their ORCIDs. An object that
+ *  not recovered; they still come back from dataset_description.json, only
+ *  without their ORCIDs. An object that
  *  an unclosed `authors` swallows and that itself holds an `orcid` key cannot
  *  be told from an author unless its name is a metadata field name. */
 export function recoverAuthorsFromCorruptJson(content: string): Record<string, { orcid?: string }> {
@@ -278,7 +279,8 @@ export function recoverAuthorsFromCorruptJson(content: string): Record<string, {
   const stack: Frame[] = [];
   const keep = (frame: Frame | undefined) => {
     const a = frame?.author;
-    if (!a?.recognized || authors.has(a.name)) return;
+    // A repeated name: the last occurrence wins, as JSON.parse would have it.
+    if (!a?.recognized) return;
     authors.set(a.name, a.orcid ? { orcid: a.orcid } : {});
   };
   let pendingString: string | null = null;

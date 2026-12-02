@@ -115,6 +115,14 @@ describe("recoverAuthorsFromCorruptJson (#530)", () => {
     });
   });
 
+  test("a repeated author name keeps its last occurrence, as JSON.parse does", () => {
+    const content = `{"authors": {"A": {"orcid": "0000-0001-0000-0001"}, "B": {"affiliations": []}, "A": {"orcid": "0000-0001-0000-0002"}},}`;
+    expect(recoverAuthorsFromCorruptJson(content)).toEqual({
+      A: { orcid: "0000-0001-0000-0002" },
+      B: {},
+    });
+  });
+
   test("a file cut off inside an author still yields that author", () => {
     expect(
       recoverAuthorsFromCorruptJson(`{"authors": {"A": {"orcid": "0000-0001-0000-0001"`),
