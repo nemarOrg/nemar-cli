@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 110 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 113 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -64,7 +64,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #2118 #1419; #1516 #1515 #1977 partly, commented |
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1757 #522; #1585 left open for owner |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | done | - | 2630 | r1 panel + advisor (integrity) + r2 delta clean | 2026-12-02 11:32 | 1d | merged a797bc69; #2173 closed |
-| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | claude-worker | active | A4 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | review | A4 | 2645 | r1 | 2026-12-02T15:21-08:00 | 2h | mirror #2645 of #2231 at 6f4e1b5a; review r1; judge green by the contrib branch run |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | done | - | 2210 | r1+r2 at b6d71fbc (prior); delta of refresh merge 7b8bb52d clean | 2026-12-02 11:32 | 4h | merged bcaa2673; #2209 closed |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:32 | 2h | already fixed on dev; closed #2170 #2172 #2174 |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | done | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | merged a69d0e76 |
@@ -81,8 +81,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
-| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | claude-worker | active | C3 | - |  | 2026-12-02T15:21-08:00 | 4h | implementer running |
-| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (scrub paths/tokens, debug guard, tests) |
+| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r1 | 2026-12-02T15:21-08:00 | 4h | review r1 on fd7fe044 (argv hoisting) |
+| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 95f73f1d (suggestions only; no 2nd review); merge when CI green; then comment #1259 (HTTP-trace half open) |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
@@ -109,7 +109,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
 | D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | claude-worker | active | D17 | - |  | 2026-12-02T15:29-08:00 | 4h | implementer running |
-| D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
+| D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | claude-worker | active | D16 | - |  | 2026-12-02T15:33-08:00 | 2h | implementer running |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
 | D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | done | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merged 0319bf5b |
@@ -217,9 +217,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-X1 | implementer | claude-worker | Opus xhigh | X1 | 2026-12-02 13:20 | idle |
 | impl-A4b | implementer | claude-worker | Opus xhigh | A4 | 2026-12-02 14:20 | done |
 | impl-D5b-2 | implementer | claude-worker | Sonnet xhigh | D5b | 2026-12-02 14:20 | done |
-| impl-A5 | implementer | claude-worker | Sonnet xhigh | A5 | 2026-12-02 15:05 | running |
+| impl-A5 | implementer | claude-worker | Sonnet xhigh | A5 | 2026-12-02 15:05 | done |
 | impl-B7 | implementer | claude-worker | Sonnet xhigh | B7 | 2026-12-02 15:05 | done |
-| impl-C4 | implementer | claude-worker | Opus xhigh | C4 | 2026-12-02 15:05 | running |
+| impl-C4 | implementer | claude-worker | Opus xhigh | C4 | 2026-12-02 15:05 | done |
 | impl-C5 | implementer | claude-worker | Sonnet xhigh | C5 | 2026-12-02 15:05 | done |
 | impl-D7 | implementer | claude-worker | Sonnet xhigh | D7 | 2026-12-02 15:05 | done |
 | impl-D9c | implementer | claude-worker | Sonnet xhigh | D9c | 2026-12-02 15:05 | done |
@@ -231,3 +231,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D9c | reviewer | - | Sonnet | D9c | 2026-12-02 15:50 | done |
 | adv-D7 | advisor | - | Opus | D7 | 2026-12-02 15:55 | done |
 | impl-D18 | implementer | claude-worker | Sonnet xhigh | D18 | 2026-12-02 15:56 | running |
+| rev-A5 | reviewer | - | Sonnet | A5 | 2026-12-02 16:05 | running |
+| impl-D19 | implementer | claude-worker | Sonnet xhigh | D19 | 2026-12-02 16:12 | running |
+| rev-C4 | reviewer | - | Sonnet | C4 | 2026-12-02 16:12 | running |
