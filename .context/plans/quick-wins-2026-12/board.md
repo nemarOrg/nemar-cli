@@ -99,9 +99,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
-| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (canary, ADR 0098 amendment approved, harness) |
+| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 4b7e77e0 (ADR 0098 amendment added); merge when CI green |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | claude-worker | active | D3 | - |  | 2026-12-02T15:23-08:00 | 2h | implementer running |
-| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | review r1; #1436 stays open (license token and excluded_unknown are owner decisions for CP1; errors naming params and docs are follow-ups) |
+| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | r1: measured timings only; merge when CI green |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
@@ -150,7 +150,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
 | X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | done | - | 2631 | r1 panel + Opus security fixed; r2 advisor 2 fixes verified by manager (mask, same-repo lookup) | 2026-12-02 13:20 | 1d | merged |
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
-| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r1 | 2026-12-02T15:26-08:00 | 4h | review r1 (fail-open hunt); check first CI run logs the verified-hit message, not the no-SHA256 warning |
+| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r1 | 2026-12-02T15:26-08:00 | 4h | fix round r1 (copy to tmp, no symlinks, duplicates, arch, tests); then check CI hit-path message |
 
 ## Questions
 
@@ -234,8 +234,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-A5 | reviewer | - | Sonnet | A5 | 2026-12-02 16:05 | done |
 | impl-D19 | implementer | claude-worker | Sonnet xhigh | D19 | 2026-12-02 16:12 | running |
 | rev-C4 | reviewer | - | Sonnet | C4 | 2026-12-02 16:12 | done |
-| rev-B13 | reviewer | - | Sonnet | B13 | 2026-12-02 16:20 | running |
+| rev-B13 | reviewer | - | Sonnet | B13 | 2026-12-02 16:20 | done |
 | impl-D22b | implementer | claude-worker | Sonnet xhigh | D22b | 2026-12-02 16:24 | running |
 | impl-E2 | implementer | claude-worker | Sonnet xhigh | E2 | 2026-12-02 16:24 | running |
-| rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | running |
+| rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | done |
 | impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | running |

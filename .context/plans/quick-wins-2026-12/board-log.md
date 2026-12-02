@@ -99,3 +99,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:33-08:00 | INCIDENT C4: during reproduction one real 'dataset validate --verbose' on origin/dev ran the real deno, which refreshed the BIDS validator from JSR (outside-service call, read-only package fetch, no NEMAR data). Briefs now forbid real deno/validator runs. C4 -> PR #2646, review r1. C5 r1 fixed at 95f73f1d. A5 mirror #2645 review r1. D19 dispatched. |
 | 2026-12-02T15:34-08:00 | A5 review: README env var, retry progress line, backoff test -> fix round. B13 -> PR #2647, review r1. Dispatched D22b, E2. |
 | 2026-12-02T15:34-08:00 | D11 -> PR #2648, review r1. C4 review: hoist is token-blind for option values, clusters regress; fix round sent. E8 dispatched. |
+| 2026-12-02T15:35-08:00 | D9c r1 at 4b7e77e0, D11 r1 timings only, B13 r1 hardening sent. |
