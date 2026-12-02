@@ -198,6 +198,67 @@ export type EnrichmentOutcome =
   | { ok: true; status: 200; body: EnrichmentSuccessBody | EnrichmentSkippedBody }
   | { ok: false; status: 400 | 404 | 422 | 500; body: EnrichmentErrorBody };
 
+const ORCID_VALUE = /^\d{4}-\d{4}-\d{4}-[\dX]{4}$/;
+
+/** Authors read back from a `.nemar/metadata.json` that is not valid JSON
+ *  (#530), so a manual typo (a doubled brace, a trailing comma) does not
+ *  cost the ORCIDs. A forward scan keeps a stack of the key that opened each
+ *  object and skips the inside of strings, so nested `affiliations` and
+ *  braces in a value cannot hide the author's name. An author is an object
+ *  whose nearest keyed ancestor is `authors`, so contributors and other
+ *  objects carrying an `orcid` are not taken for authors. Every author found
+ *  is kept, with its ORCID when it has a well-formed one. */
+export function recoverAuthorsFromCorruptJson(content: string): Record<string, { orcid?: string }> {
+  const authors = new Map<string, { orcid?: string }>();
+  // One frame per open object or array: the key it sits under (null when
+  // none) and, for an author object, the author's name.
+  const stack: { key: string | null; author: string | null }[] = [];
+  let pendingString: string | null = null;
+  let key: string | null = null;
+  const nearestKey = (): string | null => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const k = stack[i]?.key;
+      if (k != null) return k;
+    }
+    return null;
+  };
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    if (ch === '"') {
+      let end = i + 1;
+      let text = "";
+      for (; end < content.length && content[end] !== '"'; end++) {
+        if (content[end] === "\\") end++;
+        text += content[end] ?? "";
+      }
+      i = end;
+      if (key === "orcid" && ORCID_VALUE.test(text)) {
+        const owner = stack[stack.length - 1]?.author;
+        if (owner != null) authors.set(owner, { orcid: text });
+      }
+      pendingString = text;
+      key = null;
+    } else if (ch === ":") {
+      key = pendingString;
+      pendingString = null;
+    } else if (ch === "{" || ch === "[") {
+      const author = ch === "{" && key !== null && nearestKey() === "authors" ? key : null;
+      if (author !== null && !authors.has(author)) authors.set(author, {});
+      stack.push({ key, author });
+      key = null;
+      pendingString = null;
+    } else if (ch === "}" || ch === "]") {
+      stack.pop();
+      key = null;
+      pendingString = null;
+    } else if (ch === ",") {
+      key = null;
+      pendingString = null;
+    }
+  }
+  return Object.fromEntries(authors);
+}
+
 /** Pipeline stages whose metadata is considered "cached" enough to short-circuit
  *  on unchanged sources. `"seeded"` is intentionally excluded — a seeded-only
  *  record hasn't had its LLM passes yet, so a re-trigger should run them. */
@@ -528,24 +589,17 @@ export async function enrichDataset(
         console.error(
           `[llm-enrich] Existing metadata for ${datasetId} has invalid JSON: ${errorMessage(parseErr)}`,
         );
-        // Attempt to recover author ORCIDs from corrupt JSON via regex.
-        // The ORCID data is too valuable to silently discard when manual
-        // edits introduce typos (e.g. double braces).
+        // Recover the authors and their ORCIDs from the corrupt JSON: the
+        // ORCID data is too valuable to silently discard when manual edits
+        // introduce typos (e.g. double braces).
         try {
-          const recoveredAuthors: Record<string, { orcid?: string }> = {};
-          const orcidValues = nemarContent.matchAll(/"orcid":\s*"(\d{4}-\d{4}-\d{4}-[\dX]{4})"/g);
-          for (const match of orcidValues) {
-            const before = nemarContent.slice(0, match.index);
-            const nameMatch = before.match(/"([^"]+)":\s*\{[^{}]*$/);
-            if (nameMatch) {
-              recoveredAuthors[nameMatch[1]] = { orcid: match[1] };
-            }
-          }
+          const recoveredAuthors = recoverAuthorsFromCorruptJson(nemarContent);
           const recoveredCount = Object.keys(recoveredAuthors).length;
           if (recoveredCount > 0) {
             existingMetadata = { version: "2.0", authors: recoveredAuthors };
+            const withOrcid = Object.values(recoveredAuthors).filter((a) => a.orcid).length;
             console.log(
-              `[llm-enrich] Recovered ${recoveredCount} author ORCIDs from corrupt JSON for ${datasetId}`,
+              `[llm-enrich] Recovered ${recoveredCount} authors (${withOrcid} with ORCIDs) from corrupt JSON for ${datasetId}`,
             );
           } else {
             console.warn(
