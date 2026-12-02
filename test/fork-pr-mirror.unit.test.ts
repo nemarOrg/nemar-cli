@@ -213,7 +213,9 @@ describe("mirror-fork-pr.yml runs nothing from the pull request", () => {
     };
     expect(acquire?.id).toBe("token");
     expect(acquire?.env).toEqual({ MIRROR_PR_TOKEN: "${{ secrets.MIRROR_PR_TOKEN }}" });
-    expect(acquire?.run).toContain('echo "token=$MIRROR_PR_TOKEN" >> "$GITHUB_OUTPUT"');
+    expect(acquire?.run).toContain(
+      'echo "::add-mask::$MIRROR_PR_TOKEN"\necho "token=$MIRROR_PR_TOKEN" >> "$GITHUB_OUTPUT"',
+    );
     expect(acquire?.run).toMatch(
       /if \[ -z "\$\{MIRROR_PR_TOKEN:-\}" \]; then\n\s*echo "::error::MIRROR_PR_TOKEN is empty[^\n]*fork-mirror environment[^\n]*"\n\s*exit 1/,
     );
@@ -244,6 +246,16 @@ describe("npm-publish.yml waits for a mirror's pull request", () => {
     expect(tries * pause).toBeLessThanOrEqual(60);
     expect(loop?.[3]).toContain('gh pr list --head "$BRANCH" --state open');
     expect(loop?.[3]).toContain('if [ -n "$PR_NUMBER" ]; then break; fi');
+  });
+
+  test("every pull request lookup ignores a fork's pull request with the same head name", () => {
+    const lookups = version.match(/PR_NUMBER=\$\(gh pr list [^\n]*\)/g) ?? [];
+    expect(lookups.length).toBe(2);
+    for (const lookup of lookups) {
+      expect(lookup).toContain(
+        "--json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'",
+      );
+    }
   });
 
   test("the retry runs only after the first lookup found nothing, so other branches never wait", () => {

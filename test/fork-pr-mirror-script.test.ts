@@ -318,6 +318,38 @@ describe("mirror-fork-pr.yml script", () => {
     const present = run("stand-in-token");
     expect(present.code).toBe(0);
     expect(present.output).toBe("token=stand-in-token\n");
+    // Masked before it is written, so a replacement token that is not a secret stays out of logs.
+    expect(present.out).toBe("::add-mask::stand-in-token\n");
+  });
+
+  test("npm-publish's pull request lookup ignores a fork's pull request with the same head name", () => {
+    const npm = parse(readFileSync(join(ROOT, ".github/workflows/npm-publish.yml"), "utf8")) as {
+      jobs: { publish: { steps: { name?: string; run?: string }[] } };
+    };
+    const run =
+      npm.jobs.publish.steps.find((s) => s.name === "Determine version and tag")?.run ?? "";
+    const filters = [...run.matchAll(/PR_NUMBER=\$\(gh pr list [^\n]*--jq '([^']+)'/g)].map(
+      (m) => m[1],
+    );
+    expect(filters.length).toBe(2);
+    // What `gh pr list --json number,isCrossRepository` returns for a branch name that a fork
+    // pull request (number 5) shares with this repository's mirror (number 9).
+    const lookup = (filter: string, pulls: unknown[]) => {
+      const r = Bun.spawnSync(["jq", "-r", filter], {
+        stdin: new TextEncoder().encode(JSON.stringify(pulls)),
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      });
+      if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+      return r.stdout.toString().trim();
+    };
+    for (const filter of filters as string[]) {
+      const fork = { number: 5, isCrossRepository: true };
+      const mirror = { number: 9, isCrossRepository: false };
+      expect(lookup(filter, [fork, mirror])).toBe("9");
+      expect(lookup(filter, [fork])).toBe("");
+      expect(lookup(filter, [mirror])).toBe("9");
+      expect(lookup(filter, [])).toBe("");
+    }
   });
 
   test("a SHA that is not a full commit SHA refuses before any call", () => {
