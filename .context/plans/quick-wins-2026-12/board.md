@@ -82,7 +82,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r2 | 2026-12-02T15:21-08:00 | 4h | r2 MERGE; closing one suggestion (mixed cluster peel); then merge on green |
-| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 95f73f1d (suggestions only; no 2nd review); merge when CI green; then comment #1259 (HTTP-trace half open) |
+| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | done | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 23da83a4; #1259 open for the HTTP-trace half |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
@@ -126,7 +126,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
-| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | claude-worker | active | D22 | - |  | 2026-12-02T15:36-08:00 | 2h | implementer running |
+| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 |  | 2026-12-02T15:36-08:00 | 2h | pre-review commit (CI wiring); #2658 filed for the central vectors merge; then review r1 |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker | - | - | outline | - | - |  | - | - | - |

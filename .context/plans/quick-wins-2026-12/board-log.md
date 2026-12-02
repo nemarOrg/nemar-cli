@@ -109,3 +109,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:44-08:00 | D19 -> PR #2655; pre-review commit for the readme.md case regression and the rest of #1754. D18 r2 review running. D22b pre-review commit running. |
 | 2026-12-02T15:45-08:00 | B13 final 9c4d2251; E4 r1 at b38a8bea. |
 | 2026-12-02T15:46-08:00 | D7 final heads: #2642 cc3f2bd9, hotfix #2652 d5865fa6 (bulk collaborator guards; mutant 9 fail). |
+| 2026-12-02T15:47-08:00 | Merged #2643 (23da83a4). E9 -> PR #2657; filed #2658 (central vector merge, cross-repo). |
