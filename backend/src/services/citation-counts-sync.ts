@@ -17,6 +17,10 @@
 const MANIFEST_URL = "https://dashboard.nemar.org/citations/api/index.json";
 const FETCH_TIMEOUT_MS = 30_000;
 const BATCH_SIZE = 10; // D1 bound-parameter batch limit
+/** A manifest body over this many bytes is refused whole (#1573); the live one is tens of KB. */
+export const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+/** A manifest listing more datasets than this is refused whole, before any row is validated. */
+export const MAX_MANIFEST_ROWS = 20_000;
 
 export interface CitationCountRow {
   dataset_id: string;
@@ -38,8 +42,48 @@ function isCitationCountRow(value: unknown): value is CitationCountRow {
 }
 
 /**
+ * Read a response body as text, or say why it is over `maxBytes`. A declared
+ * Content-Length over the bound is refused without reading a byte; a body
+ * without one is read as a stream and abandoned the moment it passes the bound,
+ * so the isolate never holds more than the bound plus one chunk.
+ */
+export async function readResponseTextCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<{ text: string } | { tooBig: string }> {
+  const declaredHeader = res.headers.get("content-length");
+  const declared = declaredHeader === null ? Number.NaN : Number(declaredHeader);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel();
+    return { tooBig: `declares ${declared} bytes` };
+  }
+  if (!res.body) return { text: "" };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return { tooBig: `streams more than ${maxBytes} bytes` };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { text: new TextDecoder().decode(bytes) };
+}
+
+/**
  * Fetch + validate the citation counts manifest. Returns [] on any failure
- * (non-2xx, timeout, bad shape) — the caller logs and proceeds; counts simply
+ * (non-2xx, timeout, a body over MAX_MANIFEST_BYTES, a list over
+ * MAX_MANIFEST_ROWS, bad shape) — the caller logs and proceeds; counts simply
  * are not refreshed this run.
  */
 export async function fetchCitationManifest(
@@ -53,9 +97,22 @@ export async function fetchCitationManifest(
       console.warn(`[citation-sync] manifest fetch ${res.status} from ${url}`);
       return [];
     }
-    const body = (await res.json()) as { datasets?: unknown };
+    const read = await readResponseTextCapped(res, MAX_MANIFEST_BYTES);
+    if ("tooBig" in read) {
+      console.error(
+        `[citation-sync] manifest ${read.tooBig} (limit ${MAX_MANIFEST_BYTES} bytes); skipping the run`,
+      );
+      return [];
+    }
+    const body = JSON.parse(read.text) as { datasets?: unknown };
     if (!Array.isArray(body.datasets)) {
       console.warn("[citation-sync] manifest missing datasets array");
+      return [];
+    }
+    if (body.datasets.length > MAX_MANIFEST_ROWS) {
+      console.error(
+        `[citation-sync] manifest lists ${body.datasets.length} datasets (limit ${MAX_MANIFEST_ROWS}); skipping the run`,
+      );
       return [];
     }
     return body.datasets.filter(isCitationCountRow);
