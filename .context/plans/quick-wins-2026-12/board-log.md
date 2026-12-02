@@ -111,3 +111,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:46-08:00 | D7 final heads: #2642 cc3f2bd9, hotfix #2652 d5865fa6 (bulk collaborator guards; mutant 9 fail). |
 | 2026-12-02T15:47-08:00 | Merged #2643 (23da83a4). E9 -> PR #2657; filed #2658 (central vector merge, cross-repo). |
 | 2026-12-02T15:48-08:00 | D18 r2 MERGE (no findings). D19 r1 review running. CI queue is deep: nine PRs pending. |
+| 2026-12-02T15:49-08:00 | D22b r1 fix round sent. C6 dispatched (first Opus medium implementer). E9 r1 review running. |

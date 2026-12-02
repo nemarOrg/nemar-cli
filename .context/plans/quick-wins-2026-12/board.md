@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 130 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 132 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -83,7 +83,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r2 | 2026-12-02T15:21-08:00 | 4h | final c001c2f5; merge on green |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | done | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 23da83a4; #1259 open for the HTTP-trace half |
-| C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
+| C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | claude-worker | active | C5 | - |  | 2026-12-02T15:49-08:00 | 2h | implementer running |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
 | C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
@@ -113,7 +113,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
 | D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | done | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merged 0319bf5b |
-| D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | review | D22 | 2654 | r1 | 2026-12-02T15:34-08:00 | 2h | review r1 (Opus medium) on 273fdfe7 |
+| D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | review | D22 | 2654 | r1 | 2026-12-02T15:34-08:00 | 2h | fix round r1 (escape reason, null summary corrupt, old-backend CLI test, fix block only when actionable) |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | claude-worker | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
@@ -126,7 +126,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
-| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 |  | 2026-12-02T15:36-08:00 | 2h | pre-review commit (CI wiring); #2658 filed for the central vectors merge; then review r1 |
+| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | CI wiring at 0803db2f; review r1 (Opus medium) |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker | - | - | outline | - | - |  | - | - | - |
@@ -242,12 +242,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D10 | reviewer | - | Sonnet | D10 | 2026-12-02 16:45 | done |
 | rev-D18 | reviewer | - | Sonnet | D18 | 2026-12-02 16:50 | done |
 | impl-E4 | implementer | claude-worker | Sonnet xhigh | E4 | 2026-12-02 16:52 | done |
-| impl-E9 | implementer | claude-worker | Sonnet xhigh | E9 | 2026-12-02 16:52 | running |
+| impl-E9 | implementer | claude-worker | Sonnet xhigh | E9 | 2026-12-02 16:52 | done |
 | rev2-D7 | reviewer | - | Opus medium | D7 | 2026-12-02 17:05 | done |
 | rev2-C4 | reviewer | - | Opus medium | C4 | 2026-12-02 17:12 | done |
 | rev-E4 | reviewer | - | Opus medium | E4 | 2026-12-02 17:18 | done |
 | lead-CP2 | lead | claude-opus | Opus xhigh | CP2 | 2026-12-02 17:22 | running |
 | rev2-B13 | reviewer | - | Opus medium | B13 | 2026-12-02 17:30 | done |
 | rev2-D18 | reviewer | - | Opus medium | D18 | 2026-12-02 17:45 | done |
-| rev-D22b | reviewer | - | Opus medium | D22b | 2026-12-02 18:10 | running |
+| rev-D22b | reviewer | - | Opus medium | D22b | 2026-12-02 18:10 | done |
 | rev-D19 | reviewer | - | Opus medium | D19 | 2026-12-02 18:20 | running |
+| rev-E9 | reviewer | - | Opus medium | E9 | 2026-12-02 18:24 | running |
+| impl-C6 | implementer | claude-worker | Opus medium | C6 | 2026-12-02 18:30 | running |
