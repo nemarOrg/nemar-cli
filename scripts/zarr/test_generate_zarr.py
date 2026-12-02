@@ -996,6 +996,12 @@ class TestMaterializeLocal(unittest.TestCase):
                 f"../../.git/annex/objects/aa/bb/{key}/{key}",
                 os.path.join(repo, primary),
             )
+            # The content is present: a link to an object that is not there is an
+            # unfetched pointer, which `materialize_local` refuses (#1812).
+            obj = os.path.join(repo, ".git", "annex", "objects", "aa", "bb", key)
+            os.makedirs(obj)
+            with open(os.path.join(obj, key), "wb") as fh:
+                fh.write(b"\0" * 100)
             with open(os.path.join(repo, events), "w") as fh:
                 fh.write("onset\tduration\n0\t0\n")
             pl, el, k = materialize_local(repo, primary, {primary, events})
