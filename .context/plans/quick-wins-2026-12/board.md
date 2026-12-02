@@ -1,0 +1,157 @@
+# nemar-cli quick wins, December 2026
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | /Users/yahya/Documents/git/nemar/nemar-cli-worktrees/quick-wins-loop/.context/plans/quick-wins-2026-12/plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | dev |
+| Manager id | - |
+| State | paused |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | - |
+| Next tick | - |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-02T10:55-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Copilot | Notes |
+|---|---|---|---|---|
+| worker-light | Haiku max | gpt-6-luna max | cost-efficient coding model | clear, repeatable cards from a fully specified brief |
+| worker | Sonnet xhigh | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
+| worker-hard | Opus xhigh | gpt-6.1-terra xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
+| lead | Opus xhigh | gpt-6.2-sol xhigh | strong reasoning model | default for planning, design, first-level advice |
+| frontier | Fable | gpt-6.2-astra xhigh | strongest model | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Sonnet xhigh | gpt-6-luna max | balanced coding model | pr-review-toolkit panel; owner rule: Sonnet reviewers |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | worker-light, worker, worker-hard | 3 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
+| claude-opus | Claude | lead | 1 | gui, browser | |
+| codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
+| Advisor consults | 6 | 0 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #1166) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
+| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
+| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | owner | - | - |  | - | - | Q1: owner decides who lands #2210 |
+| B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | todo | B1 | - |  | - | 2h | - |
+| B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | todo | B2 | - |  | - | 4h | - |
+| B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
+| B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | todo | B7 | - |  | - | 1d | - |
+| B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B8 | - |  | - | 4h | - |
+| B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
+| C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | todo | C3 | - |  | - | 4h | - |
+| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
+| C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
+| C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
+| C10 | Release-review test and type gaps (0.9.7, 0.10.8) (#1056, #1533) | - | worker | - | - | outline | - | - |  | - | - | - |
+| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D2 | Search accepts correct=0 (#2132) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D5 | Input hardening: S3 key # and ?, notice expiry year (#1530, #1561) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | todo | D4 | - |  | - | 2h | - |
+| D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D9 | Limiter: non-public forwarded addresses and a persistence canary (#1717, #1716) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | todo | C7 | - |  | - | 2h | - |
+| D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
+| D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
+| D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D18 | Refuse a named publication of nm099998 (#1474) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
+| D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D22 | Coverage probe: corrupt kind, error_kind, one s3OptionsFromEnv (#631, #632, #633, #627) | - | worker-hard | - | - | todo | D5 | - |  | - | 1d | - |
+| D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | todo | D22,D13 | - |  | - | 1d | - |
+| D24 | Manifest dispatch detects zero listeners; sweep heals by dispatch (#626, #1138) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
+| E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | todo | E1 | - |  | - | 2h | - |
+| E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | todo | - | - |  | - | 1d | - |
+| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
+| E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
+| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker | - | - | outline | - | - |  | - | - | - |
+| H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H4 | Central manifest workflow: s3_bucket input and authenticated canary (#1451, #1453) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H5 | Pages/Workers-Assets hosts refuse Python-urllib (#1357) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H6 | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H7 | Weekly support-ticket digest mail (#1967) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H8 | Channel count for MEG/iEEG/EMG (#949) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H9 | Version DOIs carry a DataCurator (#1261) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H10 | Admin dataset list by archive/zarr status (#1032) | - | worker | - | - | owner | - | - |  | - | - | - |
+| H11 | nemar docs command (#1476) | - | worker | - | - | owner | - | - |  | - | - | - |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|
