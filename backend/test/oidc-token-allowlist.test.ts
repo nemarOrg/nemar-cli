@@ -18,10 +18,11 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { COMPOSED_HANDLER } from "hono/utils/constants";
-import { __workerRouteTable } from "../src/index";
+import "../src/index";
 import { isOidcBearerMiddleware } from "../src/middleware/oidc-bearer";
 import { resolvePrincipal } from "../src/rpc/principal";
 import { hashApiKey } from "../src/services/token";
+import { __workerRouteTable } from "../src/services/worker-route-table";
 import {
   authorize,
   redeem,
