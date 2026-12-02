@@ -20,6 +20,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:16-08:00 | Owner: keep #1585 open as the external-conversations tracker | owner |  |
 | 2026-12-02T11:16-08:00 | Lead: B3 sets 10_000 on exactly the two tests #1885 names (its own suggestion); the 3x-measured rule and the fails-on-dev test are waived for this card (starvation is not reproducible); the revert check is showing both tests have no timeout on dev | lead |  |
 | 2026-12-02T11:16-08:00 | Lead: #1548 remainder (loadVersionJson ignores endpointUrl; page-bundle s3OptionsFromEnv drops S3_ENDPOINT_URL) folds into D22, which owns the shared s3OptionsFromEnv; B2 stays Refs #1548 | lead |  |
+| 2026-12-02T11:20-08:00 | Advisor on #2173: annex-branch push warning must exit 1 with a rerun message in dataset push (unconditional, before --pr); upload-path twin filed as #2600 | advisor |  |
 
 ## Log
 
@@ -35,3 +36,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:13-08:00 | proposal P2 opened: Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch |
 | 2026-12-02T11:13-08:00 | Dispatched B3; slots 6/6; agents today 10/100 |
 | 2026-12-02T11:19-08:00 | Reviews: #2210 delta clean; #2596, #2598, #2597 fix rounds sent; #2599 review dispatched; PS1, PS2, C1, D1 dispatched |
+| 2026-12-02T11:19-08:00 | #2173 r1: integrity finding (annex branch push failure exits 0) sent to advisor before fixing |
+| 2026-12-02T11:20-08:00 | #2173 fix round sent; filed #2600 (upload-path swallowed annex warning, pre-existing) |
