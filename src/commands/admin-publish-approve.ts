@@ -473,7 +473,13 @@ After Approval:
           anonymousRelease = read.detail.anonymous;
         } else {
           try {
-            anonymousRelease = (await getPublishStatus(datasetId)).anonymous === true;
+            const status = await getPublishStatus(datasetId);
+            anonymousRelease = status.anonymous === true;
+            // A status without the field (an older Worker) does not say the release is named:
+            // the kind is unknown, as when the read failed.
+            if (typeof status.anonymous !== "boolean") {
+              planUnknownReason = "the status did not say whether the release is anonymous";
+            }
           } catch (err) {
             // Unreadable state is not a reason to refuse an approval the admin can
             // still make, but it IS a reason to stop asserting what will happen --

@@ -1,11 +1,9 @@
 /**
- * The standing fixtures the non-production worker owns, as the CLI needs them (#1474).
- *
- * The declaration is `DEV_OWNED_FIXTURE_IDS` in `backend/src/services/datasetId.ts` (ADR 0068), which
- * has the reasoning for what belongs in it and what must stay out (`nm099999` is production's too).
- * This is a copy, because the CLI's type-check does not include the backend (`datasetId.ts` names
- * `D1Database`), and `test/admin-publish-approve-fixture-warning.test.ts` fails when the two sets differ in either
- * direction, so a fixture added over there cannot be missed here. Zero dependencies.
+ * The standing fixtures the non-production worker owns (ADR 0068), declared once for the Worker and
+ * the CLI (#1474). `backend/src/services/datasetId.ts` re-exports `DEV_OWNED_FIXTURE_IDS` and has
+ * the reasoning for what belongs in it and what must stay out (`nm099999` is production's too, so it
+ * is never a member). The CLI uses it to warn before a fixture is approved as a named release.
+ * Zero dependencies.
  */
 
 export const DEV_OWNED_FIXTURE_IDS: ReadonlySet<string> = Object.freeze(

@@ -54,7 +54,7 @@ import {
   yAnswer,
 } from "../lib/publication-review-next.js";
 import { plain } from "../lib/terminal-text.js";
-import { runApproval } from "./admin-publish-approve.js";
+import { fixtureApprovalWarning, runApproval } from "./admin-publish-approve.js";
 
 export function registerNextCommand(group: Command): void {
   group
@@ -458,6 +458,29 @@ async function approve(step: Step, card: Card): Promise<Outcome> {
     await step.reader.discardTyped();
     const sure = await step.reader.ask(
       `Approve over ${answer.overrideReasons.join(", ")}? This records the override with your account. [y/N] `,
+    );
+    if (sure === null) return "ended";
+    if (!["y", "yes"].includes(sure.trim().toLowerCase())) {
+      console.log(chalk.dim("  Cancelled. Nothing was sent."));
+      return "again";
+    }
+  }
+
+  // A standing fixture published under a name is destroyed, and the Worker says nothing (#1474,
+  // ADR 0065): the card's `y` is not enough, so say it and ask once more, in its own words. The
+  // kind is the card's own read; a review that could not be read leaves it unknown, which warns.
+  const anonymous = read.kind === "detail" ? read.detail.anonymous : undefined;
+  const fixtureWarning = fixtureApprovalWarning(row.dataset_id, {
+    anonymous: anonymous === true,
+    kindKnown: typeof anonymous === "boolean",
+  });
+  if (fixtureWarning.length > 0) {
+    console.log();
+    for (const line of fixtureWarning) console.log(line);
+    // Whatever was typed while this was being drawn is not the answer to it.
+    await step.reader.discardTyped();
+    const sure = await step.reader.ask(
+      `Approve ${plain(row.dataset_id)}, a standing fixture, as a named publication anyway? [y/N] `,
     );
     if (sure === null) return "ended";
     if (!["y", "yes"].includes(sure.trim().toLowerCase())) {

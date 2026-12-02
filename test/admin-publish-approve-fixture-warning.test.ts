@@ -10,8 +10,8 @@
  *
  * Mutation checks (each turns a named test red): never warn; warn for an anonymous release; warn
  * for every id; refuse under `--yes` instead of proceeding; skip the warning when the release's
- * kind could not be read; ask the ordinary question for a fixture; leave an id out of the CLI's
- * copy of the set (the drift row).
+ * kind could not be read; ask the ordinary question for a fixture; treat a status without the
+ * `anonymous` field as a known named release; skip the fixture question in `publish next`.
  *
  * CI TIER: unit-pure. Hermetic: an in-process backend over a local database, the CLI spawned
  * against it, stand-ins only at GitHub and Resend, no live network.
@@ -24,7 +24,7 @@ import {
   seedPublicationReview,
   seedScreenedRequest,
 } from "../backend/test/helpers/publication-review";
-import * as cliCopy from "../shared/dev-owned-fixtures";
+import { ANONYMOUS_DEPOSIT_FIXTURE_ID } from "../shared/dev-owned-fixtures";
 import { fixtureApprovalWarning } from "../src/commands/admin-publish-approve";
 import { type CliResult, startPublishCli } from "./helpers/admin-publish-cli";
 import { DATASET } from "./helpers/approve-seeds";
@@ -34,7 +34,7 @@ setDefaultTimeout(60_000);
 const ADMIN_KEY = "fixture-warning-admin-key-0123456789abcdef0123456789abcdef";
 
 /** The standing anonymous deposit, as the code declares it; the fixture whose loss this is about. */
-const DEPOSIT = cliCopy.ANONYMOUS_DEPOSIT_FIXTURE_ID;
+const DEPOSIT = ANONYMOUS_DEPOSIT_FIXTURE_ID;
 const OTHER_FIXTURES = [...DEV_OWNED_FIXTURE_IDS].filter((id) => id !== DEPOSIT).sort();
 
 const WARNING_HEADLINE = "WARNING: a standing fixture";
@@ -113,7 +113,7 @@ describe("the standing anonymous deposit, approved as a named release", () => {
       terminal: async (t) => {
         const asked = await t.waitFor("as a named publication anyway?");
         t.type("y\n");
-        await t.waitFor("Resume publication", { after: asked }).catch(() => undefined);
+        await t.waitFor("Dataset published successfully", { after: asked });
       },
     });
     expect(confirmed.exitCode).toBe(0);
@@ -174,6 +174,29 @@ describe("the standing anonymous deposit, approved as a named release", () => {
   });
 });
 
+describe("a status that does not say whether the release is anonymous", () => {
+  test("is unknown, not named-and-known: the banner and the warning both say they could not tell", async () => {
+    seed(DEPOSIT, true);
+    // The review cannot be read, so the status is the only source, and it leaves the field out.
+    h.hookDb({
+      statement(sql) {
+        if (/FROM publication_reviews/.test(sql)) throw new Error("simulated read failure");
+      },
+    });
+    h.rewrite(`GET /datasets/${DEPOSIT}/publish/status`, (body) => {
+      Reflect.deleteProperty(body, "anonymous");
+      return body;
+    });
+
+    const r = await approve(DEPOSIT, ["--resume", "--no"]);
+
+    expect(r.stdout).toContain("the status did not say whether the release is anonymous");
+    expect(r.stdout).toContain("could not be read, so assume it is NAMED");
+    expect(r.stdout).toContain(`${DEPOSIT} ${DEPOSIT_TEXT}`);
+    expect(approveBodies(DEPOSIT)).toEqual([]);
+  });
+});
+
 describe("the other declared fixtures", () => {
   test("the set has more than the deposit, so the loop below is not empty", () => {
     expect(OTHER_FIXTURES.length).toBeGreaterThan(0);
@@ -209,11 +232,7 @@ describe("datasets that are not declared fixtures get no warning", () => {
   }
 });
 
-describe("the CLI's copy of the declaration", () => {
-  test("is the backend's set, in both directions", () => {
-    expect([...cliCopy.DEV_OWNED_FIXTURE_IDS].sort()).toEqual([...DEV_OWNED_FIXTURE_IDS].sort());
-  });
-
+describe("the declaration", () => {
   test("names the deposit as a member, so the specific text is reachable", () => {
     expect(DEV_OWNED_FIXTURE_IDS.has(DEPOSIT)).toBe(true);
   });
@@ -221,5 +240,56 @@ describe("the CLI's copy of the declaration", () => {
   test("the warning is empty for an anonymous release and for any id outside the set", () => {
     expect(fixtureApprovalWarning(DEPOSIT, { anonymous: true, kindKnown: true })).toEqual([]);
     expect(fixtureApprovalWarning(DATASET, { anonymous: false, kindKnown: true })).toEqual([]);
+  });
+});
+
+describe("publish next, on a card for a standing fixture", () => {
+  const NEXT = ["admin", "dataset", "publish", "next"];
+  const QUESTION = `Approve ${DEPOSIT}, a standing fixture, as a named publication anyway? [y/N]`;
+  const next = (input: string) => h.cli(NEXT, { input });
+
+  test("y shows the warning and asks the fixture question; y again approves", async () => {
+    const requestId = seed(DEPOSIT);
+
+    const r = await next("y\ny\n");
+
+    expect(r.stdout).toContain(WARNING_HEADLINE);
+    expect(r.stdout).toContain(`${DEPOSIT} ${DEPOSIT_TEXT}`);
+    expect(r.stdout).toContain(QUESTION);
+    expect(r.exitCode).toBe(0);
+    expect(approveBodies(DEPOSIT)).toHaveLength(1);
+    expect(requestStatus(requestId)).toBe("published");
+  });
+
+  test("n at the fixture question posts nothing, and the card asks again", async () => {
+    const requestId = seed(DEPOSIT);
+
+    const r = await next("y\nn\nq\n");
+
+    expect(r.stdout).toContain(QUESTION);
+    expect(r.stdout).toContain("Cancelled. Nothing was sent.");
+    expect(approveBodies(DEPOSIT)).toEqual([]);
+    expect(requestStatus(requestId)).not.toBe("published");
+    expect(r.exitCode).toBe(0);
+  });
+
+  test("an anonymous release of it is approved by y alone, with no warning", async () => {
+    const requestId = seed(DEPOSIT, true);
+
+    const r = await next("y\n");
+
+    expect(output(r)).not.toContain(WARNING_HEADLINE);
+    expect(output(r)).not.toContain(QUESTION);
+    expect(approveBodies(DEPOSIT)).toHaveLength(1);
+    expect(requestStatus(requestId)).toBe("published");
+  });
+
+  test("an ordinary dataset is approved by y alone", async () => {
+    const requestId = seed(DATASET);
+
+    const r = await next("y\n");
+
+    expect(output(r)).not.toContain(WARNING_HEADLINE);
+    expect(requestStatus(requestId)).toBe("published");
   });
 });
