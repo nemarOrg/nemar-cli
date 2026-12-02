@@ -39,7 +39,14 @@ describe("MCP search_datasets: a zero-result modality filter names the vocabular
     db = freshDb();
     insertDataset(db, "nm500001", "eeg");
     insertDataset(db, "nm500002", "eeg,motion");
-    toolEnv = { DB: realD1(db), AI: {} as never, VECTORIZE: {} as never };
+    // The Workers AI and Vectorize bindings are the transport boundary: a fixed
+    // embedding and an index with no matches, so the semantic tier runs to
+    // completion (the same shape search-vector-filter.test.ts uses).
+    toolEnv = {
+      DB: realD1(db),
+      AI: { run: async () => ({ data: [[0.1, 0.2]] }) } as unknown as Ai,
+      VECTORIZE: { query: async () => ({ matches: [] }) } as unknown as VectorizeIndex,
+    };
   });
 
   async function run(args: Parameters<typeof searchDatasetsTool>[1]) {
