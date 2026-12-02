@@ -110,6 +110,22 @@ describe("#1561: expires_at year bound", () => {
     expect(res.status).toBe(201);
   });
 
+  // The window is checked on the year as written, before the offset moves
+  // the time to UTC, so these stay accepted even though UTC lands just
+  // outside it; SQLite reads both.
+  for (const [expires_at, stored] of [
+    ["2100-12-31T23:59:59-12:00", "2101-01-01 11:59:59"],
+    ["2000-01-01T00:00:00+14:00", "1999-12-31 10:00:00"],
+  ]) {
+    test(`${expires_at} is accepted and stored as ${stored}`, async () => {
+      const res = await postNotice({ message: "Edge of the window.", expires_at });
+      expect(res.status).toBe(201);
+      expect(
+        (db.query("SELECT expires_at FROM notices").get() as { expires_at: string }).expires_at,
+      ).toBe(stored);
+    });
+  }
+
   test("a notice with no expires_at is still created", async () => {
     const res = await postNotice({ message: "Never expires." });
     expect(res.status).toBe(201);
