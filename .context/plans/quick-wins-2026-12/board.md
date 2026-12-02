@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 100 | 25 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 26 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -78,7 +78,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 12:41 | 1h | await report |
 | B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B7 | - |  | - | 4h | - |
 | B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
-| C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | review | - | 2601 |  | 2026-12-02 12:16 | 2h | r1 review |
+| C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | review | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit, all accepted | 2026-12-02 12:16 | 2h | fix round running |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 12:41 | 2h | await report |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | todo | C3 | - |  | - | 4h | - |
@@ -88,8 +88,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 12:55 | 2h | await report |
 | C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
 | C10 | Release-review test and type gaps (0.9.7, 0.10.8) (#1056, #1533) | - | worker | - | - | outline | - | - |  | - | - | - |
-| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | review | - | 2602 |  | 2026-12-02 12:16 | 2h | r1 review |
-| D2 | Search accepts correct=0 (#2132) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | review | - | 2602 | r1 panel: 0 Critical/Important; 3 low accepted | 2026-12-02 12:16 | 2h | fix round running |
+| D2 | Search accepts correct=0 (#2132) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 13:10 | 2h | await report |
 | D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | D2 | - |  | - | 2h | - |
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | todo | - | - |  | - | 2h | - |
@@ -145,7 +145,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H9 | Version DOIs carry a DataCurator (#1261) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H10 | Admin dataset list by archive/zarr status (#1032) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H11 | nemar docs command (#1476) | - | worker | - | - | owner | - | - |  | - | - | - |
-| PS1 | Pre-screen CLI, CI and backend issues (29) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 12:16 | 2h | await report |
+| PS1 | Pre-screen CLI, CI and backend issues (29) | - | worker | - | - | done | - | - |  | 2026-12-02 12:16 | 2h | 29 screened: 26 reproduce, 3 partly (#1094 #1052 #1018), 0 fixed |
 | PS2 | Pre-screen backend and script issues (28) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 12:16 | 2h | 28 screened: 25 reproduce, 3 partly (#1436 #1754 #1838), 0 fixed |
 
 ## Questions
@@ -177,7 +177,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-B4 | implementer | claude-worker | Sonnet xhigh | B4 | 2026-12-02 11:32 | idle |
 | impl-B5 | implementer | claude-worker | Sonnet xhigh | B5 | 2026-12-02 11:32 | idle |
 | impl-B3 | implementer | claude-worker | Sonnet xhigh | B3 | 2026-12-02 11:50 | idle |
-| impl-PS1 | implementer | claude-worker | Sonnet xhigh | PS1 | 2026-12-02 12:16 | running |
+| impl-PS1 | implementer | claude-worker | Sonnet xhigh | PS1 | 2026-12-02 12:16 | done |
 | impl-PS2 | implementer | claude-worker | Sonnet xhigh | PS2 | 2026-12-02 12:16 | done |
 | impl-C1 | implementer | claude-worker | Sonnet xhigh | C1 | 2026-12-02 12:16 | idle |
 | impl-D1 | implementer | claude-worker | Sonnet xhigh | D1 | 2026-12-02 12:16 | idle |
@@ -186,3 +186,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-C2 | implementer | claude-worker | Sonnet xhigh | C2 | 2026-12-02 12:41 | running |
 | impl-C7 | implementer | claude-worker | Sonnet xhigh | C7 | 2026-12-02 12:45 | running |
 | impl-C8 | implementer | claude-worker | Sonnet xhigh | C8 | 2026-12-02 12:55 | running |
+| impl-D2 | implementer | claude-worker | Sonnet xhigh | D2 | 2026-12-02 13:10 | running |
