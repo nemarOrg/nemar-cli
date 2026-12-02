@@ -235,7 +235,7 @@ describe("npm-publish.yml waits for a mirror's pull request", () => {
 
   test("a contrib branch asks again for its pull request, for at most 60 s", () => {
     expect(version).toContain('[ -z "$PR_NUMBER" ] && [[ "$BRANCH" == contrib/* ]]');
-    const loop = version.match(/for attempt in ((?:\d+ ?)+); do\n\s*sleep (\d+)\n([^]*?)\n\s*done/);
+    const loop = version.match(/for attempt in ((?:\d+ ?)+); do\n\s*sleep (\d+)\n([\s\S]*?)\n\s*done/);
     expect(loop).not.toBeNull();
     const tries = (loop?.[1] ?? "").trim().split(/\s+/).length;
     const pause = Number(loop?.[2]);
