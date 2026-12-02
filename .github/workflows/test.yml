@@ -54,7 +54,6 @@ jobs:
       cli: ${{ steps.filter.outputs.cli }}
       backend: ${{ steps.filter.outputs.backend }}
       tests: ${{ steps.filter.outputs.tests }}
-      email: ${{ steps.filter.outputs.email }}
       zarr: ${{ steps.filter.outputs.zarr }}
       shared: ${{ steps.filter.outputs.shared }}
       decisions: ${{ steps.filter.outputs.decisions }}
@@ -169,7 +168,7 @@ jobs:
               # member it does not know (KNOWN_BENIGN in scripts/scrub/s3/zarr-json.ts), so a
               # converter change surfaces when an operator runs the stage, never as a silent
               # pass, and the Hallu converter changes often.
-              # Self-reference, mirroring the `email` filter below: the sharded job and its
+              # Self-reference: the sharded job and its
               # aggregator are defined in this file, and editing only them left `scrub` false,
               # so the one change that could break the scrub CI never ran the scrub CI.
               - '.github/workflows/test.yml'
@@ -181,29 +180,8 @@ jobs:
             # backend-facing jobs below.
             shared:
               - 'shared/**'
-            # Email + passwordless auth surface (#569 / #572 / #595).
-            # Gates the passwordless-auth-test job below — that suite
-            # triggers real Resend API calls and burns the daily quota,
-            # so it must not run on unrelated PRs. Keep this list in
-            # lockstep with the modules that produce or consume the
-            # passwordless cookie / email send paths.
-            email:
-              - 'backend/src/services/email.ts'
-              - 'backend/src/services/auth-code.ts'
-              - 'backend/src/services/web-session.ts'
-              - 'backend/src/middleware/webSession.ts'
-              - 'backend/src/middleware/auth.ts'
-              - 'backend/src/routes/auth-web.ts'
-              # admin/users.ts hosts the /admin/test-fixtures/seed-web-user
-              # endpoint the passwordless suite depends on; if the
-              # fixture changes alone, the suite must still run.
-              - 'backend/src/routes/admin/users.ts'
-              - 'backend/src/db/migrations/0026_passwordless_auth.sql'
-              - 'backend/src/db/migrations/0015_email_preferences.sql'
-              - 'backend/src/db/migrations/0017_broadcast_emails.sql'
-              - 'test/auth-passwordless.test.ts'
-              - 'test/helpers/passwordless-sign-in.ts'
-              - '.github/workflows/test.yml'
+            # The passwordless suite's `email` filter moved to passwordless-auth.yml, which
+            # runs the suite after the dev deploy (#1318).
             # ADRs and the index that lists them. `test/adr-index.unit.test.ts`
             # exists to validate exactly these files -- gapless numbering, every
             # file present in README.md and vice versa, a superseded ADR naming a
@@ -272,7 +250,7 @@ jobs:
               # generate_zarr.write_store (#1626), so a new script anywhere
               # under scripts/ must run that scan on the pull request adding it.
               - 'scripts/**/*.py'
-              # Self-reference, mirroring the `email` filter above: without it,
+              # Self-reference: without it,
               # editing only these jobs (a python bump, a new step, a typo in the
               # install line) leaves zarr == 'false' and skips them silently.
               - '.github/workflows/test.yml'
@@ -1808,95 +1786,3 @@ jobs:
           ZENODO_SANDBOX_API_KEY: ${{ secrets.ZENODO_SANDBOX_API_KEY }}
         run: bun test test/zenodo-sandbox.test.ts
 
-  # Passwordless email-code auth tests, against the DEV Worker, on every push to
-  # dev that touches the email surface (#1318). It used to run only on pull
-  # requests into main, so in practice only on release pull requests: premises
-  # went stale across whole epics without a run, and a release PR reruns its
-  # suite on every push to dev, which spent the 5-an-hour code budget of the
-  # suite's fixed address and failed the release PR with a 429 (#1427).
-  #
-  # Not on pull requests into dev: the PR's own backend change is not on the dev
-  # Worker until it merges, so the run would test the old code. So the job runs
-  # on the push the merge makes, and its first step waits until the dev Worker
-  # serves the version that push's bump deploys, or a later one
-  # (auto-bump-dev.yml bumps the version and deploys it behind deploy-backend's
-  # test gate, about 20 minutes).
-  #
-  # Path-gated on the `email` filter: each run makes real Resend API calls (in
-  # test mode, to .test addresses), so a push that touches no email or
-  # passwordless code skips the suite. Only the GitHub-handle test still signs
-  # in as a fixed address, one code per run against its 5-an-hour budget.
-  passwordless-auth-test:
-    runs-on: ubuntu-latest
-    # Up to 45 minutes waiting for the dev deploy, then p95 0.5 min of tests.
-    timeout-minutes: 55
-    needs: changes
-    if: |
-      needs.changes.outputs.email == 'true' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
-
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Install dependencies
-        run: bun install
-
-      # A merge into dev carries the version of the bump before it, V = B-devN;
-      # auto-bump-dev.yml then pushes B-devN+1 and deploys it. Wait until the dev
-      # Worker serves a version past V: this push's deploy, or a later push's,
-      # which carries this push's code too. Not "any version but V": while an
-      # earlier push is still deploying, the Worker serves an even older one. A
-      # push with no -devN version is not bumped; it deploys V itself. A deploy
-      # that never lands fails the job with that reason, not with test failures
-      # against the old Worker.
-      - name: Wait for the dev Worker to deploy this push
-        run: |
-          V="$(jq -r .version package.json)"
-          URL="https://nemar-api-dev.sccn-org.workers.dev/health"
-          deployed() {
-            local got="$1"
-            [ -n "$got" ] || return 1
-            if [[ "$V" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-dev([0-9]+)$ ]]; then
-              local base="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
-              if [[ "$got" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-dev([0-9]+))?$ ]]; then
-                local gbase="${BASH_REMATCH[1]}" gn="${BASH_REMATCH[3]}"
-                [ "$gbase" = "$base" ] && [ -n "$gn" ] && [ "$gn" -gt "$n" ] && return 0
-                [ "$gbase" != "$base" ] && [ "$(printf '%s\n%s\n' "$base" "$gbase" | sort -V | tail -1)" = "$gbase" ] && return 0
-              fi
-              return 1
-            fi
-            [ "$got" = "$V" ]
-          }
-          echo "This push is at $V; waiting for $URL to serve a later version"
-          GOT=""
-          for i in $(seq 1 90); do
-            GOT="$(curl -fsS --max-time 15 "$URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
-            if deployed "$GOT"; then
-              echo "::notice::dev Worker serves $GOT (this push is at $V), attempt $i"
-              exit 0
-            fi
-            sleep 30
-          done
-          echo "::error::after 45 minutes the dev Worker still serves '${GOT:-<none>}', not a version past $V: this push's deploy (auto-bump-dev.yml, deploy-backend.yml) has not landed, so the passwordless suite would test the old code"
-          exit 1
-
-      - name: Run passwordless auth tests
-        env:
-          TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
-          TEST_BYPASS_TOKEN: ${{ secrets.TEST_BYPASS_TOKEN }}
-          # Required by the #595 / #572 cases: `seedWebUser` and the
-          # no-row-created admin /users lookup both authenticate as
-          # admin via TEST_ADMIN_API_KEY. Without it the helper 401s
-          # before the test body runs.
-          TEST_ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
-        run: bun test test/auth-passwordless.test.ts
