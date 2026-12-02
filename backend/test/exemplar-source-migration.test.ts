@@ -26,8 +26,7 @@ function dbBeforeTarget(): Database {
   return d;
 }
 
-const applyTarget = (d: Database) =>
-  d.exec(readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8"));
+const applyTarget = (d: Database) => d.exec(readFileSync(join(MIGRATIONS_DIR, TARGET), "utf-8"));
 
 type Row = {
   dataset_id: string;
