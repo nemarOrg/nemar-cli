@@ -169,6 +169,25 @@ describe("the passwordless suite runs after a successful dev deploy, nowhere els
     expect(run?.if).toBe("steps.paths.outputs.due == 'true'");
   });
 
+  test("it diffs from the commit its last successful run covered, else the first parent", () => {
+    // The run title carries the deployed commit; the lookup reads it back.
+    expect((workflow as Workflow & { "run-name"?: string })["run-name"]).toBe(
+      "Passwordless Auth (dev) at ${{ github.event.workflow_run.head_sha }}",
+    );
+    expect(steps[0]?.with?.["fetch-depth"]).toBe(0);
+    const script = steps.find((s) => s.name === "Did the push touch the email surface?")?.run ?? "";
+    expect(script).toContain(
+      "repos/$GH_REPO/actions/workflows/passwordless-auth.yml/runs?status=success&per_page=20",
+    );
+    expect(script).toContain('capture("at (?<sha>[0-9a-f]{40})$")');
+    expect(script).toContain('select(.name == "Did the push touch the email surface?")');
+    expect(script).toContain('git merge-base --is-ancestor "$base" "$HEAD_SHA"');
+    expect(script).toContain('base="$HEAD_SHA^1"');
+    expect(script).toContain('git diff --name-only "$base" "$HEAD_SHA"');
+    // The lookup is assigned, not iterated in place, so its failure fails the step.
+    expect(script).toMatch(/runs="\$\(gh api /);
+  });
+
   test("test.yml no longer runs it, on pull requests or pushes", () => {
     expect(workflowAt("test.yml").jobs["passwordless-auth-test"]).toBeUndefined();
   });
