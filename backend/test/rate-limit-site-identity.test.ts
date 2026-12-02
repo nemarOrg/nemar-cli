@@ -27,7 +27,6 @@ import {
 } from "../src/middleware/rateLimit";
 import { createMcpRoutes } from "../src/routes/mcp";
 import type { Bindings } from "../src/types/bindings";
-import { useRateLimitDebugLog } from "./helpers/rate-limit-debug-log";
 import {
   PROD_ENV,
   T0,
@@ -39,7 +38,6 @@ import {
 } from "./helpers/rate-limit-harness";
 
 const h = useRateLimitHarness();
-const d = useRateLimitDebugLog();
 
 const A = "203.0.113.10";
 const B = "203.0.113.11";
@@ -673,7 +671,7 @@ describe("the response says how the caller was identified", () => {
 
 describe("the identity log", () => {
   const lines = () =>
-    [...d.debug.mock.calls, ...h.log.mock.calls, ...h.warn.mock.calls].filter((c) =>
+    [...h.debug.mock.calls, ...h.log.mock.calls, ...h.warn.mock.calls].filter((c) =>
       String(c[0]).startsWith("[rate-limit]"),
     );
 
@@ -701,8 +699,8 @@ describe("the identity log", () => {
     const app = buildApp();
     await hit(app, viaBinding(A));
     await hit(app, viaBinding(B));
-    expect(d.debug.mock.calls.length).toBe(1);
-    expect(d.debug.mock.calls[0]?.[1]).toMatchObject({
+    expect(h.debug.mock.calls.length).toBe(1);
+    expect(h.debug.mock.calls[0]?.[1]).toMatchObject({
       keyKind: "site-ip",
       maxRequests: CAP,
       path: "/datasets",
@@ -710,14 +708,14 @@ describe("the identity log", () => {
     });
     // A second bucket is a second line: the first would otherwise hide it.
     await hit(app, viaBinding(A), "/auth/login");
-    expect(d.debug.mock.calls.length).toBe(2);
-    expect(d.debug.mock.calls[1]?.[1]).toMatchObject({
+    expect(h.debug.mock.calls.length).toBe(2);
+    expect(h.debug.mock.calls[1]?.[1]).toMatchObject({
       keyKind: "auth-ip",
       maxRequests: __limits.AUTH_MAX_REQUESTS,
     });
     // No address in either.
-    expect(JSON.stringify(d.debug.mock.calls)).not.toContain(A);
-    expect(JSON.stringify(d.debug.mock.calls)).not.toContain(B);
+    expect(JSON.stringify(h.debug.mock.calls)).not.toContain(A);
+    expect(JSON.stringify(h.debug.mock.calls)).not.toContain(B);
   });
 
   test("the line is held back until the window ends, then says how many it swallowed", async () => {
@@ -726,11 +724,11 @@ describe("the identity log", () => {
     h.clock = T0 + __limits.WINDOW_SIZE * 1000 - 1;
     await hit(app, viaBinding(A));
     await hit(app, viaBinding(B));
-    expect(d.debug.mock.calls.length).toBe(1);
+    expect(h.debug.mock.calls.length).toBe(1);
     h.clock = T0 + __limits.WINDOW_SIZE * 1000;
     await hit(app, viaBinding(A));
-    expect(d.debug.mock.calls.length).toBe(2);
-    expect(d.debug.mock.calls[1]?.[1]).toMatchObject({ suppressed: 2 });
+    expect(h.debug.mock.calls.length).toBe(2);
+    expect(h.debug.mock.calls[1]?.[1]).toMatchObject({ suppressed: 2 });
   });
 
   test("an unattributed caller is warned about on EVERY bucket it reaches, with the reason", async () => {

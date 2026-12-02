@@ -6,11 +6,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { useRateLimitDebugLog } from "./helpers/rate-limit-debug-log";
 import { buildApp, edge, hit, useRateLimitHarness, viaBinding } from "./helpers/rate-limit-harness";
 
 const h = useRateLimitHarness();
-const d = useRateLimitDebugLog();
 
 const SITE_LINE =
   "[rate-limit] counting a request without CF-Connecting-IP by its forwarded visitor";
@@ -23,7 +21,7 @@ describe("the site-caller identity line level", () => {
     const res = await hit(app, viaBinding("203.0.113.161"));
     expect(res.headers.get("X-RateLimit-Caller")).toBe("site");
     expect(res.headers.get("X-RateLimit-Bucket")).toBe("site-ip");
-    expect(d.debug.mock.calls.map((c: unknown[]) => c[0])).toEqual([SITE_LINE]);
+    expect(h.debug.mock.calls.map((c: unknown[]) => c[0])).toEqual([SITE_LINE]);
     expect(h.log.mock.calls).toEqual([]);
     expect(h.warn.mock.calls).toEqual([]);
     expect(h.error.mock.calls).toEqual([]);
@@ -34,7 +32,7 @@ describe("the site-caller identity line level", () => {
     for (const visitor of ["203.0.113.162", "203.0.113.163", "203.0.113.164"]) {
       await hit(app, viaBinding(visitor));
     }
-    expect(d.debug.mock.calls.length).toBe(1);
+    expect(h.debug.mock.calls.length).toBe(1);
   });
 
   test("a caller that names nobody still warns, and says so at warn level", async () => {
@@ -42,13 +40,13 @@ describe("the site-caller identity line level", () => {
     const res = await hit(app, {});
     expect(res.headers.get("X-RateLimit-Caller")).toBe("unattributed");
     expect(h.warn.mock.calls.map((c: unknown[]) => c[0])).toEqual([UNATTRIBUTED_LINE]);
-    expect(d.debug.mock.calls).toEqual([]);
+    expect(h.debug.mock.calls).toEqual([]);
   });
 
   test("a public request logs at no level", async () => {
     const app = buildApp();
     await hit(app, edge("203.0.113.165"));
-    expect(d.debug.mock.calls).toEqual([]);
+    expect(h.debug.mock.calls).toEqual([]);
     expect(h.log.mock.calls).toEqual([]);
     expect(h.warn.mock.calls).toEqual([]);
   });
