@@ -28,7 +28,7 @@ A rerun for a newer reviewed SHA opens a new mirror and comments on and closes t
 The commits keep the contributor as author, so a squash merge records them as co-author.
 
 The workflow never runs code from the pull request: it has no checkout and no working tree, and runs only git, gh and jq with the commands written in it.
-It authenticates with `MIRROR_PR_TOKEN`, a secret of the `fork-mirror` environment, which is limited to `main`: a fine-grained personal access token or GitHub App token for nemarOrg/nemar-cli only, with Contents, Pull requests and Workflows read/write (owner decision, 2026-12-02). A push or pull request made with the default `GITHUB_TOKEN` starts no workflow, and a commit that touches `.github/workflows/` needs the Workflows permission. The job's own `GITHUB_TOKEN` has no permissions, the job runs only from the default branch, and an empty secret fails the run with a message naming the owner step.
+It authenticates with a token limited to this repository with contents, pull requests and workflows write, supplied by the `fork-mirror` environment (limited to `main`); the Infisical-minted GitHub App token replaces it under epic #885. One step, "Acquire the mirror token", produces the token, so the replacement changes only that step. A push or pull request made with the default `GITHUB_TOKEN` starts no workflow, and a commit that touches `.github/workflows/` needs the workflows permission. The job's own `GITHUB_TOKEN` has no permissions, the job runs only from the default branch, and an empty token fails the run with a message naming the owner step.
 
 ## Consequences
 
@@ -37,7 +37,7 @@ It authenticates with `MIRROR_PR_TOKEN`, a secret of the `fork-mirror` environme
 - Pushing `contrib/pr-N-*` also runs that commit's own push workflows, such as `npm-publish.yml`, which holds `id-token: write`. So the maintainer's review must cover `.github/` and the package scripts as well as the code.
 - Operating steps: review the fork's head commit, including `.github/` and the package scripts; run Actions, "Mirror fork pull request", with the pull request number and the full SHA of the reviewed commit; review and merge the mirror like any pull request; close the original with a link to the mirror. A new push to the fork needs a new review and a new run.
 - `npm-publish.yml` asks again for a `contrib/*` branch's pull request for up to 60 s, because the mirror's branch is pushed a few seconds before its pull request opens.
-- One-time owner steps: create the token, create the `fork-mirror` environment limited to `main`, and store the token there as `MIRROR_PR_TOKEN`.
+- One-time owner steps, until the Infisical-minted token replaces it: create the token, create the `fork-mirror` environment limited to `main`, and store the token there as `MIRROR_PR_TOKEN`.
 - `test/fork-pr-mirror.unit.test.ts` pins the guards, the notice and the mirror's shape; `test/fork-pr-mirror-script.test.ts` runs the mirror script against a local repository and a stand-in `gh`.
 
 ## Alternatives considered
