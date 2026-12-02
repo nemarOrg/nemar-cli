@@ -191,20 +191,28 @@ export async function probeSummary(
       ),
     ]);
     if (raw === null) return { kind: "missing" };
-    let body: { schema_version?: unknown };
-    try {
-      body = JSON.parse(raw) as { schema_version?: unknown };
-    } catch (parseErr) {
-      const reason = parseErr instanceof Error ? parseErr.message : String(parseErr);
+    const corrupt = (reason: string): SchemaState => {
       console.error(
         `[${CORRUPT_SUMMARY_LOG_TAG}] dataset=${datasetId} version=${version} bytes=${raw.length} reason=${JSON.stringify(reason)}`,
       );
-      return {
-        kind: "corrupt",
-        reason: `invalid JSON: ${reason}`,
-        preview: raw.slice(0, CORRUPT_PREVIEW_CHARS),
-      };
+      return { kind: "corrupt", reason, preview: raw.slice(0, CORRUPT_PREVIEW_CHARS) };
+    };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (parseErr) {
+      return corrupt(
+        `invalid JSON: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
+      );
     }
+    // Valid JSON that is not an object (null, a number, a string, an array) is
+    // as unusable as unparseable bytes, and reading a property off `null` would
+    // otherwise throw into the generic error branch below.
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const found = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+      return corrupt(`not a JSON object (got ${found})`);
+    }
+    const body = parsed as { schema_version?: unknown };
     const schema = typeof body.schema_version === "string" ? body.schema_version : "";
     if (!schema) {
       return { kind: "error", status: 200, message: "missing schema_version" };

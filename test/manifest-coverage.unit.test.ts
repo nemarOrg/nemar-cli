@@ -120,6 +120,20 @@ describe("probeSummary schema classification", () => {
     }
   });
 
+  test.each([
+    ["null", "null"],
+    ["a number", "42"],
+    ["a string", '"1.1"'],
+    ["an array", "[1, 2]"],
+  ])("valid JSON that is not an object (%s) → corrupt, not error (#631)", async (kind, raw) => {
+    const state = await probeSummary(async () => raw, "nm000999", "1.0.0");
+    expect(state.kind).toBe("corrupt");
+    if (state.kind === "corrupt") {
+      expect(state.reason).toContain("not a JSON object");
+      expect(state.preview).toBe(raw);
+    }
+  });
+
   test("corrupt logs one line with the stable tag, dataset and version (#631)", async () => {
     const lines: string[] = [];
     const original = console.error;
