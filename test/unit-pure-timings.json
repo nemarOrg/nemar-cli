@@ -617,6 +617,7 @@
     "backend/test/users-me-profile-fields.test.ts": 272,
     "backend/test/users-oidc-subject-migration.test.ts": 3742,
     "backend/test/users-table-no-whole-row-read.test.ts": 50,
+    "backend/test/validate-github-username.test.ts": 3400,
     "backend/test/vectorize-switch-flag.test.ts": 6,
     "backend/test/verified-tier-routes.test.ts": 352,
     "backend/test/version-check.test.ts": 47,
