@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 102 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 103 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 4 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -72,7 +72,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | done | - | 2597 | r1 panel: 1 Important + 1 minor fixed (all 3 families), 1 rejected; no r2 (test-only) | 2026-12-02 11:32 | 2h | merged fef26159; #1876 closed |
 | B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | done | - | 2596 | r1 panel; 1 Important fixed (doc), 2 minor rejected; no r2 (not substantial) | 2026-12-02 11:32 | 2h | merged; #1798 open (option 2 remains) |
 | B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | done | B2 | 2629 | r1 single: 3 low fixed; no r2 | 2026-12-02 12:25 | 4h | merged 37d8ff6d |
-| B7 | Cache git-annex install in CI (#1094) | - | worker | - | claude-worker | active | B6 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | done | B6 | - |  | 2026-12-02T15:21-08:00 | 2h | already fixed by f2da9664 (#2058); #1094 closed |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
@@ -100,7 +100,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | claude-worker | active | D9 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
-| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | D3 | - |  | - | 2h | - |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | claude-worker | active | D3 | - |  | 2026-12-02T15:23-08:00 | 2h | implementer running |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | todo | C7 | - |  | - | 2h | - |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -167,6 +167,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|
 | P1 | 2026-12-02T11:09-08:00 | Owner checks at CP1: run nemar admin anonymity-sweep for nm000284 (#1515) and a clone plus annex get from the dev data host (#1977); both would close their issues | A2 verdict partly fixed; the remaining acceptance needs an authenticated read the loop may not run | open |
 | P2 | 2026-12-02T11:13-08:00 | Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch | 12 of the first 16 triaged issues were already fixed on dev; each stale dispatch costs an implementer slot | accepted |
+| P-B7 | 2026-12-02 15:20 | New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ | B7 found #1094 fixed; the cache is trusted only because nothing outside the repo can write it | open |
 
 ## Agents
 
@@ -216,8 +217,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-A4b | implementer | claude-worker | Opus xhigh | A4 | 2026-12-02 14:20 | done |
 | impl-D5b-2 | implementer | claude-worker | Sonnet xhigh | D5b | 2026-12-02 14:20 | done |
 | impl-A5 | implementer | claude-worker | Sonnet xhigh | A5 | 2026-12-02 15:05 | running |
-| impl-B7 | implementer | claude-worker | Sonnet xhigh | B7 | 2026-12-02 15:05 | running |
+| impl-B7 | implementer | claude-worker | Sonnet xhigh | B7 | 2026-12-02 15:05 | done |
 | impl-C4 | implementer | claude-worker | Opus xhigh | C4 | 2026-12-02 15:05 | running |
 | impl-C5 | implementer | claude-worker | Sonnet xhigh | C5 | 2026-12-02 15:05 | running |
 | impl-D7 | implementer | claude-worker | Sonnet xhigh | D7 | 2026-12-02 15:05 | running |
 | impl-D9c | implementer | claude-worker | Sonnet xhigh | D9c | 2026-12-02 15:05 | running |
+| impl-D10 | implementer | claude-worker | Opus xhigh | D10 | 2026-12-02 15:22 | running |
