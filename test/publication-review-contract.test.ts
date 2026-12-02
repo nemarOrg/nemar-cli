@@ -130,7 +130,12 @@ import {
   uncoveredByOverride,
   verdictOf,
 } from "../shared/publication-review";
-import { README_CANDIDATES, firstReadme } from "../shared/readme-candidates";
+import {
+  README_CANDIDATES,
+  findReadmePath,
+  firstReadme,
+  isReadmePath,
+} from "../shared/readme-candidates";
 import {
   MINIMUM_FAILURES,
   type MinimumFailure,
@@ -309,6 +314,23 @@ describe("one README list (shared/readme-candidates.ts)", () => {
     expect(firstReadme(new Set(["README", "README.txt"]))).toBe("README");
     expect(firstReadme(["readme.md", "Readme", "sub-01/README.md"])).toBeNull();
     expect(firstReadme([])).toBeNull();
+  });
+
+  test("findReadmePath is firstReadme plus a case-insensitive fallback, and returns the stored path", () => {
+    expect(findReadmePath(["README.rst", "README.md"])).toBe("README.md");
+    expect(findReadmePath(["readme.md", "README.txt"])).toBe("README.txt");
+    expect(findReadmePath(["readme.md"])).toBe("readme.md");
+    expect(findReadmePath(["Readme.RST", "README.TXT"])).toBe("Readme.RST");
+    expect(findReadmePath(new Set(["x", "readme"]))).toBe("readme");
+    expect(findReadmePath(["sub-01/README.md", "READMEs", "CHANGES"])).toBeNull();
+    expect(findReadmePath([])).toBeNull();
+  });
+
+  test("isReadmePath is a root README form in any case", () => {
+    for (const p of ["README.md", "README", "README.rst", "README.txt", "readme.md", "Readme.TXT"])
+      expect(isReadmePath(p), p).toBe(true);
+    for (const p of ["sub-01/README.md", "README.md.bak", "READMEs", "", "CHANGES"])
+      expect(isReadmePath(p), p).toBe(false);
   });
 
   test("the submission gate and the anonymity sweep import it and keep no list of their own", () => {

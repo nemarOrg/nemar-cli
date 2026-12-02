@@ -50,7 +50,7 @@ beforeAll(() => {
     // Every blob read is refused with a status GitHub does not retry, so the run ends at its first
     // read of a file.
     ...Object.fromEntries(
-      [...README_CANDIDATES, "dataset_description.json"].map((path) => [
+      [...README_CANDIDATES, "readme.md", "Readme.RST", "dataset_description.json"].map((path) => [
         `GET /repos/nemarDatasets/${REPO}/git/blobs/blob-${path}`,
         () => json(400, { message: "the test stops here" }),
       ]),
@@ -110,6 +110,22 @@ describe("enrichment finds the README through the shared name list", () => {
       expect(blobReads()[0]).toBe(`blob-${name}`);
     });
   }
+
+  // Enrichment always found a lowercase `readme.md`; moving to the shared list must not lose it.
+  for (const name of ["readme.md", "Readme.RST"]) {
+    test(`a dataset whose only README is ${name} is still enriched`, async () => {
+      rootFiles = [name, "dataset_description.json"];
+      const out = await enrichDataset(envFor(), { datasetId: REPO, clientCommits: true });
+      expect((out.body as Record<string, unknown>).skipped).toBeUndefined();
+      expect(blobReads()[0]).toBe(`blob-${name}`);
+    });
+  }
+
+  test("an exact-case README wins over a differently cased one", async () => {
+    rootFiles = ["readme.md", "README.txt", "dataset_description.json"];
+    await enrichDataset(envFor(), { datasetId: REPO, clientCommits: true });
+    expect(blobReads()[0]).toBe("blob-README.txt");
+  });
 
   test("with two README forms the first in README_CANDIDATES order is the one read", async () => {
     rootFiles = ["README.txt", "README.rst", "dataset_description.json"];

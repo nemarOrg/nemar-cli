@@ -531,6 +531,7 @@
     "backend/test/recording-stats-sweep-route.test.ts": 421,
     "backend/test/recording-stats-sweep.test.ts": 314,
     "backend/test/records-status-migration.test.ts": 878,
+    "backend/test/reindex-readme-names.test.ts": 320,
     "backend/test/repull-discovery-separation.test.ts": 810,
     "backend/test/repull-github-standin.test.ts": 8,
     "backend/test/repull-lineage-writer-scan.test.ts": 3387,

@@ -18,7 +18,7 @@
 import { formatFileSize } from "../../../shared/bytes.js";
 import { accountCopy } from "../../../shared/contract/account-copy.js";
 import { type NemarMetadataV2, datasetLandingUrl } from "../../../shared/datacite-constants.js";
-import { firstReadme } from "../../../shared/readme-candidates.js";
+import { findReadmePath } from "../../../shared/readme-candidates.js";
 import type { Bindings } from "../types/bindings.js";
 import { ANONYMOUS_DEPOSIT_REASON, blindEnrichmentMetadata, isAnonymous } from "./anonymity.js";
 import { countSessionDirs } from "./bids-tree.js";
@@ -623,9 +623,9 @@ export async function enrichDataset(
   try {
     const tree = await getTreeAtRef(repoName, ref, pat, refreshGitHubToken);
 
-    // The one README name list (shared/readme-candidates.ts), as the submission gate and the
-    // anonymity sweep use it: a `.rst` or `.txt` README is a README.
-    const readmeName = firstReadme(tree.map((f) => f.path));
+    // The one README name list (shared/readme-candidates.ts): a `.rst` or `.txt` README is a README,
+    // and a lowercase `readme.md` still is one for enrichment, as it always was.
+    const readmeName = findReadmePath(tree.map((f) => f.path));
     const readmeFile = readmeName ? tree.find((f) => f.path === readmeName) : undefined;
     if (!readmeFile) {
       return {
