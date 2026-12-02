@@ -130,6 +130,9 @@ describe("migration 0172 trims the stored names", () => {
       ["on000002", "\t\n both ends \r\n"],
       ["on000003", "clean"],
       ["on000004", "inner  spaces stay"],
+      ["on000005", "\u00a0no-break space edges\u00a0"],
+      ["on000006", "\ufeffbyte order mark"],
+      ["on000007", "\v\fcontrols\f"],
     ];
     for (const [id, name] of seed) {
       d.query("INSERT INTO datasets (dataset_id, name, owner_user_id) VALUES (?, ?, 1)").run(
@@ -151,6 +154,9 @@ describe("migration 0172 trims the stored names", () => {
       ["on000002", "both ends"],
       ["on000003", "clean"],
       ["on000004", "inner  spaces stay"],
+      ["on000005", "no-break space edges"],
+      ["on000006", "byte order mark"],
+      ["on000007", "controls"],
       ["on004256", "Encoding of Sound Source Elevation in Human Cortex"],
     ]);
     expect(rows.find((r) => r.dataset_id === "on000003")?.updated_at).toBe("2020-01-01 00:00:00");
@@ -286,6 +292,13 @@ describe("POST /datasets", () => {
     test("a clean request resumes a row stored with padding, before the backfill runs", async () => {
       const adminId = await seedAdmin();
       seedIncomplete(adminId, " fixture ");
+      await create({ name: "fixture" });
+      expect(names().all().length).toBe(1);
+    });
+
+    test("a row stored with an edge no-break space or byte order mark is matched too", async () => {
+      const adminId = await seedAdmin();
+      seedIncomplete(adminId, "\u00a0\ufefffixture\u00a0");
       await create({ name: "fixture" });
       expect(names().all().length).toBe(1);
     });

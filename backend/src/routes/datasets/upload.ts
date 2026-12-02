@@ -483,7 +483,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
                 `SELECT d.dataset_id, d.github_repo
            FROM datasets d
            WHERE d.owner_user_id = ?
-             AND trim(d.name, ' ' || char(9, 10, 13)) = ?
+             AND trim(d.name, ' ' || char(9, 10, 11, 12, 13, 160, 65279)) = ?
              AND d.is_sandbox = ?
              AND d.visibility = 'private'
              AND d.concept_doi IS NULL
