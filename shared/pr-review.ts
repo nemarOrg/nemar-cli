@@ -1366,8 +1366,12 @@ const CODE_LABEL: Record<FindingCode, string> = {
   other: "Other",
 };
 
-/** Where a fact came from, in the words the check uses for it. */
-function factSource(code: FindingCode): string {
+/**
+ * Where a fact came from, in the words the check uses for it. A code the script decides from the
+ * files (the three that say the original authors' content changed) says what it found; a code with
+ * no case here gets the default, which is only true of a fact found from the files.
+ */
+export function factSource(code: FindingCode): string {
   switch (code) {
     case "description_missing":
       return "found from the pull request, not by the reviewer: a pull request needs a description of what changed";
@@ -1381,6 +1385,12 @@ function factSource(code: FindingCode): string {
     case "name_template_field":
     case "name_unchecked":
       return "found by the naming rule, not by the reviewer";
+    case "original_text_altered":
+      return "found from the files, not by the reviewer: text the original authors published in the README or CHANGES was removed, reworded or moved";
+    case "original_field_altered":
+      return "found from the files, not by the reviewer: a field the original authors recorded in the dataset description, or a participant value, was changed";
+    case "recording_replaced":
+      return "found from the files, not by the reviewer: a data file has new content, or moved in or out of the annex, so a person needs to confirm the change";
     default:
       return "found from the files, not by the reviewer";
   }
