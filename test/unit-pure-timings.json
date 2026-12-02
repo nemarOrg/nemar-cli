@@ -385,6 +385,7 @@
     "backend/test/news-media-routes.test.ts": 1136,
     "backend/test/news-routes.test.ts": 630,
     "backend/test/not-found-shape.test.ts": 312,
+    "backend/test/notice-expires-at-year.test.ts": 376,
     "backend/test/notice-expiry.test.ts": 8,
     "backend/test/notice-levels.test.ts": 95,
     "backend/test/oauth-route-inventory.test.ts": 22,
