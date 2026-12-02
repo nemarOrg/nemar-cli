@@ -47,3 +47,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:26-08:00 | Lead note for D11: also add the MCP search_datasets parameter (#2132 remainder), passing it to executeDatasetSearch |
 | 2026-12-02T11:27-08:00 | INCIDENT: impl-C1 ran CLI --debug commands without TEST_API_URL while investigating; 4 unauthenticated read-only GETs reached api.nemar.org (notices x2, /datasets/notanid 400, a clone lookup). No auth, no writes. Reported to owner; preamble tightened (every CLI run needs a stand-in API URL) |
 | 2026-12-02T11:29-08:00 | Merged #2599 (13d7e379, #1885 partly, commented). D5 -> #2609 in review; D15 dispatched; C8 #2605 nit fixed |
+| 2026-12-02T11:31-08:00 | Correction: an owner update at ~14:25 claimed an issue #2620 was filed and ~75 agents used; both wrong (no #2620; agents today was 42). D5b -> #2610 in review; D16 dispatched |
+| 2026-12-02T11:32-08:00 | Merged #2596 (96122dee; #1798 commented, open). C7 fix round in; r2 delta dispatched. B9 -> #2611 in review; D17 dispatched |
