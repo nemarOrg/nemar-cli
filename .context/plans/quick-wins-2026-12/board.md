@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T11:05-08:00 |
-| Next tick | 2026-12-02T11:35-08:00 |
+| Last tick | 2026-12-02T11:11-08:00 |
+| Next tick | 2026-12-02T11:41-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -39,7 +39,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Slot | Platform | Tiers | Max | Can | Notes |
 |---|---|---|---|---|---|
-| claude-worker | Claude | worker-light, worker, worker-hard | 3 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
+| claude-worker | Claude | worker-light, worker, worker-hard | 6 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
 | claude-opus | Claude | lead | 1 | gui, browser | |
 | codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 9 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,17 +60,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #2136, #1166) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
-| A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
-| A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:08 | 1h | await report |
-| A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
+| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #2136, #1166) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1843 #1620 #2127 #2136 #1166 |
+| A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #2118 #1419; #1516 #1515 #1977 partly, commented |
+| A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1757 #522; #1585 left open for owner |
+| A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 1d | await report |
 | A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
-| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | todo | - | - |  | - | 4h | - |
-| B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 4h | await report |
+| B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 2h | await report |
+| B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 2h | await report |
 | B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | todo | B1 | - |  | - | 2h | - |
-| B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 2h | await report |
+| B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 11:32 | 2h | await report |
 | B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | todo | B2 | - |  | - | 4h | - |
 | B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
@@ -158,11 +158,18 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Time | Proposal | Why | State |
 |---|---|---|---|---|
+| P1 | 2026-12-02T11:09-08:00 | Owner checks at CP1: run nemar admin anonymity-sweep for nm000284 (#1515) and a clone plus annex get from the dev data host (#1977); both would close their issues | A2 verdict partly fixed; the remaining acceptance needs an authenticated read the loop may not run | open |
 
 ## Agents
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
-| impl-A1 | implementer | claude-worker | Sonnet xhigh | A1 | 2026-12-02 11:08 | running |
-| impl-A2 | implementer | claude-worker | Sonnet xhigh | A2 | 2026-12-02 11:08 | running |
-| impl-A3 | implementer | claude-worker | Sonnet xhigh | A3 | 2026-12-02 11:08 | running |
+| impl-A1 | implementer | claude-worker | Sonnet xhigh | A1 | 2026-12-02 11:08 | done |
+| impl-A2 | implementer | claude-worker | Sonnet xhigh | A2 | 2026-12-02 11:08 | done |
+| impl-A3 | implementer | claude-worker | Sonnet xhigh | A3 | 2026-12-02 11:08 | done |
+| impl-A4 | implementer | claude-worker | Opus xhigh | A4 | 2026-12-02 11:32 | running |
+| impl-A6 | implementer | claude-worker | Sonnet xhigh | A6 | 2026-12-02 11:32 | running |
+| impl-B1 | implementer | claude-worker | Sonnet xhigh | B1 | 2026-12-02 11:32 | running |
+| impl-B2 | implementer | claude-worker | Sonnet xhigh | B2 | 2026-12-02 11:32 | running |
+| impl-B4 | implementer | claude-worker | Sonnet xhigh | B4 | 2026-12-02 11:32 | running |
+| impl-B5 | implementer | claude-worker | Sonnet xhigh | B5 | 2026-12-02 11:32 | running |

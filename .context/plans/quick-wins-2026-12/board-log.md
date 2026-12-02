@@ -14,9 +14,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:04-08:00 | Q2: Unattributed everywhere | owner |  |
 | 2026-12-02T11:04-08:00 | Q3: Write source 'nemar' | owner |  |
 | 2026-12-02T11:04-08:00 | Plan pack approved with defaults (3 worker slots, 40 agents/day, 6 advisor consults); scope all triage quick wins; merge authority step PRs plus #2173/#2231 into dev; closing verified issues with receipts | owner |  |
+| 2026-12-02T11:08-08:00 | Owner raised worker slots to 6 and Agents today to 100 (2026-12-02 11:10) | owner |  |
 
 ## Log
 
 | Time | Event |
 |---|---|
 | 2026-12-02T11:05-08:00 | Tick 1: reconcile clean (nothing in flight); dispatched A1, A2, A3 (verify-and-close) on Sonnet; agents today 3/40 |
+| 2026-12-02T11:09-08:00 | proposal P1 opened: Owner checks at CP1: run nemar admin anonymity-sweep for nm000284 (#1515) and a clone plus annex get from the dev data host (#1977); both would close their issues |
+| 2026-12-02T11:09-08:00 | A2 verified: closed #2118, #1419 (manager re-measured live); commented #1516, #1515, #1977 as partly fixed |
+| 2026-12-02T11:10-08:00 | A1, A3 verified by manager re-run: closed #1843 #1620(dup) #2127 #2136(dup) #1166 #1757 #522(not planned); #1585 commented, left open |
+| 2026-12-02T11:11-08:00 | Pending proposals for later ticks (one per tick): owner close-or-keep #1585; lead card for #1764 dismantling |
+| 2026-12-02T11:11-08:00 | Dispatched A4 (Opus), A6, B1, B2, B4, B5 (Sonnet); 6/6 slots; agents today 9/100 |
