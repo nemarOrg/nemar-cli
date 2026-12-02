@@ -9103,6 +9103,9 @@ adminCommand
  */
 const DISPATCH_THROTTLE_MS = 1500;
 
+/** How much of a corrupt summary.json's first bytes one table row shows (the report keeps 200). */
+const CORRUPT_PREVIEW_COLUMNS = 60;
+
 function formatState(state: SummaryVersionCoverage["state"]): string {
   switch (state.kind) {
     case "ok":
@@ -9111,6 +9114,10 @@ function formatState(state: SummaryVersionCoverage["state"]): string {
       return chalk.yellow(`stale ${state.schema_version}`);
     case "missing":
       return chalk.red("missing");
+    case "corrupt":
+      return chalk.red.bold(
+        `corrupt ${state.reason} (starts: ${JSON.stringify(state.preview.slice(0, CORRUPT_PREVIEW_COLUMNS))})`,
+      );
     case "error":
       return chalk.red(`error ${state.status || "?"}: ${state.message}`);
   }
@@ -9238,8 +9245,15 @@ addApplyOption(
       console.log(
         `  Total: ${totals.versions}  ${chalk.green(`ok=${totals.ok}`)}  ` +
           `${chalk.yellow(`stale=${totals.stale}`)}  ${chalk.red(`missing=${totals.missing}`)}  ` +
-          `${chalk.red(`error=${totals.error}`)}`,
+          `${chalk.red.bold(`corrupt=${totals.corrupt ?? 0}`)}  ${chalk.red(`error=${totals.error}`)}`,
       );
+      if ((totals.corrupt ?? 0) > 0) {
+        console.log(
+          chalk.red(
+            `  ${totals.corrupt} corrupt summary.json (unparseable JSON): --apply does not dispatch these, a re-run will not clear them; investigate the writer.`,
+          ),
+        );
+      }
 
       if (!options.apply) {
         if (totals.stale + totals.missing > 0) {
@@ -9310,6 +9324,7 @@ function recomputeTotals(rows: SummaryVersionCoverage[]) {
     ok: rows.filter((r) => r.state.kind === "ok").length,
     stale: rows.filter((r) => r.state.kind === "stale").length,
     missing: rows.filter((r) => r.state.kind === "missing").length,
+    corrupt: rows.filter((r) => r.state.kind === "corrupt").length,
     error: rows.filter((r) => r.state.kind === "error").length,
   };
 }
