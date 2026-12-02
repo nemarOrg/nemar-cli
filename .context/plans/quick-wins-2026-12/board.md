@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 116 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 118 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -81,7 +81,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
-| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r1 | 2026-12-02T15:21-08:00 | 4h | review r1 on fd7fe044 (argv hoisting) |
+| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r1 | 2026-12-02T15:21-08:00 | 4h | fix round r1 (value-taking options, clusters, exported unit tests, optsWithGlobals for sandbox/validate, docblocks) |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 95f73f1d (suggestions only; no 2nd review); merge when CI green; then comment #1259 (HTTP-trace half open) |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
@@ -101,7 +101,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (canary, ADR 0098 amendment approved, harness) |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | claude-worker | active | D3 | - |  | 2026-12-02T15:23-08:00 | 2h | implementer running |
-| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | claude-worker | active | C7 | - |  | 2026-12-02T15:26-08:00 | 2h | implementer running |
+| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | review r1; #1436 stays open (license token and excluded_unknown are owner decisions for CP1; errors naming params and docs are follow-ups) |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
@@ -125,7 +125,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
-| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | todo | - | - |  | - | 1d | - |
+| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
@@ -226,14 +226,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D10 | implementer | claude-worker | Opus xhigh | D10 | 2026-12-02 15:22 | running |
 | rev-D7 | reviewer | - | Sonnet | D7 | 2026-12-02 15:35 | done |
 | rev-C5 | reviewer | - | Sonnet | C5 | 2026-12-02 15:37 | done |
-| impl-D11 | implementer | claude-worker | Sonnet xhigh | D11 | 2026-12-02 15:38 | running |
+| impl-D11 | implementer | claude-worker | Sonnet xhigh | D11 | 2026-12-02 15:38 | done |
 | impl-B13 | implementer | claude-worker | Opus xhigh | B13 | 2026-12-02 15:38 | done |
 | rev-D9c | reviewer | - | Sonnet | D9c | 2026-12-02 15:50 | done |
 | adv-D7 | advisor | - | Opus | D7 | 2026-12-02 15:55 | done |
 | impl-D18 | implementer | claude-worker | Sonnet xhigh | D18 | 2026-12-02 15:56 | running |
 | rev-A5 | reviewer | - | Sonnet | A5 | 2026-12-02 16:05 | done |
 | impl-D19 | implementer | claude-worker | Sonnet xhigh | D19 | 2026-12-02 16:12 | running |
-| rev-C4 | reviewer | - | Sonnet | C4 | 2026-12-02 16:12 | running |
+| rev-C4 | reviewer | - | Sonnet | C4 | 2026-12-02 16:12 | done |
 | rev-B13 | reviewer | - | Sonnet | B13 | 2026-12-02 16:20 | running |
 | impl-D22b | implementer | claude-worker | Sonnet xhigh | D22b | 2026-12-02 16:24 | running |
 | impl-E2 | implementer | claude-worker | Sonnet xhigh | E2 | 2026-12-02 16:24 | running |
+| rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | running |
+| impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | running |
