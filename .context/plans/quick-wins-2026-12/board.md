@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 107 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 110 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 6 | 4 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -82,7 +82,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | claude-worker | active | C3 | - |  | 2026-12-02T15:21-08:00 | 4h | implementer running |
-| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | review r1 on 4dd7921e (ora prototype patch deviation); #1259 stays open for the HTTP-trace half |
+| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | review | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (scrub paths/tokens, debug guard, tests) |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
@@ -95,11 +95,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r1 | 2026-12-02T15:21-08:00 | 2h | review r1 running on ee0e8845 (incl. URL-encoding of username) |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 96539cb4; Opus advisor running (security); then merge to dev + main hotfix |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
-| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | claude-worker | active | D9 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | review r1 on 27a15b72; ADR 0098 amendment needs owner |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | claude-worker | active | D3 | - |  | 2026-12-02T15:23-08:00 | 2h | implementer running |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | claude-worker | active | C7 | - |  | 2026-12-02T15:26-08:00 | 2h | implementer running |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
@@ -108,7 +108,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
-| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | todo | D17 | - |  | - | 4h | - |
+| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | claude-worker | active | D17 | - |  | 2026-12-02T15:29-08:00 | 4h | implementer running |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
@@ -222,9 +222,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-C4 | implementer | claude-worker | Opus xhigh | C4 | 2026-12-02 15:05 | running |
 | impl-C5 | implementer | claude-worker | Sonnet xhigh | C5 | 2026-12-02 15:05 | done |
 | impl-D7 | implementer | claude-worker | Sonnet xhigh | D7 | 2026-12-02 15:05 | done |
-| impl-D9c | implementer | claude-worker | Sonnet xhigh | D9c | 2026-12-02 15:05 | running |
+| impl-D9c | implementer | claude-worker | Sonnet xhigh | D9c | 2026-12-02 15:05 | done |
 | impl-D10 | implementer | claude-worker | Opus xhigh | D10 | 2026-12-02 15:22 | running |
 | rev-D7 | reviewer | - | Sonnet | D7 | 2026-12-02 15:35 | running |
 | rev-C5 | reviewer | - | Sonnet | C5 | 2026-12-02 15:37 | running |
 | impl-D11 | implementer | claude-worker | Sonnet xhigh | D11 | 2026-12-02 15:38 | running |
 | impl-B13 | implementer | claude-worker | Opus xhigh | B13 | 2026-12-02 15:38 | running |
+| rev-D9c | reviewer | - | Sonnet | D9c | 2026-12-02 15:50 | running |
+| adv-D7 | advisor | - | Opus | D7 | 2026-12-02 15:55 | running |
+| impl-D18 | implementer | claude-worker | Sonnet xhigh | D18 | 2026-12-02 15:56 | running |

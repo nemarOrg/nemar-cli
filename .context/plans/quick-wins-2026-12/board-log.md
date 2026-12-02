@@ -93,3 +93,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:23-08:00 | B7 found #1094 already fixed by f2da9664 (#2058); closed #1094; no PR. Proposal P-B7: a card for #2632 (verify cached .debs). D10 dispatched into the freed slot. |
 | 2026-12-02T15:24-08:00 | Owner accepted P-B7: card B13 added for #2632 (verify cached .debs, fail closed). |
 | 2026-12-02T15:26-08:00 | D7 -> PR #2642 (review r1 running). C5 -> PR #2643, deviated to a central ora.fail patch under --debug; review r1 judges it; #1259 stays open for the HTTP-trace half. Dispatched D11, B13. |
+| 2026-12-02T15:29-08:00 | OWNER DECISION: check-github path injection ships as a main hotfix after review + Opus advisor; #2642 lands on dev as normal. |
+| 2026-12-02T15:29-08:00 | D7 review found a pre-existing SECURITY issue (unauthenticated check-github, raw handle in GitHub API path with the datasets token). Fix round sent; advisor pass and main hotfix to follow. C5 review: suggestions only, fix round sent. D9c -> PR #2644, review r1. |
