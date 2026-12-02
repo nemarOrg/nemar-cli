@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 122 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 123 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -95,7 +95,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r1 | 2026-12-02T15:21-08:00 | 2h | advisor SHIP AFTER FIXES: round 2 (char-set guard, collaborator guard, admin schema, check-github rate limit) then hotfix PR into main; owner merges main |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | r2 review (Opus medium) of #2642 8e48eb3a and hotfix #2652 97a5c719; then merge #2642 on green; #2652 is the owner's to merge and promote |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
@@ -243,3 +243,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D18 | reviewer | - | Sonnet | D18 | 2026-12-02 16:50 | done |
 | impl-E4 | implementer | claude-worker | Sonnet xhigh | E4 | 2026-12-02 16:52 | running |
 | impl-E9 | implementer | claude-worker | Sonnet xhigh | E9 | 2026-12-02 16:52 | running |
+| rev2-D7 | reviewer | - | Opus medium | D7 | 2026-12-02 17:05 | running |
