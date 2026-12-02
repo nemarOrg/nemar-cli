@@ -34,6 +34,7 @@ import { createMcpRoutes } from "../src/routes/mcp";
 import { neurobagelRoutes } from "../src/routes/neurobagel";
 import type { Bindings } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
+import { useRateLimitDebugLog } from "./helpers/rate-limit-debug-log";
 import {
   type AppEnv,
   PROD_ENV,
@@ -44,6 +45,7 @@ import {
 } from "./helpers/rate-limit-harness";
 
 const h = useRateLimitHarness();
+const d = useRateLimitDebugLog();
 
 /** A cache double installed for one test; the harness restores its own after it. */
 function install(cache: InMemoryCache): void {
@@ -746,7 +748,12 @@ describe("the unsubscribe routes have their own IP-keyed bucket (epic #2260 phas
     const token = `v1.7.news.42.${"Q".repeat(43)}`;
     // Through a service binding (no CF-Connecting-IP) the limiter logs the path it counted.
     await hit(app, { "X-Forwarded-For": "198.51.100.7" }, `/mail/unsubscribe/${token}`, env);
-    const lines = [...h.log.mock.calls, ...h.warn.mock.calls, ...h.error.mock.calls]
+    const lines = [
+      ...d.debug.mock.calls,
+      ...h.log.mock.calls,
+      ...h.warn.mock.calls,
+      ...h.error.mock.calls,
+    ]
       .map((call: unknown[]) => JSON.stringify(call))
       .join("\n");
     expect(lines).toContain("[rate-limit]");

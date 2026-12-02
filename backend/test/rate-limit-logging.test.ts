@@ -16,6 +16,7 @@ import {
 } from "../src/middleware/rateLimit";
 import type { Bindings } from "../src/types/bindings";
 import { InMemoryCache } from "./helpers/cache";
+import { useRateLimitDebugLog } from "./helpers/rate-limit-debug-log";
 import {
   PROD_ENV,
   T0,
@@ -27,6 +28,7 @@ import {
 } from "./helpers/rate-limit-harness";
 
 const h = useRateLimitHarness();
+const d = useRateLimitDebugLog();
 
 const ADDRESS = "203.0.113.77";
 const FAULT = "[rate-limit] cache failure";
@@ -535,7 +537,7 @@ describe("a fault line says where the work failed", () => {
 
 describe("the identity lines", () => {
   const siteLines = () =>
-    h.log.mock.calls.filter((c) => String(c[0]).includes("counting a request without"));
+    d.debug.mock.calls.filter((c) => String(c[0]).includes("counting a request without"));
   const unattributedLines = () =>
     h.warn.mock.calls.filter((c) => String(c[0]).includes("request with neither"));
 
@@ -595,7 +597,8 @@ describe("the once-per-window machinery", () => {
     const app = buildApp();
     await hit(app, viaBinding("203.0.113.151"), "/auth/login");
     await hit(app, {}, "/auth/login");
-    expect(h.log.mock.calls.length).toBe(1);
+    expect(d.debug.mock.calls.length).toBe(1);
+    expect(h.log.mock.calls.length).toBe(0);
     expect(h.warn.mock.calls.filter((c) => String(c[0]).startsWith("[rate-limit]")).length).toBe(1);
     expect(h.warn.mock.calls[0]?.[1]).toMatchObject({ keyKind: "auth-ip", reason: "absent" });
   });
@@ -604,7 +607,7 @@ describe("the once-per-window machinery", () => {
     const app = buildApp();
     await hit(app, viaBinding("203.0.113.152"));
     await hit(app, {});
-    expect(h.log.mock.calls[0]?.[0]).toBe(
+    expect(d.debug.mock.calls[0]?.[0]).toBe(
       "[rate-limit] counting a request without CF-Connecting-IP by its forwarded visitor",
     );
     expect(h.warn.mock.calls[0]?.[0]).toBe(

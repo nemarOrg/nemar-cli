@@ -23,9 +23,11 @@ import nm000329Index from "./fixtures/mcp/nm000329-index.json";
 import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { type FixtureServer, startFixtureServer } from "./helpers/fixture-server";
+import { useRateLimitDebugLog } from "./helpers/rate-limit-debug-log";
 import { T0, buildApp, hit, useRateLimitHarness } from "./helpers/rate-limit-harness";
 
 const h = useRateLimitHarness();
+const d = useRateLimitDebugLog();
 
 const ctx = {
   waitUntil: (p: Promise<unknown>) => {
@@ -36,7 +38,7 @@ const ctx = {
 
 const WINDOW_END = T0 + __limits.WINDOW_SIZE * 1000;
 const identityLines = () =>
-  [...h.log.mock.calls, ...h.warn.mock.calls].filter((c) =>
+  [...d.debug.mock.calls, ...h.log.mock.calls, ...h.warn.mock.calls].filter((c) =>
     String(c[0]).startsWith("[rate-limit]"),
   );
 
