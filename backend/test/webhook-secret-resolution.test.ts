@@ -11,14 +11,15 @@
  *
  * #629 asked for a pure `resolveWebhookSecret` helper and a truth table over it.
  * The resolution lives inline in each callback; the table is pinned here at the
- * route instead, which also covers what a helper test cannot: that each route
- * reads BOTH variables, in that order, and compares the header against the
- * result. Real Hono dispatch through the production webhook router, no stubs.
+ * route instead, at ALL SEVEN sites, which also covers what a helper test cannot:
+ * that each route reads BOTH variables, in that order, and compares the header
+ * against the result. Real Hono dispatch through the production webhook router,
+ * no stubs.
  *
- * The discriminator is the status past the auth step. Both routes read the
- * body immediately after authenticating, so an empty JSON object that gets past
- * the token answers 400 (missing required field), and a refused token answers
- * 401. Neither status touches D1, GitHub or S3, so the Bindings carry no DB.
+ * The discriminator is the status past the auth step. Every route validates its
+ * request right after authenticating, so an empty request that gets past the
+ * token answers 400, and a refused token answers 401. Neither status touches D1,
+ * GitHub or S3, so the Bindings carry no DB.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -28,11 +29,27 @@ import { type AdminWebhookApp, makeAdminWebhookApp } from "./helpers/admin-webho
 const NEMAR = "nemar-secret-0123456789abcdef";
 const GITHUB = "github-secret-0123456789abcdef";
 
-const ROUTES = ["/webhooks/publish-version-doi", "/webhooks/llm-enrich"] as const;
+/**
+ * Every callback that resolves `NEMAR_WEBHOOK_TOKEN ?? GITHUB_WEBHOOK_SECRET`:
+ * seven sites in six files (version-doi.ts holds two). Each is called with its
+ * own request shape, an empty one, which every route answers with a 400 as soon
+ * as it is past the token check.
+ */
+const ROUTES = [
+  { method: "POST", path: "/webhooks/publish-version-doi" },
+  { method: "GET", path: "/webhooks/version-doi-status" },
+  { method: "POST", path: "/webhooks/llm-enrich" },
+  { method: "POST", path: "/webhooks/zarr-ready" },
+  { method: "POST", path: "/webhooks/archive-ready" },
+  { method: "POST", path: "/webhooks/records-ready" },
+  { method: "POST", path: "/webhooks/import-state" },
+] as const;
+type Route = (typeof ROUTES)[number];
 
 let app: AdminWebhookApp;
 let errors: string[];
 let originalError: typeof console.error;
+let originalWarn: typeof console.warn;
 
 beforeEach(() => {
   app = makeAdminWebhookApp();
@@ -41,6 +58,9 @@ beforeEach(() => {
   // than let it spill into the run. Restored in afterEach.
   errors = [];
   originalError = console.error;
+  originalWarn = console.warn;
+  // zarr-ready logs the empty body it is sent past the token; not under test.
+  console.warn = () => {};
   console.error = (...args: unknown[]) => {
     errors.push(args.map(String).join(" "));
   };
@@ -48,23 +68,24 @@ beforeEach(() => {
 
 afterEach(() => {
   console.error = originalError;
+  console.warn = originalWarn;
 });
 
 type Secrets = Pick<Bindings, "NEMAR_WEBHOOK_TOKEN" | "GITHUB_WEBHOOK_SECRET">;
 
-async function post(route: string, secrets: Secrets, token: string | undefined) {
+async function post(route: Route, secrets: Secrets, token: string | undefined) {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token !== undefined) headers["X-Webhook-Token"] = token;
-  const res = await app.request(route, { method: "POST", headers, body: JSON.stringify({}) }, {
-    ...secrets,
-  } as Bindings);
+  const init: RequestInit =
+    route.method === "GET" ? { method: "GET", headers } : { method: "POST", headers, body: "{}" };
+  const res = await app.request(route.path, init, { ...secrets } as Bindings);
   return res.status;
 }
 
 const AUTHENTICATED = 400;
 const REFUSED = 401;
 
-describe.each(ROUTES)("%s secret resolution", (route) => {
+describe.each(ROUTES)("$method $path secret resolution", (route) => {
   test("both set: the NEMAR token is the one that passes", async () => {
     const secrets = { NEMAR_WEBHOOK_TOKEN: NEMAR, GITHUB_WEBHOOK_SECRET: GITHUB };
     expect(await post(route, secrets, NEMAR)).toBe(AUTHENTICATED);
