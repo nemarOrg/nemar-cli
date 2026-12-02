@@ -57,31 +57,43 @@ function createS3Client(options: PresignedUrlOptions): AwsClient {
 }
 
 /**
- * Generate presigned PUT URLs for uploading files
- */
-/**
- * Reject a traversal, an absolute path, a backslash or a NUL byte in an S3
- * key, checking both the raw string and its URL-decoded form so a
+ * Reject a traversal, an absolute path, a backslash, a NUL byte, `#` or `?` in
+ * an S3 key, checking both the raw string and its URL-decoded form so a
  * double-encoded traversal (`%252e%252e`) cannot slip past the raw check.
- * Shared by {@link generatePresignedGetUrl} and {@link buildPublicObjectUrl}:
- * both build the same `<datasetId>/objects/<annexKey>` shape of key, one
- * signed and one not, and both must refuse the same malformed input.
+ * `#` and `?` are the WHATWG `URL` parser's fragment and query delimiters, and
+ * every URL builder in this file concatenates the key into a string before
+ * parsing it, so a key carrying either one would be truncated (or would corrupt
+ * the signed query string) instead of naming the object it claims to (#1530).
+ * Shared by {@link generatePresignedGetUrl}, {@link buildPublicObjectUrl},
+ * {@link fetchS3Object} and {@link generatePresignedPutUrls}: they all build
+ * the same `<datasetId>/objects/<annexKey>` shape of key, signed or not, and
+ * all must refuse the same malformed input.
+ *
+ * `label` only names the thing in the error message: `generatePresignedPutUrls`
+ * passes `"file path"` because the upload routes map that wording to a 400.
  */
-function assertValidS3Key(key: string): void {
+function assertValidS3Key(key: string, label = "S3 key"): void {
   const decoded = decodeURIComponent(key);
   if (
     decoded.includes("..") ||
     decoded.startsWith("/") ||
     decoded.includes("\\") ||
     decoded.includes("\0") ||
+    decoded.includes("#") ||
+    decoded.includes("?") ||
     key.includes("..") ||
     key.startsWith("/") ||
-    key.includes("\\")
+    key.includes("\\") ||
+    key.includes("#") ||
+    key.includes("?")
   ) {
-    throw new Error(`Invalid S3 key: ${key}`);
+    throw new Error(`Invalid ${label}: ${key}`);
   }
 }
 
+/**
+ * Generate presigned PUT URLs for uploading files
+ */
 export async function generatePresignedPutUrls(
   options: PresignedUrlOptions,
   params: GenerateUrlsParams,
@@ -93,19 +105,7 @@ export async function generatePresignedPutUrls(
   const urls: Record<string, string> = {};
 
   for (const file of files) {
-    // Check both raw and URL-decoded forms to catch double-encoded traversal (e.g. %252e%252e)
-    const decoded = decodeURIComponent(file);
-    if (
-      decoded.includes("..") ||
-      decoded.startsWith("/") ||
-      decoded.includes("\\") ||
-      decoded.includes("\0") ||
-      file.includes("..") ||
-      file.startsWith("/") ||
-      file.includes("\\")
-    ) {
-      throw new Error(`Invalid file path: ${file}`);
-    }
+    assertValidS3Key(file, "file path");
     const key = `${prefix}/${file}`;
     // Include X-Amz-Expires in URL BEFORE signing so it's part of the signature
     const url = `https://${bucket}.s3.${region}.amazonaws.com/${key}?X-Amz-Expires=${expiresIn}`;
