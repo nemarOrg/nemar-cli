@@ -54,7 +54,9 @@ async function redirectKey(path: string): Promise<string> {
     .join("/");
 }
 
-describe("the path is decoded once (#2150)", () => {
+// Regression pins: these pass on origin/dev too, because Hono keeps %25 escaped
+// in c.req.path. They guard the single-decode contract; they are not fix evidence.
+describe("regression pins: the path is decoded once (#2150)", () => {
   test("%2525 is the two characters %25, not a bare %", async () => {
     expect(await redirectKey(`/${ID}/zarr/store.zarr/a%2525b`)).toBe(`${ID}/zarr/store.zarr/a%25b`);
   });
@@ -79,7 +81,7 @@ describe("the path is decoded once (#2150)", () => {
     expect(bad.status).toBe(400);
   });
 
-  test("an encoded slash is a separator, so traversal is still refused", async () => {
+  test("pin: an encoded slash is a separator, so traversal is still refused", async () => {
     const res = await app.request(`/${ID}/zarr/store.zarr/%2E%2E%2Fsecret`, {}, env);
     expect(res.status).toBe(404);
   });
@@ -100,6 +102,7 @@ describe("a stray % answers 400, not a thrown URIError (#2150)", () => {
       );
       expect(res.status).toBe(400);
       expect(res.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+      expect(res.headers.get("cache-control")).toBe("no-store");
     });
   }
 
@@ -108,7 +111,7 @@ describe("a stray % answers 400, not a thrown URIError (#2150)", () => {
     expect(res.status).toBe(400);
   });
 
-  test("the redirect predicate stays false for a stray %, so the limiter counts it", () => {
+  test("pin: the redirect predicate stays false for a stray %, so the limiter counts it", () => {
     expect(isRedirectCandidate("GET", `/${ID}/zarr/store.zarr/100%`, null)).toBe(false);
   });
 });
