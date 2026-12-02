@@ -12,9 +12,12 @@ name: Mirror fork pull request
 # with the commands written below. test/fork-pr-mirror.unit.test.ts pins that, and
 # test/fork-pr-mirror-script.test.ts runs the script against a local repository and a stand-in gh.
 #
-# It authenticates with GH_TOKEN (the nemarAdmin PAT, `repo` and `workflow` scopes): a push or a
-# pull request made with the default GITHUB_TOKEN starts no workflow, and a commit that touches
-# .github/workflows/ cannot be pushed without the `workflow` scope.
+# It authenticates with MIRROR_PR_TOKEN, a secret of the `fork-mirror` environment (limited to
+# main): a fine-grained token or GitHub App token for nemarOrg/nemar-cli only, with Contents, Pull
+# requests and Workflows read/write. A push or a pull request made with the default GITHUB_TOKEN
+# starts no workflow, and a commit that touches .github/workflows/ needs the Workflows permission.
+# The job's own GITHUB_TOKEN gets no permissions at all, and the job runs only from the default
+# branch.
 
 on:
   workflow_dispatch:
@@ -28,8 +31,7 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: mirror-fork-pr-${{ inputs.pr_number }}
@@ -39,13 +41,14 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: fork-mirror
+    permissions: {}
     steps:
       - name: Verify the reviewed commit and open the mirror
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_TOKEN: ${{ secrets.MIRROR_PR_TOKEN }}
           GH_REPO: ${{ github.repository }}
           REPO: ${{ github.repository }}
           REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
@@ -55,6 +58,8 @@ jobs:
         run: |
           set -euo pipefail
           die() { echo "::error::$*"; exit 1; }
+
+          [ -n "${GH_TOKEN:-}" ] || die "MIRROR_PR_TOKEN is empty: the owner creates a fine-grained token for nemarOrg/nemar-cli (Contents, Pull requests and Workflows read/write) and stores it as MIRROR_PR_TOKEN in the fork-mirror environment (ADR 0149)"
 
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,6}$ ]] || die "pr_number must be a pull request number, not '$PR_NUMBER'"
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "head_sha must be the full 40-character SHA of the commit you reviewed"
@@ -82,7 +87,7 @@ jobs:
             git --git-dir="$work/mirror.git" -c core.hooksPath=/dev/null \
               -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
           }
-          g fetch --quiet --no-tags "$REMOTE_URL" "refs/pull/$PR_NUMBER/head"
+          g fetch --quiet --no-tags --no-recurse-submodules "$REMOTE_URL" "refs/pull/$PR_NUMBER/head"
           fetched="$(g rev-parse --verify 'FETCH_HEAD^{commit}')"
           [ "$fetched" = "$HEAD_SHA" ] || die "refs/pull/$PR_NUMBER/head is $fetched, not the reviewed $HEAD_SHA; run again once the pull request has settled"
 
