@@ -90,9 +90,7 @@ describe.skipIf(found === null)("the two copies are byte-identical", () => {
           ? `same lines but different length: authoring ${a.length}, deployed ${b.length}`
           : `first difference at line ${i + 1}:\n  authoring: ${JSON.stringify(a[i])}\n  deployed:  ${JSON.stringify(b[i])}`;
       throw new Error(
-        `onboard-openneuro.yml has drifted between this repo and nemarDatasets/.github.\n${detail}\n\n` +
-          "The deploy is a whole-file copy, so any difference is a difference in what runs. " +
-          "Sync the two, and remember the org repo is the one that executes.",
+        `onboard-openneuro.yml has drifted between this repo and nemarDatasets/.github.\n${detail}\n\nThe deploy is a whole-file copy, so any difference is a difference in what runs. Sync the two, and remember the org repo is the one that executes.`,
       );
     }
     expect(local).toBe(live);
@@ -187,9 +185,7 @@ describe.skipIf(vectorsCentral === null)(
             ? `same lines but different length: authoring ${a.length}, central ${b.length}`
             : `first difference at line ${i + 1}:\n  authoring: ${JSON.stringify(a[i])}\n  central:   ${JSON.stringify(b[i])}`;
         throw new Error(
-          `annex-key-vectors.json has drifted from nemarDatasets/.github's ${VECTORS_CENTRAL_RELATIVE}.\n${detail}\n\n` +
-            "Both parsers are held to these vectors, so a vector added to one side only is a key the " +
-            "other side has never been asked about. Change both files in one step.",
+          `annex-key-vectors.json has drifted from nemarDatasets/.github's ${VECTORS_CENTRAL_RELATIVE}.\n${detail}\n\nBoth parsers are held to these vectors, so a vector added to one side only is a key the other side has never been asked about. Change both files in one step.`,
         );
       }
       expect(local).toBe(central);
