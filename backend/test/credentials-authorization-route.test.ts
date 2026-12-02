@@ -23,8 +23,14 @@
  * "upload credentials cannot read" item: that is not today's contract. The
  * upload policy deliberately grants GetObject and HeadObject too, because
  * git-annex checks for existing content before it pushes (see the docblock on
- * generateUploadPolicy). What is pinned is the real boundary: one dataset's
- * `objects/` prefix, no delete, no write on the download policy.
+ * generateUploadPolicy). What is pinned is the real boundary: the exact
+ * action set on each resource of each policy, so one dataset's `objects/`
+ * prefix, no delete, and no write on the download policy.
+ *
+ * What these route tests cannot show: that each route hands generateUploadPolicy
+ * or generateDownloadPolicy the REQUESTED dataset to STS, because that call
+ * needs AWS and nothing here reaches it. The live test/iam-removal.test.ts
+ * covers it (its issued credentials carry the `nm099999/objects` prefix).
  */
 
 import type { Database } from "bun:sqlite";
@@ -259,42 +265,47 @@ describe("the inline STS policies bound what an issued credential can do", () =>
     Resource: string;
   }
   const statements = (policy: string): Statement[] => JSON.parse(policy).Statement;
-  const actions = (s: Statement): string[] => (Array.isArray(s.Action) ? s.Action : [s.Action]);
-  const objectStatements = (policy: string): Statement[] =>
-    statements(policy).filter((s) => s.Resource.includes("/"));
-
+  const actions = (s: Statement): string[] =>
+    [...(Array.isArray(s.Action) ? s.Action : [s.Action])].sort();
   const BUCKET = "nemar-test-bucket";
+  const BUCKET_ARN = `arn:aws:s3:::${BUCKET}`;
+  const OBJECTS_ARN = `${BUCKET_ARN}/${DATASET}/objects/*`;
 
-  test("every statement is an Allow, and object access is one dataset's objects/ prefix", () => {
+  /** Each policy as [resource, sorted actions] pairs: the whole grant, exactly. */
+  const grants = (policy: string): [string, string[]][] =>
+    statements(policy).map((s) => [s.Resource, actions(s)]);
+
+  test("the upload policy grants exactly these actions on exactly these resources", () => {
+    const policy = generateUploadPolicy(BUCKET, DATASET);
+    for (const s of statements(policy)) expect(s.Effect).toBe("Allow");
+    // GetObject and HeadObject are deliberate (git-annex checks for content
+    // before it pushes); an added action, such as DeleteObject on either
+    // statement, is a wider credential and has to change this line.
+    expect(grants(policy)).toEqual([
+      [OBJECTS_ARN, ["s3:GetObject", "s3:HeadObject", "s3:PutObject"]],
+      [BUCKET_ARN, ["s3:CreateBucket", "s3:GetBucketLocation", "s3:ListBucket"]],
+    ]);
+  });
+
+  test("the download policy grants exactly these actions on exactly these resources", () => {
+    const policy = generateDownloadPolicy(BUCKET, DATASET);
+    for (const s of statements(policy)) expect(s.Effect).toBe("Allow");
+    expect(grants(policy)).toEqual([
+      [OBJECTS_ARN, ["s3:GetObject", "s3:HeadObject"]],
+      [BUCKET_ARN, ["s3:ListBucket"]],
+    ]);
+  });
+
+  test("no resource in either policy has a wildcard ahead of the dataset prefix", () => {
     for (const policy of [
       generateUploadPolicy(BUCKET, DATASET),
       generateDownloadPolicy(BUCKET, DATASET),
     ]) {
-      for (const s of statements(policy)) expect(s.Effect).toBe("Allow");
-      const objects = objectStatements(policy);
-      expect(objects.length).toBe(1);
-      expect(objects[0].Resource).toBe(`arn:aws:s3:::${BUCKET}/${DATASET}/objects/*`);
-      // A different dataset's prefix appears nowhere in the document.
-      expect(policy).not.toContain(OTHER_DATASET);
+      for (const s of statements(policy)) {
+        // Everything ahead of "/objects/" (or the whole ARN, for the bucket
+        // statement) is literal: bucket and dataset id, no pattern.
+        expect(s.Resource.split("/objects/")[0]).not.toContain("*");
+      }
     }
-  });
-
-  test("the upload policy writes but cannot delete, and bucket-level actions name only the bucket", () => {
-    const policy = generateUploadPolicy(BUCKET, DATASET);
-    const [objects] = objectStatements(policy);
-    expect(actions(objects)).toContain("s3:PutObject");
-    expect(actions(objects)).not.toContain("s3:DeleteObject");
-    expect(actions(objects).some((a) => a === "s3:*" || a.endsWith(":*"))).toBe(false);
-    const bucketLevel = statements(policy).filter((s) => !s.Resource.includes("/"));
-    for (const s of bucketLevel) expect(s.Resource).toBe(`arn:aws:s3:::${BUCKET}`);
-  });
-
-  test("the download policy is read-only: no PutObject, no DeleteObject", () => {
-    const policy = generateDownloadPolicy(BUCKET, DATASET);
-    const all = statements(policy).flatMap(actions);
-    expect(all).toContain("s3:GetObject");
-    expect(all).not.toContain("s3:PutObject");
-    expect(all).not.toContain("s3:DeleteObject");
-    expect(all.some((a) => a === "s3:*" || a.endsWith(":*"))).toBe(false);
   });
 });
