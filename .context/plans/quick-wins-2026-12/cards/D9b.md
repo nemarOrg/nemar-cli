@@ -30,7 +30,7 @@ Everything else is out of scope: put it in the report as a patch note.
 
 ## Decided design
 
-Settled: Owner decision Q1 2026-12-02 (Q2 on the board): forwarded RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16, fe80::/10) and ULA fc00::/7 addresses are unattributed in every environment, like loopback today. TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32) stay public. One test per range boundary, inside and just outside.
+Settled: Owner decision Q2, 2026-12-02: forwarded RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16, fe80::/10) and ULA fc00::/7 addresses are unattributed in every environment, like loopback today. TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32) stay public. One test per range boundary, inside and just outside.
 The implementer may choose: names, helper placement inside Scope, and test file names (say them in the report).
 
 ## Acceptance

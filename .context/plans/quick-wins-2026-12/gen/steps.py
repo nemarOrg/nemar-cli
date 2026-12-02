@@ -373,7 +373,7 @@ _upd("A6", kind="pr", tier="worker", timebox="M, 4 h; escalate at 8 h",
             "Behavior is not changed: the two review rounds stand; the manager runs one delta review of the merge and renumbering only. Append a 'Refresh' section to the PR body; do not rewrite it.")
 _upd("D9b", kind="fix", tier="worker-hard", timebox="M, 4 h; escalate at 8 h", depends=["D9c"],
      scope=["backend/src/middleware/rateLimit.ts", "its tests"],
-     design="Owner decision Q1 2026-12-02 (Q2 on the board): forwarded RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16, fe80::/10) and ULA fc00::/7 addresses are unattributed in every environment, like loopback today. TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32) stay public. One test per range boundary, inside and just outside.")
+     design="Owner decision Q2, 2026-12-02: forwarded RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16, fe80::/10) and ULA fc00::/7 addresses are unattributed in every environment, like loopback today. TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32) stay public. One test per range boundary, inside and just outside.")
 _upd("D10", kind="fix", tier="worker", timebox="S, 2 h; escalate at 4 h",
      scope=["backend/src/routes/admin/exemplar.ts", "one new D1 migration", "scripts/exemplar-fleet.json if it carries the source", "their tests"],
      design="Owner decision Q3 2026-12-02: exemplar rows are written with source 'nemar'; datasetSourceSchema and the facet vocabulary are not changed. One migration sets source = 'nemar' WHERE source = 'nemar-exemplar', numbered above the highest on origin/dev and rechecked before the final push. Check with `bun run migrations:d1-check`.")
