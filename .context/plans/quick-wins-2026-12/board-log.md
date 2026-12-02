@@ -60,3 +60,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:40-08:00 | CI: unit-pure shard 3 failures on #2602/#2604 are ours: new pure test files missing from test/unit-pure-timings.json. Preamble updated; fixes sent |
 | 2026-12-02T11:41-08:00 | INCIDENT: impl-A4's draft test chmod'ed the real git-annex binary to 0644 via a symlink in a scratch tree (chmodTreeWritable follows symlinks); restored to 0555 and verified. Explains other workers' git-annex Permission denied; E5's annex-registry failures may be from that window. Filed as an issue |
 | 2026-12-02T11:42-08:00 | Dispatch pause: no new implementers today (agents today near 80); remaining budget reserved for reviews, fix rounds, advisor and merges |
+| 2026-12-02T11:45-08:00 | Merged #2601 (a18a3a2e, #2143 closed on dev). #2598 integration-dev shard cancelled: one rerun. D8 #308 stays Refs |
+| 2026-12-02T11:45-08:00 | Reviewer for #2620 ran git stash -q on a clean tree (no entry created); reviewer briefs now carry: never git stash, never write outside your scratch |
