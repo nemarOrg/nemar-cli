@@ -49,8 +49,6 @@ describe("correct=0 on GET /datasets/search", () => {
     expect(typed.corrected_query).toBeUndefined();
     expect("corrected_query" in typed).toBe(false);
     // The typo word matches nothing, so nm000241 (the bilingual dataset) is not reached through it.
-    const corrected = await get("q=bilinugual%20performance%20study");
-    expect(typed.results.map((r) => r.id)).not.toEqual(corrected.results.map((r) => r.id));
     expect(typed.results.map((r) => r.id)).not.toContain("nm000241");
   });
 

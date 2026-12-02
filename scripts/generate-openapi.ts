@@ -370,7 +370,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
       "Combines exact dataset-id lookup, Vectorize semantic similarity (when configured), " +
       "and D1 FTS5 text search. A phrase of two or more content words is judged for relevance " +
       "and returns only the datasets judged to answer it (`reranked: true`); a single word is " +
-      "not cut. A misspelled word is corrected and reported as `corrected_query`; a modality " +
+      "not cut. A misspelled word is corrected and reported as `corrected_query` (send correct=0 to search the words as typed); a modality " +
       "named in the query lists its datasets first (`modality_boost`). Shares the same filter table as GET /datasets, minus " +
       "`search` (the free text here is `q` instead).",
     tags: ["Datasets"],
