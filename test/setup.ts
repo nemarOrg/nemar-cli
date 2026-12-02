@@ -172,6 +172,10 @@ function isConnectionReset(err: unknown): boolean {
  * (the harness points a blocked run at a dead loopback address and relies on that
  * refusal), and never a method that can change state, because a reset after the
  * request was sent does not say whether the server acted on it.
+ *
+ * The request #1798 reported, the validation-only `POST /admin/notify`, is therefore
+ * deliberately not retried; ordering the push run's live jobs after the dev deploy of
+ * the same commit (option 2 in #1798) is the remaining fix for it.
  */
 export async function fetchRetryingReset(
   url: string,
