@@ -18,6 +18,7 @@
 import { formatFileSize } from "../../../shared/bytes.js";
 import { accountCopy } from "../../../shared/contract/account-copy.js";
 import { type NemarMetadataV2, datasetLandingUrl } from "../../../shared/datacite-constants.js";
+import { normalizeDoiKey } from "../../../shared/never-data-paper.js";
 import type { Bindings } from "../types/bindings.js";
 import { ANONYMOUS_DEPOSIT_REASON, blindEnrichmentMetadata, isAnonymous } from "./anonymity.js";
 import { countSessionDirs } from "./bids-tree.js";
@@ -166,6 +167,9 @@ export interface EnrichmentSuccessBody {
   /** The dataset's own NEMAR DOIs removed from related_identifiers this run
    *  (see enforceNeverDataPaper, #1549). */
   self_dois_dropped?: string[];
+  /** IsIdenticalTo DOIs dropped this run because stage 1d found no record
+   *  for them (see dropUnresolvedIdentities, #1569). */
+  unresolved_identity_dois_dropped?: string[];
   /** Stage 1d DOI lookups (#1549). `failed` counts DOIs no registry answered
    *  for (429, 5xx, timeout, the stage deadline); only reindexing the dataset
    *  again recovers them. `unresolved` counts DOIs the registries say do not
@@ -257,6 +261,33 @@ export function recoverAuthorsFromCorruptJson(content: string): Record<string, {
     }
   }
   return Object.fromEntries(authors);
+}
+
+/** Drop each `IsIdenticalTo` DOI that this run's stage 1d lookup put in
+ *  `unresolved` (#1569): the registries answered and hold no such record, so
+ *  the dataset would advertise an identity record that does not resolve. A
+ *  DOI in `failed` or `skipped` (no answer, or over the cap) is kept, as
+ *  dropStaleDerivations keeps what it could not look up. */
+export function dropUnresolvedIdentities(
+  target: NemarMetadataV2,
+  resolution: DoiResolution,
+): { result: NemarMetadataV2; dropped: string[] } {
+  const rels = target.related_identifiers;
+  if (!rels || rels.length === 0 || resolution.unresolved.length === 0) {
+    return { result: target, dropped: [] };
+  }
+  const unresolved = new Set(resolution.unresolved.map(normalizeDoiKey));
+  const dropped: string[] = [];
+  const kept = rels.filter((r) => {
+    const drop =
+      r.relation_type === "IsIdenticalTo" &&
+      r.identifier_type === "DOI" &&
+      unresolved.has(normalizeDoiKey(r.identifier));
+    if (drop) dropped.push(r.identifier);
+    return !drop;
+  });
+  if (dropped.length === 0) return { result: target, dropped };
+  return { result: { ...target, related_identifiers: kept }, dropped };
 }
 
 /** Pipeline stages whose metadata is considered "cached" enough to short-circuit
@@ -862,6 +893,15 @@ export async function enrichDataset(
       );
     }
     seededWithOrcids = stale.result;
+    // An IsIdenticalTo the registries say does not exist is dropped; one whose
+    // lookup got no answer is kept.
+    const identities = dropUnresolvedIdentities(seededWithOrcids, doiResolution);
+    if (identities.dropped.length > 0) {
+      console.warn(
+        `[llm-enrich] Stage 1d (unresolved IsIdenticalTo): ${datasetId} - dropped: ${identities.dropped.join(", ")}`,
+      );
+    }
+    seededWithOrcids = identities.result;
     const resolveDemote = enforceNeverDataPaper(seededWithOrcids, guardContext);
     logDemote("resolve", resolveDemote);
     seededWithOrcids = resolveDemote.result;
@@ -1373,6 +1413,9 @@ export async function enrichDataset(
         ...(prunedDois.length > 0 && { pruned_dois: prunedDois }),
         ...(demotedDois.length > 0 && { demoted_dois: demotedDois }),
         ...(droppedSelfDois.length > 0 && { self_dois_dropped: droppedSelfDois }),
+        ...(identities.dropped.length > 0 && {
+          unresolved_identity_dois_dropped: identities.dropped,
+        }),
         doi_resolution: summarizeDoiResolution(doiResolution),
         seeded_fields: {
           authors: Object.keys(seeded.authors || {}).length,
