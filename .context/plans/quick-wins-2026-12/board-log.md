@@ -91,3 +91,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:18-08:00 | G4 prerequisites done: nemar-ci-mirror App 6032463 installed on nemarOrg (installation 188431033, selected repos: nemar-cli only; contents/pull_requests/workflows write, metadata read, no events). Owner stored MIRROR_APP_ID and MIRROR_APP_PRIVATE_KEY at Infisical /ci-nemar-cli/mirror. Next: G4 wiring after G2 OIDC identities. |
 | 2026-12-02T15:20-08:00 | Owner 2026-12-02 15:0x: daily Agents budget doubled, 100 -> 200 (owner chat). |
 | 2026-12-02T15:23-08:00 | B7 found #1094 already fixed by f2da9664 (#2058); closed #1094; no PR. Proposal P-B7: a card for #2632 (verify cached .debs). D10 dispatched into the freed slot. |
+| 2026-12-02T15:24-08:00 | Owner accepted P-B7: card B13 added for #2632 (verify cached .debs, fail closed). |

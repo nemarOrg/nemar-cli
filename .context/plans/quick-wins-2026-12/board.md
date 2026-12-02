@@ -167,7 +167,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|
 | P1 | 2026-12-02T11:09-08:00 | Owner checks at CP1: run nemar admin anonymity-sweep for nm000284 (#1515) and a clone plus annex get from the dev data host (#1977); both would close their issues | A2 verdict partly fixed; the remaining acceptance needs an authenticated read the loop may not run | open |
 | P2 | 2026-12-02T11:13-08:00 | Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch | 12 of the first 16 triaged issues were already fixed on dev; each stale dispatch costs an implementer slot | accepted |
-| P-B7 | 2026-12-02 15:20 | New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ | B7 found #1094 fixed; the cache is trusted only because nothing outside the repo can write it | open |
+| P-B7 | 2026-12-02 15:20 | New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ | B7 found #1094 fixed; the cache is trusted only because nothing outside the repo can write it | accepted |
 
 ## Agents
 
