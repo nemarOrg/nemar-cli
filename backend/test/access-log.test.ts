@@ -1,18 +1,20 @@
 /**
- * The Worker's access log (epic #2005 phase A5, #2010; ADR 0118, round 1 review): Hono's `logger()` prints
- * every request's path, and the Tapis webhook address carries a bearer token in its path.
- * `redactSecretPaths` takes the token out and `accessLogger` is the logger the entry point mounts.
+ * Secret-path redaction and the removed per-request logger (epic #2005 phase A5, #2010; ADR 0118, round 1
+ * review; #2634): the Tapis webhook address carries a bearer token in its path, and the unsubscribe
+ * address carries a signed token. `redactSecretPaths` takes the token out of any line that still prints a
+ * path. Hono's per-request `logger()` lines were removed by #2634 (the invocation log records the same
+ * request), and the entry point must not mount one again.
  *
  * Real Hono, the real middleware, the real console capture. MUTATIONS (each makes a test below fail):
- * return the line unchanged from `redactSecretPaths`; mount Hono's own `logger()` in `index.ts` again;
- * stop redacting the path in the maintenance middleware's refusal line.
+ * return the line unchanged from `redactSecretPaths`; mount `accessLogger()` or Hono's own `logger()` in
+ * `index.ts` again; stop redacting the path in the maintenance middleware's refusal line.
  */
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { accessLogger, redactSecretPaths } from "../src/middleware/access-log";
+import { redactSecretPaths } from "../src/middleware/access-log";
 import { maintenanceMode } from "../src/middleware/maintenance";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { logged } from "./helpers/logs";
@@ -65,10 +67,9 @@ describe("redactSecretPaths", () => {
   });
 });
 
-describe("accessLogger and the maintenance refusal line", () => {
+describe("the maintenance refusal line", () => {
   function app() {
     const a = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-    a.use("*", accessLogger());
     a.use("*", maintenanceMode);
     a.post("/webhooks/tapis/:jobId/:token", (c) => c.json({ ok: true }));
     a.get("/datasets", (c) => c.json({ datasets: [] }));
@@ -80,22 +81,13 @@ describe("accessLogger and the maintenance refusal line", () => {
       (mode === undefined ? {} : { MAINTENANCE_MODE: mode }) as unknown as Bindings,
     );
 
-  test("a webhook request is logged with its token replaced, and an ordinary one as it is", async () => {
+  test("an ordinary request writes no log line at all", async () => {
     const a = app();
     const lines = await logged(async () => {
       expect((await call(a, `/webhooks/tapis/${JOB}/${TOKEN}`, "POST")).status).toBe(200);
       expect((await call(a, "/datasets", "GET")).status).toBe(200);
     });
-    expect(lines.join("\n")).not.toContain(TOKEN);
-    expect(lines.some((l) => l.startsWith(`<-- POST /webhooks/tapis/${JOB}/[redacted]`))).toBe(
-      true,
-    );
-    // The outgoing line carries the status, coloured: strip the colour before reading it.
-    const plain = lines.map((l) => l.replace(ANSI, ""));
-    expect(plain.some((l) => l.startsWith(`--> POST /webhooks/tapis/${JOB}/[redacted] 200`))).toBe(
-      true,
-    );
-    expect(lines).toContain("<-- GET /datasets");
+    expect(lines).toEqual([]);
   });
 
   test("the maintenance middleware's refusal line does not hold the token either (full mode refuses the route)", async () => {
@@ -110,12 +102,21 @@ describe("accessLogger and the maintenance refusal line", () => {
   });
 });
 
-describe("the entry point mounts this logger", () => {
+describe("the entry point mounts no per-request logger (#2634)", () => {
   const source = readFileSync(join(import.meta.dir, "../src/index.ts"), "utf8");
+  const accessLogSource = readFileSync(
+    join(import.meta.dir, "../src/middleware/access-log.ts"),
+    "utf8",
+  );
 
-  test("`index.ts` uses `accessLogger()` and never Hono's own `logger`", () => {
-    expect(source).toContain('api.use("*", accessLogger());');
+  test("`index.ts` imports neither `hono/logger` nor `accessLogger`, and calls no `logger(`", () => {
     expect(source).not.toMatch(/from "hono\/logger"/);
-    expect(source).not.toMatch(/(^|[^A-Za-z])logger\(\)/m);
+    expect(source).not.toContain("accessLogger");
+    expect(source).not.toMatch(/(^|[^A-Za-z])logger\(/m);
+  });
+
+  test("`access-log.ts` no longer exports a logger or imports `hono/logger`", () => {
+    expect(accessLogSource).not.toMatch(/from "hono\/logger"/);
+    expect(accessLogSource).not.toMatch(/export function accessLogger/);
   });
 });
