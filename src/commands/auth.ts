@@ -407,6 +407,10 @@ function printDeviceOutcomeFailure(
   console.log();
   const color = outcome.kind === "cancelled" ? chalk.yellow : chalk.red;
   for (const line of lines) console.log(color(line));
+  // An expired or declined code is an answer with its next step already in the sentence ("Run
+  // `nemar auth login` again for a new one"), not a crash, so the exit hook's "attach the log to a
+  // new issue" nudge would only read as if the timeout were a bug (#1299).
+  if (outcome.kind === "expired" || outcome.kind === "denied") markReportedExit();
   process.exitCode = exitCode;
 }
 
@@ -1233,12 +1237,15 @@ Examples:
  * -- network failure, 5xx -- is reported as a warning; the caller clears the
  * LOCAL account regardless, since a revoke that could not be confirmed is
  * not a reason to leave a dead credential sitting in the config file.
+ *
+ * Resolves `true` only when the server confirmed the revoke in this call, so the
+ * caller can say so (#1300); every other path has already said its piece.
  */
 async function revokeStoredKey(
   account: { keySource?: "device" | "paste" },
   options: { revokeKey?: boolean },
-): Promise<void> {
-  if (options.revokeKey === false) return;
+): Promise<boolean> {
+  if (options.revokeKey === false) return false;
   const shouldRevoke = options.revokeKey === true || account.keySource === "device";
   if (!shouldRevoke) {
     if (account.keySource !== "device") {
@@ -1249,18 +1256,28 @@ async function revokeStoredKey(
         ),
       );
     }
-    return;
+    return false;
   }
   try {
     await revokeApiKey("current");
+    return true;
   } catch (error) {
-    if (error instanceof ApiError && error.statusCode === 401) return;
+    if (error instanceof ApiError && error.statusCode === 401) return false;
     console.log(
       chalk.yellow(
         `  Could not revoke this machine's key (${errorDetail(error)}); it stays valid.`,
       ),
     );
+    return false;
   }
+}
+
+/** The one line a successful revoke owes the person, matching `nemar auth keys revoke current`
+ *  (#1300): the pasted-key and failure paths already say what happened to the key. */
+function printKeyRevoked(): void {
+  console.log(
+    chalk.dim("  This machine's key was revoked; run 'nemar auth login' to sign in again."),
+  );
 }
 
 /** Exported logout action handler for use in root-level shortcuts */
@@ -1282,12 +1299,14 @@ export async function logoutAction(
     // accounts-map key, epic #1272 phase 3) rather than `account.username`,
     // which is honestly absent for an email-keyed entry and would switch to
     // nothing for exactly the accounts this loop most needs to reach.
+    let revokedAny = false;
     for (const account of accounts) {
       switchAccount(account.key);
-      await revokeStoredKey(account, options);
+      if (await revokeStoredKey(account, options)) revokedAny = true;
     }
     clearAllConfig();
     console.log(chalk.green("All accounts removed"));
+    if (revokedAny) printKeyRevoked();
     return;
   }
 
@@ -1295,10 +1314,11 @@ export async function logoutAction(
   const result = await confirm(`Log out ${cfg.username || "current user"}?`, options);
   if (result !== "confirmed") return;
 
-  await revokeStoredKey(cfg, options);
+  const revoked = await revokeStoredKey(cfg, options);
 
   clearConfig();
   console.log(chalk.green("Logged out successfully"));
+  if (revoked) printKeyRevoked();
 
   // If other accounts remain, inform the user
   const remaining = getAccounts();
