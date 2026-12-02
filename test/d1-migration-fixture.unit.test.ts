@@ -2,7 +2,7 @@
  * The seeded dirty-data fixture behind `bun run migrations:d1-check` (#1275).
  *
  * The check itself runs through real D1 and takes about a minute, so it is a
- * hand-run gate. This file drives the SAME fixture (`scripts/d1-migration-fixture.ts`)
+ * hand-run gate (about 104 s measured). This file drives the SAME fixture (`scripts/d1-migration-fixture.ts`)
  * through bun:sqlite, which is fast, and proves the two properties that matter:
  * the assertions hold on the real migrations, and each one FAILS when the
  * repair it guards is broken. Every broken copy is built in a temporary
@@ -107,6 +107,42 @@ describe("d1-migration-fixture on broken copies of the migrations", () => {
     expect(await replay(dir)).toContain("0075: 0075 repair of the seeded rows");
   });
 
+  test("0075 (a): a grant that ignores status reaches a CLI row below approved", async () => {
+    mutate(
+      M0075,
+      "WHERE status = 'approved'\n   AND service_access = 0\n   AND signup_source = 'cli'",
+      "WHERE 1\n   AND service_access = 0\n   AND signup_source = 'cli'",
+    );
+    expect(await replay(dir)).toContain("0075: 0075 repair of the seeded rows");
+  });
+
+  test("0075 (a): a grant that ignores deleted_at reaches a CLI tombstone", async () => {
+    mutate(
+      M0075,
+      "AND signup_source = 'cli'\n   AND deleted_at IS NULL;",
+      "AND signup_source = 'cli';",
+    );
+    expect(await replay(dir)).toContain("0075: 0075 repair of the seeded rows");
+  });
+
+  test("0075 (b): a demotion that ignores service_access hits a granted web row", async () => {
+    mutate(
+      M0075,
+      "AND service_access = 0\n   AND signup_source = 'web'",
+      "AND signup_source = 'web'",
+    );
+    expect(await replay(dir)).toContain("0075: 0075 repair of the seeded rows");
+  });
+
+  test("0075 (b): a demotion that ignores deleted_at resurrects a web tombstone", async () => {
+    mutate(
+      M0075,
+      "AND signup_source = 'web'\n   AND deleted_at IS NULL;",
+      "AND signup_source = 'web';",
+    );
+    expect(await replay(dir)).toContain("0075: 0075 repair of the seeded rows");
+  });
+
   test("0075: a grant that re-stamps rows already granted is caught", async () => {
     // Dropping the `service_access = 0` guard from (a) makes the statement
     // re-stamp every approved CLI row each time the file runs.
@@ -138,6 +174,38 @@ describe("d1-migration-fixture on broken copies of the migrations", () => {
   test("0077 (2): dropping the check-digit canonicalization is caught", async () => {
     mutate(M0077, "SET orcid = UPPER(orcid)", "SET orcid = orcid");
     expect(await replay(dir)).toContain("0077 canonicalizes a lowercase check digit");
+  });
+
+  test("0077 (2): widening the check-digit rewrite to a full URI is caught", async () => {
+    mutate(
+      M0077,
+      " WHERE LENGTH(orcid) = 19\n   AND SUBSTR(orcid, 19, 1) = 'x'\n   AND SUBSTR(orcid, 5, 1) = '-'\n   AND SUBSTR(orcid, 10, 1) = '-'\n   AND SUBSTR(orcid, 15, 1) = '-'\n   AND REPLACE(SUBSTR(orcid, 1, 18), '-', '') NOT GLOB '*[^0-9]*';",
+      " WHERE SUBSTR(orcid, -1, 1) = 'x';",
+    );
+    expect(await replay(dir)).toContain("0077 leaves a full ORCID URI alone");
+  });
+
+  test("0077 (3a): dropping the blank-iD guard flags a blank pair", async () => {
+    mutate(M0077, "   AND TRIM(orcid) <> ''\n   AND id <> COALESCE(", "   AND id <> COALESCE(");
+    expect(await replay(dir)).toContain("0077 flags the non-canonical holder of each identifier");
+  });
+
+  test("0077 (3b): counting a tombstone as the canonical holder is caught", async () => {
+    mutate(
+      M0077,
+      "WHERE m.deleted_at IS NULL\n                 AND m.identity_conflict = 0",
+      "WHERE m.identity_conflict = 0",
+    );
+    expect(await replay(dir)).toContain("0077 flags the non-canonical holder of each identifier");
+  });
+
+  test("0077 (3b): flagging a tombstone that shares a live row's email is caught", async () => {
+    mutate(
+      M0077,
+      "WHERE deleted_at IS NULL\n   AND identity_conflict = 0\n   AND id <> (SELECT MIN(m.id)",
+      "WHERE identity_conflict = 0\n   AND id <> (SELECT MIN(m.id)",
+    );
+    expect(await replay(dir)).toContain("0077 flags the non-canonical holder of each identifier");
   });
 
   test("0077 (3a): disabling the ORCID flagging statement fails the replay", async () => {

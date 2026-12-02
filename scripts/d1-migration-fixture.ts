@@ -56,25 +56,50 @@ interface Stage {
 /** The seed lands just before the first repair migration. */
 export const SEED_BEFORE = "0075_approval_grants_upload_access.sql";
 
-const SHARED_ORCID = "0000-0002-1974-1293";
-const LOWERCASE_X_ORCID = "0000-0001-5109-353x";
-const UPPERCASE_X_ORCID = "0000-0001-5109-353X";
-const CLEAN_ORCID = "0000-0003-1111-2222";
-const BOTH_ORCID = "0000-0004-4444-5555";
+/**
+ * ORCID iD with its ISO 7064 mod 11-2 check digit, computed here so every iD in
+ * the fixture is well formed. `base` is the first 15 digits. For each digit,
+ * total = (total + digit) * 2; the check is (12 - total mod 11) mod 11, written
+ * `X` for 10. The iDs below sit in ORCID's sandbox range (0000-0001-5000-0000 to
+ * 0000-0003-5000-0000), which holds no production person; SHARED_ORCID is
+ * ORCID's own documentation sample, 0000-0002-1825-0097.
+ */
+function orcidId(base: string): string {
+  let total = 0;
+  for (const digit of base) total = (total + Number(digit)) * 2;
+  const remainder = (12 - (total % 11)) % 11;
+  const id = `${base}${remainder === 10 ? "X" : remainder}`;
+  return `${id.slice(0, 4)}-${id.slice(4, 8)}-${id.slice(8, 12)}-${id.slice(12)}`;
+}
+
+const SHARED_ORCID = orcidId("000000021825009");
+// A base whose check digit is `X`; asserted so a typo cannot silently drop the X.
+const UPPERCASE_X_ORCID = orcidId("000000029900900");
+if (!UPPERCASE_X_ORCID.endsWith("X")) throw new Error("fixture base no longer yields an X check");
+const LOWERCASE_X_ORCID = UPPERCASE_X_ORCID.toLowerCase();
+const CLEAN_ORCID = orcidId("000000020000001");
+const BOTH_ORCID = orcidId("000000020000002");
+/** A full URI ending in a lowercase `x`: 0077 (2) matches only a bare iD and must skip it. */
+const URI_ORCID = `https://orcid.org/${LOWERCASE_X_ORCID}`;
 const SENTINEL_GRANT = "2001-02-03 04:05:06";
 const EARLIER_GRANT = "2026-01-02 03:04:05";
 
 /**
- * Dirty rows, seeded at the 0074 schema.
+ * Dirty rows, seeded at the 0074 schema. Every address is on example.org (or the
+ * reserved .invalid tombstone domain) and every iD is synthetic.
  *
- * 0075 population (ids 9001-9005): an approved CLI row with no upload access,
+ * 0075 population (ids 9001-9008): an approved CLI row with no upload access,
  * one already granted, two auto-approved web rows (email unverified and
- * verified), and a tombstone that must not be touched.
+ * verified), a CLI tombstone, and three rows the repair must NOT touch: a CLI
+ * row below `approved`, a web row that already holds upload access, and a web
+ * tombstone.
  *
- * 0077 population (ids 9010-9020): the production 42/43 ORCID pair with the
- * identity-backed row on the HIGHER id, a three-row case-variant email group, a
- * lowercase-`x` check digit next to its canonical spelling, a clean row with a
- * tombstone sharing its iD, and a pair colliding on both identifiers at once.
+ * 0077 population (ids 9010-9031): an ORCID pair with the identity-backed row on
+ * the HIGHER id (the shape of production rows 42/43), a three-row case-variant
+ * email group, a lowercase-`x` check digit next to its canonical spelling, a
+ * clean row with a tombstone sharing its iD, a pair colliding on both
+ * identifiers at once, two blank-iD rows, a full-URI iD, and a tombstone that
+ * shares an email with a live row and has the LOWER id.
  */
 const SEED_SQL = `
 INSERT INTO users (id, email, status, signup_source, service_access, service_access_granted_at, email_verified, approved_at, deleted_at)
@@ -83,21 +108,29 @@ VALUES
   (9002, 'cli-granted@example.org', 'approved', 'cli', 1, '${EARLIER_GRANT}', 1, '2026-01-01 00:00:00', NULL),
   (9003, 'web-unverified@example.org', 'approved', 'web', 0, NULL, 0, '2026-01-01 00:00:00', NULL),
   (9004, 'web-verified@example.org', 'approved', 'web', 0, NULL, 1, '2026-01-01 00:00:00', NULL),
-  (9005, 'deleted-cli@example.org', 'approved', 'cli', 0, NULL, 1, '2026-01-01 00:00:00', '2026-01-02 00:00:00');
+  (9005, 'deleted-cli@example.org', 'approved', 'cli', 0, NULL, 1, '2026-01-01 00:00:00', '2026-01-02 00:00:00'),
+  (9006, 'cli-verified@example.org', 'verified', 'cli', 0, NULL, 1, NULL, NULL),
+  (9007, 'web-granted@example.org', 'approved', 'web', 1, '${EARLIER_GRANT}', 1, '2026-01-01 00:00:00', NULL),
+  (9008, 'deleted-web@example.org', 'approved', 'web', 0, NULL, 1, '2026-01-01 00:00:00', '2026-01-02 00:00:00');
 
 INSERT INTO users (id, email, status, signup_source, orcid, orcid_verified, deleted_at)
 VALUES
-  (9010, 'robert.oostenveld@donders.ru.nl', 'verified', 'web', '${SHARED_ORCID}', 1, NULL),
-  (9011, 'r.oostenveld@donders.ru.nl', 'verified', 'web', '${SHARED_ORCID}', 1, NULL),
-  (9012, 'Ada@Lab.org', 'verified', 'web', NULL, 0, NULL),
-  (9013, 'ada@lab.org', 'verified', 'web', NULL, 0, NULL),
-  (9014, 'ADA@LAB.ORG', 'verified', 'web', NULL, 0, NULL),
+  (9010, 'orphan@example.org', 'verified', 'web', '${SHARED_ORCID}', 1, NULL),
+  (9011, 'backed@example.org', 'verified', 'web', '${SHARED_ORCID}', 1, NULL),
+  (9012, 'Ada@Lab.example.org', 'verified', 'web', NULL, 0, NULL),
+  (9013, 'ada@lab.example.org', 'verified', 'web', NULL, 0, NULL),
+  (9014, 'ADA@LAB.EXAMPLE.ORG', 'verified', 'web', NULL, 0, NULL),
   (9015, 'x-lower@example.org', 'verified', 'web', '${LOWERCASE_X_ORCID}', 1, NULL),
   (9016, 'x-upper@example.org', 'verified', 'web', '${UPPERCASE_X_ORCID}', 1, NULL),
   (9017, 'clean@example.org', 'verified', 'web', '${CLEAN_ORCID}', 1, NULL),
   (9018, 'deleted+99@deleted.invalid', 'verified', 'web', '${CLEAN_ORCID}', 1, '2026-01-01 00:00:00'),
   (9019, 'Both@Example.org', 'verified', 'web', '${BOTH_ORCID}', 1, NULL),
-  (9020, 'both@example.org', 'verified', 'web', '${BOTH_ORCID}', 1, NULL);
+  (9020, 'both@example.org', 'verified', 'web', '${BOTH_ORCID}', 1, NULL),
+  (9021, 'blank-one@example.org', 'verified', 'web', '', 0, NULL),
+  (9022, 'blank-two@example.org', 'verified', 'web', '', 0, NULL),
+  (9023, 'uri@example.org', 'verified', 'web', '${URI_ORCID}', 1, NULL),
+  (9030, 'shared@example.org', 'verified', 'web', NULL, 0, '2026-01-01 00:00:00'),
+  (9031, 'Shared@Example.org', 'verified', 'web', NULL, 0, NULL);
 
 INSERT INTO oauth_identities (user_id, provider, provider_subject)
 VALUES
@@ -108,7 +141,7 @@ VALUES
 const GRANT_COLUMNS =
   "id, status, service_access, service_access_granted_at IS NOT NULL AS has_grant_stamp, service_access_granted_by IS NULL AS granted_by_null, approved_at IS NOT NULL AS has_approved_at";
 
-const AFTER_0075_SQL = `SELECT ${GRANT_COLUMNS} FROM users WHERE id BETWEEN 9001 AND 9005 ORDER BY id`;
+const AFTER_0075_SQL = `SELECT ${GRANT_COLUMNS} FROM users WHERE id BETWEEN 9001 AND 9008 ORDER BY id`;
 const AFTER_0075_EXPECTED: Row[] = [
   // (a) the approved CLI row is granted upload access by the system, once.
   {
@@ -145,9 +178,37 @@ const AFTER_0075_EXPECTED: Row[] = [
     granted_by_null: 1,
     has_approved_at: 0,
   },
-  // A tombstone is never resurrected into a live tier.
+  // (a) skips a CLI tombstone: it must not be granted upload access.
   {
     id: 9005,
+    status: "approved",
+    service_access: 0,
+    has_grant_stamp: 0,
+    granted_by_null: 1,
+    has_approved_at: 1,
+  },
+  // (a) needs status = 'approved': a CLI row below it must not be granted access.
+  {
+    id: 9006,
+    status: "verified",
+    service_access: 0,
+    has_grant_stamp: 0,
+    granted_by_null: 1,
+    has_approved_at: 0,
+  },
+  // (b) needs service_access = 0: a web row that already holds upload access
+  // keeps its status, its access and its approved_at.
+  {
+    id: 9007,
+    status: "approved",
+    service_access: 1,
+    has_grant_stamp: 1,
+    granted_by_null: 1,
+    has_approved_at: 1,
+  },
+  // (b) skips a web tombstone: it is not demoted into a live tier.
+  {
+    id: 9008,
     status: "approved",
     service_access: 0,
     has_grant_stamp: 0,
@@ -167,8 +228,11 @@ const STAGES: Stage[] = [
       },
       {
         name: "0075 leaves an earlier grant stamp alone",
-        sql: "SELECT service_access_granted_at AS stamp FROM users WHERE id = 9002",
-        expected: [{ stamp: EARLIER_GRANT }],
+        sql: "SELECT id, service_access_granted_at AS stamp FROM users WHERE id IN (9002, 9007) ORDER BY id",
+        expected: [
+          { id: 9002, stamp: EARLIER_GRANT },
+          { id: 9007, stamp: EARLIER_GRANT },
+        ],
       },
     ],
     reapply: {
@@ -197,7 +261,7 @@ const STAGES: Stage[] = [
     checks: [
       {
         name: "0077 flags the non-canonical holder of each identifier",
-        sql: "SELECT id, identity_conflict FROM users WHERE id BETWEEN 9010 AND 9020 ORDER BY id",
+        sql: "SELECT id, identity_conflict FROM users WHERE id BETWEEN 9010 AND 9031 ORDER BY id",
         expected: [
           { id: 9010, identity_conflict: 1 }, // the orphan: the identity row is on 9011
           { id: 9011, identity_conflict: 0 },
@@ -210,6 +274,11 @@ const STAGES: Stage[] = [
           { id: 9018, identity_conflict: 0 }, // and is not flagged itself
           { id: 9019, identity_conflict: 1 }, // both identifiers collide: the iD rule wins
           { id: 9020, identity_conflict: 0 },
+          { id: 9021, identity_conflict: 0 }, // blank iDs are not an identity
+          { id: 9022, identity_conflict: 0 },
+          { id: 9023, identity_conflict: 0 },
+          { id: 9030, identity_conflict: 0 }, // a tombstone neither flags nor is flagged
+          { id: 9031, identity_conflict: 0 },
         ],
       },
       {
@@ -218,10 +287,15 @@ const STAGES: Stage[] = [
         expected: [{ orcid: UPPERCASE_X_ORCID }],
       },
       {
+        name: "0077 leaves a full ORCID URI alone",
+        sql: "SELECT orcid FROM users WHERE id = 9023",
+        expected: [{ orcid: URI_ORCID }],
+      },
+      {
         name: "0077 leaves no live duplicate group unflagged",
         sql: `SELECT
                 (SELECT COUNT(*) FROM (SELECT orcid FROM users
-                   WHERE deleted_at IS NULL AND orcid IS NOT NULL AND identity_conflict = 0
+                   WHERE deleted_at IS NULL AND orcid IS NOT NULL AND TRIM(orcid) <> '' AND identity_conflict = 0
                    GROUP BY orcid HAVING COUNT(*) > 1)) AS orcid_groups,
                 (SELECT COUNT(*) FROM (SELECT email FROM users
                    WHERE deleted_at IS NULL AND identity_conflict = 0
