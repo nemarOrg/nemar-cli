@@ -115,6 +115,7 @@ export async function removeCollaboratorFromAllRepos(
   username: string,
   pat: string,
 ): Promise<{ count: number; errors: string[] }> {
+  assertGitHubLogin(username);
   const repos = await listOrgRepos(pat);
   const errors: string[] = [];
   let count = 0;

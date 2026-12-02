@@ -12,7 +12,12 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { parseAdminUserEdit } from "../src/services/admin-user-edit";
-import { addCollaborator, removeCollaborator } from "../src/services/github";
+import {
+  addCollaborator,
+  addCollaboratorToAllRepos,
+  removeCollaborator,
+  removeCollaboratorFromAllRepos,
+} from "../src/services/github";
 
 let server: ReturnType<typeof Bun.serve>;
 let requests: { method: string; path: string }[];
@@ -61,6 +66,18 @@ describe("collaborator calls refuse a malformed handle before any request", () =
 
     test(`removeCollaborator(${JSON.stringify(handle)})`, async () => {
       await expect(removeCollaborator("nm099999", handle, "tok")).rejects.toThrow(
+        "Invalid GitHub username",
+      );
+      expect(requests).toHaveLength(0);
+    });
+  }
+
+  for (const handle of BAD_HANDLES) {
+    test(`the bulk calls refuse ${JSON.stringify(handle)} before listing any repository`, async () => {
+      await expect(addCollaboratorToAllRepos(handle, "tok")).rejects.toThrow(
+        "Invalid GitHub username",
+      );
+      await expect(removeCollaboratorFromAllRepos(handle, "tok")).rejects.toThrow(
         "Invalid GitHub username",
       );
       expect(requests).toHaveLength(0);
