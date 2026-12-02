@@ -60,9 +60,8 @@ export const SEED_BEFORE = "0075_approval_grants_upload_access.sql";
  * ORCID iD with its ISO 7064 mod 11-2 check digit, computed here so every iD in
  * the fixture is well formed. `base` is the first 15 digits. For each digit,
  * total = (total + digit) * 2; the check is (12 - total mod 11) mod 11, written
- * `X` for 10. The iDs below sit in ORCID's sandbox range (0000-0001-5000-0000 to
- * 0000-0003-5000-0000), which holds no production person; SHARED_ORCID is
- * ORCID's own documentation sample, 0000-0002-1825-0097.
+ * `X` for 10. Every iD below is synthetic with a valid check digit; SHARED_ORCID
+ * is ORCID's own documentation sample, 0000-0002-1825-0097.
  */
 function orcidId(base: string): string {
   let total = 0;
