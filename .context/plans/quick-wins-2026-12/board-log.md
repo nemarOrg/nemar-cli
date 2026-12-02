@@ -26,6 +26,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:38-08:00 | Lead: D20 dropped (#1869 not planned: codes render as findings, factSource unreachable); D24 (#626) moved to held (design and cross-repo choices) | lead |  |
 | 2026-12-02T11:41-08:00 | Lead: #2619 split; #1569 drop held (classification and re-pull seam); #530 recovery fixed in place | lead |  |
 | 2026-12-02T11:48-08:00 | Advisor on #2619 r2: revert of #1569 complete; #530 case recovers; fix doubled-brace-inside-authors regression (D1) and last-duplicate-wins (D2), then merge without a third round | advisor |  |
+| 2026-12-02T12:26-08:00 | Lead: D22 forwards S3_ENDPOINT_URL only through testS3EndpointOverride (non-production fence); no wrangler config sets it, so production is unchanged and a stray variable is ignored | lead |  |
+| 2026-12-02T12:48-08:00 | Q5: passwordless-auth-test runs from the dev deploy finishing (workflow_run), no polling; still off release PRs | owner |  |
+| 2026-12-02T13:18-08:00 | Lead (reverses 13:05 decision): D22 drops the S3_ENDPOINT_URL fence; production-shaped tests reach the stand-in through the data plane, and the card is behavior-neutral | lead |  |
+| 2026-12-02T13:18-08:00 | Owner: fork PRs #2173 and #2231 land through a same-repo branch PR (Bru stays commit author), so CI runs with secrets; the fork PR is closed pointing at it | owner |  |
+| 2026-12-02T13:21-08:00 | Owner 2026-12-02: #2142 fixed by a label-gated trusted run (pull_request_target, safe-to-test label removed on every push, environment approval, SHA pinning) plus fork guards in test.yml; ADR in the same PR; build now | owner |  |
 
 ## Log
 
@@ -67,3 +72,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T12:21-08:00 | Merged 11: #2598 #2602 #2603 #2604 #2605 #2608 #2609 #2615 #2616 #2618 #2624; closed 13 issues on dev, commented #1548 #2132 #308 (partial) |
 | 2026-12-02T12:22-08:00 | Dispatch resumed for B6, C3, D4, D22 (budget: most reviews done) |
 | 2026-12-02T12:23-08:00 | CI triage: #2611 own test SQLite wording (sent back); #2613 shard 2 GitHub-ref errors (worker diagnosing); #2620 routing table (sent back); #2621 unrelated admission-ledger test (one rerun) |
+| 2026-12-02T12:24-08:00 | Preamble gap: scrub-tier tests need test/scrub/timings.json entries too (found on #2620) |
+| 2026-12-02T12:56-08:00 | Merged 9: #2611 #2613 #2614 #2619 #2620 #2621 #2623 #2625 #2626; closed 9 issues on dev. #2606 conflicts (openapi): sent back |
+| 2026-12-02T12:58-08:00 | Manager error: ran a local git merge inside qw-d22 (worker's worktree) while diagnosing; reset to the pushed head 8c3cd711 at once; nothing pushed |
