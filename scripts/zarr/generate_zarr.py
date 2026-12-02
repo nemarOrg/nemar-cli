@@ -1979,11 +1979,25 @@ def failure_detail(exc: BaseException | str | None) -> str | None:
     return detail[:_DETAIL_MAX_CHARS]
 
 
-def reason_for_code(code: str | None) -> str:
+# `annex_object_missing` as a LOCAL run (`--local`) reports it (#1812). The
+# archive's storage was never asked: the working tree holds a git-annex pointer
+# whose content was not fetched, so the archive-storage wording would be false.
+LOCAL_ANNEX_OBJECT_MISSING_REASON = (
+    "A data file this recording needs has not been fetched into the working tree "
+    "(its git-annex content is absent), so the viewer could not be generated."
+)
+
+
+def reason_for_code(code: str | None, local: bool = False) -> str:
     """User-facing reason for a biosigIO failure code, preferring biosigIO's own
-    REASONS (single source of truth) and falling back to a local copy."""
+    REASONS (single source of truth) and falling back to a local copy.
+
+    `local` is a `--local` run: `annex_object_missing` then says the working tree
+    lacks the content, not the archive's storage (#1812). No other code differs."""
     if not code:
         return _GENERIC_REASON
+    if local and code == "annex_object_missing":
+        return LOCAL_ANNEX_OBJECT_MISSING_REASON
     try:
         from biosigio.exceptions import REASONS  # type: ignore[import-not-found]
 
@@ -4950,6 +4964,7 @@ def _failure_entry(
     code: str,
     detail: str | None = None,
     attempts: int = 0,
+    local: bool = False,
 ) -> FailureEntry:
     """A `failures[]` entry, built in ONE place.
 
@@ -4959,12 +4974,13 @@ def _failure_entry(
     exhaustion promotion in `merge_index`, and the retry-exhausted path. A fourth
     would have been written the same way, and a hand-built entry that skipped
     `reason_for_code` would publish a code with no explanation for the viewer.
+    `local` is a `--local` run, whose `annex_object_missing` has its own wording.
     """
     return {
         "path": path,
         "zarr": store_rel_for(path),
         "code": code,
-        "reason": reason_for_code(code),
+        "reason": reason_for_code(code, local),
         "detail": detail,
         "attempts": attempts,
     }
@@ -6506,6 +6522,11 @@ class AnnexObjectMissing(Exception):
     Every recording missing its object at once is what an upload still landing
     looks like, and the queue's bounded backoff is the right answer to that.
 
+    Local mode (`--local`) raises it too (#1812), for an annex pointer whose
+    content was never fetched into the working tree (`refuse_unfetched_annex`);
+    there the bucket was not asked, and the reason published for it says so
+    (`LOCAL_ANNEX_OBJECT_MISSING_REASON`).
+
     `key` is carried separately from the message so the run can name the first
     missing object to the operator without parsing text."""
 
@@ -7369,6 +7390,76 @@ def store_metadata(store_path: str) -> dict:
         return {"_error": str(exc)}
 
 
+# A git-annex pointer file is tiny (`/annex/objects/<key>`); a larger file is
+# content, whatever it starts with. The same bound `_fetch_blob` applies.
+_ANNEX_POINTER_MAX_BYTES = 1024
+
+
+def unfetched_annex_key(path: str) -> str | None:
+    """The annex key of `path` when it is a git-annex pointer whose content is
+    not in the working tree, else None.
+
+    Two shapes, the two `_fetch_blob` fetches from S3: a locked symlink into
+    `.git/annex/objects` whose target is missing, and an unlocked pointer file
+    (`/annex/objects/<key>`). A symlink that resolves, a file holding content, a
+    dangling link that is not an annex link and a path that is not there at all
+    are all None: the readers answer for those as they always did."""
+    try:
+        if os.path.islink(path):
+            if os.path.exists(path):
+                return None
+            return parse_annex_key(os.readlink(path))
+        if os.path.isfile(path) and os.path.getsize(path) < _ANNEX_POINTER_MAX_BYTES:
+            with open(path, "rb") as fh:
+                return parse_annex_key(fh.read(_ANNEX_POINTER_MAX_BYTES).decode("utf-8", "replace"))
+    except OSError:
+        return None
+    return None
+
+
+def local_recording_files(primary_path: str, head_files: set[str]) -> list[str]:
+    """Every tracked path `materialize_recording` would fetch for this recording,
+    in its order: the primary, its same-stem siblings, a split FIF's members and
+    the BIDS events sidecar; for a directory recording (CTF `.ds`, MEF3 `.mefd`,
+    4D/BTi) every member plus the sidecar."""
+    events_path = events_sibling_for(primary_path)
+    if is_dir_recording(primary_path):
+        wanted = sorted(p for p in head_files if dir_recording_of(p) == primary_path)
+    elif is_bti_dir(primary_path):
+        wanted = sorted(p for p in head_files if os.path.dirname(p) == primary_path)
+    else:
+        d = os.path.dirname(primary_path)
+        stem = filename_stem(primary_path)
+        siblings = [
+            p for p in head_files if os.path.dirname(p) == d and filename_stem(p) == stem
+        ]
+        wanted = [primary_path, *siblings, *split_members_for(primary_path, head_files)]
+    if events_path in head_files:
+        wanted.append(events_path)
+    return list(dict.fromkeys(wanted))
+
+
+def refuse_unfetched_annex(repo_dir: str, primary_path: str, head_files: set[str]) -> None:
+    """Raise `AnnexObjectMissing` when any file this recording needs is an annex
+    pointer without content in the working tree (#1812).
+
+    Remote mode fetches every such file before a reader runs and types an absent
+    one `annex_object_missing`; local mode reads the working tree in place, so
+    without this the reader classifies the dangling link by its own error
+    (`file_read_error`, or none). Checking the whole file set up front also
+    refuses a recording whose primary is present but whose companion is not,
+    which a reader would only trip over later or not at all. The first absent
+    file in `local_recording_files` order is the one named, by its BIDS path."""
+    for path in local_recording_files(primary_path, head_files):
+        key = unfetched_annex_key(os.path.join(repo_dir, path))
+        if key:
+            raise AnnexObjectMissing(
+                key,
+                f"{path} is a git-annex pointer whose content is not in the working "
+                "tree (run `git annex get`)",
+            )
+
+
 def materialize_local(
     repo_dir: str, primary_path: str, head_files: set[str]
 ) -> tuple[str, str | None, str | None]:
@@ -7379,7 +7470,12 @@ def materialize_local(
     working-tree paths directly and companions resolve beside the primary --
     no S3 download. Returns (primary_local, events_local|None, annex_key|None);
     the key is read from the symlink target for index provenance, best-effort.
+
+    Raises `AnnexObjectMissing` for an annex pointer whose content was never
+    fetched, as remote mode does for an object the bucket lacks
+    (`refuse_unfetched_annex`).
     """
+    refuse_unfetched_annex(repo_dir, primary_path, head_files)
     primary_local = os.path.join(repo_dir, primary_path)
     events_rel = events_sibling_for(primary_path)
     events_local = os.path.join(repo_dir, events_rel) if events_rel in head_files else None
@@ -10695,7 +10791,9 @@ def main() -> int:
             if code == AnnexObjectMissing.code:
                 annex_missing.append((r["primary"], r.get("annex_key")))
             if code and code not in RETRYABLE_CODES:
-                failure_entries.append(_failure_entry(r["primary"], code, detail))
+                failure_entries.append(
+                    _failure_entry(r["primary"], code, detail, local=args.local)
+                )
             else:
                 pending_entries.append({
                     "path": r["primary"],
@@ -11044,7 +11142,8 @@ def main() -> int:
         )
         if annex_missing and not deterministic:
             print(
-                f"::error::storage lacks the annex object(s) of {len(annex_missing)} "
+                f"::error::{'the working tree' if args.local else 'storage'} lacks the "
+                f"annex object(s) of {len(annex_missing)} "
                 f"recording(s) (first: {annex_missing_fields['annex_missing_first_key']} "
                 f"for {annex_missing_fields['annex_missing_first_path']}); the dataset "
                 "is retryable, not data_failed, in case an upload is still landing",

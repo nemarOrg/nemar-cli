@@ -17581,43 +17581,243 @@ class TestFallbackTruncationThroughConvertOne(ConvertOneLocalCase):
 
 
 class TestAbsentAnnexObjectThroughConvertOne(ConvertOneLocalCase):
-    """A git-annex pointer whose content was never fetched, in LOCAL mode.
+    """A git-annex pointer whose content was never fetched, in LOCAL mode (#1812).
 
-    The working tree holds a symlink to an object that is not there, so the
-    converter cannot stat the file, forces streaming, and a reader is asked to
-    open a path that does not exist. biosigIO 1.2.12 types that
-    `file_read_error` on the streaming source, as its in-memory source always
-    did; before, the streaming source raised a bare `FileNotFoundError`, which
-    reached `failure_verdict` uncoded and was retried as `pending`. Remote
-    mode never gets here: it types a missing object `annex_object_missing`
-    before any reader runs.
+    The working tree holds a symlink to an object that is not there, or an
+    unlocked pointer file. Remote mode fetches every file a recording needs
+    before a reader runs and types an absent one `annex_object_missing`; local
+    mode used to hand the dangling path to a reader and publish whatever the
+    reader said (`file_read_error` for EDF and BDF since #1811, a bare
+    `FileNotFoundError` before). It now classifies the pointer itself, before any
+    reader runs, so the two modes agree.
 
-    This pins what the pin does, so the change is visible; it is not a
-    statement that a typed, never-retried failure is the right verdict for
-    content that is merely unfetched."""
+    No dependency on the readers is needed to see that: the check runs before
+    the first read, so these tests need only `zarr`."""
 
-    REQUIRES = ("zarr", "pyedflib", "biosigio")
     PRIMARY = "sub-01/eeg/sub-01_task-rest_eeg.edf"
     PRIMARY_BDF = "sub-01/eeg/sub-01_task-rest_eeg.bdf"
+    KEY = "SHA256E-s1048576--{}.edf"
 
-    def assert_unfetched_is_a_typed_read_failure(self, primary: str) -> None:
-        link = os.path.join(self.repo, primary)
-        os.makedirs(os.path.dirname(link))
-        extension = os.path.splitext(primary)[1]
-        absent = os.path.join(self.repo, ".git", "annex", "objects", f"absent{extension}")
+    def key_for(self, primary: str) -> str:
+        return self.KEY.format("ab" * 32).replace(".edf", os.path.splitext(primary)[1])
+
+    def dangle(self, path: str) -> str:
+        """A locked annex symlink at `path` whose object is not in the tree."""
+        link = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        key = self.key_for(path)
+        absent = os.path.join(self.repo, ".git", "annex", "objects", "Xx", "Yy", key, key)
         os.symlink(os.path.relpath(absent, os.path.dirname(link)), link)
         self.assertFalse(os.path.exists(link), "the control: the link dangles")
+        return key
 
-        result = self.convert(primary, {primary})
+    def point(self, path: str) -> str:
+        """An unlocked annex pointer file at `path`."""
+        target = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        key = self.key_for(path)
+        with open(target, "w") as fh:
+            fh.write(f"/annex/objects/{key}\n")
+        return key
 
-        self.assert_refused_as_data(result, "file_read_error")
-        self.assertIn("no such file or directory", result["detail"])
+    def present(self, path: str, size: int = 4096) -> None:
+        """A file whose content IS in the working tree (the reader is never
+        reached in these tests, so its bytes need not be a valid recording)."""
+        target = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.write(b"\0" * size)
 
-    def test_an_unfetched_object_is_a_typed_read_failure(self):
-        self.assert_unfetched_is_a_typed_read_failure(self.PRIMARY)
+    def assert_annex_missing(self, result: dict, key: str, path: str) -> None:
+        # Not `assert_refused_as_data`: a missing object is a storage state, so a
+        # run made only of these is retryable, not `deterministic` (as in remote
+        # mode, `dataset_failure_is_deterministic`).
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["code"], "annex_object_missing", result.get("error"))
+        self.assertNotIn(result["code"], RETRYABLE_CODES)
+        entry = _failure_entry(result["primary"], result["code"], result["detail"], local=True)
+        self.assertEqual(count_infra_failures([result["primary"]], [entry]), 0)
+        self.assertFalse(
+            generate_zarr.dataset_failure_is_deterministic([result["primary"]], [entry])
+        )
+        self.assertEqual(result["annex_key"], key)
+        self.assertIn(key, result["detail"])
+        self.assertIn(path, result["detail"])
+        self.assertNotIn("no such file", result["detail"].lower())
 
-    def test_an_unfetched_bdf_object_is_a_typed_read_failure(self):
-        self.assert_unfetched_is_a_typed_read_failure(self.PRIMARY_BDF)
+    def test_an_unfetched_edf_is_annex_object_missing(self):
+        key = self.dangle(self.PRIMARY)
+        result = self.convert(self.PRIMARY, {self.PRIMARY})
+        self.assert_annex_missing(result, key, self.PRIMARY)
+
+    def test_an_unfetched_bdf_is_annex_object_missing(self):
+        key = self.dangle(self.PRIMARY_BDF)
+        result = self.convert(self.PRIMARY_BDF, {self.PRIMARY_BDF})
+        self.assert_annex_missing(result, key, self.PRIMARY_BDF)
+
+    def test_an_unfetched_pointer_file_is_annex_object_missing(self):
+        key = self.point(self.PRIMARY)
+        result = self.convert(self.PRIMARY, {self.PRIMARY})
+        self.assert_annex_missing(result, key, self.PRIMARY)
+
+    def test_a_format_that_was_already_typed_agrees_with_the_others(self):
+        # `.set` is read by a reader that always typed a missing file; the three
+        # now say the same thing, whatever the extension.
+        for primary in (
+            "sub-01/eeg/sub-01_task-rest_eeg.set",
+            "sub-01/eeg/sub-01_task-rest_eeg.vhdr",
+            "sub-01/meg/sub-01_task-rest_meg.fif",
+        ):
+            with self.subTest(primary):
+                key = self.dangle(primary)
+                result = self.convert(primary, {primary})
+                self.assert_annex_missing(result, key, primary)
+
+    def test_an_unfetched_companion_refuses_a_recording_whose_primary_is_present(self):
+        primary = "sub-01/eeg/sub-01_task-rest_eeg.vhdr"
+        vmrk = "sub-01/eeg/sub-01_task-rest_eeg.vmrk"
+        self.present(primary)
+        key = self.dangle(vmrk)
+        result = self.convert(primary, {primary, vmrk})
+        self.assert_annex_missing(result, key, vmrk)
+
+    def test_an_unfetched_events_sidecar_refuses_the_recording(self):
+        events = "sub-01/eeg/sub-01_task-rest_events.tsv"
+        self.present(self.PRIMARY)
+        key = self.dangle(events)
+        result = self.convert(self.PRIMARY, {self.PRIMARY, events})
+        self.assert_annex_missing(result, key, events)
+
+    def test_an_unfetched_split_member_refuses_the_recording(self):
+        head = "sub-01/meg/sub-01_task-rest_split-01_meg.fif"
+        tail = "sub-01/meg/sub-01_task-rest_split-02_meg.fif"
+        self.present(head)
+        key = self.dangle(tail)
+        result = self.convert(head, {head, tail})
+        self.assert_annex_missing(result, key, tail)
+
+    def test_an_unfetched_member_of_a_directory_recording_refuses_it(self):
+        directory = "sub-01/meg/sub-01_task-rest_meg.ds"
+        res4 = f"{directory}/sub-01_task-rest_meg.res4"
+        meg4 = f"{directory}/sub-01_task-rest_meg.meg4"
+        self.present(res4)
+        key = self.dangle(meg4)
+        result = self.convert(directory, {res4, meg4})
+        self.assert_annex_missing(result, key, meg4)
+
+    def test_the_first_absent_file_in_fetch_order_is_named(self):
+        primary = self.PRIMARY
+        events = "sub-01/eeg/sub-01_task-rest_events.tsv"
+        primary_key = self.dangle(primary)
+        self.dangle(events)
+        result = self.convert(primary, {primary, events})
+        self.assert_annex_missing(result, primary_key, primary)
+
+    def test_content_that_is_present_is_not_refused(self):
+        # The control: a resolving annex link, a plain file and a dangling link
+        # that is NOT an annex link are not pointers without content. The reader
+        # answers for them as before; here it refuses the zero bytes, which is
+        # all that distinguishes "reached the reader" from "refused earlier".
+        resolving = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+        stray = "sub-02/eeg/sub-02_task-rest_eeg.edf"
+        self.present(resolving, 4096)
+        dangling_plain = os.path.join(self.repo, stray)
+        os.makedirs(os.path.dirname(dangling_plain))
+        os.symlink("nowhere/at/all.edf", dangling_plain)
+        for primary in (resolving, stray):
+            with self.subTest(primary):
+                result = self.convert(primary, {primary})
+                self.assertFalse(result["ok"])
+                self.assertNotEqual(result["code"], "annex_object_missing")
+
+    def test_the_published_reason_is_about_the_working_tree_not_the_archive(self):
+        # The archive's storage was never asked, so its wording would be false.
+        local = _failure_entry("p.edf", "annex_object_missing", None, local=True)
+        remote = _failure_entry("p.edf", "annex_object_missing", None)
+        self.assertIn("working tree", local["reason"])
+        self.assertNotIn("archive", local["reason"])
+        self.assertIn("archive's storage", remote["reason"])
+        self.assertEqual(
+            generate_zarr.reason_for_code("annex_object_missing"), remote["reason"]
+        )
+        # Only that one code has its own local wording.
+        self.assertEqual(
+            generate_zarr.reason_for_code("corrupt_or_truncated", True),
+            generate_zarr.reason_for_code("corrupt_or_truncated"),
+        )
+
+
+class TestLocalRunPublishesAnnexObjectMissing(unittest.TestCase):
+    """`main --local` over a committed repository whose recording was never
+    fetched (#1812): the failure entry the run publishes carries the code and
+    the working-tree reason, and the run is retryable, not `data_failed`, like
+    remote mode's."""
+
+    PRIMARY = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+    KEY = "SHA256E-s1048576--" + "ab" * 32 + ".edf"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = self._tmp.name
+        self.repo = os.path.join(self.dir, "repo")
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+
+        def run(*args):
+            subprocess.run(args, cwd=self.repo, check=True, capture_output=True)
+
+        run("git", "init", "-q", "-b", "main")
+        run("git", "config", "user.email", "t@example.org")
+        run("git", "config", "user.name", "t")
+        with open(os.path.join(self.repo, "dataset_description.json"), "w") as fh:
+            json.dump({"Name": "local fixture", "BIDSVersion": "1.8.0"}, fh)
+        os.symlink(
+            f"../../.git/annex/objects/Xx/Yy/{self.KEY}/{self.KEY}",
+            os.path.join(self.repo, self.PRIMARY),
+        )
+        run("git", "add", "-A")
+        run("git", "commit", "-q", "-m", "init")
+        bindir = os.path.join(self.dir, "bin")
+        os.makedirs(bindir)
+        aws = os.path.join(bindir, "aws")
+        with open(aws, "w") as fh:
+            fh.write("#!/bin/sh\necho 'NoSuchKey' >&2\nexit 1\n")
+        os.chmod(aws, 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bindir + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.callback = os.path.join(self.dir, "cb.json")
+
+    def run_main(self, *extra: str) -> tuple[int, str]:
+        argv = [
+            "generate_zarr.py", "--dataset-id", "on008083", "--repo-dir", self.repo,
+            "--bucket", "nemar-test", "--callback-out", self.callback, "--clean",
+            "--jobs", "1", *extra,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+            return rc, out.getvalue()
+        finally:
+            sys.argv = saved
+
+    def callback_body(self) -> dict:
+        with open(self.callback) as fh:
+            return json.load(fh)
+
+    def test_the_local_run_publishes_the_code_and_the_working_tree_reason(self):
+        rc, log = self.run_main("--local")
+        self.assertEqual(rc, 1)
+        body = self.callback_body()
+        (entry,) = body["data_failures"]
+        self.assertEqual((entry["path"], entry["code"]), (self.PRIMARY, "annex_object_missing"))
+        self.assertIn("working tree", entry["reason"])
+        self.assertNotIn("archive", entry["reason"])
+        self.assertEqual(body["annex_missing_count"], 1)
+        self.assertEqual(body["annex_missing_first_key"], self.KEY)
+        self.assertFalse(body["deterministic"], "a storage-state failure stays retryable")
+        self.assertIn("the working tree lacks the annex object", log)
 
 
 class TestLateOnsetThroughConvertOne(ConvertOneKeepingStoreCase):
