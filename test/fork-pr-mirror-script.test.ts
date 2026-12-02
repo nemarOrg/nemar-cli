@@ -87,7 +87,13 @@ interface Run {
 }
 
 /** Runs the workflow's script for one case in its own stand-in directory. */
-function runMirror(name: string, pr: string, headSha: string, openPulls: unknown[] = []): Run {
+function runMirror(
+  name: string,
+  pr: string,
+  headSha: string,
+  openPulls: unknown[] = [],
+  token = "stand-in-token",
+): Run {
   const caseDir = join(dir, name);
   const bin = join(caseDir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -128,7 +134,7 @@ esac
     RUNNER_TEMP: caseDir,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
-    GH_TOKEN: "stand-in-token",
+    GH_TOKEN: token,
     GH_REPO: REPO,
     REPO,
     REMOTE_URL: origin,
@@ -272,6 +278,16 @@ describe("mirror-fork-pr.yml script", () => {
     const r = runMirror("closed", prJson({ headSha: shaA, state: "closed" }), shaA);
     expect(r.code).not.toBe(0);
     expect(r.out).toContain(`#${PR} is closed, not open`);
+    expect(r.branches).toEqual([]);
+  });
+
+  test("an empty MIRROR_PR_TOKEN refuses by name before any call", () => {
+    deleteBranches();
+    const r = runMirror("no-token", prJson({ headSha: shaA }), shaA, [], "");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("MIRROR_PR_TOKEN is empty");
+    expect(r.out).toContain("fork-mirror environment");
+    expect(r.calls).toEqual([]);
     expect(r.branches).toEqual([]);
   });
 

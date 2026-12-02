@@ -26,7 +26,13 @@ type Step = {
   env?: Record<string, string>;
   with?: Record<string, unknown>;
 };
-type Job = { if?: string; env?: Record<string, string>; permissions?: unknown; steps: Step[] };
+type Job = {
+  if?: string;
+  environment?: unknown;
+  env?: Record<string, string>;
+  permissions?: unknown;
+  steps: Step[];
+};
 type Workflow = { on: Record<string, unknown>; permissions?: unknown; jobs: Record<string, Job> };
 
 const TEST_YML = readFileSync(join(ROOT, ".github/workflows/test.yml"), "utf8");
@@ -146,10 +152,19 @@ describe("mirror-fork-pr.yml runs nothing from the pull request", () => {
     expect(inputs.head_sha?.required).toBe(true);
   });
 
-  test("its token permissions are read-only; the writes use the GH_TOKEN secret", () => {
-    expect(mirrorWorkflow.permissions).toEqual({ contents: "read" });
-    for (const [, job] of jobs) expect(job.permissions).toEqual({ contents: "read" });
+  test("its own token has no permissions; the writes use the environment's secret", () => {
+    expect(mirrorWorkflow.permissions).toEqual({});
+    for (const [, job] of jobs) expect(job.permissions).toEqual({});
     expect(jobs.length).toBe(1);
+  });
+
+  test("it runs only from the default branch, in the fork-mirror environment", () => {
+    for (const [, job] of jobs) {
+      expect(job.if).toBe(
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+      );
+      expect(job.environment).toBe("fork-mirror");
+    }
   });
 
   test("it checks out nothing, and any checkout would not persist credentials", () => {
@@ -160,6 +175,7 @@ describe("mirror-fork-pr.yml runs nothing from the pull request", () => {
       /\bgit\s+(?:[^\n]*\s)?(checkout|switch|worktree|restore|reset|submodule|clone)\b/,
     );
     expect(script).toContain("git init --quiet --bare");
+    expect(script).toMatch(/g fetch [^\n]*--no-recurse-submodules/);
   });
 
   test("it runs no package manager, build tool, interpreter or script from the fetched tree", () => {
@@ -192,8 +208,39 @@ describe("mirror-fork-pr.yml runs nothing from the pull request", () => {
     expect(script).toMatch(/push --quiet "\$REMOTE_URL" "\$HEAD_SHA:refs\/heads\/\$branch"/);
   });
 
-  test("it authenticates with GH_TOKEN so the mirror starts CI and may carry workflow files", () => {
-    expect(steps.find((s) => s.run)?.env?.GH_TOKEN).toBe("${{ secrets.GH_TOKEN }}");
+  test("it authenticates with MIRROR_PR_TOKEN and refuses by name when the secret is empty", () => {
+    expect(steps.find((s) => s.run)?.env?.GH_TOKEN).toBe("${{ secrets.MIRROR_PR_TOKEN }}");
+    expect(script).toMatch(/\[ -n "\$\{GH_TOKEN:-\}" \] \|\| die "MIRROR_PR_TOKEN is empty/);
+    expect(usesSecrets(MIRROR_YML.replace("secrets.MIRROR_PR_TOKEN", ""))).toBe(false);
+  });
+});
+
+describe("npm-publish.yml waits for a mirror's pull request", () => {
+  const npm = parse(
+    readFileSync(join(ROOT, ".github/workflows/npm-publish.yml"), "utf8"),
+  ) as Workflow;
+  const version =
+    npm.jobs.publish?.steps.find((s) => s.name === "Determine version and tag")?.run ?? "";
+
+  test("a contrib branch asks again for its pull request, for at most 60 s", () => {
+    expect(version).toContain('[ -z "$PR_NUMBER" ] && [[ "$BRANCH" == contrib/* ]]');
+    const loop = version.match(/for attempt in ((?:\d+ ?)+); do\n\s*sleep (\d+)\n([^]*?)\n\s*done/);
+    expect(loop).not.toBeNull();
+    const tries = (loop?.[1] ?? "").trim().split(/\s+/).length;
+    const pause = Number(loop?.[2]);
+    expect(tries * pause).toBeGreaterThanOrEqual(30);
+    expect(tries * pause).toBeLessThanOrEqual(60);
+    expect(loop?.[3]).toContain('gh pr list --head "$BRANCH" --state open');
+    expect(loop?.[3]).toContain('if [ -n "$PR_NUMBER" ]; then break; fi');
+  });
+
+  test("the retry runs only after the first lookup found nothing, so other branches never wait", () => {
+    const first = version.indexOf("PR_NUMBER=$(gh pr list");
+    const retry = version.indexOf('[[ "$BRANCH" == contrib/* ]]');
+    const decide = version.indexOf('if [ -n "$PR_NUMBER" ]; then\n');
+    expect(first).toBeGreaterThan(-1);
+    expect(retry).toBeGreaterThan(first);
+    expect(decide).toBeGreaterThan(retry);
   });
 });
 
