@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 126 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 127 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -100,7 +100,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 4b7e77e0 (ADR 0098 amendment added); merge when CI green |
-| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | review | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | r1 suggestions only (two test seeds, trigger evidence in PR body); merge when CI green |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | review | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | r1 fixed at 8a2a33fa (trigger and index evidence in PR body); merge when CI green |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | r1 fixed at 4a4e55f3; merge when CI green |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -121,7 +121,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | claude-worker | active | E1 | - |  | 2026-12-02T15:34-08:00 | 2h | implementer running |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
-| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | review r1; #1838 mostly fixed by 16a156e1 earlier; this adds one exported list |
+| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | fix round r1: drop redundant ADR amendment (2026-10-18 one already says five), document companion members, trim tautological tests |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
@@ -150,7 +150,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
 | X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | done | - | 2631 | r1 panel + Opus security fixed; r2 advisor 2 fixes verified by manager (mask, same-repo lookup) | 2026-12-02 13:20 | 1d | merged |
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
-| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r1 | 2026-12-02T15:26-08:00 | 4h | fix round r1 (copy to tmp, no symlinks, duplicates, arch, tests); then check CI hit-path message |
+| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | r1 fixed at df100cf9; r2 review (Opus medium) with gates rerun; then check first CI run logs the verified-hit line |
 
 ## Questions
 
@@ -245,5 +245,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-E9 | implementer | claude-worker | Sonnet xhigh | E9 | 2026-12-02 16:52 | running |
 | rev2-D7 | reviewer | - | Opus medium | D7 | 2026-12-02 17:05 | running |
 | rev2-C4 | reviewer | - | Opus medium | C4 | 2026-12-02 17:12 | running |
-| rev-E4 | reviewer | - | Opus medium | E4 | 2026-12-02 17:18 | running |
+| rev-E4 | reviewer | - | Opus medium | E4 | 2026-12-02 17:18 | done |
 | lead-CP2 | lead | claude-opus | Opus xhigh | CP2 | 2026-12-02 17:22 | running |
+| rev2-B13 | reviewer | - | Opus medium | B13 | 2026-12-02 17:30 | running |
