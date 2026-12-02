@@ -6,14 +6,14 @@
  *   not a bare `Expected: 200 / Received: 429` that reads like an auth regression (#1427);
  * - every sign-in in the suite uses a `freshEmail()` address except the GitHub-handle test, which
  *   needs a stable row (#1427);
- * - the CI job runs on pushes to dev, after the dev Worker has deployed them, and not on pull
+ * - the CI job runs when Auto Bump Dev has deployed a push to the dev Worker, and not on pull
  *   requests, whose code is not on the dev Worker yet (#1318).
  *
- * CI TIER: unit-pure. It reads two files from disk and serves a loopback stand-in in-process.
+ * CI TIER: unit-pure. It reads files from disk and serves a loopback stand-in in-process.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { codeBudgetMessage, signInWithCode } from "./helpers/passwordless-sign-in";
 
@@ -110,25 +110,66 @@ describe("the live suite signs in as a fresh address, except the handle test", (
   });
 });
 
-describe("the passwordless-auth-test job runs on pushes to dev, after the deploy", () => {
-  const workflow = parse(readFileSync(`${ROOT}.github/workflows/test.yml`, "utf8")) as {
-    jobs: Record<string, { if?: string; steps: { name?: string; run?: string }[] }>;
-  };
+interface Step {
+  name?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+  with?: Record<string, unknown>;
+}
+interface Workflow {
+  name?: string;
+  on: Record<string, unknown>;
+  jobs: Record<
+    string,
+    { if?: string; "timeout-minutes"?: number; steps?: Step[]; uses?: string; needs?: unknown }
+  >;
+}
+const workflowAt = (file: string) =>
+  parse(readFileSync(`${ROOT}.github/workflows/${file}`, "utf8")) as Workflow;
+
+describe("the passwordless suite runs after a successful dev deploy, nowhere else", () => {
+  const workflow = workflowAt("passwordless-auth.yml");
   const job = workflow.jobs["passwordless-auth-test"];
+  const steps = job?.steps ?? [];
   const condition = (job?.if ?? "").replace(/\s+/g, " ").trim();
 
-  test("its condition is the email filter on a push to dev, and nothing else", () => {
-    expect(condition).toBe(
-      "needs.changes.outputs.email == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'",
-    );
+  test("its only trigger is a completed Auto Bump Dev run on dev", () => {
+    expect(workflow.on).toEqual({
+      workflow_run: { workflows: ["Auto Bump Dev"], types: ["completed"], branches: ["dev"] },
+    });
   });
 
-  test("it waits for the dev Worker to serve this push before the suite runs", () => {
-    const names = job?.steps.map((s) => s.name ?? "") ?? [];
-    const wait = names.indexOf("Wait for the dev Worker to deploy this push");
-    const run = names.indexOf("Run passwordless auth tests");
-    expect(wait).toBeGreaterThan(-1);
-    expect(run).toBeGreaterThan(wait);
-    expect(job?.steps[wait]?.run).toContain("nemar-api-dev.sccn-org.workers.dev/health");
+  test("the run it follows is the workflow that owns the dev deploy", () => {
+    const bump = workflowAt("auto-bump-dev.yml");
+    expect(bump.name).toBe("Auto Bump Dev");
+    expect(bump.on).toEqual({ push: { branches: ["dev"] } });
+    expect(bump.jobs.deploy?.uses).toBe("./.github/workflows/deploy-backend.yml");
+    expect(Object.keys(workflowAt("deploy-backend.yml").jobs)).toContain("deploy-dev");
+  });
+
+  test("it needs a successful push run on dev and a successful deploy-dev job in it", () => {
+    expect(condition).toBe(
+      "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'dev' && github.event.workflow_run.event == 'push'",
+    );
+    const deployed = steps.find((s) => s.name === "Did this run deploy the dev Worker?");
+    expect(deployed?.run).toContain('endswith("deploy-dev")');
+  });
+
+  test("it tests the deployed commit, gated on the email paths, within 10 minutes", () => {
+    expect(steps[0]?.with?.ref).toBe("${{ github.event.workflow_run.head_sha }}");
+    expect(job?.["timeout-minutes"]).toBe(10);
+    const paths = steps.find((s) => s.name === "Did the push touch the email surface?");
+    expect(paths?.if).toBe("steps.deployed.outputs.due == 'true'");
+    const listed = (paths?.env?.EMAIL_PATHS ?? "").split("\n").filter(Boolean);
+    expect(listed).toContain("test/auth-passwordless.test.ts");
+    expect(listed).toContain(".github/workflows/passwordless-auth.yml");
+    for (const path of listed) expect(existsSync(`${ROOT}${path}`)).toBe(true);
+    const run = steps.find((s) => s.name === "Run passwordless auth tests");
+    expect(run?.if).toBe("steps.paths.outputs.due == 'true'");
+  });
+
+  test("test.yml no longer runs it, on pull requests or pushes", () => {
+    expect(workflowAt("test.yml").jobs["passwordless-auth-test"]).toBeUndefined();
   });
 });
