@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { request } from "../src/lib/api/client";
+import { API_URL_OVERRIDE_ENV, request } from "../src/lib/api/client";
 import { ApiError } from "../src/lib/api/errors";
 
 // A Bun.serve stand-in answers with the body the test sets; the real API is never contacted.
@@ -9,10 +9,10 @@ import { ApiError } from "../src/lib/api/errors";
 let nextBody: unknown = {};
 let nextStatus = 400;
 let server: ReturnType<typeof Bun.serve> | undefined;
-let previousTestApiUrl: string | undefined;
+let previousApiUrl: string | undefined;
 
 beforeAll(() => {
-  previousTestApiUrl = process.env.TEST_API_URL;
+  previousApiUrl = process.env[API_URL_OVERRIDE_ENV];
   server = Bun.serve({
     port: 0,
     fetch() {
@@ -22,13 +22,13 @@ beforeAll(() => {
       });
     },
   });
-  process.env.TEST_API_URL = `http://localhost:${server.port}`;
+  process.env[API_URL_OVERRIDE_ENV] = `http://localhost:${server.port}`;
 });
 
 afterAll(() => {
   server?.stop(true);
-  if (previousTestApiUrl === undefined) Reflect.deleteProperty(process.env, "TEST_API_URL");
-  else process.env.TEST_API_URL = previousTestApiUrl;
+  if (previousApiUrl === undefined) Reflect.deleteProperty(process.env, API_URL_OVERRIDE_ENV);
+  else process.env[API_URL_OVERRIDE_ENV] = previousApiUrl;
 });
 
 async function failureOf(body: unknown, status = 400): Promise<ApiError> {
@@ -96,9 +96,63 @@ describe("an object in the error field", () => {
     expect(err.message.startsWith('{"blob":"xxx')).toBe(true);
   });
 
+  test("a long zod issue is bounded to 500 characters", async () => {
+    const err = await failureOf({
+      error: { issues: [{ path: ["name"], message: "m".repeat(10_000) }] },
+    });
+    expect(err.message.length).toBe(500);
+    expect(err.message.startsWith("name: mmm")).toBe(true);
+  });
+
+  test("the bound never cuts a surrogate pair", async () => {
+    const err = await failureOf({
+      error: { issues: [{ path: [], message: "\u{1F600}".repeat(600) }] },
+    });
+    expect(Array.from(err.message).length).toBe(500);
+    expect(err.message).toBe("\u{1F600}".repeat(500));
+  });
+
   test("an array is JSON text, not [object Object]", async () => {
     const err = await failureOf({ error: [{ a: 1 }] });
     expect(err.message).toBe('[{"a":1}]');
+  });
+});
+
+describe("an object error on a route that prefers the message", () => {
+  // `block_reason` makes `message` lead; the object then only backs it up.
+  test("no message falls back to the error text", async () => {
+    const err = await failureOf({
+      block_reason: "ci_failed",
+      error: { issues: [{ path: ["name"], message: "Required" }] },
+    });
+    expect(err.message).toBe("name: Required");
+    expect(err.blockReason).toBe("ci_failed");
+  });
+
+  test("a string message beside an object error wins", async () => {
+    const err = await failureOf({
+      block_reason: "ci_failed",
+      error: { issues: [{ path: ["name"], message: "Required" }] },
+      message: "Validation is still running.",
+    });
+    expect(err.message).toBe("Validation is still running.");
+  });
+});
+
+describe("non-object error values", () => {
+  test("a number error is its digits", async () => {
+    const err = await failureOf({ error: 42 });
+    expect(err.message).toBe("42");
+  });
+
+  test("a null error falls back to message", async () => {
+    const err = await failureOf({ error: null, message: "m" });
+    expect(err.message).toBe("m");
+  });
+
+  test("an empty string error falls back to message", async () => {
+    const err = await failureOf({ error: "", message: "m" });
+    expect(err.message).toBe("m");
   });
 });
 

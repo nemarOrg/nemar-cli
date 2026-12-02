@@ -74,7 +74,7 @@ const ERROR_OBJECT_TEXT_LIMIT = 500;
 /**
  * The text of a response's `error` field (#1840). A string is itself. An object is what a failed
  * `@hono/zod-validator` parse sends, the ZodError, whose first issue is shown as `path: message`
- * (just the message when the path is empty); any other object is JSON text bounded to
+ * (just the message when the path is empty); any other object is JSON text. Both are bounded to
  * `ERROR_OBJECT_TEXT_LIMIT` characters. Never `[object Object]`.
  */
 function describeErrorField(error: unknown): string | undefined {
@@ -87,14 +87,19 @@ function describeErrorField(error: unknown): string | undefined {
     const first = issues[0] as { path?: unknown; message?: unknown } | undefined;
     if (first && typeof first.message === "string" && first.message !== "") {
       const path = Array.isArray(first.path) ? first.path.map(String).join(".") : "";
-      return path === "" ? first.message : `${path}: ${first.message}`;
+      return boundErrorText(path === "" ? first.message : `${path}: ${first.message}`);
     }
   }
   try {
-    return JSON.stringify(error).slice(0, ERROR_OBJECT_TEXT_LIMIT);
+    return boundErrorText(JSON.stringify(error));
   } catch {
     return undefined;
   }
+}
+
+/** At most `ERROR_OBJECT_TEXT_LIMIT` code points, so a surrogate pair is never cut in half. */
+function boundErrorText(text: string): string {
+  return Array.from(text).slice(0, ERROR_OBJECT_TEXT_LIMIT).join("");
 }
 
 /**
