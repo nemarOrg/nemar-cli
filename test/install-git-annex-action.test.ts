@@ -42,7 +42,7 @@ afterAll(() => {
 const STUBS: Record<string, string> = {
   sudo: `#!/bin/bash\nexec "$@"\n`,
   timeout: `#!/bin/bash\nshift\nexec "$@"\n`,
-  git: `#!/bin/bash\nexit 0\n`,
+  git: "#!/bin/bash\nexit 0\n",
   // One argument per line, so the test sees exactly which files reached dpkg.
   dpkg: `#!/bin/bash\nfor a in "$@"; do printf '%s\\n' "$a"; done >> "$STUB_LOG/dpkg.log"\n`,
   "apt-get": `#!/bin/bash\nprintf '%s\\n' "$*" >> "$STUB_LOG/apt-get.log"\n`,
@@ -91,15 +91,15 @@ function runInstall(files: Record<string, string>, index: Record<string, string[
     cwd: dir,
     env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, STUB_LOG: log },
   });
-  const lines_ = (f: string) =>
+  const logLines = (f: string) =>
     readFileSync(join(log, f), "utf8")
       .split("\n")
       .filter((l) => l !== "");
   return {
     exitCode: proc.exitCode ?? -1,
     output: proc.stdout.toString() + proc.stderr.toString(),
-    dpkg: lines_("dpkg.log"),
-    aptGet: lines_("apt-get.log"),
+    dpkg: logLines("dpkg.log"),
+    aptGet: logLines("apt-get.log"),
   };
 }
 
@@ -116,7 +116,8 @@ const GENUINE: Record<string, string> = {
 /** apt's reference for every genuine package; git-annex also has a second record (another arch). */
 function genuineIndex(): Record<string, string[]> {
   const index: Record<string, string[]> = {};
-  for (const [file, content] of Object.entries(GENUINE)) index[nameVersion(file)] = [sha256(content)];
+  for (const [file, content] of Object.entries(GENUINE))
+    index[nameVersion(file)] = [sha256(content)];
   index[nameVersion(GIT_ANNEX)]?.unshift(sha256("the arm64 build"));
   return index;
 }
@@ -132,14 +133,20 @@ describe("install-git-annex verifies cached packages before dpkg -i", () => {
     expect(r.exitCode).toBe(0);
     expect(r.output).toContain("installed git-annex from the cached packages");
     expect(r.dpkg[0]).toBe("-i");
-    expect(r.dpkg.slice(1).map((p) => p.split("/").pop()).sort()).toEqual(
-      [GCRYPT, GIT_ANNEX, NOCACHE].sort(),
-    );
+    expect(
+      r.dpkg
+        .slice(1)
+        .map((p) => p.split("/").pop())
+        .sort(),
+    ).toEqual([GCRYPT, GIT_ANNEX, NOCACHE].sort());
     expect(r.aptGet).toEqual([]);
   });
 
   test("a tampered package fails the step, names the package, and never reaches dpkg", () => {
-    const r = runInstall({ ...GENUINE, [GIT_ANNEX]: tamper(GENUINE[GIT_ANNEX] ?? "") }, genuineIndex());
+    const r = runInstall(
+      { ...GENUINE, [GIT_ANNEX]: tamper(GENUINE[GIT_ANNEX] ?? "") },
+      genuineIndex(),
+    );
     expect(r.exitCode).not.toBe(0);
     expect(r.output).toContain(GIT_ANNEX);
     expect(r.dpkg).toEqual([]);
