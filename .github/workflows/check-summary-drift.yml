@@ -185,22 +185,26 @@ jobs:
                       f"| {r['dataset_id']} | {r['version']} | {cell(s.get('reason', ''))} | {cell(s.get('preview', ''))} |"
                   )
 
-          lines += [
-              "",
-              "### Fix",
-              "",
-              "```",
-              "nemar admin fleet summary check --apply --yes",
-              "```",
-              "",
-              "Or scope to a single dataset:",
-              "",
-              "```",
-              "nemar admin fleet summary check --id <dataset_id> --apply --yes",
-              "```",
-              "",
-              "Dispatches re-run `generate-manifest` on `nemarDatasets/.github` for each drifted version. Re-run this workflow (or `nemar admin fleet summary check`) after they complete to confirm drift cleared.",
-          ]
+          t = report["totals"]
+          if t["stale"] + t["missing"] + t["error"] > 0:
+              # Only a backfillable row has a fix to run; a corrupt-only report must not
+              # point the operator at a command that dispatches nothing.
+              lines += [
+                  "",
+                  "### Fix",
+                  "",
+                  "```",
+                  "nemar admin fleet summary check --apply --yes",
+                  "```",
+                  "",
+                  "Or scope to a single dataset:",
+                  "",
+                  "```",
+                  "nemar admin fleet summary check --id <dataset_id> --apply --yes",
+                  "```",
+                  "",
+                  "Dispatches re-run `generate-manifest` on `nemarDatasets/.github` for each drifted version. Re-run this workflow (or `nemar admin fleet summary check`) after they complete to confirm drift cleared.",
+              ]
 
           body = "\n".join(lines)
           # Use heredoc-style multi-line GITHUB_OUTPUT.

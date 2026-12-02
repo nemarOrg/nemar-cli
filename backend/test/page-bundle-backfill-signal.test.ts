@@ -22,6 +22,8 @@ const SUMMARY_ANSWERS: Record<string, { status: number; body?: string }> = {
   "1.0.0": { status: 404 }, // never written
   "1.0.1": { status: 500 }, // read fails
   "1.0.2": { status: 200, body: "<html>half-written" }, // unparseable
+  "1.0.4": { status: 200, body: "null" }, // valid JSON, not an object
+  "1.0.5": { status: 200, body: "\u001b[31mred" }, // control byte in the bytes V8 quotes
   "1.0.3": { status: 200, body: JSON.stringify({ schema_version: "1.1", paths: [] }) }, // fine
 };
 
@@ -141,6 +143,26 @@ describe("#627: page-bundle.json backfill-needed signal", () => {
         "summary",
         "version",
       ].sort(),
+    );
+  });
+
+  test("a summary that parses to null is corrupt, never summary_missing", async () => {
+    const { body } = await getBundle("1.0.4");
+    expect(body.complete).toBe(false);
+    expect(body.summary.ok).toBe(false);
+    expect(body.summary.error).toContain("not a JSON object");
+    expect(backfillLines()).toEqual([]);
+  });
+
+  test("a control byte in the unparseable bytes reaches neither the log nor the served error", async () => {
+    const { body } = await getBundle("1.0.5");
+    expect(body.summary.ok).toBe(false);
+    expect(body.summary.error).toContain("not valid JSON");
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+    const hasControl = /[\u0000-\u001f\u007f-\u009f]/;
+    expect(body.summary.error).not.toMatch(hasControl);
+    expect(logged.filter((l) => l.includes("not valid JSON")).some((l) => hasControl.test(l))).toBe(
+      false,
     );
   });
 });

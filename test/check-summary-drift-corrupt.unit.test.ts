@@ -112,6 +112,9 @@ describe("check-summary-drift: corrupt summaries (#631)", () => {
     // A corrupt row is not in the table of backfillable versions.
     const [drifted] = outputs.body.split("### Corrupt summary.json");
     expect(drifted).not.toContain("nm000902");
+    // Nothing backfillable, so no fix block pointing at a command that dispatches nothing.
+    expect(outputs.body).not.toContain("### Fix");
+    expect(outputs.body).not.toContain("--apply --yes");
   });
 
   test("an older backend's totals, with no corrupt key, still work", async () => {
@@ -129,6 +132,8 @@ describe("check-summary-drift: corrupt summaries (#631)", () => {
     expect(outputs.corrupt).toBe("0");
     expect(outputs.body).toContain("- corrupt: **0**");
     expect(outputs.body).not.toContain("### Corrupt summary.json");
+    expect(outputs.body).toContain("### Fix");
+    expect(outputs.body).toContain("nemar admin fleet summary check --apply --yes");
   });
 
   test("a clean report has no drift", async () => {

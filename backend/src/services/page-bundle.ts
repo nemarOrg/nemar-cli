@@ -366,6 +366,18 @@ export function settled<T>(result: PromiseSettledResult<T>, label: string): Page
  */
 export class SummaryParseError extends Error {}
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/**
+ * A V8 `JSON.parse` message quotes the bytes it choked on, and this message is logged and served
+ * in the bundle's `summary.error`: replace C0, DEL and C1 controls so an ESC cannot reach a
+ * terminal tailing the logs.
+ */
+function printableMessage(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).replace(CONTROL_CHARS, "\uFFFD");
+}
+
 /**
  * Why an incomplete bundle needs its summary.json (re)generated (#627), or
  * null when the summary is not what made it incomplete.
@@ -508,13 +520,21 @@ export async function buildPageBundle(
       ? Promise.resolve(null) // no published version yet
       : loadSummary(s3OptionsFromEnv(env), datasetId, versionForSummary).then((raw) => {
           if (raw === null) return null;
+          const where = `dataset=${datasetId} version=${versionForSummary} s3_key=${datasetId}/version/v${versionForSummary.replace(/^v/, "")}-summary.json`;
+          let parsed: unknown;
           try {
-            return JSON.parse(raw);
+            parsed = JSON.parse(raw);
           } catch (err) {
             throw new SummaryParseError(
-              `summary.json is not valid JSON (dataset=${datasetId} version=${versionForSummary} s3_key=${datasetId}/version/v${versionForSummary.replace(/^v/, "")}-summary.json): ${err instanceof Error ? err.message : String(err)}`,
+              `summary.json is not valid JSON (${where}): ${printableMessage(err)}`,
             );
           }
+          // Valid JSON that is not an object (null, a number, an array) is as unusable as
+          // unparseable bytes, and `null` must not read as "never written" (summary_missing).
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new SummaryParseError(`summary.json is not a JSON object (${where})`);
+          }
+          return parsed;
         });
 
   const [metadataResult, summaryResult, catalogResult] = await Promise.allSettled([

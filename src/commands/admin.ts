@@ -9106,6 +9106,17 @@ const DISPATCH_THROTTLE_MS = 1500;
 /** How much of a corrupt summary.json's first bytes one table row shows (the report keeps 200). */
 const CORRUPT_PREVIEW_COLUMNS = 60;
 
+/**
+ * A corrupt summary.json's reason and preview come from bytes an S3 object held, and a V8
+ * `JSON.parse` message quotes them: an ESC or a C1 control could reach the terminal. Replace
+ * every C0, DEL and C1 control character before printing.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+function printableText(text: string): string {
+  return text.replace(TERMINAL_CONTROLS, "\uFFFD");
+}
+
 function formatState(state: SummaryVersionCoverage["state"]): string {
   switch (state.kind) {
     case "ok":
@@ -9116,7 +9127,7 @@ function formatState(state: SummaryVersionCoverage["state"]): string {
       return chalk.red("missing");
     case "corrupt":
       return chalk.red.bold(
-        `corrupt ${state.reason} (starts: ${JSON.stringify(state.preview.slice(0, CORRUPT_PREVIEW_COLUMNS))})`,
+        `corrupt ${printableText(state.reason)} (starts: ${JSON.stringify(printableText(state.preview.slice(0, CORRUPT_PREVIEW_COLUMNS)))})`,
       );
     case "error":
       return chalk.red(`error ${state.status || "?"}: ${state.message}`);

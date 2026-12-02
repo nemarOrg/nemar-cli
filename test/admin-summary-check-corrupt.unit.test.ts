@@ -20,7 +20,8 @@ const row = (id: string, state: Record<string, unknown>) => ({
   state,
 });
 
-const COVERAGE = {
+let COVERAGE: Record<string, unknown> = {}; // set per test by `serve`
+const BASE_COVERAGE = {
   generated_at: "2026-12-02T00:00:00Z",
   target_schema: "1.1",
   totals: { versions: 3, ok: 0, stale: 1, missing: 0, corrupt: 1, error: 1 },
@@ -35,6 +36,8 @@ const COVERAGE = {
   ],
 };
 
+COVERAGE = BASE_COVERAGE;
+
 const cli = startIsolatedCli(({ path }) => {
   if (path === "/admin/summary/coverage") return Response.json(COVERAGE);
   if (path === "/admin/manifest/dispatch") {
@@ -43,7 +46,10 @@ const cli = startIsolatedCli(({ path }) => {
   return Response.json({ error: "not stood in" }, { status: 500 });
 });
 afterAll(() => cli.stop());
-beforeEach(() => cli.reset());
+beforeEach(() => {
+  cli.reset();
+  COVERAGE = BASE_COVERAGE;
+});
 
 describe("admin fleet summary check, corrupt rows (#631)", () => {
   test("the table labels a corrupt row as corrupt, with its reason and a preview, not as error", async () => {
@@ -94,5 +100,41 @@ describe("admin fleet summary check, corrupt rows (#631)", () => {
     ]);
     expect(r.stdout).toContain("Nothing to dispatch");
     expect(cli.requests.filter((q) => q.path === "/admin/manifest/dispatch")).toEqual([]);
+  });
+
+  test("an ESC or C1 control byte in a reason or preview never reaches stdout", async () => {
+    COVERAGE = {
+      ...BASE_COVERAGE,
+      totals: { versions: 1, ok: 0, stale: 0, missing: 0, corrupt: 1, error: 0 },
+      versions: [
+        row("nm000904", {
+          kind: "corrupt",
+          reason: "invalid JSON: Unrecognized token '\u001b[31m' \u009b2J",
+          preview: "\u001b]0;pwned\u0007\u009b2Jstart",
+        }),
+      ],
+    };
+    const r = await cli.runRaw(["admin", "fleet", "summary", "check"]);
+    expect(r.exitCode).toBe(0);
+    const line = r.stdout.split("\n").find((l) => l.includes("nm000904")) ?? "";
+    expect(line).toContain("Unrecognized token");
+    expect(line).toContain("start");
+    // The child has no color (no TTY, no FORCE_COLOR), so any control byte in stdout came from
+    // the S3 object, not from chalk.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+    expect(r.stdout).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  });
+
+  test("totals from a backend without a corrupt key print corrupt=0, never undefined", async () => {
+    COVERAGE = {
+      ...BASE_COVERAGE,
+      totals: { versions: 1, ok: 0, stale: 1, missing: 0, error: 0 },
+      versions: [row("nm000901", { kind: "stale", schema_version: "1.0" })],
+    };
+    const r = await cli.run(["admin", "fleet", "summary", "check"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).not.toContain("undefined");
+    expect(r.stdout).toContain("corrupt=0");
+    expect(r.stdout).not.toContain("--apply does not dispatch these");
   });
 });
