@@ -100,8 +100,9 @@ the bound is 125 Hz unless the recording's Nyquist frequency is lower, and the r
 nemar-ica reads the Zarr serving copy, the copy a browser reads, so that its record names that store by its content digest (nemarOrg/nemar-process#79).
 Its decomposition always reads preprocessed data, as the legacy NEMAR pipeline's did, whether its input is the Zarr serving copy or the BIDS archive copy:
 a high-pass filter, line-noise removal, ASR with a cutoff of 30 and the removal of bad channels, then the decomposition.
-Line-noise removal is a conditional band-stop at 50 or 60 Hz today;
-ZapLine-plus comes later as an eegprep extension under the GNU General Public License version 3 (GPL-3.0), `eegprep-ext-zapline-plus`, and becomes the default once its parity with the MATLAB implementation is measured.
+Line-noise removal is ZapLine-plus, ported into eegprep's core (BSD-2-Clause) by sccn/eegprep#1061 under Zapline-plus's MIT License (relicensed 2026-11-30, which also covers the NoiseTools functions it bundles), with its parity with the MATLAB implementation measured:
+the floor fits it once, before its bad-channel and window steps, stores each chunk's low-rank filter factors in its record, and `nemar-ica` applies the stored filters without fitting again (nemarOrg/nemar-process#142).
+Amended 2026-12-01: this paragraph first said line-noise removal was a conditional band-stop at 50 or 60 Hz, with ZapLine-plus to come as a GPL-3.0 extension package (`eegprep-ext-zapline-plus`); neither holds, because a notch degrades the decomposition, so none is applied, and no GPL package is used.
 ASR repairs bursts and cuts nothing;
 the share of samples its reconstruction changed is recorded per recording as the quality metric `asrBurstFraction`, and ASR's lack of a mask of repaired samples is tracked upstream (sccn/eegprep#684).
 Channel types are kept per row, so a typed lead that is not EEG never enters the decomposition (sccn/eegprep#669),
