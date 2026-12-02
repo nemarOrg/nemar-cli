@@ -23,6 +23,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:20-08:00 | Advisor on #2173: annex-branch push warning must exit 1 with a rerun message in dataset push (unconditional, before --pr); upload-path twin filed as #2600 | advisor |  |
 | 2026-12-02T11:25-08:00 | Lead: C8 scope widened to package.json build script (chmod +x dist/index.js), since the cause is the build's sed-then-mv; version field untouched | lead |  |
 | 2026-12-02T11:26-08:00 | Lead: D2 scope adds services/dataset-search.ts and scripts/generate-openapi.ts; strict correct=0 only; the MCP correct parameter folds into D11 (same file as #2606); docs.nemar.org mention is the owner's | lead |  |
+| 2026-12-02T11:38-08:00 | Lead: D20 dropped (#1869 not planned: codes render as findings, factSource unreachable); D24 (#626) moved to held (design and cross-repo choices) | lead |  |
+| 2026-12-02T11:41-08:00 | Lead: #2619 split; #1569 drop held (classification and re-pull seam); #530 recovery fixed in place | lead |  |
 
 ## Log
 
@@ -52,3 +54,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:32-08:00 | INCIDENT (minor): impl-D3's draft upload test sent one request to api.github.com with a dummy token (401); no data touched; test fixed. Preamble now forbids every outside service, not only the NEMAR API |
 | 2026-12-02T11:32-08:00 | Lead notes from D3: enrich-dataset.ts ~459 BIDS Name sync should slice then trim (for D16/D19); catalog sort=name TRIM optional, not taken |
 | 2026-12-02T11:36-08:00 | D9 -> #2614, D8 -> #2615, D17 -> #2616 in review (single thorough reviewer each); D24, E1, E3 dispatched; spend at 15:45 overcounted by 3 (conservative) |
+| 2026-12-02T11:36-08:00 | impl-D20 reported git-annex non-executable; checked: the Cellar binary is r-xr-xr-x and runs (10.20261113). Worker-environment issue, not the machine; it committed with plumbing |
+| 2026-12-02T11:37-08:00 | Preamble: commit before revert checks; git-annex filter workaround for sandboxed workers (two workers lost uncommitted edits to checkout) |
+| 2026-12-02T11:39-08:00 | Manager error caught by branch protection: tried to merge #2610 when only its publish check had run (Tests not started); merge refused. Runbook now requires the Tests jobs listed as pass |
+| 2026-12-02T11:40-08:00 | CI: unit-pure shard 3 failures on #2602/#2604 are ours: new pure test files missing from test/unit-pure-timings.json. Preamble updated; fixes sent |
+| 2026-12-02T11:41-08:00 | INCIDENT: impl-A4's draft test chmod'ed the real git-annex binary to 0644 via a symlink in a scratch tree (chmodTreeWritable follows symlinks); restored to 0555 and verified. Explains other workers' git-annex Permission denied; E5's annex-registry failures may be from that window. Filed as an issue |
+| 2026-12-02T11:42-08:00 | Dispatch pause: no new implementers today (agents today near 80); remaining budget reserved for reviews, fix rounds, advisor and merges |

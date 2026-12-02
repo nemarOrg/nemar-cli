@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T11:36-08:00 |
-| Next tick | 2026-12-02T12:06-08:00 |
+| Last tick | 2026-12-02T11:42-08:00 |
+| Next tick | 2026-12-02T12:12-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 100 | 64 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 73 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -75,7 +75,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | review | - | 2611 | r1 panel: 1 Important (real PII) + 2 medium + 3 low + 1 minor accepted | 2026-12-02 12:41 | 2h | fix round running |
-| B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | review | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merge when CI green on 084161c0 |
+| B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | review | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merge when CI green on db472c6d |
 | B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B7 | - |  | - | 4h | - |
 | B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | review | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merge when CI green on a7cfeab2 |
@@ -88,16 +88,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | review | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merge when CI green on 2517950c |
 | C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
 | C10 | Release-review test and type gaps (0.9.7, 0.10.8) (#1056, #1533) | - | worker | - | - | outline | - | - |  | - | - | - |
-| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | review | - | 2602 | r1 panel: 0 Critical/Important; 3 low fixed; no r2 | 2026-12-02 12:16 | 2h | merge when CI green on 0b9df2ee |
+| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | review | - | 2602 | r1 panel: 0 Critical/Important; 3 low fixed; no r2 | 2026-12-02 12:16 | 2h | merge when CI green on 4d9498c5 |
 | D2 | Search accepts correct=0 (#2132) | - | worker | - | - | review | - | 2608 | r1 panel: 0 Critical/Important; 2 nits fixed; no r2 | 2026-12-02 13:10 | 2h | merge when CI green on b51431cc |
-| D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | review | - | 2612 | r1 panel: 0 Critical/Important/integrity; 1 low accepted (Unicode trim set) | 2026-12-02 13:20 | 2h | fix round running |
+| D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | review | - | 2612 | r1 panel: 1 low fixed (Unicode trim set); no r2 | 2026-12-02 13:20 | 2h | merge when CI green on 62c4d960 |
 | D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | D2 | - |  | - | 2h | - |
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | review | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merge when CI green on 785c83a3 |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | review | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merge when CI green on fb3f38e3 |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | todo | D4 | - |  | - | 2h | - |
-| D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | review | - | 2615 |  | 2026-12-02 14:00 | 2h | r1 review |
-| D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | review | - | 2614 |  | 2026-12-02 14:00 | 4h | r1 review |
+| D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | review | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap accepted | 2026-12-02 14:00 | 2h | fix round running |
+| D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | review | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merge when CI green on 44408e7d |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | todo | D9 | - |  | - | 2h | - |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | D3 | - |  | - | 2h | - |
@@ -105,26 +105,26 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | review | - | 2613 | r1 panel: 0 Critical/Important; 6 medium + 3 low stale-text items accepted | 2026-12-02 14:20 | 2h | doc fix round |
-| D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 14:35 | 4h | await report; advisor before merge (EZID) |
-| D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | review | - | 2616 |  | 2026-12-02 14:50 | 2h | r1 review |
+| D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | review | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merge when CI green on fb614900 |
+| D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | review | - | 2619 | r1 panel: 3 medium integrity (2 move #1569 to held), 2 low, 1 comment | 2026-12-02 14:35 | 4h | split: #1569 reverted and held; #530 fix round; advisor before merge |
+| D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | review | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merge when CI green on 3eac1910 |
 | D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | todo | D17 | - |  | - | 4h | - |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
-| D20 | factSource text for three review finding codes (#1869) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 15:05 | 2h | await report |
-| D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 15:20 | 2h | await report |
+| D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
+| D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | review | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | timings entry, then merge |
 | D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | todo | D5 | - |  | - | 2h | - |
 | D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
-| D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 15:45 | 1d | await report |
+| D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | claude-worker | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 15:45 | 2h | await report |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | todo | E1 | - |  | - | 2h | - |
-| E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 15:45 | 2h | await report |
-| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | review | - | 2621 |  | 2026-12-02 15:45 | 2h | r1 review |
+| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | owner | - | - |  | - | 2h | Q4 (ADR 0085 amendment) |
+| E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | review | - | 2620 |  | 2026-12-02 15:55 | 2h | r1 review |
+| E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 16:05 | 2h | await report |
+| E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02 16:20 | 2h | await report |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | todo | - | - |  | - | 1d | - |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
@@ -147,6 +147,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H11 | nemar docs command (#1476) | - | worker | - | - | owner | - | - |  | - | - | - |
 | PS1 | Pre-screen CLI, CI and backend issues (29) | - | worker | - | - | done | - | - |  | 2026-12-02 12:16 | 2h | 29 screened: 26 reproduce, 3 partly (#1094 #1052 #1018), 0 fixed |
 | PS2 | Pre-screen backend and script issues (28) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 12:16 | 2h | 28 screened: 25 reproduce, 3 partly (#1436 #1754 #1838), 0 fixed |
+| D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
 
 ## Questions
 
@@ -155,6 +156,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | closed | Manager refreshes #2210, delta review, merges (owner, 2026-12-02T11:04-08:00) |
 | Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | closed | Unattributed everywhere (owner, 2026-12-02T11:04-08:00) |
 | Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | closed | Write source 'nemar' (owner, 2026-12-02T11:04-08:00) |
+| Q4 | E4 | #1838: ADR 0085 (lines ~221, ~399) says the converter writes four technical flags; it now writes five (brainvision_dropped_bytes). The code comment already says five. Append a dated amendment note to ADR 0085 saying so? | Append an amendment note (Recommended) / Supersede ADR 0085 with a new ADR / Leave the ADR, close #1838 | none | 2026-12-04 | open |  |
 
 ## Proposals
 
@@ -193,10 +195,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D8 | implementer | claude-worker | Sonnet xhigh | D8 | 2026-12-02 14:00 | idle |
 | impl-D9 | implementer | claude-worker | Opus xhigh | D9 | 2026-12-02 14:00 | idle |
 | impl-D15 | implementer | claude-worker | Sonnet xhigh | D15 | 2026-12-02 14:20 | idle |
-| impl-D16 | implementer | claude-worker | Opus xhigh | D16 | 2026-12-02 14:35 | running |
+| impl-D16 | implementer | claude-worker | Opus xhigh | D16 | 2026-12-02 14:35 | idle |
 | impl-D17 | implementer | claude-worker | Sonnet xhigh | D17 | 2026-12-02 14:50 | idle |
-| impl-D20 | implementer | claude-worker | Sonnet xhigh | D20 | 2026-12-02 15:05 | running |
-| impl-D21 | implementer | claude-worker | Sonnet xhigh | D21 | 2026-12-02 15:20 | running |
-| impl-D24 | implementer | claude-worker | Opus xhigh | D24 | 2026-12-02 15:45 | running |
+| impl-D20 | implementer | claude-worker | Sonnet xhigh | D20 | 2026-12-02 15:05 | done |
+| impl-D21 | implementer | claude-worker | Sonnet xhigh | D21 | 2026-12-02 15:20 | idle |
+| impl-D24 | implementer | claude-worker | Opus xhigh | D24 | 2026-12-02 15:45 | done |
 | impl-E1 | implementer | claude-worker | Sonnet xhigh | E1 | 2026-12-02 15:45 | running |
-| impl-E3 | implementer | claude-worker | Sonnet xhigh | E3 | 2026-12-02 15:45 | running |
+| impl-E3 | implementer | claude-worker | Sonnet xhigh | E3 | 2026-12-02 15:45 | idle |
+| impl-E5 | implementer | claude-worker | Sonnet xhigh | E5 | 2026-12-02 15:55 | idle |
+| impl-E6 | implementer | claude-worker | Sonnet xhigh | E6 | 2026-12-02 16:05 | running |
+| impl-E7 | implementer | claude-worker | Sonnet xhigh | E7 | 2026-12-02 16:20 | running |
