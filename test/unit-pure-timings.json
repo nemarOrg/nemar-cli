@@ -234,6 +234,7 @@
     "backend/test/email-provider.test.ts": 87,
     "backend/test/email-send-binding.test.ts": 169,
     "backend/test/enrich-doi-sync-skip.test.ts": 10,
+    "backend/test/enrich-orcid-recovery.test.ts": 30,
     "backend/test/enrich-relation-guard-wiring.test.ts": 6,
     "backend/test/ensure-repo-spec.test.ts": 4055,
     "backend/test/environment.test.ts": 3,
