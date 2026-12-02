@@ -10,7 +10,7 @@ Supersedes nothing.
 ## Context
 
 GitHub gives a workflow run for a fork's pull request no repository secrets.
-The jobs of `test.yml` that need one (`api-test`, the `integration-dev` shards, `e2e-sandbox`, `zenodo-sandbox-test`, `passwordless-auth-test`) failed with 401 on every fork pull request, whatever the change, so an outside contributor could never reach a green check list (#2142).
+The jobs of `test.yml` that need one (`api-test`, the `integration-dev` shards, `e2e-sandbox`, `zenodo-sandbox-test`) failed with 401 on every fork pull request, whatever the change, so an outside contributor could never reach a green check list (#2142).
 The workaround was a same-repository copy made by hand (PR #2630 for #2173).
 The dev plane those jobs test against shares its D1 `users` table, with real email addresses, with production (ADR 0009), so the test keys are not harmless.
 
