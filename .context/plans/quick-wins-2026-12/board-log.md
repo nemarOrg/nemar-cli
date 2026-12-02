@@ -81,3 +81,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T12:58-08:00 | Manager error: ran a local git merge inside qw-d22 (worker's worktree) while diagnosing; reset to the pushed head 8c3cd711 at once; nothing pushed |
 | 2026-12-02T13:50-08:00 | Merged #2606 #2612 #2627 #2629; closed #1744 #1479 #633 #1548 #1427 #1318. #2631 security fix round sent; filed #2632 (.deb verification) |
 | 2026-12-02T14:03-08:00 | Follow-up idea: auto-close the original fork PR when its mirror merges (manual for now, per ADR 0149) |
+| 2026-12-02T14:07-08:00 | New session: reconcile found no step mid-implementation; review: A4 (#2630), C3 (#2628), D5b (#2610, never merged), X1 (#2631). G4: nemar-ci-mirror App created by the manager in Chrome (App ID 6032463, contents/pull_requests/workflows write, no events, org-only); owner generates and stores the key; install pending |
+| 2026-12-02T14:09-08:00 | No new step dispatches today: agents today 95/100 after two fix workers; next card dispatches resume with tomorrow's budget |
