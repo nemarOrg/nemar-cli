@@ -541,6 +541,7 @@
     "backend/test/s3-endpoint-override-fence.test.ts": 4,
     "backend/test/s3-key-reserved-chars.test.ts": 31,
     "backend/test/s3-list-object-sizes.test.ts": 2,
+    "backend/test/s3-options-from-env.test.ts": 27,
     "backend/test/s3-public-url.test.ts": 16,
     "backend/test/sanitize-repo-description.test.ts": 3,
     "backend/test/screen-batch-flow.test.ts": 443,

@@ -92,26 +92,16 @@ import {
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
-  type PresignedUrlOptions,
   generatePresignedGetUrl,
   loadRecords,
   loadSummary,
   resolveArchiveKey,
+  s3OptionsFromEnv,
 } from "../services/s3";
 import type { Bindings, Variables } from "../types/bindings";
 import { qualityHandler } from "./quality";
 
 export const dataRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-
-function s3OptionsFromEnv(env: Bindings): PresignedUrlOptions {
-  return {
-    bucket: env.S3_BUCKET,
-    region: env.AWS_REGION,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    endpointUrl: env.S3_ENDPOINT_URL,
-  };
-}
 
 /**
  * Resolve a dataset id to its public-readable D1 row. Collapses every
