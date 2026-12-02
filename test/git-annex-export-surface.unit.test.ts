@@ -43,7 +43,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "runCommand",
   ],
   prereq: [
-    "checkAWSCredentials",
     "checkDownloadPrerequisites",
     "checkGitAnnexInstalled",
     "checkGitHubSSH",
@@ -168,7 +167,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "ensureLocalMainBranch",
     "getCurrentBranch",
     "getDatasetIdFromRemote",
-    "getDatasetStats",
     "getLocalDatasetInfo",
     "getVersionCommit",
     "gitFetchOrigin",
@@ -289,7 +287,8 @@ const INTERNAL_WIRING = [
 /**
  * The git-annex.ts monolith's runtime surface: captured at #908 commit 1,
  * minus the declared removals from commits 2-3 (formatBytes pass-through,
- * createDataladDataset/isDataladDataset aliases).
+ * createDataladDataset/isDataladDataset aliases) and the dead exports removed
+ * in #921 (checkAWSCredentials, getDatasetStats).
  */
 const MONOLITH_EXPORTS = [
   "ANNEX_REMOTE_EXISTS_RE",
@@ -300,7 +299,6 @@ const MONOLITH_EXPORTS = [
   "awsCredentialEnv",
   "batchSetKeysAbsent",
   "batchSetKeysPresent",
-  "checkAWSCredentials",
   "checkDownloadPrerequisites",
   "checkGitAnnexInstalled",
   "checkGitHubSSH",
@@ -328,7 +326,6 @@ const MONOLITH_EXPORTS = [
   "getCurrentBranch",
   "getDatasetData",
   "getDatasetIdFromRemote",
-  "getDatasetStats",
   "getKeyHashDir",
   "getKeyHashDirs",
   "getLocalDatasetInfo",
