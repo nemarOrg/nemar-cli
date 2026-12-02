@@ -92,6 +92,34 @@ describe("assertValidS3Key refuses # and ?", () => {
     expect(Object.keys(urls)).toEqual(["sub-01/eeg/sub-01_task-rest_eeg.edf"]);
   });
 
+  test("a twice-encoded # or ? is accepted: new URL does not decode it, so it stays one segment", async () => {
+    for (const ok of ["nm000132/objects/a%2523b.set", "nm000132/objects/a%253Fb.set"]) {
+      const url = new URL(buildPublicObjectUrl(options(), ok));
+      expect(url.pathname).toBe(`/${ok}`);
+      expect(url.hash).toBe("");
+      expect(url.search).toBe("");
+      expect(await generatePresignedGetUrl(options(), ok)).toContain(ok);
+    }
+  });
+
+  test("a bare % (undecodable) is a labeled invalid-key error, not a URIError", async () => {
+    const key = "nm000132/objects/100%.set";
+    for (const run of [
+      () => buildPublicObjectUrl(options(), key),
+      () => generatePresignedGetUrl(options(), key),
+      () => fetchS3Object(options(), key, { method: "HEAD" }),
+    ]) {
+      const err = await rejection(run);
+      expect(err).not.toBeInstanceOf(URIError);
+      expect(err?.message).toBe(`Invalid S3 key: ${key}`);
+    }
+    // The upload routes map exactly this wording to a 400.
+    const put = await rejection(() =>
+      generatePresignedPutUrls(options(), { prefix: "xx000001/objects", files: ["100%.txt"] }),
+    );
+    expect(put?.message).toBe("Invalid file path: 100%.txt");
+  });
+
   test("the existing rejections are unchanged", async () => {
     for (const bad of ["../etc/passwd", "/absolute", "a\\b", "x/..%2f..%2fetc"]) {
       const err = await rejection(() => buildPublicObjectUrl(options(), bad));

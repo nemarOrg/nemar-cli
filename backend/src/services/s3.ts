@@ -58,22 +58,30 @@ function createS3Client(options: PresignedUrlOptions): AwsClient {
 
 /**
  * Reject a traversal, an absolute path, a backslash, a NUL byte, `#` or `?` in
- * an S3 key, checking both the raw string and its URL-decoded form so a
- * double-encoded traversal (`%252e%252e`) cannot slip past the raw check.
- * `#` and `?` are the WHATWG `URL` parser's fragment and query delimiters, and
- * every URL builder in this file concatenates the key into a string before
- * parsing it, so a key carrying either one would be truncated (or would corrupt
- * the signed query string) instead of naming the object it claims to (#1530).
- * Shared by {@link generatePresignedGetUrl}, {@link buildPublicObjectUrl},
- * {@link fetchS3Object} and {@link generatePresignedPutUrls}: they all build
- * the same `<datasetId>/objects/<annexKey>` shape of key, signed or not, and
- * all must refuse the same malformed input.
+ * an S3 key. Each is checked on the raw string and on its URL-decoded form,
+ * decoded once (so `%2e%2e` and `%23` are caught). A twice-encoded `%252e` or
+ * `%2523` is accepted: `new URL` does not decode it either, so it stays one
+ * literal path segment. A malformed escape (a bare `%`, as in `100%.txt`)
+ * cannot be decoded and is rejected with the same error.
+ *
+ * `#` and `?` are the WHATWG `URL` parser's fragment and query delimiters.
+ * {@link generatePresignedGetUrl}, {@link generatePresignedPutUrls} and
+ * {@link buildPublicObjectUrl} concatenate the key into a string before
+ * parsing it, so a key carrying either one would be truncated (or would
+ * corrupt the signed query string) instead of naming the object it claims to
+ * (#1530). {@link fetchS3Object} encodes each segment, so it is not exposed to
+ * that; it calls this anyway so all four refuse the same input.
  *
  * `label` only names the thing in the error message: `generatePresignedPutUrls`
  * passes `"file path"` because the upload routes map that wording to a 400.
  */
 function assertValidS3Key(key: string, label = "S3 key"): void {
-  const decoded = decodeURIComponent(key);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(key);
+  } catch {
+    throw new Error(`Invalid ${label}: ${key}`);
+  }
   if (
     decoded.includes("..") ||
     decoded.startsWith("/") ||
