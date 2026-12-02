@@ -208,10 +208,21 @@ describe("mirror-fork-pr.yml runs nothing from the pull request", () => {
     expect(script).toMatch(/push --quiet "\$REMOTE_URL" "\$HEAD_SHA:refs\/heads\/\$branch"/);
   });
 
-  test("it authenticates with MIRROR_PR_TOKEN and refuses by name when the secret is empty", () => {
-    expect(steps.find((s) => s.run)?.env?.GH_TOKEN).toBe("${{ secrets.MIRROR_PR_TOKEN }}");
-    expect(script).toMatch(/\[ -n "\$\{GH_TOKEN:-\}" \] \|\| die "MIRROR_PR_TOKEN is empty/);
-    expect(usesSecrets(MIRROR_YML.replace("secrets.MIRROR_PR_TOKEN", ""))).toBe(false);
+  test("one named step acquires the token; it is the only step that reads a secret", () => {
+    const acquire = steps.find((s) => s.name === "Acquire the mirror token") as Step & {
+      id?: string;
+    };
+    expect(acquire?.id).toBe("token");
+    expect(acquire?.env).toEqual({ MIRROR_PR_TOKEN: "${{ secrets.MIRROR_PR_TOKEN }}" });
+    expect(acquire?.run).toContain('echo "token=$MIRROR_PR_TOKEN" >> "$GITHUB_OUTPUT"');
+    expect(acquire?.run).toMatch(
+      /if \[ -z "\$\{MIRROR_PR_TOKEN:-\}" \]; then\n\s*echo "::error::MIRROR_PR_TOKEN is empty[^\n]*fork-mirror environment[^\n]*"\n\s*exit 1/,
+    );
+    expect(steps.indexOf(acquire)).toBe(0);
+    expect(steps.filter(usesSecrets)).toEqual([acquire]);
+    const mirror = steps.find((s) => s.run?.includes("refs/pull/"));
+    expect(mirror?.env?.GH_TOKEN).toBe("${{ steps.token.outputs.token }}");
+    expect(mirror?.run).toMatch(/\[ -n "\$\{GH_TOKEN:-\}" \] \|\| die "the mirror token is empty/);
   });
 });
 

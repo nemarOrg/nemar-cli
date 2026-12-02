@@ -281,14 +281,43 @@ describe("mirror-fork-pr.yml script", () => {
     expect(r.branches).toEqual([]);
   });
 
-  test("an empty MIRROR_PR_TOKEN refuses by name before any call", () => {
+  test("an empty token refuses before any call", () => {
     deleteBranches();
     const r = runMirror("no-token", prJson({ headSha: shaA }), shaA, [], "");
     expect(r.code).not.toBe(0);
-    expect(r.out).toContain("MIRROR_PR_TOKEN is empty");
-    expect(r.out).toContain("fork-mirror environment");
+    expect(r.out).toContain("the mirror token is empty");
     expect(r.calls).toEqual([]);
     expect(r.branches).toEqual([]);
+  });
+
+  test("the token step fails by name on an empty secret and outputs a present one", () => {
+    const acquire = workflow.jobs.mirror.steps.find((s) => s.name === "Acquire the mirror token");
+    if (!acquire?.run) throw new Error("mirror-fork-pr.yml has no Acquire the mirror token step");
+    const caseDir = join(dir, "acquire");
+    mkdirSync(caseDir, { recursive: true });
+    const script = join(caseDir, "acquire.sh");
+    writeFileSync(script, acquire.run);
+    const run = (token: string) => {
+      const output = join(caseDir, `output-${token.length}`);
+      writeFileSync(output, "");
+      const r = Bun.spawnSync(["bash", "--noprofile", "--norc", "-eo", "pipefail", script], {
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: caseDir,
+          MIRROR_PR_TOKEN: token,
+          GITHUB_OUTPUT: output,
+        },
+      });
+      return { code: r.exitCode, out: r.stdout.toString(), output: readFileSync(output, "utf8") };
+    };
+    const empty = run("");
+    expect(empty.code).not.toBe(0);
+    expect(empty.out).toContain("MIRROR_PR_TOKEN is empty");
+    expect(empty.out).toContain("fork-mirror environment");
+    expect(empty.output).toBe("");
+    const present = run("stand-in-token");
+    expect(present.code).toBe(0);
+    expect(present.output).toBe("token=stand-in-token\n");
   });
 
   test("a SHA that is not a full commit SHA refuses before any call", () => {
