@@ -554,6 +554,14 @@ def _join(base: str, *parts: str) -> str:
     return "/".join([base.rstrip("/"), *(urllib.parse.quote(p.strip("/")) for p in parts)])
 
 
+def tree_names(raw_tree: bytes) -> set[str]:
+    """Paths from `git ls-tree -z --name-only` output. `os.fsdecode`, not a
+    strict UTF-8 decode: a path that is not UTF-8 stays matchable (the lone
+    bytes become surrogate escapes) and, passed back in `git cat-file` argv,
+    encodes to the same bytes instead of aborting the run."""
+    return {os.fsdecode(name) for name in raw_tree.split(b"\0") if name}
+
+
 class TsvReader:
     """channels.tsv for a recording at the commit its store was built from:
     from a local clone (`repo_dir`) with the converter's own resolution, or
@@ -573,9 +581,7 @@ class TsvReader:
             raw_tree = subprocess.check_output(
                 ["git", "-C", repo_dir, "ls-tree", "-r", "-z", "--name-only", commit]
             )
-            self.head_files = {
-                name.decode("utf-8") for name in raw_tree.split(b"\0") if name
-            }
+            self.head_files = tree_names(raw_tree)
 
     def rows(self, recording_path: str) -> tuple[str | None, int | None]:
         if self.repo_dir is not None and self.head_files is not None:
@@ -639,7 +645,7 @@ def check_dataset(
     result["source_commit"] = commit
     try:
         tsv = TsvReader(dataset_id, commit, raw_base, repo_dir)
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as exc:
         result["error"] = f"repo_dir_unreadable_at_{commit[:12]}: {exc}"
         return result
     counts: Counter[str] = Counter()
