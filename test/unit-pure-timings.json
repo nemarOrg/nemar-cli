@@ -661,6 +661,7 @@
     "test/admin-publish-approve-agreement.test.ts": 671,
     "test/admin-publish-approve-all-done-cli.test.ts": 2063,
     "test/admin-publish-approve-cli.test.ts": 30671,
+    "test/admin-publish-approve-fixture-warning.test.ts": 3500,
     "test/admin-publish-approve-token-cli.test.ts": 17914,
     "test/admin-publish-cli-harness.test.ts": 16603,
     "test/admin-publish-deny-help-cli.test.ts": 2603,
