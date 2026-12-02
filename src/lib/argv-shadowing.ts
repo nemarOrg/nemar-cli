@@ -250,7 +250,10 @@ export function bindShadowedOptionValues(root: Command, argv: string[]): string[
  *   as a flag. `--flag=value` carries its own value and skips nothing.
  * - A short-flag cluster holding a root short flag (`-vy`) is split (`-v -y`) when no command on
  *   the way declares any of its letters, so the root's letter moves as it would alone; Commander
- *   reads `-vy` the same way. A cluster with a letter the chain declares is left to the chain.
+ *   reads `-vy` the same way. When the chain declares one of its letters, the leading root letters
+ *   the chain does not declare are peeled off and moved (`upload x -vy` moves `-v` and leaves `-y`),
+ *   as the root's combined short-flag rule took them before #1220; the rest stays a cluster
+ *   (`-yv` stays whole).
  * - Tokens after `--` are left alone. `--help-all` never reaches here: lib/help.ts rewrites it to
  *   `--help` at import time.
  *
@@ -314,6 +317,21 @@ export function hoistRootOptions(root: Command, argv: string[]): string[] {
       const letters = [...token.slice(1)].map((c) => `-${c}`);
       if (letters.some((l) => rootShorts.has(l)) && !letters.some((l) => chainOption(l))) {
         for (const l of letters) (rootShorts.has(l) ? hoisted : rest).push(l);
+        continue;
+      }
+      // Mixed: peel the leading root letters the chain does not declare, as the root's combined
+      // short-flag rule took them before #1220, and leave the rest a cluster for the chain.
+      let peel = 0;
+      while (
+        peel < letters.length &&
+        rootShorts.has(letters[peel]) &&
+        !chainOption(letters[peel])
+      ) {
+        peel++;
+      }
+      if (peel > 0) {
+        hoisted.push(...letters.slice(0, peel));
+        rest.push(`-${token.slice(1 + peel)}`);
         continue;
       }
     }

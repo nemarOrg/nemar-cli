@@ -116,9 +116,14 @@ const cases: { name: string; argv: string[]; want: string[] }[] = [
     want: ["-v", "dataset", "list", "-y"],
   },
   {
-    name: "-vy after a leaf that declares -y is left to the leaf",
+    name: "upload -vy: the leading root -v is peeled off, -y stays",
     argv: ["dataset", "upload", "./x", "-vy"],
-    want: ["dataset", "upload", "./x", "-vy"],
+    want: ["-v", "dataset", "upload", "./x", "-y"],
+  },
+  {
+    name: "upload -yv: no leading root letter, the cluster stays whole",
+    argv: ["dataset", "upload", "./x", "-yv"],
+    want: ["dataset", "upload", "./x", "-yv"],
   },
   {
     name: "-yv after a leaf that declares -v is left to the leaf",
