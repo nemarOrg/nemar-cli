@@ -360,6 +360,7 @@
     "backend/test/modality-detection.test.ts": 4,
     "backend/test/modality-exact-token.test.ts": 451,
     "backend/test/modality-tokenizer-termination.test.ts": 1282,
+    "backend/test/modality-vocabulary-note.test.ts": 319,
     "backend/test/nemar-app-bot.unit.test.ts": 2,
     "backend/test/neurobagel-admin-routes.test.ts": 1821,
     "backend/test/neurobagel-anonymity-store.test.ts": 797,
