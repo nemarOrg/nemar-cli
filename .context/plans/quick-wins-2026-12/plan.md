@@ -39,7 +39,7 @@ The tick is the skill's tick (`project:manager-loop`, "The tick"), with these pr
 - **Lead notes:** a closed issue found at dispatch, or a scope note, goes in the board log with `log`, never into a card. A step whose issues are all closed is set `dropped`.
 - **Checkpoint due:** dispatch the lead tier (Opus xhigh) with the checkpoint's "Lead reads" and "Lead produces" cells; the lead writes the cards in `cards/` (regenerating with `gen/render.py`) and commits them; then the manager sets the completed outline steps `todo`.
 - **D16:** after review converges, consult the advisor on the EZID effect before merging.
-- **Review:** `project:pr-review-toolkit` with Sonnet reviewers; lenses per its "Select Lenses"; one reviewer for docs-only or under 50 changed lines, a panel of two otherwise. At most two rounds. Fixes go to the same implementer with SendMessage when alive.
+- **Review:** `project:pr-review-toolkit` with Opus medium reviewers (owner, 2026-12-02; was Sonnet); lenses per its "Select Lenses"; one reviewer for docs-only or under 50 changed lines, a panel of two otherwise. At most two rounds. Fixes go to the same implementer with SendMessage when alive.
 - **Advisor (Opus xhigh)** before fixing any finding on authorization, data integrity, S3 access paths, credentials, anonymity, DOIs, or concurrency; and before D23 starts.
 - **CI:** `gh pr checks <n>` run standalone (never piped); green on the final head for every check. A live-tier test that fails only because the dev Worker lacks the PR's backend change is a card violation (cards require probe-and-skip): send it back. A PR that reports no checks passes this line only if its diff touches no path any workflow reads (compare with the workflows' path filters) and the manager logs that. Never wait in the foreground longer than 10 minutes; schedule the next tick instead.
 - **Budget:** `spend <board> "Agents today"` for every agent: implementer, each reviewer, delta reviewer, fix dispatch, lead and advisor; `spend <board> "Advisor consults"` too for an advisor.
@@ -117,7 +117,7 @@ The acceptance gate of every fix card is the same shape, set before any result: 
 
 ## 3. Budget and capacity
 
-Three implementer slots (Sonnet xhigh by default, Opus xhigh for worker-hard cards).
+Implementer slots: Opus medium by default, Opus xhigh for worker-hard cards (owner, 2026-12-02; was Sonnet xhigh).
 Per step: 1 implementer, 1 or 2 reviewers, 1 delta reviewer when round 1 was substantial, about 1 fix dispatch: 4 to 5 agents.
 Agents today: 40, so about 8 steps a day; the 55 dispatchable steps take about 7 working days.
 Advisor consults: 6 for the whole plan.

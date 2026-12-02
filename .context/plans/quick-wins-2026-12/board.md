@@ -29,11 +29,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Tier | Claude | Codex | Copilot | Notes |
 |---|---|---|---|---|
 | worker-light | Haiku max | gpt-6-luna max | cost-efficient coding model | clear, repeatable cards from a fully specified brief |
-| worker | Sonnet xhigh | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
+| worker | Opus medium | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
 | worker-hard | Opus xhigh | gpt-6.1-terra xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
 | lead | Opus xhigh | gpt-6.2-sol xhigh | strong reasoning model | default for planning, design, first-level advice |
 | frontier | Fable | gpt-6.2-astra xhigh | strongest model | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
-| reviewer | Sonnet xhigh | gpt-6-luna max | balanced coding model | pr-review-toolkit panel; owner rule: Sonnet reviewers |
+| reviewer | Opus medium | gpt-6-luna max | balanced coding model | pr-review-toolkit panel; owner rule 2026-12-02: Opus medium (replaces Sonnet xhigh) |
 
 ## Slots
 
@@ -64,7 +64,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #2118 #1419; #1516 #1515 #1977 partly, commented |
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1757 #522; #1585 left open for owner |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | done | - | 2630 | r1 panel + advisor (integrity) + r2 delta clean | 2026-12-02 11:32 | 1d | merged a797bc69; #2173 closed |
-| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | review | A4 | 2645 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (README env var, retry progress line, backoff test); then merge on the contrib run |
+| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | review | A4 | 2645 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at bd6705fd (accepted: dataset.ts push caller, 'retry N/7' wording); merge on the contrib branch's own green run; then close #2231 crediting Bru |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | done | - | 2210 | r1+r2 at b6d71fbc (prior); delta of refresh merge 7b8bb52d clean | 2026-12-02 11:32 | 4h | merged bcaa2673; #2209 closed |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:32 | 2h | already fixed on dev; closed #2170 #2172 #2174 |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | done | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | merged a69d0e76 |
@@ -108,7 +108,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
-| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | review | D17 | 2650 | r1 | 2026-12-02T15:29-08:00 | 4h | review r1 (all approval paths, server-side refusal, duplicated id set) |
+| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | review | D17 | 2650 | r1 | 2026-12-02T15:29-08:00 | 4h | fix round r1 (publish next warning, dedupe fixture ids, unknown kind, test strictness); server side stays warning-only per #1474/ADR 0065 |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | claude-worker | active | D16 | - |  | 2026-12-02T15:33-08:00 | 2h | implementer running |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
@@ -240,6 +240,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | done |
 | impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | running |
 | rev-D10 | reviewer | - | Sonnet | D10 | 2026-12-02 16:45 | running |
-| rev-D18 | reviewer | - | Sonnet | D18 | 2026-12-02 16:50 | running |
+| rev-D18 | reviewer | - | Sonnet | D18 | 2026-12-02 16:50 | done |
 | impl-E4 | implementer | claude-worker | Sonnet xhigh | E4 | 2026-12-02 16:52 | running |
 | impl-E9 | implementer | claude-worker | Sonnet xhigh | E9 | 2026-12-02 16:52 | running |

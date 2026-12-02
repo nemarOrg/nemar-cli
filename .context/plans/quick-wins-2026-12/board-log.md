@@ -101,3 +101,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:34-08:00 | D11 -> PR #2648, review r1. C4 review: hoist is token-blind for option values, clusters regress; fix round sent. E8 dispatched. |
 | 2026-12-02T15:35-08:00 | D9c r1 at 4b7e77e0, D11 r1 timings only, B13 r1 hardening sent. |
 | 2026-12-02T15:36-08:00 | D10 -> PR #2649 (migration 0173), review r1. D18 -> PR #2650, review r1. D11 timings fixed. Dispatched E4 (ADR 0085 amendment approved), E9. |
+| 2026-12-02T15:36-08:00 | A5 r1 at bd6705fd; accepted scope addition src/commands/dataset.ts (push is a third caller) and 'retry N/7'. |
+| 2026-12-02T15:37-08:00 | OWNER RULE 2026-12-02: worker and reviewer tiers run Opus at medium effort (skill default), replacing Sonnet xhigh; Parity and plan updated. Running agents finish on their dispatched model. |
