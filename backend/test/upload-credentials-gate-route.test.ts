@@ -22,7 +22,12 @@
  * credentials" (aws4fetch refuses to build a client with no key, so no network
  * call is made); on /upload-urls it is the unhandled presigning error, a 500.
  * Either is only reachable after every gate has said yes. The expected console
- * noise from that failure is silenced for the file, nothing else is.
+ * output from that failure is captured, not printed, and the upload-urls cases
+ * assert it (the S3 client refusing to build with no access key).
+ *
+ * What these route tests cannot show: that the route passes the REQUESTED
+ * dataset to generateUploadPolicy and on to STS, because that call needs AWS and
+ * nothing here reaches it. The live test/iam-removal.test.ts covers it.
  */
 
 import type { Database } from "bun:sqlite";
@@ -44,13 +49,17 @@ const PAST_GATE_CREDENTIALS = { status: 502, error: "Failed to generate upload c
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let originalError: typeof console.error;
+let logged: string[];
 
 beforeEach(() => {
   db = freshDb();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/datasets", datasetRoutes);
   originalError = console.error;
-  console.error = () => {};
+  logged = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
 });
 
 afterEach(() => {
@@ -164,17 +173,20 @@ describe("POST /datasets/:id/upload-urls, sandbox exemption and admin bypass", (
   test("a sandbox dataset is exempt: no service access needed", async () => {
     const id = await seed({ role: "member", serviceAccess: 0, sandbox: true });
     const res = await uploadUrls(id);
-    // Past the gate the route dies on the missing S3 credentials: a plain-text
-    // 500, which is neither the gate's 403 nor its body.
+    // Past the gate the route dies presigning with no S3 credentials: Hono's
+    // plain-text 500, and the logged cause: the S3 client refusing to build with no
+    // access key. Both are reachable only after every gate said yes.
     expect(res.status).toBe(500);
-    expect(await res.text()).not.toContain(SERVICE_ACCESS_ERROR.error);
+    expect(await res.text()).toBe("Internal Server Error");
+    expect(logged).toEqual(["TypeError: accessKeyId is a required option"]);
   });
 
   test("an admin skips the gate, even without service access", async () => {
     const id = await seed({ role: "admin", serviceAccess: 0, sandbox: false, s3Permission: false });
     const res = await uploadUrls(id);
     expect(res.status).toBe(500);
-    expect(await res.text()).not.toContain(SERVICE_ACCESS_ERROR.error);
+    expect(await res.text()).toBe("Internal Server Error");
+    expect(logged).toEqual(["TypeError: accessKeyId is a required option"]);
   });
 });
 
