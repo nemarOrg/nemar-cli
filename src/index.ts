@@ -191,6 +191,10 @@ NEMAR is a curated repository for neurophysiology data in BIDS format.
 This CLI provides tools for uploading, downloading, and managing datasets.`,
   )
   .version(version, "-v, --version", "Output the current version")
+  // The root's options are read only before the subcommand name, so a subcommand's own
+  // `-v, --verbose` (sandbox, dataset validate) is its own and not the root's -v (#1220).
+  // A root flag typed after the subcommand still works: see hoistRootOptions.
+  .enablePositionalOptions()
   .option("--no-color", "Disable colored output")
   .option("--verbose", "Enable verbose output")
   .option("--help-all", "Show detailed help with examples and descriptions")
@@ -351,6 +355,55 @@ if (IS_DEV_BUILD && !isCredentialHelper && !isEngineRun) {
   );
 }
 
+/**
+ * Move a root flag typed after the subcommand (`nemar dataset upload ./x --verbose`) to the front
+ * of `argv`, unless a command on the way to that subcommand declares the same flag itself.
+ *
+ * With positional options (#1220) the root reads only the tokens before the subcommand name, so a
+ * root flag typed later would reach a command that does not know it and fail as an unknown option.
+ * Before #1220 the root claimed its flags anywhere on the line, and that included a subcommand's
+ * own `-v` (which printed the version) and `--verbose` (which never reached the subcommand). This
+ * keeps the first behavior for every command that does not declare the flag and ends the second for
+ * every command that does: `nemar sandbox -v` is sandbox's verbose, `nemar dataset list -v` is
+ * still the version.
+ *
+ * The walk to the subcommand is the one lib/argv-shadowing.ts makes: descend while a token that is
+ * not a flag names a subcommand. Tokens after `--` are left alone, and only an exact flag token
+ * moves (`--version=2.0.0` stays). `--help-all` never reaches here: lib/help.ts rewrites it to
+ * `--help` at import time.
+ */
+function hoistRootOptions(root: Command, argv: string[]): string[] {
+  const dashDash = argv.indexOf("--");
+  const end = dashDash < 0 ? argv.length : dashDash;
+  const declares = (cmd: Command, token: string): boolean =>
+    cmd.options.some((o) => o.short === token || o.long === token);
+
+  const chain: Command[] = [];
+  let first = -1;
+  let current = root;
+  for (let i = 0; i < end; i++) {
+    const token = argv[i];
+    if (token.startsWith("-")) continue;
+    const sub = current.commands.find((c) => c.name() === token || c.aliases().includes(token));
+    if (!sub) break;
+    if (first < 0) first = i;
+    chain.push(sub);
+    current = sub;
+  }
+  if (first < 0) return argv;
+
+  const hoisted: string[] = [];
+  const rest: string[] = [];
+  for (let i = first; i < end; i++) {
+    const token = argv[i];
+    const isRootFlag = declares(root, token);
+    if (isRootFlag && !chain.some((cmd) => declares(cmd, token))) hoisted.push(token);
+    else rest.push(token);
+  }
+  if (hoisted.length === 0) return argv;
+  return [...argv.slice(0, first), ...hoisted, ...rest, ...argv.slice(end)];
+}
+
 // Initialize update check before parsing (may block up to 5s on first run)
 async function main() {
   // The Zarr engine (see isEngineRun above): dispatched before anything that could print or
@@ -425,7 +478,7 @@ async function main() {
     // arguments: say so, instead of letting it read as a command failure.
     throw new Error(`argv pre-pass failed: ${errorDetail(err)}`, { cause: err });
   }
-  await program.parseAsync(argv, { from: "user" });
+  await program.parseAsync(hoistRootOptions(program, argv), { from: "user" });
 }
 
 main().catch((err) => {
