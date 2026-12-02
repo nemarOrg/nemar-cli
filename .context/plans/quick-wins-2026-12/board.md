@@ -64,7 +64,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #2118 #1419; #1516 #1515 #1977 partly, commented |
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1757 #522; #1585 left open for owner |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | done | - | 2630 | r1 panel + advisor (integrity) + r2 delta clean | 2026-12-02 11:32 | 1d | merged a797bc69; #2173 closed |
-| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | active | A4 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | claude-worker | active | A4 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | done | - | 2210 | r1+r2 at b6d71fbc (prior); delta of refresh merge 7b8bb52d clean | 2026-12-02 11:32 | 4h | merged bcaa2673; #2209 closed |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:32 | 2h | already fixed on dev; closed #2170 #2172 #2174 |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | done | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | merged a69d0e76 |
@@ -72,7 +72,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | done | - | 2597 | r1 panel: 1 Important + 1 minor fixed (all 3 families), 1 rejected; no r2 (test-only) | 2026-12-02 11:32 | 2h | merged fef26159; #1876 closed |
 | B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | done | - | 2596 | r1 panel; 1 Important fixed (doc), 2 minor rejected; no r2 (not substantial) | 2026-12-02 11:32 | 2h | merged; #1798 open (option 2 remains) |
 | B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | done | B2 | 2629 | r1 single: 3 low fixed; no r2 | 2026-12-02 12:25 | 4h | merged 37d8ff6d |
-| B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | active | B6 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| B7 | Cache git-annex install in CI (#1094) | - | worker | - | claude-worker | active | B6 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
@@ -81,8 +81,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
-| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | active | C3 | - |  | 2026-12-02T15:21-08:00 | 4h | implementer running |
-| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | active | C2 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | claude-worker | active | C3 | - |  | 2026-12-02T15:21-08:00 | 4h | implementer running |
+| C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | claude-worker | active | C2 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
@@ -95,11 +95,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | active | D4 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | claude-worker | active | D4 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
-| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | active | D9 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
+| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | claude-worker | active | D9 | - |  | 2026-12-02T15:21-08:00 | 2h | implementer running |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | D3 | - |  | - | 2h | - |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | todo | C7 | - |  | - | 2h | - |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
