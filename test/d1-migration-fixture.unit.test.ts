@@ -69,6 +69,16 @@ async function replay(dir: string): Promise<string> {
   }
 }
 
+/**
+ * A unique index that cannot be built over the seeded duplicates shows up two
+ * ways, depending on the SQLite build behind bun:sqlite: macOS throws
+ * "UNIQUE constraint failed" out of the migration, while the Linux CI runner's
+ * `exec` carries on past the failed CREATE INDEX, so the fixture's own
+ * "created both partial unique indexes" check reports the missing index
+ * instead. Either one is the replay failing; an empty result is the only wrong one.
+ */
+const INDEX_BUILD_BROKEN = /UNIQUE constraint failed|0077 created both partial unique indexes/;
+
 describe("d1-migration-fixture on the real migrations", () => {
   test("seeds the dirty rows, and every repair assertion holds", async () => {
     expect(await replay(MIGRATIONS_DIR)).toBe("");
@@ -216,7 +226,7 @@ describe("d1-migration-fixture on broken copies of the migrations", () => {
       "   AND orcid IS NOT NULL\n   AND TRIM(orcid) <> ''\n   AND id <> COALESCE(",
       "   AND 0\n   AND id <> COALESCE(",
     );
-    expect(await replay(dir)).toContain("UNIQUE constraint failed");
+    expect(await replay(dir)).toMatch(INDEX_BUILD_BROKEN);
   });
 
   test("0077 (4): an ORCID index that loses its flag predicate cannot be built", async () => {
@@ -225,7 +235,7 @@ describe("d1-migration-fixture on broken copies of the migrations", () => {
       "    AND deleted_at IS NULL\n    AND identity_conflict = 0;\n\n-- (5)",
       "    AND deleted_at IS NULL;\n\n-- (5)",
     );
-    expect(await replay(dir)).toContain("UNIQUE constraint failed");
+    expect(await replay(dir)).toMatch(INDEX_BUILD_BROKEN);
   });
 
   test("0077 (5): a non-unique email index lets a case-variant duplicate in", async () => {
