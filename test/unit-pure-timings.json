@@ -619,6 +619,7 @@
     "backend/test/withdraw-route.test.ts": 370,
     "backend/test/withdraw.test.ts": 273,
     "backend/test/withdrawal-columns-migration.test.ts": 1320,
+    "backend/test/worker-entry-exports.test.ts": 212,
     "backend/test/zarr-catalog-publish-route.test.ts": 283,
     "backend/test/zarr-catalog-route.test.ts": 303,
     "backend/test/zarr-catalog.test.ts": 289,
