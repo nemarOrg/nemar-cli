@@ -24,7 +24,15 @@ import { freshDb, realD1 } from "./helpers/d1";
 const REPO = "nm099992";
 const COMMIT_SHA = "c1".repeat(20);
 const TREE_SHA = "e1".repeat(20);
-const NAMES = ["README.md", "README", "README.rst", "README.txt", "readme.md", "Other.txt"];
+const NAMES = [
+  "README.md",
+  "README",
+  "README.rst",
+  "README.txt",
+  "readme.md",
+  "Readme.RST",
+  "Other.txt",
+];
 
 /** Root files of the fake repository (path to text); the blob sha is `blob-<path>`. */
 let rootFiles: Record<string, string> = {};
@@ -111,6 +119,13 @@ describe("the reindex writes the catalog README from the shared name list", () =
     };
     await refreshDatasetMetadata(envFor(), REPO);
     expect(catalogReadme()).toBe("the rst");
+  });
+
+  test("another casing is not a README: the catalog README is kept", async () => {
+    db.prepare("UPDATE datasets SET readme = 'kept' WHERE dataset_id = ?").run(REPO);
+    rootFiles = { "Readme.RST": "not read", "dataset_description.json": '{"Name":"A"}' };
+    await refreshDatasetMetadata(envFor(), REPO);
+    expect(catalogReadme()).toBe("kept");
   });
 
   test("a dataset with no README form keeps the catalog README it had", async () => {

@@ -112,12 +112,20 @@ describe("enrichment finds the README through the shared name list", () => {
   }
 
   // Enrichment always found a lowercase `readme.md`; moving to the shared list must not lose it.
-  for (const name of ["readme.md", "Readme.RST"]) {
-    test(`a dataset whose only README is ${name} is still enriched`, async () => {
+  test("a dataset whose only README is the legacy readme.md is still enriched", async () => {
+    rootFiles = ["readme.md", "dataset_description.json"];
+    const out = await enrichDataset(envFor(), { datasetId: REPO, clientCommits: true });
+    expect((out.body as Record<string, unknown>).skipped).toBeUndefined();
+    expect(blobReads()[0]).toBe("blob-readme.md");
+  });
+
+  // It is the only other casing: the gate, the sweep and the review read no other one.
+  for (const name of ["Readme.RST", "readme.rst", "Readme.md"]) {
+    test(`a dataset whose only README is ${name} has none, as for the gate and the sweep`, async () => {
       rootFiles = [name, "dataset_description.json"];
       const out = await enrichDataset(envFor(), { datasetId: REPO, clientCommits: true });
-      expect((out.body as Record<string, unknown>).skipped).toBeUndefined();
-      expect(blobReads()[0]).toBe(`blob-${name}`);
+      expect(out.body).toEqual({ error: "No README found in repository", skipped: true });
+      expect(blobReads()).toEqual([]);
     });
   }
 

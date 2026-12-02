@@ -84,7 +84,7 @@ describe("shouldDispatchEnrichment", () => {
       });
     }
 
-    test("does NOT dispatch for a README below the repository root or a similar name", () => {
+    test("does NOT dispatch for a README below the repository root, a similar name or another casing", () => {
       for (const path of [
         "sub-01/README.md",
         "derivatives/README.rst",

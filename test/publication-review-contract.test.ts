@@ -131,6 +131,7 @@ import {
   verdictOf,
 } from "../shared/publication-review";
 import {
+  LEGACY_README_NAME,
   README_CANDIDATES,
   findReadmePath,
   firstReadme,
@@ -316,34 +317,53 @@ describe("one README list (shared/readme-candidates.ts)", () => {
     expect(firstReadme([])).toBeNull();
   });
 
-  test("findReadmePath is firstReadme plus a case-insensitive fallback, and returns the stored path", () => {
+  test("findReadmePath is firstReadme plus the legacy lowercase readme.md, and nothing else", () => {
     expect(findReadmePath(["README.rst", "README.md"])).toBe("README.md");
     expect(findReadmePath(["readme.md", "README.txt"])).toBe("README.txt");
     expect(findReadmePath(["readme.md"])).toBe("readme.md");
-    expect(findReadmePath(["Readme.RST", "README.TXT"])).toBe("Readme.RST");
-    expect(findReadmePath(new Set(["x", "readme"]))).toBe("readme");
+    expect(findReadmePath(new Set(["x", "readme.md"]))).toBe("readme.md");
+    expect(LEGACY_README_NAME).toBe("readme.md");
+    for (const other of ["Readme.RST", "README.TXT", "Readme.md", "readme", "readme.rst"])
+      expect(findReadmePath([other]), other).toBeNull();
     expect(findReadmePath(["sub-01/README.md", "READMEs", "CHANGES"])).toBeNull();
     expect(findReadmePath([])).toBeNull();
   });
 
-  test("isReadmePath is a root README form in any case", () => {
-    for (const p of ["README.md", "README", "README.rst", "README.txt", "readme.md", "Readme.TXT"])
+  test("isReadmePath is a root README form in its exact case, or the legacy readme.md", () => {
+    for (const p of ["README.md", "README", "README.rst", "README.txt", "readme.md"])
       expect(isReadmePath(p), p).toBe(true);
-    for (const p of ["sub-01/README.md", "README.md.bak", "READMEs", "", "CHANGES"])
+    for (const p of [
+      "Readme.TXT",
+      "readme.rst",
+      "Readme.md",
+      "sub-01/README.md",
+      "README.md.bak",
+      "READMEs",
+      "",
+      "CHANGES",
+    ])
       expect(isReadmePath(p), p).toBe(false);
   });
 
-  test("the submission gate and the anonymity sweep import it and keep no list of their own", () => {
+  test("every place that picks a README imports the shared list and keeps no list of its own", () => {
     const root = join(import.meta.dir, "..");
-    for (const file of [
-      "backend/src/services/submission-gate.ts",
-      "backend/src/services/anonymity-sweep.ts",
-    ]) {
-      const text = readFileSync(join(root, file), "utf8");
-      expect(text).toContain(
+    const imports: Record<string, string> = {
+      "backend/src/services/submission-gate.ts":
         'import { README_CANDIDATES } from "../../../shared/readme-candidates.js";',
-      );
-      expect(text).not.toMatch(/"README(\.[a-z]+)?"/);
+      "backend/src/services/anonymity-sweep.ts":
+        'import { README_CANDIDATES } from "../../../shared/readme-candidates.js";',
+      "backend/src/services/enrich-dataset.ts":
+        'import { findReadmePath } from "../../../shared/readme-candidates.js";',
+      "backend/src/services/dataset-reindex.ts":
+        'import { findReadmePath } from "../../../shared/readme-candidates.js";',
+      "backend/src/routes/webhooks/github.ts":
+        'import { isReadmePath } from "../../../../shared/readme-candidates.js";',
+    };
+    for (const [file, line] of Object.entries(imports)) {
+      const text = readFileSync(join(root, file), "utf8");
+      expect(text, file).toContain(line);
+      expect(text, file).not.toMatch(/"README(\.[a-z]+)?"/);
+      expect(text, file).not.toMatch(/"readme\.md"/);
     }
   });
 });
