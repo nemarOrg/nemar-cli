@@ -220,14 +220,28 @@ const MALFORMED_HANDLES = [
   "with space",
 ];
 
+/** What the helper's own guard refuses: characters that cannot be in a login. A
+ *  stored handle with a stray hyphen is still looked up (legacy rows), so those
+ *  are not in this list; the route, which takes new input, refuses them. */
+const HELPER_REFUSED_HANDLES = MALFORMED_HANDLES.filter(
+  (h) => h !== "double--hyphen" && h !== "-lead",
+);
+
 describe("a malformed handle is never sent", () => {
-  for (const handle of MALFORMED_HANDLES) {
+  for (const handle of HELPER_REFUSED_HANDLES) {
     test(`validateGitHubUsername(${JSON.stringify(handle)}) is not_found with no request`, async () => {
       script = [{ status: 200, body: OCTOCAT }];
       expect(await validateGitHubUsername(handle, "tok")).toEqual({ status: "not_found" });
       expect(requests).toHaveLength(0);
     });
   }
+
+  test("a stored handle with a doubled hyphen is still looked up, at /users/<handle> only", async () => {
+    script = [{ status: 200, body: { ...OCTOCAT, login: "double--hyphen" } }];
+    const out = await validateGitHubUsername("double--hyphen", "tok");
+    expect(out.status).toBe("found");
+    expect(requests.map((r) => r.path)).toEqual(["/users/double--hyphen"]);
+  });
 
   test("a 39-character handle is still looked up, at /users/<handle> only", async () => {
     const handle = "o".repeat(39);

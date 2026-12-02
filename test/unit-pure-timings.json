@@ -258,6 +258,7 @@
     "backend/test/git-file-cache.test.ts": 508,
     "backend/test/github-branch-exists.test.ts": 3023,
     "backend/test/github-default-branch.test.ts": 11,
+    "backend/test/github-handle-guard.test.ts": 18,
     "backend/test/github-issues-listing.test.ts": 15,
     "backend/test/hed-columns-migration.test.ts": 1321,
     "backend/test/hed-write.test.ts": 1144,

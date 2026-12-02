@@ -6,7 +6,6 @@
  * intentional changes are import paths.
  */
 
-import { GITHUB_HANDLE_RE } from "../profile";
 import { GITHUB_API, ORG_NAME, ghHeaders } from "./shared";
 import { githubFetchWithRetry } from "./transport";
 
@@ -44,6 +43,15 @@ export type GitHubUserLookup =
   | { status: "unavailable"; detail: string };
 
 /**
+ * What a GitHub login may be made of: 1-39 letters, digits and hyphens. This is
+ * the guard in front of every request that puts a handle in a URL path. It is
+ * deliberately looser than `GITHUB_HANDLE_RE`, which also refuses a leading,
+ * trailing or doubled hyphen but gates new writes only: a handle stored before
+ * that rule must still resolve, and a hyphen is not what makes a path unsafe.
+ */
+export const GITHUB_LOGIN_CHARS_RE = /^[A-Za-z0-9-]{1,39}$/;
+
+/**
  * A person is waiting on this lookup, so its worst case is bounded three ways:
  * two attempts (one sleep between them), that sleep capped at
  * LOOKUP_MAX_WAIT_MS however large a Retry-After is, and one abort signal of
@@ -70,10 +78,9 @@ export async function validateGitHubUsername(
   username: string,
   pat: string,
 ): Promise<GitHubUserLookup> {
-  // Validate the handle before it becomes part of a URL path: anything that is
-  // not a well-formed GitHub login cannot be an account, so it is not_found and
-  // nothing is sent.
-  if (!GITHUB_HANDLE_RE.test(username)) return { status: "not_found" };
+  // Validate the handle before it becomes part of a URL path: anything that
+  // cannot be a GitHub login is not_found, and nothing is sent.
+  if (!GITHUB_LOGIN_CHARS_RE.test(username)) return { status: "not_found" };
 
   let response: Response;
   try {
