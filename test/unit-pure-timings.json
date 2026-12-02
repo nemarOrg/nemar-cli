@@ -607,6 +607,7 @@
     "backend/test/username-auto-assign-route.test.ts": 581,
     "backend/test/username-reserved-prefix.test.ts": 383,
     "backend/test/users-mail-prefs-route-d1.test.ts": 804,
+    "backend/test/users-me-account-fields.test.ts": 231,
     "backend/test/users-me-profile-fields.test.ts": 272,
     "backend/test/users-oidc-subject-migration.test.ts": 3742,
     "backend/test/users-table-no-whole-row-read.test.ts": 50,
