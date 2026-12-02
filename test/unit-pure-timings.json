@@ -354,6 +354,7 @@
     "backend/test/mcp-recording-tools.test.ts": 2334,
     "backend/test/mcp-route.test.ts": 545,
     "backend/test/mcp-schema-parity.test.ts": 49,
+    "backend/test/mcp-search-datasets-filters.test.ts": 1800,
     "backend/test/mcp-search-datasets.unit.test.ts": 29,
     "backend/test/mcp-sharding.test.ts": 9,
     "backend/test/metadata-json-data-papers-route.test.ts": 254,
