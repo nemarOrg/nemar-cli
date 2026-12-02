@@ -48,7 +48,9 @@ jobs:
     permissions: {}
     steps:
       # THE ONE PLACE THE TOKEN COMES FROM. Its output is the token and nothing else reads a
-      # secret. A secret's value is masked in every log line, including where this output is used.
+      # secret. The step masks its output itself (::add-mask:: before writing it). Any replacement
+      # body, such as the Infisical-minted App token, which is not a repository secret, must
+      # add-mask the token before it writes it to GITHUB_OUTPUT.
       - name: Acquire the mirror token
         id: token
         shell: bash
@@ -60,6 +62,7 @@ jobs:
             echo "::error::MIRROR_PR_TOKEN is empty: the owner creates a token for nemarOrg/nemar-cli only (contents, pull requests and workflows write) and stores it as MIRROR_PR_TOKEN in the fork-mirror environment (ADR 0149)"
             exit 1
           fi
+          echo "::add-mask::$MIRROR_PR_TOKEN"
           echo "token=$MIRROR_PR_TOKEN" >> "$GITHUB_OUTPUT"
 
       - name: Verify the reviewed commit and open the mirror
