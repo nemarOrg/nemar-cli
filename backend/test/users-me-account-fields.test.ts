@@ -63,9 +63,7 @@ async function seed(s: Seed): Promise<number> {
     s.username === "arivers" ? "0000-0002-1825-0097" : "0000-0001-5109-3700",
     s.requestedAt,
   );
-  const u = db
-    .query<{ id: number }, [string]>("SELECT id FROM users WHERE email = ?")
-    .get(s.email);
+  const u = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE email = ?").get(s.email);
   if (!u) throw new Error("seed failed");
   db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
     u.id,
