@@ -3,13 +3,15 @@
  * pick which file is the README (ADR 0102, section 3).
  *
  * The submission gate reads the first present one for its ethics rule, the anonymity sweep puts
- * all four among the files it reads first, and the publication review shows the first present
- * one to its model. They used three different orders before this list existed, so a dataset with
- * two README forms could have one README for the gate and another for the review.
+ * all four among the files it reads first, the publication review shows the first present one to
+ * its model, and the enrichment pipeline reads the first present one for its model and its
+ * catalog `readme` field. They used different orders and lists before this list existed, so a
+ * dataset with two README forms could have one README for the gate and another for the review, and
+ * a dataset whose only README is `.rst` or `.txt` was never enriched.
  *
  * The format makes no difference to any of them: a `.rst` or `.txt` README is read as text like
- * the others. Enrichment, the reindex and the webhook's trigger list keep their own lists for now
- * (#1754), and the orchestrator's `update_readme` step picks a badge source by its own rule
+ * the others. The reindex and the webhook's trigger list keep their own lists for now (#1754), and
+ * the orchestrator's `update_readme` step picks a badge source by its own rule
  * (`PUBLISH_README_ORDER` in `shared/standard-edits/readme.ts`).
  */
 
