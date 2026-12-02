@@ -38,3 +38,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:19-08:00 | Reviews: #2210 delta clean; #2596, #2598, #2597 fix rounds sent; #2599 review dispatched; PS1, PS2, C1, D1 dispatched |
 | 2026-12-02T11:19-08:00 | #2173 r1: integrity finding (annex branch push failure exits 0) sent to advisor before fixing |
 | 2026-12-02T11:20-08:00 | #2173 fix round sent; filed #2600 (upload-path swallowed annex warning, pre-existing) |
+| 2026-12-02T11:21-08:00 | Lead notes from PS2: D11 #1436 - filter-count-matches-clauses.unit.test.ts already invokes the tool; remaining is per-filter equal-set and NULL-row cases. D19 #1754 - README_CANDIDATES exists; remaining copies at enrich-dataset.ts:437, dataset-reindex.ts:148, routes/webhooks/github.ts:70. E4 #1838 - code comment already says five; remaining half is ADR 0085 lines 221 and 399 (ADR change: owner) |
+| 2026-12-02T11:22-08:00 | C1 -> #2601, D1 -> #2602 (stray-% half reproduced; %2525 half does not), both in r1 review; B9 B10 C2 C7 C8 dispatched |
