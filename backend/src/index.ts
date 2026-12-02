@@ -382,7 +382,7 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
 // We rewrite the URL to /data/<rest> and re-enter `api.fetch` so the
-// request inherits the full middleware stack (logger, secureHeaders, cors,
+// request inherits the full middleware stack (secureHeaders, cors,
 // rateLimiter, maintenanceMode) and the global `api.onError` sanitizer.
 // Reading the hostname from c.req.url -- not the Host header -- prevents
 // a forged Host: from steering an api.nemar.org request into this branch.

@@ -106,8 +106,9 @@ export const dataRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 /**
  * Resolve a dataset id to its public-readable D1 row. Collapses every
  * reject reason into the same `null` return so the route cannot leak
- * whether a private dataset exists. The invocation log records each 404;
- * the reason is deliberately not logged per request (#2634).
+ * whether a private dataset exists. The invocation log records each kept
+ * 404 (logs are sampled); the reason is deliberately not logged per request
+ * (#2634).
  */
 async function loadPublishedDataset(env: Bindings, datasetId: string) {
   if (!isValidDatasetId(datasetId)) return null;
