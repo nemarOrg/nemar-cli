@@ -2010,7 +2010,7 @@ export default {
     );
     // #1062 (epic #1181 phase 2): republish the top-level Zarr discovery
     // catalog (zarr-catalog.json), after the sweeps above. ALLOWED ON THE
-    // NON-PROD CRON -- listed in DEV_CRON_ALLOWLIST above: it only reads
+    // NON-PROD CRON -- listed in DEV_CRON_ALLOWLIST in services/cron-safety.ts: it only reads
     // this env's own D1 and writes this env's own S3 bucket (env.S3_BUCKET)
     // -- no email, no GitHub dispatch against the shared nemarDatasets org,
     // no DOI mutation -- so a dev-worker run can never touch the production
@@ -2027,7 +2027,7 @@ export default {
     );
     // Issue #1068 (epic #1181 phase 8): the standing Zarr fidelity
     // verification sweep. ALLOWED ON THE NON-PROD CRON -- listed in
-    // DEV_CRON_ALLOWLIST above: it only reads this env's own S3 bucket plus
+    // DEV_CRON_ALLOWLIST in services/cron-safety.ts: it only reads this env's own S3 bucket plus
     // the public, credential-free raw.githubusercontent.com content host,
     // and writes only this env's own D1 -- no email, no GitHub App/PAT
     // dispatch against the shared nemarDatasets org, no DOI mutation.

@@ -24,7 +24,7 @@ export const PROD_SANDBOX_CLEANUP_QUERY =
 
 /**
  * Daily-cron jobs INTENTIONALLY driven from OUTSIDE the `if (prodOnlyJobs)`
- * block below, i.e. also on the dev/staging worker's tick, not just
+ * block in `scheduled()` in `index.ts`, i.e. also on the dev/staging worker's tick, not just
  * production's (PR #1201 review, item 6). This exists so that decision is a
  * greppable, named declaration -- not only inferable from where a call site
  * happens to sit in the file -- mirroring AGENTS.md's "a new daily job is
@@ -39,7 +39,7 @@ export const PROD_SANDBOX_CLEANUP_QUERY =
  * `raw.githubusercontent.com` content host, never the GitHub API/App/PAT --
  * see that module's doc comment for why that is a materially different,
  * dev-safe exposure from `signal-defaults-sweep.ts`'s GitHub-API-based
- * `getBidsTreeStats` (which IS prod-only, in the guarded block below).
+ * `getBidsTreeStats` (which IS prod-only, in the guarded block of `scheduled()` in `index.ts`).
  * `fetchAndSyncDataPapers` (services/data-papers-sync.ts, ADR 0077) qualifies
  * because it only GETs a public manifest from the citations dashboard and
  * UPDATEs the CALLING env's own D1: no email, no GitHub, no DOI, no bucket.
