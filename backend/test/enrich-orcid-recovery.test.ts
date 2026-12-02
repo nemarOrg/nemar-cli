@@ -114,9 +114,9 @@ describe("recoverAuthorsFromCorruptJson (#530)", () => {
   });
 
   test("a malformed ORCID is not kept, and nothing found means nothing returned", () => {
-    expect(
-      recoverAuthorsFromCorruptJson(`{"authors": {"Q": {"orcid": "not-an-orcid"}},}`),
-    ).toEqual({ Q: {} });
+    expect(recoverAuthorsFromCorruptJson(`{"authors": {"Q": {"orcid": "not-an-orcid"}},}`)).toEqual(
+      { Q: {} },
+    );
     expect(recoverAuthorsFromCorruptJson("{{ not json at all")).toEqual({});
   });
 
