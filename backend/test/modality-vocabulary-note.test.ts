@@ -91,6 +91,11 @@ describe("the modality vocabulary is generated from one declared list", () => {
     }
   });
 
+  test("neither text points at an endpoint an MCP agent or the CLI cannot call", () => {
+    expect(MODALITY_FILTER_DESCRIPTION).not.toContain("/datasets/facets");
+    expect(MODALITY_VOCABULARY_NOTE).not.toContain("/datasets/facets");
+  });
+
   test("the examples are lowercase whole tokens with no repeats", () => {
     expect(new Set(MODALITY_FILTER_EXAMPLES).size).toBe(MODALITY_FILTER_EXAMPLES.length);
     for (const value of MODALITY_FILTER_EXAMPLES) expect(value).toMatch(/^[a-z]+$/);
