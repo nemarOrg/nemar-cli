@@ -31,6 +31,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:18-08:00 | Lead (reverses 13:05 decision): D22 drops the S3_ENDPOINT_URL fence; production-shaped tests reach the stand-in through the data plane, and the card is behavior-neutral | lead |  |
 | 2026-12-02T13:18-08:00 | Owner: fork PRs #2173 and #2231 land through a same-repo branch PR (Bru stays commit author), so CI runs with secrets; the fork PR is closed pointing at it | owner |  |
 | 2026-12-02T13:21-08:00 | Owner 2026-12-02: #2142 fixed by a label-gated trusted run (pull_request_target, safe-to-test label removed on every push, environment approval, SHA pinning) plus fork guards in test.yml; ADR in the same PR; build now | owner |  |
+| 2026-12-02T13:29-08:00 | Owner 2026-12-02 (second decision): #2142 is fixed by fork guards plus an automated maintainer mirror (workflow_dispatch, reviewed SHA, contrib/ branch, same-repo PR); the label-gated pull_request_target design is rejected for main-scope cache poisoning | owner |  |
 
 ## Log
 

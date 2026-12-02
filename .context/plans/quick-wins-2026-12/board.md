@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 100 | 88 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 89 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -112,7 +112,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
-| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | review | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | CI fix: production-env tests vs the S3 override fence |
+| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | review | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merge when CI green on 6b70a88d (fence dropped) |
 | D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
@@ -148,7 +148,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | PS1 | Pre-screen CLI, CI and backend issues (29) | - | worker | - | - | done | - | - |  | 2026-12-02 12:16 | 2h | 29 screened: 26 reproduce, 3 partly (#1094 #1052 #1018), 0 fixed |
 | PS2 | Pre-screen backend and script issues (28) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 12:16 | 2h | 28 screened: 25 reproduce, 3 partly (#1436 #1754 #1838), 0 fixed |
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
-| X1 | Fork PRs: label-gated trusted live-tier run (#2142) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 13:20 | 1d | await report |
+| X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 13:20 | 1d | rewritten card dispatched |
 
 ## Questions
 
