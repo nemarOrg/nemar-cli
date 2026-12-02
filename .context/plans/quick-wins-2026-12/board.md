@@ -39,7 +39,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Slot | Platform | Tiers | Max | Can | Notes |
 |---|---|---|---|---|---|
-| claude-worker | Claude | worker-light, worker, worker-hard | 6 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
+| claude-worker | Claude | worker-light, worker, worker-hard | 6 | gui, browser | implementers only; reviewers and fix rounds run outside the slot cap (owner, 2026-12-02) |
 | claude-opus | Claude | lead | 1 | gui, browser | |
 | codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
 

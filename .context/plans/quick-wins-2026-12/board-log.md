@@ -15,6 +15,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:04-08:00 | Q3: Write source 'nemar' | owner |  |
 | 2026-12-02T11:04-08:00 | Plan pack approved with defaults (3 worker slots, 40 agents/day, 6 advisor consults); scope all triage quick wins; merge authority step PRs plus #2173/#2231 into dev; closing verified issues with receipts | owner |  |
 | 2026-12-02T11:08-08:00 | Owner raised worker slots to 6 and Agents today to 100 (2026-12-02 11:10) | owner |  |
+| 2026-12-02T11:12-08:00 | Owner 2026-12-02: the 6 claude-worker slots count implementers only; pr-review-toolkit reviewers, delta reviewers and fix rounds run outside the slots (they still spend Agents today) | owner |  |
 
 ## Log
 
