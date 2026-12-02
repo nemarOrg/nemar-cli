@@ -1028,6 +1028,7 @@
     "test/schema-check-contract.unit.test.ts": 1500,
     "test/screen-batch.unit.test.ts": 32,
     "test/search-column-width.unit.test.ts": 69,
+    "test/search-correct-param.test.ts": 527,
     "test/search-min-score.unit.test.ts": 244,
     "test/search-query.test.ts": 566,
     "test/search-relevance-edges.test.ts": 787,
