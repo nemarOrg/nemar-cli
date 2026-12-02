@@ -122,6 +122,7 @@ describe("migration 0173 rewrites nemar-exemplar to nemar", () => {
     seed(d, "xx099900", "nemar-exemplar", "on003805", 1, true);
     applyTarget(d);
     const once = rows(d);
+    expect(once.map((r) => r.source)).toEqual(["nemar"]);
     applyTarget(d);
     expect(rows(d)).toEqual(once);
     d.close();
