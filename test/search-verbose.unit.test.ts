@@ -14,7 +14,7 @@
  * --verbose` did nothing until `searchVerboseRequested()`
  * (src/commands/dataset.ts) read the value through `optsWithGlobals()`. The
  * root's `-v` is still the version here, because `search` declares no `-v`
- * (src/index.ts, hoistRootOptions). The form with `--verbose` before the
+ * (hoistRootOptions in src/lib/argv-shadowing.ts). The form with `--verbose` before the
  * subcommand is in test/subcommand-verbose-flag.test.ts.
  */
 

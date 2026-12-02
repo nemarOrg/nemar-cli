@@ -434,7 +434,7 @@ datasetCommand
     $ nemar dataset validate ./ds --ignoreNiftiHeaders  # Pass-through flag
     $ nemar dataset validate ./ds --max-rows 0           # Headers only`,
   )
-  .action(async (datasetPath, options) => {
+  .action(async (datasetPath, options, command: Command) => {
     // Handle --update: force-refresh the validator cache
     if (options.update) {
       const deno = await checkDenoInstalled();
@@ -556,7 +556,8 @@ datasetCommand
         ignoreWarnings: options.ignoreWarnings,
         recursive: options.recursive,
         prune: options.prune,
-        verbose: options.verbose,
+        // Either `validate -v` (its own) or `nemar --verbose dataset validate` (the root's, #1220).
+        verbose: command.optsWithGlobals().verbose === true,
         json: options.json,
         extraArgs,
         forceReload,
@@ -2862,8 +2863,8 @@ const searchCommand = datasetCommand
     "Include datasets with an unknown value for the active facet filter(s)",
   )
   // No `-v` alias: the root program binds `-v` to `--version` (`src/index.ts`), and a root flag
-  // typed after a subcommand that does not declare it still reaches the root (hoistRootOptions,
-  // #1220), so `nemar dataset search foo -v` prints the version.
+  // typed after a subcommand that does not declare it still reaches the root (#1220,
+  // hoistRootOptions in lib/argv-shadowing.ts), so `nemar dataset search foo -v` prints the version.
   .option("--verbose", "Show a README snippet under each result (off by default)")
   .option("--json", "Output as JSON for scripting")
   .option("--limit <n>", "Limit results (default: 20)", "20");

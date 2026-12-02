@@ -834,6 +834,7 @@
     "test/hdf5-meta.test.ts": 238,
     "test/hed.unit.test.ts": 2,
     "test/help-tiers.unit.test.ts": 3797,
+    "test/hoist-root-options.unit.test.ts": 37,
     "test/http-download.unit.test.ts": 3733,
     "test/identifier-coverage-contract.test.ts": 54,
     "test/identifier-dates.test.ts": 1393,

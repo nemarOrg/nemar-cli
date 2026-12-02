@@ -6,7 +6,8 @@
  * version and exited, and `nemar dataset validate --verbose` never passed `--verbose` to the
  * validator. The root now reads its options only before the subcommand name, and a root flag typed
  * after a subcommand that does not declare it is moved in front of it (src/index.ts,
- * hoistRootOptions), so `nemar dataset list -v` still prints the version.
+ * hoistRootOptions in src/lib/argv-shadowing.ts), so `nemar dataset list -v` still prints the
+ * version. The table of argv rewrites is in test/hoist-root-options.unit.test.ts.
  *
  * Every case runs the real entry point (`bun run src/index.ts`) with an environment built from
  * nothing: an empty config directory, no account, the API override pointed at a local stand-in,
@@ -157,11 +158,20 @@ describe("a subcommand's own -v, --verbose reaches it", () => {
     expect(runs[0].split(" ")).not.toContain("--verbose");
   });
 
-  test("nemar --verbose sandbox stays the root's flag, as before", async () => {
+  // sandbox and validate read --verbose through optsWithGlobals, so the root's flag typed before
+  // the subcommand turns their verbose mode on too.
+  test("nemar --verbose sandbox runs sandbox in verbose mode", async () => {
     const { stdout, code } = await nemar(["--verbose", "sandbox"]);
     expect(code).toBe(0);
-    expect(stdout).toContain("NEMAR Sandbox Training");
-    expect(stdout).not.toContain("Verbose mode");
+    expect(stdout).toContain("Verbose mode: subprocess invocations will be printed");
+  });
+
+  test("nemar --verbose dataset validate passes --verbose to the validator", async () => {
+    const { code } = await nemar(["--verbose", "dataset", "validate", dataset]);
+    expect(code).toBe(0);
+    const runs = validatorRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0].split(" ")).toContain("--verbose");
   });
 });
 
