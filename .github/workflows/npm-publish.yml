@@ -102,6 +102,18 @@ jobs:
             else
               # Feature branch: find associated PR number (required for publishing)
               PR_NUMBER=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+              # A fork mirror (contrib/pr-N-SHA12, ADR 0149) is pushed a few seconds before
+              # mirror-fork-pr.yml opens its pull request, so this lookup can run first. Ask
+              # again for up to 60 s before deciding there is none; otherwise e2e-sandbox on
+              # the mirror would fall back to the dev tag and test the wrong build.
+              if [ -z "$PR_NUMBER" ] && [[ "$BRANCH" == contrib/* ]]; then
+                for attempt in 1 2 3 4 5 6; do
+                  sleep 10
+                  PR_NUMBER=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+                  if [ -n "$PR_NUMBER" ]; then break; fi
+                  echo "contrib branch: no pull request yet (attempt $attempt of 6)"
+                done
+              fi
 
               if [ -n "$PR_NUMBER" ]; then
                 # PR exists: use PR number for tag, SHA for version (enables installing latest commit)
