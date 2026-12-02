@@ -27,6 +27,7 @@ import { freshDb, realD1, wrapD1 } from "./helpers/d1";
 const DATASET_ID = "nm099812";
 const LOOKUP_EVENT = "prior_anonymous_request_lookup_failed";
 const AUDIT_EVENT = "concealed_era_version_doi_audit_write_failed";
+const ZARR_AUDIT_EVENT = "zarr_requeue_audit_write_failed";
 
 let db: Database;
 const realConsole = { warn: console.warn, error: console.error };
@@ -173,5 +174,39 @@ describe("concealedEraVersionWarning records a failed audit-log write", () => {
     const rows = db.query<{ action: string }, []>("SELECT action FROM audit_log").all();
     expect(rows.map((r) => r.action)).toEqual(["concealed_era_version_doi_incomplete"]);
     expect(lines(errored, AUDIT_EVENT)).toHaveLength(0);
+  });
+});
+
+describe("stampZarrRequeue records a failed audit-log write", () => {
+  const isStamp = (sql: string) => sql.includes("zarr_requeue_at");
+
+  test("the warning is still returned, and the lost audit row is logged", async () => {
+    seedPublished({ anonymousRequest: true });
+    const d1 = failing((sql) => isStamp(sql) || isAuditWrite(sql), "D1_ERROR: database is locked");
+
+    const warning = await stampZarrRequeue(d1, DATASET_ID, false);
+
+    // Non-fatal: the admin still gets the warning.
+    expect(warning).toContain(DATASET_ID);
+    expect(warning).toContain("database is locked");
+    const rows = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM audit_log").get();
+    expect(rows?.n).toBe(0);
+    // The lost audit row is recorded in the Worker log.
+    const logged = lines(errored, ZARR_AUDIT_EVENT);
+    expect(logged).toHaveLength(1);
+    expect(logged[0].dataset_id).toBe(DATASET_ID);
+    expect(String(logged[0].error)).toContain("database is locked");
+  });
+
+  test("a working audit log writes its row and logs no loss", async () => {
+    seedPublished({ anonymousRequest: true });
+    const d1 = failing(isStamp, "D1_ERROR: database is locked");
+
+    const warning = await stampZarrRequeue(d1, DATASET_ID, false);
+
+    expect(warning).toContain("database is locked");
+    const rows = db.query<{ action: string }, []>("SELECT action FROM audit_log").all();
+    expect(rows.map((r) => r.action)).toEqual(["zarr_requeue_request_failed"]);
+    expect(lines(errored, ZARR_AUDIT_EVENT)).toHaveLength(0);
   });
 });

@@ -2363,9 +2363,18 @@ export async function stampZarrRequeue(
         resourceId: datasetId,
         details: JSON.stringify({ error: message }),
       }).run();
-    } catch {
-      // The warning below is then the only record, which is why it is returned
-      // to the caller rather than logged.
+    } catch (auditErr) {
+      // The incident itself is logged above; only the audit row is lost, and the
+      // warning below still reaches the approving admin. Log the lost row too,
+      // so an audit-log outage is not silent (#1472).
+      console.error(
+        `[publish] ${JSON.stringify({
+          event: "zarr_requeue_audit_write_failed",
+          dataset_id: datasetId,
+          error: errorMessage(auditErr),
+          requeue_error: message,
+        })}`,
+      );
     }
     return `${datasetId} was de-anonymized but its Zarr rebuild could not be requested: ${message}. Approve the request again to retry the stamp -- a run whose steps are all complete still re-requests it. Its viewer keeps the blinded citation until then, and nothing else re-checks a de-anonymized row.`;
   }
