@@ -12,10 +12,12 @@ name: Mirror fork pull request
 # with the commands written below. test/fork-pr-mirror.unit.test.ts pins that, and
 # test/fork-pr-mirror-script.test.ts runs the script against a local repository and a stand-in gh.
 #
-# It authenticates with MIRROR_PR_TOKEN, a secret of the `fork-mirror` environment (limited to
-# main): a fine-grained token or GitHub App token for nemarOrg/nemar-cli only, with Contents, Pull
-# requests and Workflows read/write. A push or a pull request made with the default GITHUB_TOKEN
-# starts no workflow, and a commit that touches .github/workflows/ needs the Workflows permission.
+# It authenticates with a token limited to this repository with contents, pull requests and
+# workflows write, supplied by the `fork-mirror` environment (limited to main). One step acquires
+# it, "Acquire the mirror token", and its output is the token: today it reads MIRROR_PR_TOKEN, and
+# the Infisical-minted GitHub App token replaces that step's body under epic #885. A push or a
+# pull request made with the default GITHUB_TOKEN starts no workflow, and a commit that touches
+# .github/workflows/ needs the workflows permission.
 # The job's own GITHUB_TOKEN gets no permissions at all, and the job runs only from the default
 # branch.
 
@@ -45,10 +47,25 @@ jobs:
     environment: fork-mirror
     permissions: {}
     steps:
+      # THE ONE PLACE THE TOKEN COMES FROM. Its output is the token and nothing else reads a
+      # secret. A secret's value is masked in every log line, including where this output is used.
+      - name: Acquire the mirror token
+        id: token
+        shell: bash
+        env:
+          MIRROR_PR_TOKEN: ${{ secrets.MIRROR_PR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_PR_TOKEN:-}" ]; then
+            echo "::error::MIRROR_PR_TOKEN is empty: the owner creates a token for nemarOrg/nemar-cli only (contents, pull requests and workflows write) and stores it as MIRROR_PR_TOKEN in the fork-mirror environment (ADR 0149)"
+            exit 1
+          fi
+          echo "token=$MIRROR_PR_TOKEN" >> "$GITHUB_OUTPUT"
+
       - name: Verify the reviewed commit and open the mirror
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.MIRROR_PR_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           REPO: ${{ github.repository }}
           REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
@@ -59,7 +76,7 @@ jobs:
           set -euo pipefail
           die() { echo "::error::$*"; exit 1; }
 
-          [ -n "${GH_TOKEN:-}" ] || die "MIRROR_PR_TOKEN is empty: the owner creates a fine-grained token for nemarOrg/nemar-cli (Contents, Pull requests and Workflows read/write) and stores it as MIRROR_PR_TOKEN in the fork-mirror environment (ADR 0149)"
+          [ -n "${GH_TOKEN:-}" ] || die "the mirror token is empty: see the Acquire the mirror token step and ADR 0149 for the owner step"
 
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,6}$ ]] || die "pr_number must be a pull request number, not '$PR_NUMBER'"
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "head_sha must be the full 40-character SHA of the commit you reviewed"
