@@ -489,6 +489,7 @@
     "backend/test/publication-review-repository-limit-migration.test.ts": 978,
     "backend/test/publication-review-start-route.test.ts": 598,
     "backend/test/publication-started-parity.test.ts": 18,
+    "backend/test/publication-tail-swallowed-errors.test.ts": 300,
     "backend/test/publish-direct-admin-gate.test.ts": 275,
     "backend/test/publish-list-filters.test.ts": 392,
     "backend/test/publish-request-ci-pending.test.ts": 660,
