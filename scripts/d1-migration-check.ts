@@ -61,8 +61,9 @@
  *   bun run migrations:d1-check
  *   bun run migrations:d1-check --no-fixture   # replay on an empty database only
  *
- * Roughly a minute (one wrangler invocation per migration), so it is a gate run
- * by hand, not a per-PR CI job (see .rules/testing.md, Test cost).
+ * About 104 s measured, with the seeded fixture (one wrangler invocation per
+ * migration), so it is a gate run by hand, not a per-PR CI job (see
+ * .rules/testing.md, Test cost).
  */
 
 import { Database } from "bun:sqlite";
