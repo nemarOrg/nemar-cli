@@ -104,3 +104,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:36-08:00 | A5 r1 at bd6705fd; accepted scope addition src/commands/dataset.ts (push is a third caller) and 'retry N/7'. |
 | 2026-12-02T15:37-08:00 | OWNER RULE 2026-12-02: worker and reviewer tiers run Opus at medium effort (skill default), replacing Sonnet xhigh; Parity and plan updated. Running agents finish on their dispatched model. |
 | 2026-12-02T15:37-08:00 | D7 r2: #2642 at 8e48eb3a, hotfix PR #2652 into main at 97a5c719. check-github sits in the generic per-IP bucket (1000/60 s), so the GitHub budget-drain residual remains; noted for the owner. |
+| 2026-12-02T15:39-08:00 | CP2 due (15 merged reached long ago): lead dispatched for F1-F7 cards, triage of issues since 2026-11-15, one-page note. E4 -> PR #2653 (review r1). No other dispatchable step: remaining todo depend on PRs in review. |
