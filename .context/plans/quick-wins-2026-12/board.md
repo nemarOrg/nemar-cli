@@ -152,6 +152,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|
 | Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | open |  |
 | Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | open |  |
+| Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | open |  |
 
 ## Proposals
 
