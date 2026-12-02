@@ -2,8 +2,8 @@
  * The install docs (#1449): `bun install -g nemar-cli` can leave the `nemar` command without its
  * executable bit on some Bun versions (the reporter hit it on two machines), and the README must
  * say so and give the one-line fix. The published tarball itself ships `dist/index.js` without the
- * bit (the build rewrote the file through `sed` and `mv`, which drops the mode), and Bun 1.4.x sets the
- * bit at link time, so the missing bit never showed there. The build now restores it, the last test
+ * bit (the build rewrote the file through `sed` and `mv`, which drops the mode); observed on Bun 1.4.4:
+ * `bun install -g` sets the bit at link time, so the missing bit never showed there. The build now restores it, the last test
  * builds and checks the mode, and the README keeps the workaround for older Bun versions.
  *
  * CI TIER: process. The last test runs `bun run build`, which spawns Bun and writes `dist/`.
