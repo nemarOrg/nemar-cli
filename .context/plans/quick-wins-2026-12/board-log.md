@@ -21,6 +21,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:16-08:00 | Lead: B3 sets 10_000 on exactly the two tests #1885 names (its own suggestion); the 3x-measured rule and the fails-on-dev test are waived for this card (starvation is not reproducible); the revert check is showing both tests have no timeout on dev | lead |  |
 | 2026-12-02T11:16-08:00 | Lead: #1548 remainder (loadVersionJson ignores endpointUrl; page-bundle s3OptionsFromEnv drops S3_ENDPOINT_URL) folds into D22, which owns the shared s3OptionsFromEnv; B2 stays Refs #1548 | lead |  |
 | 2026-12-02T11:20-08:00 | Advisor on #2173: annex-branch push warning must exit 1 with a rerun message in dataset push (unconditional, before --pr); upload-path twin filed as #2600 | advisor |  |
+| 2026-12-02T11:25-08:00 | Lead: C8 scope widened to package.json build script (chmod +x dist/index.js), since the cause is the build's sed-then-mv; version field untouched | lead |  |
+| 2026-12-02T11:26-08:00 | Lead: D2 scope adds services/dataset-search.ts and scripts/generate-openapi.ts; strict correct=0 only; the MCP correct parameter folds into D11 (same file as #2606); docs.nemar.org mention is the owner's | lead |  |
 
 ## Log
 
@@ -42,3 +44,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:22-08:00 | C1 -> #2601, D1 -> #2602 (stray-% half reproduced; %2525 half does not), both in r1 review; B9 B10 C2 C7 C8 dispatched |
 | 2026-12-02T11:23-08:00 | Lead notes from PS1: B7 #1094 - .github/actions/install-git-annex (f2da9664, #2058) already caches; remaining is the apt fallback on a cache miss and auditing which jobs need git-annex. D7 #1052 - found/not_found/unavailable and 503 already exist (47e402d7); remaining is githubFetchWithRetry instead of bare fetch. D8 #1018 - route tests exist for POST /datasets and upload-urls; remaining is /:id/upload-credentials |
 | 2026-12-02T11:23-08:00 | Pre-screen done: 57 issues, 0 fixed, 6 partly (notes logged); the stale share was in closure candidates and flaky tests. D2 dispatched |
+| 2026-12-02T11:26-08:00 | Lead note for D11: also add the MCP search_datasets parameter (#2132 remainder), passing it to executeDatasetSearch |
+| 2026-12-02T11:27-08:00 | INCIDENT: impl-C1 ran CLI --debug commands without TEST_API_URL while investigating; 4 unauthenticated read-only GETs reached api.nemar.org (notices x2, /datasets/notanid 400, a clone lookup). No auth, no writes. Reported to owner; preamble tightened (every CLI run needs a stand-in API URL) |
