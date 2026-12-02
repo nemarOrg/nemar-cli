@@ -49,3 +49,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:29-08:00 | Merged #2599 (13d7e379, #1885 partly, commented). D5 -> #2609 in review; D15 dispatched; C8 #2605 nit fixed |
 | 2026-12-02T11:31-08:00 | Correction: an owner update at ~14:25 claimed an issue #2620 was filed and ~75 agents used; both wrong (no #2620; agents today was 42). D5b -> #2610 in review; D16 dispatched |
 | 2026-12-02T11:32-08:00 | Merged #2596 (96122dee; #1798 commented, open). C7 fix round in; r2 delta dispatched. B9 -> #2611 in review; D17 dispatched |
+| 2026-12-02T11:32-08:00 | INCIDENT (minor): impl-D3's draft upload test sent one request to api.github.com with a dummy token (401); no data touched; test fixed. Preamble now forbids every outside service, not only the NEMAR API |
+| 2026-12-02T11:32-08:00 | Lead notes from D3: enrich-dataset.ts ~459 BIDS Name sync should slice then trim (for D16/D19); catalog sort=name TRIM optional, not taken |
+| 2026-12-02T11:36-08:00 | D9 -> #2614, D8 -> #2615, D17 -> #2616 in review (single thorough reviewer each); D24, E1, E3 dispatched; spend at 15:45 overcounted by 3 (conservative) |
