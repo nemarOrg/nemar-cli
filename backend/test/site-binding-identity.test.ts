@@ -79,6 +79,8 @@ interface Seen {
 }
 
 let mf: Miniflare;
+/** Everything workerd printed, so a test can read the limiter's log lines. */
+let runtimeOutput = "";
 
 /** A call from the caller Worker over a service binding, to a path on the callee or
  *  to a full URL (the host forks route by hostname). `getWorker()` rather
@@ -100,6 +102,14 @@ async function overBinding(
 beforeAll(async () => {
   const { date, flags } = wranglerCompatibility();
   mf = new Miniflare({
+    handleRuntimeStdio(stdout, stderr) {
+      stdout.on("data", (chunk) => {
+        runtimeOutput += String(chunk);
+      });
+      stderr.on("data", (chunk) => {
+        runtimeOutput += String(chunk);
+      });
+    },
     workers: [
       {
         name: "nemar-api",
@@ -191,6 +201,21 @@ describe("the real limiter, in workerd, over the default entrypoint of the real 
 
     const second = await overBinding("API", "/health", { "X-Forwarded-For": visitor });
     expect(second.remaining).toBe(String(__limits.SITE_IP_MAX_REQUESTS - 2));
+  });
+
+  test("the persistence canary stays quiet in workerd, whose cache keeps the record (#1716)", async () => {
+    // A site call in a fresh window reads its record back once. The identity line,
+    // logged once per window as well, shows workerd's output is being read at all,
+    // so the canary's silence is not just an unread stream. Local workerd's cache
+    // is not the edge's: this says the read-back right after a put finds the record
+    // here, not that it will in production.
+    await overBinding("API", "/health", { "X-Forwarded-For": "203.0.113.40" });
+    const deadline = Date.now() + 2_000;
+    while (!runtimeOutput.includes("by its forwarded visitor") && Date.now() < deadline) {
+      await Bun.sleep(25);
+    }
+    expect(runtimeOutput).toContain("by its forwarded visitor");
+    expect(runtimeOutput).not.toContain("[rate-limit] counter did not persist");
   });
 
   test("another visitor has a count of their own", async () => {
