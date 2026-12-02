@@ -52,7 +52,6 @@ const NOTICE_JOBS = [
   "e2e-sandbox",
   "integration-dev",
   "integration-dev-shard",
-  "passwordless-auth-test",
   "zenodo-sandbox-test",
 ];
 

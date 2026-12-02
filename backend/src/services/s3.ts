@@ -8,6 +8,7 @@
 
 import { AwsClient } from "aws4fetch";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
+import type { Bindings } from "../types/bindings.js";
 import {
   type BucketPolicy,
   MAX_BUCKET_POLICY_BYTES,
@@ -32,6 +33,24 @@ export interface PresignedUrlOptions {
    * deployment, where the bucket's real endpoint is derived below.
    */
   endpointUrl?: string;
+}
+
+/**
+ * The one place a Worker's bindings become S3 read options (#633). `S3_ENDPOINT_URL` is the same
+ * test-only origin override `PresignedUrlOptions.endpointUrl` documents: unset in every
+ * deployment (it is not in any wrangler config), so production derives the bucket's real
+ * endpoint and a test points the read at a local stand-in. It is forwarded as is, exactly as
+ * `routes/data.ts` always did: the production-shaped neurobagel tests run the data routes with
+ * `ENVIRONMENT=production` against a stand-in, so an `ENVIRONMENT` fence here would break them.
+ */
+export function s3OptionsFromEnv(env: Bindings): PresignedUrlOptions {
+  return {
+    bucket: env.S3_BUCKET,
+    region: env.AWS_REGION,
+    accessKeyId: env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+    endpointUrl: env.S3_ENDPOINT_URL,
+  };
 }
 
 interface GenerateUrlsParams {
@@ -819,10 +838,14 @@ async function loadVersionJson(
   suffix: "-summary" | "-records",
   label: string,
 ): Promise<string | null> {
-  const { bucket, region } = options;
+  const { bucket, region, endpointUrl } = options;
   const key = versionArtifactKey(datasetId, version, suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-  const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
+  const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
+    /\/+$/,
+    "",
+  );
+  const url = `${origin}/${encodedKey}`;
 
   let response = await fetch(url);
   if (response.status === 403) {

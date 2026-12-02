@@ -113,18 +113,6 @@ describe("the raw columns a whole-row select carries", () => {
     } as Bindings;
   }
 
-  /**
-   * The page bundle's summary load builds `https://<bucket>.s3.<region>.amazonaws.com/...` itself
-   * (`loadVersionJson` in services/s3.ts) and, unlike every other S3 read, ignores
-   * `S3_ENDPOINT_URL`, so no stand-in can catch it. It keeps the env it always had, with no
-   * bucket and no region, so its request goes to a host that cannot resolve; giving it the real
-   * bucket name would send it to the real bucket. Closing this needs `loadVersionJson` and
-   * page-bundle.ts's `s3OptionsFromEnv` to honor the endpoint override (#1548).
-   */
-  function envWithoutS3(db: Database): Bindings {
-    return { DB: realD1(db), ENVIRONMENT: "test" } as Bindings;
-  }
-
   function app(
     routes: typeof dataRoutes | typeof datasetRoutes,
   ): Hono<{ Bindings: Bindings; Variables: Variables }> {
@@ -331,19 +319,27 @@ describe("the raw columns a whole-row select carries", () => {
               ('nm000884', '1.0.0', ?, 'ezid', datetime('now'))`,
     ).run(`${REAL_DOI}.v1.0.0`, `${REAL_DOI}.v1.0.0`);
 
-    const blinded = await app(dataRoutes).request(
-      "/nm000883/page-bundle.json",
-      {},
-      envWithoutS3(db),
-    );
-    const named = await app(dataRoutes).request("/nm000884/page-bundle.json", {}, envWithoutS3(db));
+    // A stored summary on the stand-in, so the bundle's summary load is a real, answered read of
+    // the local origin (the shared `s3OptionsFromEnv` forwards `S3_ENDPOINT_URL`, #633/#1548)
+    // and never a DNS lookup of the real bucket host.
+    const summaryBody = JSON.stringify({ marker: "stored-summary-1548", paths: ["README"] });
+    s3.put("/nm000883/version/v1.0.0-summary.json", summaryBody);
+    s3.put("/nm000884/version/v1.0.0-summary.json", summaryBody);
+
+    const blinded = await app(dataRoutes).request("/nm000883/page-bundle.json", {}, env(db));
+    const named = await app(dataRoutes).request("/nm000884/page-bundle.json", {}, env(db));
     expect(blinded.status).toBe(200);
     expect(named.status).toBe(200);
+    expect(s3.log.some((r) => r.path === "/nm000883/version/v1.0.0-summary.json")).toBe(true);
+    expect(s3.log.some((r) => r.path === "/nm000884/version/v1.0.0-summary.json")).toBe(true);
 
     // On the serialized body: the bundle carries the version rows twice, once
     // under `landing` and once under `metadata.extensions`, and a key-level
     // check on one of them misses the other.
     const blindedRaw = await blinded.text();
+    // The summary component carried the stored object, so the assertions below ran on a bundle
+    // whose summary loaded rather than on one that degraded.
+    expect(blindedRaw).toContain("stored-summary-1548");
     expect(blindedRaw).not.toContain(REAL_DOI);
     expect(blindedRaw).toContain("v1.0.0");
     expect(await named.text()).toContain(`${REAL_DOI}.v1.0.0`);
