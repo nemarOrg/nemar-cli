@@ -1087,6 +1087,7 @@
     "test/upload-index-prime.unit.test.ts": 45259,
     "test/upload-integrate-remote-cli.test.ts": 8840,
     "test/upload-preflight-recording.test.ts": 235,
+    "test/upload-progress-single-declaration.unit.test.ts": 52,
     "test/upload-progress.test.ts": 38,
     "test/upload-recorded-check.unit.test.ts": 12307,
     "test/upload-retain-tracking.test.ts": 12310,
