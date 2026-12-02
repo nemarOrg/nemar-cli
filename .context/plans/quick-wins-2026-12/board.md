@@ -22,7 +22,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Last tick | - |
 | Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
-| Created | 2026-12-02T10:55-08:00 |
+| Created | 2026-12-02T11:02-08:00 |
 
 ## Parity
 
@@ -60,12 +60,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #1166) | - | worker | - | - | todo | - | - |  | - | 1h | - |
+| A1 | Verify closure candidates: tests and CI (#1843, #1620, #2127, #2136, #1166) | - | worker | - | - | todo | - | - |  | - | 1h | - |
 | A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | - | todo | - | - |  | - | 1h | - |
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | - | todo | - | - |  | - | 1h | - |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
 | A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
-| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | owner | - | - |  | - | - | Q1: owner decides who lands #2210 |
+| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | owner | - | - |  | - | - | Q1 |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | todo | B1 | - |  | - | 2h | - |
@@ -73,14 +73,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | todo | B2 | - |  | - | 4h | - |
 | B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
-| B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | todo | B7 | - |  | - | 1d | - |
+| B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | todo | - | - |  | - | 1h | - |
-| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B8 | - |  | - | 4h | - |
+| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B7 | - |  | - | 4h | - |
 | B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | todo | C3 | - |  | - | 4h | - |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
@@ -91,27 +91,33 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D2 | Search accepts correct=0 (#2132) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| D5 | Input hardening: S3 key # and ?, notice expiry year (#1530, #1561) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | D2 | - |  | - | 2h | - |
+| D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D5b | Notice expires_at year bound (#1561) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | todo | D4 | - |  | - | 2h | - |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| D9 | Limiter: non-public forwarded addresses and a persistence canary (#1717, #1716) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
-| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker | - | - | owner | - | - |  | - | - | Q2 |
+| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | todo | D9 | - |  | - | 2h | - |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | outline | D3 | - |  | - | - | - |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | todo | C7 | - |  | - | 2h | - |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
-| D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | todo | - | - |  | - | 2h | - |
+| D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| D18 | Refuse a named publication of nm099998 (#1474) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
+| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | todo | D17 | - |  | - | 4h | - |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | todo | - | - |  | - | 2h | - |
-| D22 | Coverage probe: corrupt kind, error_kind, one s3OptionsFromEnv (#631, #632, #633, #627) | - | worker-hard | - | - | todo | D5 | - |  | - | 1d | - |
-| D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | todo | D22,D13 | - |  | - | 1d | - |
-| D24 | Manifest dispatch detects zero listeners; sweep heals by dispatch (#626, #1138) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
+| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | todo | D5 | - |  | - | 2h | - |
+| D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
+| D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
+| D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
+| D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
+| D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | todo | E1 | - |  | - | 2h | - |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | todo | - | - |  | - | 2h | - |
@@ -134,7 +140,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H4 | Central manifest workflow: s3_bucket input and authenticated canary (#1451, #1453) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H5 | Pages/Workers-Assets hosts refuse Python-urllib (#1357) | - | worker | - | - | owner | - | - |  | - | - | - |
-| H6 | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H7 | Weekly support-ticket digest mail (#1967) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H8 | Channel count for MEG/iEEG/EMG (#949) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H9 | Version DOIs carry a DataCurator (#1261) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -145,6 +150,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
+| Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | open |  |
+| Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | open |  |
 
 ## Proposals
 

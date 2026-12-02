@@ -272,3 +272,94 @@ _extra = {'B6': ['B2'], 'D7': ['D4'], 'D14': ['C4'], 'D6': ['C4'], 'B11': []}
 for _s in S:
     if _s['id'] in _extra:
         _s['depends'] = sorted(set(_s['depends']) | set(_extra[_s['id']]))
+
+
+# ---------------- Pack review dispositions, 2026-12-02 (see plan.md appendix) ----------------
+_by = {s["id"]: s for s in S}
+
+
+def _upd(sid, **kw):
+    _by[sid].update(kw)
+
+
+def _hold(sid, why):
+    _by[sid].update(kind="held", design="Held: " + why + ".", depends=[])
+
+
+def _add(after, **kw):
+    step(**kw)
+    new = S.pop()
+    S.insert([s["id"] for s in S].index(after) + 1, new)
+    _by[new["id"]] = new
+
+
+_by["A1"]["issues"] = [1843, 1620, 2127, 2136, 1166]
+_upd("A4", design=_by["A4"]["design"] + " Push with `git push <fork remote> HEAD:fix/adjusted-push-and-data-resume-2140-2141`. Bru's PR body is not rewritten: append a 'Maintainer changes' section.")
+_upd("A5", design=_by["A5"]["design"] + " Push with `git push <fork remote> HEAD:fix/renew-credentials-retry`. Append a 'Maintainer changes' section; never rewrite Bru's text.")
+_upd("B5", tests=["test/setup-retry.unit.test.ts"],
+     design="Create exactly test/setup-retry.unit.test.ts. Retry only ECONNRESET, and only for requests that cannot change state (GET, HEAD); at most 3 attempts with 2 s backoff; never retry an HTTP status and never ECONNREFUSED (setup.ts treats the dead-loopback ECONNREFUSED case deliberately). The unit test drives a Bun.serve stand-in that resets the first connection, and proves a POST is not retried.")
+_upd("B6", tests=[], depends=["B2"],
+     design="Follow #1427's own proposal: the handle test keeps its stable address (github_username is unique, so a per-run address orphans it and 409s every later run); every other sign-in uses freshEmail(); a 429 fails with a message naming the 5/hour code budget. "
+            "The job runs on push to dev (after the dev Worker deploys), not on pull requests into dev (the PR's tests would hit an undeployed Worker). "
+            "Acceptance: `grep -n freshEmail test/auth-passwordless.test.ts` shows every sign-in except the handle test, and `grep -n -A8 'passwordless-auth-test:' .github/workflows/test.yml` shows the push-to-dev condition. The live run is not possible locally: say so.")
+_hold("B8", "issue #1045 is about the inline JavaScript in nemarDatasets/.github, another repository, and scripts/emit_manifest.py is not in this tree")
+_upd("B11", depends=["B7"])
+_upd("C1", tests=["test/config-corrupt.test.ts"], design=_by["C1"]["design"] + " Create exactly test/config-corrupt.test.ts.")
+_upd("C2", tests=["test/api-client-error-message.test.ts"], design=_by["C2"]["design"] + " Create exactly test/api-client-error-message.test.ts.")
+_upd("C3", depends=["C2"], scope=["src/commands/auth.ts", "src/lib/api/client.ts (only if #1322 reproduces)", "their tests"],
+     design="#1299: an expired device code prints only the intended sentence, no bug-report hint. #1300: logout says this machine's key was revoked. "
+            "#1322: add a retry only with reproduction evidence quoted (a test that shows the failing sequence); otherwise leave the code, say `Refs #1322` and report what you tried. Copy about tiers or upload access comes only from shared/contract/account-copy.ts.")
+_upd("C4", scope=["src/index.ts", "src/commands/sandbox.ts", "src/commands/dataset.ts", "src/commands/admin.ts", "their tests"],
+     design="Settled (lead): use Commander's enablePositionalOptions() on the root and passThroughOptions() where needed, so root -v stays version and every subcommand keeps its own -v/--verbose; no flag is removed. "
+            "dataset validate's collectPassthroughArgs (dataset.ts ~630) and dataset search's workaround (dataset.ts ~2850) keep working; the workaround is removed only if a test shows it is no longer needed. "
+            "Acceptance: tests that run `nemar sandbox -v ...` and `nemar dataset validate -v ...` through the CLI entry point and assert verbose took effect, and `nemar -v` prints the version.")
+_upd("D3", scope=["the code that writes datasets.name: import, enrichment, backend/src/routes upload (upload.ts ~712), backend/src/routes/admin/exemplar.ts ~185", "one new D1 migration", "their tests"],
+     design="Trim at every write site of datasets.name, with JS .trim(). One migration trims stored names numbered above the highest on origin/dev at dispatch; SQLite trim() strips only spaces, so the migration uses trim(name, ' ' || char(9,10,13)). "
+            "Duplicate-name detection (upload.ts ~484 matches d.name = ?) compares trimmed values: add a test. The PR says the migration UPDATEs production rows when the owner releases. Check with `bun run migrations:d1-check`.")
+_upd("D5", title="S3 key rejects # and ?", issues=[1530],
+     scope=["backend/src/services/s3.ts (assertValidS3Key and the inline check in generatePresignedPutUrls)", "their tests"],
+     design="Reject # and ? raw and decoded in both places, preferably by making the inline copy call assertValidS3Key.")
+_add("D5", id="D5b", kind="fix", title="Notice expires_at year bound", issues=[1561],
+     scope=["backend/src/routes/admin/notices.ts", "its tests"],
+     design="Bound the year the same way news.ts does (NEWS_PUBLISHED_YEAR_MIN/MAX, 2000 to 2100; reuse the constants). Tests: 2100-12-31 accepted, 2101 and 1999 refused with 400.")
+_upd("D6", design="Follow #1555: default limit 5, maximum 10 datasets per request, paginated with after / last_id / has_more exactly like vectorize/reindex-all. The CLI loops on the cursor.", depends=["C4"])
+_upd("D9", title="Limiter: persistence canary", issues=[1716],
+     design="#1716 only: after a counted put, a read-back miss logs once per isolate per window. #1717 waits on Q2.")
+_add("D9", id="D9b", kind="held", title="Limiter: non-public forwarded addresses", issues=[1717],
+     design="Held: waits on Q2 (do private ranges from a dev or private-network website deployment stay attributed?). When released: RFC 1918, CGNAT, link-local, ULA unattributed; TEST-NET ranges stay public.")
+_add("D9b", id="D9c", kind="fix", title="Downgrade the limiter site-caller log", issues=[1712], depends=["D9"],
+     scope=["backend/src/middleware/rateLimit.ts", "its tests"],
+     design="Production keying is confirmed in a comment on #1712 (via #1709): quote that comment in the PR. Lower the log to debug level or remove it as #1712 proposes; if ADR 0098 records the verification step, the PR says where.")
+_upd("D10", kind="outline", depends=["D3"], design="Outline until the lead decides the enum question at CP1 (add 'nemar-exemplar' to datasetSourceSchema, or write an existing value): the choice changes the public source facet.")
+_upd("D12", design="Measure the current largest index.json from the public data plane (named User-Agent) and quote it; comments and the tool description carry the measured figure and its date. The inline-parse cap is not changed: report the numbers for nm000229 instead.")
+_hold("D13", "#1247 leaves open whether the producer or the schema changes for each field, and metadata.json is consumed by the website and EEGDash; the lead decides field by field")
+_upd("D14", depends=["C4"], scope=["src/commands/admin.ts (doctor kinds)", "src/lib/moved-commands.ts", "the backend doctor kinds route", "their tests"])
+_upd("D15", scope=["backend/src/index.ts", "a new backend/src module for the moved constants", "tests that import the moved constants"],
+     tests=["backend/test/cron-dev-safety.test.ts"],
+     design="Move the non-handler exports to a module and import them where used. The gate is a new test asserting backend/src/index.ts exports only the default handler (enumerate Object.keys of the module); wrangler dev is not run.")
+_upd("D16", tier="worker-hard",
+     design="#1569: drop an IsIdenticalTo relation only when the existing stage 1d DOI resolution puts it in `unresolved`, never when it is in `failed`, following dropStaleDerivations. #530: the recovery keeps authors it cannot pair with an ORCID. "
+            "Enrichment syncs to EZID, so this changes metadata on minted DOIs: the manager consults the advisor on the PR before merging.")
+_upd("D18", title="CLI confirmation before approving a fixture's publication",
+     scope=["src/commands/admin-publish-approve.ts", "a shared export of the fixture ids if the CLI cannot import DEV_OWNED_FIXTURE_IDS", "their tests"],
+     tier="worker", depends=["D17"],
+     design="Follow #1474: a warning, not a gate, on the CLI side; there is no server-side guard (ADR 0065). When the approved id is in DEV_OWNED_FIXTURE_IDS (backend/src/services/datasetId.ts) and the release is not anonymous, the CLI names what will be destroyed and asks for confirmation; --yes still proceeds. Tests through the CLI entry point.")
+_upd("D19", depends=["D16"],
+     scope=["shared/readme-candidates.ts", "shared/standard-edits/bidsignore.ts", "backend/src/services/submission-gate.ts", "backend/src/services/anonymity-sweep.ts", "backend/src/services/enrich-dataset.ts", "backend/src/services/github/contents.ts", "src/lib/upload/finalize.ts", "their tests"],
+     design="README_CANDIDATES (shared/readme-candidates.ts) and withBidsignoreEntry (shared/standard-edits/bidsignore.ts) already exist: every caller imports them; no new module. Where enrichment's README list widens, new enrichments and EZID syncs follow: the PR says so.")
+_upd("D22", title="One shared s3OptionsFromEnv", issues=[633], tier="worker", timebox="S, 2 h; escalate at 4 h",
+     scope=["backend/src/services/s3.ts", "backend/src/routes/data.ts", "backend/src/services/page-bundle.ts", "backend/src/services/manifest-coverage.ts"],
+     design="Pure refactor: one exported s3OptionsFromEnv in s3.ts, the three private copies removed; no behavior change, existing tests pass unchanged.")
+_add("D22", id="D22b", kind="fix", title="Coverage probe: corrupt kind; page bundle logs backfill", issues=[631, 627], depends=["D22"],
+     scope=["backend/src/services/manifest-coverage.ts", "backend/src/services/page-bundle.ts", "the CLI admin summary check table", "their tests"],
+     design="#631: unparseable summary.json is kind 'corrupt', shown as such in the CLI table. #627: a structured log line when the bundle ships incomplete; the public page-bundle.json shape does not change.")
+_add("D22b", id="D22c", kind="held", title="Coverage probe error_kind and cron escalation", issues=[632],
+     design="Held: #632 changes when the cron escalates (majority_errored only on error_permission), an alerting policy the owner sets.")
+_hold("D23", "a redirect cannot fall back on the client's 403, and anonymous deposits are public catalog rows over private storage (ADR 0065); not a quick win")
+_upd("D24", title="Manifest dispatch detects zero listeners", issues=[626],
+     design="Dispatches go to nemarDatasets/.github (services/github/dispatch.ts). After a --fix batch, one runs query on that central repo confirms a run per dispatched dataset, or reports zero listeners; no per-dispatch poll inside a request. Tests use a GitHub stand-in.")
+_add("D24", id="D24b", kind="held", title="Manifest sweep heals by dispatch", issues=[1138],
+     design="Held: an unattended production cron would fire central workflows in the shared org and write production manifests; overlaps #1136.")
+_upd("E9", depends=["D22"])
+S[:] = [s for s in S if s["id"] != "H6"]  # #1712 released as D9c
+_upd("D4", depends=["D2"])  # shared/openapi.json regeneration

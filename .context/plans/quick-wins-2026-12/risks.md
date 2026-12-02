@@ -10,3 +10,7 @@
 | Disk fills from worktrees and bun installs | `df -h ~` under 30 GiB | each dispatch | no dispatch; remove merged worktrees; ask | manager |
 | Release PR reruns from many dev merges | passwordless-auth-test or the auth email budget trips on the owner's release PR | each checkpoint | tell the owner; B6 addresses it | owner |
 | Outside PRs drift further from Bru's intent | fixes change behavior Bru designed | A4/A5 review | ask the owner whether to involve Bru before merging | owner |
+| Migration-number collision with another session's epic | two PRs (or another epic) add the same migration prefix | before each final push and each merge | renumber on the later PR before merge | manager sends back |
+| git-annex turns a worktree's `.git` into a symlink | `worktree remove` fails | each cleanup | restore the gitdir file, then remove | manager |
+| Each dev merge triggers Auto Bump Dev and a dev Worker deploy (about 60 of them) | deploy queue or bump-commit conflicts | every tick | space merges at least 10 minutes apart; merge the base into the next PR | manager |
+| Closed-on-dev issues look fixed while production still has the bug | an issue closed before the release | each release | closure wording and `evidence/closed-on-dev.md`; the owner's release review reads it | owner |
