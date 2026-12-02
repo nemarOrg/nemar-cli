@@ -42,6 +42,10 @@ export type GitHubUserLookup =
   | { status: "not_found" }
   | { status: "unavailable"; detail: string };
 
+/** Wait between lookup attempts, and the longest a Retry-After may hold one open. */
+const LOOKUP_RETRY_DELAY_MS = 500;
+const LOOKUP_MAX_WAIT_MS = 5_000;
+
 /**
  * Look up a GitHub account. Never throws: a transport failure is reported as
  * `unavailable`, which is what it is.
@@ -57,13 +61,25 @@ export async function validateGitHubUsername(
 ): Promise<GitHubUserLookup> {
   let response: Response;
   try {
-    response = await fetch(`${GITHUB_API()}/users/${username}`, {
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "NEMAR-API",
+    // The shared transport, as every other GitHub call uses (#1052): a blip
+    // (5xx, 429, a secondary rate limit, a thrown network error) is retried,
+    // and the rate-limit snapshot this response carries is fed back to the
+    // bucket the repo, collaborator and dispatch calls read. `interactive`
+    // because a person is waiting on a signup or a save: a nearly-spent
+    // bucket throws instead of sleeping until the reset, which lands in the
+    // catch below as `unavailable`; and `maxThrottleMs` keeps a large
+    // Retry-After from holding the request open.
+    response = await githubFetchWithRetry(
+      `${GITHUB_API()}/users/${username}`,
+      {
+        headers: {
+          Authorization: `Bearer ${pat}`,
+          Accept: "application/vnd.github.v3+json",
+          "User-Agent": "NEMAR-API",
+        },
       },
-    });
+      { kind: "interactive", delayMs: LOOKUP_RETRY_DELAY_MS, maxThrottleMs: LOOKUP_MAX_WAIT_MS },
+    );
   } catch (err) {
     return {
       status: "unavailable",
