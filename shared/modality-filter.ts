@@ -33,7 +33,7 @@ export const MAX_MODALITY_FILTER_TOKENS = 32;
  * the vocabulary cannot guess it: these are the values the OpenAPI document, the
  * MCP tool schema, the CLI help and the zero-result notes all name, so none of
  * them can list a different set (#1744). They are examples, not the whole
- * vocabulary: the catalog's live values, with counts, are at `GET /datasets/facets`.
+ * vocabulary (a test ties each to the BIDS datatype list, so a typo fails).
  */
 export const MODALITY_FILTER_EXAMPLES = [
   "eeg",
@@ -56,7 +56,6 @@ export const MODALITY_FILTER_DESCRIPTION = [
   `of its modalities, at most ${MAX_MODALITY_FILTER_TOKENS} distinct values; more is refused.`,
   `Values are whole tokens such as ${MODALITY_EXAMPLES_TEXT};`,
   "a partial name (`ee`, `mot`) matches nothing.",
-  "Read the catalog's vocabulary first (GET /datasets/facets, `modality`) when unsure.",
 ].join(" ");
 
 /** The `--modality` option's help text on the CLI's `list` and `search`. */
@@ -73,6 +72,5 @@ export const MODALITY_FILTER_CLI_HELP = [
  */
 export const MODALITY_VOCABULARY_NOTE = [
   "A modality filter matches whole tokens only, so a partial or misspelled name matches nothing.",
-  `Values look like ${MODALITY_EXAMPLES_TEXT};`,
-  "the catalog's full list, with counts, is at GET /datasets/facets (`modality`).",
+  `Values look like ${MODALITY_EXAMPLES_TEXT}.`,
 ].join(" ");
