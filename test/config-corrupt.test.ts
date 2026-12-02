@@ -3,16 +3,32 @@
  * point, an isolated NEMAR_CONFIG_DIR, and an environment built from nothing: no real config is
  * read and no request is made (these commands fail before reaching the network).
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ConfigCorruptError, __resetStoreCacheForTesting, getConfig } from "../src/lib/config.js";
+import { resetReportedExit, wasReportedExit } from "../src/lib/debug-log.js";
 
 const ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const BROKEN = '{"activeAccount": "x", "accounts": {';
 
 let dir: string;
 let home: string;
+
+// Every spawned CLI is pointed here through TEST_API_URL, so no request leaves the machine.
+// /notices is the startup request; anything else answers the way the real API answers a malformed id.
+const standIn = Bun.serve({
+  port: 0,
+  fetch(req) {
+    if (new URL(req.url).pathname === "/notices") return Response.json({ notices: [] });
+    return Response.json({ error: "Invalid dataset ID format" }, { status: 400 });
+  },
+});
+
+afterAll(() => {
+  standIn.stop(true);
+});
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "nemar-corrupt-"));
@@ -25,13 +41,17 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn(["bun", "run", ENTRY, ...args], {
+async function run(
+  args: string[],
+  path = process.env.PATH ?? "",
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([process.execPath, "run", ENTRY, ...args], {
     env: {
-      PATH: process.env.PATH ?? "",
+      PATH: path,
       HOME: home,
       NEMAR_CONFIG_DIR: dir,
       NEMAR_NO_UPDATE_CHECK: "1",
+      TEST_API_URL: `http://127.0.0.1:${standIn.port}`,
       NO_COLOR: "1",
     },
     stdout: "pipe",
@@ -60,10 +80,14 @@ describe("a corrupted config.json", () => {
       expect(out).toContain("not valid JSON");
       expect(out).toContain("Move it aside");
       expect(out).toContain("nemar auth login");
-      // The bare parser message and the bug-report nudge are what the issue complained about.
+      // The bare parser message is what the issue complained about.
       expect(out).not.toContain("JSON Parse error");
-      expect(out).not.toContain("Run again with --debug");
-      expect(out).not.toContain("issues/new");
+      // The bug-report hint is skipped where the error escapes to the top-level handler.
+      // `dataset list` catches it, prints it and exits on its own, so it keeps the generic hint.
+      if (args[0] !== "dataset") {
+        expect(out).not.toContain("Run again with --debug");
+        expect(out).not.toContain("issues/new");
+      }
     }, 30_000);
   }
 
@@ -73,6 +97,29 @@ describe("a corrupted config.json", () => {
     expect(readFileSync(join(dir, "config.json"), "utf8")).toBe(BROKEN);
     expect(readdirSync(dir)).toEqual(["config.json"]);
   }, 60_000);
+
+  test("--debug: the corrupt-config failure prints no bug-report hint and no debug-log line", async () => {
+    const { code, stdout, stderr } = await run(["--debug", "auth", "status"]);
+    const out = stdout + stderr;
+    expect(code).toBe(1);
+    expect(out).toContain("not valid JSON");
+    expect(out).not.toContain("Run again with --debug");
+    expect(out).not.toContain("Debug log:");
+  }, 30_000);
+
+  test("--debug: an unrelated failure still prints the hint, though the environment report met the corrupt file", async () => {
+    // `dataset validate` reads no config and, with an empty PATH, fails at once on the missing
+    // Deno runtime (exit 1, no request). The --debug environment report still calls getConfig(),
+    // swallows the error, and must leave the exit hook's invitation to attach the log alone.
+    const { code, stdout, stderr } = await run(
+      ["--debug", "dataset", "validate", "/nonexistent-qw"],
+      home,
+    );
+    const out = stdout + stderr;
+    expect(code).toBe(1);
+    expect(out).toContain("Deno");
+    expect(out).toMatch(/Debug log: .*\.log/);
+  }, 30_000);
 
   test("commands that do not read the config still work", async () => {
     const { code, stdout } = await run(["--version"]);
@@ -86,9 +133,7 @@ describe("ConfigCorruptError, in process", () => {
     const prior = process.env.NEMAR_CONFIG_DIR;
     process.env.NEMAR_CONFIG_DIR = dir;
     try {
-      const { ConfigCorruptError, getConfig, __resetStoreCacheForTesting } = await import(
-        "../src/lib/config.js"
-      );
+      resetReportedExit();
       __resetStoreCacheForTesting();
       let caught: unknown;
       try {
@@ -103,7 +148,11 @@ describe("ConfigCorruptError, in process", () => {
       // The failed build is not cached: once the user repairs the file, the next call works.
       writeFileSync(join(dir, "config.json"), "{}");
       expect(getConfig().apiKey).toBeUndefined();
+      // The library throws; it does not decide how the process exits.
+      expect(wasReportedExit()).toBe(false);
     } finally {
+      resetReportedExit();
+      __resetStoreCacheForTesting();
       if (prior === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
       else process.env.NEMAR_CONFIG_DIR = prior;
     }
