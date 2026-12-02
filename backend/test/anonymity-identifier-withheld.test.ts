@@ -20,13 +20,14 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { dataRoutes } from "../src/routes/data";
 import { datasetRoutes } from "../src/routes/datasets";
 import { hydrateDatasetsByIds } from "../src/services/dataset-search";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
 
 const REAL_DOI = "10.82901/nemar.nm000103";
 
@@ -90,7 +91,37 @@ describe("search does not hand out a reserved identifier", () => {
  * rule applied to the FIELDS rather than to the row.
  */
 describe("the raw columns a whole-row select carries", () => {
+  // A unit-tier test must not reach the network (#1548). The manifest reads of the metadata.json
+  // route go to this local stand-in through `S3_ENDPOINT_URL`, so they answer at once and the
+  // same way on every runner, instead of resolving a real S3 host. The stand-in holds no object,
+  // which is the "manifest unavailable" path the assertions below were already written for.
+  let s3: S3ManifestStandin;
+  beforeAll(() => {
+    s3 = startS3ManifestStandin();
+  });
+  afterAll(() => {
+    s3.stop();
+  });
+
   function env(db: Database): Bindings {
+    return {
+      DB: realD1(db),
+      ENVIRONMENT: "test",
+      S3_ENDPOINT_URL: s3.url,
+      S3_BUCKET: "nemar",
+      AWS_REGION: "us-east-2",
+    } as Bindings;
+  }
+
+  /**
+   * The page bundle's summary load builds `https://<bucket>.s3.<region>.amazonaws.com/...` itself
+   * (`loadVersionJson` in services/s3.ts) and, unlike every other S3 read, ignores
+   * `S3_ENDPOINT_URL`, so no stand-in can catch it. It keeps the env it always had, with no
+   * bucket and no region, so its request goes to a host that cannot resolve; giving it the real
+   * bucket name would send it to the real bucket. Closing this needs `loadVersionJson` and
+   * page-bundle.ts's `s3OptionsFromEnv` to honor the endpoint override (#1548).
+   */
+  function envWithoutS3(db: Database): Bindings {
     return { DB: realD1(db), ENVIRONMENT: "test" } as Bindings;
   }
 
@@ -214,6 +245,10 @@ describe("the raw columns a whole-row select carries", () => {
     const named = await app(dataRoutes).request("/nm000878/metadata.json", {}, env(db));
     expect(blinded.status).toBe(200);
     expect(named.status).toBe(200);
+    // The manifest read went to the local stand-in, not to a real S3 host (#1548).
+    for (const id of ["nm000877", "nm000878"]) {
+      expect(s3.log.some((r) => r.path === `/${id}/version/v1.0.0.json`)).toBe(true);
+    }
 
     const blindedVersions = (await blinded.json()).extensions.nemar.versions as Array<{
       version: string;
@@ -296,8 +331,12 @@ describe("the raw columns a whole-row select carries", () => {
               ('nm000884', '1.0.0', ?, 'ezid', datetime('now'))`,
     ).run(`${REAL_DOI}.v1.0.0`, `${REAL_DOI}.v1.0.0`);
 
-    const blinded = await app(dataRoutes).request("/nm000883/page-bundle.json", {}, env(db));
-    const named = await app(dataRoutes).request("/nm000884/page-bundle.json", {}, env(db));
+    const blinded = await app(dataRoutes).request(
+      "/nm000883/page-bundle.json",
+      {},
+      envWithoutS3(db),
+    );
+    const named = await app(dataRoutes).request("/nm000884/page-bundle.json", {}, envWithoutS3(db));
     expect(blinded.status).toBe(200);
     expect(named.status).toBe(200);
 
