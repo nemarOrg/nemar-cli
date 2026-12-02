@@ -68,6 +68,35 @@ export function getApiUrl(): string {
   return config.apiUrl || DEFAULT_API_URL;
 }
 
+/** The longest text an object-valued `error` field contributes to a message. */
+const ERROR_OBJECT_TEXT_LIMIT = 500;
+
+/**
+ * The text of a response's `error` field (#1840). A string is itself. An object is what a failed
+ * `@hono/zod-validator` parse sends, the ZodError, whose first issue is shown as `path: message`
+ * (just the message when the path is empty); any other object is JSON text bounded to
+ * `ERROR_OBJECT_TEXT_LIMIT` characters. Never `[object Object]`.
+ */
+function describeErrorField(error: unknown): string | undefined {
+  if (typeof error === "string") return error || undefined;
+  if (error === null || typeof error !== "object") {
+    return error ? String(error) : undefined;
+  }
+  const issues = (error as { issues?: unknown }).issues;
+  if (Array.isArray(issues)) {
+    const first = issues[0] as { path?: unknown; message?: unknown } | undefined;
+    if (first && typeof first.message === "string" && first.message !== "") {
+      const path = Array.isArray(first.path) ? first.path.map(String).join(".") : "";
+      return path === "" ? first.message : `${path}: ${first.message}`;
+    }
+  }
+  try {
+    return JSON.stringify(error).slice(0, ERROR_OBJECT_TEXT_LIMIT);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Make an authenticated or unauthenticated API request
  */
@@ -312,9 +341,10 @@ export async function request<T>(
       (missing !== undefined &&
         typeof data.error === "string" &&
         COMPUTE_ACCESS_ERROR_CODES.includes(data.error));
+    const errorText = describeErrorField(data.error);
     let primary = prefersMessage
-      ? (data.message as string) || (data.error as string)
-      : (data.error as string) || (data.message as string);
+      ? (data.message as string) || errorText
+      : errorText || (data.message as string);
 
     // A route this CLI knows about and the backend does not (#1266 review).
     // The API's 404 body is `{ error: "Not Found", message: "Route PATCH
