@@ -64,3 +64,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:45-08:00 | Merged #2601 (a18a3a2e, #2143 closed on dev). #2598 integration-dev shard cancelled: one rerun. D8 #308 stays Refs |
 | 2026-12-02T11:45-08:00 | Reviewer for #2620 ran git stash -q on a clean tree (no entry created); reviewer briefs now carry: never git stash, never write outside your scratch |
 | 2026-12-02T11:51-08:00 | Merged #2597 (fef26159; #1876 closed on dev). #2603 unit-pure shard 1 failed in unrelated storing-tick tests (5 s timeout): one rerun |
+| 2026-12-02T12:21-08:00 | Merged 11: #2598 #2602 #2603 #2604 #2605 #2608 #2609 #2615 #2616 #2618 #2624; closed 13 issues on dev, commented #1548 #2132 #308 (partial) |
+| 2026-12-02T12:22-08:00 | Dispatch resumed for B6, C3, D4, D22 (budget: most reviews done) |
+| 2026-12-02T12:23-08:00 | CI triage: #2611 own test SQLite wording (sent back); #2613 shard 2 GitHub-ref errors (worker diagnosing); #2620 routing table (sent back); #2621 unrelated admission-ledger test (one rerun) |

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T11:51-08:00 |
-| Next tick | 2026-12-02T12:11-08:00 |
+| Last tick | 2026-12-02T12:12-08:00 |
+| Next tick | 2026-12-02T12:32-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 100 | 79 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 83 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 6 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -67,36 +67,36 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | done | - | 2210 | r1+r2 at b6d71fbc (prior); delta of refresh merge 7b8bb52d clean | 2026-12-02 11:32 | 4h | merged bcaa2673; #2209 closed |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:32 | 2h | already fixed on dev; closed #2170 #2172 #2174 |
-| B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | review | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | rerun of cancelled integration-dev shard requested |
+| B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | done | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | merged a69d0e76 |
 | B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | done | B1 | 2599 | r1 code+tests+comments clean | 2026-12-02 11:50 | 2h | merged; #1885 stays open (sharding remains) |
 | B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | done | - | 2597 | r1 panel: 1 Important + 1 minor fixed (all 3 families), 1 rejected; no r2 (test-only) | 2026-12-02 11:32 | 2h | merged fef26159; #1876 closed |
 | B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | done | - | 2596 | r1 panel; 1 Important fixed (doc), 2 minor rejected; no r2 (not substantial) | 2026-12-02 11:32 | 2h | merged; #1798 open (option 2 remains) |
-| B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | todo | B2 | - |  | - | 4h | - |
+| B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | claude-worker | active | B2 | - |  | 2026-12-02 12:25 | 4h | await report |
 | B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | review | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merge when CI green on 4f5cb0a5 |
-| B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | review | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merge when CI green on db472c6d |
+| B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
 | B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B7 | - |  | - | 4h | - |
 | B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
-| C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | review | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merge when CI green on 6d721242 |
-| C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
+| C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
+| C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | claude-worker | active | C2 | - |  | 2026-12-02 12:25 | 2h | await report |
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | todo | C3 | - |  | - | 4h | - |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | review | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merge when CI green on f4b7ee88 |
-| C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | review | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merge when CI green on 2517950c |
+| C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
 | C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
 | C10 | Release-review test and type gaps (0.9.7, 0.10.8) (#1056, #1533) | - | worker | - | - | outline | - | - |  | - | - | - |
-| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | review | - | 2602 | r1 panel: 0 Critical/Important; 3 low fixed; no r2 | 2026-12-02 12:16 | 2h | merge when CI green on 4d9498c5 |
-| D2 | Search accepts correct=0 (#2132) | - | worker | - | - | review | - | 2608 | r1 panel: 0 Critical/Important; 2 nits fixed; no r2 | 2026-12-02 13:10 | 2h | merge when CI green on 0f252da6 |
+| D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | done | - | 2602 | r1 panel: 0 Critical/Important; 3 low fixed; no r2 | 2026-12-02 12:16 | 2h | merged 96dbabee |
+| D2 | Search accepts correct=0 (#2132) | - | worker | - | - | done | - | 2608 | r1 panel: 0 Critical/Important; 2 nits fixed; no r2 | 2026-12-02 13:10 | 2h | merged e6b85e77 |
 | D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | review | - | 2612 | r1 panel: 1 low fixed (Unicode trim set); no r2 | 2026-12-02 13:20 | 2h | merge when CI green on d832798b (migration 0172) |
-| D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | todo | D2 | - |  | - | 2h | - |
-| D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | review | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merge when CI green on 2e88baf5 |
+| D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | claude-worker | active | D2 | - |  | 2026-12-02 12:25 | 2h | await report |
+| D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | review | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merge when CI green on fb3f38e3 |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | todo | D4 | - |  | - | 2h | - |
-| D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | review | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merge when CI green on 56b66930; #308 stays Refs (live S3 check out of scope) |
+| D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | review | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merge when CI green on 2f835f97 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | todo | D9 | - |  | - | 2h | - |
@@ -107,23 +107,23 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | review | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merge when CI green on ddda535a |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | review | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merge when CI green on 924daa88 |
-| D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | review | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merge when CI green on 06a1f701 |
+| D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
 | D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | todo | D17 | - |  | - | 4h | - |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
-| D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | review | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merge when CI green on 5960ee69 |
-| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | todo | D5 | - |  | - | 2h | - |
+| D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
+| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | claude-worker | active | D5 | - |  | 2026-12-02 12:25 | 2h | await report |
 | D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | claude-worker | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
-| E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | review | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merge when CI green on ee672a02; then E2 can start |
+| E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | todo | E1 | - |  | - | 2h | - |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | review | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merge when CI green on fe30ef04 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | owner | - | - |  | - | 2h | Q4 (ADR 0085 amendment) |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | review | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merge when CI green on 571877fc |
-| E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | review | - | 2625 | r1 panel: 2 medium + 3 low accepted | 2026-12-02 16:05 | 2h | fix round running |
+| E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | review | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merge when CI green on 62636dc0 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | review | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merge when CI green on 50bc5dbb |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | todo | - | - |  | - | 1d | - |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
@@ -175,33 +175,37 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-A4 | implementer | claude-worker | Opus xhigh | A4 | 2026-12-02 11:32 | idle |
 | impl-A6 | implementer | claude-worker | Sonnet xhigh | A6 | 2026-12-02 11:32 | done |
 | impl-B1 | implementer | claude-worker | Sonnet xhigh | B1 | 2026-12-02 11:32 | done |
-| impl-B2 | implementer | claude-worker | Sonnet xhigh | B2 | 2026-12-02 11:32 | idle |
+| impl-B2 | implementer | claude-worker | Sonnet xhigh | B2 | 2026-12-02 11:32 | done |
 | impl-B4 | implementer | claude-worker | Sonnet xhigh | B4 | 2026-12-02 11:32 | done |
 | impl-B5 | implementer | claude-worker | Sonnet xhigh | B5 | 2026-12-02 11:32 | done |
 | impl-B3 | implementer | claude-worker | Sonnet xhigh | B3 | 2026-12-02 11:50 | done |
 | impl-PS1 | implementer | claude-worker | Sonnet xhigh | PS1 | 2026-12-02 12:16 | done |
 | impl-PS2 | implementer | claude-worker | Sonnet xhigh | PS2 | 2026-12-02 12:16 | done |
 | impl-C1 | implementer | claude-worker | Sonnet xhigh | C1 | 2026-12-02 12:16 | done |
-| impl-D1 | implementer | claude-worker | Sonnet xhigh | D1 | 2026-12-02 12:16 | idle |
+| impl-D1 | implementer | claude-worker | Sonnet xhigh | D1 | 2026-12-02 12:16 | done |
 | impl-B9 | implementer | claude-worker | Sonnet xhigh | B9 | 2026-12-02 12:41 | idle |
-| impl-B10 | implementer | claude-worker | Sonnet xhigh | B10 | 2026-12-02 12:41 | idle |
-| impl-C2 | implementer | claude-worker | Sonnet xhigh | C2 | 2026-12-02 12:41 | idle |
+| impl-B10 | implementer | claude-worker | Sonnet xhigh | B10 | 2026-12-02 12:41 | done |
+| impl-C2 | implementer | claude-worker | Sonnet xhigh | C2 | 2026-12-02 12:41 | done |
 | impl-C7 | implementer | claude-worker | Sonnet xhigh | C7 | 2026-12-02 12:45 | idle |
-| impl-C8 | implementer | claude-worker | Sonnet xhigh | C8 | 2026-12-02 12:55 | idle |
-| impl-D2 | implementer | claude-worker | Sonnet xhigh | D2 | 2026-12-02 13:10 | idle |
+| impl-C8 | implementer | claude-worker | Sonnet xhigh | C8 | 2026-12-02 12:55 | done |
+| impl-D2 | implementer | claude-worker | Sonnet xhigh | D2 | 2026-12-02 13:10 | done |
 | impl-D3 | implementer | claude-worker | Sonnet xhigh | D3 | 2026-12-02 13:20 | idle |
-| impl-D5 | implementer | claude-worker | Sonnet xhigh | D5 | 2026-12-02 13:30 | idle |
+| impl-D5 | implementer | claude-worker | Sonnet xhigh | D5 | 2026-12-02 13:30 | done |
 | impl-D5b | implementer | claude-worker | Sonnet xhigh | D5b | 2026-12-02 13:50 | idle |
-| impl-D8 | implementer | claude-worker | Sonnet xhigh | D8 | 2026-12-02 14:00 | idle |
+| impl-D8 | implementer | claude-worker | Sonnet xhigh | D8 | 2026-12-02 14:00 | done |
 | impl-D9 | implementer | claude-worker | Opus xhigh | D9 | 2026-12-02 14:00 | idle |
 | impl-D15 | implementer | claude-worker | Sonnet xhigh | D15 | 2026-12-02 14:20 | idle |
 | impl-D16 | implementer | claude-worker | Opus xhigh | D16 | 2026-12-02 14:35 | idle |
-| impl-D17 | implementer | claude-worker | Sonnet xhigh | D17 | 2026-12-02 14:50 | idle |
+| impl-D17 | implementer | claude-worker | Sonnet xhigh | D17 | 2026-12-02 14:50 | done |
 | impl-D20 | implementer | claude-worker | Sonnet xhigh | D20 | 2026-12-02 15:05 | done |
-| impl-D21 | implementer | claude-worker | Sonnet xhigh | D21 | 2026-12-02 15:20 | idle |
+| impl-D21 | implementer | claude-worker | Sonnet xhigh | D21 | 2026-12-02 15:20 | done |
 | impl-D24 | implementer | claude-worker | Opus xhigh | D24 | 2026-12-02 15:45 | done |
-| impl-E1 | implementer | claude-worker | Sonnet xhigh | E1 | 2026-12-02 15:45 | idle |
+| impl-E1 | implementer | claude-worker | Sonnet xhigh | E1 | 2026-12-02 15:45 | done |
 | impl-E3 | implementer | claude-worker | Sonnet xhigh | E3 | 2026-12-02 15:45 | idle |
 | impl-E5 | implementer | claude-worker | Sonnet xhigh | E5 | 2026-12-02 15:55 | idle |
 | impl-E6 | implementer | claude-worker | Sonnet xhigh | E6 | 2026-12-02 16:05 | idle |
 | impl-E7 | implementer | claude-worker | Sonnet xhigh | E7 | 2026-12-02 16:20 | idle |
+| impl-B6 | implementer | claude-worker | Opus xhigh | B6 | 2026-12-02 12:25 | running |
+| impl-C3 | implementer | claude-worker | Sonnet xhigh | C3 | 2026-12-02 12:25 | running |
+| impl-D4 | implementer | claude-worker | Sonnet xhigh | D4 | 2026-12-02 12:25 | running |
+| impl-D22 | implementer | claude-worker | Sonnet xhigh | D22 | 2026-12-02 12:25 | running |
