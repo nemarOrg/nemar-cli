@@ -13,7 +13,10 @@
  *    answer wins, so a blip does not reach the user;
  *  - what is still failing after the retries is `unavailable`, never
  *    `not_found`, and the route answers 503 rather than "does not exist";
- *  - a plain 403 (our own token, not a rate limit) is not retried.
+ *  - a plain 403 or 401 (our own token, not a rate limit) is not retried;
+ *  - a thrown network error and a 200 with an unreadable body are unavailable;
+ *  - the wait is bounded, whatever Retry-After asks for;
+ *  - a handle that is not a well-formed GitHub login is never sent anywhere.
  *
  * GitHub is a local `Bun.serve()` reached through the NEMAR_GITHUB_API_URL
  * override the other GitHub-facing suites use; nothing here reaches
@@ -32,6 +35,8 @@ import { freshDb, realD1 } from "./helpers/d1";
 interface Scripted {
   status: number;
   body?: unknown;
+  /** Sent verbatim instead of JSON-encoding `body`. */
+  raw?: string;
   retryAfter?: string;
 }
 
@@ -51,7 +56,10 @@ beforeAll(() => {
       const next = script.length > 1 ? (script.shift() as Scripted) : script[0];
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (next.retryAfter !== undefined) headers["Retry-After"] = next.retryAfter;
-      return new Response(JSON.stringify(next.body ?? {}), { status: next.status, headers });
+      return new Response(next.raw ?? JSON.stringify(next.body ?? {}), {
+        status: next.status,
+        headers,
+      });
     },
   });
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
@@ -96,7 +104,7 @@ describe("validateGitHubUsername", () => {
     expect(requests).toHaveLength(2);
   });
 
-  test("a 429 followed by a 404 is not_found, after honoring Retry-After", async () => {
+  test("a 429 with Retry-After 0 is retried at once, and the retry's 404 is not_found", async () => {
     script = [{ status: 429, retryAfter: "0" }, { status: 404 }];
     const out = await validateGitHubUsername("ghost", "tok");
     expect(out).toEqual({ status: "not_found" });
@@ -120,15 +128,54 @@ describe("validateGitHubUsername", () => {
   test("a 5xx that outlasts the retries is unavailable, never not_found", async () => {
     script = [{ status: 503 }];
     const out = await validateGitHubUsername("octocat", "tok");
-    expect(out.status).toBe("unavailable");
-    expect(requests.length).toBeGreaterThan(1);
+    expect(out).toEqual({ status: "unavailable", detail: "HTTP 503" });
+    expect(requests).toHaveLength(2);
   });
 
   test("a 429 that outlasts the retries is unavailable", async () => {
     script = [{ status: 429, retryAfter: "0" }];
     const out = await validateGitHubUsername("octocat", "tok");
+    expect(out).toEqual({ status: "unavailable", detail: "HTTP 429" });
+    expect(requests).toHaveLength(2);
+  });
+
+  test("a huge Retry-After does not hold the lookup open", async () => {
+    script = [{ status: 429, retryAfter: "3600" }];
+    const started = Date.now();
+    const out = await validateGitHubUsername("octocat", "tok");
+    expect(out).toEqual({ status: "unavailable", detail: "HTTP 429" });
+    expect(requests).toHaveLength(2);
+    // One sleep, capped at 2 s; an hour would be 3,600,000 ms.
+    expect(Date.now() - started).toBeLessThan(4_000);
+  });
+
+  test("a 401 is unavailable and not retried", async () => {
+    script = [{ status: 401, body: { message: "Bad credentials" } }];
+    const out = await validateGitHubUsername("octocat", "tok");
+    expect(out).toEqual({ status: "unavailable", detail: "HTTP 401" });
+    expect(requests).toHaveLength(1);
+  });
+
+  test("a 200 whose body is not JSON is unavailable, not found", async () => {
+    script = [{ status: 200, raw: "<html>upstream error</html>" }];
+    const out = await validateGitHubUsername("octocat", "tok");
     expect(out.status).toBe("unavailable");
-    expect(requests.length).toBeGreaterThan(1);
+  });
+
+  test("a thrown network error is unavailable", async () => {
+    const dead = Bun.serve({ port: 0, fetch: () => new Response("") });
+    const closedPort = dead.port;
+    dead.stop(true);
+    const g = globalThis as { NEMAR_GITHUB_API_URL?: string };
+    const saved = g.NEMAR_GITHUB_API_URL;
+    g.NEMAR_GITHUB_API_URL = `http://localhost:${closedPort}`;
+    try {
+      const out = await validateGitHubUsername("octocat", "tok");
+      expect(out.status).toBe("unavailable");
+    } finally {
+      g.NEMAR_GITHUB_API_URL = saved;
+    }
+    expect(requests).toHaveLength(0);
   });
 
   test("a plain 403 (our token, not a rate limit) is unavailable and not retried", async () => {
@@ -157,6 +204,37 @@ describe("validateGitHubUsername", () => {
     const out = await validateGitHubUsername("octocat", "tok");
     expect(out.status).toBe("unavailable");
     expect(requests).toHaveLength(0);
+  });
+});
+
+/** Values that are not GitHub logins. None may reach the network. */
+const MALFORMED_HANDLES = [
+  "../user",
+  "a/b",
+  "x?y",
+  "%2e%2e",
+  "..%2fuser",
+  "o".repeat(40),
+  "-lead",
+  "double--hyphen",
+  "with space",
+];
+
+describe("a malformed handle is never sent", () => {
+  for (const handle of MALFORMED_HANDLES) {
+    test(`validateGitHubUsername(${JSON.stringify(handle)}) is not_found with no request`, async () => {
+      script = [{ status: 200, body: OCTOCAT }];
+      expect(await validateGitHubUsername(handle, "tok")).toEqual({ status: "not_found" });
+      expect(requests).toHaveLength(0);
+    });
+  }
+
+  test("a 39-character handle is still looked up, at /users/<handle> only", async () => {
+    const handle = "o".repeat(39);
+    script = [{ status: 200, body: { ...OCTOCAT, login: handle } }];
+    const out = await validateGitHubUsername(handle, "tok");
+    expect(out.status).toBe("found");
+    expect(requests.map((r) => r.path)).toEqual([`/users/${handle}`]);
   });
 });
 
@@ -193,5 +271,41 @@ describe("GET /auth/check-github", () => {
     expect((await res.json()) as { error: string }).toMatchObject({
       error: "Unable to verify GitHub username",
     });
+  });
+
+  for (const handle of MALFORMED_HANDLES) {
+    test(`a malformed handle ${JSON.stringify(handle)} is a 400 and sends nothing`, async () => {
+      script = [{ status: 200, body: OCTOCAT }];
+      const res = await app().request(
+        `/auth/check-github?username=${encodeURIComponent(handle)}`,
+        {},
+        env(),
+      );
+      expect(res.status).toBe(400);
+      expect(requests).toHaveLength(0);
+    });
+  }
+
+  test("an unencoded path-like value is a 400 and sends nothing", async () => {
+    script = [{ status: 200, body: OCTOCAT }];
+    const res = await app().request("/auth/check-github?username=../user", {}, env());
+    expect(res.status).toBe(400);
+    expect(requests).toHaveLength(0);
+  });
+
+  test("a missing or blank handle is a 400 and sends nothing", async () => {
+    for (const q of ["", "?username=", "?username=%20%20", "?username=@"]) {
+      const res = await app().request(`/auth/check-github${q}`, {}, env());
+      expect(res.status).toBe(400);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  test("a pasted @handle is normalized and looked up at /users/<handle>", async () => {
+    script = [{ status: 200, body: OCTOCAT }];
+    const res = await app().request("/auth/check-github?username=%40octocat", {}, env());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ valid: true, username: "octocat" });
+    expect(requests.map((r) => r.path)).toEqual(["/users/octocat"]);
   });
 });
