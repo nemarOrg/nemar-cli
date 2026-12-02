@@ -2105,12 +2105,58 @@ describe("proseFacts: the tripwires", () => {
     expect(facts.hidingMarkupInserted).toBe(1);
     expect(proseAltered(facts)).toBe(false);
     // An opener with text on its line, and one that follows a closed image on the line, the same.
-    for (const opener of ["![the figure", "![a](b.png) and ![the figure"]) {
+    // A bracket after the opener, or an image closed after it, does not close the opener:
+    // micromark renders `![ [x]` and `![a ![b](c.png)` above the paragraph, with `](x.png)` below
+    // it, as `<img alt="...">` holding the paragraph, like the plain opener.
+    for (const opener of [
+      "![the figure",
+      "![a](b.png) and ![the figure",
+      "![ [x]",
+      "![a ![b](c.png)",
+      "[![a](b.png) ![c",
+    ]) {
       const text = edited((lines) => lines.splice(7, 0, opener));
       expect(
         readme({ "README.md": ORIGINAL }, { "README.md": text }).hidingMarkupInserted,
         opener,
       ).toBe(1);
+    }
+  });
+
+  // A title opened above an original paragraph and closed below it (#1883, round 1): micromark
+  // renders `![a](b.png "` then the paragraph then `")` as `<img alt="a" title="...">` holding the
+  // paragraph, and `[a](b.png "` the same as `<a title="...">`, so the paragraph shows nothing.
+  test("an inline link or image title opened above an original paragraph and closed below it trips the markup fact", () => {
+    for (const [opener, closer] of [
+      ['![a](b.png "', '")'],
+      ['[a](b.png "', '")'],
+      ["[a](b.png '", "')"],
+      ["See [a](<b c.png> '", "')"],
+      ["![a](b.png (", "))"],
+    ]) {
+      const head = edited((lines) => {
+        lines.splice(9, 0, closer as string);
+        lines.splice(7, 0, opener as string);
+      });
+      const facts = readme({ "README.md": ORIGINAL }, { "README.md": head });
+      expect(facts.preserved, opener).toBe(true);
+      expect(facts.hidingMarkupInserted, opener).toBe(1);
+    }
+  });
+
+  test("links and images whose title closes on the line, or that take none, are not hiding", () => {
+    for (const line of [
+      '[a](b.png "A title") and more',
+      "![a](b.png 'A title')",
+      "[a](b.png (A title))",
+      "[a](b.png) said ``(it`` was fine",
+      "[a](b.png) and (a remark",
+      "See [a](b.png) (and the second paper",
+      'He said "so" and [a](b.png) said "no',
+    ]) {
+      const head = edited((lines) => lines.splice(7, 0, line));
+      const facts = readme({ "README.md": ORIGINAL }, { "README.md": head });
+      expect(facts.hidingMarkupInserted, line).toBe(0);
     }
   });
 
@@ -2121,6 +2167,9 @@ describe("proseFacts: the tripwires", () => {
       "Figure: ![Montage](montage.png) of the montage.",
       "![Montage][1]",
       "!not an image [ever",
+      "See [the montage](montage.png) and ![a [nested] caption](m.png).",
+      "[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.1.svg)](https://doi.org/10.5281/zenodo.1)",
+      "A literal \\![ is escaped and a \\[ too.",
     ]) {
       const head = edited((lines) => lines.splice(7, 0, line));
       const facts = readme({ "README.md": ORIGINAL }, { "README.md": head });
@@ -2166,6 +2215,25 @@ describe("proseFacts: the tripwires", () => {
     expect(minorEditHides("```python", "```bash")).toBe(false);
     expect(minorEditHides("a b", "```a b")).toBe(true);
     expect(minorEditHides("a b", "~~~a b")).toBe(true);
+    // Every container prefix opens a fence the way micromark renders it (the old text is the info
+    // string, in a list item or a block quote): ordered lists with `.` and `)`, the three bullets,
+    // nested containers, and indentation, which is read loosely (a tab or four spaces make a code
+    // block that shows the line, and still count: the safe side).
+    for (const added of [
+      "1) ```a b",
+      "1. > ~~~a b",
+      "+ ```a b",
+      "* ```a b",
+      "\t```a b",
+      "    ```a b",
+      "> > ```a b",
+    ]) {
+      expect(minorEditHides("a b", added), added).toBe(true);
+    }
+    // Not a fence: a number with no list marker, a marker word, two markers only.
+    for (const added of ["1 ```a b", "a- ```a b", "``a b", "~~a b"]) {
+      expect(minorEditHides("a b", added), added).toBe(false);
+    }
     expect(minorEditHides("a b", "a `b`")).toBe(false);
   });
 

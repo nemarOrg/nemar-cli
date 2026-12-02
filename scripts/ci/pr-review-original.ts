@@ -875,8 +875,9 @@ export interface ProseFacts {
    * definition whose next head line starts with `"`, `'` or `(` (CommonMark takes that line, and
    * every line to the closing mark, as the definition's title, which renders as nothing), or when
    * it starts with such a line right under a kept link definition, or when one of its new lines
-   * opens an image (`![`) it does not close on the line, inside an original paragraph (the
-   * paragraph becomes the image's alt text when a later line closes it). The title test is coarse, the
+   * opens an image (`![`) or an inline link or image title (`](dest "`) it does not close on the
+   * line, inside an original paragraph (the paragraph becomes the alt text or the title when a
+   * later line closes it). The title test is coarse, the
    * safe side: a title closed before the end of its line is none, and still counts. And each
    * minor edit counts once when its new text can hide the line it replaces
    * ({@link minorEditHides}: it adds a bracket or an angle bracket, or a code fence marker the old
@@ -1001,14 +1002,68 @@ function opensFence(line: string): boolean {
 }
 
 /**
- * Whether a line opens an image and leaves it open: the last `![` has no `]` after it, so the
- * alt text runs on into the next lines until a closer (`](x.png)`) on a later line, and every line
- * between them renders as the alt text, which shows nothing. The same shape as an open link
- * definition ({@link opensLinkDefinition}).
+ * Whether a line opens an image and leaves it open: some `![` has no `]` that closes it on the
+ * line, so its alt text runs on into the next lines until a closer (`](x.png)`) on a later line,
+ * and every line between them renders as the alt text, which shows nothing. The same shape as an
+ * open link definition ({@link opensLinkDefinition}). One left-to-right pass with a stack of open
+ * brackets: `![` and `[` push, `]` pops one, and a backslash escapes the next character, so a
+ * later bracket (`![ [x]`) or a closed image (`![a ![b](c.png)`) does not stand for the opener.
  */
 function opensImage(line: string): boolean {
-  const at = line.lastIndexOf("![");
-  return at >= 0 && line.indexOf("]", at + 2) < 0;
+  const open: boolean[] = []; // true for an image opener, false for a plain bracket
+  for (let i = 0; i < line.length; i++) {
+    const unit = line.charCodeAt(i);
+    if (unit === 0x5c) i++;
+    else if (unit === 0x21 && line.charCodeAt(i + 1) === 0x5b) {
+      open.push(true);
+      i++;
+    } else if (unit === 0x5b) open.push(false);
+    else if (unit === 0x5d) open.pop();
+  }
+  return open.includes(true);
+}
+
+/**
+ * Whether a line opens an inline link or image title and leaves it open: a `](`, a destination, a
+ * blank, then `"`, `'` or `(` with no closing mark on the line. A later line closes the title
+ * (`")`), and every line between them is the title attribute, which renders as nothing. The
+ * destination is read as `<...>` or as the run up to the next blank, as a link takes it, and a
+ * `)` that balances no `(` in it closes the link (no title follows).
+ */
+function opensLinkTitle(line: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = line.indexOf("](", from);
+    if (at < 0) return false;
+    from = at + 2;
+    let end = from;
+    while (end < line.length && (line.charCodeAt(end) === 0x20 || line.charCodeAt(end) === 0x09))
+      end++;
+    if (line.charCodeAt(end) === 0x3c) {
+      const close = line.indexOf(">", end + 1);
+      if (close < 0) continue;
+      end = close + 1;
+    } else {
+      let depth = 0;
+      let closed = false;
+      while (end < line.length && line.charCodeAt(end) !== 0x20 && line.charCodeAt(end) !== 0x09) {
+        const unit = line.charCodeAt(end);
+        if (unit === 0x28) depth++;
+        else if (unit === 0x29 && depth-- === 0) {
+          closed = true;
+          break;
+        }
+        end++;
+      }
+      if (closed) continue;
+    }
+    const gap = end;
+    while (end < line.length && (line.charCodeAt(end) === 0x20 || line.charCodeAt(end) === 0x09))
+      end++;
+    const opener = line.charAt(end);
+    if (end === gap || (opener !== '"' && opener !== "'" && opener !== "(")) continue;
+    if (line.indexOf(opener === "(" ? ")" : opener, end + 1) < 0) return true;
+  }
 }
 
 /** Whether a UTF-16 code unit is an ASCII letter. */
@@ -1341,9 +1396,10 @@ export function proseFacts(input: {
       if (!isNew(line) || !attached(line)) continue;
       const text = (head[line] as ProseLine).text;
       if (FOOTNOTE.test(text) || (isDefinition(line) && isTitle(line + 1))) return true;
-      // An image opened here and not closed on the line makes the original paragraph below it
-      // (and any new line between) the alt text of the image a later line closes.
-      if (opensImage(text)) return true;
+      // An image or a link title opened here and not closed on the line makes the original
+      // paragraph below it (and any new line between) the alt text or the title that a later line
+      // closes.
+      if (opensImage(text) || opensLinkTitle(text)) return true;
     }
     return false;
   }).length;
