@@ -626,6 +626,7 @@
     "backend/test/zarr-core-read-cause.test.ts": 18,
     "backend/test/zarr-core-read.test.ts": 46,
     "backend/test/zarr-data-cache.test.ts": 922,
+    "backend/test/zarr-data-path-decode.test.ts": 35,
     "backend/test/zarr-fidelity-sweep-route.test.ts": 285,
     "backend/test/zarr-fidelity-sweep.test.ts": 539,
     "backend/test/zarr-index-v3.test.ts": 425,
