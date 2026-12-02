@@ -691,6 +691,7 @@
     "test/channel-montage.unit.test.ts": 4,
     "test/chunked-key-availability.unit.test.ts": 11,
     "test/ci-tier-routing.unit.test.ts": 127,
+    "test/citation-counts-manifest-bounds.unit.test.ts": 33,
     "test/citation-counts-sync.unit.test.ts": 5,
     "test/classify-push.test.ts": 1129,
     "test/cli-output.unit.test.ts": 234,
