@@ -27,3 +27,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:10-08:00 | A1, A3 verified by manager re-run: closed #1843 #1620(dup) #2127 #2136(dup) #1166 #1757 #522(not planned); #1585 commented, left open |
 | 2026-12-02T11:11-08:00 | Pending proposals for later ticks (one per tick): owner close-or-keep #1585; lead card for #1764 dismantling |
 | 2026-12-02T11:11-08:00 | Dispatched A4 (Opus), A6, B1, B2, B4, B5 (Sonnet); 6/6 slots; agents today 9/100 |
+| 2026-12-02T11:13-08:00 | B1: all three already fixed (37bd199d, 79069b56, bfdd4e35, all in main); manager verified, closed, no PR |
+| 2026-12-02T11:13-08:00 | proposal P2 opened: Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch |
+| 2026-12-02T11:13-08:00 | Dispatched B3; slots 6/6; agents today 10/100 |
