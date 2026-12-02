@@ -95,11 +95,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at 96539cb4; Opus advisor running (security); then merge to dev + main hotfix |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r1 | 2026-12-02T15:21-08:00 | 2h | advisor SHIP AFTER FIXES: round 2 (char-set guard, collaborator guard, admin schema, check-github rate limit) then hotfix PR into main; owner merges main |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
-| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | review r1 on 27a15b72; ADR 0098 amendment needs owner |
+| D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | review | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | fix round r1 (canary, ADR 0098 amendment approved, harness) |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | claude-worker | active | D3 | - |  | 2026-12-02T15:23-08:00 | 2h | implementer running |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | claude-worker | active | C7 | - |  | 2026-12-02T15:26-08:00 | 2h | implementer running |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
@@ -121,7 +121,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | todo | E1 | - |  | - | 2h | - |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
-| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | owner | - | - |  | - | 2h | Q4 (ADR 0085 amendment) |
+| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | todo | - | - |  | - | 2h | Q4 answered: append dated amendment to ADR 0085 (five flags) |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
@@ -159,7 +159,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | closed | Manager refreshes #2210, delta review, merges (owner, 2026-12-02T11:04-08:00) |
 | Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | closed | Unattributed everywhere (owner, 2026-12-02T11:04-08:00) |
 | Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | closed | Write source 'nemar' (owner, 2026-12-02T11:04-08:00) |
-| Q4 | E4 | #1838: ADR 0085 (lines ~221, ~399) says the converter writes four technical flags; it now writes five (brainvision_dropped_bytes). The code comment already says five. Append a dated amendment note to ADR 0085 saying so? | Append an amendment note (Recommended) / Supersede ADR 0085 with a new ADR / Leave the ADR, close #1838 | none | 2026-12-04 | open |  |
+| Q4 | E4 | #1838: ADR 0085 (lines ~221, ~399) says the converter writes four technical flags; it now writes five (brainvision_dropped_bytes). The code comment already says five. Append a dated amendment note to ADR 0085 saying so? | Append an amendment note (Recommended) / Supersede ADR 0085 with a new ADR / Leave the ADR, close #1838 | none | 2026-12-04 | answered | Yes: dated amendment note to ADR 0085 (owner 2026-12-02) |
 | Q5 | B6 | PR #2629: run passwordless-auth-test after the dev deploy instead of polling /health for 45 min? | Trigger after dev deploy (Recommended) / Accept polling / Keep on release PRs | none | 2026-12-03 | closed | Trigger after dev deploy (owner, 2026-12-02T12:48-08:00) |
 
 ## Proposals
@@ -224,10 +224,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D7 | implementer | claude-worker | Sonnet xhigh | D7 | 2026-12-02 15:05 | done |
 | impl-D9c | implementer | claude-worker | Sonnet xhigh | D9c | 2026-12-02 15:05 | done |
 | impl-D10 | implementer | claude-worker | Opus xhigh | D10 | 2026-12-02 15:22 | running |
-| rev-D7 | reviewer | - | Sonnet | D7 | 2026-12-02 15:35 | running |
-| rev-C5 | reviewer | - | Sonnet | C5 | 2026-12-02 15:37 | running |
+| rev-D7 | reviewer | - | Sonnet | D7 | 2026-12-02 15:35 | done |
+| rev-C5 | reviewer | - | Sonnet | C5 | 2026-12-02 15:37 | done |
 | impl-D11 | implementer | claude-worker | Sonnet xhigh | D11 | 2026-12-02 15:38 | running |
 | impl-B13 | implementer | claude-worker | Opus xhigh | B13 | 2026-12-02 15:38 | running |
-| rev-D9c | reviewer | - | Sonnet | D9c | 2026-12-02 15:50 | running |
-| adv-D7 | advisor | - | Opus | D7 | 2026-12-02 15:55 | running |
+| rev-D9c | reviewer | - | Sonnet | D9c | 2026-12-02 15:50 | done |
+| adv-D7 | advisor | - | Opus | D7 | 2026-12-02 15:55 | done |
 | impl-D18 | implementer | claude-worker | Sonnet xhigh | D18 | 2026-12-02 15:56 | running |
