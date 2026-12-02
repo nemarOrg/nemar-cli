@@ -363,3 +363,17 @@ _add("D24", id="D24b", kind="held", title="Manifest sweep heals by dispatch", is
 _upd("E9", depends=["D22"])
 S[:] = [s for s in S if s["id"] != "H6"]  # #1712 released as D9c
 _upd("D4", depends=["D2"])  # shared/openapi.json regeneration
+
+# ---------------- Owner answers, 2026-12-02 (Q1 to Q3) ----------------
+_upd("A6", kind="pr", tier="worker", timebox="M, 4 h; escalate at 8 h",
+     scope=["the files PR #2210 already changes, and their tests", "its ADR file and .context/decisions/README.md (renumbering only)"],
+     tests=["test/adr-index.unit.test.ts"],
+     design="Owner's PR, branch feature/review-owner-admin-policy in this repository (no fork). Merge origin/dev into it (no rebase, no force-push) and resolve the conflicts. "
+            "If ADR 0127 is taken on dev, renumber this PR's ADR to the next free number, update every reference and the index, and fix the supersession note it adds to ADR 0107. "
+            "Behavior is not changed: the two review rounds stand; the manager runs one delta review of the merge and renumbering only. Append a 'Refresh' section to the PR body; do not rewrite it.")
+_upd("D9b", kind="fix", tier="worker-hard", timebox="M, 4 h; escalate at 8 h", depends=["D9c"],
+     scope=["backend/src/middleware/rateLimit.ts", "its tests"],
+     design="Owner decision Q1 2026-12-02 (Q2 on the board): forwarded RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, link-local (169.254/16, fe80::/10) and ULA fc00::/7 addresses are unattributed in every environment, like loopback today. TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32) stay public. One test per range boundary, inside and just outside.")
+_upd("D10", kind="fix", tier="worker", timebox="S, 2 h; escalate at 4 h",
+     scope=["backend/src/routes/admin/exemplar.ts", "one new D1 migration", "scripts/exemplar-fleet.json if it carries the source", "their tests"],
+     design="Owner decision Q3 2026-12-02: exemplar rows are written with source 'nemar'; datasetSourceSchema and the facet vocabulary are not changed. One migration sets source = 'nemar' WHERE source = 'nemar-exemplar', numbered above the highest on origin/dev and rechecked before the final push. Check with `bun run migrations:d1-check`.")

@@ -65,7 +65,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | - | todo | - | - |  | - | 1h | - |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | todo | - | - |  | - | 1d | - |
 | A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | todo | A4 | - |  | - | 2h | - |
-| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | owner | - | - |  | - | - | Q1 |
+| A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | todo | - | - |  | - | 4h | - |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | todo | B1 | - |  | - | 2h | - |
@@ -98,9 +98,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | todo | D4 | - |  | - | 2h | - |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | todo | - | - |  | - | 2h | - |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | todo | - | - |  | - | 4h | - |
-| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker | - | - | owner | - | - |  | - | - | Q2 |
+| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | todo | D9 | - |  | - | 2h | - |
-| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | outline | D3 | - |  | - | - | - |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | todo | D3 | - |  | - | 2h | - |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | todo | C7 | - |  | - | 2h | - |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -150,9 +150,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | open |  |
-| Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | open |  |
-| Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | open |  |
+| Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | closed | Manager refreshes #2210, delta review, merges (owner, 2026-12-02T11:04-08:00) |
+| Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | closed | Unattributed everywhere (owner, 2026-12-02T11:04-08:00) |
+| Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | closed | Write source 'nemar' (owner, 2026-12-02T11:04-08:00) |
 
 ## Proposals
 

@@ -10,6 +10,10 @@ The manager reads the newest rows through `status`, never the whole file.
 
 | Time | Decision | By | Reason |
 |---|---|---|---|
+| 2026-12-02T11:04-08:00 | Q1: Manager refreshes #2210, delta review, merges | owner |  |
+| 2026-12-02T11:04-08:00 | Q2: Unattributed everywhere | owner |  |
+| 2026-12-02T11:04-08:00 | Q3: Write source 'nemar' | owner |  |
+| 2026-12-02T11:04-08:00 | Plan pack approved with defaults (3 worker slots, 40 agents/day, 6 advisor consults); scope all triage quick wins; merge authority step PRs plus #2173/#2231 into dev; closing verified issues with receipts | owner |  |
 
 ## Log
 
