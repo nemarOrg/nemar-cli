@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|
 | Agents today | 200 | 132 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 6 | 5 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 12 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -116,7 +116,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | review | D22 | 2654 | r1 | 2026-12-02T15:34-08:00 | 2h | fix round r1 (escape reason, null summary corrupt, old-backend CLI test, fix block only when actionable) |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
-| D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | claude-worker | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
+| D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | claude-worker | active | E1 | - |  | 2026-12-02T15:34-08:00 | 2h | implementer running |
@@ -128,13 +128,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b5f87185 (suggestions only); merge on green |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
-| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | outline | - | - |  | - | - | - |
-| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker | - | - | outline | - | - |  | - | - | - |
+| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
+| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | todo | - | - |  | - | 4h | card written at CP2 |
+| F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
+| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
+| F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | todo | - | - |  | - | 4h | card written at CP2 |
+| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | todo | - | - |  | - | 4h | card written at CP2 |
+| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | todo | F2 | - |  | - | 4h | card written at CP2 |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
