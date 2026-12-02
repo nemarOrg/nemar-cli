@@ -325,10 +325,16 @@ gate() {
   mkdir -p "$work/.nemar" || return 1
   cp "$RUN/$ID.$ver.json" "$work/.nemar/validation.json" || return 1
   cp -R "$ANNEX_DIR/." "$work/lists" || return 1
+  # The subshell is a plain command, never the operand of if, ! or ||: bash switches errexit off
+  # inside it there, and a failed step would go unnoticed. The caller must not call gate in such a
+  # context either, and the report is checked below because an unnoticed failure leaves it empty.
   ( cd "$work" || exit 1
     set -euo pipefail
     export ANNEX_DIR="$work/lists"
-    classify_annex_errors ) || return 1
+    classify_annex_errors )
+  local rc=$?
+  [ "$rc" = 0 ] || return 1
+  jq -e 'type == "array"' "$work/lists/errors-classified.json" >/dev/null 2>&1 || return 1
   jq -r '.[] | select(.annexClass != "skipped") | "\(.code)\t\(.subCode // "-")\t\(.location // "-")"' "$work/lists/errors-classified.json" | sort > "$2"
 }
 
@@ -340,7 +346,18 @@ for target in ${TARGETS[@]+"${TARGETS[@]}"}; do
   # The annex pointer lists, built by the central workflow's own step (collect_annex_pointers).
   status="compared"
   note="-"
-  if ! mkdir -p "$ANNEX_DIR" || ! ( cd "$dir" || exit 1; export ANNEX_DIR; collect_annex_pointers ) > "$RUN/$ID.annex.log" 2>&1; then
+  # The step runs as a plain command in a subshell and its status is read afterwards: as the
+  # operand of ! or if, errexit would be off inside it and a failed git ls-tree would leave the
+  # unreadable-content list empty, with the row still reading "compared".
+  rc=0
+  mkdir -p "$ANNEX_DIR" || rc=1
+  if [ "$rc" = 0 ]; then
+    ( cd "$dir" || exit 1
+      export ANNEX_DIR
+      collect_annex_pointers ) > "$RUN/$ID.annex.log" 2>&1
+    rc=$?
+  fi
+  if [ "$rc" != 0 ]; then
     status="not_compared"
     note="could not list the annex pointers: $(failure_note "$RUN/$ID.annex.log")"
   fi
@@ -364,7 +381,12 @@ for target in ${TARGETS[@]+"${TARGETS[@]}"}; do
   g_new="-"
   changed="-"
   if [ "$status" = "compared" ]; then
-    if gate "$OLD" "$RUN/$ID.$OLD.gating" && gate "$NEW" "$RUN/$ID.$NEW.gating"; then
+    # Each gate call is a plain command, for the reason given at gate.
+    gate "$OLD" "$RUN/$ID.$OLD.gating"
+    gate_old_rc=$?
+    gate "$NEW" "$RUN/$ID.$NEW.gating"
+    gate_new_rc=$?
+    if [ "$gate_old_rc" = 0 ] && [ "$gate_new_rc" = 0 ]; then
       g_old=$(wc -l < "$RUN/$ID.$OLD.gating" | tr -d ' ')
       g_new=$(wc -l < "$RUN/$ID.$NEW.gating" | tr -d ' ')
       if diff -q "$RUN/$ID.$OLD.gating" "$RUN/$ID.$NEW.gating" >/dev/null 2>&1; then
