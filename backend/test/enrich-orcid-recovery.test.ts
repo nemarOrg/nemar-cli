@@ -46,6 +46,14 @@ describe("recoverAuthorsFromCorruptJson (#530)", () => {
     });
   });
 
+  test("a doubled { inside authors is looked through", () => {
+    const content = `{"authors": {{"A": {"orcid": "0000-0001-0000-0001"}, "B": {"orcid": "0000-0002-0000-0002"}}}}`;
+    expect(recoverAuthorsFromCorruptJson(content)).toEqual({
+      A: { orcid: "0000-0001-0000-0001" },
+      B: { orcid: "0000-0002-0000-0002" },
+    });
+  });
+
   test("several authors, one without an ORCID, and braces and quotes inside strings", () => {
     const content = `{"version": "2.0", "authors": {
       "A One": {"affiliations": [{"name": "Lab {B}"}], "orcid": "0000-0001-0000-000X"},

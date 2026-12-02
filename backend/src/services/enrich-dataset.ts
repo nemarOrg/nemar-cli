@@ -253,14 +253,15 @@ function decodeJsonString(literal: string): string {
  *  inside of strings, so nested `affiliations` and braces inside a value
  *  cannot hide an author's name. Names and values are decoded as JSON
  *  strings (`"Jos\u00e9"` is `José`). An object is an author only when it is
- *  a direct child of the top-level `authors` object, its key is not a
+ *  a direct child of the top-level `authors` object (an unkeyed object
+ *  directly inside `authors`, from a doubled `{`, is looked through), its key is not a
  *  metadata field name, and it holds `orcid`, `affiliation` or
  *  `affiliations`; it is kept with its ORCID when that ORCID is well formed.
  *
  *  Recovery is partial, never a mis-pair: an ORCID is only ever paired with
  *  the author object that directly holds it. When the typo moves the
- *  structure (a stray `}` closes `authors` early, a doubled `{` wraps the
- *  authors), the authors after it are not recovered; they still come back
+ *  structure (a stray `}` closes `authors` early), the authors after it are
+ *  not recovered; they still come back
  *  from dataset_description.json, only without their ORCIDs. An object that
  *  an unclosed `authors` swallows and that itself holds an `orcid` key cannot
  *  be told from an author unless its name is a metadata field name. */
@@ -303,7 +304,10 @@ export function recoverAuthorsFromCorruptJson(content: string): Record<string, {
       const isObject = ch === "{";
       // Top level: every enclosing frame is an unkeyed object (the root, or a doubled root brace).
       const atTopLevel = stack.length > 0 && stack.every((f) => f.isObject && f.key === null);
-      const isAuthors = isObject && key === "authors" && atTopLevel;
+      // An unkeyed object directly inside `authors` (a doubled `{`) is transparent.
+      const isAuthors =
+        isObject &&
+        ((key === "authors" && atTopLevel) || (key === null && parent?.isAuthors === true));
       const isAuthor =
         isObject && key !== null && parent?.isAuthors === true && !METADATA_FIELD_NAMES.has(key);
       stack.push({
