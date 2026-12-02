@@ -246,6 +246,7 @@
     "backend/test/ethics-recommendation.test.ts": 2250,
     "backend/test/exemplar-endpoint.test.ts": 308,
     "backend/test/exemplar-gate.test.ts": 18,
+    "backend/test/exemplar-source-migration.test.ts": 784,
     "backend/test/exemplar-wiring.test.ts": 341,
     "backend/test/facet-filters-route.test.ts": 741,
     "backend/test/facet-table-correspondence.unit.test.ts": 278,
