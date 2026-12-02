@@ -853,6 +853,43 @@ class TestRepoDir(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(report["findings"][0]["tsv_channels"], 6)
 
+    def test_a_non_ascii_recording_is_listed_from_the_tree(self):
+        # `git ls-tree` without -z C-quotes a non-ASCII path ("sub-caf\303\251/..."),
+        # so the sidecar was never found in the tree and the recording went
+        # unchecked (#1809). The name is NFC, which the converter keeps as is.
+        rec_dir = "sub-caf\u00e9/eeg"
+        stem = f"{rec_dir}/sub-caf\u00e9_task-rest_run-01_eeg"
+        os.makedirs(os.path.join(self.repo, rec_dir))
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.org")
+        self.git("config", "user.name", "t")
+        self.git("config", "core.quotepath", "true")
+        with open(os.path.join(self.repo, f"{stem[:-4]}_channels.tsv"), "w", encoding="utf-8") as fh:
+            fh.write(tsv(CHB_LABELS))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "non-ascii recording")
+        commit = self.git("rev-parse", "HEAD")
+        quoted = subprocess.run(
+            ["git", "-C", self.repo, "ls-tree", "-r", "--name-only", commit],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertIn("\\303\\251", quoted)  # the premise: plain ls-tree quotes it
+        entry = {
+            "path": f"{stem}.set", "zarr": f"{stem}.zarr",
+            "groups": [{"name": "eeg_250hz", "n_channels": 4}],
+        }
+        self.site.publish(DATASET, [entry], {}, commit=commit)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = fc.main([
+                "--dataset", DATASET, "--repo-dir", self.repo,
+                "--zarr-base", self.site.zarr_base, "--github-raw-base", "http://127.0.0.1:9",
+            ])
+        report = json.loads(out.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["datasets"][0]["no_channels_tsv"], 0)
+        self.assertEqual(report["findings"][0]["tsv_channels"], 6)
+
     def test_a_source_commit_that_is_not_a_sha_never_reaches_git(self):
         # A hostile index: the "commit" is a git option that would write a
         # file if `git ls-tree` ever parsed it.

@@ -568,11 +568,14 @@ class TsvReader:
         self.cache: dict[str, int | None] = {}
         self.head_files: set[str] | None = None
         if repo_dir:
-            self.head_files = set(
-                subprocess.check_output(
-                    ["git", "-C", repo_dir, "ls-tree", "-r", "--name-only", commit], text=True
-                ).splitlines()
+            # -z: without it git C-quotes a non-ASCII path ("sub-caf\303\251/..."), so
+            # a recording or sidecar with such a name is never found in the tree.
+            raw_tree = subprocess.check_output(
+                ["git", "-C", repo_dir, "ls-tree", "-r", "-z", "--name-only", commit]
             )
+            self.head_files = {
+                name.decode("utf-8") for name in raw_tree.split(b"\0") if name
+            }
 
     def rows(self, recording_path: str) -> tuple[str | None, int | None]:
         if self.repo_dir is not None and self.head_files is not None:
