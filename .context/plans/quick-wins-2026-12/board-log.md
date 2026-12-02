@@ -25,6 +25,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:26-08:00 | Lead: D2 scope adds services/dataset-search.ts and scripts/generate-openapi.ts; strict correct=0 only; the MCP correct parameter folds into D11 (same file as #2606); docs.nemar.org mention is the owner's | lead |  |
 | 2026-12-02T11:38-08:00 | Lead: D20 dropped (#1869 not planned: codes render as findings, factSource unreachable); D24 (#626) moved to held (design and cross-repo choices) | lead |  |
 | 2026-12-02T11:41-08:00 | Lead: #2619 split; #1569 drop held (classification and re-pull seam); #530 recovery fixed in place | lead |  |
+| 2026-12-02T11:48-08:00 | Advisor on #2619 r2: revert of #1569 complete; #530 case recovers; fix doubled-brace-inside-authors regression (D1) and last-duplicate-wins (D2), then merge without a third round | advisor |  |
 
 ## Log
 
@@ -62,3 +63,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T11:42-08:00 | Dispatch pause: no new implementers today (agents today near 80); remaining budget reserved for reviews, fix rounds, advisor and merges |
 | 2026-12-02T11:45-08:00 | Merged #2601 (a18a3a2e, #2143 closed on dev). #2598 integration-dev shard cancelled: one rerun. D8 #308 stays Refs |
 | 2026-12-02T11:45-08:00 | Reviewer for #2620 ran git stash -q on a clean tree (no entry created); reviewer briefs now carry: never git stash, never write outside your scratch |
+| 2026-12-02T11:51-08:00 | Merged #2597 (fef26159; #1876 closed on dev). #2603 unit-pure shard 1 failed in unrelated storing-tick tests (5 s timeout): one rerun |
