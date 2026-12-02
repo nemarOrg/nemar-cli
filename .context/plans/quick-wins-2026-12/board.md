@@ -109,7 +109,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
 | D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | review | D17 | 2650 | r2 | 2026-12-02T15:29-08:00 | 4h | r2 MERGE, no findings; merge on green at 1788d601 |
-| D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | review | D16 | 2655 | r1 | 2026-12-02T15:33-08:00 | 2h | pre-review commit done at 613afa5b (case-insensitive helpers, reindex, webhook; Fixes #1754 #1918); review r1 (Opus medium) |
+| D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | review | D16 | 2655 | r1 | 2026-12-02T15:33-08:00 | 2h | fix round r1 (fallback only for legacy readme.md, source guard, batch-impact line) |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
 | D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | done | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merged 0319bf5b |
@@ -126,7 +126,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
-| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | CI wiring at 0803db2f; review r1 (Opus medium) |
+| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | fix round r1 (actionable drift message, fail not skip in CI without git-annex, cite #2658) |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | outline | - | - |  | - | - | - |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker | - | - | outline | - | - |  | - | - | - |
@@ -250,6 +250,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev2-B13 | reviewer | - | Opus medium | B13 | 2026-12-02 17:30 | done |
 | rev2-D18 | reviewer | - | Opus medium | D18 | 2026-12-02 17:45 | done |
 | rev-D22b | reviewer | - | Opus medium | D22b | 2026-12-02 18:10 | done |
-| rev-D19 | reviewer | - | Opus medium | D19 | 2026-12-02 18:20 | running |
-| rev-E9 | reviewer | - | Opus medium | E9 | 2026-12-02 18:24 | running |
+| rev-D19 | reviewer | - | Opus medium | D19 | 2026-12-02 18:20 | done |
+| rev-E9 | reviewer | - | Opus medium | E9 | 2026-12-02 18:24 | done |
 | impl-C6 | implementer | claude-worker | Opus medium | C6 | 2026-12-02 18:30 | running |
