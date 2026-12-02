@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T12:48-08:00 |
-| Next tick | 2026-12-02T13:08-08:00 |
+| Last tick | 2026-12-02T13:51-08:00 |
+| Next tick | 2026-12-02T14:11-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 100 | 89 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 100 | 92 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 6 | 2 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 6 | 3 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -71,7 +71,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B3 | Bounded timeouts for slow backend tests in unit-pure (#1885) | - | worker | - | - | done | B1 | 2599 | r1 code+tests+comments clean | 2026-12-02 11:50 | 2h | merged; #1885 stays open (sharding remains) |
 | B4 | Workflow tests must not leak temp directories (#1876) | - | worker | - | - | done | - | 2597 | r1 panel: 1 Important + 1 minor fixed (all 3 families), 1 rejected; no r2 (test-only) | 2026-12-02 11:32 | 2h | merged fef26159; #1876 closed |
 | B5 | api-test survives the dev Worker deploy window (#1798) | - | worker | - | - | done | - | 2596 | r1 panel; 1 Important fixed (doc), 2 minor rejected; no r2 (not substantial) | 2026-12-02 11:32 | 2h | merged; #1798 open (option 2 remains) |
-| B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | review | B2 | 2629 | r1 single: 3 low fixed; no r2 | 2026-12-02 12:25 | 4h | merge when CI green on 02abbc81 |
+| B6 | passwordless-auth-test: run on dev PRs and stop exhausting the 5/hour (#1427, #1318) | - | worker-hard | - | - | done | B2 | 2629 | r1 single: 3 low fixed; no r2 | 2026-12-02 12:25 | 4h | merged 37d8ff6d |
 | B7 | Cache git-annex install in CI (#1094) | - | worker | - | - | todo | B6 | - |  | - | 2h | - |
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
@@ -84,13 +84,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | todo | C3 | - |  | - | 4h | - |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | todo | C2 | - |  | - | 2h | - |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | todo | C5 | - |  | - | 2h | - |
-| C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | review | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged dev (openapi regenerated); CI on 1d58d36a |
+| C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
 | C8 | Install docs: executable bit after bun install -g (#1449) | - | worker | - | - | done | - | 2605 | r1 single: ready; 1 nit fixed | 2026-12-02 12:55 | 2h | merged 3b228c5b |
 | C9 | Publication review Phase 2 and 3 leftovers (#1766, #1773) | - | worker | - | - | outline | - | - |  | - | - | - |
 | C10 | Release-review test and type gaps (0.9.7, 0.10.8) (#1056, #1533) | - | worker | - | - | outline | - | - |  | - | - | - |
 | D1 | zarr data route decodes the path once (#2150) | - | worker | - | - | done | - | 2602 | r1 panel: 0 Critical/Important; 3 low fixed; no r2 | 2026-12-02 12:16 | 2h | merged 96dbabee |
 | D2 | Search accepts correct=0 (#2132) | - | worker | - | - | done | - | 2608 | r1 panel: 0 Critical/Important; 2 nits fixed; no r2 | 2026-12-02 13:10 | 2h | merged e6b85e77 |
-| D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | review | - | 2612 | r1 panel: 1 low fixed (Unicode trim set); no r2 | 2026-12-02 13:20 | 2h | merge when CI green on d832798b (migration 0172) |
+| D3 | Trim dataset names at write and in stored rows (#1479) | - | worker | - | - | done | - | 2612 | r1 panel: 1 low fixed (Unicode trim set); no r2 | 2026-12-02 13:20 | 2h | merged 0e219f59 |
 | D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | done | D2 | 2626 | r1 single: clean (self-only, no other route widened) | 2026-12-02 12:25 | 2h | merged d6a63bf6 |
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | review | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merge when CI green on fb3f38e3 |
@@ -112,7 +112,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | todo | D16 | - |  | - | 2h | - |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
-| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | review | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merge when CI green on 6b70a88d (fence dropped) |
+| D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | done | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merged 0319bf5b |
 | D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | todo | D22 | - |  | - | 2h | - |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
@@ -148,7 +148,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | PS1 | Pre-screen CLI, CI and backend issues (29) | - | worker | - | - | done | - | - |  | 2026-12-02 12:16 | 2h | 29 screened: 26 reproduce, 3 partly (#1094 #1052 #1018), 0 fixed |
 | PS2 | Pre-screen backend and script issues (28) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 12:16 | 2h | 28 screened: 25 reproduce, 3 partly (#1436 #1754 #1838), 0 fixed |
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
-| X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02 13:20 | 1d | rewritten card dispatched |
+| X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | review | - | 2631 |  | 2026-12-02 13:20 | 1d | Sonnet review clean; awaiting Opus security review |
+| I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | active | - | - |  | 2026-12-02 13:50 | 4h | lead plan |
 
 ## Questions
 
@@ -188,10 +189,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-B9 | implementer | claude-worker | Sonnet xhigh | B9 | 2026-12-02 12:41 | done |
 | impl-B10 | implementer | claude-worker | Sonnet xhigh | B10 | 2026-12-02 12:41 | done |
 | impl-C2 | implementer | claude-worker | Sonnet xhigh | C2 | 2026-12-02 12:41 | done |
-| impl-C7 | implementer | claude-worker | Sonnet xhigh | C7 | 2026-12-02 12:45 | idle |
+| impl-C7 | implementer | claude-worker | Sonnet xhigh | C7 | 2026-12-02 12:45 | done |
 | impl-C8 | implementer | claude-worker | Sonnet xhigh | C8 | 2026-12-02 12:55 | done |
 | impl-D2 | implementer | claude-worker | Sonnet xhigh | D2 | 2026-12-02 13:10 | done |
-| impl-D3 | implementer | claude-worker | Sonnet xhigh | D3 | 2026-12-02 13:20 | idle |
+| impl-D3 | implementer | claude-worker | Sonnet xhigh | D3 | 2026-12-02 13:20 | done |
 | impl-D5 | implementer | claude-worker | Sonnet xhigh | D5 | 2026-12-02 13:30 | done |
 | impl-D5b | implementer | claude-worker | Sonnet xhigh | D5b | 2026-12-02 13:50 | idle |
 | impl-D8 | implementer | claude-worker | Sonnet xhigh | D8 | 2026-12-02 14:00 | done |
@@ -207,8 +208,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-E5 | implementer | claude-worker | Sonnet xhigh | E5 | 2026-12-02 15:55 | done |
 | impl-E6 | implementer | claude-worker | Sonnet xhigh | E6 | 2026-12-02 16:05 | done |
 | impl-E7 | implementer | claude-worker | Sonnet xhigh | E7 | 2026-12-02 16:20 | done |
-| impl-B6 | implementer | claude-worker | Opus xhigh | B6 | 2026-12-02 12:25 | idle |
+| impl-B6 | implementer | claude-worker | Opus xhigh | B6 | 2026-12-02 12:25 | done |
 | impl-C3 | implementer | claude-worker | Sonnet xhigh | C3 | 2026-12-02 12:25 | idle |
 | impl-D4 | implementer | claude-worker | Sonnet xhigh | D4 | 2026-12-02 12:25 | done |
-| impl-D22 | implementer | claude-worker | Sonnet xhigh | D22 | 2026-12-02 12:25 | idle |
-| impl-X1 | implementer | claude-worker | Opus xhigh | X1 | 2026-12-02 13:20 | running |
+| impl-D22 | implementer | claude-worker | Sonnet xhigh | D22 | 2026-12-02 12:25 | done |
+| impl-X1 | implementer | claude-worker | Opus xhigh | X1 | 2026-12-02 13:20 | idle |

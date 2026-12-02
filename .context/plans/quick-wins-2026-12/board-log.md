@@ -32,6 +32,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:18-08:00 | Owner: fork PRs #2173 and #2231 land through a same-repo branch PR (Bru stays commit author), so CI runs with secrets; the fork PR is closed pointing at it | owner |  |
 | 2026-12-02T13:21-08:00 | Owner 2026-12-02: #2142 fixed by a label-gated trusted run (pull_request_target, safe-to-test label removed on every push, environment approval, SHA pinning) plus fork guards in test.yml; ADR in the same PR; build now | owner |  |
 | 2026-12-02T13:29-08:00 | Owner 2026-12-02 (second decision): #2142 is fixed by fork guards plus an automated maintainer mirror (workflow_dispatch, reviewed SHA, contrib/ branch, same-repo PR); the label-gated pull_request_target design is rejected for main-scope cache poisoning | owner |  |
+| 2026-12-02T13:50-08:00 | Owner: the fork mirror uses a dedicated fine-grained MIRROR_PR_TOKEN in a fork-mirror environment, not the nemarAdmin GH_TOKEN | owner |  |
+| 2026-12-02T13:51-08:00 | Owner 2026-12-02: the manager may drive the fine-grained token setup; complete the Infisical migration (epic #885 phases 2-5) as part of this round | owner |  |
 
 ## Log
 
@@ -76,3 +78,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T12:24-08:00 | Preamble gap: scrub-tier tests need test/scrub/timings.json entries too (found on #2620) |
 | 2026-12-02T12:56-08:00 | Merged 9: #2611 #2613 #2614 #2619 #2620 #2621 #2623 #2625 #2626; closed 9 issues on dev. #2606 conflicts (openapi): sent back |
 | 2026-12-02T12:58-08:00 | Manager error: ran a local git merge inside qw-d22 (worker's worktree) while diagnosing; reset to the pushed head 8c3cd711 at once; nothing pushed |
+| 2026-12-02T13:50-08:00 | Merged #2606 #2612 #2627 #2629; closed #1744 #1479 #633 #1548 #1427 #1318. #2631 security fix round sent; filed #2632 (.deb verification) |
