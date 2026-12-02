@@ -1947,6 +1947,16 @@
           {
             "schema": {
               "type": "string",
+              "description": "Send \"0\" to search the words as typed: no misspelled word is replaced and the response carries no `corrected_query`. Absent or any other value keeps the correction."
+            },
+            "required": false,
+            "description": "Send \"0\" to search the words as typed: no misspelled word is replaced and the response carries no `corrected_query`. Absent or any other value keeps the correction.",
+            "name": "correct",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "description": "Filter by modality: a whole-token, case-insensitive match against the dataset's modality list, so `eeg` does not match `ieeg`. A comma-separated list matches a dataset holding any of its modalities, at most 32 distinct values; more is refused."
             },
             "required": false,
