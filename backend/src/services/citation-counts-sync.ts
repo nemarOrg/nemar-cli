@@ -14,13 +14,17 @@
  *     num_dataset_citations, num_datapaper_citations }, ...] }
  */
 
+import { readResponseTextCapped } from "./capped-body";
+
 const MANIFEST_URL = "https://dashboard.nemar.org/citations/api/index.json";
 const FETCH_TIMEOUT_MS = 30_000;
 const BATCH_SIZE = 10; // D1 bound-parameter batch limit
-/** A manifest body over this many bytes is refused whole (#1573); the live one is tens of KB. */
-export const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+// Same bounds as data-papers-sync (#1573). The live manifest is about 36 KB and
+// lists about 900 datasets, so both caps leave a wide margin.
+/** A manifest body over this many bytes is refused whole. */
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
 /** A manifest listing more datasets than this is refused whole, before any row is validated. */
-export const MAX_MANIFEST_ROWS = 20_000;
+export const MAX_MANIFEST_ROWS = 5000;
 
 export interface CitationCountRow {
   dataset_id: string;
@@ -39,45 +43,6 @@ function isCitationCountRow(value: unknown): value is CitationCountRow {
     typeof r.num_dataset_citations === "number" &&
     typeof r.num_datapaper_citations === "number"
   );
-}
-
-/**
- * Read a response body as text, or say why it is over `maxBytes`. A declared
- * Content-Length over the bound is refused without reading a byte; a body
- * without one is read as a stream and abandoned the moment it passes the bound,
- * so the isolate never holds more than the bound plus one chunk.
- */
-export async function readResponseTextCapped(
-  res: Response,
-  maxBytes: number,
-): Promise<{ text: string } | { tooBig: string }> {
-  const declaredHeader = res.headers.get("content-length");
-  const declared = declaredHeader === null ? Number.NaN : Number(declaredHeader);
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await res.body?.cancel();
-    return { tooBig: `declares ${declared} bytes` };
-  }
-  if (!res.body) return { text: "" };
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      return { tooBig: `streams more than ${maxBytes} bytes` };
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { text: new TextDecoder().decode(bytes) };
 }
 
 /**
