@@ -84,7 +84,7 @@ runs:
               continue
             fi
             copy="$verified_dir/$file"
-            cp -- "$deb" "$copy"
+            cp -P -- "$deb" "$copy"
             actual="$(sha256sum -- "$copy" | cut -d ' ' -f 1)" || actual=""
             if [ -z "$actual" ]; then
               echo "::error::could not hash cached $file; refusing every cached package"
