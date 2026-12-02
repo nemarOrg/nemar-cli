@@ -512,6 +512,7 @@
     "backend/test/rate-limit-internal.test.ts": 279,
     "backend/test/rate-limit-log-pseudonym.test.ts": 14,
     "backend/test/rate-limit-logging.test.ts": 662,
+    "backend/test/rate-limit-persistence-canary.test.ts": 30,
     "backend/test/rate-limit-response-headers.test.ts": 187,
     "backend/test/rate-limit-site-identity.test.ts": 304,
     "backend/test/reclaim-column-budget-migration.test.ts": 590,
