@@ -137,14 +137,26 @@ export function surfaceDifferences(central: FilterSurface, vendored: FilterSurfa
   return problems;
 }
 
-/** The text of a workflow file over HTTP. Throws on any status but 200, because a missing file is not "no drift". */
-export async function fetchWorkflow(url: string): Promise<string> {
-  const response = await fetch(url, {
-    headers: { "User-Agent": "nemar-cli-validation-filter-drift-test" },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (response.status !== 200) {
-    throw new Error(`${url} answered ${response.status}, so the central filter could not be read`);
+/**
+ * The text of a workflow file over HTTP. A network error or a 5xx answer is tried once more after
+ * `retryDelayMs`, because a CDN blip is not a drift. Any other status throws at once, and so does
+ * the second failure, because a file that cannot be read is not "no drift" either.
+ */
+export async function fetchWorkflow(url: string, retryDelayMs = 2_000): Promise<string> {
+  let failure = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    try {
+      const response = await fetch(url, {
+        headers: { "User-Agent": "nemar-cli-validation-filter-drift-test" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (response.status === 200) return await response.text();
+      failure = `answered ${response.status}`;
+      if (response.status < 500) break;
+    } catch (error) {
+      failure = `could not be reached: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
-  return await response.text();
+  throw new Error(`${url} ${failure}, so the central filter could not be read`);
 }
