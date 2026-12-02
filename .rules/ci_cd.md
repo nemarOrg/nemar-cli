@@ -71,7 +71,7 @@ there instead of as two opaque "Bad credentials (HTTP 401)" test failures.
 
 A fork pull request gets no repository secrets, so every secret-dependent job of `test.yml` prints one notice and succeeds there (ADR 0149).
 Any new job that reads a secret takes the same `FORK_PR` guard and notice; `test/fork-pr-mirror.unit.test.ts` fails a job that does not.
-To run the live tiers, review the fork's head commit, then run the "Mirror fork pull request" workflow with the pull request number and that commit's full SHA;
+To run the live tiers, review the fork's head commit (including `.github/` and the package scripts: the mirror's push runs that commit's own push workflows), then run the "Mirror fork pull request" workflow with the pull request number and that commit's full SHA;
 it opens a same-repository mirror where the tiers run with secrets.
 Never add a `pull_request_target` workflow that runs pull request code: it would run in the default branch's cache scope.
 

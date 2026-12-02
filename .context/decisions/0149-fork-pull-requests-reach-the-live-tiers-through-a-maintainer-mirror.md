@@ -28,18 +28,21 @@ A rerun for a newer reviewed SHA opens a new mirror and comments on and closes t
 The commits keep the contributor as author, so a squash merge records them as co-author.
 
 The workflow never runs code from the pull request: it has no checkout and no working tree, and runs only git, gh and jq with the commands written in it.
-It authenticates with `GH_TOKEN` (the nemarAdmin personal access token with `repo` and `workflow` scopes), because a push or pull request made with the default `GITHUB_TOKEN` starts no workflow, and a commit that touches `.github/workflows/` cannot be pushed without the `workflow` scope.
+It authenticates with `MIRROR_PR_TOKEN`, a secret of the `fork-mirror` environment, which is limited to `main`: a fine-grained personal access token or GitHub App token for nemarOrg/nemar-cli only, with Contents, Pull requests and Workflows read/write (owner decision, 2026-12-02). A push or pull request made with the default `GITHUB_TOKEN` starts no workflow, and a commit that touches `.github/workflows/` needs the Workflows permission. The job's own `GITHUB_TOKEN` has no permissions, the job runs only from the default branch, and an empty secret fails the run with a message naming the owner step.
 
 ## Consequences
 
 - A fork pull request can be green on every job it can run; its live tiers are reported on the mirror.
 - Remaining risk: a maintainer who mirrors without reviewing runs the contributor's code with the same secrets as any same-repository pull request. The review is the gate; the SHA input makes it a review of one named commit.
-- Operating steps: review the fork's head commit; run Actions, "Mirror fork pull request", with the pull request number and the full SHA of the reviewed commit; review and merge the mirror like any pull request; close the original with a link to the mirror. A new push to the fork needs a new review and a new run.
+- Pushing `contrib/pr-N-*` also runs that commit's own push workflows, such as `npm-publish.yml`, which holds `id-token: write`. So the maintainer's review must cover `.github/` and the package scripts as well as the code.
+- Operating steps: review the fork's head commit, including `.github/` and the package scripts; run Actions, "Mirror fork pull request", with the pull request number and the full SHA of the reviewed commit; review and merge the mirror like any pull request; close the original with a link to the mirror. A new push to the fork needs a new review and a new run.
+- `npm-publish.yml` asks again for a `contrib/*` branch's pull request for up to 60 s, because the mirror's branch is pushed a few seconds before its pull request opens.
+- One-time owner steps: create the token, create the `fork-mirror` environment limited to `main`, and store the token there as `MIRROR_PR_TOKEN`.
 - `test/fork-pr-mirror.unit.test.ts` pins the guards, the notice and the mirror's shape; `test/fork-pr-mirror-script.test.ts` runs the mirror script against a local repository and a stand-in `gh`.
 
 ## Alternatives considered
 
-- **A label-gated trusted run on `pull_request_target`:** a maintainer's `safe-to-test` label would run the live tiers on the reviewed commit with secrets and post commit statuses. Rejected: a `pull_request_target` run executes in the default branch's cache scope, and contributor code there (with sudo on the runner) could write that scope's Actions cache. `e2e-upload` on main installs the cached git-annex `.deb` packages as root before it holds the nemarAdmin token and the AWS keys, so a reviewed but malicious change could reach far more than the dev-plane test keys. A same-repository pull request has its own cache scope.
+- **A label-gated trusted run on `pull_request_target`:** a maintainer's `safe-to-test` label would run the live tiers on the reviewed commit with secrets and post commit statuses. Rejected: a `pull_request_target` run shares the default branch's Actions cache scope, so contributor code could poison caches that trusted jobs restore, which reaches well beyond the dev-plane test keys. A same-repository pull request has its own cache scope.
 - **Skip only:** the fork pull request goes green but its live tiers never run, and the maintainer still copies the branch by hand.
 - **Give contributors the dev-plane test keys:** spreads keys to a plane that holds real user emails.
 
