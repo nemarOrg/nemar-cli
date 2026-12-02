@@ -23,7 +23,7 @@ import Conf from "conf";
 import { z } from "zod";
 import type { GapFieldsStayOptional } from "../../shared/contract/profile-gaps.js";
 import { accountKindSchema } from "../../shared/contract/user.js";
-import { dlog, markReportedExit } from "./debug-log.js";
+import { dlog } from "./debug-log.js";
 
 export const DEFAULT_API_URL = "https://api.nemar.org";
 
@@ -311,6 +311,11 @@ function migrateConfigPath(targetDir: string): void {
  * hand edit). The message names the file and the recovery; the file itself is
  * never touched, because it may hold the only copy of the user's account
  * entries (#2143).
+ *
+ * This is a user-state problem with its own instructions, not a defect to file, so the
+ * top-level handler (src/index.ts) marks the exit as reported when it escapes. The library
+ * does not: callers that swallow the error (the --debug environment report) must not hide
+ * the bug-report hint of an unrelated failure.
  */
 export class ConfigCorruptError extends Error {
   readonly path: string;
@@ -319,7 +324,7 @@ export class ConfigCorruptError extends Error {
     super(
       [
         `The NEMAR config file is not valid JSON: ${path}`,
-        `The file was left as it is. Move it aside (for example "mv ${path} ${path}.bak") and run "nemar auth login" again; the moved file keeps your old account entries.`,
+        `The file was left as it is. Move it aside (for example mv "${path}" "${path}.bak") and run "nemar auth login" again; the moved file keeps your old account entries.`,
       ].join("\n"),
       { cause },
     );
@@ -372,9 +377,6 @@ function getStore(): Conf<StoreSchema> {
     });
   } catch (err) {
     if (err instanceof SyntaxError) {
-      // A user-state problem with its own instructions, not a defect to file: skip the
-      // bug-report nudge the exit hook would print.
-      markReportedExit();
       throw new ConfigCorruptError(join(dir, "config.json"), err);
     }
     throw err;
