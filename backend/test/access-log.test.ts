@@ -21,10 +21,9 @@ import { logged } from "./helpers/logs";
 
 const JOB = `job_${"a1".repeat(12)}`;
 const TOKEN = "0123456789abcdef".repeat(4);
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 describe("redactSecretPaths", () => {
-  test("keeps the job id and replaces the token, in an incoming and an outgoing line", () => {
+  test("keeps the job id and replaces the token, whether or not a status and a time follow the path", () => {
     expect(redactSecretPaths(`<-- POST /webhooks/tapis/${JOB}/${TOKEN}`)).toBe(
       `<-- POST /webhooks/tapis/${JOB}/[redacted]`,
     );
@@ -81,7 +80,7 @@ describe("the maintenance refusal line", () => {
       (mode === undefined ? {} : { MAINTENANCE_MODE: mode }) as unknown as Bindings,
     );
 
-  test("an ordinary request writes no log line at all", async () => {
+  test("the maintenance middleware prints nothing for a request it passes through", async () => {
     const a = app();
     const lines = await logged(async () => {
       expect((await call(a, `/webhooks/tapis/${JOB}/${TOKEN}`, "POST")).status).toBe(200);
@@ -102,21 +101,30 @@ describe("the maintenance refusal line", () => {
   });
 });
 
-describe("the entry point mounts no per-request logger (#2634)", () => {
-  const source = readFileSync(join(import.meta.dir, "../src/index.ts"), "utf8");
-  const accessLogSource = readFileSync(
-    join(import.meta.dir, "../src/middleware/access-log.ts"),
-    "utf8",
-  );
+describe("the Worker mounts no per-request logger (#2634)", () => {
+  const backend = join(import.meta.dir, "..");
+  /** Every TypeScript source of the Worker and of the route helpers the suites mount from. */
+  const sources = [
+    ...new Bun.Glob("src/**/*.{ts,tsx}").scanSync({ cwd: backend }),
+    ...new Bun.Glob("test/helpers/**/*.{ts,tsx}").scanSync({ cwd: backend }),
+  ].sort();
 
-  test("`index.ts` imports neither `hono/logger` nor `accessLogger`, and calls no `logger(`", () => {
-    expect(source).not.toMatch(/from "hono\/logger"/);
-    expect(source).not.toContain("accessLogger");
-    expect(source).not.toMatch(/(^|[^A-Za-z])logger\(/m);
+  test("the scan sees the entry point and the access-log module, so an empty result is a real one", () => {
+    expect(sources).toContain("src/index.ts");
+    expect(sources).toContain("src/middleware/access-log.ts");
+    expect(sources.some((f) => f.startsWith("test/helpers/"))).toBe(true);
   });
 
-  test("`access-log.ts` no longer exports a logger or imports `hono/logger`", () => {
-    expect(accessLogSource).not.toMatch(/from "hono\/logger"/);
-    expect(accessLogSource).not.toMatch(/export function accessLogger/);
+  test("no source imports `hono/logger` or names `accessLogger`", () => {
+    const offenders = sources.filter((file) => {
+      const text = readFileSync(join(backend, file), "utf8");
+      return /from "hono\/logger"/.test(text) || /\baccessLogger\b/.test(text);
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  test("`index.ts` calls no `logger(`", () => {
+    const source = readFileSync(join(backend, "src/index.ts"), "utf8");
+    expect(source).not.toMatch(/(^|[^A-Za-z])logger\(/m);
   });
 });
