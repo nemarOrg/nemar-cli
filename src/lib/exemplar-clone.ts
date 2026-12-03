@@ -20,7 +20,7 @@
  * through the exemplar exception.
  */
 
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -31,6 +31,7 @@ import { ApiError } from "./api/errors.js";
 import { approvePublication, requestPublication } from "./api/publish.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
+import { ANNEX_CLONE_DESCRIPTION } from "./git-annex/init.js";
 import { runCommand } from "./git-annex/run-command.js";
 import {
   type S3Credentials,
@@ -252,6 +253,57 @@ export async function verifyResumedDevRemote(
   if (safe.exitCode !== 0) {
     throw new Error(`git annex verifyremote ${name} --safe failed: ${safe.stderr.trim()}`);
   }
+}
+
+/**
+ * Part of Step 6 of prepare (#955): when the exemplar's repository already has a git-annex branch
+ * (an earlier attempt pushed it), this clone's own git-annex branch, which is the SOURCE's whole
+ * history, is dropped, so that the fold-in that follows builds it from the exemplar's alone. The
+ * earlier attempt's first push pruned the source's history (`git annex forget`) and relabeled any
+ * default-form description in it; merging that history in again would put those descriptions back
+ * into what this push sends, and the push refuses them ("unpublished machine-specific
+ * description"). Measured with git-annex 10.20251029, which records a default description for a
+ * local source repository the clone reads. The exemplar's branch already records everything of the
+ * source an exemplar needs: the inherited production remote (renamed, for a mirror fixture) and the
+ * dev remote. This clone's own uuid is described again afterwards. Returns whether it adopted.
+ */
+export async function adoptEarlierAnnexBranch(datasetPath: string): Promise<boolean> {
+  const cwd = datasetPath;
+  const listed = await runCommand(
+    ["git", "ls-remote", "--exit-code", "origin", "refs/heads/git-annex"],
+    { cwd },
+  );
+  // 2: origin answered and has no git-annex branch, a first attempt.
+  if (listed.exitCode === 2) return false;
+  if (listed.exitCode !== 0) {
+    throw new Error(
+      `Could not ask the exemplar's repository for its git-annex branch (${listed.stderr.trim()}); nothing was configured or pushed.`,
+    );
+  }
+  // origin is a git repository, not a place for annexed content (configureS3Remote sets the same):
+  // git-annex is kept from probing it, and from initializing it when it is a local path.
+  await runCommand(["git", "config", "remote.origin.annex-ignore", "true"], { cwd });
+  const dropped = await runCommand(["git", "update-ref", "-d", "refs/heads/git-annex"], { cwd });
+  if (dropped.exitCode !== 0) {
+    throw new Error(
+      `Could not drop the source's git-annex branch (${dropped.stderr.trim()}); nothing was configured or pushed.`,
+    );
+  }
+  // git-annex's index of the dropped branch; it is rebuilt from the adopted one.
+  rmSync(join(datasetPath, ".git", "annex", "index"), { force: true });
+  const fetched = await runCommand(["git", "fetch", "origin", "git-annex"], { cwd });
+  const merged =
+    fetched.exitCode === 0 ? await runCommand(["git", "annex", "merge"], { cwd }) : fetched;
+  const described =
+    merged.exitCode === 0
+      ? await runCommand(["git", "annex", "describe", "here", ANNEX_CLONE_DESCRIPTION], { cwd })
+      : merged;
+  if (described.exitCode !== 0) {
+    throw new Error(
+      `Could not adopt the exemplar's git-annex branch (${described.stderr.trim()}); nothing was configured or pushed.`,
+    );
+  }
+  return true;
 }
 
 /** The remote a re-pull reads, which a mirror fixture's dev-bucket remote is named. */
@@ -899,6 +951,7 @@ export async function prepareExemplar(
         );
       },
       foldInEarlierAttempt: async (name) => {
+        await adoptEarlierAnnexBranch(datasetPath);
         const origin = await fetchOriginAnnexBranch(datasetPath);
         if (origin.state === "failed") {
           // Without it, the remote below would be initialized under a new uuid beside the one
