@@ -41,18 +41,25 @@
  *    that is missing, unreadable, or names another recipe ends the stamp `failed`; the job is untouched. A
  *    record that names another input than the stamp claimed ends the stamp `failed` with `tuple_mismatch`, which
  *    holds the claimed tuple (a stamp that says what ran never says "read zarr" of a run that read another input).
+ *  - NOTHING TO PROCESS IS AN OUTCOME (#2065; ADR 0118, amendment of 2026-12-02). A failed job whose launcher
+ *    said `runtime_error` / `entry_failed` and whose trusted `result.json` names an entry exit the recipe
+ *    declares terminal (`terminalEntryExits`) ends its stamp `failed` with `nothing_to_process`: that tuple is
+ *    not a candidate again (as a succeeded one is not), and the word never counts toward the cooldown or the
+ *    cap, charged or not. A recipe-version bump is a new tuple and reopens it.
  *  - NOTHING HERE TOUCHES GITHUB OR MAIL. A run reaches D1, the compute buckets and Tapis, all through
  *    the gateway's own services.
  */
 
 import {
   type ComputeRecipe,
+  NOTHING_TO_PROCESS_WORD,
   type RecipeExecutor,
   type RecipeInput,
   type RecipeRecord,
   type ZarrCommitAttestation,
   defaultInput,
   findRecipe,
+  isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
@@ -210,12 +217,14 @@ const NON_DATASET_FAILURE_SQL = NON_DATASET_FAILURE_WORDS.map((w) => `'${w}'`).j
 
 /**
  * A failed stamp counts (cooldown and cap) when its word is the dataset's, or when its linked job failed
- * after being charged. `x` is the stamp alias; the job is read by the stamp's `job_id`.
+ * after being charged; a `nothing_to_process` stamp never counts, charged or not (it is an outcome, which
+ * {@link candidatesSql} treats like a success). `x` is the stamp alias; the job is read by the stamp's `job_id`.
  */
-const COUNTS_AS_FAILURE_SQL = (x: string): string =>
-  `(${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
-    OR EXISTS (SELECT 1 FROM compute_jobs cj
-                WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))`;
+export const COUNTS_AS_FAILURE_SQL = (x: string): string =>
+  `(${x}.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
+    AND (${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
+      OR EXISTS (SELECT 1 FROM compute_jobs cj
+                  WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))`;
 
 /** Stamps one sync examines at most. */
 export const SYNC_STAMPS_PER_CALL = 50;
@@ -1314,16 +1323,32 @@ interface JobEnd {
   id: string;
   state: string;
   failure_code: string | null;
+  failure_detail: string | null;
+  /** Written only from a trusted `result.json` (migration 0175). */
+  entry_exit_code: number | null;
 }
 
 const TOUCH_STAMP_SQL = `UPDATE compute_pipeline_stamps SET updated_at = datetime('now')
  WHERE id = ?1 AND state = 'dispatched'`;
 
-const JOB_END_SQL = "SELECT id, state, failure_code FROM compute_jobs WHERE id = ?1";
+const JOB_END_SQL =
+  "SELECT id, state, failure_code, failure_detail, entry_exit_code FROM compute_jobs WHERE id = ?1";
 
-/** A job's failure word, or `job_failed`; the shape is checked because the stamp's column is. */
-function failureWord(job: JobEnd): string {
+/**
+ * A job's failure word, or `job_failed`; the shape is checked because the stamp's column is. A failed job whose
+ * entry exited with one of the stamp's recipe's terminal exits is `nothing_to_process` (#2065); a recipe the
+ * registry no longer names has no terminal exits.
+ */
+function failureWord(job: JobEnd, recipeName: string): string {
   if (job.state === "cancelled") return "job_cancelled";
+  const recipe = findRecipe(recipeName);
+  if (
+    job.state === "failed" &&
+    recipe !== null &&
+    isNothingToProcess(recipe, job.failure_code, job.failure_detail, job.entry_exit_code)
+  ) {
+    return NOTHING_TO_PROCESS_WORD;
+  }
   return job.failure_code !== null && /^[a-z0-9_]{1,64}$/.test(job.failure_code)
     ? job.failure_code
     : "job_failed";
@@ -1452,7 +1477,7 @@ export async function syncPipelineStamps(
         continue;
       }
       if (job.state === "failed" || job.state === "cancelled") {
-        await finishStamp(db, stamp.id, "failed", failureWord(job));
+        await finishStamp(db, stamp.id, "failed", failureWord(job, stamp.recipe));
         result.failed++;
         continue;
       }
@@ -1630,7 +1655,8 @@ export interface Candidate {
 
 /**
  * The candidate statement, over a predicate (`eligible`): the eligible datasets whose newest version has no live
- * or succeeded stamp for the tuple and whose failures are inside the cooldown and the cap. `?1` the cursor,
+ * or succeeded stamp for the tuple, no `nothing_to_process` stamp for it (#2065), and whose failures are inside
+ * the cooldown and the cap. `?1` the cursor,
  * `?2` recipe, `?3` recipe version, `?4` engine, `?5` page size, `?6` the cooldown, `?7` the cap, `?8` the
  * input (a dataset a Zarr run has stamped is still a candidate of the BIDS run, and the other way round).
  * Built twice at module load, once per predicate, and never at call time: a call picks one with
@@ -1647,6 +1673,12 @@ const candidatesSql = (eligible: string): string => `SELECT ${PIPELINE_ROW_COLUM
                  WHERE s.dataset_id = d.dataset_id AND s.recipe = ?2 AND s.recipe_version = ?3
                    AND s.engine = ?4 AND s.input = ?8 AND s.state IN ('dispatched', 'succeeded')
                    AND s.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("s")})`)})
+              AND NOT EXISTS (
+                SELECT 1 FROM compute_pipeline_stamps n
+                 WHERE n.dataset_id = d.dataset_id AND n.recipe = ?2 AND n.recipe_version = ?3
+                   AND n.engine = ?4 AND n.input = ?8 AND n.state = 'failed'
+                   AND n.refusal_code = '${NOTHING_TO_PROCESS_WORD}'
+                   AND n.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("n")})`)})
               AND NOT EXISTS (
                 SELECT 1 FROM compute_pipeline_stamps f
                  WHERE f.dataset_id = d.dataset_id AND f.recipe = ?2 AND f.recipe_version = ?3

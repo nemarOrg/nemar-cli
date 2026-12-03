@@ -375,6 +375,8 @@ export interface LauncherPlan {
   bundleDigest?: string | null;
   imageDigest?: string;
   exitNumber?: number;
+  /** The entry's own exit code the launcher records (default 0 with no failure code, else 1). */
+  entryExitCode?: number | null;
   /** Do not upload this launcher file, or this output. */
   omit?: Array<"result" | "provenance" | "manifest" | "log" | "declared">;
   /** The declared size of an output that differs from the bytes uploaded. */
@@ -430,13 +432,15 @@ export async function playLauncher(
           "time_limit",
           "result_upload_failed",
         ].indexOf(code));
+  const entryExitCode =
+    plan.entryExitCode !== undefined ? plan.entryExitCode : code === null ? 0 : 1;
   const docs = {
     result: {
       job_id: jobId,
       failure_code: code,
       detail: plan.detail ?? null,
       exit_number: exit,
-      entry_exit_code: code === null ? 0 : 1,
+      entry_exit_code: entryExitCode,
     },
     provenance: {
       job_id: jobId,
@@ -447,7 +451,7 @@ export async function playLauncher(
       staging: [],
       timings: { run: 1 },
       slurm_job_id: null,
-      entry_exit_code: code === null ? 0 : 1,
+      entry_exit_code: entryExitCode,
     },
     manifest: { job_id: jobId, files },
   };

@@ -26,6 +26,10 @@
  * none, the comparison then leaving them out, and a checkpoint left empty by that; once it declares them, its
  * plugin names, in order, must be the map's plugin steps and its `CHECKPOINTS` the whole map.
  *
+ * Each recipe's `terminalEntryExits` (#2065; ADR 0118, amendment of 2026-12-02) copies the "nothing to process"
+ * exits of `recipes/nemar_process/cli.py`, which both recipes share: `EXIT_NO_RECORDINGS` and `EXIT_NO_COMPATIBLE`,
+ * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure.
+ *
  * The parsing helpers are pinned on literal text by the first cases below.
  */
 
@@ -161,6 +165,21 @@ function expectedCheckpoints(
   return withoutSteps(map, declaredPlugins !== null || mentionsPlugin ? [] : pluginSteps);
 }
 
+/**
+ * The integer `EXIT_<NAME> = <n>` constants of a Python module, by name, or an empty map: an assignment at the
+ * start of a line, with or without a type annotation and a trailing comment. A commented-out line is not one.
+ */
+function exitConstantsOf(py: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const m of py.matchAll(/^(EXIT_[A-Z0-9_]+)\s*(?::[^=\n]+)?=\s*(\d+)\s*(?:#.*)?$/gm)) {
+    out.set(m[1] as string, Number(m[2]));
+  }
+  return out;
+}
+
+/** The recipes' shared entry module, whose exit codes `terminalEntryExits` copies. */
+const RECIPE_CLI = "recipes/nemar_process/cli.py";
+
 const STEPS: Record<string, string> = {
   "nemar-floor": "recipes/nemar_process/nemar_floor/steps.py",
   "nemar-ica": "recipes/nemar_process/nemar_ica/steps.py",
@@ -231,6 +250,17 @@ describe("the parsing of the nemar-process sources", () => {
     expect(pluginsOf('# PLUGINS = (("x", "1"),)\nSTEP_ORDER = ("a",)\n')).toBeNull();
     // a list is not the declared form: unread here, and refused by the comparison below
     expect(pluginsOf('PLUGINS = [("nemar-quality", "1.0.0-b1")]\n')).toBeNull();
+  });
+
+  test("EXIT_ constants are read with an annotation and a trailing comment, never from a comment", () => {
+    const py =
+      "EXIT_OK = 0\nEXIT_NO_RECORDINGS: int = 3  # none\n# EXIT_NO_COMPATIBLE = 9\nEXIT_NO_COMPATIBLE: Final[int] = 7\nNOT_EXIT = 5\n";
+    expect([...exitConstantsOf(py)]).toEqual([
+      ["EXIT_OK", 0],
+      ["EXIT_NO_RECORDINGS", 3],
+      ["EXIT_NO_COMPATIBLE", 7],
+    ]);
+    expect(exitConstantsOf("x = 1\n").size).toBe(0);
   });
 
   test("withoutSteps leaves the named steps out, and a checkpoint that ends empty", () => {
@@ -312,7 +342,9 @@ describe("the parsing of the nemar-process sources", () => {
 describe("the registry matches the nemar-process sources", () => {
   const DIR = process.env.NEMAR_PROCESS_DIR;
   const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
-  const files = DIR ? [...Object.values(STEPS), "uv.lock"].map((f) => join(DIR, f)) : null;
+  const files = DIR
+    ? [...Object.values(STEPS), "uv.lock", RECIPE_CLI].map((f) => join(DIR, f))
+    : null;
   const present = files?.every((f) => existsSync(f)) ?? false;
 
   test.skipIf(!required && files === null)(
@@ -406,6 +438,28 @@ describe("the registry matches the nemar-process sources", () => {
             mapped.filter((s) => pre.includes(s)),
           );
         }
+      }
+    },
+  );
+  test.skipIf(!required && !present)(
+    "every recipe's terminal entry exits are cli.py's EXIT_NO_RECORDINGS and EXIT_NO_COMPATIBLE, never EXIT_NONE_SUCCEEDED (#2065)",
+    () => {
+      const exits = exitConstantsOf(readFileSync(join(DIR as string, RECIPE_CLI), "utf8"));
+      const noRecordings = exits.get("EXIT_NO_RECORDINGS");
+      const noCompatible = exits.get("EXIT_NO_COMPATIBLE");
+      const noneSucceeded = exits.get("EXIT_NONE_SUCCEEDED");
+      expect([noRecordings, noCompatible, noneSucceeded], "cli.py's exit codes").toEqual([3, 7, 4]);
+      // only the recipes nemar-process's cli.py runs (the STEPS keys); another recipe declares its own
+      const processRecipes = Object.keys(STEPS);
+      expect(processRecipes.length).toBeGreaterThan(0);
+      for (const name of processRecipes) {
+        const recipe = findRecipe(name);
+        if (recipe === null) throw new Error(`${name} is not in the registry`);
+        expect(
+          [...recipe.terminalEntryExits].sort((a, b) => a - b),
+          recipe.name,
+        ).toEqual([noRecordings as number, noCompatible as number].sort((a, b) => a - b));
+        expect(recipe.terminalEntryExits, recipe.name).not.toContain(noneSucceeded as number);
       }
     },
   );

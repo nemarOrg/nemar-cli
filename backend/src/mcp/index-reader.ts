@@ -101,24 +101,57 @@ export type IndexReadResult =
   | { status: "too_large"; detail: string };
 
 /**
+ * The catalog's index.json sizes, as last measured: public S3 `Content-Length`
+ * on 2026-10-07 (issue #1662), plus the real re-key merge of nm000229 measured
+ * the same day for #1660. These are recorded figures, not live ones: re-measure
+ * and update them (and this date) rather than trusting them for long.
+ *
+ * - nm000281: 21,718,823 bytes, the largest index under {@link MAX_INDEX_BYTES}
+ *   (25,165,824 bytes), with about 3.4 MB of headroom left.
+ * - nm000229 (MEG-MASC): 308,246,913 bytes before the #1660 re-key of long
+ *   `trial_type` values, and 34,838,254 bytes after it. Both are over the cap,
+ *   so {@link readZarrIndex} answers `too_large` for nm000229 and the recording
+ *   tools point the caller at the public URL instead. The cap is deliberately
+ *   not raised for it (see {@link MAX_INDEX_BYTES}).
+ */
+export const INDEX_SIZE_SURVEY = {
+  measuredOn: "2026-10-07",
+  largestUnderCap: { datasetId: "nm000281", bytes: 21_718_823 },
+  largestOverall: {
+    datasetId: "nm000229",
+    bytes: 308_246_913,
+    bytesAfterRekey: 34_838_254,
+  },
+} as const;
+
+/**
  * Upper bound on an `index.json` this server will parse inline.
  *
  * The document's size is not bounded by anything this code controls: it grows
- * with a dataset's store count, and store counts in the live catalog run to
- * 25,253 (nm000281, whose index.json is 12,846,915 bytes). Parsing that costs a
- * `JSON.parse` plus a full zod validation, and up to four copies are alive at
- * peak (raw text, parsed document, validated clone, and the projection about to
- * be serialized). The warm path is not free either: the cached projection for
- * nm000281 is 9.9 MB of JSON, and every later call re-parses and re-validates
- * it, so the cache removes the S3 fetch but not the parse.
+ * with a dataset's store count and with the length of its keys (the recorded
+ * figures are {@link INDEX_SIZE_SURVEY}). Parsing costs a `JSON.parse` plus a
+ * full zod validation, and up to four copies are alive at peak (raw text,
+ * parsed document, validated clone, and the projection about to be
+ * serialized). The warm path is not free either: the cached projection is
+ * re-parsed and re-validated on every later call, so the cache removes the S3
+ * fetch but not the parse.
  *
- * 24 MiB clears today's largest with meaningful headroom and still refuses a
- * document twice that size, which is the point: `describe_dataset`'s own tool
- * description already advertises that it never reads index.json because "the
- * largest index in the catalog is 12.8 MB", so the risk was recognized for one
- * tool and left unbounded for the three that do read it.
+ * The survey's largest index under the cap still fits, and its largest index
+ * overall is refused even after the #1660 re-key. That refusal is accepted
+ * rather than fixed by raising the cap: the parse cost grows with the cap, and
+ * the `too_large` answer names the public URL the caller can read directly.
+ * `describe_dataset` never reads index.json at all for the same reason.
  */
 export const MAX_INDEX_BYTES = 24 * 1024 * 1024;
+
+/** The index.json limit as `describe_dataset`'s tool description states it to
+ *  MCP clients, built from {@link MAX_INDEX_BYTES} so the advertised limit and
+ *  the enforced one cannot drift apart. It matches what {@link readZarrIndex}
+ *  answers: status `too_large` with the public URL to read directly. */
+export function indexReadLimitNote(): string {
+  const mib = MAX_INDEX_BYTES / (1024 * 1024);
+  return `tools that read index.json refuse one over ${mib} MiB with status too_large and return its public URL to read directly`;
+}
 
 /** True when a raw parsed JSON value's own `format_version` field is
  *  exactly the number `3` -- checked BEFORE schema selection so a broken

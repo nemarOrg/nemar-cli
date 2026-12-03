@@ -42,8 +42,34 @@ export const COMPUTE_TRUNCATED_HEADER = "X-Nemar-Truncated";
 /** The response header on a replayed submission: its value is `true`. */
 export const COMPUTE_REPLAYED_HEADER = "Idempotent-Replayed";
 
-/** The most bytes `GET /compute/jobs/:id/logs` returns: the FIRST 1 MiB of the log. */
+/**
+ * The most bytes `GET /compute/jobs/:id/logs` returns: the FIRST 1 MiB of the log, or with
+ * {@link COMPUTE_LOG_TAIL_QUERY} at most its last 1 MiB.
+ */
 export const COMPUTE_LOG_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The query parameter that asks the log route for the END of the log: a whole number of bytes from 1 to
+ * {@link COMPUTE_LOG_MAX_BYTES}; anything else is `400 invalid_spec` naming it (#2094). Only a job whose
+ * log was copied to the records can answer its end; a live job's log is still its beginning, and
+ * {@link COMPUTE_LOG_WINDOW_HEADER} says which one was served.
+ */
+export const COMPUTE_LOG_TAIL_QUERY = "tail_bytes";
+
+/**
+ * The response header on every log: `head` when the bytes are the log's beginning, `tail` when they are
+ * its end. With {@link COMPUTE_TRUNCATED_HEADER} it says which side was cut.
+ */
+export const COMPUTE_LOG_WINDOW_HEADER = "X-Nemar-Log-Window";
+
+/** The values of {@link COMPUTE_LOG_WINDOW_HEADER}. */
+export type ComputeLogWindow = "head" | "tail";
+
+/**
+ * The response header on a log whose stored copy was itself cut at its bound when the job ended: its value
+ * is `true`, and the end served is then not the job's last line.
+ */
+export const COMPUTE_LOG_COPY_CUT_HEADER = "X-Nemar-Log-Copy-Cut";
 
 /**
  * How long an upload address lives, and how long a job may wait in `uploading` before it is failed

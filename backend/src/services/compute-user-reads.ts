@@ -44,6 +44,7 @@ import { termsUnpublished } from "./compute-access.js";
 import { accountPools, availableMilli } from "./compute-ledger.js";
 import { getPolicy } from "./compute-policy.js";
 import { computeQueueEstimates } from "./compute-queue-estimates.js";
+import { resultsExpireMs } from "./compute-results.js";
 
 const DAY_MS = 86_400_000;
 
@@ -293,14 +294,24 @@ export interface UserJobColumns {
   cancel_requested_at: string | null;
   /** When NEMAR refused a partner's job (migration 0134): it is being cancelled until the job ends. */
   partner_refused_at: string | null;
+  /** When NEMAR verified the job's results: only a verified finished job has results to keep. */
+  results_verified_at: string | null;
 }
 
 export const USER_JOB_COLUMNS = `id, kind, source, state, app_id, app_version, partition, pool, nodes,
   cores_per_node, memory_mb, gpus, minutes, created_at, started_at, ended_at, charged_milli,
-  failure_code, cancel_requested_at, partner_refused_at`;
+  failure_code, cancel_requested_at, partner_refused_at, results_verified_at`;
 
-/** A job as its person sees it (`ComputeUserJobSchema`). */
-export function userJobView(row: UserJobColumns): ComputeUserJob {
+/**
+ * A job as its person sees it (`ComputeUserJobSchema`). `resultsDays` is the policy's results retention,
+ * read once per request (`resultsRetentionDays`), or null when the policy cannot be read.
+ */
+export function userJobView(row: UserJobColumns, resultsDays: number | null): ComputeUserJob {
+  // The condition `mintResultLinks` needs before it makes a link: a finished job with verified results.
+  const expires =
+    row.state === "finished" && row.results_verified_at !== null
+      ? resultsExpireMs(row.ended_at, resultsDays)
+      : null;
   return {
     id: row.id,
     kind: row.kind,
@@ -327,6 +338,7 @@ export function userJobView(row: UserJobColumns): ComputeUserJob {
     cancel_requested:
       row.cancel_requested_at !== null ||
       (row.partner_refused_at !== null && row.ended_at === null),
+    results_expires_at: expires === null ? null : new Date(expires).toISOString(),
   };
 }
 
@@ -386,6 +398,7 @@ export async function listUserJobs(
   db: D1Database,
   accountId: number,
   q: { state?: ComputeState; limit: number; cursor?: { createdAt: string; id: string } },
+  resultsDays: number | null,
 ): Promise<{ jobs: ComputeUserJob[]; next_after: string | null }> {
   const limit = Math.min(Math.max(1, Math.trunc(q.limit)), COMPUTE_JOBS_PAGE_MAX);
   const binds: unknown[] = [accountId];
@@ -401,7 +414,7 @@ export async function listUserJobs(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    jobs: page.map(userJobView),
+    jobs: page.map((row) => userJobView(row, resultsDays)),
     next_after: rows.length > limit && last !== undefined ? cursorOf(last) : null,
   };
 }

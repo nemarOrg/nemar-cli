@@ -24,7 +24,7 @@ import type { CacheLike } from "../routes/zarr-data.js";
 import { GITHUB_RAW_ORIGIN } from "../services/github/shared.js";
 import { recordMcpToolCall } from "../services/mcp-metrics.js";
 import type { Bindings } from "../types/bindings.js";
-import type { ZarrRoutesLike } from "./index-reader.js";
+import { type ZarrRoutesLike, indexReadLimitNote } from "./index-reader.js";
 import {
   describeDatasetInputSchema4,
   describeDatasetOutputSchema4,
@@ -183,10 +183,7 @@ export function buildMcpServer(deps: BuildMcpServerDeps): McpServer {
     "describe_dataset",
     {
       title: "Describe dataset",
-      description:
-        "Get a dataset's descriptive metadata (name, DOI, license, citation, modalities, " +
-        "tasks, subject count, HED and Zarr status) plus a cost_hint naming the cheapest next " +
-        "tool to call. Never reads index.json -- the largest index in the catalog is 12.8 MB.",
+      description: `Get a dataset's descriptive metadata (name, DOI, license, citation, modalities, tasks, subject count, HED and Zarr status) plus a cost_hint naming the cheapest next tool to call. Never reads index.json; ${indexReadLimitNote()}.`,
       inputSchema: describeDatasetInputSchema4,
       outputSchema: describeDatasetOutputSchema4,
     },

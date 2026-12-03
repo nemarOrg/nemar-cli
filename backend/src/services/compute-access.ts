@@ -60,7 +60,7 @@ import type { AccountKind } from "../../../shared/contract/user.js";
 import { OIDC_COMPUTE_SCOPE_PREFIX } from "../../../shared/oidc.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
-import { ACTIVE_ACCOUNT_STATUSES } from "./account-tier";
+import { ACTIVE_ACCOUNT_STATUSES, isActiveAccountStatus } from "./account-tier";
 import { GRANT_INSERT_SQL } from "./compute-ledger";
 import { type ComputeReleaseStatement, computeReleaseStatements } from "./compute-release";
 import { oidcEndStatements } from "./oidc-cascade";
@@ -288,6 +288,17 @@ export const DECISION_AUDIT_ACTION: Readonly<Record<ComputeAccessDecision, strin
   suspend: "compute_access_suspended",
   revoke: "compute_access_revoked",
 };
+
+/**
+ * THE ONE GOOD-STANDING RULE of a grant, over an account row read back: not deleted, and a status in
+ * `ACTIVE_ACCOUNT_STATUSES` (verified or approved). The grant route's checks and the administrator's
+ * listing (`in_good_standing`) both call it, so the listing cannot call an account fit for a grant the
+ * grant then refuses. {@link GOOD_STANDING} is the same rule as a WHERE term, built from the same list,
+ * for the statements that must say it again inside the batch.
+ */
+export function inGoodStanding(account: { deleted_at: string | null; status: string }): boolean {
+  return account.deleted_at === null && isActiveAccountStatus(account.status);
+}
 
 /** The account's standing, as a WHERE term over `users` with no alias: not deleted, status verified or approved. */
 const GOOD_STANDING = `deleted_at IS NULL AND status IN (${ACTIVE_ACCOUNT_STATUSES.map((s) => `'${s}'`).join(", ")})`;

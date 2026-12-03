@@ -1292,3 +1292,15 @@ That invocation log records the full URL, token included, before any of this cod
 `redactSecretPaths` stays, and it still redacts the path in the maintenance middleware's refusal line and in the rate limiter's logged path, so the token is still absent from every line the Worker itself prints.
 `backend/test/access-log.test.ts` now pins that no per-request logger is mounted, in place of pinning that the Worker's own logger is.
 No switch, no wrangler file and no route changes.
+
+## Amendment, 2026-12-02 (#2065): a recipe's "nothing to process" exit ends a pipeline stamp
+
+Decision 7's trust rule is unchanged: a failed job's code comes from the Worker's own recorded refusal first, then from `result.json` only when it is trusted (this job's id, an exit number that agrees with the one Tapis or the runner reports, and the stored launch specification digest), and `tapisjob.out` is never parsed.
+What is added is one more field taken from that same trusted `result.json`: the entry's own exit code, `entry_exit_code`, which the launcher already writes and the shared schema already requires.
+Both terminal paths (Tapis and runner) store it in `compute_jobs.entry_exit_code` (migration 0175, nullable, -255..255) only when the failure code itself came from the trusted file; an absent, unreadable or untrusted `result.json` stores nothing.
+Each recipe in `shared/compute-recipes.ts` declares its terminal entry exits (`terminalEntryExits`); `nemar-floor` and `nemar-ica`, which share nemar-process `recipes/nemar_process/cli.py`, declare 3 (`EXIT_NO_RECORDINGS`) and 7 (`EXIT_NO_COMPATIBLE`), and `test/compute-recipes-process-drift.unit.test.ts` compares them with that file.
+Exit 4 (`EXIT_NONE_SUCCEEDED`) is not terminal: recordings were tried and none succeeded, which stays a counted failure.
+The pipeline stamp sync ends a stamp with the word `nothing_to_process` (state still `failed`, so no stamp-table migration) only when the job's code is `runtime_error`, its detail `entry_failed`, and its stored exit is in the recipe's set.
+The queue treats such a stamp like a succeeded one for its dataset version, recipe version, engine and input: the tuple is not a candidate again, and the word never counts toward the cooldown or the cap, charged or not; a recipe-version or engine change is a new tuple and reopens it.
+The trust basis is that the entry of a pipeline job is NEMAR's own digest-pinned recipe image, the same trust NEMAR already places in the recipe record that rewrites a succeeded stamp; tenant jobs have no stamp, so for them the number is stored and nothing else changes.
+The charge of the attempt that ran is unchanged (it ran, and no failure is refunded); only the retries go.

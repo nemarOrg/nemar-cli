@@ -665,6 +665,7 @@ function decideAnnexUuidPreflight(args: {
  */
 async function branchNemarS3Uuids(
   datasetPath: string,
+  remoteName: string = NEMAR_S3_REMOTE_NAME,
 ): Promise<{ uuids: string[] } | { error: string }> {
   const branch = await runCommand(
     ["git", "rev-parse", "--verify", "--quiet", "refs/heads/git-annex^{commit}"],
@@ -683,7 +684,7 @@ async function branchNemarS3Uuids(
   if (listed.stdout.trim() === "") return { uuids: [] };
   const shown = await runCommand(["git", "show", "git-annex:remote.log"], { cwd: datasetPath });
   if (shown.exitCode !== 0) return { error: `reading remote.log failed: ${shown.stderr.trim()}` };
-  return { uuids: uuidsNamedInRemoteLog(shown.stdout, NEMAR_S3_REMOTE_NAME) };
+  return { uuids: uuidsNamedInRemoteLog(shown.stdout, remoteName) };
 }
 
 /** Run one command, an exception (no `aws` on PATH, say) answered as a failure. */
@@ -717,6 +718,8 @@ export async function preflightBucketAnnexUuid(
     prefix: string;
     region: string;
     originAnnex: OriginAnnexState;
+    /** The remote the branch is asked about; absent is `nemar-s3`. */
+    remoteName?: string;
     env?: Record<string, string>;
   },
 ): Promise<AnnexUuidPreflight> {
@@ -771,7 +774,7 @@ export async function preflightBucketAnnexUuid(
     }
   }
 
-  const branch = await branchNemarS3Uuids(datasetPath);
+  const branch = await branchNemarS3Uuids(datasetPath, args.remoteName);
   if ("error" in branch) return { kind: "unchecked", reason: branch.error };
   const originBranch = await runCommand(
     ["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/git-annex"],

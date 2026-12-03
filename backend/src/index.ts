@@ -196,6 +196,9 @@ api.use(
       // The job page reads these (phase D3, #2024): a log that was cut, and a submission that was a repeat.
       "X-Nemar-Truncated",
       "Idempotent-Replayed",
+      // Which end of a log was served, and whether its stored copy was cut (#2094).
+      "X-Nemar-Log-Window",
+      "X-Nemar-Log-Copy-Cut",
     ],
     credentials: true,
     maxAge: 86400,

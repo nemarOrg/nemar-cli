@@ -21,7 +21,7 @@
  */
 
 import { z } from "zod";
-import type { ComputeAccessDecision } from "../compute-access-state.js";
+import { COMPUTE_ACCESS_DECISIONS, type ComputeAccessDecision } from "../compute-access-state.js";
 // --- The person's request ----------------------------------------------------------------------
 
 /** The bounds of the purpose text, in characters (code points). The migration's CHECK says the same. */
@@ -233,6 +233,7 @@ export function computeAccessDecisionBodySchema(decision: ComputeAccessDecision)
 export const COMPUTE_ACCESS_ADMIN_ERROR_CODES = [
   "invalid_body",
   "invalid_query",
+  /** No such account, or one the listing does not show (deleted, `none`, the system account). */
   "account_not_found",
   /** Grant or deny of an account that never asked. */
   "not_requested",
@@ -265,7 +266,31 @@ export const COMPUTE_ACCESS_ADMIN_ERROR_STATUS = {
   internal: 500,
 } as const satisfies Record<ComputeAccessAdminErrorCode, number>;
 
-/** One account in the administrator's listing, as the Worker reports it. */
+/**
+ * The newest decision an administrator took on an account (#2086), read back from its audit row:
+ * `decision` the word (grant, deny, suspend, revoke), `at` when (the audit row's UTC timestamp, as
+ * `YYYY-MM-DD HH:MM:SS`), `by` the deciding administrator's account id, and `reason` the text the
+ * administrator gave for the record (null when none). The notice to the person is never stored, so it is
+ * never here.
+ */
+export const computeAccessLastDecisionSchema = z
+  .object({
+    decision: z.enum(COMPUTE_ACCESS_DECISIONS),
+    at: z.string(),
+    by: z.number().int().nullable(),
+    reason: z.string().nullable(),
+  })
+  .passthrough();
+export type ComputeAccessLastDecision = z.infer<typeof computeAccessLastDecisionSchema>;
+
+/**
+ * One account in the administrator's listing, its single read and a decision's answer, as the Worker
+ * reports it. The standing fields (#2086) are optional like every field a newer Worker adds:
+ * `status` the account's status word, `email_verified` and `orcid_verified` its two flags,
+ * `in_good_standing` whether a grant would accept it (the grant's own rule: not deleted, status verified
+ * or approved; the two flags are reported, not part of it), and `last_decision` the newest decision or
+ * null when no administrator has decided on it.
+ */
 export const computeAccessAccountSchema = z
   .object({
     id: z.number().int(),
@@ -287,18 +312,63 @@ export const computeAccessAccountSchema = z
     compute_purpose: z.string().nullable().optional(),
     compute_terms_version: z.string().nullable().optional(),
     compute_terms_accepted_at: z.string().nullable().optional(),
+    status: z.string().optional(),
+    email_verified: z.boolean().optional(),
+    orcid_verified: z.boolean().optional(),
+    in_good_standing: z.boolean().optional(),
+    last_decision: computeAccessLastDecisionSchema.nullable().optional(),
   })
   .passthrough();
 export type ComputeAccessAccount = z.infer<typeof computeAccessAccountSchema>;
 
-/** `GET /admin/compute/access`: a page, oldest request first, and where the next one starts. */
+/**
+ * The two orders of `GET /admin/compute/access` (#2085):
+ *
+ *   id         the default: ascending account id, which is the order the accounts were MADE, not the
+ *              order they asked in. Paged by `after=<id>`; the answer's `next_after` is the next `after`.
+ *   requested  only with `state=requested`: the oldest open request first, ties by account id. Paged by
+ *              `cursor=<next_cursor>`, an opaque string to send back as it came; `after` is refused.
+ */
+export const COMPUTE_ACCESS_LIST_ORDERS = ["id", "requested"] as const;
+export type ComputeAccessListOrder = (typeof COMPUTE_ACCESS_LIST_ORDERS)[number];
+
+/**
+ * `GET /admin/compute/access`: a page of accounts in the order asked for
+ * ({@link COMPUTE_ACCESS_LIST_ORDERS}; account id unless `order=requested`), and where the next page
+ * starts: `next_after` for the id order, `next_cursor` for the request order; null on the last page.
+ */
 export const computeAccessListResponseSchema = z
   .object({
     accounts: z.array(computeAccessAccountSchema),
     next_after: z.number().int().nullable().optional(),
+    next_cursor: z.string().nullable().optional(),
   })
   .passthrough();
 export type ComputeAccessListResponse = z.infer<typeof computeAccessListResponseSchema>;
+
+/**
+ * `GET /admin/compute/access/count?state=` (#2085): how many accounts the listing would page through for
+ * the same state, with the listing's own filter (deleted accounts and `none` left out). `state` is the
+ * state counted, or null for every listed state together.
+ */
+export const computeAccessCountResponseSchema = z
+  .object({
+    state: z.string().nullable(),
+    count: z.number().int(),
+  })
+  .passthrough();
+export type ComputeAccessCountResponse = z.infer<typeof computeAccessCountResponseSchema>;
+
+/**
+ * `GET /admin/compute/access/by-id/:id` (#2088): one account in the listing's shape. An account the
+ * listing would not show (none, deleted, the system account, no such id) is a 404 `account_not_found`.
+ */
+export const computeAccessAccountResponseSchema = z
+  .object({
+    account: computeAccessAccountSchema,
+  })
+  .passthrough();
+export type ComputeAccessAccountResponse = z.infer<typeof computeAccessAccountResponseSchema>;
 
 /**
  * What a grant did to the person's allocation. The owner's policy names a default per pool

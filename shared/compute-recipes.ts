@@ -162,7 +162,50 @@ export interface ComputeRecipe {
    * `maxFiles` is never above `COMPUTE_MAX_OUTPUT_FILES` (100,000, the launcher's own `MAX_OUTPUT_FILES`).
    */
   resultLimits?: RecipeResultLimits;
+  /**
+   * The entry's own exit codes that mean "nothing to process" for this recipe (#2065; ADR 0118, amendment of
+   * 2026-12-02): a pipeline job that fails `runtime_error` / `entry_failed` with one of these as the
+   * `entry_exit_code` of a TRUSTED `result.json` ends its stamp {@link NOTHING_TO_PROCESS_WORD}, which is never
+   * retried at that recipe version and never counts toward the cooldown or the cap. Any other exit stays a
+   * counted failure. Empty: no exit is terminal. The numbers are copies of the recipe's own constants in
+   * nemar-process, which `test/compute-recipes-process-drift.unit.test.ts` compares.
+   */
+  terminalEntryExits: readonly number[];
 }
+
+/**
+ * The word a pipeline stamp ends with when its job's entry exited with one of its recipe's
+ * {@link ComputeRecipe.terminalEntryExits}: the stamp's state stays `failed`, and the queue treats it like a
+ * succeeded stamp of the same tuple (the attempt that ran is charged as any started job is; only the retries go).
+ */
+export const NOTHING_TO_PROCESS_WORD = "nothing_to_process";
+
+/**
+ * Whether a failed job's entry exit ends its recipe's stamp {@link NOTHING_TO_PROCESS_WORD}: only for the
+ * launcher's `runtime_error` / `entry_failed` (the entry ran and exited non-zero) and a number the recipe
+ * declares terminal. A null number (no trusted `result.json`) is never terminal.
+ */
+export function isNothingToProcess(
+  recipe: Pick<ComputeRecipe, "terminalEntryExits">,
+  failureCode: string | null,
+  failureDetail: string | null,
+  entryExitCode: number | null,
+): boolean {
+  return (
+    failureCode === "runtime_error" &&
+    failureDetail === "entry_failed" &&
+    entryExitCode !== null &&
+    recipe.terminalEntryExits.includes(entryExitCode)
+  );
+}
+
+/**
+ * The "nothing to process" exits of nemar-process `recipes/nemar_process/cli.py`, which `nemar-floor` and
+ * `nemar-ica` share: `EXIT_NO_RECORDINGS = 3` (the dataset has no recording) and `EXIT_NO_COMPATIBLE = 7` (no
+ * recording in a format the recipe can load). `EXIT_NONE_SUCCEEDED = 4` (recordings were tried and none
+ * succeeded) is NOT here: it stays a counted failure and is retried after the cooldown.
+ */
+const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
 
 /** A recipe's own result limits (see {@link ComputeRecipe.resultLimits}). */
 export interface RecipeResultLimits {
@@ -291,6 +334,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // dataset: the policy's 5,000 stops at about 830 recordings, and an auto-dispatched dataset can hold more.
     // 25,000 admits about 4,160.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
+    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
   }),
   Object.freeze({
     name: "nemar-ica",
@@ -355,6 +399,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // plus the dataset's three: the policy's 5,000 stops at about 294 recordings; 25,000 admits about
     // 1,470, headroom over a 1,000-recording dataset.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
+    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
   }),
 ]) as readonly ComputeRecipe[];
 

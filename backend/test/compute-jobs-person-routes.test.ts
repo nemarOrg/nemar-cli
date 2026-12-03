@@ -13,13 +13,23 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { isSafeComputePath } from "../../shared/contract/compute";
 import { ComputeCancelResponseSchema } from "../../shared/contract/compute-responses";
 import {
+  COMPUTE_LOG_COPY_CUT_HEADER,
   COMPUTE_LOG_MAX_BYTES,
+  COMPUTE_LOG_TAIL_QUERY,
+  COMPUTE_LOG_WINDOW_HEADER,
+  COMPUTE_TRUNCATED_HEADER,
   ComputeResultsResponseSchema,
 } from "../../shared/contract/compute-submit";
-import { advanceComputeJob, submitComputeJob } from "../src/services/compute-lifecycle";
+import {
+  TRUNCATED_NOTE,
+  advanceComputeJob,
+  submitComputeJob,
+} from "../src/services/compute-lifecycle";
 import { logKey } from "../src/services/compute-records";
+import { buildContentDisposition } from "../src/services/data-router";
 import { hashApiKey } from "../src/services/token";
 import {
   MINUTE,
@@ -320,6 +330,201 @@ describe("logs", () => {
       w.fx.tapis.up();
     });
     expect(lines.join("\n")).not.toContain(marker);
+  });
+});
+
+/** A job that failed and whose files were copied to the records, with `log` as its stored log. */
+async function endedWithLog(log: Uint8Array, cut = false): Promise<Mine> {
+  const k = await mine();
+  w.fx.harness.db
+    .query(
+      "UPDATE compute_jobs SET state = 'failed', failure_code = 'runtime_error', result_records_at = datetime('now') WHERE id = ?",
+    )
+    .run(k.job.id);
+  await w.fx.harness.records.put(
+    logKey(k.job.id, "tapisjob.out"),
+    log,
+    cut ? { customMetadata: { ...TRUNCATED_NOTE } } : undefined,
+  );
+  return k;
+}
+
+/** `n` bytes in which every position is told apart from its neighbors: lines of a counter. */
+function numberedLog(n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  const enc = new TextEncoder();
+  let at = 0;
+  for (let i = 0; at < n; i++) {
+    const line = enc.encode(`line ${i.toString().padStart(8, "0")}\n`);
+    out.set(line.subarray(0, Math.min(line.length, n - at)), at);
+    at += line.length;
+  }
+  return out;
+}
+
+const logsOf = (k: Mine, query = "") => get(`/compute/jobs/${k.job.id}/logs${query}`, k.key);
+const tailQuery = (n: number | string) => `?${COMPUTE_LOG_TAIL_QUERY}=${n}`;
+
+describe("the end of a long log (#2094)", () => {
+  test("tail_bytes answers the LAST bytes of a records copy over the bound; without it the prefix, as before", async () => {
+    const big = numberedLog(2 * COMPUTE_LOG_MAX_BYTES + 777);
+    const k = await endedWithLog(big);
+    w.fx.tapis.down();
+    const tail = await logsOf(k, tailQuery(COMPUTE_LOG_MAX_BYTES));
+    const head = await logsOf(k);
+    w.fx.tapis.up();
+    expect(tail.status).toBe(200);
+    expect(tail.bytes).toEqual(big.slice(big.length - COMPUTE_LOG_MAX_BYTES));
+    expect(tail.headers.get(COMPUTE_LOG_WINDOW_HEADER)).toBe("tail");
+    expect(tail.headers.get(COMPUTE_TRUNCATED_HEADER)).toBe("true");
+    expect(tail.headers.get(COMPUTE_LOG_COPY_CUT_HEADER)).toBeNull();
+    expect(tail.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(tail.headers.get("cache-control")).toBe("no-store");
+    // No tail_bytes: exactly today's answer, the first 1 MiB, now naming its window.
+    expect(head.status).toBe(200);
+    expect(head.bytes).toEqual(big.slice(0, COMPUTE_LOG_MAX_BYTES));
+    expect(head.headers.get(COMPUTE_TRUNCATED_HEADER)).toBe("true");
+    expect(head.headers.get(COMPUTE_LOG_WINDOW_HEADER)).toBe("head");
+  });
+
+  test("a small tail is exact; a log shorter than the tail is whole and not truncated", async () => {
+    const big = numberedLog(COMPUTE_LOG_MAX_BYTES + 10);
+    const k = await endedWithLog(big);
+    const small = await logsOf(k, tailQuery(40));
+    expect(small.bytes).toEqual(big.slice(big.length - 40));
+    expect(small.headers.get(COMPUTE_TRUNCATED_HEADER)).toBe("true");
+    const short = await endedWithLog(new TextEncoder().encode("only\nthis\n"));
+    const whole = await logsOf(short, tailQuery(1000));
+    expect(whole.text).toBe("only\nthis\n");
+    expect([
+      whole.headers.get(COMPUTE_LOG_WINDOW_HEADER),
+      whole.headers.get(COMPUTE_TRUNCATED_HEADER),
+    ]).toEqual(["tail", null]);
+  });
+
+  test("a tail that starts inside a UTF-8 character is returned byte for byte, not decoded", async () => {
+    const enc = new TextEncoder();
+    const log = enc.encode("aaaa\u00e9\u00e9\u00e9\n");
+    const k = await endedWithLog(log);
+    const r = await logsOf(k, tailQuery(6));
+    expect(r.bytes).toEqual(log.slice(log.length - 6));
+    expect(r.bytes[0]).toBe(0xa9); // the second byte of U+00E9
+  });
+
+  test("a stored copy that was cut when it was made says so", async () => {
+    const k = await endedWithLog(numberedLog(COMPUTE_LOG_MAX_BYTES + 100), true);
+    const r = await logsOf(k, tailQuery(COMPUTE_LOG_MAX_BYTES));
+    expect(r.headers.get(COMPUTE_LOG_COPY_CUT_HEADER)).toBe("true");
+    expect(r.headers.get(COMPUTE_LOG_WINDOW_HEADER)).toBe("tail");
+  });
+
+  test("a job with no records copy yet answers its beginning from Tapis, window head", async () => {
+    const j = await running();
+    const big = "y".repeat(COMPUTE_LOG_MAX_BYTES + 50);
+    w.fx.tapis.setOutput(j.uuid, "tapisjob.out", big);
+    const r = await get(`/compute/jobs/${j.job.id}/logs${tailQuery(100)}`, j.key);
+    expect(r.status).toBe(200);
+    expect(r.bytes.length).toBe(COMPUTE_LOG_MAX_BYTES);
+    expect(r.headers.get(COMPUTE_LOG_WINDOW_HEADER)).toBe("head");
+    expect(r.headers.get(COMPUTE_TRUNCATED_HEADER)).toBe("true");
+    expect(r.headers.get(COMPUTE_LOG_COPY_CUT_HEADER)).toBeNull();
+  });
+
+  test("0, a word, the bound plus one and a fraction are refused naming tail_bytes, never echoing it", async () => {
+    const k = await endedWithLog(numberedLog(100));
+    for (const bad of ["0", "abc", String(COMPUTE_LOG_MAX_BYTES + 1), "1.5", "-1", "", "01"]) {
+      const r = await logsOf(k, tailQuery(encodeURIComponent(bad)));
+      expect([bad, r.status, r.body.code, r.body.field]).toEqual([
+        bad,
+        400,
+        "invalid_spec",
+        COMPUTE_LOG_TAIL_QUERY,
+      ]);
+      if (bad.length > 1) expect(r.text).not.toContain(bad);
+    }
+    // Repeated, even with two valid values: the same refusal, neither value echoed.
+    for (const q of [
+      `${tailQuery(10)}&${COMPUTE_LOG_TAIL_QUERY}=20`,
+      `${tailQuery(5)}&${COMPUTE_LOG_TAIL_QUERY}=5`,
+    ]) {
+      const r = await logsOf(k, q);
+      expect([q, r.status, r.body.code, r.body.field]).toEqual([
+        q,
+        400,
+        "invalid_spec",
+        COMPUTE_LOG_TAIL_QUERY,
+      ]);
+    }
+    expect((await logsOf(k, tailQuery(1))).status).toBe(200);
+    expect((await logsOf(k, tailQuery(COMPUTE_LOG_MAX_BYTES))).status).toBe(200);
+  });
+
+  test("another person's job is still job_not_found with tail_bytes, a valid one or not", async () => {
+    const k = await endedWithLog(numberedLog(100));
+    const stranger = await newPerson(w);
+    const none = await get("/compute/jobs/job_000000000000000000000000/logs", k.key);
+    for (const q of [tailQuery(10), tailQuery("abc")]) {
+      const r = await get(`/compute/jobs/${k.job.id}/logs${q}`, stranger.key);
+      expect([q, r.status, r.text]).toEqual([q, 404, none.text]);
+    }
+  });
+});
+
+/** The decoded `response-content-disposition` of a presigned link. */
+const dispositionOf = (url: string) =>
+  new URL(url).searchParams.get("response-content-disposition");
+
+describe("result links download as attachments (#2095)", () => {
+  test("each link is signed with attachment and its file's own name, a quote and a non-ASCII name too", async () => {
+    const j = await finished([
+      { path: "report.html", content: "<script>alert(1)</script>" },
+      { path: 'sub/say "hi".txt', content: "q" },
+      { path: "sub/r\u00e9sum\u00e9.csv", content: "a,b\n" },
+    ]);
+    const r = await get(`/compute/jobs/${j.job.id}/results`, j.key);
+    expect(r.status).toBe(200);
+    const byPath = new Map<string, string>(
+      r.body.files.map((f: { path: string; url: string }) => [f.path, f.url]),
+    );
+    expect(dispositionOf(byPath.get("report.html") as string)).toBe(
+      `attachment;filename="report.html";filename*=UTF-8''report.html`,
+    );
+    const quoted = dispositionOf(byPath.get('sub/say "hi".txt') as string) as string;
+    expect(quoted.startsWith("attachment;")).toBe(true);
+    expect(quoted).toContain('filename="say__hi_.txt"');
+    expect(quoted).toContain("filename*=UTF-8''say%20%22hi%22.txt");
+    const accented = dispositionOf(byPath.get("sub/r\u00e9sum\u00e9.csv") as string) as string;
+    expect(accented.startsWith("attachment;")).toBe(true);
+    expect(accented).toContain('filename="r_sum_.csv"');
+    expect(decodeURIComponent(accented.split("UTF-8''")[1] as string)).toBe("r\u00e9sum\u00e9.csv");
+    // The disposition is inside the signature: the link downloads, and a changed one is refused.
+    for (const url of byPath.values()) expect((await fetch(url)).status).toBe(200);
+    const tampered = new URL(byPath.get("report.html") as string);
+    tampered.searchParams.set("response-content-disposition", "inline");
+    expect((await fetch(tampered)).status).toBe(403);
+  });
+
+  test("a CR or LF in a name becomes _ in the header's plain filename and is percent-encoded in filename*", () => {
+    for (const name of ["a\rb.txt", "a\nb.txt", "a\r\nb.txt"]) {
+      const value = buildContentDisposition(name);
+      expect(/[\r\n]/.test(value)).toBe(false);
+      expect(value.startsWith(`attachment;filename="a${"_".repeat(name.length - 6)}b.txt";`)).toBe(
+        true,
+      );
+      expect(value).toContain(`filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    // And no such name reaches a link: the contract refuses a control character in an output path.
+    expect(isSafeComputePath("sub/a\nb.txt", 512)).toBe(false);
+    expect(isSafeComputePath("sub/a\rb.txt", 512)).toBe(false);
+  });
+
+  test("a renewed link is an attachment too", async () => {
+    const j = await finished();
+    const renewed = await post(`/compute/jobs/${j.job.id}/results/renew`, j.key);
+    expect(renewed.status).toBe(200);
+    expect(dispositionOf(renewed.body.files[0].url)).toBe(
+      `attachment;filename="report.txt";filename*=UTF-8''report.txt`,
+    );
   });
 });
 
