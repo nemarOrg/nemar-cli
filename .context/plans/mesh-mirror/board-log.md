@@ -1,0 +1,33 @@
+# MeSH mirror epic #2731: log
+
+<!--
+Append-only history for the board beside this file.
+Written by `manager_board.py log` and `decide`; never rewrite or delete a row.
+The manager reads the newest rows through `status`, never the whole file.
+-->
+
+## Decisions
+
+| Time | Decision | By | Reason |
+|---|---|---|---|
+| 2026-12-03T15:08-08:00 | D1 generation-keyed tables in nemar-db; serve only activated releases | mesh-mirror-manager | owner said a D1 table; generations keep a half-loaded release unserved |
+| 2026-12-03T15:08-08:00 | D2 FTS5 trigram over normalized preferred labels; B-tree for exact and entry terms; contains/startswith need 3+ chars | mesh-mirror-manager | NLM descriptor lookup is label-only (EEG exact answers []); trigram = substring parity; no contentless_delete dependency |
+| 2026-12-03T15:08-08:00 | D3 one normalizeMeshTerm (NFKC, lowercase, trim, collapse ws) in TS only; ambiguous entry terms never correct | mesh-mirror-manager | measured: 267,012 normalized terms, each maps to exactly one descriptor in 2026 |
+| 2026-12-03T15:08-08:00 | D4 ladder: mirror label, entry, contains; current mirror miss is final; NLM only if mirror empty/failing/stale; OLS4 only if NLM down; OLS4 never strips | mesh-mirror-manager | a current mirror holds NLM's yearly set; re-asking NLM adds latency and outage exposure without changing the answer |
+| 2026-12-03T15:08-08:00 | D5 tri-state found/not_found/unavailable; log action unchecked; 10 s timeout; per-call breaker | mesh-mirror-manager | unchecked is ADR 0067's word for a check that could not run; one outage costs one timeout per source per run |
+| 2026-12-03T15:08-08:00 | D6 output shapes unchanged; value_uri http://id.nlm.nih.gov/mesh/<UI> | mesh-mirror-manager | keep DataCite output and existing tests stable |
+| 2026-12-03T15:08-08:00 | D7 resumable steps (chunk 4,000 / purge / check); gzip sniffed; truncation never activates; floors 25k desc, 200k terms, 90% of active | mesh-mirror-manager | NLM sends Content-Encoding x-gzip; bounded steps fit an admin request and the Worker limits |
+| 2026-12-03T15:08-08:00 | D8 dedicated prod-only cron 20 5 * * *; check every 30 days or when not current; probe Y and Y+1 with HEAD, 3xx/404 absent | mesh-mirror-manager | own invocation keeps the daily tick's subrequest budget; desc2027 answers 302 today |
+| 2026-12-03T15:08-08:00 | D9 one freshness function: empty, stale (behind year or newer file unloaded), current | mesh-mirror-manager | validator, status, public route and alert must agree |
+| 2026-12-03T15:08-08:00 | D10 public route NLM-compatible, labels only, headers carry acknowledgment and version, ACAO *, no key, global limiter, 503 when empty | mesh-mirror-manager | clients switch by base URL; NLM terms need acknowledgment, no endorsement, version |
+| 2026-12-03T15:08-08:00 | D11 admin GET /admin/mesh, POST /admin/mesh/sync one step; nemar admin mesh status\|sync | mesh-mirror-manager | owner can run the first sync at once |
+| 2026-12-03T15:08-08:00 | D12 mesh_alerts category; conditions empty, behind_year (from Jan 4), newer_release_unloaded (3 days); weekly cap | mesh-mirror-manager | storage-policy-alert precedent; no noise from transient NLM failures |
+| 2026-12-03T15:08-08:00 | D13 mirror rows excluded from the hourly backup; restored DB without rows reads as empty | mesh-mirror-manager | lib.sh would export the FTS virtual table (dies) and data.sql would near 100 MB; see owner-items Q1 |
+| 2026-12-03T15:08-08:00 | D14 ADR written at finalization; cite decisions by content | mesh-mirror-manager | ADR 0152 already taken by #2723; numbers race |
+| 2026-12-03T15:08-08:00 | D16 migration number picked at push (0180 today: 0177, 0179 claimed by #2723, #2722) | mesh-mirror-manager | owner constraint |
+| 2026-12-03T15:08-08:00 | Pack review: one fresh Opus-high reviewer for design and executability; P1 dispatched alongside it | mesh-mirror-manager | P1 is a self-contained bug fix; fleet cap 3 |
+
+## Log
+
+| Time | Event |
+|---|---|
