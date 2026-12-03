@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 172 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 173 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 32 | 16 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 32 | 17 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -154,7 +154,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | done | E10 | 2686 | r2 | 2026-12-02T17:52-08:00 | 1d | merged 67408e1a; #2675 stays open for E12 |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | done | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | merged 3780344d |
-| E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | claude-worker | active | E11 | - |  | 2026-12-02T20:22-08:00 | 1d | implementer running (high priority; download contract) |
+| E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | review | E11 | 2694 | r1 | 2026-12-02T20:22-08:00 | 1d | advisor review; open: dataset update/admin revert (pushBranch), --no-s3 on staging |
 
 ## Questions
 
@@ -293,4 +293,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv2-E11 | advisor | - | Opus xhigh | E11 | 2026-12-02 19:20 | done |
 | impl-F3 | implementer | claude-worker | Opus xhigh | F3 | 2026-12-02 19:30 | done |
 | adv-F3 | advisor | - | Opus xhigh | F3 | 2026-12-02 19:45 | done |
-| impl-E12 | implementer | claude-worker | Opus xhigh | E12 | 2026-12-02 20:25 | running |
+| impl-E12 | implementer | claude-worker | Opus xhigh | E12 | 2026-12-02 20:25 | done |
+| adv-E12 | advisor | - | Opus xhigh | E12 | 2026-12-02 21:00 | running |
