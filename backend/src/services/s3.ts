@@ -605,14 +605,23 @@ export async function listObjectSizesBounded(
  * The option is applied after signing and changes nothing that is signed
  * (method, URL, signed headers). Cloudflare's documentation says the runtime
  * then sets `Pragma: no-cache` and `Cache-Control: no-cache` on the request;
- * both are outside `SignedHeaders`, which S3 allows. Not for a PUT that stores
- * an object: S3 would keep that `Cache-Control` as the object's metadata.
+ * both are outside `SignedHeaders`, which S3 allows. So only GET and HEAD are
+ * accepted, and any other method is refused before anything is sent: a PUT
+ * that stores an object would have S3 keep that `Cache-Control` as the
+ * object's metadata.
  *
  * Workers accept the option from compatibility date 2024-11-11
  * (`cache_option_enabled`) and throw below it; `wrangler-sccn.toml` is on
  * 2024-12-01, and `test/s3-fetch-no-cache.test.ts` pins that.
+ *
+ * Exported for that test only.
  */
-function fetchSignedNoStore(signed: Request): Promise<Response> {
+export async function fetchSignedNoStore(signed: Request): Promise<Response> {
+  if (signed.method !== "GET" && signed.method !== "HEAD") {
+    throw new Error(
+      `fetchSignedNoStore sends only GET and HEAD, not ${signed.method}: the Cache-Control header no-store adds would be stored with an object`,
+    );
+  }
   // The workers-types entrypoint this backend compiles against predates the
   // `cache` field, so the init declares it.
   const noStore: RequestInit & { cache: "no-store" } = { cache: "no-store" };
