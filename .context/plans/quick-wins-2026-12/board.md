@@ -119,7 +119,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
-| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r1 | 2026-12-02T15:34-08:00 | 2h | review r1 (Opus medium) |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r1 | 2026-12-02T15:34-08:00 | 2h | fix round r1 (.fdt parity, MaxShield cal, header companions, skip guard, real annex fixture) |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b38a8bea (amendment dropped, ADR_0085_TECHNICAL_FLAGS, companion refusal test); merge on green |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
@@ -133,7 +133,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
-| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
+| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | verified: #2092 partly fixed (#2113), kept open for the post-first-run revision; #2093 closed |
 | F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | todo | F2 | - |  | - | 4h | card written at CP2 |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -253,8 +253,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D19 | reviewer | - | Opus medium | D19 | 2026-12-02 18:20 | done |
 | rev-E9 | reviewer | - | Opus medium | E9 | 2026-12-02 18:24 | done |
 | impl-C6 | implementer | claude-worker | Opus medium | C6 | 2026-12-02 18:30 | running |
-| rev-E2 | reviewer | - | Opus medium | E2 | 2026-12-02 18:50 | running |
+| rev-E2 | reviewer | - | Opus medium | E2 | 2026-12-02 18:50 | done |
 | impl-D9b | implementer | claude-worker | Opus xhigh | D9b | 2026-12-02 18:55 | running |
 | impl-F2 | implementer | claude-worker | Opus xhigh | F2 | 2026-12-02 18:55 | running |
 | impl-F5 | implementer | claude-worker | Opus medium | F5 | 2026-12-02 18:55 | running |
-| impl-F6 | implementer | claude-worker | Opus medium | F6 | 2026-12-02 18:55 | running |
+| impl-F6 | implementer | claude-worker | Opus medium | F6 | 2026-12-02 18:55 | done |
