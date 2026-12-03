@@ -7,7 +7,7 @@
 
 Completed by nemarOrg/nemar-cli#2412 on `dev`, nemarOrg/nemar-process#98 on nemar-process `dev`, nemarOrg/website#608 on website `staging` and nemarOrg/nemar-cli#2439 on `dev`.
 
-Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) (accepted 2026-12-03; nemar-floor and nemar-ica 1.0.0-b3):
+Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) (accepted, 2026-12-03, #2586; nemar-floor and nemar-ica 1.0.0-b3):
 decision 5's line-noise method (a conditional band-stop, with ZapLine-plus to come as a GPL-3.0 extension package) is replaced by ZapLine-plus in eegprep's core, fitted by the floor and replayed by nemar-ica, and the decomposition gains a data gate.
 **The rest of decision 5 is NOT superseded and still governs:** the views it names, the spectrum's method, the Zarr input, ASR, the channel types and `decomposition_input`.
 
