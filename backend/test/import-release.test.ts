@@ -23,10 +23,12 @@ import {
 import type { Server } from "bun";
 import { Hono } from "hono";
 import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
+import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
 import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import {
+  IMPORTER_HOLD_PREFIX,
   RELEASE_AUDIT_ACTION,
   RELEASE_SWEEP_LIMIT,
   dataCoversHead,
@@ -768,5 +770,62 @@ describe("the tick's window rotates", () => {
     expect(second.released).toBe(1);
     expect(approvals().map((d) => d.client_payload.dataset_id)).toEqual(["on000699"]);
     expect(lines).toContain("[import-release] on000600 (sweep): held, clicker-not-admin");
+  });
+});
+
+describe("an importer-held import", () => {
+  const HOLD = IMPORTER_HOLD_REASONS["history-holds-originals"];
+  /** The importer's hold on this attempt's first request, and a person's new request after it. */
+  function heldThenRequestedAgain(holdAt = "-30 minutes"): number {
+    const first = seed();
+    db.run(
+      `UPDATE publication_requests SET status = 'denied', denied_reason = ?, denied_at = datetime('now'),
+              requested_at = datetime('now', ?) WHERE id = ?`,
+      [HOLD, holdAt, first],
+    );
+    db.run(
+      `INSERT INTO publication_requests (dataset_id, requested_by, status, requested_at, updated_at)
+       VALUES (?, ?, 'requested', datetime('now', '-5 minutes'), datetime('now', '-5 minutes'))`,
+      [DATASET, importerId],
+    );
+    const id = db.query<{ id: number }, []>("SELECT MAX(id) AS id FROM publication_requests").get()
+      ?.id as number;
+    markScreen(db, id, DATASET);
+    return id;
+  }
+
+  test("every hold the importer writes begins with the words the server reads", () => {
+    for (const reason of Object.values(IMPORTER_HOLD_REASONS)) {
+      expect(reason.startsWith(IMPORTER_HOLD_PREFIX)).toBe(true);
+    }
+  });
+
+  test("is never released by the server, by any trigger", async () => {
+    heldThenRequestedAgain();
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("importer-held");
+    expect((await sweepHeldImports(env())).tried).toBe(0);
+    expect(dispatches).toEqual([]);
+  });
+
+  test("is approvable by hand: its data check is recorded, so the approval's data gate passes", async () => {
+    const id = heldThenRequestedAgain();
+    const res = await app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env(),
+    );
+    // Past every gate and marked; its first step fails here by the stand-in's design.
+    expect(res.status).toBe(422);
+    expect(request(id).approved_by).toBe(importerId);
+    expect(request(id).status).toBe("approving");
+  });
+
+  test("a hold from an earlier attempt does not bind this one", async () => {
+    heldThenRequestedAgain("-3 hours");
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
   });
 });

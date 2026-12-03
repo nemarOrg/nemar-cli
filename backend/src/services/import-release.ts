@@ -101,6 +101,7 @@ export type ReleaseOutcome =
   | "rescreen-failed"
   | "redispatch-spent"
   | "not-server-started"
+  | "importer-held"
   | "clicker-not-admin"
   | "gate-refused"
   | "head-unverified"
@@ -179,6 +180,32 @@ export async function dataCoversHead(
     // The diff is what says the change is text that names no annex object.
     return typeof f.patch === "string" && !ANNEX_KEY_IN_PATCH.test(f.patch);
   });
+}
+
+/**
+ * The words every hold the importer writes on a request begins with (`IMPORTER_HOLD_REASONS` in
+ * `src/lib/import-publication.ts`, pinned to this by a test). A held import is published only by a
+ * person's explicit approval: the server never releases it.
+ */
+export const IMPORTER_HOLD_PREFIX = "Held by the importer (ADR 0089):";
+
+/**
+ * Did the importer hold this dataset's publication in its current attempt? A request denied with
+ * one of the importer's hold reasons, filed at or after the job's `attempt_started_at`.
+ */
+async function importerHeld(db: D1Database, datasetId: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS held FROM publication_requests pr
+         JOIN import_jobs j ON j.dataset_id = pr.dataset_id
+        WHERE pr.dataset_id = ? AND pr.status = 'denied'
+          AND substr(pr.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = ?
+          AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at
+        LIMIT 1`,
+    )
+    .bind(datasetId, IMPORTER_HOLD_PREFIX)
+    .first<{ held: number }>();
+  return row !== null;
 }
 
 // ============================================================================
@@ -405,6 +432,8 @@ async function decideRelease(
     if (!request) return "no-request";
     if (request.status !== "requested") return "not-requested";
     if (request.in_flight === 1) return "in-flight";
+    // The importer held this attempt's publication: only a person's approval publishes it.
+    if (await importerHeld(env.DB, datasetId)) return "importer-held";
 
     // Who the run is attributed to follows from the screen's gate.
     const gate = screenGate(
@@ -746,6 +775,11 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
          JOIN import_jobs j ON j.dataset_id = pr.dataset_id
         WHERE pr.status = 'requested' AND pr.dataset_id LIKE 'on%'
           AND j.status = 'complete' AND j.data_verified_commit IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM publication_requests h
+             WHERE h.dataset_id = pr.dataset_id AND h.status = 'denied'
+               AND substr(h.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = '${IMPORTER_HOLD_PREFIX}'
+               AND j.attempt_started_at IS NOT NULL AND h.requested_at >= j.attempt_started_at)
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
                OR ((pr.identifier_screen_status IS NULL

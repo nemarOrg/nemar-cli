@@ -2512,10 +2512,12 @@ export async function finalizeImport(
       process.exit(1);
     }
   }
-  // The data check is reported LAST, only for a request in force that the importer did not hold:
-  // it is what makes the import releasable, so a run that dies before its hold (or is held) leaves
-  // nothing the server could publish. A check that cannot be recorded fails the run.
-  if (publication.outcome === "requested" && dataVerified) {
+  // The data check is reported LAST, after the request and after the importer's hold: a run that
+  // dies before its hold leaves nothing the server could publish. A held import reports it too, so a
+  // person can approve it by hand (the approval refuses a mirror without it); the server never
+  // releases a held one (`import-release.ts` reads the hold). A check that cannot be recorded fails
+  // the run.
+  if ((publication.outcome === "requested" || publication.outcome === "review") && dataVerified) {
     pubSpinner.stop();
     try {
       await reportDataVerified(openneuroId, nemarId, dataVerified);

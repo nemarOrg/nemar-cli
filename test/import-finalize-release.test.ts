@@ -1,7 +1,7 @@
 /**
- * `finalizeImport` reports its tree check LAST (ADR 0152): after the request, after the
- * importer's hold, and only for a request in force that was not held, so a run that dies before
- * its hold leaves nothing the server could publish.
+ * `finalizeImport` reports its tree check LAST (ADR 0152): after the request and after the
+ * importer's hold, so a run that dies before its hold leaves nothing the server could publish. A
+ * held import reports it too, for a person's approval; the server never releases it.
  *
  * Real throughout, in a child process because a failing finalize ends with `process.exit(1)`: the
  * dataset is a real git-annex repository pushed to a local bare origin (the child's git config
@@ -206,14 +206,18 @@ describe("finalize reports its data check last", () => {
     expect(routes().filter((r) => r.includes("/approve"))).toEqual([]);
   }, 180_000);
 
-  test("a held import reports no check: nothing the server could release", async () => {
+  test("a held import reports its check after the hold, so a person can approve it", async () => {
     const { code, all } = await finalize(undefined);
     expect(code, all).toBe(0);
     expect(all).toContain('"outcome":"review","reason":"no-scrub-record"');
     expect(JSON.parse(calls.find((c) => c.route.endsWith("/deny"))?.body ?? "{}").reason).toBe(
       IMPORTER_HOLD_REASONS["no-scrub-record"],
     );
-    expect(reports()).toEqual([]);
+    expect(reports()).toHaveLength(1);
+    expect(JSON.parse(reports()[0]?.body ?? "{}").data_verified_commit).toBe(head);
+    expect(routes().indexOf(`POST /admin/publish/${ID}/deny`)).toBeLessThan(
+      routes().indexOf("POST /webhooks/import-state"),
+    );
   }, 180_000);
 
   test("a run that dies between the request and its hold reports no check", async () => {
