@@ -32,9 +32,8 @@
  *   (section 3 encrypted, or no offset entered) is already offset: what the reader would show is
  *   not the acquisition date, so it is not a finding.
  * - Not scanned: `anonymized_name` (the anonymized label), `session_name` and `channel_name`
- *   (the session and channel directory names, which the path rules see), `reference_description`
- *   and every number. An experimenter or operator names no participant, and MEF3 has no field
- *   for one.
+ *   (the labels the writer gave the session and the channel), `reference_description` and every
+ *   number. An experimenter or operator names no participant, and MEF3 has no field for one.
  *
  * An encrypted section 2 or 3 (encryption level above 0; the screen has no password) is never
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
