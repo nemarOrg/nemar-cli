@@ -43,7 +43,7 @@ Every value written is made up (`Quillfeather Ann Marlow`, born 1987-06-14, `qma
 | `sub-003_edited-gzip-header_proc-ICA.fif.gz` | 586,830 | The real ICA file's FIF bytes (inflated, unchanged), wrapped again in one gzip member (RFC 1952: flags `FNAME` and `FCOMMENT`, MTIME 0, OS 3, raw deflate at level 9, then CRC-32 and size) whose `FNAME` is a made-up home-directory path and whose `FCOMMENT` holds a made-up email address |
 
 The edited copy fires `fif-subject-name` (three fields), `fif-subject-id`, `fif-birthday`, `fif-freetext` (the description and the comment) and `fif-meas-date`.
-The anonymized copy fires `fif-birthday` only: a shifted birthday is still a full date (the owner's open question on this rule, card R1).
+The anonymized copy fires nothing: its shifted birthday is still a full date, but a file with MNE-Python's anonymize marks does not fire `fif-birthday` (the owner's ruling of 2026-12-03).
 The edited gzip file fires `fif-freetext` for `FNAME` and `FCOMMENT`.
 
 ## SHA-256
@@ -59,6 +59,7 @@ Regenerating the edited copies is not byte-stable across library versions; updat
 
 ## Oracle notes
 
+- Names written outside ISO 8859-1 are numeric character references (`&#29579;`) in the file and in the oracle; MNE-Python decodes them only beside a six-digit one. The reader keeps them so for the oracle comparison, and its rules read them decoded; `test/readers-fif.test.ts` builds those files tag by tag, as it does the walk's error paths.
 - MNE-Python does not read a subject comment (`FIFF_SUBJ_COMMENT`), so the oracle has none; the tests check the reader's comment against the value inserted above.
 - `meas_date` is MNE-Python's, which falls back to the measurement id's time when a file has no `FIFF_MEAS_DATE` tag; every fixture has the tag.
 - `data_tags` lists every data tag of a plain file (the HPI epochs inside the measurement info, and the data buffer kept by the cut), from MNE-Python's tag directory; the tests assert that the reader never reads inside one.

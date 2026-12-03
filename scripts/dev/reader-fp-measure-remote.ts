@@ -31,7 +31,7 @@ import {
   cachedSource,
 } from "../../shared/identifier-readers";
 import { DATE_KINDS, type FindingKind } from "../../shared/identifier-scan";
-import { FIF_NAME_PLACEHOLDERS, MNE_ANONYMIZED, readFif } from "../../shared/readers/fif";
+import { FIF_NAME_PLACEHOLDERS, hasMneAnonymizeMarks, readFif } from "../../shared/readers/fif";
 
 const { values: args } = parseArgs({
   options: {
@@ -64,11 +64,7 @@ const FACTS: Partial<
   async fif(src, limits) {
     const read = await readFif(src, limits);
     const h = read.header;
-    const anonymized =
-      h.experimenter === MNE_ANONYMIZED ||
-      h.subjects.some((s) =>
-        [s.firstName, s.middleName, s.lastName].some((v) => v === MNE_ANONYMIZED),
-      );
+    const anonymized = hasMneAnonymizeMarks(h);
     const birthday = h.subjects.some((s) => s.birthday !== undefined);
     const placeholderName = h.subjects.some((s) =>
       [s.firstName, s.middleName, s.lastName].some(
