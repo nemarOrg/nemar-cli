@@ -68,7 +68,7 @@ export type ComputeAccessRequestBody = z.input<typeof computeAccessRequestSchema
  *   purpose_required    400; the purpose is missing or outside 20 to 1000 characters.
  *   terms_not_accepted  400; `accept_terms_version` is not the current terms version.
  *   email_not_verified  400; verify the email address first.
- *   orcid_not_proven    400; the ORCID iD must be proven by a sign-in (`missing: ["orcid_verified"]`).
+ *   orcid_not_proven    400; the ORCID iD must be proven by a sign-in (`missing: ["orcid_signed_in"]`).
  *   profile_incomplete  400; a name, affiliation, city or country is missing (`missing` names them).
  */
 export const computeAccessErrorCodeSchema = z.enum([
