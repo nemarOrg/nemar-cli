@@ -508,6 +508,7 @@ describe("dateFindingCount and dateWarningLines", () => {
       "brainvision-segment-date",
       "edf-recording-startdate",
       "edf-startdate",
+      "nifti-dicom-date",
       "nirx-header-date",
       "snirf-measurement-date",
     ]);

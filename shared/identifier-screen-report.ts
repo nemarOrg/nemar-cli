@@ -88,6 +88,11 @@ const KIND_TABLE: Record<FindingKind, true> = {
   "mat-freetext": true,
   "mat-freetext-name": true,
   "mat-identifier-field": true,
+  "nifti-freetext": true,
+  "nifti-dicom-patient-name": true,
+  "nifti-dicom-birthdate": true,
+  "nifti-dicom-patient-id": true,
+  "nifti-dicom-date": true,
 };
 export const FINDING_KINDS: readonly FindingKind[] = Object.keys(KIND_TABLE) as FindingKind[];
 const KIND_SET: ReadonlySet<string> = new Set(FINDING_KINDS);
