@@ -22,6 +22,12 @@ import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
 import { maintenanceMode } from "./middleware/maintenance";
 import { rateLimiter } from "./middleware/rateLimit";
+import {
+  exceptionReason,
+  recordHandlerFailures,
+  recordServerErrors,
+  withErrorReason,
+} from "./middleware/server-errors";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { authDeviceRoutes } from "./routes/auth-device";
@@ -365,19 +371,26 @@ api.onError((err, c) => {
   // an unset/unexpected ENVIRONMENT hides details, matching prod. No-op for prod.
   const isDev = isNonProductionEnv(c.env);
 
-  return c.json(
+  const response = c.json(
     {
       error: "Internal Server Error",
       message: isDev ? err.message : "An unexpected error occurred",
     },
     500,
   );
+  // `recordServerErrors` (first on `app`) records `exception:<name>` and removes the header.
+  return withErrorReason(response, exceptionReason(err));
 });
 
 // Mount the API at both / and /nemar so the same worker answers
 // api.nemar.org/* (and *.workers.dev/*) at root and the legacy
 // api.osc.earth/nemar/* prefix.
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+// FIRST on `app`, before the host fork below, so it sees every host's response (api, data, zarr,
+// mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
+// (#2634). See middleware/server-errors.ts for the layout and the cap.
+app.use("*", recordServerErrors);
 
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
@@ -936,7 +949,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
   );
 }
 
-export default {
+// The queue, email and scheduled handlers go through `recordHandlerFailures`: a throw from any of them
+// writes one unsampled Analytics Engine point (#2634) and is rethrown. A job a handler hands to
+// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts).
+export default recordHandlerFailures({
   fetch: app.fetch,
   async queue(batch: MessageBatch<unknown>, env: Bindings, _ctx: ExecutionContext) {
     await dispatchQueueBatch(batch, env);
@@ -2050,4 +2066,4 @@ export default {
         ),
     );
   },
-};
+});
