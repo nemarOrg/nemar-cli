@@ -13,6 +13,26 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.69 - 2026-12-03
+
+**Deploy note.**
+No migration, no binding and no user-visible change: this release is CI and test tooling, plus one behavior-identical edit in `backend/src/services/zenodo.ts` (five `else` branches after a `throw` removed for Biome's `noUselessElse`), so the backend deploys with nothing to watch.
+The CLI changes nothing for users either; updating is optional.
+Pull request CI is stricter from now on: a contributor's PR can now fail on lint in `backend/`, `shared/`, `scripts/` or a test directory, on a type error in `backend/src`, or on a test that imports a missing name; run `bun run lint` and `bun run typecheck` before pushing.
+
+### Changed
+
+- **Biome lints the whole repository in CI (#2708; closes #1890, #936).**
+  `bun run lint` (and `lint:fix`, `format`) now checks `src/`, `backend/src/`, `backend/scripts/`, `backend/test/`, `shared/`, `scripts/` and `test/`, where it used to check `src/` only; `backend/package.json` gains a `lint` script.
+  `biome.json` turns `noDelete` off in the two test directories, which delete environment keys and globals on purpose, and back on under `src/`, `shared/` and `scripts/`.
+  A pull request that changes only `biome.json` or only a script now runs the lint job, and `test/lint-coverage.unit.test.ts` pins the linted paths, the flags, the ignore list and the rule scopes by running Biome on fixtures.
+- **Test imports are checked, and clean test files are type-checked (#2710; closes #1444).**
+  `scripts/ci/test-import-check.ts` fails CI when a file in `test/` or `backend/test/` imports a module or a name that does not exist, including literal `import()`, `require()` and `mock.module()` specifiers; a dangling import such as the `LIVE_TARGET_BLOCKED` one that once killed five live suites no longer survives every gate.
+  `tsconfig.test.json` (417 root test files) and `backend/tsconfig.test.json` (144 backend test files) list the test files that compile clean today, under a count floor in `test/test-typecheck-ratchet.unit.test.ts`; the others still carry about 1,580 unrelated type errors, and `backend/src` about 81 conflicts between `bun-types` and `@cloudflare/workers-types` when checked with Bun's types.
+  The PR lint job now runs the whole `bun run typecheck` (root, `backend/src`, both test lists and the import check), so a `backend/src` type error fails the pull request instead of the backend deploy after merge; the husky pre-commit hook takes about 12 seconds longer.
+- **ADR 0150 accepted with the index gate reading (#2706).**
+  The 2026-12-02 reading was 25.9%, under the 30% bar, so no path index is built; the 206 CPU follow-up is #2707.
+
 ## 0.10.68 - 2026-12-03
 
 **Deploy note.**
