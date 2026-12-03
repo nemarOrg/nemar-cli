@@ -523,6 +523,7 @@
     "backend/test/rate-limit-persistence-canary.test.ts": 30,
     "backend/test/rate-limit-response-headers.test.ts": 187,
     "backend/test/rate-limit-site-identity.test.ts": 304,
+    "backend/test/rate-limit-site-line-level.test.ts": 54,
     "backend/test/reclaim-column-budget-migration.test.ts": 590,
     "backend/test/reconcile-collaborators.test.ts": 4,
     "backend/test/reconcile-stickiness.test.ts": 2,
