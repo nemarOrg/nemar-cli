@@ -97,7 +97,10 @@ function apiAnswer(req: RecordedRequest): Response {
       },
     });
   }
-  if (req.method === "POST" && (rest === "/upload-credentials" || rest === "/download-credentials")) {
+  if (
+    req.method === "POST" &&
+    (rest === "/upload-credentials" || rest === "/download-credentials")
+  ) {
     return credentialsAnswer(id);
   }
   return Response.json({ error: "not stood in" }, { status: 404 });
@@ -414,7 +417,10 @@ describe.skipIf(!GATED)(
   () => {
     test("nemar-s3 records another bucket than the backend names: nothing is copied or pushed", async () => {
       const id = "nm099923";
-      const bare = await publishDataset(id, { recordedBucket: "elsewhere", backendBucket: "nemar" });
+      const bare = await publishDataset(id, {
+        recordedBucket: "elsewhere",
+        backendBucket: "nemar",
+      });
       const out = await cloneWithChange(id);
       const before = await mainOf(bare);
       const stored = objectsAt("elsewhere", `${id}/objects/`).length;
@@ -540,7 +546,10 @@ describe(`normalize, a pipeline clone, on git-annex ${VERSION}`, () => {
     const workDir = join(scratch.root, `normalize-${id}`);
     mkdirSync(workDir, { recursive: true });
     const plan = await inEnv(() =>
-      planDatasetNormalization(id, { workDir, originUrl: `https://github.com/nemarDatasets/${id}.git` }),
+      planDatasetNormalization(id, {
+        workDir,
+        originUrl: `https://github.com/nemarDatasets/${id}.git`,
+      }),
     );
     for (const name of ["nemar-s3", "s3-PUBLIC", "backup"]) {
       expect(await config(plan.datasetPath, `remote.${name}.annex-uuid`)).toBe("");
