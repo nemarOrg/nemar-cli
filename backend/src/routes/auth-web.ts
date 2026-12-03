@@ -94,7 +94,7 @@ import {
   normalizeProfilePatch,
   profileRefusal,
 } from "../services/profile";
-import { profileGapsForRow } from "../services/profile-gaps";
+import { orcidSignedInSql, profileGapsForRow } from "../services/profile-gaps";
 import {
   isUsernameUniqueViolation,
   pickAvailableUsername,
@@ -189,6 +189,10 @@ function publicUser(row: {
   family_name: string | null;
   orcid: string | null;
   orcid_verified: boolean;
+  /** Whether an ORCID sign-in row exists (`orcidSignedInSql`), read ONLY to feed `profileGapsForRow`
+   *  below: the compute-access gap reads it (#2098; ADR 0106, amendment of 2026-12-02). Deliberately
+   *  NOT put on the wire, like `account_kind`. */
+  orcid_signed_in: boolean;
   github_username: string | null;
   city: string | null;
   country: string | null;
@@ -500,6 +504,7 @@ authWebRoutes.post("/code/verify", zValidator("json", verifySchema), async (c) =
       .prepare(
         `SELECT id, email, role, status, email_verified,
                 given_name, family_name, orcid, orcid_verified,
+                ${orcidSignedInSql("users.id")} AS orcid_signed_in,
                 github_username, city, country, affiliation, service_access,
                 username, username_auto_assigned,
                 service_access_granted_at, upload_access_requested_at, account_kind,
@@ -521,6 +526,8 @@ authWebRoutes.post("/code/verify", zValidator("json", verifySchema), async (c) =
         orcid: string | null;
         // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
         orcid_verified: number;
+        // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+        orcid_signed_in: number;
         github_username: string | null;
         city: string | null;
         country: string | null;
@@ -730,6 +737,7 @@ authWebRoutes.post("/code/verify", zValidator("json", verifySchema), async (c) =
       family_name: userRow.family_name,
       orcid: userRow.orcid,
       orcid_verified: userRow.orcid_verified === 1,
+      orcid_signed_in: userRow.orcid_signed_in === 1,
       github_username: userRow.github_username,
       city: userRow.city,
       country: userRow.country,
@@ -1417,6 +1425,7 @@ async function fetchPublicUserById(
     .prepare(
       `SELECT id, email, role, status, email_verified,
               given_name, family_name, orcid, orcid_verified,
+              ${orcidSignedInSql("users.id")} AS orcid_signed_in,
               github_username, city, country, affiliation, service_access,
               username, username_auto_assigned,
               service_access_granted_at, upload_access_requested_at, account_kind,
@@ -1437,6 +1446,8 @@ async function fetchPublicUserById(
       orcid: string | null;
       // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
       orcid_verified: number;
+      // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+      orcid_signed_in: number;
       github_username: string | null;
       city: string | null;
       country: string | null;
@@ -1467,6 +1478,7 @@ async function fetchPublicUserById(
     family_name: row.family_name,
     orcid: row.orcid,
     orcid_verified: row.orcid_verified === 1,
+    orcid_signed_in: row.orcid_signed_in === 1,
     github_username: row.github_username,
     city: row.city,
     country: row.country,

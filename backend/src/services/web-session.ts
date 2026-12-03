@@ -23,6 +23,7 @@ import type { AccountKind, AccountStatus } from "../../../shared/contract/user.j
 import { isPartnerHost } from "../../../shared/partner-hosts.js";
 import { flag } from "../db/flag";
 import { type Bindings, type UserRole, parseRole } from "../types/bindings";
+import { orcidSignedInSql } from "./profile-gaps";
 
 /** The app session cookie's name once `HOST_PREFIXED_SESSION_COOKIE` is on (ADR 0119 decision 10).
  *
@@ -351,6 +352,10 @@ export interface WebSessionUser {
   /** Boolean here, even though D1 stores 0/1 — converted at the read
    *  boundary like `WebSessionRow.remember`. */
   orcid_verified: boolean;
+  /** Whether an ORCID sign-in row exists (`orcidSignedInSql`, services/profile-gaps.ts), read so
+   *  `publicUser` can compute the compute-access gap (#2098; ADR 0106, amendment of 2026-12-02). Not
+   *  itself put on the wire. Converted from the 0/1 expression at the read boundary. */
+  orcid_signed_in: boolean;
   github_username: string | null;
   city: string | null;
   country: string | null;
@@ -415,6 +420,7 @@ export async function findSessionByCookieId(
     `SELECT ws.id, ws.user_id, ws.remember, ws.expires_at, ws.last_used_at,
             u.email, u.role, u.status, u.email_verified,
             u.given_name, u.family_name, u.orcid, u.orcid_verified,
+            ${orcidSignedInSql("u.id")} AS orcid_signed_in,
             u.github_username, u.city, u.country, u.affiliation, u.service_access,
             u.username, u.username_auto_assigned,
             u.service_access_granted_at, u.upload_access_requested_at, u.account_kind,
@@ -447,6 +453,8 @@ export async function findSessionByCookieId(
       orcid: string | null;
       // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
       orcid_verified: number;
+      // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+      orcid_signed_in: number;
       github_username: string | null;
       city: string | null;
       country: string | null;
@@ -500,6 +508,7 @@ export async function findSessionByCookieId(
       family_name: row.family_name,
       orcid: row.orcid,
       orcid_verified: row.orcid_verified === 1,
+      orcid_signed_in: row.orcid_signed_in === 1,
       github_username: row.github_username,
       city: row.city,
       country: row.country,

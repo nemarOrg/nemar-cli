@@ -62,7 +62,7 @@ import { appBase } from "../services/environment";
 import { validateGitHubUsername } from "../services/github";
 import { getDatasetsToken } from "../services/github-auth";
 import { loadEmailPreferences, saveEmailPreferences } from "../services/mail-preferences";
-import { profileGapsForRow } from "../services/profile-gaps";
+import { orcidSignedInSql, profileGapsForRow } from "../services/profile-gaps";
 import {
   ALREADY_APPROVED_REFUSAL,
   GITHUB_UNAVAILABLE_REFUSAL,
@@ -236,6 +236,7 @@ userRoutes.get("/me", async (c) => {
       approved_at,
       email_verified,
       orcid_verified,
+      ${orcidSignedInSql("users.id")} AS orcid_signed_in,
       given_name,
       family_name,
       username,
@@ -271,6 +272,9 @@ userRoutes.get("/me", async (c) => {
       approved_at: string;
       email_verified: number;
       orcid_verified: number;
+      // Whether an ORCID sign-in row exists, for the compute-access gap (#2098; ADR 0106, amendment
+      // of 2026-12-02). Not put on the wire.
+      orcid_signed_in: number;
       given_name: string | null;
       family_name: string | null;
       // Read from the ROW rather than reused from the credential (#1268): the

@@ -3,10 +3,13 @@
  *
  * Before #2098 the matrix's `orcid_verified` row blocked upload access only, so `GET /users/me` and
  * `GET /auth/me` told an account with no ORCID sign-in that nothing it lacked stopped compute access,
- * and `POST /users/me/compute-access/request` then refused it `orcid_not_proven`. The row now blocks
- * compute access too, and the request passes its own proof (an `oauth_identities` row, ADR 0106) and
- * the account's kind into the same matrix call. The trap that change carries: a gap call that leaves
- * the proof or the kind out reads every account as unproven and refuses everyone `profile_incomplete`.
+ * and `POST /users/me/compute-access/request` then refused it `orcid_not_proven`. Compute access asks
+ * for an ORCID sign-in (an `oauth_identities` row), which an owner's attestation (ADR 0106: the
+ * `orcid_verified` flag with no sign-in) is not, so the sign-in is its own row, `orcid_signed_in`,
+ * blocking compute access alone (ADR 0106, amendment of 2026-12-02). The status and the request read
+ * it through one SELECT expression (`orcidSignedInSql`) and one matrix call, with the account's kind.
+ * The trap that change carries: a gap call that leaves the proof or the kind out reads every account
+ * as unproven and refuses everyone `orcid_not_proven`.
  *
  * Real engine throughout: bun:sqlite behind realD1 with every migration applied, the real `userRoutes`
  * and `authWebRoutes` behind their real middleware, real hashed API keys, real session issuance. The one
@@ -24,7 +27,11 @@ import { COMPUTE_TERMS_VERSION } from "../../shared/contract/compute-terms";
 import { userMeResponseSchema, webUserSchema } from "../../shared/contract/user";
 import { authWebRoutes } from "../src/routes/auth-web";
 import { userRoutes } from "../src/routes/users";
-import { type ProfileGapRow, profileGapsForRow } from "../src/services/profile-gaps";
+import {
+  type ProfileGapRow,
+  orcidSignedInSql,
+  profileGapsForRow,
+} from "../src/services/profile-gaps";
 import { hashApiKey } from "../src/services/token";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
@@ -57,12 +64,15 @@ function env(): Bindings {
 interface Seed {
   /** Whether an ORCID sign-in row exists, and the flag says so too: the two agree for a real account. */
   proven: boolean;
+  /** The flag set with no sign-in row behind it: an owner's attestation (ADR 0106). */
+  attested?: boolean;
   account_kind?: "person" | "service" | "test";
   city?: string | null;
 }
 
 async function seed({
   proven,
+  attested = false,
   account_kind = "person",
   city = "San Diego",
 }: Seed): Promise<number> {
@@ -72,7 +82,7 @@ async function seed({
                         orcid, orcid_verified, signup_source, service_access, account_kind)
      VALUES ('orcidgap', ?, 'x', 'verified', 'member', 1, 'Ada', 'Rivers', 'adarivers', ?, 'USA',
              'Swartz Center', ?, ?, 'cli', 0, ?)`,
-  ).run(USER_EMAIL, city, ORCID, proven ? 1 : 0, account_kind);
+  ).run(USER_EMAIL, city, ORCID, proven || attested ? 1 : 0, account_kind);
   const u = db
     .query<{ id: number }, [string]>("SELECT id FROM users WHERE email = ?")
     .get(USER_EMAIL);
@@ -93,7 +103,8 @@ async function seed({
 function rowFor(): ProfileGapRow {
   const row = db
     .query<ProfileGapRow, [string]>(
-      `SELECT status, account_kind, email_verified, orcid_verified, username, given_name, family_name,
+      `SELECT status, account_kind, email_verified, orcid_verified,
+              ${orcidSignedInSql("users.id")} AS orcid_signed_in, username, given_name, family_name,
               github_username, city, country, affiliation FROM users WHERE email = ?`,
     )
     .get(USER_EMAIL);
@@ -154,22 +165,19 @@ beforeEach(() => {
 });
 
 describe("an account with no ORCID sign-in (#2098)", () => {
-  test("both payloads list the ORCID gap, and once published it names compute access", async () => {
+  test("both payloads list the upload gap, and once published the sign-in gap joins it", async () => {
     const id = await seed({ proven: false });
-    // Unpublished (the production constant): the payloads carry the gap with its upload block.
+    // Unpublished (the production constant): the payloads carry the upload gap only.
     const expected = [
       { field: "orcid_verified", blocks: ["upload_access"], set_on: ["web", "cli"] },
     ];
     expect(await usersMeGaps()).toEqual(expected);
     expect(await authMeGaps(id)).toEqual(expected);
     expect(profileGapsForRow(rowFor())).toEqual(expected);
-    // Published: the same row adapter names compute access among the ORCID gap's blocks.
+    // Published: the same row adapter adds the sign-in, which blocks compute access alone.
     expect(profileGapsForRow(rowFor(), { computeTermsPublished: true })).toEqual([
-      {
-        field: "orcid_verified",
-        blocks: ["upload_access", "compute_access"],
-        set_on: ["web", "cli"],
-      },
+      ...expected,
+      { field: "orcid_signed_in", blocks: ["compute_access"], set_on: ["web", "cli"] },
     ]);
   });
 
@@ -178,7 +186,31 @@ describe("an account with no ORCID sign-in (#2098)", () => {
     const { status, body } = await requestCompute();
     expect(status).toBe(400);
     expect(body.error).toBe("orcid_not_proven");
-    expect(body.missing).toEqual(["orcid_verified"]);
+    expect(body.missing).toEqual(["orcid_signed_in"]);
+    expect(computeGapsPublished()).toEqual(body.missing as string[]);
+  });
+});
+
+describe("an attested account with no ORCID sign-in (ADR 0106, amendment of 2026-12-02)", () => {
+  test("once published, its status names the sign-in as a compute gap, and nothing for upload", async () => {
+    // MUTATION: put `compute_access` back on the `orcid_verified` row (origin/dev before this change)
+    // and this account shows no gap at all, the divergence #2098 is about.
+    const id = await seed({ proven: false, attested: true });
+    // Unpublished (the production constant): nothing, since the one gap blocks compute access alone.
+    expect(await usersMeGaps()).toEqual([]);
+    expect(await authMeGaps(id)).toEqual([]);
+    expect(profileGapsForRow(rowFor())).toEqual([]);
+    expect(profileGapsForRow(rowFor(), { computeTermsPublished: true })).toEqual([
+      { field: "orcid_signed_in", blocks: ["compute_access"], set_on: ["web", "cli"] },
+    ]);
+  });
+
+  test("its compute request is refused orcid_not_proven, naming the field the status names", async () => {
+    await seed({ proven: false, attested: true });
+    const { status, body } = await requestCompute();
+    expect(status).toBe(400);
+    expect(body.error).toBe("orcid_not_proven");
+    expect(body.missing).toEqual(["orcid_signed_in"]);
     expect(computeGapsPublished()).toEqual(body.missing as string[]);
   });
 });
