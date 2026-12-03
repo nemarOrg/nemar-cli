@@ -115,6 +115,7 @@ import {
   type ReindexBulkOptions,
   type ReindexBulkResponse,
   type ReindexFilter,
+  type ReindexLlmUsage,
   type ReindexOptions,
   type ReindexResponse,
   type ReviewAppIds,
@@ -6803,6 +6804,10 @@ reindexCommand
   .option("--skip-sync", "Skip the D1 metadata-column refresh step")
   .option("--ref <ref>", "Ref to enrich from (single-dataset only; default: main)")
   .option("--dry-run", "List matched datasets without firing the reindex (bulk only)")
+  .option(
+    "--after <dataset-id>",
+    "Bulk only: start after this dataset id, to resume a sweep that stopped (#1555)",
+  )
   .option("--json", "Print the raw JSON response instead of the summary")
   .action(
     async (
@@ -6816,6 +6821,7 @@ reindexCommand
         skipSync?: boolean;
         ref?: string;
         dryRun?: boolean;
+        after?: string;
         json?: boolean;
       },
     ) => {
@@ -6844,6 +6850,10 @@ reindexCommand
       }
       if (options.skipEnrichment && options.skipSync) {
         console.error(chalk.red("--skip-enrichment and --skip-sync cannot both be set"));
+        process.exit(1);
+      }
+      if (options.after !== undefined && (datasetIdArg || options.dryRun)) {
+        console.error(chalk.red("--after resumes a bulk reindex; it does not apply here"));
         process.exit(1);
       }
 
@@ -6911,56 +6921,119 @@ reindexCommand
         bulkOpts.older_than_days = 30;
       }
 
-      const label = options.dryRun
-        ? `Listing ${filter} datasets...`
-        : `Reindexing ${filter} datasets...`;
-      const spinner = ora(label).start();
-      let response: ReindexBulkResponse;
-      try {
-        response = await reindexBulk(filter, bulkOpts);
-      } catch (err) {
-        spinner.fail("Bulk reindex failed");
-        console.error(chalk.red(errorDetail(err)));
-        process.exit(1);
-      }
-
-      if (options.json) {
-        spinner.stop();
-        console.log(JSON.stringify(response, null, 2));
-        const anyFailed = (response.results ?? []).some(
-          (r) => r.enrichment.status === "failed" || r.sync.status === "failed",
-        );
-        if (anyFailed) process.exit(1);
-        return;
-      }
-
-      if (response.dry_run) {
+      if (options.dryRun) {
+        const spinner = ora(`Listing ${filter} datasets...`).start();
+        let response: ReindexBulkResponse;
+        try {
+          response = await reindexBulk(filter, bulkOpts);
+        } catch (err) {
+          spinner.fail("Bulk reindex failed");
+          console.error(chalk.red(errorDetail(err)));
+          process.exit(1);
+        }
+        if (options.json) {
+          spinner.stop();
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
         spinner.succeed(`${response.total} datasets match filter=${filter} (dry run, no changes)`);
-        if (response.datasets) {
-          for (const id of response.datasets) {
-            console.log(chalk.dim(`  - ${id}`));
-          }
+        for (const id of response.datasets ?? []) {
+          console.log(chalk.dim(`  - ${id}`));
         }
         return;
       }
 
-      const results = response.results ?? [];
+      // The server takes on at most 10 datasets per request (#1555), so the
+      // sweep walks its keyset cursor page by page. Each page prints as it
+      // arrives; a page that fails stops the walk and names the cursor to
+      // resume from with --after.
+      const results: ReindexResponse[] = [];
+      const usageTotal: ReindexLlmUsage = {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        est_cost_usd: 0,
+      };
+      const startedAt = Date.now();
+      let after = options.after;
+      const spinner = options.json ? null : ora(`Reindexing ${filter} datasets...`).start();
+      for (;;) {
+        let page: ReindexBulkResponse;
+        try {
+          page = await reindexBulk(filter, { ...bulkOpts, ...(after !== undefined && { after }) });
+        } catch (err) {
+          const resume =
+            after === undefined
+              ? "Rerun the same command to start over."
+              : `Resume with --after ${after}`;
+          if (spinner) spinner.fail("Bulk reindex failed");
+          else console.error("Bulk reindex failed");
+          console.error(chalk.red(errorDetail(err)));
+          console.error(`${results.length} datasets were reindexed before the failure. ${resume}`);
+          process.exit(1);
+        }
+        const pageResults = page.results ?? [];
+        results.push(...pageResults);
+        if (page.llm_usage_total) {
+          usageTotal.calls += page.llm_usage_total.calls;
+          usageTotal.input_tokens += page.llm_usage_total.input_tokens;
+          usageTotal.output_tokens += page.llm_usage_total.output_tokens;
+          usageTotal.est_cost_usd =
+            Math.round((usageTotal.est_cost_usd + page.llm_usage_total.est_cost_usd) * 10000) /
+            10000;
+        }
+        if (spinner) {
+          spinner.stop();
+          for (const r of pageResults) printReindexLine(r);
+        }
+        // A server without paging sends neither field and answers in one
+        // response; a cursor that does not move would loop forever.
+        if (page.has_more !== true || page.last_id === undefined || page.last_id === after) break;
+        after = page.last_id;
+        if (spinner) spinner.start(`Reindexing ${filter} datasets after ${after}...`);
+      }
+
+      const elapsedMs = Date.now() - startedAt;
       const okCount = results.filter(
         (r) => r.enrichment.status !== "failed" && r.sync.status !== "failed",
       ).length;
       const failed = results.length - okCount;
+
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              filter,
+              total: results.length,
+              results,
+              llm_usage_total: usageTotal,
+              elapsed_ms: elapsedMs,
+            },
+            null,
+            2,
+          ),
+        );
+        if (failed > 0) process.exit(1);
+        return;
+      }
+
+      console.log();
+      const seconds = (elapsedMs / 1000).toFixed(1);
       if (failed === 0) {
-        spinner.succeed(
-          `${results.length}/${results.length} datasets reindexed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.green(`${results.length}/${results.length} datasets reindexed in ${seconds}s`),
         );
       } else {
-        spinner.warn(
-          `${okCount}/${results.length} ok; ${failed} failed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.yellow(`${okCount}/${results.length} ok; ${failed} failed in ${seconds}s`),
         );
       }
-      console.log();
-      for (const r of results) {
-        printReindexLine(r);
+      if (usageTotal.calls > 0) {
+        console.log(
+          chalk.dim(
+            `LLM usage: ${usageTotal.calls} calls, ${usageTotal.input_tokens} input + ${usageTotal.output_tokens} output tokens, about $${usageTotal.est_cost_usd.toFixed(4)}`,
+          ),
+        );
       }
       // Non-zero exit on partial bulk failure so shell scripts can chain
       // safely (`nemar admin dataset reindex --missing-metadata && do_next_step`).

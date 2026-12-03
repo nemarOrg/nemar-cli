@@ -994,6 +994,18 @@ export interface ReindexBulkOptions {
   skip_enrichment?: boolean;
   skip_sync?: boolean;
   dry_run?: boolean;
+  /** Datasets this request takes on; the server defaults to 5 and clamps to [1, 10] (#1555). */
+  limit?: number;
+  /** Keyset cursor: the previous page's `last_id`. */
+  after?: string;
+}
+
+/** Claude spend of an enrichment run, as the server totals it. */
+export interface ReindexLlmUsage {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  est_cost_usd: number;
 }
 
 export interface ReindexBulkResponse {
@@ -1006,6 +1018,12 @@ export interface ReindexBulkResponse {
   datasets?: string[];
   /** Populated only when dry_run is false or absent. */
   results?: ReindexResponse[];
+  /** This page's Claude spend; absent on a dry run. */
+  llm_usage_total?: ReindexLlmUsage;
+  /** The cursor for the next page; absent on a dry run and from a server without paging. */
+  last_id?: string;
+  /** True when another page may follow; absent on a dry run and from a server without paging. */
+  has_more?: boolean;
 }
 
 export async function reindexDataset(
