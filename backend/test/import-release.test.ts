@@ -1,0 +1,921 @@
+/**
+ * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+ *
+ * Real engine only: bun:sqlite behind realD1 with every migration applied, the real services
+ * (`releaseHeldImport`, `sweepHeldImports`, `claimAndDispatchApproval`), the real identifier-screen
+ * callback and the real `/admin/publish/:id/approve` through Hono's `app.request()`. GitHub is a
+ * `Bun.serve()` stand-in for api.github.com (NEMAR_GITHUB_API_URL) that answers `main`'s head, a
+ * comparison, the BIDS validation runs, and records every `repository_dispatch` by its event type.
+ * Nothing reaches GitHub, EZID, S3 or a mail service.
+ */
+
+import type { Database } from "bun:sqlite";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
+import type { Server } from "bun";
+import { Hono } from "hono";
+import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
+import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
+import { adminRoutes } from "../src/routes/admin";
+import webhooks from "../src/routes/webhooks";
+import { signIdentifierScreenCallbackToken } from "../src/services/github";
+import { sweepIdentifierScreens } from "../src/services/identifier-screen";
+import {
+  IMPORTER_HOLD_PREFIX,
+  RELEASE_AUDIT_ACTION,
+  RELEASE_SWEEP_LIMIT,
+  RESCREEN_FAILED_AUDIT_ACTION,
+  RESCREEN_MAX_FAILED_STARTS,
+  dataCoversHead,
+  recheckCiPendingMirrors,
+  redispatchLapsedRun,
+  releaseHeldImport,
+  sweepHeldImports,
+} from "../src/services/import-release";
+import { hashApiKey } from "../src/services/token";
+import type { Bindings, Variables } from "../src/types/bindings";
+import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
+import { SCREENED_HEAD, cleanScreenReportBody, markScreen } from "./helpers/identifier-screen";
+
+const SECRET = "import-release-secret";
+const IMPORTER_KEY = "import-release-importer-key-0123456789abcdef0123456789";
+const DATASET = "on000501";
+const MOVED_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
+const VERIFIED = "1111111111111111111111111111111111111111";
+
+interface Dispatch {
+  event_type: string;
+  client_payload: Record<string, unknown>;
+}
+
+let server: Server;
+let dispatches: Dispatch[] = [];
+let mainHead = SCREENED_HEAD;
+/** The BIDS validation conclusion each repository's runs answer; `none` is no run. */
+let runs: Record<string, "success" | "failure" | "running" | "none"> = {};
+/** What `GET /compare/<a>...<b>` answers: the files it lists and its status. */
+let compare: {
+  status: string;
+  files: { filename: string; patch?: string; previous_filename?: string }[];
+  total_commits: number;
+} | null = null;
+/** An answer for a dispatch of this event type other than 204; the dispatch is recorded either way. */
+let dispatchStatus: Record<string, number> = {};
+/** What the GitHub stand-in was asked to dispatch and answered something other than 204 for. */
+let refusedDispatches: string[] = [];
+/** A text diff GitHub would show for a metadata change. */
+const TEXT_PATCH = '@@ -1 +1 @@\n-{"pipeline_stage": "new"}\n+{"pipeline_stage": "validated"}';
+
+let db: Database;
+let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+let importerId: number;
+let ackAdminId: number;
+let envOverrides: Partial<Bindings> = {};
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const p = new URL(req.url).pathname;
+      if (req.method === "POST" && p === "/repos/nemarDatasets/.github/dispatches") {
+        const d = (await req.json()) as Dispatch;
+        const status = dispatchStatus[d.event_type];
+        if (status !== undefined) {
+          refusedDispatches.push(d.event_type);
+          return new Response('{"message":"refused"}', { status });
+        }
+        dispatches.push(d);
+        return new Response(null, { status: 204 });
+      }
+      if (/^\/repos\/nemarDatasets\/[^/]+\/git\/ref\/heads\/main$/.test(p)) {
+        return Response.json({ ref: "refs/heads/main", object: { sha: mainHead, type: "commit" } });
+      }
+      if (/^\/repos\/nemarDatasets\/[^/]+\/compare\//.test(p)) {
+        if (!compare) return new Response("not found", { status: 404 });
+        return Response.json(compare);
+      }
+      if (/\/contents\/\.github\/workflows\/bids-validation\.yml$/.test(p)) {
+        return Response.json({ name: "bids-validation.yml" });
+      }
+      const runsOf =
+        /^\/repos\/nemarDatasets\/([^/]+)\/actions\/workflows\/bids-validation\.yml\/runs$/.exec(p);
+      if (runsOf) {
+        // An approval's ci_check fails here unless a case says otherwise, so the admin's own
+        // approval below stops at its first step and never reaches a DOI.
+        const state = runs[runsOf[1] as string] ?? "failure";
+        return Response.json({
+          workflow_runs:
+            state === "none"
+              ? []
+              : [
+                  {
+                    status: state === "running" ? "in_progress" : "completed",
+                    conclusion: state === "running" ? null : state,
+                    html_url: "x",
+                  },
+                ],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
+    `http://127.0.0.1:${server.port}`;
+});
+
+// Nothing leaves this machine. The administrators' mail (a screen's result) is answered here as
+// accepted, the way the fake Resend of `helpers/resend.ts` answers it; a request to any other host
+// is refused and recorded, and fails the test that made it.
+const realFetch = globalThis.fetch;
+let offHost: string[] = [];
+let mails = 0;
+beforeAll(() => {
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    const host = new URL(req.url).hostname;
+    if (host === "api.resend.com") {
+      mails++;
+      return Promise.resolve(Response.json({ id: "email-ok" }));
+    }
+    if (host !== "127.0.0.1" && host !== "localhost") {
+      offHost.push(host);
+      return Promise.resolve(new Response("refused by the test", { status: 503 }));
+    }
+    return realFetch(req);
+  }) as typeof fetch;
+});
+
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  server.stop(true);
+});
+
+afterEach(() => {
+  dispatchStatus = {};
+  refusedDispatches = [];
+  const left = offHost;
+  offHost = [];
+  mails = 0;
+  expect(left).toEqual([]);
+  dispatches = [];
+  mainHead = SCREENED_HEAD;
+  runs = {};
+  compare = null;
+  envOverrides = {};
+});
+
+function env(): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "production",
+    GITHUB_ADMIN_PAT: "ghp_import_release_test",
+    PRESCREEN_CALLBACK_SECRET: SECRET,
+    API_BASE_URL: "https://api.test.nemar.org",
+    RESEND_API_KEY: "re_test",
+    FROM_EMAIL: "NEMAR <noreply@nemar.org>",
+    ...envOverrides,
+  } as Bindings;
+}
+
+async function seedUser(username: string, role: string, key?: string): Promise<number> {
+  db.run(
+    `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+     VALUES (?, ?, 'x', 'approved', ?, 1)`,
+    [username, `${username}@example.org`, role],
+  );
+  const id = db
+    .query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?")
+    .get(username)?.id as number;
+  if (key) {
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+      id,
+      await hashApiKey(key),
+      key.slice(0, 8),
+    );
+  }
+  return id;
+}
+
+interface Seed {
+  dataset?: string;
+  status?: string;
+  jobStatus?: string;
+  verified?: string | null;
+  screen?: string | null;
+  screenHead?: string;
+  blockReason?: string;
+}
+
+/** A mirror import as finalize leaves it now: the job complete, its data check, a request. */
+function seed(s: Seed = {}): number {
+  const id = s.dataset ?? DATASET;
+  db.run(
+    `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox,
+                           github_repo, source)
+     VALUES (?, 'A mirrored dataset', ?, 'active', 'private', 0, ?, 'openneuro')`,
+    [id, importerId, `nemarDatasets/${id}`],
+  );
+  db.run(
+    `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, attempt_started_at,
+                              data_verified_at, data_verified_commit, data_verified_keys)
+     VALUES (?, 'openneuro', ?, 'finalize', ?, datetime('now', '-1 hour'), datetime('now'), ?, 3)`,
+    [
+      id,
+      `ds${id.slice(2)}`,
+      s.jobStatus ?? "complete",
+      s.verified === undefined ? SCREENED_HEAD : s.verified,
+    ],
+  );
+  db.run(
+    `INSERT INTO publication_requests (dataset_id, requested_by, status, block_reason, requested_at,
+                                       updated_at)
+     VALUES (?, ?, ?, ?, datetime('now', '-30 minutes'), datetime('now', '-30 minutes'))`,
+    [id, importerId, s.status ?? "requested", s.blockReason ?? null],
+  );
+  const requestId = db
+    .query<{ id: number }, []>("SELECT MAX(id) AS id FROM publication_requests")
+    .get()?.id as number;
+  if (s.screen !== null) {
+    markScreen(db, requestId, id, {
+      status: s.screen ?? "clean",
+      head: s.screenHead ?? SCREENED_HEAD,
+    });
+  }
+  return requestId;
+}
+
+const approvals = () => dispatches.filter((d) => d.event_type === "approve-publication");
+const screens = () => dispatches.filter((d) => d.event_type === "run-identifier-screen");
+const request = (id: number) =>
+  db
+    .query(
+      "SELECT status, approval_requested_by, approval_dispatched_at, approved_by, identifier_screen_status FROM publication_requests WHERE id = ?",
+    )
+    .get(id) as {
+    status: string;
+    approval_requested_by: number | null;
+    approval_dispatched_at: string | null;
+    approved_by: number | null;
+    identifier_screen_status: string | null;
+  };
+
+/** The audit row the server's release writes when it dispatches a request's run. */
+function serverStarted(requestId: number, datasetId = DATASET): void {
+  db.run(
+    "INSERT INTO audit_log (action, resource_type, resource_id, details) VALUES (?, 'dataset', ?, ?)",
+    [RELEASE_AUDIT_ACTION, datasetId, JSON.stringify({ request_id: requestId, trigger: "sweep" })],
+  );
+}
+
+beforeEach(async () => {
+  db = freshDb();
+  app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  app.route("/admin", adminRoutes);
+  app.route("/webhooks", webhooks);
+  importerId = await seedUser("nemaradmin", "admin", IMPORTER_KEY);
+  ackAdminId = await seedUser("reviewer", "admin");
+});
+
+describe("a held mirror import is released through the approve-dispatch path", () => {
+  test("a clean screen releases by dispatch, once, attributed to the importer", async () => {
+    const id = seed();
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("released");
+    expect(approvals()).toHaveLength(1);
+    expect(approvals()[0]?.client_payload).toMatchObject({
+      dataset_id: DATASET,
+      request_id: id,
+      resume: false,
+      environment: "production",
+    });
+    expect(request(id).approval_requested_by).toBe(importerId);
+    const audit = db
+      .query("SELECT details FROM audit_log WHERE action = ?")
+      .get(RELEASE_AUDIT_ACTION) as { details: string };
+    expect(JSON.parse(audit.details)).toMatchObject({ request_id: id, trigger: "screen-callback" });
+    // A second trigger finds the lease live: no second dispatch.
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("in-flight");
+    expect(approvals()).toHaveLength(1);
+  });
+
+  test("acquisition dates only is clear, and releases", async () => {
+    seed({ screen: "dates-only" });
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+    expect(approvals()).toHaveLength(1);
+  });
+
+  test("a screen that needs a person is not released without an acknowledgment", async () => {
+    seed({ screen: "review" });
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe(
+      "acknowledgment-needed",
+    );
+    expect(dispatches).toEqual([]);
+  });
+
+  test("an acknowledged screen releases, attributed to the administrator who acknowledged", async () => {
+    const id = seed({ screen: "not-screened" });
+    db.run(
+      `UPDATE publication_requests SET identifier_screen_ack_by = ?, identifier_screen_ack_at = datetime('now'),
+              identifier_screen_ack_reason = 'byte-identical to the public upstream snapshot' WHERE id = ?`,
+      [ackAdminId, id],
+    );
+    expect(await releaseHeldImport(env(), DATASET, "acknowledgment")).toBe("released");
+    expect(approvals()).toHaveLength(1);
+    // The orchestrator honors an acknowledgment only for its recorder, so the run is the reviewer's.
+    expect(request(id).approval_requested_by).toBe(ackAdminId);
+  });
+
+  test("direct identifiers, a running screen and a blocked request are never released", async () => {
+    seed({ screen: "direct-identifiers" });
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("screen-blocks");
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'pending'");
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("screen-pending");
+    db.run(
+      "UPDATE publication_requests SET identifier_screen_status = 'clean', status = 'blocked'",
+    );
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("not-requested");
+    expect(dispatches).toEqual([]);
+  });
+
+  test("an importer account that is no longer an active administrator is not released under", async () => {
+    seed();
+    db.run("UPDATE users SET role = 'member' WHERE id = ?", [importerId]);
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("clicker-not-admin");
+    expect(dispatches).toEqual([]);
+  });
+});
+
+describe("exactly once", () => {
+  test("two triggers racing on one request give one dispatch", async () => {
+    seed();
+    const outcomes = await Promise.all([
+      releaseHeldImport(env(), DATASET, "screen-callback"),
+      releaseHeldImport(env(), DATASET, "sweep"),
+    ]);
+    expect(outcomes.filter((o) => o === "released")).toHaveLength(1);
+    expect(approvals()).toHaveLength(1);
+  });
+
+  test("the callback, the sweep and an administrator's own /approve give one dispatch and one approval", async () => {
+    const id = seed();
+    const approve = app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env(),
+    );
+    const [callback, , answer] = await Promise.all([
+      releaseHeldImport(env(), DATASET, "screen-callback"),
+      sweepHeldImports(env()),
+      approve,
+    ]);
+    // The administrator's call is their own act: it marks the request and takes over any claim a
+    // release made. Its first step (ci_check) fails here by the stand-in's design, after the mark.
+    expect(answer.status).toBe(422);
+    const r = request(id);
+    expect(r.approved_by).toBe(importerId);
+    expect(r.status).toBe("approving");
+    // No claim is left on the request, whichever came first: the approval cleared it.
+    expect(r.approval_requested_by).toBeNull();
+    expect(r.approval_dispatched_at).toBeNull();
+    // At most one executor run was dispatched, and when one was, its first call is refused: the
+    // token names a claim the administrator's approval took over.
+    expect(approvals().length).toBeLessThanOrEqual(1);
+    const dispatched = approvals()[0];
+    if (dispatched) {
+      expect(callback === "released" || callback === "in-flight").toBe(true);
+      const executor = await app.request(
+        `/admin/publish/${DATASET}/approve`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${IMPORTER_KEY}`,
+            "Content-Type": "application/json",
+            [APPROVAL_DISPATCH_TOKEN_HEADER]: String(dispatched.client_payload.dispatch_token),
+          },
+          body: JSON.stringify({ resume: true, request_id: id }),
+        },
+        env(),
+      );
+      expect(executor.status).toBe(409);
+      expect(((await executor.json()) as { error: string }).error).toBe("dispatch_superseded");
+    } else {
+      // The approval marked the request first: no release could claim it.
+      expect(["not-requested", "in-flight"]).toContain(callback);
+    }
+  });
+
+  test("a lapsed, errored run left approving is re-dispatched once, and resumes", async () => {
+    const id = seed({ status: "approving" });
+    serverStarted(id);
+    db.run(
+      `UPDATE publication_requests
+          SET approved_by = ?, last_error = 'Step update_metadata failed: GitHub 502',
+              steps_completed = '["ci_check","enrichment_check","s3_public_read","repo_public"]',
+              updated_at = datetime('now', '-40 minutes'),
+              approval_requested_by = ?, approval_dispatched_at = datetime('now', '-40 minutes')
+        WHERE id = ?`,
+      [importerId, importerId, id],
+    );
+    const first = await sweepHeldImports(env());
+    expect(first.redispatched).toBe(1);
+    expect(approvals()).toHaveLength(1);
+    expect(approvals()[0]?.client_payload).toMatchObject({ request_id: id, resume: true });
+    // The new run lapses on an error too: it is not re-dispatched a second time.
+    db.run(
+      `UPDATE publication_requests SET last_error = 'again', updated_at = datetime('now', '-40 minutes'),
+              approval_dispatched_at = datetime('now', '-40 minutes') WHERE id = ?`,
+      [id],
+    );
+    const second = await sweepHeldImports(env());
+    expect(second.redispatched).toBe(0);
+    expect(approvals()).toHaveLength(1);
+  });
+});
+
+describe("re-dispatch is claimed first, and only for runs the server started", () => {
+  const lapse = (id: number) =>
+    db.run(
+      `UPDATE publication_requests
+          SET approved_by = ?, last_error = 'Step update_metadata failed: GitHub 502',
+              steps_completed = '["ci_check","enrichment_check","s3_public_read","repo_public"]',
+              updated_at = datetime('now', '-40 minutes'),
+              approval_requested_by = ?, approval_dispatched_at = datetime('now', '-40 minutes')
+        WHERE id = ?`,
+      [importerId, importerId, id],
+    );
+
+  test("a run a person started is theirs to resume: never re-dispatched", async () => {
+    const id = seed({ status: "approving" });
+    lapse(id);
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("not-server-started");
+    expect((await sweepHeldImports(env())).redispatched).toBe(0);
+    expect(dispatches).toEqual([]);
+  });
+
+  test("an unconfirmed dispatch still spends the one re-dispatch", async () => {
+    const id = seed({ status: "approving" });
+    serverStarted(id);
+    lapse(id);
+    dispatchStatus["approve-publication"] = 502;
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("dispatch-dispatch_unconfirmed");
+    expect(refusedDispatches).toEqual(["approve-publication"]);
+    // The lease lapses, the run never started: the claim was made before the dispatch, so no
+    // later tick dispatches again.
+    lapse(id);
+    dispatchStatus = {};
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("redispatch-spent");
+    expect(approvals()).toEqual([]);
+  });
+});
+
+describe("the job and its data", () => {
+  test("a job still finalizing is not eligible", async () => {
+    seed({ jobStatus: "finalizing" });
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("job-not-complete");
+    expect(dispatches).toEqual([]);
+  });
+
+  test("no data check means no release", async () => {
+    seed({ verified: null });
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("data-unverified");
+    expect(dispatches).toEqual([]);
+  });
+
+  test("a check of another commit than the screened one means no release, unless only NEMAR's own files moved", async () => {
+    seed({ verified: VERIFIED });
+    // A commit after the check that touched a recording: the check says nothing about it.
+    compare = {
+      status: "ahead",
+      total_commits: 2,
+      files: [
+        { filename: ".github/workflows/bids-validation.yml", patch: TEXT_PATCH },
+        { filename: "sub-01/eeg/x.edf", patch: TEXT_PATCH },
+      ],
+    };
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("data-moved");
+    // Diverged history, or a comparison GitHub would not give: no release either.
+    compare = {
+      status: "diverged",
+      total_commits: 1,
+      files: [{ filename: ".nemar/metadata.json", patch: TEXT_PATCH }],
+    };
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("data-moved");
+    compare = null;
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("data-moved");
+    expect(dispatches).toEqual([]);
+    // Only the CI workflows and enrichment moved: the check holds for the screened commit.
+    compare = {
+      status: "ahead",
+      total_commits: 2,
+      files: [
+        { filename: ".github/workflows/bids-validation.yml", patch: TEXT_PATCH },
+        { filename: ".nemar/metadata.json", patch: TEXT_PATCH },
+        { filename: ".bidsignore", patch: "@@ -0,0 +1 @@\n+.nemar/" },
+      ],
+    };
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+  });
+
+  test("a participants table, an annexed file or a change GitHub shows no diff for is not NEMAR's own", async () => {
+    const covers = async (file: { filename: string; patch?: string }) => {
+      compare = { status: "ahead", total_commits: 1, files: [file] };
+      return dataCoversHead(env(), DATASET, VERIFIED, SCREENED_HEAD);
+    };
+    // The control: a text change to enrichment's metadata is covered.
+    expect(await covers({ filename: ".nemar/metadata.json", patch: TEXT_PATCH })).toBe(true);
+    // A table the dataset's own data may carry.
+    expect(await covers({ filename: "participants.tsv", patch: TEXT_PATCH })).toBe(false);
+    // An annexed symlink, even under a path NEMAR writes.
+    expect(
+      await covers({
+        filename: ".nemar/derived.bin",
+        patch:
+          "@@ -0,0 +1 @@\n+../.git/annex/objects/Xk/Fq/SHA256E-s10--abc.bin/SHA256E-s10--abc.bin",
+      }),
+    ).toBe(false);
+    // An unlocked annex pointer, or a key named outright.
+    expect(
+      await covers({ filename: ".nemar/x", patch: "@@ -0,0 +1 @@\n+/annex/objects/SHA256E-s5--d" }),
+    ).toBe(false);
+    expect(await covers({ filename: ".nemar/x", patch: "@@ -1 +1 @@\n+MD5E-s12--0f" })).toBe(false);
+    // No diff to read: binary, too large, or a pure rename.
+    expect(await covers({ filename: ".nemar/metadata.json" })).toBe(false);
+  });
+
+  test("the privacy ledger is not enrichment's", async () => {
+    compare = {
+      status: "ahead",
+      total_commits: 1,
+      files: [{ filename: ".nemar/corrections.jsonl", patch: TEXT_PATCH }],
+    };
+    expect(await dataCoversHead(env(), DATASET, VERIFIED, SCREENED_HEAD)).toBe(false);
+  });
+});
+
+describe("the screen", () => {
+  test("a stale screen is re-run once, and a clean callback on the new head releases", async () => {
+    const id = seed();
+    mainHead = MOVED_HEAD;
+    // The release is checked against the re-run's head, which moved only by NEMAR's own files.
+    compare = {
+      status: "ahead",
+      total_commits: 1,
+      files: [{ filename: ".nemar/metadata.json", patch: TEXT_PATCH }],
+    };
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+    expect(approvals()).toEqual([]);
+    expect(request(id).identifier_screen_status).toBe("pending");
+    // A second trigger before the callback waits for it, and never starts a second re-run.
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("screen-pending");
+
+    // The re-run reports clean on the new head, through the real callback.
+    const nonce = (
+      db
+        .query("SELECT identifier_screen_nonce AS n FROM publication_requests WHERE id = ?")
+        .get(id) as { n: string }
+    ).n;
+    const token = await signIdentifierScreenCallbackToken(
+      { datasetId: DATASET, requestId: id, nonce },
+      SECRET,
+    );
+    const res = await app.request(
+      "/webhooks/identifier-screen-result",
+      {
+        method: "POST",
+        headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset_id: DATASET,
+          request_id: id,
+          report: cleanScreenReportBody(DATASET, MOVED_HEAD),
+        }),
+      },
+      env(),
+    );
+    expect(res.status).toBe(200);
+    expect(approvals()).toHaveLength(1);
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("a second stale verdict stays held: one re-run per request, never a loop", async () => {
+    seed();
+    mainHead = MOVED_HEAD;
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
+    // The re-run read a head that has moved on again.
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'clean'");
+    markScreen(
+      db,
+      db.query<{ id: number }, []>("SELECT id FROM publication_requests").get()?.id as number,
+      DATASET,
+      {
+        head: MOVED_HEAD,
+      },
+    );
+    mainHead = "2222222222222222222222222222222222222222";
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-spent");
+    expect(screens()).toHaveLength(1);
+    expect(approvals()).toEqual([]);
+  });
+
+  test("a screen that did not report is re-run once", async () => {
+    // The watchdog's mark: no scan, only the state (the report is the Worker's own).
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'error'");
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-spent");
+    expect(screens()).toHaveLength(1);
+  });
+});
+
+describe("BIDS validation", () => {
+  test("a mirror request blocked while CI was pending is re-checked: green releases it to the screen", async () => {
+    const id = seed({
+      status: "blocked",
+      blockReason: "bids_validation_in_progress",
+      screen: null,
+    });
+    runs[DATASET] = "success";
+    const tally = await recheckCiPendingMirrors(env());
+    expect(tally).toMatchObject({ checked: 1, unblocked: 1, failed: 0 });
+    expect(request(id).status).toBe("requested");
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("red CI leaves it held as failed; still running leaves it as it is", async () => {
+    const id = seed({ status: "blocked", blockReason: "bids_validation_pending", screen: null });
+    runs[DATASET] = "running";
+    expect((await recheckCiPendingMirrors(env())).unblocked).toBe(0);
+    expect(request(id).status).toBe("blocked");
+    runs[DATASET] = "failure";
+    expect((await recheckCiPendingMirrors(env())).failed).toBe(1);
+    const r = db
+      .query("SELECT status, block_reason FROM publication_requests WHERE id = ?")
+      .get(id) as { status: string; block_reason: string };
+    expect(r).toEqual({ status: "blocked", block_reason: "bids_validation_failed" });
+    expect(dispatches).toEqual([]);
+  });
+});
+
+describe("what is never touched", () => {
+  test("a dataset that is not an OpenNeuro mirror", async () => {
+    seed({ dataset: "nm000501" });
+    expect(await releaseHeldImport(env(), "nm000501", "screen-callback")).toBe("not-mirror");
+    const tally = await sweepHeldImports(env());
+    expect(tally.tried).toBe(0);
+    expect(dispatches).toEqual([]);
+  });
+
+  test("outside production every trigger does nothing", async () => {
+    seed();
+    for (const ENVIRONMENT of ["development", "staging", "test"]) {
+      envOverrides = { ENVIRONMENT };
+      expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("non-production");
+      expect((await sweepHeldImports(env())).skipped).toBe(true);
+      expect((await recheckCiPendingMirrors(env())).checked).toBe(0);
+    }
+    expect(dispatches).toEqual([]);
+  });
+});
+
+describe("the approval's data gate", () => {
+  test("an administrator's approval of a mirror without verified data is refused as data_unverified", async () => {
+    const id = seed({ verified: null });
+    const res = await app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env(),
+    );
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe("data_unverified");
+    expect(body.error).toContain("was not verified");
+    // Refused before anything was marked.
+    expect(request(id).status).toBe("requested");
+    expect(request(id).approved_by).toBeNull();
+  });
+
+  test("a job whose attempt predates the data check keeps today's manual approval", async () => {
+    const id = seed({ verified: null });
+    db.run("UPDATE import_jobs SET attempt_started_at = NULL");
+    const res = await app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env(),
+    );
+    // Past the data gate: marked, then stopped at ci_check by the stand-in.
+    expect(res.status).not.toBe(409);
+    expect(request(id).approved_by).toBe(importerId);
+  });
+});
+
+describe("the single re-screen is spent only by a screen that was dispatched", () => {
+  test("a start GitHub refuses leaves it for the next trigger, which re-screens", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-failed");
+    expect(refusedDispatches).toEqual(["run-identifier-screen"]);
+    dispatchStatus = {};
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+  });
+});
+
+describe("a dispatch outage spends the re-screen after a few failed starts", () => {
+  test("at most three failed starts, so at most three admin mails per held mirror", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    const outcomes: string[] = [];
+    const mailsAfter: number[] = [];
+    for (let tick = 0; tick < 6; tick++) {
+      outcomes.push(await releaseHeldImport(env(), DATASET, "sweep"));
+      // The watchdog mails a stored result once it is five minutes old: age it, and run it.
+      db.run(
+        "UPDATE publication_requests SET identifier_screen_at = datetime('now', '-10 minutes')",
+      );
+      await sweepIdentifierScreens(env());
+      mailsAfter.push(mails);
+    }
+    expect(outcomes).toEqual([
+      "rescreen-failed",
+      "rescreen-failed",
+      "rescreen-failed",
+      "rescreen-spent",
+      "rescreen-spent",
+      "rescreen-spent",
+    ]);
+    expect(refusedDispatches).toHaveLength(RESCREEN_MAX_FAILED_STARTS);
+    // One mail per failed start (whatever it costs in sends), and none after the third.
+    const perFailure = mailsAfter[0] as number;
+    expect(perFailure).toBeGreaterThan(0);
+    expect(mailsAfter).toEqual([
+      perFailure,
+      2 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+    ]);
+  });
+
+  test("a first failure six hours old spends it too", async () => {
+    const id = seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    db.run(
+      `INSERT INTO audit_log (action, resource_type, resource_id, details, timestamp)
+       VALUES (?, 'dataset', ?, ?, datetime('now', '-7 hours'))`,
+      [RESCREEN_FAILED_AUDIT_ACTION, DATASET, JSON.stringify({ request_id: id })],
+    );
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-spent");
+    expect(screens()).toEqual([]);
+  });
+
+  test("a start the re-run guard refuses is not counted as a failure", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    // Two triggers at once: one claims the screen and fails to start it; the other finds that
+    // screen pending, and the guard refuses it (null), which spends nothing.
+    const outcomes = await Promise.all([
+      releaseHeldImport(env(), DATASET, "screen-callback"),
+      releaseHeldImport(env(), DATASET, "sweep"),
+    ]);
+    expect(outcomes.sort()).toEqual(["rescreen-failed", "screen-pending"]);
+    const counted = db
+      .query("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?")
+      .get(RESCREEN_FAILED_AUDIT_ACTION) as { n: number };
+    expect(counted.n).toBe(1);
+  });
+});
+
+describe("the tick's window rotates", () => {
+  test("requests that stay held go to the back once tried, and every held one is logged with its reason", async () => {
+    // A window's worth of requests that stay held (their account is not an administrator), filed
+    // first, and one releasable request filed after them.
+    const member = await seedUser("member", "member");
+    for (let n = 0; n < RELEASE_SWEEP_LIMIT; n++) {
+      const id = seed({ dataset: `on0006${String(n).padStart(2, "0")}` });
+      db.run(
+        "UPDATE publication_requests SET requested_by = ?, requested_at = datetime('now', '-2 hours') WHERE id = ?",
+        [member, id],
+      );
+    }
+    seed({ dataset: "on000699" });
+    const lines: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    let first: Awaited<ReturnType<typeof sweepHeldImports>>;
+    let second: Awaited<ReturnType<typeof sweepHeldImports>>;
+    try {
+      first = await sweepHeldImports(env());
+      second = await sweepHeldImports(env());
+    } finally {
+      spy.mockRestore();
+    }
+    expect(first.tried).toBe(RELEASE_SWEEP_LIMIT);
+    expect(first.released).toBe(0);
+    // Without the rotation the same window would be tried again, and the last request never.
+    expect(second.released).toBe(1);
+    expect(approvals().map((d) => d.client_payload.dataset_id)).toEqual(["on000699"]);
+    expect(lines).toContain("[import-release] on000600 (sweep): held, clicker-not-admin");
+  });
+});
+
+describe("an importer-held import", () => {
+  const HOLD = IMPORTER_HOLD_REASONS["history-holds-originals"];
+  /** The importer's hold on this attempt's first request, and a person's new request after it. */
+  function heldThenRequestedAgain(holdAt = "-30 minutes"): number {
+    const first = seed();
+    db.run(
+      `UPDATE publication_requests SET status = 'denied', denied_reason = ?, denied_at = datetime('now'),
+              requested_at = datetime('now', ?) WHERE id = ?`,
+      [HOLD, holdAt, first],
+    );
+    db.run(
+      `INSERT INTO publication_requests (dataset_id, requested_by, status, requested_at, updated_at)
+       VALUES (?, ?, 'requested', datetime('now', '-5 minutes'), datetime('now', '-5 minutes'))`,
+      [DATASET, importerId],
+    );
+    const id = db.query<{ id: number }, []>("SELECT MAX(id) AS id FROM publication_requests").get()
+      ?.id as number;
+    markScreen(db, id, DATASET);
+    return id;
+  }
+
+  test("every hold the importer writes begins with the words the server reads", () => {
+    for (const reason of Object.values(IMPORTER_HOLD_REASONS)) {
+      expect(reason.startsWith(IMPORTER_HOLD_PREFIX)).toBe(true);
+    }
+  });
+
+  test("is never released by the server, by any trigger", async () => {
+    heldThenRequestedAgain();
+    expect(await releaseHeldImport(env(), DATASET, "screen-callback")).toBe("importer-held");
+    expect((await sweepHeldImports(env())).tried).toBe(0);
+    expect(dispatches).toEqual([]);
+  });
+
+  test("is approvable by hand: its data check is recorded, so the approval's data gate passes", async () => {
+    const id = heldThenRequestedAgain();
+    const res = await app.request(
+      `/admin/publish/${DATASET}/approve`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${IMPORTER_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      env(),
+    );
+    // Past every gate and marked; its first step fails here by the stand-in's design.
+    expect(res.status).toBe(422);
+    expect(request(id).approved_by).toBe(importerId);
+    expect(request(id).status).toBe("approving");
+  });
+
+  test("a hold from an earlier attempt does not bind this one", async () => {
+    heldThenRequestedAgain("-3 hours");
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+  });
+});
+
+describe("the tick's rotation stamp", () => {
+  test("a stamp that fails costs only that request's place, never the rest of the tick", async () => {
+    seed();
+    const failing = interceptingD1(realD1(db), (sql) => {
+      if (sql.includes("SET auto_release_tried_at")) throw new Error("D1 is down");
+    });
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    let result: Awaited<ReturnType<typeof sweepHeldImports>>;
+    try {
+      result = await sweepHeldImports({ ...env(), DB: failing } as Bindings);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(result.released).toBe(1);
+    expect(result.errors).toBe(1);
+    expect(approvals()).toHaveLength(1);
+  });
+});

@@ -16,13 +16,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import {
-  FINALIZE_JOB_TIMEOUT_MS,
-  FINALIZE_RESERVE_MS,
-  MIN_SCREEN_WAIT_MS,
-  SCREEN_WAIT_MS,
-  screenWaitBudget,
-} from "../src/lib/import-publication";
 
 const wf = parse(
   readFileSync(
@@ -59,26 +52,15 @@ describe("onboard-openneuro workflow", () => {
     expect(copy.if).toContain("cancelled");
   });
 
-  test("finalize's wait for the identifier screen is cut to the job's own timeout (ADR 0089)", () => {
-    // The CLI cannot see the job's clock, so it carries the timeout as a constant and this pins
-    // the two together: raise the timeout and the constant must follow, which lets the full wait
-    // apply. A job killed by its timeout while it waits reports a failure for data in place.
-    expect(wf.jobs.finalize["timeout-minutes"]).toBe(FINALIZE_JOB_TIMEOUT_MS / 60_000);
-    // Started at once, the whole wait fits only if the job has room for it and the reserve.
-    expect(screenWaitBudget(0)).toBe(
-      Math.min(SCREEN_WAIT_MS, FINALIZE_JOB_TIMEOUT_MS - FINALIZE_RESERVE_MS),
-    );
-    // A slow run gets a shorter wait, never a negative or zero one, and never past the reserve.
-    expect(screenWaitBudget(40 * 60_000)).toBe(
-      FINALIZE_JOB_TIMEOUT_MS - FINALIZE_RESERVE_MS - 40 * 60_000,
-    );
-    expect(screenWaitBudget(10 * 60 * 60_000)).toBe(MIN_SCREEN_WAIT_MS);
-    for (const elapsed of [0, 10, 20, 30, 40, 50, 60].map((m) => m * 60_000)) {
-      const total = elapsed + screenWaitBudget(elapsed) + FINALIZE_RESERVE_MS;
-      if (screenWaitBudget(elapsed) > MIN_SCREEN_WAIT_MS) {
-        expect(total).toBeLessThanOrEqual(FINALIZE_JOB_TIMEOUT_MS);
-      }
-    }
+  test("finalize can report its tree check: its step carries the webhook token (ADR 0152)", () => {
+    // Finalize posts the size-checked tree check to the import-state callback, which takes the
+    // webhook token. Without it in the step's env the check is never recorded, and the server
+    // never publishes the import by itself.
+    const steps = (
+      wf.jobs.finalize as { steps?: { name?: string; env?: Record<string, string> }[] }
+    ).steps;
+    const step = steps?.find((s) => s.name === "Finalize import");
+    expect(step?.env?.NEMAR_WEBHOOK_TOKEN).toBe("${{ secrets.NEMAR_WEBHOOK_TOKEN }}");
   });
 
   test("finalize runs per-dataset even if a copy shard failed", () => {

@@ -46,6 +46,7 @@ import {
 } from "../../../shared/identifier-screen-report.js";
 import { auditLogParams, auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
+import type { ContentGate } from "./approval-dispatch.js";
 import {
   type PublicationReviewSection,
   type PublicationScreenSection,
@@ -71,6 +72,7 @@ import {
   screenView,
   workerErrorReport,
 } from "./identifier-screen-stored.js";
+import { type ReviewGateResult, recordApprovalOverride } from "./publication-review-gate.js";
 import { reviewInFlightSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection, reviewEnabled } from "./publication-review-view.js";
 import { readResubmissionNoteOf } from "./resubmission-note.js";
@@ -1209,6 +1211,73 @@ export async function checkApprovalScreenGate(
     }
   }
   return { ok: true };
+}
+
+/**
+ * The content half of an approval's gates as `claimAndDispatchApproval` runs it after its claim
+ * (`approval-dispatch.ts`): the screened commit must still be `main` (fail closed), then the
+ * acknowledgment given with the click is recorded (only for a screen that asks for one, and only
+ * against the verdict the gate read), then the override the review gate asked to record. Each
+ * record is made only once the checks before it passed, so it attaches to content that is still
+ * the content being published. The dispatch route and the server's release of a held import use
+ * it, with the account the run is attributed to as `approverId`.
+ */
+export function approvalContentGate(
+  env: Bindings,
+  args: {
+    datasetId: string;
+    request: GateRow & { id: number };
+    approverId: number;
+    acknowledgment?: string;
+    review: ReviewGateResult;
+  },
+): ContentGate {
+  const { datasetId, request, approverId, acknowledgment, review } = args;
+  return async (pat) => {
+    const headGate = await verifyScreenHead(env, datasetId, request, pat);
+    if (!headGate.ok) return { status: 409, body: { ...headGate.refusal } };
+    if (
+      acknowledgment !== undefined &&
+      screenGate(readStoredState(request.identifier_screen_status)) === "acknowledge"
+    ) {
+      const recorded = await recordScreenAcknowledgment(env.DB, {
+        requestId: request.id,
+        datasetId,
+        adminUserId: approverId,
+        reason: acknowledgment,
+        state: request.identifier_screen_status as string,
+      });
+      if (!recorded) {
+        return {
+          status: 409,
+          body: {
+            error: "identifier_screen_not_clear",
+            gate: "wait",
+            headline: "Identifier screen: changed",
+            message:
+              "The identifier screen's result changed while this approval was being checked. Read it again before approving.",
+          },
+        };
+      }
+    }
+    // The override the review gate asked to record, last: it can remain on its row, bound to that
+    // review, those reasons and its approver, when the dispatch then fails or goes unconfirmed.
+    // The screen's acknowledgment above was recorded when its own check passed and does not depend
+    // on this one. A row that moved since the gate read it refuses.
+    if (review.ok && review.state === "enforced" && review.record !== null) {
+      const recorded = await recordApprovalOverride(env, {
+        requestId: request.id,
+        datasetId,
+        approverId,
+        via: "approve-dispatch",
+        outcome: review.outcome,
+        headSha: review.headSha,
+        record: review.record,
+      });
+      if (!recorded.ok) return { status: 409, body: { ...recorded.body } };
+    }
+    return null;
+  };
 }
 
 function emptyGateRow(): GateRow {

@@ -21,6 +21,7 @@
 import { isValidDatasetId } from "../../services/datasetId.js";
 import { verifyIdentifierScreenCallbackToken } from "../../services/github.js";
 import { notifyAdminsOfScreen, storeScreenResult } from "../../services/identifier-screen.js";
+import { releaseHeldImport } from "../../services/import-release.js";
 import { startPublicationReviewForScreen } from "../../services/publication-review.js";
 import { settleBatchEntry } from "../../services/screen-batch.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
@@ -164,6 +165,10 @@ export function registerIdentifierScreenRoutes(webhooks: WebhookRouter): void {
       }
       await startPublicationReviewForScreen(c.env, { requestId, datasetId });
       await notifyAdminsOfScreen(c.env, requestId);
+      // ADR 0152: a held OpenNeuro mirror import is published when its verdict allows it, through
+      // the approve-dispatch path. Last, after the mail; production only, `on` ids only, and it
+      // never throws, so it cannot fail the callback.
+      await releaseHeldImport(c.env, datasetId, "screen-callback");
     })();
     if (!deferAfterAnswer(c)(afterAnswer)) await afterAnswer;
     return c.json({
