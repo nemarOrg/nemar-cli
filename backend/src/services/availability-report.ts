@@ -312,9 +312,45 @@ export async function writeAvailabilityReport(
       target.pat,
       REPORT_BRANCH,
     );
+    // After the commit, so the summary never describes a report that was not written. A failure
+    // here throws like the commit does: the sweep leaves the row unstamped and retries it.
+    await db
+      .prepare(DATASET_AVAILABILITY_UPSERT_SQL)
+      .bind(...datasetAvailabilityParams(report))
+      .run();
   }
 
   return report;
+}
+
+/**
+ * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0179), read
+ * by `services/publish-metrics.ts`. One row per dataset, replaced on every commit.
+ */
+export const DATASET_AVAILABILITY_UPSERT_SQL = `INSERT INTO dataset_availability
+    (dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (dataset_id) DO UPDATE SET
+    version = excluded.version,
+    complete = excluded.complete,
+    pct_bytes = excluded.pct_bytes,
+    files_present = excluded.files_present,
+    files_declared = excluded.files_declared,
+    generated_at = excluded.generated_at`;
+
+/** The upsert's parameters, in its column order. `pct_bytes` stays null when it is unknown. */
+export function datasetAvailabilityParams(
+  report: AvailabilityReport,
+): [string, string | null, number, number | null, number, number, string] {
+  return [
+    report.dataset_id,
+    report.version,
+    report.complete ? 1 : 0,
+    report.completeness.pct_bytes,
+    report.completeness.files_present,
+    report.completeness.files_declared,
+    report.generated_at,
+  ];
 }
 
 // ============================================================================
