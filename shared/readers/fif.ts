@@ -6,7 +6,8 @@
  * big-endian) and `size` bytes of data; blocks open and close with `FIFF_BLOCK_START` and
  * `FIFF_BLOCK_END` tags whose data is the block's kind. The reader walks the tags from the start
  * of the file (`next` 0 means the next tag follows; a file's tag directory usually sits at its end,
- * so it is never used) and stops when the measurement info block (`FIFFB_MEAS_INFO`) closes. It
+ * so it is never used) and stops when the measurement info block (`FIFFB_MEAS_INFO`) inside the
+ * measurement block (`FIFFB_MEAS`) closes. It
  * reads the data of the few tags below and skips every other tag by its size without reading it,
  * so the signal (`FIFF_DATA_BUFFER` and the other data kinds) is never read. MNE-Python's
  * `mne/_fiff/constants.py` and `tag.py` are the specification read for the numbers; nothing is
@@ -650,7 +651,9 @@ async function walkTags(
         const closed = stack.pop();
         if (closed === undefined) throw new FifProblem("corrupt");
         if (closed === FIFFB.SUBJECT) subject = null;
-        if (closed === FIFFB.MEAS_INFO) {
+        // The measurement info of the recording sits in its measurement block; a copy elsewhere
+        // (inside a derivative's own blocks) does not end the walk.
+        if (closed === FIFFB.MEAS_INFO && stack[stack.length - 1] === FIFFB.MEAS) {
           state.measInfoClosed = true;
           header.measId = chooseMeasId(ids, header.fileId);
           return;

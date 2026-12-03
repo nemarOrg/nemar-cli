@@ -505,6 +505,36 @@ describe("the walk's error paths, on built files", () => {
     expect(old.header.measDate).toEqual([june, 0]);
   });
 
+  test("dataBeforeMeasInfo: a data tag outside and before the measurement info, and only that", async () => {
+    const data = tag(300, T.FLOAT, new Uint8Array(8));
+    const read = async (...tags: Uint8Array[]) =>
+      (await readFif(bufferSource(fifFile(...tags)), FIF_READER.limits)).dataBeforeMeasInfo;
+    // A raw data buffer before the measurement info: the walk passes signal to reach it.
+    expect(await read(start(100), data, start(101), end(101), end(100))).toBe(true);
+    // An HPI epoch inside the measurement info is not it.
+    expect(await read(start(100), start(101), start(108), data, end(108), end(101), end(100))).toBe(
+      false,
+    );
+    // Data after the measurement info is never reached.
+    expect(await read(start(100), start(101), end(101), start(102), data, end(102), end(100))).toBe(
+      false,
+    );
+  });
+
+  test("the walk stops at a measurement info inside a measurement block, not one elsewhere", async () => {
+    // A measurement info outside any measurement block (a derivative's copy) does not end the
+    // walk: the subject block in the measurement block after it is still read.
+    const bytes = fifFile(
+      start(101),
+      end(101),
+      ...meas(...subjectBlock(name(403, "Marlow"))),
+      ...subjectBlock(name(401, "Quill")),
+    );
+    const read = await readFif(bufferSource(bytes), FIF_READER.limits);
+    expect(read.measInfoClosed).toBe(true);
+    expect(read.header.subjects.map((s) => s.lastName ?? s.firstName)).toEqual(["Marlow"]);
+  });
+
   /** A gzip member (RFC 1952) with an extra field and a file name, around `fif`. */
   function gzipWith(fname: string, fif: Uint8Array): Uint8Array {
     const head = [0x1f, 0x8b, 8, 4 | 8, 0, 0, 0, 0, 0, 3];
