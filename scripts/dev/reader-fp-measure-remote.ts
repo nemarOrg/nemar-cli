@@ -15,6 +15,10 @@
  * reader). Entries a reader counted unscreened inside a file (a ZIP's `zip:<ext>`) are totalled. Files are read by HTTP range requests through the registry's page
  * cache and limits, exactly as the screen reads them, so nothing is downloaded whole and nothing
  * is written to disk. Output names kinds, counts, dataset ids and byte counts; never a value.
+ *
+ * Per dataset it also says whether the reader alone would hold it (card R2): any identifier or
+ * review finding, or a partial or failed read, and whether each partial-read reason is one a
+ * credited upstream acknowledgment covers for this reader (`shared/upstream-ack.ts`).
  */
 
 import { parseArgs } from "node:util";
@@ -26,6 +30,7 @@ import {
   type ReaderId,
   cachedSource,
 } from "../../shared/identifier-readers";
+import { ACK_CREDITED_INCOMPLETE, ACK_DATE_READERS } from "../../shared/upstream-ack";
 
 const { values: args } = parseArgs({
   options: {
@@ -97,7 +102,8 @@ for (const list of byDataset.values()) {
 
 interface FileOutcome {
   dataset: string;
-  outcome: "complete" | "partial" | "failed";
+  /** `not-applicable`: the reader found another format (an AppleDouble `._` file), unscreened. */
+  outcome: "complete" | "partial" | "failed" | "not-applicable";
   incomplete?: string;
   failure?: string;
   kinds: Record<string, { identifier: number; review: number }>;
@@ -114,7 +120,9 @@ async function worker() {
     const row = picked[next++] as (typeof rows)[number];
     const [dataset, size, key] = row;
     const full = key.startsWith("https://");
-    const src = cachedSource(httpSource(full ? key : args.url + key, Number(size)), reader.limits);
+    // Each path segment URL-encoded: S3 reads a bare `+` in a key (`aparc+aseg`) as a space.
+    const url = full ? key : args.url + key.split("/").map(encodeURIComponent).join("/");
+    const src = cachedSource(httpSource(url, Number(size)), reader.limits);
     const started = Date.now();
     const o: FileOutcome = {
       dataset,
@@ -129,7 +137,12 @@ async function worker() {
       const path = full ? `sourcedata/${row[3] ?? "file"}` : key.slice(dataset.length + 1);
       const result = await reader.scan(src, path, reader.limits);
       o.unscreened = result.unscreened ?? {};
-      o.outcome = result.coverage === "complete" && !src.limited ? "complete" : "partial";
+      o.outcome =
+        result.coverage === "not-applicable"
+          ? "not-applicable"
+          : result.coverage === "complete" && !src.limited
+            ? "complete"
+            : "partial";
       if (o.outcome === "partial") o.incomplete = result.incomplete ?? "limit";
       for (const f of result.findings) {
         const k = o.kinds[f.kind] ?? { identifier: 0, review: 0 };
@@ -147,7 +160,8 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: Number(args.concurrency) }, worker));
 
-const files = outcomes.length;
+// Per 100 files the reader counted: a file it found to be another format is not one.
+const files = outcomes.filter((o) => o.outcome !== "not-applicable").length;
 const per100 = (n: number) => ((n * 100) / files).toFixed(2);
 const kindTotals: Record<string, { identifier: number; review: number; files: number }> = {};
 const kindByDataset: Record<string, Record<string, number>> = {};
@@ -173,7 +187,7 @@ console.log(
   `reader ${reader.id} v${reader.version}: ${files} files from ${byDataset.size} datasets`,
 );
 console.log(
-  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}`,
+  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}, not-applicable ${count((o) => o.outcome === "not-applicable")}`,
 );
 const tally = (key: "incomplete" | "failure") => {
   const m: Record<string, number> = {};
@@ -199,4 +213,36 @@ for (const [kind, t] of Object.entries(kindTotals).sort()) {
     `  ${kind}: ${per100(t.identifier)} / ${per100(t.review)}; files ${t.files}; ${JSON.stringify(kindByDataset[kind])}`,
   );
 }
+
+// Would the reader alone hold each dataset? Any finding (both severities hold a request for a
+// person), or a read that fell short. The ack column says whether a credited upstream
+// acknowledgment covers this reader's partial-read reason, so a dataset it covers is not held.
+const ackable = (reason: string) =>
+  ACK_DATE_READERS.has(reader.id) && ACK_CREDITED_INCOMPLETE.has(reason);
+const datasets = new Map<string, { files: number; findings: string[]; short: string[] }>();
+for (const o of outcomes) {
+  const d = datasets.get(o.dataset) ?? { files: 0, findings: [], short: [] };
+  datasets.set(o.dataset, d);
+  d.files++;
+  for (const kind of Object.keys(o.kinds)) if (!d.findings.includes(kind)) d.findings.push(kind);
+  const short = o.outcome === "partial" ? (o.incomplete ?? "limit") : o.failure;
+  if (short && !d.short.includes(short)) d.short.push(short);
+}
+console.log("partial-read reasons and a credited acknowledgment (shared/upstream-ack.ts):");
+for (const reason of Object.keys(tally("incomplete")).sort()) {
+  console.log(`  ${reason}: ${ackable(reason) ? "acknowledged" : "held for a person"}`);
+}
+console.log("| dataset | files | finding kinds | short reads | held |");
+console.log("|---|---|---|---|---|");
+let held = 0;
+for (const [id, d] of [...datasets].sort()) {
+  const isHeld = d.findings.length > 0 || d.short.some((s) => !ackable(s));
+  if (isHeld) held++;
+  console.log(
+    `| ${id} | ${d.files} | ${d.findings.sort().join(", ") || "-"} | ${d.short.sort().join(", ") || "-"} | ${isHeld ? "yes" : "no"} |`,
+  );
+}
+console.log(
+  `datasets held by this reader alone: ${held} of ${datasets.size} (${((100 * held) / Math.max(1, datasets.size)).toFixed(1)}%)`,
+);
 if (args.json) await Bun.write(args.json, JSON.stringify(outcomes, null, 1));
