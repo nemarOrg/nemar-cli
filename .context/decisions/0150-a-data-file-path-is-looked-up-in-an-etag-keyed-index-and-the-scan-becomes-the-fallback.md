@@ -120,7 +120,7 @@ So the index is justified by the tail alone, and is built only if the index gate
   The query: nemar-api Workers Observability, query builder, that UTC day, filter `$workers.event.request.url` starts with `https://data.nemar.org/`, grouped by `$workers.event.response.status`, with the Count, Sum, Avg, Median, P90 and P99 of `$workers.cpuTimeMs`; then status 302 alone, grouped by request URL, top 50 by Sum; then the 302 medians of the five datasets with the largest Sum, set beside the bench's scan time for their manifests.
 - **The index gate's reading, and the outcome (2026-12-03).**
   The owner chose the full UTC day of 2026-12-02 instead of 2026-12-03, and the query above was read by the lead in the owner's Cloudflare dashboard at the owner's request (measured).
-  That day straddles the sampling switch, so the rationale of a full day after it is not met; the owner chose the day knowing this.
+  That day straddles the sampling switch, so the rationale of a full day after it is not met; the owner chose that day.
   Logs were sampled at 100% until about 23:00 UTC and at a fifth after, so the absolute sums below are sampled counts rather than totals, and the ratio underweights that last hour.
   This cannot plausibly close the 4.1-point margin: even the raw 302 share, without the 6 ms floor, is 29.2% (computed).
   All data.nemar.org CPU was 71,951,497 ms over 929,584 invocations; 302 responses were 393,933 with 21,032,209 ms of CPU (median 12 ms).
