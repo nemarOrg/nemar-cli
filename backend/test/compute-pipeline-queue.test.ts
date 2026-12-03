@@ -18,7 +18,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { findRecipe } from "../../shared/compute-recipes";
 import { runComputeAdvanceCron } from "../src/services/compute-advance";
-import { advanceComputeJob } from "../src/services/compute-lifecycle";
+import {
+  type TerminalPlan,
+  advanceComputeJob,
+  commitTerminal,
+} from "../src/services/compute-lifecycle";
 import {
   COUNTS_AS_FAILURE_SQL,
   MAX_FAILED_ATTEMPTS,
@@ -518,6 +522,48 @@ describe("a dataset with nothing to process (#2065)", () => {
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
     await backdate(env, RETRY_COOLDOWN_DAYS + 1);
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
+
+  test("the exit code is written only by the transition that wins: a losing commit carrying 3 leaves NULL, and the stamp is not nothing_to_process", async () => {
+    const env = await world(["nm000104"]);
+    const dispatched = await dispatchPipelineJob(env, {
+      recipe: "nemar-floor",
+      datasetId: "nm000104",
+      actor: ADMIN,
+    });
+    if (!dispatched.ok) throw new Error("not dispatched");
+    // Both writers read the row before either ended it.
+    const stale = await reread(env, dispatched.jobId);
+    const plan = (entryExitCode: number | null): TerminalPlan => ({
+      to: "failed",
+      failureCode: "runtime_error",
+      failureDetail: "entry_failed",
+      cancelReason: null,
+      platformFailure: false,
+      verified: false,
+      mismatch: false,
+      tapisStatus: "FAILED",
+      remoteSubmittedAt: null,
+      startedAt: null,
+      endedAt: null,
+      slurmJobId: null,
+      settlement: { kind: "release" },
+      unsubmittedOnly: false,
+      entryExitCode,
+    });
+    expect(await commitTerminal(env, stale, plan(null), 7)).toBe(true);
+    // The state a first batch leaves when its settlement could not be stamped (the repair path's): the row is
+    // failed and unsettled, so only the transition itself can tell the winner from the loser.
+    await env.DB.prepare("UPDATE compute_jobs SET settled_provisional_at = NULL WHERE id = ?1")
+      .bind(dispatched.jobId)
+      .run();
+    expect(await commitTerminal(env, stale, plan(3), 7)).toBe(false);
+    expect((await reread(env, dispatched.jobId)).entry_exit_code).toBeNull();
+    await syncPipelineStamps(env);
+    expect(await stamp(env, dispatched.stampId)).toEqual({
+      state: "failed",
+      refusal_code: "runtime_error",
+    });
   });
 
   test("a recipe-version bump, or another engine, makes the tuple a candidate again", async () => {

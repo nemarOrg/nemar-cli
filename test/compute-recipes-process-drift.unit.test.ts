@@ -449,7 +449,12 @@ describe("the registry matches the nemar-process sources", () => {
       const noCompatible = exits.get("EXIT_NO_COMPATIBLE");
       const noneSucceeded = exits.get("EXIT_NONE_SUCCEEDED");
       expect([noRecordings, noCompatible, noneSucceeded], "cli.py's exit codes").toEqual([3, 7, 4]);
-      for (const recipe of COMPUTE_RECIPES) {
+      // only the recipes nemar-process's cli.py runs (the STEPS keys); another recipe declares its own
+      const processRecipes = Object.keys(STEPS);
+      expect(processRecipes.length).toBeGreaterThan(0);
+      for (const name of processRecipes) {
+        const recipe = findRecipe(name);
+        if (recipe === null) throw new Error(`${name} is not in the registry`);
         expect(
           [...recipe.terminalEntryExits].sort((a, b) => a - b),
           recipe.name,

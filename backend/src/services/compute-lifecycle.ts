@@ -200,8 +200,8 @@ export const LIVE_TRANSITION_SQL = `UPDATE compute_jobs SET
  * wins, and this statement then changes nothing). The settlement that
  * follows it in the batch is gated on this row having taken `?3`.
  */
-export const TERMINAL_TRANSITION_SQL = `UPDATE compute_jobs SET
-    state = ?3,
+const terminalTransitionSql = (extraSet: string): string => `UPDATE compute_jobs SET
+    state = ?3,${extraSet}
     failure_code = ?4,
     failure_detail = COALESCE(?5, failure_detail),
     cancel_reason = COALESCE(cancel_reason, ?6),
@@ -218,25 +218,27 @@ export const TERMINAL_TRANSITION_SQL = `UPDATE compute_jobs SET
   WHERE id = ?1 AND state = ?2 AND (?16 = 0 OR tapis_uuid IS NULL)
     AND (COALESCE(?17, 0) = 0 OR records_written_at IS NULL)`;
 
+export const TERMINAL_TRANSITION_SQL = terminalTransitionSql("");
+
 /**
- * A RUNNER job's terminal transition: {@link TERMINAL_TRANSITION_SQL} plus the lease the writer READ (`?18`,
+ * The terminal transition `commitTerminal` runs: {@link TERMINAL_TRANSITION_SQL} that also writes `?18`, the
+ * entry's own exit code of a failed job (migration 0175, #2065; `TerminalPlan.entryExitCode`, set only from a
+ * trusted `result.json`, else NULL), never over a number already written. Being part of the transition, it is
+ * written exactly when this writer's transition wins: a writer whose transition changes nothing writes nothing.
+ * The other callers of {@link TERMINAL_TRANSITION_SQL} (the tenant sweep, a refused partner job) write none.
+ */
+export const JOB_TERMINAL_TRANSITION_SQL = terminalTransitionSql(
+  "\n    entry_exit_code = COALESCE(entry_exit_code, ?18),",
+);
+
+/**
+ * A RUNNER job's terminal transition: {@link JOB_TERMINAL_TRANSITION_SQL} plus the lease the writer READ (`?19`,
  * compared with `IS`, so a row that had no lease must still have none). A writer that read a job under one
  * lease must not end it after the lease was released and the job claimed again (state is still `created`
  * across that), nor after a revoke cleared it: at most once acceptance (ADR 0121). Used by `commitTerminal`
  * for `executor = 'runner'` rows only; the Tapis statement is unchanged.
  */
-export const RUNNER_TERMINAL_TRANSITION_SQL = `${TERMINAL_TRANSITION_SQL} AND lease_id IS ?18`;
-
-/**
- * The entry's exit code of a failed job (migration 0175, #2065): `?1` the job, `?2` the number. Run in the
- * terminal batch right after the transition and BEFORE the settlement, and only for a plan that carries a
- * number (`TerminalPlan.entryExitCode`, set only from a trusted `result.json`). It writes only while the row
- * has just taken `failed` and is not yet settled, which in that order is true for the writer that won the
- * transition and false for one whose transition changed nothing because another writer's batch had already
- * ended and settled the row; and never over a number already written.
- */
-export const ENTRY_EXIT_CODE_SQL = `UPDATE compute_jobs SET entry_exit_code = ?2
-  WHERE id = ?1 AND state = 'failed' AND settled_provisional_at IS NULL AND entry_exit_code IS NULL`;
+export const RUNNER_TERMINAL_TRANSITION_SQL = `${JOB_TERMINAL_TRANSITION_SQL} AND lease_id IS ?19`;
 
 /**
  * The gate of the settlement statement: this job row has taken the terminal state `?` and has not been
@@ -704,7 +706,7 @@ export interface TerminalPlan {
    * The entry's own exit code, from a `result.json` that was TRUSTED (ADR 0118 decision 7: this job's id, an
    * exit number that agrees with the one Tapis or the runner reports, and the stored launch specification
    * digest) and that named a failure code; absent or null otherwise. Written to `entry_exit_code` for a failed
-   * job only ({@link ENTRY_EXIT_CODE_SQL}).
+   * job only, by the transition itself ({@link JOB_TERMINAL_TRANSITION_SQL}).
    */
   entryExitCode?: number | null;
 }
@@ -790,7 +792,7 @@ export async function commitTerminal(
   const runnerRow = job.executor !== "tapis";
   const results = await db.batch([
     db
-      .prepare(runnerRow ? RUNNER_TERMINAL_TRANSITION_SQL : TERMINAL_TRANSITION_SQL)
+      .prepare(runnerRow ? RUNNER_TERMINAL_TRANSITION_SQL : JOB_TERMINAL_TRANSITION_SQL)
       .bind(
         job.id,
         job.state,
@@ -809,12 +811,9 @@ export async function commitTerminal(
         `+${recordsRetentionYears} years`,
         plan.unsubmittedOnly ? 1 : 0,
         plan.recordsUnwrittenOnly ? 1 : 0,
+        plan.to === "failed" ? (plan.entryExitCode ?? null) : null,
         ...(runnerRow ? [job.lease_id ?? null] : []),
       ),
-    // Before the settlement: its gate is that the row is not settled yet (see the statement).
-    ...(plan.to === "failed" && plan.entryExitCode !== undefined && plan.entryExitCode !== null
-      ? [db.prepare(ENTRY_EXIT_CODE_SQL).bind(job.id, plan.entryExitCode)]
-      : []),
     ...settlement,
     // The report ACCESS is owed for a job whose record first shows its Slurm id at its END (phase A8,
     // #2013): the same batch as the write that gave the row the id, `OR IGNORE`, and no network call.
