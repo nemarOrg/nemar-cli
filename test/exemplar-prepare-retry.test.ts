@@ -21,11 +21,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, which } from "bun";
-import {
-  INHERITED_REMOTE,
-  checkRecordedDevRemote,
-  s3DevRemoteFields,
-} from "../src/lib/exemplar-clone";
+import { INHERITED_REMOTE, checkRecordedDevRemote } from "../src/lib/exemplar-clone";
+import { s3RemoteFields } from "../src/lib/git-annex/remote-verify";
 import { buildS3RemoteArgs, uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
 import { type IsolatedCli, type RecordedRequest, startIsolatedCli } from "./helpers/isolated-cli";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
@@ -459,7 +456,7 @@ describe("exemplar prepare after a partial failure (#955)", () => {
     const standin = startS3Standin({ region: "us-east-2" });
     try {
       const { raw, uuid } = await realS3Line(standin);
-      const expected = s3DevRemoteFields(S3_CONFIG);
+      const expected = s3RemoteFields(S3_CONFIG);
       // Measured: git-annex records storageclass=STANDARD, which prepare never passes.
       expect(raw).toContain("storageclass=STANDARD");
       const line = normalized(raw);

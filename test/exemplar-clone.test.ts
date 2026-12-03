@@ -38,13 +38,12 @@ import {
   parseExemplarFleet,
   planSubPrefixCopy,
   prepareDevRemote,
-  remoteLogFields,
   renameInheritedRemote,
   rewriteArchiveKeyPrefix,
   rewriteObjectKeyPrefix,
-  s3DevRemoteFields,
   scrubDatasetDescription,
 } from "../src/lib/exemplar-clone";
+import { remoteLogFields, s3RemoteFields } from "../src/lib/git-annex/remote-verify";
 import { runCommand } from "../src/lib/git-annex/run-command";
 import { uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
 import type { CopyItem } from "../src/lib/s3-server-copy";
@@ -718,7 +717,7 @@ describe("resuming an earlier attempt (#955)", () => {
   });
 
   test("checkRecordedDevRemote accepts exactly the expected S3 configuration and nothing else", () => {
-    const expect3 = s3DevRemoteFields({
+    const expect3 = s3RemoteFields({
       name: "nemar-s3-dev",
       bucket: "nemar-dev",
       prefix: "xx099907/objects",
