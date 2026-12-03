@@ -20,7 +20,7 @@ export type AnnexDelivery =
       status: 502 | 503;
       reason: string;
       code: AnnexUnavailableCode;
-      /** Log-only facts about a refused plain HEAD (`describeHeadRefusal`, #2656); never in a response. */
+      /** Log-only facts about a refused plain HEAD (`headRefusalDetail`, #2656); never in a response. */
       detail?: string;
     }
   | {
@@ -100,7 +100,7 @@ export async function resolveAnnexDelivery(args: {
       status: 503,
       reason: `plain object HEAD returned HTTP ${plain.status}`,
       code: plain.status === 403 ? "annex-head-403" : "annex-head-status",
-      detail: await describeHeadRefusal(options, plainKey, plain),
+      detail: await headRefusalDetail(options, plainKey, plain),
     };
   } else {
     const size = parseContentLength(plain.headers.get("Content-Length"));
@@ -371,26 +371,57 @@ function takeHeadRefusalDiagnostic(): boolean {
   return true;
 }
 
+/** How long the diagnostic GET and its body read may take together, in milliseconds. */
+export const HEAD_REFUSAL_DEADLINE_MS = 2000;
+
+const EXPIRED: unique symbol = Symbol("head refusal diagnostic expired");
+type Expired = typeof EXPIRED;
+
+/**
+ * The log detail for a refused plain HEAD (`describeHeadRefusal`), or `head=<status>
+ * diagnostic=error` when building it throws, so a fault in the diagnostic can never turn the 503
+ * into a 500. Never throws.
+ */
+export async function headRefusalDetail(
+  options: PresignedUrlOptions,
+  key: string,
+  head: Response,
+): Promise<string> {
+  try {
+    return await describeHeadRefusal(options, key, head);
+  } catch {
+    return `head=${head.status} diagnostic=error`;
+  }
+}
+
 /**
  * DIAGNOSTIC ONLY, for #2656; remove it once that cause is fixed. S3 intermittently refuses the
  * Worker's signed plain-object HEAD (403) while an anonymous HEAD of the same object answers 200,
  * and a HEAD answer has no body, so S3's reason is not visible. This makes one more request, a GET
- * of the same key signed the same way (`fetchS3Object`) for one byte (`Range: bytes=0-0`), whose
- * refusal carries S3's error XML, and returns one line of space-separated fields for the log:
+ * of the same key signed and sent the same way (`fetchS3Object`) for one byte
+ * (`Range: bytes=0-0`), whose refusal carries S3's error XML, and returns one line of
+ * space-separated fields for the log:
  *
  *   head=<status> head-cache=<the HEAD's cf-cache-status> head-req=<the HEAD's x-amz-request-id>
- *   get=<the GET's status, or `failed` when it threw> get-req=<the GET's x-amz-request-id>
+ *   get=<the GET's status; `timeout` when it had not answered by the deadline; `failed` when it
+ *     threw, followed by get-error=<the error's name>>
+ *   get-cache=<the GET's cf-cache-status> get-req=<the GET's x-amz-request-id>
  *   code=<the error XML's Code> req=<the error XML's RequestId>
+ *   body=<`timeout` or `error`, only when reading the body did not end, or stop at its bound>
  *
- * Every value passes `diagnosticValue`; anything absent is `none`. `get=206` means S3 served the
- * signed GET it refused as a HEAD, which supports the hypothesis that the zone cache turned the
- * signed HEAD into a GET (posted on #2656).
+ * Every value passes `diagnosticValue`; anything absent is `none`. Both requests are sent past the
+ * zone cache (`fetchSignedNoStore`, #2678), and `head-cache` and `get-cache` show whether either still
+ * met it. When neither did, a `get=206` beside the refused HEAD means S3 serves the signed GET and
+ * refuses the signed HEAD of the same key, which points at a difference between the two signed
+ * requests rather than at the zone cache the hypothesis posted on #2656 blamed.
  *
  * At most `HEAD_REFUSAL_DIAGNOSTICS_PER_MINUTE` GETs per isolate per clock minute; past that, the
  * HEAD's fields end with `diagnostic=skipped` and no request is made. At most
  * `HEAD_REFUSAL_BODY_MAX` bytes of the GET's body are read, and only `Code` and `RequestId` are taken
  * from it (S3's `SignatureDoesNotMatch` body also echoes the access key id and the string it signed).
- * It never throws, and the caller answers the same 503 whatever it returns.
+ * The GET and the read share one deadline, `HEAD_REFUSAL_DEADLINE_MS`: at it the body is cancelled,
+ * and a GET still unanswered is abandoned (`fetchS3Object` takes no abort signal), its late answer's
+ * body cancelled when it comes. The caller answers the same 503 whatever this returns.
  */
 async function describeHeadRefusal(
   options: PresignedUrlOptions,
@@ -403,21 +434,56 @@ async function describeHeadRefusal(
     `head-req=${diagnosticValue(head.headers.get("x-amz-request-id"))}`,
   ];
   if (!takeHeadRefusalDiagnostic()) return [...fields, "diagnostic=skipped"].join(" ");
-  let get: Response;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const expired = new Promise<Expired>((resolve) => {
+    timer = setTimeout(() => resolve(EXPIRED), HEAD_REFUSAL_DEADLINE_MS);
+  });
   try {
-    get = await fetchS3Object(options, key, { method: "GET", range: "bytes=0-0" });
-  } catch {
-    return [...fields, "get=failed"].join(" ");
+    return [...fields, ...(await diagnosticGet(options, key, expired))].join(" ");
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await readTextPrefix(get.body, HEAD_REFUSAL_BODY_MAX);
-  const { code, requestId } = s3ErrorFields(text);
+}
+
+/** The diagnostic GET's fields, from `get=` on, settled by `expired` at the latest. */
+async function diagnosticGet(
+  options: PresignedUrlOptions,
+  key: string,
+  expired: Promise<Expired>,
+): Promise<string[]> {
+  const request = fetchS3Object(options, key, { method: "GET", range: "bytes=0-0" });
+  let get: Response | Expired;
+  try {
+    get = await Promise.race([request, expired]);
+  } catch (error) {
+    return ["get=failed", `get-error=${errorName(error)}`];
+  }
+  if (get === EXPIRED) {
+    request.then(
+      (late) => late.body?.cancel().catch(() => {}),
+      () => {},
+    );
+    return ["get=timeout"];
+  }
+  const read = await readTextPrefix(get.body, HEAD_REFUSAL_BODY_MAX, expired);
+  const { code, requestId } = s3ErrorFields(read.text);
   return [
-    ...fields,
     `get=${get.status}`,
+    `get-cache=${diagnosticValue(get.headers.get("cf-cache-status"))}`,
     `get-req=${diagnosticValue(get.headers.get("x-amz-request-id"))}`,
     `code=${code}`,
     `req=${requestId}`,
-  ].join(" ");
+    ...(read.end === "timeout" || read.end === "error" ? [`body=${read.end}`] : []),
+  ];
+}
+
+/** A thrown value's name through `diagnosticValue`; `unknown` when even reading it throws. */
+function errorName(error: unknown): string {
+  try {
+    return diagnosticValue(error instanceof Error ? error.name : typeof error);
+  } catch {
+    return "unknown";
+  }
 }
 
 /** A detail value: only `[A-Za-z0-9._-]` kept, cut to `HEAD_REFUSAL_FIELD_MAX`, `none` when empty. */
@@ -435,29 +501,45 @@ export function s3ErrorFields(text: string): { code: string; requestId: string }
   };
 }
 
-/** The first `max` bytes of `body` as text, the rest cancelled; what was read when reading fails. */
+/**
+ * The first `max` bytes of `body` as text, then the body cancelled. `end` says how reading stopped:
+ * the body ended (`done`), the bound was reached (`bound`), `expired` came first (`timeout`), or the
+ * body failed (`error`). On `timeout` and `error` the text is what the reader had been given, so a
+ * body cut short after its `<Code>` was delivered still names the code; bytes the runtime never
+ * delivers are not seen (Bun's fetch drops those that arrive together with the reset).
+ */
 async function readTextPrefix(
   body: ReadableStream<Uint8Array> | null,
   max: number,
-): Promise<string> {
-  if (!body) return "";
-  const reader = body.getReader();
+  expired: Promise<Expired>,
+): Promise<{ text: string; end: "done" | "bound" | "timeout" | "error" }> {
+  if (!body) return { text: "", end: "done" };
   const bytes = new Uint8Array(max);
   let length = 0;
+  let end: "done" | "bound" | "timeout" | "error" = "bound";
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
+    reader = body.getReader();
     while (length < max) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      const take = value.subarray(0, max - length);
+      const next = await Promise.race([reader.read(), expired]);
+      if (next === EXPIRED) {
+        end = "timeout";
+        break;
+      }
+      if (next.done) {
+        end = "done";
+        break;
+      }
+      if (!next.value) continue;
+      const take = next.value.subarray(0, max - length);
       bytes.set(take, length);
       length += take.byteLength;
     }
   } catch {
-    // Keep what was read: a body that fails part way still names what it carried so far.
+    end = "error";
   }
-  await reader.cancel().catch(() => {});
-  return new TextDecoder().decode(bytes.subarray(0, length));
+  await reader?.cancel().catch(() => {});
+  return { text: new TextDecoder().decode(bytes.subarray(0, length)), end };
 }
 
 function parseContentLength(raw: string | null): number | null {

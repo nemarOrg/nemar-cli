@@ -16,7 +16,7 @@
     "backend/test/admin-user-search-route.test.ts": 540,
     "backend/test/admin-users-awaiting-approval-route.test.ts": 365,
     "backend/test/admin-verify-route.test.ts": 307,
-    "backend/test/annex-head-refusal-diagnostics.test.ts": 410,
+    "backend/test/annex-head-refusal-diagnostics.test.ts": 4661,
     "backend/test/anonymity-identifier-withheld.test.ts": 597,
     "backend/test/anonymity-projection.test.ts": 451,
     "backend/test/anonymity-publication-paths.test.ts": 311,
