@@ -4,14 +4,17 @@
  * validateMeshTerms confirms a MeSH term against the live NLM MeSH API, so these
  * tests make real network calls and are non-deterministic (an NLM outage or slow
  * response fails them). They must NOT gate the required unit-pure tier or the
- * deploy gate; the `*.integration.test.ts` suffix keeps them in the soft
- * integration-dev tier (see test.yml / deploy-backend.yml classifiers, #963).
+ * deploy gate; the `*.integration.test.ts` suffix keeps them in the
+ * integration-dev tier, which is soft on dev and required on main (see the
+ * test.yml / deploy-backend.yml classifiers, #963).
  *
- * NLM is not NEMAR's service, so its outage must not block a release (the
- * integration-dev tier is a required check on main): the two tests that reach
- * it run only when a probe gets an answer from NLM, and are skipped with a
- * printed reason when the probe gets a network error, a timeout or a 5xx.
- * Any other answer (2xx or 4xx) runs them with their assertions unchanged.
+ * NLM is not NEMAR's service, so its outage must not block a release: the two
+ * tests that reach it run only when a probe gets an answer from NLM, and are
+ * skipped, with a GitHub warning annotation, when the probe gets a network
+ * error, no answer within 60 seconds (counted as an outage on purpose), a 429
+ * or a 5xx. Any other answer (2xx, or a 4xx that means the API changed) runs
+ * them. validateMeshTerms reads every NLM failure as "no match" (#2730), so
+ * the invalid-term test also asserts NLM's own answer for that term.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -30,10 +33,10 @@ async function nlmOutageReason(): Promise<string | null> {
   try {
     const resp = await fetch(NLM_PROBE_URL, {
       headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(60_000),
     });
     await resp.body?.cancel();
-    return resp.status >= 500 ? `HTTP ${resp.status}` : null;
+    return resp.status >= 500 || resp.status === 429 ? `HTTP ${resp.status}` : null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
@@ -41,7 +44,9 @@ async function nlmOutageReason(): Promise<string | null> {
 
 const NLM_OUTAGE = await nlmOutageReason();
 if (NLM_OUTAGE !== null) {
-  console.warn(`[mesh] NLM MeSH API unreachable (${NLM_OUTAGE}); skipping the two live NLM tests`);
+  console.warn(
+    `::warning::NLM MeSH API unreachable (${NLM_OUTAGE}); skipping the two live NLM tests in test/datacite.integration.test.ts`,
+  );
 }
 const liveNlmTest = test.skipIf(NLM_OUTAGE !== null);
 
@@ -103,6 +108,15 @@ describe("validateMeshTerms", () => {
         version: "2.0",
         keywords: [{ term: "BrainWaveStuff123NotReal", subject_scheme: "MeSH" }],
       };
+      // NLM itself must answer "no match", so the verdict below is not a swallowed failure.
+      for (const match of ["exact", "contains"]) {
+        const resp = await fetch(
+          `https://id.nlm.nih.gov/mesh/lookup/descriptor?label=BrainWaveStuff123NotReal&match=${match}&limit=1`,
+          { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(60_000) },
+        );
+        expect(resp.status).toBe(200);
+        expect(await resp.json()).toEqual([]);
+      }
       const { metadata: result, log } = await validateMeshTerms(metadata);
       expect(log).toHaveLength(1);
       expect(log[0].action).toBe("scheme_removed");
