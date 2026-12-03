@@ -200,12 +200,17 @@ export const RESOLVERS = [
 ] as const;
 export type Resolver = (typeof RESOLVERS)[number];
 
-/** Where a source was declared. */
+/**
+ * Where a source was declared. `mirror` is not a declaration: it is the snapshot an OpenNeuro
+ * mirror (`on` id) was imported from, which NEMAR knows from its own records (ADR 0153) and adds
+ * only for the server's automatic acknowledgment of that mirror; it is never a dataset's credit.
+ */
 export const SOURCE_ORIGINS = [
   "source_datasets",
   "related_identifiers",
   "attestation",
   "readme",
+  "mirror",
 ] as const;
 export type SourceOrigin = (typeof SOURCE_ORIGINS)[number];
 
@@ -990,6 +995,11 @@ export interface SourceInputs {
   attestationUpstreamSource: string | null;
   /** The README text, or null. */
   readme: string | null;
+  /**
+   * The DOI of the OpenNeuro snapshot an `on` mirror was imported from
+   * (`10.18112/openneuro.<ds>.v<tag>`), origin `mirror`; absent for every other reader (ADR 0153).
+   */
+  mirrorUpstream?: string | null;
 }
 
 /** What a dataset declares, as the files' text: null is a file that is not there. */
@@ -1002,6 +1012,8 @@ export interface LineageInputs {
   attestationUpstreamSource: string | null;
   /** The README text, or null. */
   readme: string | null;
+  /** {@link SourceInputs.mirrorUpstream}: only the server's automatic acknowledgment passes it. */
+  mirrorUpstream?: string | null;
 }
 
 export type InputReadState = "read" | "missing" | "unparseable";
@@ -1044,6 +1056,7 @@ export function readLineageInputs(inputs: LineageInputs): {
       relatedIdentifiers: meta.value?.related_identifiers ?? null,
       attestationUpstreamSource: inputs.attestationUpstreamSource,
       readme: inputs.readme,
+      mirrorUpstream: inputs.mirrorUpstream ?? null,
     },
   };
 }
@@ -1165,6 +1178,12 @@ export function extractSources(inputs: SourceInputs): TextSources {
     const found = sourcesFromText(inputs.attestationUpstreamSource, "attestation", true);
     refs.push(...found.refs);
     dropped += found.dropped;
+  }
+  // A mirror's own snapshot, after everything the dataset declares: when SourceDatasets already
+  // names it, the de-duplication below keeps that entry and drops this one.
+  if (inputs.mirrorUpstream) {
+    const ref = refFromIdentifier(inputs.mirrorUpstream, "mirror");
+    if (ref) refs.push(ref);
   }
   if (inputs.readme) {
     // A README names its own dataset: never NEMAR's own DOIs, which no upstream source carries.
