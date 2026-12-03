@@ -8,9 +8,10 @@ import { describe, expect, test } from "bun:test";
 import type { Command } from "commander";
 import { adminCommand } from "../src/commands/admin";
 
-/** The command that imports from OpenNeuro: the one carrying `--normalize-max-gb`. */
+/** The command that imports from OpenNeuro: the one carrying `--trust-upstream` and `--phase`. */
 function importCommand(root: Command): Command | undefined {
-  if (root.options.some((o) => o.long === "--normalize-max-gb")) return root;
+  const longs = root.options.map((o) => o.long);
+  if (longs.includes("--trust-upstream") && longs.includes("--phase")) return root;
   for (const c of root.commands) {
     const found = importCommand(c);
     if (found) return found;
@@ -23,7 +24,7 @@ describe("nemar admin import openneuro", () => {
     const cmd = importCommand(adminCommand);
     expect(cmd).toBeDefined();
     const longs = (cmd as Command).options.map((o) => o.long);
-    expect(longs).toContain("--normalize-max-gb");
+    expect(longs).toContain("--trust-upstream");
     expect(longs).not.toContain("--screen-wait-minutes");
   });
 });
