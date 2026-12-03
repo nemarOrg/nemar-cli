@@ -27,6 +27,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0153 | owner |  |
 | 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
 | 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
+| 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
 
 ## Log
 
@@ -51,3 +52,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:49-08:00 | PR 2722 CI: one diff failure (unit-pure timings table missing 4 new files); fix 1 of 2 sent |
 | 2026-12-03T14:53-08:00 | P1 post-r2 fixes verified by lead at 8528b11b |
 | 2026-12-03T15:12-08:00 | P4 merged (9812751d); S1 shard rerun (locale apt flake); P1 CI fix sent; org PR #173 opened; card F1 added |
+| 2026-12-03T15:13-08:00 | triage (0.10.69 release) informed: no conflict with #2586; ADR renumber at epic-to-dev |
