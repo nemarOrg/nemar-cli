@@ -127,3 +127,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T16:31-08:00 | Merged #2657 (3906be8e), #2659 (29c47bd5); #2125 and #921 commented (partly fixed). |
 | 2026-12-02T16:36-08:00 | Merged #2662 (e8f9fd3d); closed #1717. E2 CI: real-annex tests skip in patch-duration-test (no git-annex there). |
 | 2026-12-02T16:43-08:00 | E10 -> PR #2674 (resumable exemplar create); advisor running. Patch notes: verifyremote gate in git-annex 10.20261113+ may affect import-openneuro retries (advisor assesses); preflightBucketAnnexUuid hard-coded to nemar-s3. |
+| 2026-12-02T16:47-08:00 | E10 advisor: CRITICAL in #2674 (verifyremote guard checks its own enableremote write); fix round sent. Filed #2675: git-annex >=10.20261113 blocks pushes after enabling another repo's special remote; affects import-openneuro and fresh clones; this laptop runs 10.20261113, CI 10.20251029. |
