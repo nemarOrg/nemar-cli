@@ -46,6 +46,7 @@ import {
   type PresignedUrlOptions,
   archiveKey,
   fetchS3Object,
+  fetchSignedNoStore,
   lockObjectKeys,
   resolveArchiveKey,
 } from "../src/services/s3";
@@ -234,6 +235,25 @@ async function withWorkerdMd5<T>(run: () => Promise<T>): Promise<T> {
     subtle.digest = real;
   }
 }
+
+describe("fetchSignedNoStore sends only GET and HEAD", () => {
+  test("a signed PUT is refused before anything is sent", async () => {
+    recordSent();
+    const o = options();
+    const put = await new AwsClient({
+      accessKeyId: o.accessKeyId,
+      secretAccessKey: o.secretAccessKey,
+      region: o.region,
+      service: "s3",
+    }).sign(`${s3.url}/${GZ_KEY}`, { method: "PUT", body: "replacement bytes\n" });
+
+    await expect(fetchSignedNoStore(put)).rejects.toThrow(
+      "fetchSignedNoStore sends only GET and HEAD, not PUT",
+    );
+    expect(sent).toEqual([]);
+    expect(s3.log).toEqual([]);
+  });
+});
 
 describe("the other signed HEADs on default-cached extensions send no-store too", () => {
   test("lockObjectKeys: the HEAD it reads the version id from is no-store, same signature", async () => {
