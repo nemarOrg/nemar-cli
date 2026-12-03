@@ -27,10 +27,13 @@ import { IMPORTER_HOLD_REASONS } from "../../src/lib/import-publication";
 import { adminRoutes } from "../src/routes/admin";
 import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
+import { sweepIdentifierScreens } from "../src/services/identifier-screen";
 import {
   IMPORTER_HOLD_PREFIX,
   RELEASE_AUDIT_ACTION,
   RELEASE_SWEEP_LIMIT,
+  RESCREEN_FAILED_AUDIT_ACTION,
+  RESCREEN_MAX_FAILED_STARTS,
   dataCoversHead,
   recheckCiPendingMirrors,
   redispatchLapsedRun,
@@ -39,7 +42,7 @@ import {
 } from "../src/services/import-release";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
-import { freshDb, realD1 } from "./helpers/d1";
+import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
 import { SCREENED_HEAD, cleanScreenReportBody, markScreen } from "./helpers/identifier-screen";
 
 const SECRET = "import-release-secret";
@@ -739,6 +742,74 @@ describe("the single re-screen is spent only by a screen that was dispatched", (
   });
 });
 
+describe("a dispatch outage spends the re-screen after a few failed starts", () => {
+  test("at most three failed starts, so at most three admin mails per held mirror", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    const outcomes: string[] = [];
+    const mailsAfter: number[] = [];
+    for (let tick = 0; tick < 6; tick++) {
+      outcomes.push(await releaseHeldImport(env(), DATASET, "sweep"));
+      // The watchdog mails a stored result once it is five minutes old: age it, and run it.
+      db.run(
+        "UPDATE publication_requests SET identifier_screen_at = datetime('now', '-10 minutes')",
+      );
+      await sweepIdentifierScreens(env());
+      mailsAfter.push(mails);
+    }
+    expect(outcomes).toEqual([
+      "rescreen-failed",
+      "rescreen-failed",
+      "rescreen-failed",
+      "rescreen-spent",
+      "rescreen-spent",
+      "rescreen-spent",
+    ]);
+    expect(refusedDispatches).toHaveLength(RESCREEN_MAX_FAILED_STARTS);
+    // One mail per failed start (whatever it costs in sends), and none after the third.
+    const perFailure = mailsAfter[0] as number;
+    expect(perFailure).toBeGreaterThan(0);
+    expect(mailsAfter).toEqual([
+      perFailure,
+      2 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+      3 * perFailure,
+    ]);
+  });
+
+  test("a first failure six hours old spends it too", async () => {
+    const id = seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    db.run(
+      `INSERT INTO audit_log (action, resource_type, resource_id, details, timestamp)
+       VALUES (?, 'dataset', ?, ?, datetime('now', '-7 hours'))`,
+      [RESCREEN_FAILED_AUDIT_ACTION, DATASET, JSON.stringify({ request_id: id })],
+    );
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-spent");
+    expect(screens()).toEqual([]);
+  });
+
+  test("a start the re-run guard refuses is not counted as a failure", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    // Two triggers at once: one claims the screen and fails to start it; the other finds that
+    // screen pending, and the guard refuses it (null), which spends nothing.
+    const outcomes = await Promise.all([
+      releaseHeldImport(env(), DATASET, "screen-callback"),
+      releaseHeldImport(env(), DATASET, "sweep"),
+    ]);
+    expect(outcomes.sort()).toEqual(["rescreen-failed", "screen-pending"]);
+    const counted = db
+      .query("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?")
+      .get(RESCREEN_FAILED_AUDIT_ACTION) as { n: number };
+    expect(counted.n).toBe(1);
+  });
+});
+
 describe("the tick's window rotates", () => {
   test("requests that stay held go to the back once tried, and every held one is logged with its reason", async () => {
     // A window's worth of requests that stay held (their account is not an administrator), filed
@@ -827,5 +898,24 @@ describe("an importer-held import", () => {
   test("a hold from an earlier attempt does not bind this one", async () => {
     heldThenRequestedAgain("-3 hours");
     expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+  });
+});
+
+describe("the tick's rotation stamp", () => {
+  test("a stamp that fails costs only that request's place, never the rest of the tick", async () => {
+    seed();
+    const failing = interceptingD1(realD1(db), (sql) => {
+      if (sql.includes("SET auto_release_tried_at")) throw new Error("D1 is down");
+    });
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    let result: Awaited<ReturnType<typeof sweepHeldImports>>;
+    try {
+      result = await sweepHeldImports({ ...env(), DB: failing } as Bindings);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(result.released).toBe(1);
+    expect(result.errors).toBe(1);
+    expect(approvals()).toHaveLength(1);
   });
 });

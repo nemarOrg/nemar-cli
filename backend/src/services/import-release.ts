@@ -81,6 +81,15 @@ const COMPARE_COMMITS_MAX = 20;
 export const RELEASE_AUDIT_ACTION = "import_auto_release";
 export const RESCREEN_AUDIT_ACTION = "import_auto_rescreen";
 export const REDISPATCH_AUDIT_ACTION = "import_auto_redispatch";
+export const RESCREEN_FAILED_AUDIT_ACTION = "import_auto_rescreen_failed";
+
+/**
+ * A re-screen whose start keeps failing (a dispatch outage) is spent after this many failed starts,
+ * or this long after the first, whichever comes first. Each failed start is stored as the screen's
+ * `error` result, which the watchdog mails, so this bounds that mail to a few per held mirror.
+ */
+export const RESCREEN_MAX_FAILED_STARTS = 3;
+export const RESCREEN_FAILED_WINDOW_HOURS = 6;
 
 /** Why a release did or did not happen, as one fixed word. */
 export type ReleaseOutcome =
@@ -316,6 +325,17 @@ async function rescreenOnce(
   why: string,
 ): Promise<ReleaseOutcome> {
   if (await onceSpent(env.DB, RESCREEN_AUDIT_ACTION, datasetId, requestId)) return "rescreen-spent";
+  const failures = await env.DB.prepare(
+    `SELECT COUNT(*) AS n,
+            MIN(timestamp) < datetime('now', '-${RESCREEN_FAILED_WINDOW_HOURS} hours') AS expired
+       FROM audit_log
+      WHERE action = ? AND resource_id = ? AND json_extract(details, '$.request_id') = ?`,
+  )
+    .bind(RESCREEN_FAILED_AUDIT_ACTION, datasetId, requestId)
+    .first<{ n: number; expired: number | null }>();
+  if ((failures?.n ?? 0) >= RESCREEN_MAX_FAILED_STARTS || failures?.expired === 1) {
+    return "rescreen-spent";
+  }
   const ds = await env.DB.prepare("SELECT github_repo FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
     .first<{ github_repo: string | null }>();
@@ -325,8 +345,25 @@ async function rescreenOnce(
     RERUN_GUARD_SQL,
   );
   if (started === null) return "screen-pending";
-  // A failed start is stored as the screen's `error` result, which the watchdog mails.
-  if (started.kind === "failed") return "rescreen-failed";
+  // A failed start is stored as the screen's `error` result, which the watchdog mails; it is
+  // counted, so an outage spends the re-screen after a few (a guard-refused start, null above,
+  // is not counted).
+  if (started.kind === "failed") {
+    try {
+      await auditLogStatement(env.DB, {
+        userId: null,
+        action: RESCREEN_FAILED_AUDIT_ACTION,
+        resourceType: "dataset",
+        resourceId: datasetId,
+        details: JSON.stringify({ request_id: requestId, trigger, why, error: started.error }),
+      }).run();
+    } catch (err) {
+      console.error(
+        `[import-release] could not count the failed re-screen of ${datasetId}: ${errorMessage(err)}`,
+      );
+    }
+    return "rescreen-failed";
+  }
   await claimOnce(env.DB, RESCREEN_AUDIT_ACTION, datasetId, requestId, { trigger, why });
   console.log(`[import-release] ${datasetId} request ${requestId}: re-screened (${why})`);
   return "rescreened";
@@ -796,11 +833,20 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
       .all<{ id: number; dataset_id: string }>();
     for (const row of held.results) {
       result.tried++;
-      await env.DB.prepare(
-        "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",
-      )
-        .bind(row.id)
-        .run();
+      // Its own fault: a failed stamp costs this request its place in the rotation, never the
+      // rest of the tick.
+      try {
+        await env.DB.prepare(
+          "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",
+        )
+          .bind(row.id)
+          .run();
+      } catch (err) {
+        result.errors++;
+        console.error(
+          `[import-release] could not stamp the try of ${row.dataset_id}: ${errorMessage(err)}`,
+        );
+      }
       const outcome = await releaseHeldImport(env, row.dataset_id, "sweep");
       if (outcome === "released") result.released++;
       else if (outcome === "error") result.errors++;
