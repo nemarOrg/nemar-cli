@@ -25,12 +25,13 @@
  * `upload_access`: an admin needs the provenance signal before granting the
  * tier. It blocks `compute_access` too (#2098): the compute-access request
  * refuses an unproven iD with `orcid_not_proven`, and a status that never said
- * so would disagree with that refusal. An `orcid` entry would still name nothing, because an unlinked iD is
- * not what anything is waiting on. In practice this row is CLI-only: ORCID
- * OAuth is the only web creation path (ADR 0008), so every web account already
- * carries a verified iD by the time it can reach this list. What a verified iD
- * ALSO changes is where the name is set (the `.orcid` set-on variants below),
- * and that is unchanged by any of this.
+ * so would disagree with that refusal. An `orcid` entry would still name
+ * nothing, because an unlinked iD is not what anything is waiting on. In
+ * practice this row is CLI-only: ORCID OAuth is the only web creation path
+ * (ADR 0008), so every web account already carries a verified iD by the time
+ * it can reach this list. What a verified iD ALSO changes is where the name is
+ * set (the `.orcid` set-on variants below), and that is unchanged by any of
+ * this.
  *
  * **`service` and `test` accounts are exempt from that one row** (epic #1272
  * phase 4, #1284; ADR 0048): a service account has no human signing in to it
@@ -196,6 +197,12 @@ export const PROFILE_GAP_MATRIX: Record<GapField, ProfileGapDefinition> = {
     // Compute access too (#2098): `checkComputeAccessRequest` refuses an
     // unproven iD with its own code, `orcid_not_proven`, ahead of the profile
     // gaps. It passes its proof (an ORCID sign-in row) as `orcid_verified`.
+    // The two readings can diverge: the status reads the `users.orcid_verified`
+    // flag, which an owner's attestation (ADR 0106) or a legacy row (migration
+    // 0077) sets with no sign-in row behind it, while the request reads the
+    // identity row. Such an account sees no ORCID gap and is still refused
+    // `orcid_not_proven`. It stays so because ADR 0106 trusts an attestation
+    // for upload access, and compute access asks for a sign-in.
     blocks: ["upload_access", "compute_access"],
     labelKey: "gap.field.orcid_verified.label",
     webKey: "gap.field.orcid_verified.set_on.web",
