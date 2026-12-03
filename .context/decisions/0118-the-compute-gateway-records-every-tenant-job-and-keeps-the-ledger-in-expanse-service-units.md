@@ -1311,14 +1311,14 @@ The queue treats such a stamp like a succeeded one for its dataset version, reci
 The trust basis is that the entry of a pipeline job is NEMAR's own digest-pinned recipe image, the same trust NEMAR already places in the recipe record that rewrites a succeeded stamp; tenant jobs have no stamp, so for them the number is stored and nothing else changes.
 The charge of the attempt that ran is unchanged (it ran, and no failure is refunded); only the retries go.
 
-## Amendment, 2026-12-02 (#2584): nemar-ica's data-gate exits are terminal too
+## Amendment, 2026-12-02 (#2584): nemar-ica's data-gate exit is terminal too
 
-`nemar-ica` adds two terminal entry exits to the 3 and 7 it shares with `nemar-floor`: 17 (`ica_needs_concatenation`) and 18 (`ica_line_noise_not_removed`), nemar-process `cli.py`'s `GATED_EXITS`.
-The entry exits with one of them when no recording succeeded and its data gate ruled out every recording it could try: too few frames for the decomposition's rank (K = frames / rank^2 under 20) in at least one, or, for 18, the floor's line noise left in every one.
+`nemar-ica` adds one terminal entry exit to the 3 and 7 it shares with `nemar-floor`: 17 (`ica_data_gated`), nemar-process `cli.py`'s `GATED_EXITS`.
+The entry exits with it when no recording succeeded and its data gate ruled out every recording it could try, each for too few frames for the decomposition's rank (K = frames / rank^2 under 20, `insufficient_data`) or too low a rank (`rank_too_low`).
 Running the dataset again gives the same answer, so the stamp ends `nothing_to_process` as above; a dataset that mixes gated and genuinely failed recordings still exits 4 and stays a counted failure.
-The two are kept apart because their remedies differ: a dataset that exited 17 is the input of a later concatenation step (nemarOrg/nemar-process#145), which reads the job's gate document (`desc-nemarica_datagate.json`); one that exited 18 is not.
-`NEMAR_ICA_GATED_EXITS` in `shared/compute-recipes.ts` names the two, and the job keeps its exit (`compute_jobs.entry_exit_code`), so that step will select the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
-`test/compute-recipes-process-drift.unit.test.ts` holds the numbers and words to nemar-process's `cli.py`.
+A dataset that exited 17 may be the input of a later concatenation step (nemarOrg/nemar-process#145) when its job's gate document (`desc-nemarica_datagate.json`) says `concatenation_candidate`: only `insufficient_data` recordings can be helped by more frames.
+`NEMAR_ICA_GATED_EXITS` in `shared/compute-recipes.ts` names the exit, and the job keeps it (`compute_jobs.entry_exit_code`), so that step will select the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+`test/compute-recipes-process-drift.unit.test.ts` holds the number and word to nemar-process's `cli.py`.
 
 ## Amendment, 2026-12-02 (#2078): usage is also grouped by pool
 
