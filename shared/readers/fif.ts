@@ -449,6 +449,33 @@ export function fifString(bytes: Uint8Array): string {
     .replace(/&#(\d+);/g, (m, dec: string) => fromCode(Number.parseInt(dec, 10), m));
 }
 
+/** The named character references {@link ruleText} decodes: XML's five and the no-break space. */
+const NAMED_REFERENCES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+
+/**
+ * The text the rules read: every numeric character reference decoded (`&#1052;`, `&#x41C;`),
+ * whatever its digit count, and the named ones of {@link NAMED_REFERENCES}. MNE-Python writes a
+ * character outside ISO 8859-1 as a numeric reference (`xmlcharrefreplace`) and decodes it back
+ * only when the text holds a six-digit one ({@link fifString}), so a name in Cyrillic or Han script
+ * reaches MNE-Python's reader, and the walk's header, as references; the rules decode them all, or
+ * such a name has no letter to fire on. Python's `html.unescape` also knows HTML's other named
+ * references (`&eacute;`, ...); MNE-Python never writes one, and they stay as they are here.
+ */
+export function ruleText(text: string): string {
+  if (!text.includes("&")) return text;
+  return text
+    .replace(/&#[xX]([0-9a-fA-F]+);/g, (m, hex: string) => fromCode(Number.parseInt(hex, 16), m))
+    .replace(/&#(\d+);/g, (m, dec: string) => fromCode(Number.parseInt(dec, 10), m))
+    .replace(/&([a-zA-Z]+);/g, (m, name: string) => NAMED_REFERENCES[name] ?? m);
+}
+
 function fromCode(code: number, original: string): string {
   return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
     ? String.fromCodePoint(code)
@@ -818,6 +845,9 @@ export const FIF_NAME_PLACEHOLDERS: ReadonlySet<string> = new Set([
  */
 const CODE_WITH_DIGIT = /^(?=.*\p{N})[\p{L}\p{N}_-]+$/u;
 
+/** One character of a script whose single characters are words: Han, Hangul, kana. */
+const IDEOGRAPHIC = /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]$/u;
+
 /** Letters and digits only, lowercase: `empty-room` and `emptyroom` compare equal. */
 const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -854,7 +884,10 @@ export function readFifName(value: string, path: string, experimenter?: string |
   const lower = v.toLowerCase();
   if (EMPTY_VALUES.has(lower) || FIF_NAME_PLACEHOLDERS.has(lower)) return false;
   if (isOwnLabel(v, path) || isInLabel(v, path)) return false;
-  if ([...v].length < 2 || !/\p{L}/u.test(v)) return false;
+  if (!/\p{L}/u.test(v)) return false;
+  // One character is an initial in an alphabet, but can be a whole surname in a script of
+  // syllables or ideographs (Han `王`, Hangul `김`).
+  if ([...v].length < 2 && !IDEOGRAPHIC.test(v)) return false;
   if (experimenter && lower === experimenter.trim().toLowerCase()) return false;
   return !CODE_WITH_DIGIT.test(v);
 }
@@ -934,14 +967,14 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
       const field = SUBJECT_FIELD[key] as string;
       const value = s[key];
       if (value === undefined) continue;
-      const capped = capText(value);
+      const capped = capText(ruleText(value));
       if (capped.cut) cut.add(field);
-      if (readFifName(capped.text, path, header.experimenter)) {
+      if (readFifName(capped.text, path, header.experimenter && ruleText(header.experimenter))) {
         add("fif-subject-name", "identifier", field, capped.text);
       }
     }
     if (s.hisId !== undefined) {
-      const capped = capText(s.hisId);
+      const capped = capText(ruleText(s.hisId));
       if (capped.cut) cut.add(SUBJECT_FIELD.hisId as string);
       if (readFifHisId(capped.text, path)) {
         add("fif-subject-id", "review", SUBJECT_FIELD.hisId as string, capped.text.trim());
@@ -954,12 +987,12 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
       add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
     }
     if (s.comment !== undefined) {
-      out.push(...freeText(s.comment, SUBJECT_FIELD.comment as string, cut));
+      out.push(...freeText(ruleText(s.comment), SUBJECT_FIELD.comment as string, cut));
     }
   }
 
   if (header.description !== null) {
-    out.push(...freeText(header.description, "fif.description", cut));
+    out.push(...freeText(ruleText(header.description), "fif.description", cut));
   }
   const dated: Array<[string, string | null]> = [
     ["fif.meas_date", header.measDate && stampToIso(header.measDate[0], header.measDate[1])],

@@ -37,6 +37,7 @@ import {
   julianToIso,
   readFif,
   readFifName,
+  ruleText,
   scanFifHeader,
   stampToIso,
 } from "../shared/readers/fif";
@@ -105,6 +106,55 @@ function logged(bytes: Uint8Array): { src: RangeSource; reads: Array<[number, nu
     },
   };
 }
+
+/**
+ * A FIF file built tag by tag, for the walk's error paths and for text no public fixture holds.
+ * Each tag is a 16-byte big-endian header (kind, type, size, next) and its data; a file starts
+ * with a file id and a directory pointer of -1 (no directory), as MNE-Python writes one.
+ */
+const T = { INT: 3, FLOAT: 4, JULIAN: 6, STRING: 10, ID: 31 } as const;
+function tag(
+  kind: number,
+  type: number,
+  data: Uint8Array,
+  options: { size?: number; next?: number } = {},
+) {
+  const out = new Uint8Array(16 + data.length);
+  const v = new DataView(out.buffer);
+  v.setInt32(0, kind);
+  v.setUint32(4, type);
+  v.setInt32(8, options.size ?? data.length);
+  v.setInt32(12, options.next ?? 0);
+  out.set(data, 16);
+  return out;
+}
+const int32 = (...values: number[]) => {
+  const out = new Uint8Array(4 * values.length);
+  values.forEach((x, i) => new DataView(out.buffer).setInt32(4 * i, x));
+  return out;
+};
+/** ISO 8859-1 bytes: the caller writes any other character as MNE-Python does, `&#NNNN;`. */
+const latin1 = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+const start = (block: number) => tag(104, T.INT, int32(block));
+const end = (block: number) => tag(105, T.INT, int32(block));
+const name = (kind: number, text: string) => tag(kind, T.STRING, latin1(text));
+const FILE_HEAD = [tag(100, T.ID, int32(1, 0, 0, 0, 0)), tag(101, T.INT, int32(-1))];
+function fifFile(...tags: Uint8Array[]): Uint8Array {
+  const all = [...FILE_HEAD, ...tags];
+  const out = new Uint8Array(all.reduce((n, t) => n + t.length, 0));
+  let at = 0;
+  for (const t of all) {
+    out.set(t, at);
+    at += t.length;
+  }
+  return out;
+}
+/** A measurement block holding one measurement info with these tags. */
+const meas = (...inside: Uint8Array[]) => [start(100), start(101), ...inside, end(101), end(100)];
+/** A subject block with these tags. */
+const subjectBlock = (...inside: Uint8Array[]) => [start(106), ...inside, end(106)];
+const scanBuilt = (bytes: Uint8Array, path = "sub-07/meg/sub-07_task-rest_meg.fif") =>
+  FIF_READER.scan(bufferSource(bytes), path, FIF_READER.limits);
 
 describe("registration", () => {
   test(".fif and .fif.gz are FIF's, and count as read, not unscreened", () => {
@@ -374,6 +424,63 @@ describe("bounds", () => {
     bytes.fill(0xff, 100, 4000);
     const result = await FIF_READER.scan(bufferSource(bytes), "a_ica.fif.gz", FIF_READER.limits);
     expect(result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+});
+
+describe("names in scripts outside ISO 8859-1, as MNE-Python writes them", () => {
+  // MNE-Python writes `王` as `&#29579;` and decodes it back only beside a six-digit reference,
+  // so the walk's header keeps the reference (the oracle's value); the rules read the character.
+  const SURNAMES: Array<[string, string, string]> = [
+    ["a one-character Han surname", "&#29579;", "王"],
+    ["a Cyrillic surname", "&#1052;&#1072;&#1088;&#1083;&#1086;&#1091;", "Марлоу"],
+  ];
+  for (const [what, written, decoded] of SURNAMES) {
+    test(`${what} fires fif-subject-name`, async () => {
+      const bytes = fifFile(...meas(...subjectBlock(name(403, written))));
+      const read = await readFif(bufferSource(bytes), FIF_READER.limits);
+      expect(read.header.subjects[0]?.lastName).toBe(written);
+      expect(ruleText(written)).toBe(decoded);
+      const result = await scanBuilt(bytes);
+      expect(kinds(result.findings)).toEqual(["fif-subject-name/identifier/fif.subject.last_name"]);
+    });
+  }
+
+  test("a hex reference and the named ones decode; an unknown named one stays", () => {
+    expect(ruleText("&#x41C;&#x430;")).toBe("Ма");
+    expect(ruleText("a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;&nbsp;f")).toBe(
+      "a & b <c> \"d\" 'e'\u00a0f",
+    );
+    expect(ruleText("&eacute;")).toBe("&eacute;");
+  });
+
+  test("one Latin or Cyrillic character is an initial and does not fire; one Han or Hangul does", () => {
+    expect(readFifName("Q", "a_meg.fif")).toBe(false);
+    expect(readFifName("М", "a_meg.fif")).toBe(false);
+    expect(readFifName("王", "a_meg.fif")).toBe(true);
+    expect(readFifName("김", "a_meg.fif")).toBe(true);
+  });
+
+  test("a contact written with references in the comment fires the free-text rule", () => {
+    const comment = "mail qmarlow&#64;example.org";
+    expect(
+      kinds(
+        scanFifHeader(
+          {
+            gzip: null,
+            fileId: null,
+            measId: null,
+            measDate: null,
+            description: null,
+            experimenter: null,
+            projId: null,
+            projName: null,
+            subjects: [{ comment }],
+          },
+          "a_meg.fif",
+          new Set(),
+        ),
+      ),
+    ).toEqual(["fif-freetext/review/fif.subject.comment"]);
   });
 });
 
