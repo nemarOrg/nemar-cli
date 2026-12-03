@@ -166,8 +166,7 @@ d("live wire contract", () => {
     // which this test proves nothing (#937 item 4).
     if (status === 404) {
       throw new Error(
-        `no served data plane to validate: /data/${dataset}/metadata.json is 404 on ${API}. ` +
-          "Set TEST_DATA_DATASET to a dataset whose metadata.json is published.",
+        `no served data plane to validate: /data/${dataset}/metadata.json is 404 on ${API}. Set TEST_DATA_DATASET to a dataset whose metadata.json is published.`,
       );
     }
     expect(status).toBe(200);

@@ -110,10 +110,9 @@ export async function createDeposition(
     if (contentType?.includes("application/json")) {
       const error = (await response.json()) as ZenodoError;
       throw new Error(`Zenodo API error: ${error.message || response.statusText}`);
-    } else {
-      const text = await response.text();
-      throw new Error(`Zenodo API error (${response.status}): ${text.substring(0, 200)}`);
     }
+    const text = await response.text();
+    throw new Error(`Zenodo API error (${response.status}): ${text.substring(0, 200)}`);
   }
 
   // Parse response body safely - Zenodo may return HTML even with JSON content-type
@@ -156,10 +155,9 @@ export async function uploadFile(
     if (contentType?.includes("application/json")) {
       const error = (await response.json()) as ZenodoError;
       throw new Error(`Zenodo upload error: ${error.message || response.statusText}`);
-    } else {
-      const text = await response.text();
-      throw new Error(`Zenodo upload error (${response.status}): ${text.substring(0, 200)}`);
     }
+    const text = await response.text();
+    throw new Error(`Zenodo upload error (${response.status}): ${text.substring(0, 200)}`);
   }
 
   const contentType = response.headers.get("content-type");
@@ -198,10 +196,9 @@ export async function publishDeposition(
     if (contentType?.includes("application/json")) {
       const error = (await response.json()) as ZenodoError;
       throw new Error(`Zenodo publish error: ${error.message || response.statusText}`);
-    } else {
-      const text = await response.text();
-      throw new Error(`Zenodo publish error (${response.status}): ${text.substring(0, 200)}`);
     }
+    const text = await response.text();
+    throw new Error(`Zenodo publish error (${response.status}): ${text.substring(0, 200)}`);
   }
 
   const contentType = response.headers.get("content-type");
@@ -236,10 +233,9 @@ export async function getDeposition(
     if (contentType?.includes("application/json")) {
       const error = (await response.json()) as ZenodoError;
       throw new Error(`Zenodo API error: ${error.message || response.statusText}`);
-    } else {
-      const text = await response.text();
-      throw new Error(`Zenodo API error (${response.status}): ${text.substring(0, 200)}`);
     }
+    const text = await response.text();
+    throw new Error(`Zenodo API error (${response.status}): ${text.substring(0, 200)}`);
   }
 
   const contentType = response.headers.get("content-type");
@@ -328,10 +324,9 @@ export async function updateDepositionMetadata(
     if (contentType?.includes("application/json")) {
       const error = (await response.json()) as ZenodoError;
       throw new Error(`Zenodo update error: ${error.message || response.statusText}`);
-    } else {
-      const text = await response.text();
-      throw new Error(`Zenodo update error (${response.status}): ${text.substring(0, 200)}`);
     }
+    const text = await response.text();
+    throw new Error(`Zenodo update error (${response.status}): ${text.substring(0, 200)}`);
   }
 
   const contentType = response.headers.get("content-type");
