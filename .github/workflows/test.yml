@@ -120,6 +120,10 @@ jobs:
               - 'src/**'
               - 'package.json'
               - 'tsconfig.json'
+              # The root test type-check ratchet (#1444), read by `lint` and by
+              # test/test-typecheck-ratchet.unit.test.ts; without this entry a change to the
+              # list alone matched no filter. backend/tsconfig.test.json rides `backend`.
+              - 'tsconfig.test.json'
               # The Biome config, read by `lint` and by test/lint-coverage.unit.test.ts
               # (unit-pure); without this a biome.json-only change matched no filter.
               - 'biome.json'
@@ -769,26 +773,22 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - name: Type check
-        run: bun run tsc --noEmit
-
-      # The test trees are not type-checked as a whole: most test files carry unrelated type
-      # errors, and `bun-types` and `@cloudflare/workers-types` disagree about globals like
-      # `Request`, `fetch` and `caches` inside backend/src. So (#1444) two ratchet configs
-      # list the test files that compile clean, root and backend apart, and
-      # test/test-typecheck-ratchet.unit.test.ts keeps each list from shrinking; and
-      # scripts/ci/test-import-check.ts checks every relative import in test/ and
-      # backend/test/ against its module's exports, which a type error elsewhere cannot hide.
-      # The backend config needs workers-types, hence the backend install.
+      # `bun run typecheck` is the whole type check: the root config, backend/src, the two test
+      # ratchet configs and the import check (#1444). The test trees are not type-checked as a
+      # whole: most test files carry unrelated type errors, and `bun-types` and
+      # `@cloudflare/workers-types` disagree about globals like `Request`, `fetch` and `caches`
+      # inside backend/src. So tsconfig.test.json and backend/tsconfig.test.json list the test
+      # files that compile clean, root and backend apart, under a count floor in
+      # test/test-typecheck-ratchet.unit.test.ts; and scripts/ci/test-import-check.ts checks every
+      # relative import in test/ and backend/test/ against its module's exports, which a type
+      # error elsewhere cannot hide. backend/src and the backend list need workers-types, hence
+      # the backend install.
       - name: Install backend dependencies
         working-directory: backend
         run: bun install
 
-      - name: Type check the test ratchet and test imports
-        run: |
-          bun run tsc --noEmit -p tsconfig.test.json
-          bun run tsc --noEmit -p backend/tsconfig.test.json
-          bun run scripts/ci/test-import-check.ts
+      - name: Type check
+        run: bun run typecheck
 
       # `bun run lint` is the full `biome check` of src/, backend/src/, backend/scripts/,
       # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/.
