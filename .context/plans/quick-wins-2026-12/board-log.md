@@ -123,3 +123,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T16:19-08:00 | Merged #2655 (df0ec9fd); closed #1754 #1918. D9b advisor fixes at 840486b3. Dispatched D6, D12, D14, E10, F5b. |
 | 2026-12-02T16:20-08:00 | B13 CI break cause: Ubuntu 26.04 caches git-annex_..._amd64v3.deb while dpkg says amd64. D18 boundary test fixed at 838c9d54. |
 | 2026-12-02T16:25-08:00 | F2 #2663 takes migration 0174; F5b and E10 told. |
+| 2026-12-02T16:28-08:00 | D6 review: an old CLI would silently do partial bulk work; fix = limit as opt-in, 409 with update hint for >5 without it. Website docs page for reindex needs paging/--after (website repo, after merge). |
+| 2026-12-02T16:31-08:00 | Merged #2657 (3906be8e), #2659 (29c47bd5); #2125 and #921 commented (partly fixed). |
