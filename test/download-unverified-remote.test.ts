@@ -374,14 +374,22 @@ describe.skipIf(!GATED)(
       const out = await clonedChange("on099902");
       const pushed = await inEnv(() => pushToGitHub(out, "origin"));
       expect(pushed.success).toBe(false);
-      expect(pushed.error).toContain(
-        `publicurl is ${other}, expected ${standin.url}/openneuro.org`,
+      expect(pushed.error).toContain(`publicurl=${other} is not an accepted value`);
+      expect(await sh(out, ["git", "config", "remote.s3-PUBLIC.annex-verified"])).toBe("automatic");
+      // A download is never stopped by it: s3-PUBLIC is left as it is, nemar-s3 (which matches)
+      // is vouched for, and with credentials (a private dataset's) every file comes from it.
+      const got = await inEnv(() =>
+        getDatasetData(out, {
+          credentials: {
+            accessKeyId: DUMMY_AWS.AWS_ACCESS_KEY_ID,
+            secretAccessKey: DUMMY_AWS.AWS_SECRET_ACCESS_KEY,
+          },
+        }),
       );
+      expect(got.success, got.error).toBe(true);
+      expectFiles(out, Object.keys(FILES));
       expect(await sh(out, ["git", "config", "remote.s3-PUBLIC.annex-verified"])).toBe("automatic");
-      // A download is never stopped by it: the get leaves s3-PUBLIC as it is.
-      const got = await inEnv(() => getDatasetData(out, {}));
-      expect(await sh(out, ["git", "config", "remote.s3-PUBLIC.annex-verified"])).toBe("automatic");
-      expect(got.outcome).not.toBe(undefined);
+      expect(await sh(out, ["git", "config", "remote.nemar-s3.annex-verified"])).toBe("verified");
     }, 120_000);
   },
 );

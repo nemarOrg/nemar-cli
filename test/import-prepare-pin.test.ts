@@ -29,6 +29,7 @@ import { freshDb, realD1 } from "../backend/test/helpers/d1";
 import { makeRepullFullApp } from "../backend/test/helpers/repull-full-app";
 import { sourceSnapshotOf } from "../shared/source-snapshot";
 import { pushToGitHub } from "../src/lib/git-annex/clone-push";
+import { getAnnexWhereisAll } from "../src/lib/git-annex/transfer";
 import {
   cloneOpenNeuroAtTag,
   hasSourceEntryFor,
@@ -39,6 +40,7 @@ import { makeScratch, run } from "./helpers/annex-repo";
 import { useTestGitIdentity } from "./helpers/git-identity";
 import { type GitHubStandin, WORKER_TOKEN, startGitHubStandin } from "./helpers/github-standin";
 import { buildTaggedUpstream } from "./helpers/tagged-upstream";
+import { startS3Standin } from "./scrub/helpers/s3-standin";
 
 const DS = "ds999990";
 const NEMAR_ID = "on999990";
@@ -359,5 +361,86 @@ describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
     }
     // Its record stays in the git-annex branch the dataset carries.
     expect(await git(bare, "cat-file", "blob", "git-annex:remote.log")).toContain("name=s3-PUBLIC");
+  }, 120_000);
+});
+
+describe("whereis reads OpenNeuro's URLs from an unverified s3-PUBLIC (#2675)", () => {
+  test("the import's enableremote leaves s3-PUBLIC unverified on a gated git-annex, and whereis still maps every key", async () => {
+    const standin = startS3Standin({ region: "us-east-1" });
+    const port = new URL(standin.url).port;
+    const extra: Record<string, string> = {
+      AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
+      AWS_SECRET_ACCESS_KEY: "dummySecretAccessKeyForWhereis",
+      AWS_EC2_METADATA_DISABLED: "true",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "annex.security.allowed-ip-addresses",
+      GIT_CONFIG_VALUE_0: "127.0.0.1",
+    };
+    const saved = Object.fromEntries(Object.keys(extra).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, extra);
+    try {
+      n += 1;
+      const root = join(scratch.root, `whereis-${n}`);
+      const upstream = join(root, `${DS}.git`);
+      mkdirSync(upstream, { recursive: true });
+      await git(upstream, "init", "-q", "-b", "main");
+      await git(upstream, "annex", "init", "-q", "upstream");
+      // OpenNeuro's s3-PUBLIC, as the fleet records it, at the stand-in.
+      await git(
+        upstream,
+        "annex",
+        "initremote",
+        "s3-PUBLIC",
+        "type=S3",
+        "bucket=openneuro.org",
+        `fileprefix=${DS}/`,
+        "exporttree=yes",
+        "versioning=yes",
+        "encryption=none",
+        "autoenable=true",
+        "datacenter=US",
+        "public=no",
+        `publicurl=${standin.url}/openneuro.org`,
+        "host=127.0.0.1",
+        `port=${port}`,
+        "protocol=http",
+        "requeststyle=path",
+      );
+      writeFileSync(
+        join(upstream, "dataset_description.json"),
+        '{"Name":"x","BIDSVersion":"1.9.0"}\n',
+      );
+      mkdirSync(join(upstream, "sub-01"), { recursive: true });
+      writeFileSync(join(upstream, "sub-01", "rec.edf"), "recording bytes\n");
+      await git(upstream, "add", "dataset_description.json");
+      await git(upstream, "annex", "add", "sub-01/rec.edf");
+      await git(upstream, "commit", "-q", "-m", "snapshot 1.0.0");
+      await git(upstream, "tag", "1.0.0");
+      await git(upstream, "annex", "export", "main", "--to", "s3-PUBLIC");
+
+      // The import's own clone, then Step 3's enableremote and whereis, as prepare runs them.
+      const clone = join(root, "clone");
+      await cloneOpenNeuroAtTag(DS, clone, {
+        tag: "1.0.0",
+        repoUrl: upstream,
+        lookup: { graphqlUrl: "http://127.0.0.1:9/crn/graphql", attempts: 1, retryDelayMs: 1 },
+      });
+      await git(clone, "annex", "enableremote", "s3-PUBLIC");
+      if (GATED) {
+        expect(await git(clone, "config", "remote.s3-PUBLIC.annex-verified")).toBe("manual");
+      }
+      const { urlMap, fileCount } = await getAnnexWhereisAll(clone);
+      expect(fileCount).toBe(1);
+      expect([...urlMap.values()]).toHaveLength(1);
+      expect([...urlMap.values()][0]).toStartWith(
+        `${standin.url}/openneuro.org/${DS}/sub-01/rec.edf`,
+      );
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) Reflect.deleteProperty(process.env, k);
+        else process.env[k] = v;
+      }
+      standin.stop();
+    }
   }, 120_000);
 });
