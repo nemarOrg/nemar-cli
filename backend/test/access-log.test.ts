@@ -7,7 +7,8 @@
  *
  * Real Hono, the real middleware, the real console capture. MUTATIONS (each makes a test below fail):
  * return the line unchanged from `redactSecretPaths`; mount `accessLogger()` or Hono's own `logger()` in
- * `index.ts` again; stop redacting the path in the maintenance middleware's refusal line.
+ * `index.ts` again; stop redacting the path in the maintenance middleware's refusal line; drop the `i`
+ * flag from either pattern, or the `%2F` spelling of a slash (#2651).
  */
 
 import { describe, expect, test } from "bun:test";
@@ -54,11 +55,55 @@ describe("redactSecretPaths", () => {
     );
   });
 
+  test("the Tapis route is matched in any letter case, and the spelling that was requested is kept (#2651)", () => {
+    expect(redactSecretPaths(`<-- POST /WEBHOOKS/TAPIS/${JOB}/${TOKEN}`)).toBe(
+      `<-- POST /WEBHOOKS/TAPIS/${JOB}/[redacted]`,
+    );
+    expect(redactSecretPaths(`--> POST /nemar/Webhooks/tApis/${JOB}/${TOKEN} 503 2ms`)).toBe(
+      `--> POST /nemar/Webhooks/tApis/${JOB}/[redacted] 503 2ms`,
+    );
+    // A job id in upper case is not a job id (`COMPUTE_JOB_ID_RE` is lower-case), so it goes too.
+    expect(redactSecretPaths(`<-- POST /Webhooks/Tapis/${JOB.toUpperCase()}/${TOKEN}`)).toBe(
+      "<-- POST /Webhooks/Tapis/[redacted]/[redacted]",
+    );
+  });
+
+  test("the unsubscribe route is matched in any letter case, its /info twin too (#2651)", () => {
+    const token = `v1.7.news.42.${"A".repeat(43)}`;
+    expect(
+      redactSecretPaths(`[maintenance] blocked POST /MAIL/unsubscribe/${token} (mode=full)`),
+    ).toBe("[maintenance] blocked POST /MAIL/unsubscribe/[redacted] (mode=full)");
+    expect(redactSecretPaths(`<-- GET /NEMAR/Mail/UnSubscribe/${token}/INFO`)).toBe(
+      "<-- GET /NEMAR/Mail/UnSubscribe/[redacted]/INFO",
+    );
+  });
+
+  test("a slash of either route spelled %2F, in either case, still redacts the token (#2651)", () => {
+    const token = `v1.7.news.42.${"A".repeat(43)}`;
+    expect(redactSecretPaths(`<-- POST /webhooks%2Ftapis%2F${JOB}/${TOKEN}`)).toBe(
+      `<-- POST /webhooks%2Ftapis%2F${JOB}/[redacted]`,
+    );
+    // An encoded slash after the job id makes the first segment no job id: all of it goes.
+    expect(redactSecretPaths(`<-- POST /webhooks/tapis/${JOB}%2f${TOKEN}`)).toBe(
+      "<-- POST /webhooks/tapis/[redacted]/[redacted]",
+    );
+    expect(redactSecretPaths(`<-- POST %2Fmail%2funsubscribe%2F${token}`)).toBe(
+      "<-- POST %2Fmail%2funsubscribe%2F[redacted]",
+    );
+    // The token stops only at a real slash, so an encoded `/info` suffix is redacted with it.
+    expect(redactSecretPaths(`<-- GET /mail/unsubscribe/${token}%2Finfo`)).toBe(
+      "<-- GET /mail/unsubscribe/[redacted]",
+    );
+  });
+
   test("every other line is returned exactly as it came", () => {
     for (const line of [
       "<-- GET /datasets",
       "--> POST /webhooks/github 200 3ms",
       `<-- POST /compute/jobs/${JOB}/outputs`,
+      "<-- GET /WEBHOOKS/GITHUB",
+      "<-- GET /mail/unsubscribed",
+      "<-- GET /webhooks%2Ftapish",
       "",
     ]) {
       expect(redactSecretPaths(line)).toBe(line);
@@ -87,6 +132,27 @@ describe("the maintenance refusal line", () => {
       expect((await call(a, "/datasets", "GET")).status).toBe(200);
     });
     expect(lines).toEqual([]);
+  });
+
+  test("the refusal line does not hold the token when the route's letter case or slashes are changed (#2651)", async () => {
+    const a = app();
+    const token = `v1.7.news.42.${"A".repeat(43)}`;
+    const lines = await logged(async () => {
+      // Neither spelling is the unsubscribe route's exact shape, so full mode refuses both and prints the path.
+      expect((await call(a, `/MAIL/unsubscribe/${token}`, "POST", "full")).status).toBe(503);
+      expect((await call(a, `/Webhooks/Tapis/${JOB}/${TOKEN}`, "POST", "full")).status).toBe(503);
+      expect((await call(a, `/mail%2Funsubscribe%2F${token}`, "POST", "full")).status).toBe(503);
+    });
+    expect(lines).toHaveLength(3);
+    expect(lines.join("\n")).not.toContain(token);
+    expect(lines.join("\n")).not.toContain(TOKEN);
+    expect(lines.some((l) => l.includes("blocked POST /MAIL/unsubscribe/[redacted]"))).toBe(true);
+    expect(lines.some((l) => l.includes(`blocked POST /Webhooks/Tapis/${JOB}/[redacted]`))).toBe(
+      true,
+    );
+    expect(lines.some((l) => l.includes("blocked POST /mail%2Funsubscribe%2F[redacted]"))).toBe(
+      true,
+    );
   });
 
   test("the maintenance middleware's refusal line does not hold the token (full mode refuses the route)", async () => {
