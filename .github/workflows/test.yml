@@ -120,6 +120,10 @@ jobs:
               - 'src/**'
               - 'package.json'
               - 'tsconfig.json'
+              # The root test type-check ratchet (#1444), read by `lint` and by
+              # test/test-typecheck-ratchet.unit.test.ts; without this entry a change to the
+              # list alone matched no filter. backend/tsconfig.test.json rides `backend`.
+              - 'tsconfig.test.json'
               # The Biome config, read by `lint` and by test/lint-coverage.unit.test.ts
               # (unit-pure); without this a biome.json-only change matched no filter.
               - 'biome.json'
@@ -769,16 +773,28 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      # `bun run typecheck` is the whole type check: the root config, backend/src, the two test
+      # ratchet configs and the import check (#1444). The test trees are not type-checked as a
+      # whole: most test files carry unrelated type errors, and `bun-types` and
+      # `@cloudflare/workers-types` disagree about globals like `Request`, `fetch` and `caches`
+      # inside backend/src. So tsconfig.test.json and backend/tsconfig.test.json list the test
+      # files that compile clean, root and backend apart, under a count floor in
+      # test/test-typecheck-ratchet.unit.test.ts; and scripts/ci/test-import-check.ts checks every
+      # relative import in test/ and backend/test/ against its module's exports, which a type
+      # error elsewhere cannot hide. backend/src and the backend list need workers-types, hence
+      # the backend install.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bun install
+
       - name: Type check
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       # `bun run lint` is the full `biome check` of src/, backend/src/, backend/scripts/,
-      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/. The test dirs are
-      # NOT type-checked (`tsconfig.json` includes only `src` and `shared`: 82 root test
-      # files import backend sources, and `bun-types` and `@cloudflare/workers-types`
-      # disagree about globals like `Request`, `fetch` and `caches`), so Biome's
-      # `noUndeclaredVariables` is what catches a test that would die at module scope
-      # (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five live suites).
+      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/.
+      # Biome's `noUndeclaredVariables` catches a test that would die at module scope on an
+      # undeclared name (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five
+      # live suites); an import declares its binding, so a dangling import is the step above's.
       # biome.json turns `noDelete` off for test dirs and back on under src/, shared/ and
       # scripts/: tests delete env keys and globals on purpose, and assigning `undefined`
       # instead stores the string "undefined".
