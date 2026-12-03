@@ -858,7 +858,7 @@
     "test/import-unannexed-data.test.ts": 887,
     "test/import-upstream-moved-guard.test.ts": 16193,
     "test/import-upstream-tag.test.ts": 49,
-    "test/install-git-annex-action.test.ts": 1099,
+    "test/install-git-annex-action.test.ts": 2700,
     "test/key-registration.test.ts": 6369,
     "test/license-file-fact.unit.test.ts": 60,
     "test/license-lineage-reliability.test.ts": 200,
