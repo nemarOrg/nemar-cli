@@ -248,6 +248,20 @@ describe("validateMeshTerms when NLM is down", () => {
     ]);
   });
 
+  test("an OLS4 non-JSON 200 trips its breaker too", async () => {
+    nlmAnswer = down;
+    olsAnswer = () => new Response("<html>maintenance</html>", { status: 200 });
+    const { log } = await validateMeshTerms(
+      meta({ term: "A", subject_scheme: "MeSH" }, { term: "B", subject_scheme: "MeSH" }),
+      opts,
+    );
+    expect(olsRequests).toHaveLength(1);
+    expect(log.map((e) => e.reason)).toEqual([
+      "nlm: HTTP 503; ols4: response is not JSON",
+      "nlm: skipped after an outage in this run; ols4: skipped after an outage in this run",
+    ]);
+  });
+
   test("an OLS4 outage is not asked again either", async () => {
     nlmAnswer = down;
     olsAnswer = down;

@@ -229,6 +229,26 @@ describe("lookupOls", () => {
     expect(await lookupOls("Old Term", { baseUrl: ols.url })).toEqual({ status: "not_found" });
   });
 
+  const olsMalformed: Array<[string, () => Response, string]> = [
+    ["a 200 empty object", () => json(200, {}), "unexpected response shape"],
+    ["a 200 with no docs", () => json(200, { response: {} }), "unexpected response shape"],
+    [
+      "a 200 that is not JSON",
+      () => new Response("<html>", { status: 200 }),
+      "response is not JSON",
+    ],
+  ];
+  for (const [name, respond, reason] of olsMalformed) {
+    test(`${name} is an outage, not not_found`, async () => {
+      docs = respond;
+      expect(await lookupOls("EEG", { baseUrl: ols.url })).toEqual({
+        status: "unavailable",
+        reason,
+        outage: true,
+      });
+    });
+  }
+
   test("numFound 0 is not_found", async () => {
     expect(await lookupOls("BrainWaveStuff123NotReal", { baseUrl: ols.url })).toEqual({
       status: "not_found",
