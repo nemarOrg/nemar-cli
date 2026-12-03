@@ -1,6 +1,6 @@
 -- Time to publish and fleet availability (epic #2713, issue #2717).
 --
--- Two tables, each written by the one job that knows its facts, and both read by
+-- Four tables, each written by the one job that knows its facts, and read by
 -- `services/publish-metrics.ts`, the admin route, the public stats route and the weekly report.
 --
 -- openneuro_snapshot_times: when OpenNeuro made a snapshot, and when NEMAR first saw it.
@@ -17,6 +17,16 @@
 --   * `first_seen_at`: ISO 8601, when a discovery scan first returned this tag. NULL on a row the
 --     metrics service backfilled for an older mirror through the snapshot reader: no scan saw it,
 --     so its clock starts at `created_at` alone.
+--
+-- openneuro_discovery_scans: one row per discovery scan whose snapshot times were written. A
+-- snapshot first seen later than it was created started its clock late only if a recorded scan in
+-- between did not return it (it was out of scope then); with no recorded scan in between, the scans
+-- were failing or not running, and the clock starts at `created`. `in_scope` is how many datasets
+-- the scan returned.
+--
+-- openneuro_snapshot_backfill_attempts: when the metrics service last asked OpenNeuro about an
+-- older mirror's tag and got no answer, so the next run asks the least recently tried first and a
+-- block of failing ids cannot hold every run's slots.
 --
 -- dataset_availability: the summary of a dataset's latest `.nemar/availability-report.json`,
 -- written by the availability report whenever it commits the JSON, so fleet figures are a query
@@ -37,8 +47,20 @@ CREATE TABLE IF NOT EXISTS openneuro_snapshot_times (
   PRIMARY KEY (source_id, tag)
 );
 
+CREATE TABLE IF NOT EXISTS openneuro_discovery_scans (
+  scanned_at TEXT NOT NULL PRIMARY KEY,
+  in_scope INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS openneuro_snapshot_backfill_attempts (
+  source_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  attempted_at TEXT NOT NULL,
+  PRIMARY KEY (source_id, tag)
+);
+
 CREATE TABLE IF NOT EXISTS dataset_availability (
-  dataset_id TEXT PRIMARY KEY,
+  dataset_id TEXT NOT NULL PRIMARY KEY,
   version TEXT,
   complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
   pct_bytes REAL,

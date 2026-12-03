@@ -47,7 +47,7 @@ describe("migration 0179: the tables", () => {
 
   test("dataset_availability: keyed by dataset_id, pct_bytes and version nullable", () => {
     expect(columns(freshDb(), "dataset_availability")).toEqual([
-      { name: "dataset_id", type: "TEXT", nn: 0, pk: 1 },
+      { name: "dataset_id", type: "TEXT", nn: 1, pk: 1 },
       { name: "version", type: "TEXT", nn: 0, pk: 0 },
       { name: "complete", type: "INTEGER", nn: 1, pk: 0 },
       { name: "pct_bytes", type: "REAL", nn: 0, pk: 0 },
@@ -57,11 +57,37 @@ describe("migration 0179: the tables", () => {
     ]);
   });
 
-  test("neither table exists before the migration", () => {
+  test("openneuro_discovery_scans and openneuro_snapshot_backfill_attempts", () => {
+    const db = freshDb();
+    expect(columns(db, "openneuro_discovery_scans")).toEqual([
+      { name: "scanned_at", type: "TEXT", nn: 1, pk: 1 },
+      { name: "in_scope", type: "INTEGER", nn: 1, pk: 0 },
+    ]);
+    expect(columns(db, "openneuro_snapshot_backfill_attempts")).toEqual([
+      { name: "source_id", type: "TEXT", nn: 1, pk: 1 },
+      { name: "tag", type: "TEXT", nn: 1, pk: 2 },
+      { name: "attempted_at", type: "TEXT", nn: 1, pk: 0 },
+    ]);
+  });
+
+  test("a summary needs a dataset id: NULL is refused, not stored as a row nobody can join", () => {
+    const db = freshDb();
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO dataset_availability
+             (dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at)
+           VALUES (NULL, NULL, 0, NULL, 0, 0, '2026-12-03T00:00:00.000Z')`,
+        )
+        .run(),
+    ).toThrow(/NOT NULL/);
+  });
+
+  test("none of the four tables exists before the migration", () => {
     const db = dbBeforeTarget();
     const tables = db
       .query(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('openneuro_snapshot_times', 'dataset_availability')",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('openneuro_snapshot_times', 'dataset_availability', 'openneuro_discovery_scans', 'openneuro_snapshot_backfill_attempts')",
       )
       .all();
     expect(tables).toEqual([]);
