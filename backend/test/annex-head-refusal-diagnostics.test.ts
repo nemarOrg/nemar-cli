@@ -405,7 +405,7 @@ describe("a refused signed HEAD is diagnosed by one signed GET (#2656)", () => {
         partialRefusal(socket);
         // The cut comes after the bytes were delivered: bytes that arrive with the reset itself
         // are never handed to the reader by Bun's fetch, so there would be nothing to keep.
-        setTimeout(() => socket.end(), 50);
+        setTimeout(() => socket.end(), 250);
       },
       async (front) => {
         const cut = await getFile(env(front.url));
