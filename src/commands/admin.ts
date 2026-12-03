@@ -3192,7 +3192,9 @@ reworkCommand
       if (needsClone) {
         const cloneSpinner = ora(`Cloning ${datasetId}...`).start();
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: the revert commits and pushes and never transfers, so it enables
+        // no special remote (#2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           return;

@@ -2,7 +2,9 @@
  * `nemar download` and `nemar dataset get` keep working on git-annex 10.20261113 and later (#2675).
  *
  * That git-annex leaves a special remote another repository set up unverified when a clone
- * enables it, and refuses to get from it until it is verified. A clone of an `on` dataset
+ * enables it. It refuses to get from a `manual` one (after `enableremote`) until it is verified;
+ * an `automatic` one (autoenabled by `git annex init`) still allows a get, and only a write or a
+ * push waits on `verifyremote` (measured on 10.20261113). A clone of an `on` dataset
  * autoenables `nemar-s3` and OpenNeuro's `s3-PUBLIC`; the download enables `nemar-s3` again.
  * `getDatasetData` vouches for the ones NEMAR expects of the dataset (`defaultExpectedRemotes`),
  * so the files still arrive; on 10.20251029 (no gate) nothing changes.

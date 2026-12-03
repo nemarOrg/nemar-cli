@@ -5,8 +5,9 @@
  * unverified when this repository enables it: `remote.<name>.annex-verified` is `manual` after
  * `git annex enableremote` and `automatic` after autoenable during `git annex init`. While any
  * remote is unverified, the pre-push hook refuses every `git push` ("Push prevented due to an
- * unverified special remote") and git-annex refuses transfers to or from that remote, until
- * `git annex verifyremote` vouches for it. A remote this repository initialized is recorded as
+ * unverified special remote") and git-annex refuses every transfer to that remote, and a get
+ * from it only while it is `manual` (an `automatic` one still allows a get; measured on
+ * 10.20261113), until `git annex verifyremote` vouches for it. A remote this repository initialized is recorded as
  * `verified`; one enabled before the gate existed has no value and is not gated. Older git-annex
  * (the CI runners' 10.20251029) sets no value at all, so everything here is a no-op there.
  *
@@ -266,6 +267,24 @@ export function expectedS3Remote(
             ...(env ? { env } : {}),
           },
         }),
+  };
+}
+
+/**
+ * What a NEMAR path expects of the `nemar-s3` it configured from the backend's S3 configuration
+ * for a dataset (the `s3` of its upload or download credentials, or `s3_config` with the dataset's
+ * `<id>/objects` prefix): {@link expectedS3Remote} at that bucket, prefix and region, so the remote
+ * of the environment the backend named (staging's `nemar-dev` bucket included) is the one vouched
+ * for, and no other. With `credentialsEnv` the bucket marker is read with those credentials;
+ * without, it is not checked, as in a user's clone ({@link expectedNemarS3Remote}).
+ */
+export function expectedFromS3Config(
+  s3: Pick<S3RemoteConfig, "bucket" | "prefix" | "region">,
+  credentialsEnv?: Record<string, string>,
+  name = "nemar-s3",
+): ExpectedRemotes {
+  return {
+    [name]: expectedS3Remote(s3, credentialsEnv, { marker: credentialsEnv !== undefined }),
   };
 }
 

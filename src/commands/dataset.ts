@@ -197,6 +197,11 @@ import {
 } from "../lib/git-annex/init.js";
 import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex/prereq.js";
 import {
+  type ExpectedRemotes,
+  expectedFromS3Config,
+  verifyExpectedRemotes,
+} from "../lib/git-annex/remote-verify.js";
+import {
   detectImportMarker,
   ensureLocalMainBranch,
   getCurrentBranch,
@@ -210,6 +215,7 @@ import {
   resolveUpstreamRef,
 } from "../lib/git-annex/repo-state.js";
 import {
+  awsCredentialEnv,
   clearAnnexCredentials,
   configureS3Remote,
   enableS3Remote,
@@ -980,10 +986,15 @@ Examples:
         author,
       });
       if (dataSteps.status === "fail") process.exit(1);
-      uploadProgress = dataSteps.value;
+      uploadProgress = dataSteps.value.progress;
 
-      // Step 12: Push metadata to GitHub
-      if ((await pushMetadata(absolutePath, uploadProgress)).status === "fail") process.exit(1);
+      // Step 12: Push metadata to GitHub, vouching only for what step 9 configured here
+      const pushed = await pushMetadata(
+        absolutePath,
+        uploadProgress,
+        dataSteps.value.expectedRemotes,
+      );
+      if (pushed.status === "fail") process.exit(1);
 
       // Step 12b: Deploy BIDS validation CI
       const ciOutcome = await deployCiStep(absolutePath, datasetInfo.dataset_id, uploadProgress);
@@ -3254,7 +3265,10 @@ Examples:
       if (needsClone) {
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
         const cloneSpinner = ora("Cloning dataset...").start();
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: it edits and pushes metadata and never transfers, so it enables
+        // no special remote (one autoenabled here would be left unverified by git-annex
+        // 10.20261113 and later, #2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           process.exit(1);
@@ -4018,6 +4032,11 @@ Examples:
       }
       commitSpinner.succeed("Committed changes");
 
+      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
+      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
+      // upload credentials came with one, over the remotes NEMAR expects of any clone.
+      let updateExpected: ExpectedRemotes = {};
+
       // If data files exist and git-annex is available, copy to S3
       if (dataFiles.length > 0) {
         const annexCheck = spawn({
@@ -4039,6 +4058,10 @@ Examples:
           }
 
           if (updateCreds) {
+            updateExpected = expectedFromS3Config(
+              updateCreds.s3,
+              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
+            );
             // Ensure S3 remote is configured (may not exist for pre-fix datasets)
             const s3Remotes = await getAnnexS3Remotes(workDir);
             if (s3Remotes.length === 0) {
@@ -4067,6 +4090,13 @@ Examples:
             // Only attempt upload if S3 remote is configured
             const s3RemotesAfterConfig = await getAnnexS3Remotes(workDir);
             if (s3RemotesAfterConfig.includes("nemar-s3")) {
+              // Before the copy: a remote NEMAR will not vouch for would refuse the copy and the
+              // push alike, so the update stops here with nothing sent.
+              const vouched = await verifyExpectedRemotes(workDir, updateExpected);
+              if (!vouched.ok) {
+                console.log(chalk.red(`Error: ${vouched.error}`));
+                process.exit(1);
+              }
               s3Spinner = ora("Uploading data files to S3...").start();
               const copyResult = await copyToAnnexRemote(
                 workDir,
@@ -4092,7 +4122,9 @@ Examples:
 
       // Push branch (and git-annex branch if it exists)
       const pushSpinner = ora("Pushing branch...").start();
-      const pushResult = await pushBranch(workDir, branchName);
+      const pushResult = await pushBranch(workDir, branchName, "origin", {
+        expectedRemotes: updateExpected,
+      });
       if (!pushResult.success) {
         pushSpinner.fail(`Push failed: ${pushResult.error}`);
         process.exit(1);
@@ -5956,6 +5988,11 @@ Examples:
     // succeeds, so the pushed git-annex branch already records the copies.
     let spinner: ReturnType<typeof ora>;
     let s3PushFailed = false;
+    // What this push vouches for when git-annex 10.20261113 or later has left a special remote
+    // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
+    // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
+    // the dataset. Empty leaves only those defaults.
+    let pushExpected: ExpectedRemotes = {};
     if (options.s3 !== false) {
       const s3Remotes = await getAnnexS3Remotes(cwd);
       const remoteName = await selectAnnexS3Remote(cwd, s3Remotes);
@@ -6043,6 +6080,17 @@ Examples:
             }
           }
 
+          if (pushCreds) {
+            pushExpected = expectedFromS3Config(pushCreds.s3, awsCredentialEnv(s3Creds));
+          }
+          // Before the first transfer, so a remote NEMAR will not vouch for stops the push
+          // here rather than after hours of copying; a no-op on a git-annex without the gate.
+          const vouched = await verifyExpectedRemotes(cwd, pushExpected);
+          if (!vouched.ok) {
+            console.log(chalk.red(`Error: ${vouched.error}`));
+            process.exit(1);
+          }
+
           spinner = ora(`Copying data to S3 (${remoteName})...`).start();
           if (pushCreds && pushDatasetId) {
             const datasetIdForRenewal = pushDatasetId;
@@ -6116,7 +6164,9 @@ Examples:
 
     // Push git to GitHub (main + git-annex, which now records the S3 copies)
     spinner = ora("Pushing to GitHub...").start();
-    const gitResult = await pushToGitHub(cwd);
+    const gitResult = await pushToGitHub(cwd, "origin", undefined, {
+      expectedRemotes: pushExpected,
+    });
 
     if (!gitResult.success) {
       const err = gitResult.error || "";

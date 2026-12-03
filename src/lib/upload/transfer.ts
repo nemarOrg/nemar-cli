@@ -43,10 +43,12 @@ import {
   describeAnnexSizeThreshold,
   isCaseVariantData,
 } from "../git-annex/policy.js";
+import { type ExpectedRemotes, expectedFromS3Config } from "../git-annex/remote-verify.js";
 import { ensureLocalMainBranch, getCurrentBranch } from "../git-annex/repo-state.js";
 import { runCommand } from "../git-annex/run-command.js";
 import {
   type S3Credentials,
+  awsCredentialEnv,
   buildS3RemoteArgs,
   clearAnnexCredentials,
   configureS3Remote,
@@ -1744,6 +1746,13 @@ export interface S3StepState {
    * (nothing to upload, or already complete). Optional input to the save step.
    */
   annexedPaths: Set<string> | null;
+  /**
+   * What the push after this step vouches for (#2675): the `nemar-s3` this invocation configured,
+   * from the backend's credentials response, or `{}` when step 9 did not open the remote here (the
+   * push then expects only NEMAR's pinned defaults). Never built from `.nemar/config.json`, which
+   * a resumed upload reads and its user can edit.
+   */
+  expectedRemotes: ExpectedRemotes;
 }
 
 /** The special remote the upload copies to. */
@@ -1800,12 +1809,18 @@ export interface OpenedRemote {
   lease?: CredentialLease;
   renewLease?: () => Promise<CredentialLease>;
   remoteIdentity?: string;
+  /** The remote as the backend named it, for the push to vouch for (see {@link S3StepState}). */
+  expectedRemotes?: ExpectedRemotes;
 }
 
 export type OpenRemote = () => Promise<Step<OpenedRemote>>;
 
 /** The production {@link OpenRemote}: STS credentials from the backend, then the S3 remote. */
-function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemote {
+function openS3Remote(
+  absolutePath: string,
+  datasetInfo: DatasetInfo,
+  testEndpoint?: string,
+): OpenRemote {
   return async () => {
     // Get STS credentials for S3 access
     let spinner = ora("Requesting upload credentials...").start();
@@ -1828,6 +1843,7 @@ function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemot
       prefix: `${datasetInfo.dataset_id}/objects`,
       region: creds.s3.region,
       publicUrl: datasetInfo.s3_config.public_url,
+      ...(testEndpoint ? { testEndpoint } : {}),
     };
     const s3Result = await configureS3Remote(
       absolutePath,
@@ -1855,6 +1871,12 @@ function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemot
       // Include every effective annex S3 option so a resume against another environment,
       // bucket, region, prefix, or public URL cannot reuse the previous target's stamp.
       remoteIdentity: JSON.stringify([S3_REMOTE_NAME, buildS3RemoteArgs(config)]),
+      // The backend's bucket, region and prefix, and its marker read with these credentials:
+      // never the local config's `s3_config`, which a resumed upload reads from disk.
+      expectedRemotes: expectedFromS3Config(
+        creds.s3,
+        awsCredentialEnv(toS3Credentials(creds.credentials)),
+      ),
     });
   };
 }
@@ -1938,7 +1960,7 @@ export async function transferAnnexedData(args: {
   openRemote: OpenRemote;
   /** Test-only cap for exercising multiple genuine API leases in a small repo. */
   copyBatchMaxFiles?: number;
-}): Promise<Step<{ annexedPaths: Set<string> }>> {
+}): Promise<Step<{ annexedPaths: Set<string>; expectedRemotes: ExpectedRemotes }>> {
   const { absolutePath, progress, addTargets } = args;
   let spinner: Ora | null = null;
   const fail = (message: string): void => {
@@ -1950,9 +1972,11 @@ export async function transferAnnexedData(args: {
   let outcome: S3CopyOutcome;
   let recovery: BlockedRecovery | null = null;
   let retracked = 0;
+  let expectedRemotes: ExpectedRemotes = {};
   try {
     const opened = await args.openRemote();
     if (opened.status === "fail") return FAIL;
+    expectedRemotes = opened.value.expectedRemotes ?? {};
     const copyArgs = {
       absolutePath,
       remote: S3_REMOTE_NAME,
@@ -2162,7 +2186,7 @@ export async function transferAnnexedData(args: {
     if (uncertain) (spinner as Ora).warn(summary);
     else (spinner as Ora).succeed(summary);
   } else console.log(uncertain ? chalk.yellow(summary) : summary);
-  return ok({ annexedPaths: outcome.annexedPaths });
+  return ok({ annexedPaths: outcome.annexedPaths, expectedRemotes });
 }
 
 /**
@@ -2194,6 +2218,11 @@ export async function uploadDataToS3(
   datasetInfo: DatasetInfo,
   deps: {
     openRemote?: OpenRemote;
+    /**
+     * TEST ONLY: the local S3 stand-in the production remote is pointed at
+     * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+     */
+    testEndpoint?: string;
     /** Test hook: lets a small file reach the index priming (ADR 0100). */
     primeMinBytes?: number;
     /** Test hook: runs in each chunk's window while the filter process is out (after the add). */
@@ -2209,6 +2238,8 @@ export async function uploadDataToS3(
   // The annexed paths step 9 listed, handed on so the save step need not walk the
   // tree for them again. Stays null when step 9 did not run its copy.
   let annexedPaths: Set<string> | null = null;
+  // What the push vouches for: set only when this invocation opened the remote (S3StepState).
+  let expectedRemotes: ExpectedRemotes = {};
   // Initialize progress tracking if not already present
   if (!progress) {
     progress = initUploadProgress(absolutePath, datasetInfo.dataset_id, dataFiles);
@@ -2388,10 +2419,11 @@ export async function uploadDataToS3(
         dataFiles,
         jobs: Number.parseInt(options.jobs, 10),
         annexJobs,
-        openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo),
+        openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo, deps.testEndpoint),
       });
       if (transferred.status === "fail") return FAIL;
       annexedPaths = transferred.value.annexedPaths;
+      expectedRemotes = transferred.value.expectedRemotes;
     } else {
       console.log(chalk.dim("No data files to upload to S3"));
     }
@@ -2402,7 +2434,7 @@ export async function uploadDataToS3(
     console.log(chalk.dim("  S3 upload already completed (skipping)"));
   }
 
-  return ok({ progress, annexedPaths });
+  return ok({ progress, annexedPaths, expectedRemotes });
 }
 
 /** The byte size a git-annex key carries (`<BACKEND>-s<size>-...`), or undefined (e.g. URL keys). */

@@ -25,6 +25,7 @@ import { updateLastUpload } from "../dataset-config.js";
 import { displayNames } from "../display-name.js";
 import { type SkipContentCheckEntry, pushToGitHub, saveDataset } from "../git-annex/clone-push.js";
 import { shouldAnnex } from "../git-annex/policy.js";
+import type { ExpectedRemotes } from "../git-annex/remote-verify.js";
 import {
   type UploadProgress,
   clearStepCompleted,
@@ -289,12 +290,26 @@ export async function saveDatasetStep(
   return ok();
 }
 
-/** Step 12: Push metadata to GitHub (gated; partial-success warns). */
-export async function pushMetadata(absolutePath: string, progress: UploadProgress): Promise<Step> {
+/**
+ * Step 12: Push metadata to GitHub (gated; partial-success warns).
+ *
+ * The push vouches for an unverified special remote (git-annex 10.20261113 and later, #2675) only
+ * when it is in `expectedRemotes`, the `nemar-s3` the S3 step configured in this invocation from
+ * the backend's credentials response (`DataStepsResult.expectedRemotes`), or one of NEMAR's
+ * pinned defaults. It never takes a bucket from `.nemar/config.json`, which a resumed upload reads
+ * and its user can edit.
+ */
+export async function pushMetadata(
+  absolutePath: string,
+  progress: UploadProgress,
+  expectedRemotes: ExpectedRemotes = {},
+): Promise<Step> {
   if (!isStepCompleted(progress, "github_push")) {
     const spinner = ora("Pushing metadata to GitHub...").start();
 
-    const githubPushResult = await pushToGitHub(absolutePath);
+    const githubPushResult = await pushToGitHub(absolutePath, "origin", undefined, {
+      expectedRemotes,
+    });
     if (!githubPushResult.success) {
       writeUploadProgress(absolutePath, progress);
       printStepFailure(spinner, "Failed to push to GitHub", githubPushResult.error);
