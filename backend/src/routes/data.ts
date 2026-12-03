@@ -80,15 +80,18 @@ import {
   EntriesQuery,
   EntryCountQuery,
   type ManifestQuery,
-  ResolvePathQuery,
 } from "../services/manifest-queries";
 import type { ManifestHeader } from "../services/manifest-scan";
 import {
   type ManifestCache,
   type ManifestRead,
   type ManifestReadSource,
+  type ManifestSource,
+  type PathAnswerLookup,
   readManifest,
   rememberManifestAnswer,
+  rememberPathAnswer,
+  resolvePathRead,
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
@@ -184,7 +187,9 @@ interface FileTiming {
   /**
    * Which tier answered the manifest read (#1494 amendment): `"memo"` and
    * `"fresh"` never asked S3, `"revalidated"` got a 304, `"rewrite"` got a
-   * fresh 200 (or there was no usable copy at all). Only set alongside
+   * fresh 200 (or there was no usable copy at all), and `"answer"` is the
+   * per-path answer cache (ADR 0150, item 5), which skipped the scan after
+   * the window or a 304 vouched for the ETag. Only set alongside
    * `manifest`, and only reported when there is one -- this is what makes the
    * trust window's effect visible from outside without a deploy that adds
    * logging first, the same reason `Server-Timing` exists here at all.
@@ -236,6 +241,11 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * manifest's own ETag and this string). Every call site below passes one;
  * there is no call site in this file that deliberately opts out, so a new one
  * added later should pass one too rather than silently missing the memo.
+ *
+ * `lookup` opts the read into the per-path answer cache (ADR 0150, item 5).
+ * Only `fileOrIndexHandler`'s two `ResolvePathQuery` reads pass one, built by
+ * `resolvePathRead` from the path that query normalized; every other call site
+ * passes none and reads exactly as before.
  */
 async function queryManifest<T>(
   env: Bindings,
@@ -245,26 +255,22 @@ async function queryManifest<T>(
   makeQuery: () => ManifestQuery<T>,
   queryDescriptor: string,
   defer: Defer | undefined,
+  lookup?: PathAnswerLookup<T>,
 ): Promise<{
   header: ManifestHeader;
   answer: T;
   etag: string | null;
   source: ManifestReadSource;
 } | null> {
+  const source: ManifestSource = {
+    s3: s3OptionsFromEnv(env),
+    cache: edgeCache(),
+    cacheOrigin: new URL(request.url).origin,
+    waitUntil: defer,
+  };
   let read: ManifestRead<T>;
   try {
-    read = await readManifest(
-      {
-        s3: s3OptionsFromEnv(env),
-        cache: edgeCache(),
-        cacheOrigin: new URL(request.url).origin,
-        waitUntil: defer,
-      },
-      datasetId,
-      version,
-      makeQuery,
-      queryDescriptor,
-    );
+    read = await readManifest(source, datasetId, version, makeQuery, queryDescriptor, lookup);
   } catch (err) {
     console.error(
       `[data] manifest fetch failed dataset=${datasetId} version=${version}:`,
@@ -297,6 +303,12 @@ async function queryManifest<T>(
   // answered without one, which `rememberManifestAnswer` cannot key by).
   if (read.memoKey !== null && read.etag !== null) {
     rememberManifestAnswer(read.memoKey, read.header, read.etag, answer);
+  }
+  // Likewise after `finish()`: a scan's answer, stored for the data center
+  // only if it is a file (ADR 0150, item 5). The put goes to `waitUntil`, or
+  // is waited for at most the stall bound, and never changes the answer.
+  if (read.pathAnswerKey !== null && lookup) {
+    await rememberPathAnswer(source, read.pathAnswerKey, read.header, lookup, answer);
   }
   return { header: read.header, answer, etag: read.etag, source: read.source };
 }
@@ -1320,16 +1332,21 @@ async function fileOrIndexHandler(
   if (!resolved.ok) return notFound("Version not found");
 
   // One scan answers the file-or-directory question; it keeps the entry, or
-  // this directory's immediate children, and nothing else (#1502).
+  // this directory's immediate children, and nothing else (#1502). A file it
+  // answered before, in this data center and under the same manifest ETag,
+  // can come from the per-path answer cache instead (ADR 0150, item 5),
+  // keyed on the path this query normalized.
   const manifestStart = performance.now();
+  const resolveRead = resolvePathRead(rawPath);
   const read = await queryManifest(
     env,
     request,
     datasetId,
     resolved.version,
-    () => new ResolvePathQuery(rawPath),
+    resolveRead.makeQuery,
     `resolve:${rawPath}`,
     defer,
+    resolveRead.lookup,
   );
   timing.manifest = performance.now() - manifestStart;
   if (read) timing.manifestDesc = read.source;
@@ -1575,14 +1592,19 @@ async function fileOrIndexHandler(
     let removedSinceNote: { lastSeenVersion: string; names: string[] } | null = null;
     if (currentIdx >= 0 && currentIdx < versionTags.length - 1) {
       const priorVersion = versionTags[currentIdx + 1];
+      // This asks for a directory, which the per-path cache never holds, so
+      // it misses and scans as before; it passes the lookup anyway so a path
+      // that was a file in the prior version is answered like any other.
+      const priorRead = resolvePathRead(result.path);
       const prior = await queryManifest(
         env,
         request,
         datasetId,
         priorVersion,
-        () => new ResolvePathQuery(result.path),
+        priorRead.makeQuery,
         `resolve:${result.path}`,
         defer,
+        priorRead.lookup,
       );
       if (prior) {
         const removed = diffRemovedSinceResolved(result.children, prior.answer);
