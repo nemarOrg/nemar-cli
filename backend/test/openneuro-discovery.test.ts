@@ -15,12 +15,14 @@ import {
   ACTIVE_IMPORTS_QUERY,
   type DiscoveredDataset,
   IMPORTED_SOURCE_IDS_QUERY,
+  SNAPSHOT_TIMES_CHUNK,
   bucketActiveImports,
   diffNewDatasets,
   discoverOpenNeuroDatasets,
   keepByModality,
   parseDatasetsPage,
 } from "../src/services/openneuro-discovery";
+import { freshDb, realD1 } from "./helpers/d1";
 
 describe("keepByModality", () => {
   test("in-scope modalities (incl. mixed) pass", () => {
@@ -58,7 +60,11 @@ describe("parseDatasetsPage", () => {
             {
               node: {
                 id: "ds000001",
-                latestSnapshot: { tag: "1.0.0", summary: { modalities: ["EEG"] } },
+                latestSnapshot: {
+                  tag: "1.0.0",
+                  created: "2020-05-14T14:56:55.000Z",
+                  summary: { modalities: ["EEG"] },
+                },
               },
             },
             {
@@ -75,8 +81,14 @@ describe("parseDatasetsPage", () => {
     expect(page.hasNextPage).toBe(true);
     expect(page.endCursor).toBe("CURSOR1");
     expect(page.datasets).toEqual([
-      { id: "ds000001", latestTag: "1.0.0", modalities: ["eeg"] }, // lowercased
-      { id: "ds000002", latestTag: "00002", modalities: ["mri"] },
+      {
+        id: "ds000001",
+        latestTag: "1.0.0",
+        latestCreated: "2020-05-14T14:56:55.000Z",
+        modalities: ["eeg"], // lowercased
+      },
+      // No `created` in the node: null, never a made-up time.
+      { id: "ds000002", latestTag: "00002", latestCreated: null, modalities: ["mri"] },
     ]);
   });
 
@@ -99,9 +111,9 @@ describe("parseDatasetsPage", () => {
     expect(page.hasNextPage).toBe(false);
     expect(page.endCursor).toBeNull();
     expect(page.datasets).toEqual([
-      { id: "ds1", latestTag: null, modalities: [] },
-      { id: "ds2", latestTag: "1.0.0", modalities: [] },
-      { id: "ds3", latestTag: null, modalities: [] },
+      { id: "ds1", latestTag: null, latestCreated: null, modalities: [] },
+      { id: "ds2", latestTag: "1.0.0", latestCreated: null, modalities: [] },
+      { id: "ds3", latestTag: null, latestCreated: null, modalities: [] },
     ]);
   });
 
@@ -349,5 +361,203 @@ describe("discoverOpenNeuroDatasets pagination (injected fetch, real Responses)"
     let i = 0;
     const got = await discoverOpenNeuroDatasets({ fetchImpl: async () => pages[i++] });
     expect(got.map((d) => d.id)).toEqual(["ds1", "ds2", "ds3", "ds4"]); // incl. motion
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Snapshot times (epic #2713, #2717; migration 0179)
+// ---------------------------------------------------------------------------
+
+const RECORDED_PAGE = JSON.parse(
+  readFileSync(
+    join(import.meta.dir, "fixtures/openneuro-graphql/graphql-datasets-page.response.json"),
+    "utf-8",
+  ),
+) as {
+  data: {
+    datasets: {
+      pageInfo: Record<string, unknown>;
+      edges: { node: { id: string; latestSnapshot: { tag: string; created: string } } }[];
+    };
+  };
+};
+
+describe("the recorded discovery page carries created", () => {
+  test("every node of OpenNeuro's real answer parses with its tag and created", () => {
+    const page = parseDatasetsPage(RECORDED_PAGE);
+    expect(page.datasets).toHaveLength(RECORDED_PAGE.data.datasets.edges.length);
+    for (const d of page.datasets) {
+      expect(d.latestTag).not.toBeNull();
+      expect(d.latestCreated).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    }
+    // One value checked against the recording by eye: ds000248 1.2.4, an in-scope MEG dataset.
+    expect(page.datasets.find((d) => d.id === "ds000248")).toEqual({
+      id: "ds000248",
+      latestTag: "1.2.4",
+      latestCreated: "2020-12-11T09:14:57.000Z",
+      modalities: expect.arrayContaining(["meg"]),
+    });
+  });
+});
+
+describe("discovery records snapshot times", () => {
+  type Row = {
+    source_id: string;
+    tag: string;
+    created_at: string | null;
+    first_seen_at: string | null;
+  };
+  const rows = (db: Database) =>
+    db
+      .query(
+        "SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times ORDER BY source_id, tag",
+      )
+      .all() as Row[];
+
+  /**
+   * The recorded page's nodes, served as ONE complete page. The recording is page 1 of 20, so its
+   * own pageInfo (count 1969, hasNextPage) would make the scan refuse as truncated; the pageInfo
+   * here is built for the test, the nodes are OpenNeuro's.
+   */
+  const recordedAsOnePage = () => {
+    const edges = RECORDED_PAGE.data.datasets.edges;
+    return new Response(
+      JSON.stringify({
+        data: {
+          datasets: {
+            pageInfo: { count: edges.length, hasNextPage: false, endCursor: null },
+            edges,
+          },
+        },
+      }),
+      { status: 200 },
+    );
+  };
+
+  test("a complete scan writes one row per in-scope dataset, with created and first_seen_at", async () => {
+    const db = freshDb();
+    const now = new Date("2026-12-03T17:00:00.000Z");
+    const found = await discoverOpenNeuroDatasets({
+      fetchImpl: async () => recordedAsOnePage(),
+      db: realD1(db),
+      now,
+    });
+    expect(found.length).toBeGreaterThan(0);
+    const written = rows(db);
+    // In scope only: the recording also holds MRI datasets, and none of them is written.
+    expect(written.map((r) => r.source_id)).toEqual(found.map((d) => d.id).sort());
+    expect(written.find((r) => r.source_id === "ds000248")).toEqual({
+      source_id: "ds000248",
+      tag: "1.2.4",
+      created_at: "2020-12-11T09:14:57.000Z",
+      first_seen_at: "2026-12-03T17:00:00.000Z",
+    });
+    expect(written.some((r) => r.source_id === "ds000001")).toBe(false); // mri
+  });
+
+  test("a later scan keeps first_seen_at and fills a created that was missing", async () => {
+    const db = freshDb();
+    const page = (created: string | null, tag = "1.0.0") =>
+      new Response(
+        JSON.stringify({
+          data: {
+            datasets: {
+              pageInfo: { count: 1, hasNextPage: false, endCursor: null },
+              edges: [
+                {
+                  node: {
+                    id: "ds1",
+                    latestSnapshot: { tag, created, summary: { modalities: ["eeg"] } },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+    // This first answer has no `created`: a shape OpenNeuro did not send on 2026-12-03, built here
+    // to prove a missing value is stored as unknown and filled later, never invented.
+    await discoverOpenNeuroDatasets({
+      fetchImpl: async () => page(null),
+      db: realD1(db),
+      now: new Date("2026-12-01T00:00:00.000Z"),
+    });
+    expect(rows(db)).toEqual([
+      {
+        source_id: "ds1",
+        tag: "1.0.0",
+        created_at: null,
+        first_seen_at: "2026-12-01T00:00:00.000Z",
+      },
+    ]);
+    await discoverOpenNeuroDatasets({
+      fetchImpl: async () => page("2026-11-30T12:00:00.000Z"),
+      db: realD1(db),
+      now: new Date("2026-12-02T00:00:00.000Z"),
+    });
+    expect(rows(db)).toEqual([
+      {
+        source_id: "ds1",
+        tag: "1.0.0",
+        created_at: "2026-11-30T12:00:00.000Z",
+        first_seen_at: "2026-12-01T00:00:00.000Z",
+      },
+    ]);
+    // A new tag is a new row with its own first_seen_at; the old row is kept.
+    await discoverOpenNeuroDatasets({
+      fetchImpl: async () => page("2026-12-02T10:00:00.000Z", "1.0.1"),
+      db: realD1(db),
+      now: new Date("2026-12-03T00:00:00.000Z"),
+    });
+    expect(rows(db).map((r) => [r.tag, r.first_seen_at])).toEqual([
+      ["1.0.0", "2026-12-01T00:00:00.000Z"],
+      ["1.0.1", "2026-12-03T00:00:00.000Z"],
+    ]);
+  });
+
+  test("more rows than one statement carries are all written", async () => {
+    const db = freshDb();
+    const n = SNAPSHOT_TIMES_CHUNK * 2 + 7;
+    const edges = Array.from({ length: n }, (_, i) => ({
+      node: {
+        id: `ds${String(i).padStart(6, "0")}`,
+        latestSnapshot: {
+          tag: "1.0.0",
+          created: "2026-01-01T00:00:00.000Z",
+          summary: { modalities: ["eeg"] },
+        },
+      },
+    }));
+    await discoverOpenNeuroDatasets({
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              datasets: { pageInfo: { count: n, hasNextPage: false, endCursor: null }, edges },
+            },
+          }),
+        ),
+      db: realD1(db),
+    });
+    expect(rows(db)).toHaveLength(n);
+  });
+
+  test("a truncated scan records nothing, and a scan with no db writes nothing either", async () => {
+    const db = freshDb();
+    const truncated = new Response(
+      JSON.stringify({
+        data: {
+          datasets: {
+            pageInfo: { count: 1969, hasNextPage: false, endCursor: null },
+            edges: RECORDED_PAGE.data.datasets.edges,
+          },
+        },
+      }),
+    );
+    await expect(
+      discoverOpenNeuroDatasets({ fetchImpl: async () => truncated, db: realD1(db) }),
+    ).rejects.toThrow(/truncated/);
+    await discoverOpenNeuroDatasets({ fetchImpl: async () => recordedAsOnePage() });
+    expect(rows(db)).toEqual([]);
   });
 });
