@@ -24,7 +24,7 @@
  *   ({@link readFifName}) is `fif-subject-name` (identifier; review when it is the file's own
  *   experimenter). `his_id` that is neither a
  *   placeholder, the BIDS subject label nor a short code (`readSubjectId`, SNIRF's `SubjectID`
- *   rule) is `fif-subject-id` (review). A birthday that is present is `fif-birthday`
+ *   rule) is `fif-subject-id`: identifier when it reads as a name, review otherwise. A birthday that is present is `fif-birthday`
  *   (identifier) unless it is year-only (1 January), before 1850, or in a file that carries
  *   MNE-Python's anonymize marks ({@link hasMneAnonymizeMarks}; the owner's ruling of
  *   2026-12-03: `anonymize` shifts the birthday with the measurement date rather than removing
@@ -57,7 +57,7 @@ import type {
 import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { foldFindings } from "./mat-generic";
-import { bidsSubjectLabel, readSubjectId } from "./snirf";
+import { type SubjectIdReading, bidsSubjectLabel, readSubjectId } from "./snirf";
 import { capText, contactIn } from "./text-header";
 
 // ---------------------------------------------------------------------------------------
@@ -903,12 +903,13 @@ export function readFifName(
 }
 
 /**
- * The `his_id` rule: SNIRF's `SubjectID` rule (`readSubjectId`), after the subject label compared
- * without punctuation (`empty-room` beside `sub-emptyroom`).
+ * How `his_id` reads: SNIRF's `SubjectID` rule (`readSubjectId`), after the subject label compared
+ * without punctuation (`empty-room` beside `sub-emptyroom`). `name` (a word of letters the name
+ * test flags) is an identifier, as SNIRF's `snirf-subject-name` is; `freetext` is for review.
  */
-export function readFifHisId(value: string, path: string): boolean {
-  if (isOwnLabel(value.trim(), path)) return false;
-  return readSubjectId(value, path) !== "none";
+export function readFifHisId(value: string, path: string): SubjectIdReading {
+  if (isOwnLabel(value.trim(), path)) return "none";
+  return readSubjectId(value, path);
 }
 
 /** A UTC calendar date from seconds since 1970, as `YYYY-MM-DD`, or null when out of range. */
@@ -992,8 +993,10 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
     if (s.hisId !== undefined) {
       const capped = capText(ruleText(s.hisId));
       if (capped.cut) cut.add(SUBJECT_FIELD.hisId as string);
-      if (readFifHisId(capped.text, path)) {
-        add("fif-subject-id", "review", SUBJECT_FIELD.hisId as string, capped.text.trim());
+      const reading = readFifHisId(capped.text, path);
+      if (reading !== "none") {
+        const severity = reading === "name" ? "identifier" : "review";
+        add("fif-subject-id", severity, SUBJECT_FIELD.hisId as string, capped.text.trim());
       }
     }
     // A birthday in a file MNE-Python anonymized was shifted with the measurement date: the

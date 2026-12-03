@@ -324,9 +324,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "fif-subject-name",
   ),
   "fif-subject-id": kind(
-    "The subject block of a FIF file has a hospital id (his_id) that is neither the BIDS subject label nor a short code.",
+    "The subject block of a FIF file has a hospital id (his_id) that holds a name, or text that is neither the BIDS subject label nor a short code.",
     FIF,
-    "Check that it names nobody; replace it with the BIDS subject label if in doubt.",
+    "Replace his_id with the BIDS subject label or another code (MNE-Python's raw.anonymize() sets it to 0), save the file and upload again.",
     "fif-subject-id",
   ),
   "fif-birthday": kind(

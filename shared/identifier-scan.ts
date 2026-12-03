@@ -107,6 +107,7 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "mat-freetext-name",
   "mat-identifier-field",
   "fif-subject-name",
+  "fif-subject-id",
   "fif-birthday",
 ]);
 

@@ -179,7 +179,7 @@ describe("registration", () => {
     }
     expect(DIRECT_KINDS.has("fif-subject-name")).toBe(true);
     expect(DIRECT_KINDS.has("fif-birthday")).toBe(true);
-    expect(DIRECT_KINDS.has("fif-subject-id")).toBe(false);
+    expect(DIRECT_KINDS.has("fif-subject-id")).toBe(true);
     expect(DATE_KINDS.has("fif-meas-date")).toBe(true);
     expect(DIRECT_KINDS.has("fif-meas-date")).toBe(false);
   });
@@ -550,13 +550,16 @@ describe("rules, field by field", () => {
     ).toEqual([]);
   });
 
-  test("his_id: the label (any punctuation) and short codes are quiet; a name is review", () => {
+  test("his_id: the label (any punctuation) and short codes are quiet; a name is identifier, other text review", () => {
     const his = (hisId: string, path = PATH) => run(header({ subjects: [{ hisId }] }), path);
     expect(his("sub-07")).toEqual([]);
     expect(his("0")).toEqual([]);
     expect(his("S07")).toEqual([]);
     expect(his("empty-room", "sub-emptyroom/meg/a_meg.fif")).toEqual([]);
-    expect(his("Marlow")).toEqual(["fif-subject-id/review/fif.subject.his_id"]);
+    // A word of letters the name test flags is a name: identifier, as SNIRF's SubjectID is.
+    expect(his("Marlow")).toEqual(["fif-subject-id/identifier/fif.subject.his_id"]);
+    // Letters fused with digits, or two capitals (initials), are for a person to decide.
+    expect(his("Marlow87")).toEqual(["fif-subject-id/review/fif.subject.his_id"]);
   });
 
   test("a birthday fires unless it is 1 January, before 1850 or out of range; one that is no Julian day fires", () => {
