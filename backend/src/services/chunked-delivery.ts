@@ -407,7 +407,8 @@ export async function headRefusalDetail(
  *     threw, followed by get-error=<the error's name>>
  *   get-cache=<the GET's cf-cache-status> get-req=<the GET's x-amz-request-id>
  *   code=<the error XML's Code> req=<the error XML's RequestId>
- *   body=<`timeout` or `error`, only when reading the body did not end, or stop at its bound>
+ *   body=<`timeout` or `error`; present only then, never when the body ended or the 4 KiB
+ *     bound stopped the read>
  *
  * Every value passes `diagnosticValue`; anything absent is `none`. Both requests are sent past the
  * zone cache (`fetchSignedNoStore`, #2678), and `head-cache` and `get-cache` show whether either still
@@ -420,8 +421,9 @@ export async function headRefusalDetail(
  * `HEAD_REFUSAL_BODY_MAX` bytes of the GET's body are read, and only `Code` and `RequestId` are taken
  * from it (S3's `SignatureDoesNotMatch` body also echoes the access key id and the string it signed).
  * The GET and the read share one deadline, `HEAD_REFUSAL_DEADLINE_MS`: at it the body is cancelled,
- * and a GET still unanswered is abandoned (`fetchS3Object` takes no abort signal), its late answer's
- * body cancelled when it comes. The caller answers the same 503 whatever this returns.
+ * and a GET still unanswered is abandoned (`fetchS3Object` takes no abort signal; the runtime cancels
+ * it when the response ends, and `Promise.race` has already handled a late rejection). The caller
+ * answers the same 503 whatever this returns.
  */
 async function describeHeadRefusal(
   options: PresignedUrlOptions,
@@ -458,13 +460,7 @@ async function diagnosticGet(
   } catch (error) {
     return ["get=failed", `get-error=${errorName(error)}`];
   }
-  if (get === EXPIRED) {
-    request.then(
-      (late) => late.body?.cancel().catch(() => {}),
-      () => {},
-    );
-    return ["get=timeout"];
-  }
+  if (get === EXPIRED) return ["get=timeout"];
   const read = await readTextPrefix(get.body, HEAD_REFUSAL_BODY_MAX, expired);
   const { code, requestId } = s3ErrorFields(read.text);
   return [
@@ -538,7 +534,8 @@ async function readTextPrefix(
   } catch {
     end = "error";
   }
-  await reader?.cancel().catch(() => {});
+  // Not awaited: a cancel that hangs must not hold the line past the deadline.
+  void reader?.cancel().catch(() => {});
   return { text: new TextDecoder().decode(bytes.subarray(0, length)), end };
 }
 
