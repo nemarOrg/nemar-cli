@@ -16,11 +16,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Plan | .context/plans/openneuro-24h/plan.md |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2713-epic-openneuro-24h |
-| Manager id | - |
-| State | paused |
+| Manager id | mcm-claude-opus |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | - |
-| Next tick | - |
+| Last tick | 2026-12-03T09:13-08:00 |
+| Next tick | 2026-12-03T09:43-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T08:56-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 2 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -89,3 +89,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-exec | pack review executability | claude-worker | Opus medium | pack |  | done |
 | rev-design | pack review design | claude-opus | Opus xhigh | pack |  | done |
 | release-held | held-import release (production, own brief) | claude-worker | Opus medium | ops |  | done |
+| impl-P1 Opus-high | implementer | claude-worker |  | P1 Opus-high | 2026-12-03 09:14 | running |
+| impl-P4 Opus-medium | implementer | claude-worker |  | P4 Opus-medium | 2026-12-03 09:14 | running |
+| impl-R1 Opus-high | implementer | claude-worker |  | R1 Opus-high | 2026-12-03 09:14 | running |

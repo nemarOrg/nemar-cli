@@ -22,3 +22,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:03-08:00 | executability review: 29 findings fixed in the pack |
 | 2026-12-03T09:06-08:00 | held-import release: all 8 published (on009147 by the lead with a recorded acknowledgment); findings folded into P1, P3 and new card S1 |
 | 2026-12-03T09:13-08:00 | design review: 22 findings accepted; P1-P4 designs rewritten, readers updated |
+| 2026-12-03T09:14-08:00 | tick 1: dispatched P1, P4, R1 |
