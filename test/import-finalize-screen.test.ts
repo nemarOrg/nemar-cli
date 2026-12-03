@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getApiUrl } from "../src/lib/api/client";
-import { finalizeImport } from "../src/lib/import-openneuro";
+import { finalizeImport, reportDataVerified } from "../src/lib/import-openneuro";
 import {
   IMPORTER_HOLD_REASONS,
   REQUEST_ATTEMPTS,
@@ -48,6 +48,8 @@ let script: Script;
 const calls: string[] = [];
 const denyBodies: string[] = [];
 let requestCalls = 0;
+const importStates: { token: string | null; body: unknown }[] = [];
+let importStateStatus = 200;
 
 const SUBMITTED: Answer = {
   status: 200,
@@ -85,6 +87,12 @@ beforeAll(() => {
       const route = `${req.method} ${url.pathname}`;
       calls.push(route);
       switch (route) {
+        case "POST /webhooks/import-state":
+          importStates.push({ token: req.headers.get("x-webhook-token"), body: await req.json() });
+          return Response.json(
+            { ok: importStateStatus === 200, dataset_id: NEMAR_ID },
+            { status: importStateStatus },
+          );
         case `POST /admin/publish/${NEMAR_ID}/deny`:
           denyBodies.push(await req.text());
           return script.denyStatus
@@ -157,6 +165,8 @@ beforeEach(() => {
   calls.length = 0;
   denyBodies.length = 0;
   requestCalls = 0;
+  importStates.length = 0;
+  importStateStatus = 200;
   // Refuse to run against anything but this file's server.
   expect(getApiUrl()).toBe(`http://localhost:${server.port}`);
 });
@@ -320,5 +330,57 @@ describe("a dataset that was already public", () => {
     expect(await finalize()).toEqual({ outcome: "already-published" });
     expect(requests()).toEqual([]);
     expect(approveCalls()).toEqual([]);
+  }, 30_000);
+});
+
+describe("the data check finalize reports (ADR 0152)", () => {
+  const VERIFIED = { commit: "0123456789abcdef0123456789abcdef01234567", keys: 184 };
+  const withToken = async <T>(token: string | undefined, fn: () => Promise<T>): Promise<T> => {
+    const saved = process.env.NEMAR_WEBHOOK_TOKEN;
+    if (token === undefined) Reflect.deleteProperty(process.env, "NEMAR_WEBHOOK_TOKEN");
+    else process.env.NEMAR_WEBHOOK_TOKEN = token;
+    try {
+      return await fn();
+    } finally {
+      if (saved === undefined) Reflect.deleteProperty(process.env, "NEMAR_WEBHOOK_TOKEN");
+      else process.env.NEMAR_WEBHOOK_TOKEN = saved;
+    }
+  };
+
+  test("is posted to the import-state callback with the webhook token", async () => {
+    expect(
+      await withToken("wh-token", () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
+    ).toBe(true);
+    expect(importStates).toEqual([
+      {
+        token: "wh-token",
+        body: {
+          dataset_id: NEMAR_ID,
+          source: "openneuro",
+          source_id: UPSTREAM_ID,
+          stage: "finalize",
+          status: "finalizing",
+          data_verified_commit: VERIFIED.commit,
+          data_verified_keys: VERIFIED.keys,
+        },
+      },
+    ]);
+  }, 30_000);
+
+  test("without the token, or when the callback refuses, it is not reported and the run goes on", async () => {
+    expect(
+      await withToken(undefined, () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
+    ).toBe(false);
+    expect(importStates).toEqual([]);
+    importStateStatus = 401;
+    expect(
+      await withToken("wh-token", () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
+    ).toBe(false);
+  }, 30_000);
+
+  test("--skip-data proves nothing, so a finalize that copied nothing reports no check", async () => {
+    script = { request: [SUBMITTED] };
+    await withToken("wh-token", () => finalize());
+    expect(importStates).toEqual([]);
   }, 30_000);
 });
