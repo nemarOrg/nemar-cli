@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 166 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 167 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 13 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -153,7 +153,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | done | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | merged 32953486 |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | review | E10 | 2686 |  | 2026-12-02T17:52-08:00 | 1d | owner: best user experience: keep s3-PUBLIC autoenabled and vouch for it when it matches; change in E11; then advisor |
-| F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | review | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | d5e14751 (shared column list, own set_on copy); website #637 adds both keys; then merge order |
+| F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | review | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | website #637 merged to staging (94510014); #2685 at 09900a91 CI running against new staging; merge on green, then rerun #637 drift and cite squash commit |
 | E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | todo | E11 | - |  | - | 1d | high priority (owner); nemar download must keep working (contract) |
 
 ## Questions
@@ -287,4 +287,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-E11 | implementer | claude-worker | Opus xhigh | E11 | 2026-12-02 18:30 | running |
 | impl-F7b | implementer | claude-worker | Opus xhigh | F7b | 2026-12-02 18:02 | done |
 | adv-F7b | advisor | - | Opus xhigh | F7b | 2026-12-02 18:35 | done |
-| impl-F7b-web | implementer | claude-worker | Opus medium | F7b | 2026-12-02 18:35 | running |
+| impl-F7b-web | implementer | claude-worker | Opus medium | F7b | 2026-12-02 18:35 | done |
+| rev-F7b-web | reviewer | - | Opus medium | F7b | 2026-12-02 18:50 | done |
