@@ -454,10 +454,10 @@ describe("names in scripts outside ISO 8859-1, as MNE-Python writes them", () =>
   });
 
   test("one Latin or Cyrillic character is an initial and does not fire; one Han or Hangul does", () => {
-    expect(readFifName("Q", "a_meg.fif")).toBe(false);
-    expect(readFifName("М", "a_meg.fif")).toBe(false);
-    expect(readFifName("王", "a_meg.fif")).toBe(true);
-    expect(readFifName("김", "a_meg.fif")).toBe(true);
+    expect(readFifName("Q", "a_meg.fif")).toBe("none");
+    expect(readFifName("М", "a_meg.fif")).toBe("none");
+    expect(readFifName("王", "a_meg.fif")).toBe("name");
+    expect(readFifName("김", "a_meg.fif")).toBe("name");
   });
 
   test("a contact written with references in the comment fires the free-text rule", () => {
@@ -502,7 +502,7 @@ describe("rules, field by field", () => {
 
   test("a name is a name; placeholders, labels, codes and the experimenter are not", () => {
     for (const name of ["Marlow", "Li", "quillfeather", "Ann-Marie"]) {
-      expect(readFifName(name, PATH), name).toBe(true);
+      expect(readFifName(name, PATH), name).toBe("name");
     }
     for (const value of [
       "",
@@ -520,17 +520,34 @@ describe("rules, field by field", () => {
       "--",
       "1234",
     ]) {
-      expect(readFifName(value, PATH), value).toBe(false);
+      expect(readFifName(value, PATH), value).toBe("none");
     }
     // The label with `sub-`, where no digit makes it a code: `sub-emptyroom`.
-    expect(readFifName("sub-emptyroom", "sub-emptyroom/meg/a_meg.fif")).toBe(false);
-    expect(readFifName("sub-emptyroom", PATH)).toBe(true);
+    expect(readFifName("sub-emptyroom", "sub-emptyroom/meg/a_meg.fif")).toBe("none");
+    expect(readFifName("sub-emptyroom", PATH)).toBe("name");
     // A part of the subject label (`Mb` in `sub-Mb160304`) tells nothing the path does not.
-    expect(readFifName("Mb", "sub-Mb160304/meg/a_meg.fif")).toBe(false);
-    expect(readFifName("Mb", PATH)).toBe(true);
+    expect(readFifName("Mb", "sub-Mb160304/meg/a_meg.fif")).toBe("none");
+    expect(readFifName("Mb", PATH)).toBe("name");
     // The experimenter's own name typed into the subject's names names no participant.
-    expect(readFifName("Marlow", PATH, "marlow")).toBe(false);
-    expect(readFifName("Marlow", PATH, "Quill")).toBe(true);
+    expect(readFifName("Marlow", PATH, "marlow")).toBe("experimenter");
+    expect(readFifName("Marlow", PATH, "Quill")).toBe("name");
+  });
+
+  test("a subject name equal to the experimenter fires at review severity, not identifier", () => {
+    const named = (experimenter: string | null) =>
+      run(header({ experimenter, subjects: [{ firstName: "Quill", lastName: "Marlow" }] }));
+    expect(named("Marlow")).toEqual([
+      "fif-subject-name/identifier/fif.subject.first_name",
+      "fif-subject-name/review/fif.subject.last_name",
+    ]);
+    expect(named(null)).toEqual([
+      "fif-subject-name/identifier/fif.subject.first_name",
+      "fif-subject-name/identifier/fif.subject.last_name",
+    ]);
+    // The placeholder MNE-Python writes in both stays quiet.
+    expect(
+      run(header({ experimenter: "mne_anonymize", subjects: [{ lastName: "mne_anonymize" }] })),
+    ).toEqual([]);
   });
 
   test("his_id: the label (any punctuation) and short codes are quiet; a name is review", () => {

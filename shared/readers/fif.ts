@@ -21,7 +21,8 @@
  * The rules, by field (card R1, and the owner's decision of 2026-12-03 on dates and persons):
  *
  * - Subject block (`FIFFB_SUBJECT`): a first, middle or last name that is not a placeholder
- *   ({@link readFifName}) is `fif-subject-name` (identifier). `his_id` that is neither a
+ *   ({@link readFifName}) is `fif-subject-name` (identifier; review when it is the file's own
+ *   experimenter). `his_id` that is neither a
  *   placeholder, the BIDS subject label nor a short code (`readSubjectId`, SNIRF's `SubjectID`
  *   rule) is `fif-subject-id` (review). A birthday that is present is `fif-birthday`
  *   (identifier) unless it is year-only (1 January), before 1850, or in a file that carries
@@ -870,26 +871,35 @@ function isInLabel(value: string, path: string): boolean {
   return label !== null && v !== "" && bare(label).includes(v);
 }
 
+/** How a subject's name field reads: a name, the experimenter's own name, or no name. */
+export type FifNameReading = "name" | "experimenter" | "none";
+
 /**
- * Whether a subject's first, middle or last name holds a name. It does unless it is a placeholder
- * (an empty value, `n/a` and the like, or one of {@link FIF_NAME_PLACEHOLDERS}), the BIDS subject
- * label of the file's path or a part of it, a single character, text with no letter, a code
- * that holds a digit ({@link CODE_WITH_DIGIT}), or the file's own experimenter field
- * (`experimenter`): an operator who typed their own name into the subject's names, and the
- * owner's decision of 2026-12-03 is that an experimenter names no participant. A name field holding a word of two letters or more is a
- * name, however short (`Li`).
+ * How a subject's first, middle or last name reads (on text with references decoded,
+ * {@link ruleText}). `none` for a placeholder (an empty value, `n/a` and the like, or one of
+ * {@link FIF_NAME_PLACEHOLDERS}), the BIDS subject label of the file's path or one of its letter or
+ * digit runs, text with no letter, one character of an alphabet (an initial; one Han, Hangul or
+ * kana character can be a whole surname and is read), or a code that holds a digit
+ * ({@link CODE_WITH_DIGIT}). `experimenter` when it is the file's own experimenter field: an
+ * operator who typed their own name into the subject's names, a person but most likely not the
+ * participant (the owner's decision of 2026-12-03 is that an experimenter names no participant),
+ * so a person decides (review). `name` otherwise: a name field holding a word of two letters or
+ * more is a name, however short (`Li`).
  */
-export function readFifName(value: string, path: string, experimenter?: string | null): boolean {
+export function readFifName(
+  value: string,
+  path: string,
+  experimenter?: string | null,
+): FifNameReading {
   const v = value.trim();
   const lower = v.toLowerCase();
-  if (EMPTY_VALUES.has(lower) || FIF_NAME_PLACEHOLDERS.has(lower)) return false;
-  if (isOwnLabel(v, path) || isInLabel(v, path)) return false;
-  if (!/\p{L}/u.test(v)) return false;
-  // One character is an initial in an alphabet, but can be a whole surname in a script of
-  // syllables or ideographs (Han `王`, Hangul `김`).
-  if ([...v].length < 2 && !IDEOGRAPHIC.test(v)) return false;
-  if (experimenter && lower === experimenter.trim().toLowerCase()) return false;
-  return !CODE_WITH_DIGIT.test(v);
+  if (EMPTY_VALUES.has(lower) || FIF_NAME_PLACEHOLDERS.has(lower)) return "none";
+  if (isOwnLabel(v, path) || isInLabel(v, path)) return "none";
+  if (!/\p{L}/u.test(v)) return "none";
+  if ([...v].length < 2 && !IDEOGRAPHIC.test(v)) return "none";
+  if (CODE_WITH_DIGIT.test(v)) return "none";
+  if (experimenter && lower === experimenter.trim().toLowerCase()) return "experimenter";
+  return "name";
 }
 
 /**
@@ -969,8 +979,14 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
       if (value === undefined) continue;
       const capped = capText(ruleText(value));
       if (capped.cut) cut.add(field);
-      if (readFifName(capped.text, path, header.experimenter && ruleText(header.experimenter))) {
-        add("fif-subject-name", "identifier", field, capped.text);
+      const reading = readFifName(
+        capped.text,
+        path,
+        header.experimenter && ruleText(header.experimenter),
+      );
+      if (reading !== "none") {
+        const severity = reading === "name" ? "identifier" : "review";
+        add("fif-subject-name", severity, field, capped.text);
       }
     }
     if (s.hisId !== undefined) {
