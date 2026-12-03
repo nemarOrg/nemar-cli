@@ -1295,7 +1295,9 @@ No switch, no wrangler file and no route changes.
 
 ## Amendment 2026-12-02 (#2639, #2668): #2634 did change the wrangler file
 
-"No wrangler file" above is true of the logger's removal (#2640) alone: #2634's other two steps changed `backend/wrangler-sccn.toml`, production log sampling at 0.2 (#2639) and the `ANALYTICS_ERRORS` binding (#2668), whose failure records pass the path through `redactSecretPaths` as the printed lines do; both are recorded in [ADR 0151](0151-production-logs-are-sampled-and-every-server-failure-is-recorded-unsampled.md), and decision 12's verdict stands.
+"No wrangler file" above is true of the logger's removal (#2640) alone.
+#2634's other two steps changed `backend/wrangler-sccn.toml`: production log sampling at 0.2 (#2639), and the `ANALYTICS_ERRORS` binding (#2668), whose failure records pass the path through `redactSecretPaths` as the printed lines do.
+Both are recorded in [ADR 0151](0151-production-logs-are-sampled-and-every-server-failure-is-recorded-unsampled.md), and decision 12's verdict stands.
 
 ## Amendment, 2026-12-02 (#2065): a recipe's "nothing to process" exit ends a pipeline stamp
 
