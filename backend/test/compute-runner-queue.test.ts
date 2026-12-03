@@ -49,7 +49,11 @@ import { computeRunnerRoutes } from "../src/routes/compute-runners";
 import { getJob } from "../src/services/compute-jobs";
 import { UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
 import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycle";
-import { dispatchPipelineJob, poolOfRecipe } from "../src/services/compute-pipeline";
+import {
+  dispatchPipelineJob,
+  poolOfRecipe,
+  syncPipelineStamps,
+} from "../src/services/compute-pipeline";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
   CLAIM_RUNNER_JOB_SQL,
@@ -341,6 +345,8 @@ async function uploadAs(
     imageDigest?: string;
     /** The runner's device decision, which the launcher records only when one was made. */
     device?: Record<string, unknown>;
+    /** Fields of `result.json` that differ from a clean end (a failure the launcher recorded). */
+    result?: Record<string, unknown>;
   } = {},
 ): Promise<Uploaded> {
   const decoded = decodeLaunchSpecEnv(entry.launch_spec_env);
@@ -355,6 +361,7 @@ async function uploadAs(
       detail: null,
       exit_number: 0,
       entry_exit_code: 0,
+      ...o.result,
     }),
     [LAUNCHER_FILES.provenance]: JSON.stringify({
       job_id: entry.id,
@@ -816,6 +823,56 @@ describe("one job's whole run through the routes", () => {
       expect(await count("SELECT COUNT(*) AS n FROM compute_ledger WHERE job_id = ?1", jobId)).toBe(
         0,
       );
+    }
+  });
+
+  test("an entry that exited non-zero: a trusted result.json's entry exit code is kept and a declared terminal exit ends the stamp nothing_to_process; an untrusted one keeps none (#2065)", async () => {
+    const failed = {
+      failure_code: "runtime_error",
+      detail: "entry_failed",
+      exit_number: 13,
+    };
+    const end = {
+      exit_number: 13,
+      launcher_failure_code: "runtime_error",
+      launcher_detail: "entry_failed",
+    };
+    const cases: Array<[number, string | undefined, number | null, string]> = [
+      [3, undefined, 3, "nothing_to_process"],
+      [7, undefined, 7, "nothing_to_process"],
+      [4, undefined, 4, "runtime_error"],
+      // another job's result.json: not trusted, so the runner's declared word stands and no number is kept
+      [3, `job_${"9".repeat(24)}`, null, "runtime_error"],
+    ];
+    for (const [entryExit, otherJob, kept, word] of cases) {
+      await sql("DELETE FROM compute_pipeline_stamps");
+      const { r, jobId, entry } = await claimed();
+      const up = await uploadAs(entry, {
+        result: {
+          ...failed,
+          entry_exit_code: entryExit,
+          ...(otherJob ? { job_id: otherJob } : {}),
+        },
+      });
+      expect(up.outputs).toBe(200);
+      const res = await complete(r, jobId, entry.lease_id, end);
+      expect(res.body.state).toBe("failed");
+      await flush();
+      const job = await row(jobId);
+      expect([entryExit, job.failure_code, job.failure_detail, job.entry_exit_code]).toEqual([
+        entryExit,
+        "runtime_error",
+        "entry_failed",
+        kept,
+      ]);
+      await syncPipelineStamps(env);
+      expect(
+        await env.DB.prepare(
+          "SELECT state, refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1",
+        )
+          .bind(jobId)
+          .first(),
+      ).toEqual({ state: "failed", refusal_code: word });
     }
   });
 
@@ -1679,7 +1736,7 @@ describe("at most once acceptance, under a race", () => {
 
   test("a completion that lost its lease between the check and the write (the claim released and taken again) ends nothing, records no usage and is lease_lost (MUTATION: drop the lease from RUNNER_TERMINAL_TRANSITION_SQL, or from RECORD_USAGE_SQL)", async () => {
     const { r, jobId, entry } = await claimed();
-    expect(RUNNER_TERMINAL_TRANSITION_SQL).toContain("AND lease_id IS ?18");
+    expect(RUNNER_TERMINAL_TRANSITION_SQL).toContain("AND lease_id IS ?19");
     const hooked = { ...env, DB: hookD1(env.DB, MARK, () => stealLease(jobId, r)) };
     const res = await completeRunnerJob(
       hooked,

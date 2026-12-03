@@ -21,7 +21,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { datasetSourceSchema } from "../../shared/contract/dataset.js";
 import { adminRoutes } from "../src/routes/admin";
-import { EXEMPLAR_ID_RE, exemplarSource } from "../src/routes/admin/exemplar";
+import {
+  EXEMPLAR_ID_RE,
+  EXEMPLAR_SOURCE_MISMATCH,
+  exemplarSource,
+  isSameExemplar,
+} from "../src/routes/admin/exemplar";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -99,12 +104,53 @@ describe("POST /admin/datasets/exemplar", () => {
   });
 
   test("409 when the dataset already exists (before any GitHub call)", async () => {
+    // An earlier attempt's row of this exemplar, which the CLI resumes (#955).
     db.query(
-      "INSERT INTO datasets (dataset_id, name, owner_user_id) VALUES (?, 'existing', 100)",
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, is_exemplar, source, source_id)
+       VALUES (?, 'existing', 100, 1, 'nemar', 'nm000132')`,
     ).run(EXEMPLAR);
     const res = await post("/admin/datasets/exemplar", body, "development");
     expect(res.status).toBe(409);
     expect((await res.json()).error).toBe(`Dataset ${EXEMPLAR} already exists`);
+  });
+
+  test("409 exemplar_source_mismatch when the row is another source's exemplar, or no exemplar (#955)", async () => {
+    db.query(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, is_exemplar, source, source_id)
+       VALUES (?, 'existing', 100, 1, 'nemar', 'nm000104')`,
+    ).run(EXEMPLAR);
+    const other = await post("/admin/datasets/exemplar", body, "development");
+    expect(other.status).toBe(409);
+    const json = await other.json();
+    expect(json.error).toBe(EXEMPLAR_SOURCE_MISMATCH);
+    expect(json.message).toContain("nm000104");
+
+    db.query(
+      "UPDATE datasets SET is_exemplar = 0, source_id = 'nm000132' WHERE dataset_id = ?",
+    ).run(EXEMPLAR);
+    const notExemplar = await post("/admin/datasets/exemplar", body, "development");
+    expect(notExemplar.status).toBe(409);
+    expect((await notExemplar.json()).error).toBe(EXEMPLAR_SOURCE_MISMATCH);
+  });
+
+  test("isSameExemplar: a mirror row matches its mirror request only, and NULL source columns do not count against a row", () => {
+    const mirror = { source: "openneuro", source_id: "ds004362" };
+    expect(isSameExemplar({ is_exemplar: 1, ...mirror }, mirror)).toBe(true);
+    expect(
+      isSameExemplar({ is_exemplar: 1, ...mirror }, { source: "nemar", source_id: "on004362" }),
+    ).toBe(false);
+    expect(
+      isSameExemplar(
+        { is_exemplar: 1, source: null, source_id: null },
+        { source: "nemar", source_id: "nm000132" },
+      ),
+    ).toBe(true);
+    expect(
+      isSameExemplar(
+        { is_exemplar: null, source: "nemar", source_id: "nm000132" },
+        { source: "nemar", source_id: "nm000132" },
+      ),
+    ).toBe(false);
   });
 
   test("400 on an out-of-band dataset_id", async () => {

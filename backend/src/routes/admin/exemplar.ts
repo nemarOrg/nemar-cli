@@ -53,6 +53,29 @@ export function exemplarSource(args: {
   return { source: "openneuro", source_id: args.mirror };
 }
 
+/**
+ * The 409 code for an id that already holds a row which is not an exemplar of the requested source
+ * (#955). The CLI resumes an earlier attempt on a plain "already exists" 409, so this one has to be
+ * told apart: resuming on it would mix two datasets in one exemplar. The CLI declares the same
+ * string (`src/lib/exemplar-clone.ts`), and a test keeps the two equal.
+ */
+export const EXEMPLAR_SOURCE_MISMATCH = "exemplar_source_mismatch";
+
+/**
+ * Whether an existing row is the exemplar this request would create: `is_exemplar = 1` and the
+ * source the request records. A NULL source or source_id is not counted against it, so a row
+ * written before those columns were filled is still resumable. Pure, for the test.
+ */
+export function isSameExemplar(
+  row: { is_exemplar: number | null; source: string | null; source_id: string | null },
+  recorded: { source: string; source_id: string },
+): boolean {
+  if (row.is_exemplar !== 1) return false;
+  if (row.source !== null && row.source !== recorded.source) return false;
+  if (row.source_id !== null && row.source_id !== recorded.source_id) return false;
+  return true;
+}
+
 export function registerExemplarRoutes(admin: AdminRouter): void {
   const createExemplarSchema = z.object({
     dataset_id: z
@@ -157,10 +180,21 @@ export function registerExemplarRoutes(admin: AdminRouter): void {
     const displayName = name || `[TEST COPY] ${source_id}`;
 
     const existing = await db
-      .prepare("SELECT dataset_id FROM datasets WHERE dataset_id = ?")
+      .prepare("SELECT is_exemplar, source, source_id FROM datasets WHERE dataset_id = ?")
       .bind(dataset_id)
-      .first<{ dataset_id: string }>();
+      .first<{ is_exemplar: number | null; source: string | null; source_id: string | null }>();
     if (existing) {
+      // An earlier attempt's row of this same exemplar: the CLI resumes it (#955). Anything else
+      // must not be resumed, so it gets its own code.
+      if (!isSameExemplar(existing, recorded)) {
+        return c.json(
+          {
+            error: EXEMPLAR_SOURCE_MISMATCH,
+            message: `Dataset ${dataset_id} already exists and is not an exemplar of ${source_id}${mirror !== undefined ? ` mirroring ${mirror}` : ""}: it is ${existing.is_exemplar === 1 ? "an exemplar" : "not an exemplar"}, source ${existing.source ?? "unrecorded"} ${existing.source_id ?? "unrecorded"}.`,
+          },
+          409,
+        );
+      }
       return c.json({ error: `Dataset ${dataset_id} already exists` }, 409);
     }
 
