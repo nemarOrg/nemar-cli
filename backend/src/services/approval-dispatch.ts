@@ -1,4 +1,3 @@
-import { screenGate } from "../../../shared/identifier-screen-report.js";
 import { auditLogStatement } from "../db/audit-log";
 import { type Bindings, hasRole, parseRole } from "../types/bindings";
 import { isActiveAccountStatus } from "./account-tier";
@@ -9,9 +8,6 @@ import {
   DispatchRejectedError,
   triggerApprovePublication,
 } from "./github/dispatch";
-import { readStoredState, recordScreenAcknowledgment, verifyScreenHead } from "./identifier-screen";
-import { type ReviewGateResult, recordApprovalOverride } from "./publication-review-gate";
-import { errorMessage } from "./repo-metadata";
 
 /**
  * The lease behind a web-launched approval (ADR 0080).
@@ -297,6 +293,16 @@ export interface DispatchAnswer {
 }
 
 /**
+ * The content half of an approval's gates, run after the claim with the GitHub token: null when
+ * it passes, or the refusal to answer (the claim is then released).
+ */
+export type ContentGate = (pat: string) => Promise<DispatchAnswer | null>;
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
  * Claim a request for a web approval and hand the run to the executor (ADR 0080): the claim, the
  * dispatch token, the identifier screen's head check, the record of the screen's acknowledgment
  * and of the review's override, the `repository_dispatch` and, for a dispatch that was definitely
@@ -306,10 +312,13 @@ export interface DispatchAnswer {
  * attributes the run to as `clicker`. One body of code, so the two cannot disagree about the lease,
  * the token or what a failure releases.
  *
- * `gated` says the request has not started publishing, so the head check runs and the
- * acknowledgment (`acknowledgment`, only when the screen asks for one) and the override the review
- * gate asked to record (`review`) are recorded once it passes. `auditDetails` is added to the
- * `approval_dispatched` and `approval_dispatch_unconfirmed` audit rows.
+ * `contentGate` is the content half of the gates, for a request that has not started publishing:
+ * the identifier screen's head check, then the records of the acknowledgment and the review's
+ * override (`approvalContentGate` in `identifier-screen.ts`). It runs after the claim with the
+ * GitHub token in hand, and a refusal it answers releases the claim. It is handed in rather than
+ * imported because the screen and the review import this module (the lease predicates), and the
+ * module graph has no cycle. `auditDetails` is added to the `approval_dispatched` and
+ * `approval_dispatch_unconfirmed` audit rows.
  *
  * Never throws for a failure it can name: each is an answer (the codes are the route's, see its
  * docblock). A throw it cannot name before the dispatch releases the claim and propagates.
@@ -321,14 +330,12 @@ export async function claimAndDispatchApproval(
     request: DispatchableRequest;
     clicker: { id: number };
     resume: boolean;
-    gated: boolean;
     environment: ApprovalDispatchEnvironment;
-    acknowledgment?: string;
-    review: ReviewGateResult;
+    contentGate: ContentGate | null;
     auditDetails?: Record<string, unknown>;
   },
 ): Promise<DispatchAnswer> {
-  const { datasetId, request, clicker, resume, gated, environment, acknowledgment, review } = args;
+  const { datasetId, request, clicker, resume, environment, contentGate } = args;
   const db = env.DB;
 
   // The claim's token is signed with the callback secret, and the claim is made only when there is
@@ -512,64 +519,13 @@ export async function claimAndDispatchApproval(
       return notStarted;
     }
 
-    // The identifier screen, content half (epic #1610 phase 4): the screened
-    // commit must still be `main`, and a lookup that fails refuses (fail
-    // closed). Nothing has been sent, so a refusal releases the claim. A
-    // reason given for a screen that needs one is recorded only once this has
-    // passed, so it attaches to the verdict the admin was shown.
-    if (gated) {
-      const headGate = await verifyScreenHead(env, datasetId, request, pat);
-      if (!headGate.ok) {
+    // The content half of the gates (the screen's head, then the acknowledgment and the override
+    // records), now that a token is in hand. Nothing has been sent, so a refusal releases the claim.
+    if (contentGate) {
+      const refused = await contentGate(pat);
+      if (refused) {
         await releaseClaim();
-        return { status: 409, body: { ...headGate.refusal } };
-      }
-      if (
-        acknowledgment !== undefined &&
-        screenGate(readStoredState(request.identifier_screen_status)) === "acknowledge"
-      ) {
-        const recorded = await recordScreenAcknowledgment(db, {
-          requestId: request.id,
-          datasetId,
-          adminUserId: clicker.id,
-          reason: acknowledgment,
-          state: request.identifier_screen_status as string,
-        });
-        if (!recorded) {
-          await releaseClaim();
-          return {
-            status: 409,
-            body: {
-              error: "identifier_screen_not_clear",
-              gate: "wait",
-              headline: "Identifier screen: changed",
-              message:
-                "The identifier screen's result changed while this approval was being checked. Read it again before approving.",
-            },
-          };
-        }
-      }
-      // The override the review gate asked to record, last, now that the screened commit
-      // is still `main`: it attaches to content that is still the content being published,
-      // and is recorded only after every gate has passed. It can remain on its row, bound to
-      // that review, those reasons and its approver, when the dispatch then fails or goes
-      // unconfirmed. The screen's acknowledgment above was recorded when its own check passed
-      // and does not depend on this one. Still before the dispatch, so the executor's run
-      // finds it on the row. A row that moved since the gate read it refuses, and nothing has
-      // been sent.
-      if (review.ok && review.state === "enforced" && review.record !== null) {
-        const recorded = await recordApprovalOverride(env, {
-          requestId: request.id,
-          datasetId,
-          approverId: clicker.id,
-          via: "approve-dispatch",
-          outcome: review.outcome,
-          headSha: review.headSha,
-          record: review.record,
-        });
-        if (!recorded.ok) {
-          await releaseClaim();
-          return { status: 409, body: { ...recorded.body } };
-        }
+        return refused;
       }
     }
 

@@ -38,6 +38,7 @@ import { approvalDispatchEnvironment } from "../../services/github/dispatch";
 import {
   RERUN_GUARD_SQL,
   SCREEN_REPORT_DEADLINE_MINUTES,
+  approvalContentGate,
   hasStartedPublishing,
   isScreenExempt,
   notifyAdminsOfScreen,
@@ -709,10 +710,16 @@ export function registerPublishRoutes(admin: AdminRouter): void {
       request,
       clicker: { id: adminUser.id },
       resume,
-      gated,
       environment,
-      acknowledgment,
-      review,
+      contentGate: gated
+        ? approvalContentGate(c.env, {
+            datasetId,
+            request,
+            approverId: adminUser.id,
+            acknowledgment,
+            review,
+          })
+        : null,
     });
     return c.json(answer.body, answer.status);
   });
