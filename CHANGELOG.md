@@ -155,7 +155,7 @@ Update the CLI on each host that imports, prepares exemplars, uploads or pushes,
 - **Pushes and uploads work on git-annex 10.20261113 and later, which refuses every push while a special remote another repository set up is unverified (#2686, fixes #2675).**
   Before a push, an upload's remote setup or a copy, NEMAR vouches (`git annex verifyremote`) for an unverified `nemar-s3`, or an `on` dataset's `s3-PUBLIC`, only when every git-annex branch in the clone names one uuid for it, that uuid is the enabled one, and its recorded fields are the expected bucket and prefix plus a closed list of variants measured across the fleet.
   Anything else is refused by name, with the difference and the way forward (`git remote remove <name>`, or `git annex verifyremote <name>` if you trust it), and nothing is pushed.
-  A copy with NEMAR credentials also checks the bucket's `annex-uuid` marker, which the CLI reads itself with a signed request, so no command needs the `aws` CLI for it (#2697).
+  A copy with NEMAR credentials also checks the bucket's `annex-uuid` marker, which the CLI reads itself with signed requests, so no command needs the `aws` CLI for it (#2697).
   `nemar download` and `dataset get` vouch for the remotes that match and never refuse, and import and exemplar clones no longer autoenable the source's remotes.
   On git-annex without the gate (CI's 10.20251029) nothing changes.
 - **Push, upload finalize, update, release, sandbox, normalize, fleet and the admin revert pass the unverified-remote gate too (#2694, closes #2675).**
