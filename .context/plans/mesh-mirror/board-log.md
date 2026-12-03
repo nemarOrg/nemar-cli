@@ -28,6 +28,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:08-08:00 | Pack review: one fresh Opus-high reviewer for design and executability; P1 dispatched alongside it | mesh-mirror-manager | P1 is a self-contained bug fix; fleet cap 3 |
 | 2026-12-03T15:13-08:00 | Migrations above 0179; ADR number checked against origin/dev, open PRs and feature/issue-2713-epic-openneuro-24h before taking one | owner | coordinator relay of the lead's note: #2713 holds 0177-0179 and ADR numbers |
 | 2026-12-03T15:23-08:00 | Pack review: all 16 findings accepted; P2 to P6 cards and plan amended (state-guarded writes, AUTOINCREMENT ids, id-list purge, refused fingerprint, W/ ETag, Y=max, clock injection, 4 chunk steps per cron run, check_failing and load_refused alerts, PR-comment review record, lint gate) | mesh-mirror-manager | each finding verified against code or cards; none contradicts a settled decision |
+| 2026-12-03T15:46-08:00 | Merged origin/dev into the epic branch (0b981b7d) to take #2729's live-NLM skip and the 0.10.69 fixes | mesh-mirror-manager | P1's tri-state turns the NLM outage into unchecked, which the pre-#2729 live test asserted as scheme_removed |
 
 ## Log
 
@@ -36,3 +37,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:11-08:00 | dispatched impl-P1 and the pack reviewer; P2 waits for the pack review |
 | 2026-12-03T15:21-08:00 | P1 report verified: PR 2750 head c64efcb7, 7 files in scope, acceptance tests 30 pass on head; deviations accepted; r1 panel started |
 | 2026-12-03T15:21-08:00 | pack review: 16 findings (8 Important, 8 Suggestion), all accepted; cards P2-P6 and plan amended before P2 dispatch |
+| 2026-12-03T15:25-08:00 | P1 r1: contract 1 Moderate (outage observability); verification 1 Important (NLM item-shape guard untested), 1 Moderate (OLS shape guard); empty-base suggestion; all accepted, sent to impl-P1 |
+| 2026-12-03T15:31-08:00 | P1 fixes verified on ef0995b0 (40 tests pass); review record posted as PR comment; CI watch running |
+| 2026-12-03T15:46-08:00 | P1 CI on ef0995b0: unit-pure timings missing (diff; sent to impl-P1), live NLM test failed under the outage (base; dev merge fixes), dataset-workflow-parity drift from nemarDatasets/.github #173 (infra; PR #2752 into dev) |
