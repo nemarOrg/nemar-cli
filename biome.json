@@ -63,6 +63,16 @@
           }
         }
       }
+    },
+    {
+      "include": ["src/**", "shared/**", "scripts/**"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noDelete": "error"
+          }
+        }
+      }
     }
   ],
   "files": {

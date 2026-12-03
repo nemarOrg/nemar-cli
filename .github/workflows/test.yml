@@ -60,6 +60,7 @@ jobs:
       agentdocs: ${{ steps.filter.outputs.agentdocs }}
       neurobagel_deploy: ${{ steps.filter.outputs.neurobagel_deploy }}
       workflows: ${{ steps.filter.outputs.workflows }}
+      lint_paths: ${{ steps.filter.outputs.lint_paths }}
       # The ONE predicate for "lint and the pure unit tier are due", read by `lint`,
       # `unit-pure-shard` and `unit-pure` so the three cannot disagree. It was the same nine-term
       # condition copied into each. A skipped filter step (the release bot's version commits)
@@ -119,6 +120,9 @@ jobs:
               - 'src/**'
               - 'package.json'
               - 'tsconfig.json'
+              # The Biome config, read by `lint` and by test/lint-coverage.unit.test.ts
+              # (unit-pure); without this a biome.json-only change matched no filter.
+              - 'biome.json'
               # The BIDS validator pin, read by src/lib/bids-validator.ts and by the backend.
               # Without this entry a pull request that changes only the pin (the monthly
               # bump) matches no filter, so lint and unit-pure skip, and a skipped job
@@ -223,6 +227,11 @@ jobs:
             # It is wired into `lint` as well, but only to keep the two `if:` conditions
             # identical; that is convention, not a requirement: a job skipped by its
             # `if:` reports Success and does not block a required check.
+            # Every script `bun run lint` reads (#1890). Most of scripts/ matches no other
+            # filter, and a script change must not start the backend jobs that `cli` does,
+            # so this output starts the `lint` job and nothing else.
+            lint_paths:
+              - 'scripts/**'
             workflows:
               - '.github/workflows/**'
               - '.github/dataset-workflows/**'
@@ -747,7 +756,7 @@ jobs:
     # (A job skipped by its `if:` reports Success and does not block a required check.
     # Only a skipped WORKFLOW leaves its checks pending, which is why `pull_request`
     # above has no paths-ignore.)
-    if: needs.changes.outputs.unit_pure_due == 'true'
+    if: needs.changes.outputs.unit_pure_due == 'true' || needs.changes.outputs.lint_paths == 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -763,15 +772,16 @@ jobs:
       - name: Type check
         run: bun run tsc --noEmit
 
-      # `bun run lint` is the full `biome check` of src/, backend/src/, backend/test/, shared/,
-      # scripts/ci/ and test/ (#1890, #936); it used to read only src/. The test dirs are
+      # `bun run lint` is the full `biome check` of src/, backend/src/, backend/scripts/,
+      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/. The test dirs are
       # NOT type-checked (`tsconfig.json` includes only `src` and `shared`: 82 root test
       # files import backend sources, and `bun-types` and `@cloudflare/workers-types`
       # disagree about globals like `Request`, `fetch` and `caches`), so Biome's
       # `noUndeclaredVariables` is what catches a test that would die at module scope
       # (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five live suites).
-      # biome.json turns `noDelete` off in the test dirs only: they delete env keys and
-      # globals on purpose, and assigning `undefined` instead stores the string "undefined".
+      # biome.json turns `noDelete` off for test dirs and back on under src/, shared/ and
+      # scripts/: tests delete env keys and globals on purpose, and assigning `undefined`
+      # instead stores the string "undefined".
       - name: Lint
         run: bun run lint
 
