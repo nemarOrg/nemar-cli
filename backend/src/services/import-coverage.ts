@@ -49,8 +49,8 @@
  * repeating literals.
  */
 
-import { publishMetricsSection } from "./import-weekly-summary.js";
-import type { PublishMetrics } from "./publish-metrics.js";
+import type { PublishMetrics } from "../../../shared/contract/publish-metrics.js";
+import { publishMetricsSection } from "./publish-metrics-section.js";
 
 /**
  * Hours without a dispatch, WITH work outstanding, before that reads as stalled.

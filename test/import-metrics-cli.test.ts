@@ -5,7 +5,7 @@
  * `backend/src/routes/admin`, on a real SQLite database with the production schema, so what the
  * command prints is what the service computed, not a hand-written body.
  *
- * What is pinned: the route asked, with `?backfill=0` for `--no-backfill`; the buckets, the median
+ * What is pinned: the route asked, plain by default and with `?backfill=1` for `--backfill`; the buckets, the median
  * and every open miss with its cause printed; an unknown printed as `unknown`, never 0; `--json`
  * prints the route's answer; a failed request exits 1.
  */
@@ -133,13 +133,15 @@ describe("nemar admin import metrics", () => {
     expect(r.stdout).toContain("median: 2 h   p90: 2 h");
     expect(r.stdout).toContain("Not public 24 h after the snapshot: 1");
     expect(r.stdout).toMatch(/ds000102 +- +1\.0\.0 +7\d(\.\d+)? h {2}not-yet-dispatched/);
-    expect(r.stdout).toContain("Snapshot backfill: asked about 0 older mirror(s)");
+    // A plain run asks for no backfill, so it reports none.
+    expect(r.stdout).not.toContain("Snapshot backfill");
   });
 
   test("nothing measured prints unknown, never 0", async () => {
-    const r = await runCli(["admin", "import", "metrics", "--no-backfill"]);
+    const r = await runCli(["admin", "import", "metrics", "--backfill"]);
     expect(r.exitCode).toBe(0);
-    expect(requests.map((u) => u.search)).toEqual(["?backfill=0"]);
+    expect(requests.map((u) => u.search)).toEqual(["?backfill=1"]);
+    expect(r.stdout).toContain("Snapshot backfill: asked about 0 older mirror(s)");
     expect(r.stdout).toContain("median: unknown   p90: unknown");
     expect(r.stdout).not.toContain("median: 0");
     expect(r.stdout).toContain("figures are unknown old at the median, unknown at the oldest");

@@ -4,10 +4,10 @@
  *
  *   nemar admin import metrics                 the figures, and every open miss with its cause
  *   nemar admin import metrics --json          the route's answer as it came
- *   nemar admin import metrics --no-backfill   do not read older mirrors' snapshot times first
+ *   nemar admin import metrics --backfill      first read older mirrors' snapshot times
  *
- * READ-ONLY for NEMAR's data. Unless `--no-backfill`, the server first reads the snapshot times of
- * up to 50 mirrors imported before the measurement from OpenNeuro, and records them.
+ * READ-ONLY by default. With `--backfill`, the server first reads the snapshot times of up to 50
+ * mirrors imported before the measurement from OpenNeuro, and records them.
  *
  * An unknown is printed as `unknown`, never as 0 (ADR 0054). EXIT CODES: 0 when the figures came
  * back, 1 when the request failed. Misses are findings, not failures, so they do not change it.
@@ -15,50 +15,11 @@
 
 import chalk from "chalk";
 import { Command } from "commander";
+import type { PublishMetricsResponse } from "../../shared/contract/publish-metrics.js";
 import { request } from "../lib/api/client.js";
 import { errorDetail } from "../lib/api/errors.js";
 import { requireAuth } from "../lib/cli-output.js";
 import { markReportedExit } from "../lib/debug-log.js";
-
-/** The route's answer, as far as this command reads it. */
-export interface PublishMetricsResponse {
-  generated_at: string;
-  window_days: number;
-  target_hours: number;
-  measured_since: string | null;
-  first_imports: {
-    buckets: { under_6h: number; "6h_to_24h": number; over_24h: number; unknown: number };
-    median_hours: number | null;
-    p90_hours: number | null;
-    backlog_published: number;
-  };
-  repull_versions: number;
-  open: {
-    misses: {
-      source_id: string;
-      dataset_id: string | null;
-      tag: string;
-      clock_started_at: string;
-      hours_waiting: number;
-      cause: string;
-      backlog: boolean;
-    }[];
-    misses_by_cause: Record<string, number>;
-    within_target: number;
-    unknown_start: number;
-  } | null;
-  availability: {
-    mirrors: number;
-    complete: number;
-    under_90_pct: number;
-    incomplete_90_pct_or_more: number;
-    unknown: number;
-    pct_bytes_deciles: number[];
-    generated_at_age_hours: { median: number | null; oldest: number | null };
-  };
-  backfill: { examined: number; recorded: number; unknown: number; errors: number } | null;
-  backfill_error: string | null;
-}
 
 /** A number that may be unknown: `== null` also catches a field a backend dropped. */
 function n(v: number | null | undefined): string {
@@ -121,7 +82,7 @@ export function renderPublishMetrics(m: PublishMetricsResponse): string[] {
     lines.push(
       "",
       chalk.dim(
-        `Snapshot backfill: asked about ${f.examined} older mirror(s); recorded ${f.recorded}, unknown upstream ${f.unknown}, OpenNeuro unreachable for ${f.errors}`,
+        `Snapshot backfill: asked about ${f.examined} older mirror(s); recorded ${f.recorded}, unknown upstream ${f.unknown}, no answer for ${f.errors} (asked again later)`,
       ),
     );
   }
@@ -131,13 +92,13 @@ export function renderPublishMetrics(m: PublishMetricsResponse): string[] {
 export const importMetricsCommand = new Command("metrics")
   .description("Time to publish and availability of the OpenNeuro mirrors, with every open miss")
   .option("--json", "Output the route's JSON as it came")
-  .option("--no-backfill", "Do not read older mirrors' snapshot times from OpenNeuro first")
-  .action(async (options: { json?: boolean; backfill: boolean }) => {
+  .option("--backfill", "First read up to 50 older mirrors' snapshot times from OpenNeuro")
+  .action(async (options: { json?: boolean; backfill?: boolean }) => {
     requireAuth();
     let res: PublishMetricsResponse;
     try {
       res = await request<PublishMetricsResponse>(
-        `/admin/imports/publish-metrics${options.backfill ? "" : "?backfill=0"}`,
+        `/admin/imports/publish-metrics${options.backfill ? "?backfill=1" : ""}`,
         {},
         true,
       );

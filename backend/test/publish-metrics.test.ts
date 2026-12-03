@@ -15,10 +15,10 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import type { OpenMiss } from "../../shared/contract/publish-metrics";
 import { adminRoutes } from "../src/routes/admin";
 import {
   MISS_CAUSES,
-  type OpenMiss,
   type PublishMetrics,
   SNAPSHOT_BACKFILL_MAX,
   computePublishMetrics,
@@ -76,7 +76,7 @@ type Response_ = PublishMetrics & {
   backfill_error: string | null;
 };
 
-async function metrics(query = "?backfill=0"): Promise<Response_> {
+async function metrics(query = ""): Promise<Response_> {
   const res = await app.request(
     `/admin/imports/publish-metrics${query}`,
     { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
@@ -171,6 +171,13 @@ function published(num: number, startAgo: number, hours: number): string {
   return id;
 }
 
+/** A discovery scan that recorded its snapshot times `ago` ago. */
+function seedScan(ago: number): void {
+  db.prepare("INSERT INTO openneuro_discovery_scans (scanned_at, in_scope) VALUES (?, 1)").run(
+    iso(ago),
+  );
+}
+
 /**
  * The first scan that recorded times, 20 days ago: the start of the measurement. Its dataset was
  * published 35 days ago, outside the window, so it appears in no bucket and is not open.
@@ -218,15 +225,31 @@ describe("time to publish: buckets, median and p90", () => {
     });
   });
 
-  test("the clock starts when NEMAR first saw the snapshot, if that is later than created", async () => {
+  test("the clock starts when NEMAR first saw the snapshot, if a recorded scan before that did not return it", async () => {
     seedEpoch();
     const id = seedMirror(104);
-    // Created 7 days ago, out of scope until a scan saw it 5 days ago, published an hour later.
+    // Created 7 days ago; a complete scan 6 days ago did not return it (out of scope then); a scan
+    // saw it 5 days ago, and it was published an hour later.
+    seedScan(6 * DAY);
+    seedScan(5 * DAY);
     seedSnapshot(104, "1.0.0", 7 * DAY, 5 * DAY);
     seedRequest(id, "published", 5 * DAY - HOUR);
     const m = await metrics();
     expect(m.first_imports.buckets.under_6h).toBe(1);
     expect(m.first_imports.median_hours).toBe(1);
+  });
+
+  test("with no recorded scan between created and first seen, the clock starts at created", async () => {
+    seedEpoch();
+    const id = seedMirror(104);
+    // The scans failed for two days: the first that recorded anything saw it 5 days ago. Starting
+    // the clock then would hide the two days; the clock starts at created, 49 hours before approval.
+    seedScan(5 * DAY);
+    seedSnapshot(104, "1.0.0", 7 * DAY, 5 * DAY);
+    seedRequest(id, "published", 5 * DAY - HOUR);
+    const m = await metrics();
+    expect(m.first_imports.buckets.over_24h).toBe(1);
+    expect(m.first_imports.median_hours).toBe(49);
   });
 
   test("the snapshot timed is the one the first version records, not a later re-pull's", async () => {
@@ -389,6 +412,67 @@ describe("open misses and their causes", () => {
     );
   });
 
+  test("a request whose screen came back clean is not held-for-screen, however long it waits", async () => {
+    seedEpoch();
+    for (const [num, state] of [
+      [136, "clean"],
+      [137, "dates-only"],
+      [138, "no-recordings"],
+      [139, "review"],
+    ] as const) {
+      const id = seedMirror(num, { visibility: "private" });
+      seedSnapshot(num, "1.0.0", 3 * DAY, 3 * DAY);
+      seedJob(num, "complete");
+      seedRequest(id, "requested", null, state);
+    }
+    const m = await metrics();
+    expect(miss(m, "ds000136")?.cause).toBe("unknown");
+    expect(miss(m, "ds000137")?.cause).toBe("unknown");
+    expect(miss(m, "ds000138")?.cause).toBe("unknown");
+    // A verdict a person must acknowledge is a hold.
+    expect(miss(m, "ds000139")?.cause).toBe("held-for-screen");
+  });
+
+  test("the newest job of a source decides, and the mirror's own job wins over another", async () => {
+    seedEpoch();
+    // No mirror: two jobs under different dataset ids, the newer one says mirror lag.
+    seedSnapshot(170, "1.0.0", 3 * DAY, 3 * DAY);
+    db.prepare(
+      "INSERT INTO import_jobs (dataset_id, source, source_id, status, last_error) VALUES ('on000170-old', 'openneuro', 'ds000170', 'quarantined', 'not_found_dataset')",
+    ).run();
+    seedJob(170, "failed", "[openneuro-mirror-lag] tag 1.0.0 not on the mirror");
+    // A live mirror whose own job is older than a rolled-back job under another dataset id.
+    seedMirror(171, { visibility: "private" });
+    seedSnapshot(171, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(171, "quarantined", "[openneuro-upstream-inaccessible] objects not readable");
+    db.prepare(
+      "INSERT INTO import_jobs (dataset_id, source, source_id, status) VALUES ('on000171-old', 'openneuro', 'ds000171', 'rolled_back')",
+    ).run();
+    const m = await metrics();
+    expect(miss(m, "ds000170")?.cause).toBe("mirror-lag");
+    expect(miss(m, "ds000171")?.cause).toBe("upstream-inaccessible");
+    expect(miss(m, "ds000171")?.dataset_id).toBe("on000171");
+  });
+
+  test("a withdrawn old mirror does not hide a re-import that is stuck", async () => {
+    seedEpoch();
+    const id = seedMirror(180, { visibility: "private", withdrawn: true });
+    seedSnapshot(180, "1.0.0", 3 * DAY, 3 * DAY);
+    // Withdrawn a day ago (seedMirror); the import job was updated after that and is failing.
+    db.prepare(
+      "INSERT INTO import_jobs (dataset_id, source, source_id, status, last_error, updated_at) VALUES (?, 'openneuro', 'ds000180', 'failed', '[openneuro-mirror-lag] not yet', ?)",
+    ).run(id, sqlite(HOUR));
+    // The same, but the job predates the withdrawal: the withdrawal is the decision.
+    const old = seedMirror(181, { visibility: "private", withdrawn: true });
+    seedSnapshot(181, "1.0.0", 3 * DAY, 3 * DAY);
+    db.prepare(
+      "INSERT INTO import_jobs (dataset_id, source, source_id, status, updated_at) VALUES (?, 'openneuro', 'ds000181', 'failed', ?)",
+    ).run(old, sqlite(2 * DAY));
+    const m = await metrics();
+    expect(miss(m, "ds000180")?.cause).toBe("mirror-lag");
+    expect(miss(m, "ds000181")).toBeUndefined();
+  });
+
   test("inside the 24 hours is not a miss; an unknown start is counted, not timed", async () => {
     seedEpoch();
     seedSnapshot(140, "1.0.0", 2 * HOUR, 2 * HOUR);
@@ -424,7 +508,7 @@ describe("open misses and their causes", () => {
         hasMirror: true,
         importStatus: "quarantined",
         lastError: "[openneuro-mirror-lag]",
-        openRequest: { status: "requested", identifierScreenStatus: "error" },
+        openRequest: { identifierScreenStatus: "error" },
       }),
     ).toBe("held-for-screen");
     expect(
@@ -432,7 +516,7 @@ describe("open misses and their causes", () => {
         hasMirror: true,
         importStatus: "complete",
         lastError: null,
-        openRequest: { status: "requested", identifierScreenStatus: null },
+        openRequest: { identifierScreenStatus: null },
       }),
     ).toBe("unknown");
     expect(MISS_CAUSES).toHaveLength(6);
@@ -489,7 +573,7 @@ describe("the backfill of older mirrors, against OpenNeuro's recorded answer", (
     seedMirror(999999); // does not exist upstream
     seedMirror(4362, { tag: "3.0.0" }); // a tag OpenNeuro does not list
 
-    const m = await metrics("");
+    const m = await metrics("?backfill=1");
     expect(m.backfill).toEqual({ examined: 4, recorded: 1, unknown: 3, errors: 0 });
     expect(m.backfill_error).toBeNull();
     expect(openneuro.log).toHaveLength(1);
@@ -511,7 +595,7 @@ describe("the backfill of older mirrors, against OpenNeuro's recorded answer", (
     ]);
 
     // A second run has nothing left to ask.
-    const again = await metrics("");
+    const again = await metrics("?backfill=1");
     expect(again.backfill).toEqual({ examined: 0, recorded: 0, unknown: 0, errors: 0 });
     expect(openneuro.log).toHaveLength(1);
   });
@@ -519,26 +603,69 @@ describe("the backfill of older mirrors, against OpenNeuro's recorded answer", (
   test("OpenNeuro failing writes nothing, so the mirror is asked again next run", async () => {
     seedMirror(3645, { tag: "2.0.0" });
     openneuro.status(503);
-    const m = await metrics("");
+    const m = await metrics("?backfill=1");
     expect(m.backfill).toEqual({ examined: 1, recorded: 0, unknown: 0, errors: 1 });
     expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 0 });
   });
 
-  test("at most 50 mirrors per run, and ?backfill=0 asks OpenNeuro nothing", async () => {
+  test("at most 50 mirrors per run, and a plain GET asks OpenNeuro nothing and writes nothing", async () => {
     openneuro.synthetic(true);
     for (let i = 1; i <= SNAPSHOT_BACKFILL_MAX + 5; i++) seedMirror(500000 + i);
-    await metrics("?backfill=0");
+    const plain = await metrics();
+    expect(plain.backfill).toBeNull();
     expect(openneuro.log).toHaveLength(0);
-    const m = await metrics("");
+    expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 0 });
+    const m = await metrics("?backfill=1");
     expect(m.backfill?.examined).toBe(SNAPSHOT_BACKFILL_MAX);
     expect(openneuro.log[0]?.ids).toHaveLength(SNAPSHOT_BACKFILL_MAX);
   });
 
   test("a mirror whose first version names no tag is never asked about", async () => {
     seedMirror(3645, { tag: null });
-    const m = await metrics("");
+    const m = await metrics("?backfill=1");
     expect(m.backfill?.examined).toBe(0);
     expect(openneuro.log).toHaveLength(0);
+  });
+
+  test("ids with no answer go to the back of the line, so the next run reaches the rest", async () => {
+    for (let i = 1; i <= SNAPSHOT_BACKFILL_MAX + 5; i++) seedMirror(500000 + i);
+    openneuro.status(503);
+    const first = await metrics("?backfill=1");
+    expect(first.backfill).toEqual({
+      examined: SNAPSHOT_BACKFILL_MAX,
+      recorded: 0,
+      unknown: 0,
+      errors: SNAPSHOT_BACKFILL_MAX,
+    });
+    // No verdict was recorded for a failed read.
+    expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 0 });
+    openneuro.reset();
+    openneuro.synthetic(true);
+    const second = await metrics("?backfill=1");
+    // The five never tried come first, then the failed ones from the oldest attempt.
+    const asked = openneuro.log[0]?.ids ?? [];
+    expect(asked.slice(0, 5)).toEqual(
+      [51, 52, 53, 54, 55].map((i) => `ds${String(500000 + i).padStart(6, "0")}`),
+    );
+    expect(second.backfill?.recorded).toBe(SNAPSHOT_BACKFILL_MAX);
+  });
+
+  test("one write that fails mid-run is an error for that mirror; the others stay recorded", async () => {
+    openneuro.synthetic(true);
+    seedMirror(500001);
+    seedMirror(500002);
+    seedMirror(500003);
+    // A real constraint, not a stand-in: the database refuses this one row.
+    db.run(`CREATE TRIGGER refuse_one BEFORE INSERT ON openneuro_snapshot_times
+            WHEN NEW.source_id = 'ds500002' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    const m = await metrics("?backfill=1");
+    expect(m.backfill).toEqual({ examined: 3, recorded: 2, unknown: 0, errors: 1 });
+    expect(
+      db.query("SELECT source_id FROM openneuro_snapshot_times ORDER BY source_id").all(),
+    ).toEqual([{ source_id: "ds500001" }, { source_id: "ds500003" }]);
+    expect(db.query("SELECT source_id FROM openneuro_snapshot_backfill_attempts").all()).toEqual([
+      { source_id: "ds500002" },
+    ]);
   });
 });
 

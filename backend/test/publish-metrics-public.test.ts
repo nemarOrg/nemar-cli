@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { Hono } from "hono";
 import { STATS_MAX_AGE, statsRoutes } from "../src/routes/stats";
 import type { Bindings, Variables } from "../src/types/bindings";
+import { InMemoryCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { startOpenNeuroStandin } from "./helpers/openneuro-standin";
 
@@ -180,5 +181,46 @@ describe("GET /stats/openneuro-mirror with nothing measured", () => {
     const res = await get();
     expect(res.status).toBe(503);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
+describe("the edge cache", () => {
+  test("stores a clean answer: no header of the caller that filled it, and serves it again", async () => {
+    const cache = new InMemoryCache();
+    const original = (globalThis as { caches?: unknown }).caches;
+    (globalThis as { caches?: unknown }).caches = { default: cache };
+    try {
+      let n = 0;
+      // Stands in for the per-request middleware the Worker runs before every route (CORS,
+      // rate-limit and request-id headers set on the context ahead of the handler).
+      const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+      api.use("*", async (c, next) => {
+        n++;
+        c.header("X-Request-Id", `req-${n}`);
+        c.header("Access-Control-Allow-Origin", `https://caller-${n}.example`);
+        await next();
+      });
+      api.route("/stats", statsRoutes);
+      const envFor = { DB: realD1(db), ENVIRONMENT: "development" } as Bindings;
+
+      const first = await api.request("/stats/openneuro-mirror", {}, envFor);
+      expect(first.status).toBe(200);
+      const stored = await cache.match(new Request("http://localhost/stats/openneuro-mirror"));
+      expect(stored).toBeDefined();
+      expect(stored?.headers.get("X-Request-Id")).toBeNull();
+      expect(stored?.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(stored?.headers.get("Cache-Control")).toBe("public, max-age=300, s-maxage=300");
+
+      // A second caller gets the stored body, never the first caller's headers.
+      db.run("DROP TABLE dataset_availability"); // a recomputation would now fail with a 503
+      const second = await api.request("/stats/openneuro-mirror", {}, envFor);
+      expect(second.status).toBe(200);
+      expect(second.headers.get("Access-Control-Allow-Origin")).not.toBe(
+        "https://caller-1.example",
+      );
+      expect(await second.text()).toBe(await first.text());
+    } finally {
+      (globalThis as { caches?: unknown }).caches = original;
+    }
   });
 });

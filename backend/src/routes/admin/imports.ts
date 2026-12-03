@@ -11,6 +11,10 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { adminMiddleware, authMiddleware } from "../../middleware/auth";
 
+import type {
+  PublishMetricsResponse,
+  SnapshotBackfillResult,
+} from "../../../../shared/contract/publish-metrics";
 import { auditLogStatement } from "../../db/audit-log";
 import { SYSTEM_USER_ID } from "../../lib/constants";
 import { stampDatasetIntegrity } from "../../services/dataset-metadata-columns";
@@ -22,11 +26,7 @@ import type { DatasetVersionIntegrityResult } from "../../services/import-integr
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "../../services/import-integrity";
 import { IMPORT_STATUSES } from "../../services/import-recovery";
 import { recoverRow } from "../../services/import-retry";
-import {
-  type SnapshotBackfillResult,
-  backfillSnapshotTimes,
-  computePublishMetrics,
-} from "../../services/publish-metrics";
+import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
 import { hasRole } from "../../types/bindings";
 import type { AdminRouter } from "./shared";
 
@@ -315,19 +315,20 @@ export function registerImportRoutes(admin: AdminRouter): void {
   // ============================================================================
 
   /**
-   * GET /admin/imports/publish-metrics[?backfill=0] - time to publish and availability of the
+   * GET /admin/imports/publish-metrics[?backfill=1] - time to publish and availability of the
    * OpenNeuro mirrors (epic #2713, #2717), with every open miss of the 24-hour target and its cause.
    * `services/publish-metrics.ts` computes it; the weekly report and the public
    * `GET /stats/openneuro-mirror` read the same service.
    *
-   * Unless `backfill=0`, it first reads the snapshot times of up to 50 older mirrors from OpenNeuro
-   * (one request). A backfill that fails is reported in `backfill_error` and the figures are still
-   * returned: they say `unknown` for what the backfill did not reach, never zero.
+   * A plain GET writes nothing. With `backfill=1` it first reads the snapshot times of up to 50
+   * older mirrors from OpenNeuro (one request) and records them. A backfill that fails is reported
+   * in `backfill_error` and the figures are still returned: they say `unknown` for what the
+   * backfill did not reach, never zero.
    */
   admin.get("/imports/publish-metrics", async (c) => {
     let backfill: SnapshotBackfillResult | null = null;
     let backfillError: string | null = null;
-    if (c.req.query("backfill") !== "0") {
+    if (c.req.query("backfill") === "1") {
       try {
         backfill = await backfillSnapshotTimes(c.env);
       } catch (err) {
@@ -337,7 +338,8 @@ export function registerImportRoutes(admin: AdminRouter): void {
     }
     try {
       const metrics = await computePublishMetrics(c.env.DB);
-      return c.json({ ...metrics, backfill, backfill_error: backfillError });
+      const body: PublishMetricsResponse = { ...metrics, backfill, backfill_error: backfillError };
+      return c.json(body);
     } catch (err) {
       console.error("[publish-metrics] computing the figures failed:", err);
       const msg = err instanceof Error ? err.message : String(err);
