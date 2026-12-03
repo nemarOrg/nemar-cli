@@ -596,6 +596,17 @@ export async function listObjectSizesBounded(
  * Authenticated object request used by the data plane after its visibility,
  * version and manifest-path gates. `Range` is sent to S3 for chunk slices;
  * callers construct it only from parsed, bounded byte offsets.
+ *
+ * The signed request is sent with `cache: "no-store"`, so it bypasses the
+ * zone's cache (#2656). Without it, a request for an extension the zone caches
+ * by default (`.gz`, `.jpg`) goes through that cache, and a cacheable HEAD that
+ * misses may reach S3 as a GET, which a SigV4 signature made for HEAD does not
+ * cover: S3 answers 403 and the data plane 503 (the suspected cause of #2656,
+ * not yet confirmed). The option is applied after signing and changes nothing
+ * that is signed (method, URL, signed headers); the `Pragma` and
+ * `Cache-Control` headers the runtime adds for it are not in `SignedHeaders`,
+ * which S3 allows. Workers accept the option from compatibility date
+ * 2024-11-11 (`cache_option_enabled`); `wrangler-sccn.toml` is on 2024-12-01.
  */
 export async function fetchS3Object(
   options: PresignedUrlOptions,
@@ -614,7 +625,10 @@ export async function fetchS3Object(
     method: request.method,
     headers,
   });
-  return fetch(signed);
+  // The workers-types entrypoint this backend compiles against predates the
+  // `cache` field, so the init declares it.
+  const noStore: RequestInit & { cache: "no-store" } = { cache: "no-store" };
+  return fetch(new Request(signed, noStore));
 }
 
 // ---------------------------------------------------------------------------
