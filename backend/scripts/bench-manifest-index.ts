@@ -42,7 +42,8 @@
  *     bytes; Workers Cache API put, match and read of a 512-entry shard and of
  *     a per-path entry; and a build that stores its shards with real puts.
  *     Wall time per operation, and the workerd process's CPU time per
- *     operation (which also counts the local cache's own storage work).
+ *     operation (which also counts the local cache's own storage work, and
+ *     comes from `ps`, whose CPU time has a 10 ms resolution per reading).
  */
 
 import { execFileSync } from "node:child_process";
@@ -134,8 +135,9 @@ async function scanOk(bytes: Uint8Array, visitor: FilesVisitor): Promise<void> {
  * string as soon as it is cut; nothing is kept but the first paths. Refuses
  * (and stops building) on a second `files` member, a key not strictly greater
  * than the one before (UTF-16 code-unit order, JavaScript's `<`), an entry
- * that is not a JSON object, or a number `JSON.stringify` cannot write back
- * as the same value (an infinity from `1e999`, or negative zero). The real
+ * that is not a JSON object, an entry larger than a shard, or a number
+ * `JSON.stringify` cannot write back as the same value (an infinity from
+ * `1e999`, or negative zero). The real
  * builder also refuses an array `files`, which the scanner must report.
  */
 class ShardBuilder {
@@ -192,6 +194,10 @@ class ShardBuilder {
     const pairBytes = /[\u0080-\uffff]/.test(pair)
       ? new TextEncoder().encode(pair).length
       : pair.length;
+    if (pairBytes + 2 > this.maxBytes) {
+      this.refused = "an entry larger than a shard";
+      return;
+    }
     if (
       this.parts.length > 0 &&
       (this.parts.length >= this.maxEntries || this.bytes + pairBytes + 1 > this.maxBytes)
@@ -474,6 +480,7 @@ const refusals: [string, string][] = [
   ["a repeated key", '{"files":{"a":{"size":1},"a":{"size":2}}}'],
   ["two files members", '{"files":{"a":{"size":1}},"files":{"b":{"size":1}}}'],
   ["a non-object entry", '{"files":{"a":7}}'],
+  ["an entry over 256 KiB", `{"files":{"a":{"key":"${"x".repeat(SHARD_MAX_BYTES)}"}}}`],
 ];
 for (const [label, text] of refusals) {
   const builder = new ShardBuilder(CHOSEN_SHARD_ENTRIES, SHARD_MAX_BYTES);
