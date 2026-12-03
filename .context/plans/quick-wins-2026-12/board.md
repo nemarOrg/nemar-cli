@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 158 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 160 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 11 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -131,10 +131,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | done | C6 | 2676 | r1 | 2026-12-02T16:42-08:00 | 4h | merged 809bf450 (first merge attempt refused: base moved; issues briefly closed in error and reopened) |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | done | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | merged 8320deae |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
-| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
+| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | claude-worker | active | F1 | - |  | 2026-12-02T17:32-08:00 | 4h | implementer running |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
 | F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | verified: #2092 partly fixed (#2113), kept open for the post-first-run revision; #2093 closed |
-| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | todo | F2 | - |  | - | 4h | card written at CP2 |
+| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | claude-worker | active | F2 | - |  | 2026-12-02T17:32-08:00 | 4h | implementer running |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -278,3 +278,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-E10 | advisor | - | Opus xhigh | E10 | 2026-12-02 17:40 | done |
 | adv-F1 | advisor | - | Opus xhigh | F1 | 2026-12-02 17:55 | done |
 | adv2-E10 | advisor | - | Opus xhigh | E10 | 2026-12-02 18:05 | done |
+| impl-F4 | implementer | claude-worker | Opus medium | F4 | 2026-12-02 17:40 | running |
+| impl-F7 | implementer | claude-worker | Opus xhigh | F7 | 2026-12-02 17:40 | running |
