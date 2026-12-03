@@ -16,9 +16,10 @@
  * and nothing is recorded for it. The route itself approves nothing: an acknowledgment is a
  * recorded reason on the request, which counts only for the administrator who gave it (ADR 0086).
  * But for an OpenNeuro mirror (an `on` dataset) whose import is complete and whose data check is
- * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: the server's release
- * (ADR 0152, `services/import-release.ts`) dispatches the approval within 30 minutes, attributed
- * to the acknowledging administrator.
+ * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: right after recording
+ * it, the route asks the server's release (ADR 0152, `services/import-release.ts`), which
+ * dispatches the approval attributed to the acknowledging administrator; a mirror the release
+ * holds then is tried again by its 30-minute tick.
  *
  * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget. Network
  * reads per eligible-looking request: the repository's `main` ref, the screened commit's recursive
@@ -63,8 +64,6 @@ import {
 } from "../../../../shared/upstream-ack.js";
 import { AUDIT_DETAILS_MAX_BYTES } from "../../db/audit-log";
 import { getDatasetsToken } from "../../services/github-auth";
-import { GITHUB_API, ORG_NAME } from "../../services/github/shared";
-import { githubFetchWithRetry } from "../../services/github/transport";
 import {
   isScreenExempt,
   readStoredReport,
@@ -72,6 +71,8 @@ import {
   recordScreenAcknowledgment,
   verifyScreenHead,
 } from "../../services/identifier-screen";
+import { readTreePaths } from "../../services/import-auto-ack";
+import { releaseHeldImport } from "../../services/import-release";
 import { extractRepoName } from "../../services/repo-metadata";
 import { readUpstreamAccess } from "../../services/upstream-access";
 import type { Bindings } from "../../types/bindings";
@@ -194,45 +195,6 @@ function baseResult(row: AckRow): AckResult {
     screen_state: readStoredState(row.identifier_screen_status),
     screen_head: report?.head ?? null,
   };
-}
-
-/**
- * Every blob path of the screened commit, from one recursive tree listing (GitHub resolves a commit
- * sha to its tree). Null when the call fails or the listing is truncated: a partial list cannot say
- * a file is absent. The repository is addressed by the dataset id, as the screen addresses it.
- */
-async function readTreePaths(
-  datasetId: string,
-  head: string,
-  token: string,
-): Promise<string[] | null> {
-  try {
-    const res = await githubFetchWithRetry(
-      `${GITHUB_API()}/repos/${ORG_NAME}/${datasetId}/git/trees/${head}?recursive=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github.v3+json",
-          "User-Agent": "NEMAR-API",
-        },
-      },
-    );
-    if (!res.ok) {
-      await res.body?.cancel();
-      return null;
-    }
-    const body = await res.json<{
-      tree?: Array<{ path?: unknown; type?: unknown }>;
-      truncated?: unknown;
-    }>();
-    if (body.truncated !== false || !Array.isArray(body.tree)) return null;
-    return body.tree.flatMap((e) =>
-      e.type === "blob" && typeof e.path === "string" ? [e.path] : [],
-    );
-  } catch (err) {
-    console.error(`[acknowledge-batch] tree read failed for ${datasetId}:`, err);
-    return null;
-  }
 }
 
 /** The whole rule, for one request: the database facts, then the head, then the lineage. */
@@ -483,11 +445,14 @@ export function registerUpstreamAckRoutes(admin: AdminRouter): void {
           details,
         });
         if (!recorded) return { ...ev.result, outcome: "state_moved" };
-        return { ...ev.result, outcome: "acknowledged" };
       } catch (err) {
         console.error(`[acknowledge-batch] ${e.dataset_id}: record threw ${errorClass(err)}`);
         return { ...ev.result, outcome: "not_recorded:write_failed" };
       }
+      // ADR 0152 and 0153: an acknowledged mirror is released now, not on the next tick. Never
+      // throws; anything but an `on` request in production answers without doing anything.
+      await releaseHeldImport(c.env, row.dataset_id, "acknowledgment");
+      return { ...ev.result, outcome: "acknowledged" };
     });
     return c.json({ apply: true, policy, results, next: null });
   });
