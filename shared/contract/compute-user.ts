@@ -25,8 +25,11 @@ import { z } from "zod";
 export const COMPUTE_JOBS_PAGE_MAX = 100;
 export const COMPUTE_JOBS_PAGE_DEFAULT = 25;
 
-/** The groups `GET /compute/me/usage` may be grouped by, in the order a row lists them. */
-export const COMPUTE_USAGE_GROUPS = ["day", "app", "partition", "source"] as const;
+/**
+ * The groups `GET /compute/me/usage` may be grouped by, in the order a row lists them. `pool` (#2078) is
+ * the ledger entry's own pool (`cpu` or `gpu`), so it is known even for a correction that names no job.
+ */
+export const COMPUTE_USAGE_GROUPS = ["day", "app", "partition", "source", "pool"] as const;
 export type ComputeUsageGroup = (typeof COMPUTE_USAGE_GROUPS)[number];
 
 /** The longest window (both ends counted) `usage` and `stats` answer for, and the default window. */
@@ -90,7 +93,8 @@ export const COMPUTE_USER_SENTENCES = {
   missing_credential: "This route needs an access token.",
   invalid_range:
     "from and to are days as YYYY-MM-DD in UTC, from is not after to, and the window is at most 366 days.",
-  invalid_group: "group is a comma list of day, app, partition and source, each at most once.",
+  invalid_group:
+    "group is a comma list of day, app, partition, source and pool, each at most once.",
   invalid_state: "state is not a job state.",
   invalid_limit: "limit is a whole number from 1 to 100.",
   invalid_cursor: "after is not a cursor this route gave.",
@@ -188,8 +192,9 @@ export type ComputeMeResponse = z.infer<typeof ComputeMeResponseSchema>;
 
 /**
  * One row of `GET /compute/me/usage`: the group keys asked for and the net charge. A group key is
- * `null` for an administrator's correction that names no job (it has no app, partition or source); a
- * group with no charge has no row.
+ * `null` for an administrator's correction that names no job (it has no app, partition or source); `day`
+ * and `pool` never are, because every entry has a time and names its pool. A group with no charge has no
+ * row. `pool` is a string, not an enum, like every word the Worker may grow.
  */
 export const ComputeUsageRowSchema = z
   .object({
@@ -197,6 +202,7 @@ export const ComputeUsageRowSchema = z
     app: nullableString.optional(),
     partition: nullableString.optional(),
     source: nullableString.optional(),
+    pool: z.string().optional(),
     charged_milli: z.number().int(),
     jobs: count,
   })

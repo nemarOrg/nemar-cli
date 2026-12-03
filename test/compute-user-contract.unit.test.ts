@@ -225,6 +225,17 @@ describe("compute-user: no float and no unknown guess on the wire", () => {
       ).toBe(false);
     }
   });
+
+  test("a usage row's `pool` (#2078) is optional, a string when set, and nothing else", () => {
+    const row = { charged_milli: 1500, jobs: 0 };
+    expect(user.ComputeUsageRowSchema.parse(row).pool).toBeUndefined();
+    for (const value of ["cpu", "gpu", "a-pool-not-yet-named"]) {
+      expect(user.ComputeUsageRowSchema.parse({ ...row, pool: value }).pool).toBe(value);
+    }
+    for (const value of [null, 0, true, {}]) {
+      expect(user.ComputeUsageRowSchema.safeParse({ ...row, pool: value }).success).toBe(false);
+    }
+  });
 });
 
 describe("compute-user: the words", () => {
@@ -259,7 +270,7 @@ describe("compute-user: the words", () => {
   test("the bounds are the numbers the design states", () => {
     expect(user.COMPUTE_JOBS_PAGE_MAX).toBe(100);
     expect(user.COMPUTE_JOBS_PAGE_DEFAULT).toBe(25);
-    expect([...user.COMPUTE_USAGE_GROUPS]).toEqual(["day", "app", "partition", "source"]);
+    expect([...user.COMPUTE_USAGE_GROUPS]).toEqual(["day", "app", "partition", "source", "pool"]);
     expect(user.COMPUTE_WINDOW_MAX_DAYS).toBe(366);
     expect(user.COMPUTE_WINDOW_DEFAULT_DAYS).toBe(30);
     expect(user.COMPUTE_QUEUE_WINDOW_DAYS).toBe(7);

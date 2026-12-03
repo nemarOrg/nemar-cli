@@ -106,7 +106,7 @@ export function resolveWindow(
 }
 
 /**
- * The groups a `group` parameter names: a comma list of the four words, each once, in the order given
+ * The groups a `group` parameter names: a comma list of the five words, each once, in the order given
  * (a row lists them in the fixed order of `COMPUTE_USAGE_GROUPS`). `null` for an empty list, an unknown
  * word or a repeat. An absent parameter is the caller's: no grouping, one total.
  */
@@ -122,12 +122,17 @@ export function parseGroups(text: string): ComputeUsageGroup[] | null {
 
 // --- Usage ---------------------------------------------------------------------------------------
 
-/** What each group is in SQL: the entry's UTC day, or the job's own word. A column list is never built from input. */
+/**
+ * What each group is in SQL: the entry's UTC day, the job's own word, or the entry's own pool. A column
+ * list is never built from input. `pool` reads `p`, the pool the entry names (`e.pool_id`), never the
+ * job's: a correction that names no job has `j.*` NULL but its pool all the same.
+ */
 const GROUP_SQL: Readonly<Record<ComputeUsageGroup, string>> = {
   day: "date(e.created_at)",
   app: "j.app_id",
   partition: "j.partition",
   source: "j.source",
+  pool: "p.pool",
 };
 
 /** The entries that move a charge: a charge, an overrun, a final settlement or an administrator's correction. */
@@ -138,16 +143,19 @@ const CHARGE_ENTRY_SQL = `e.kind IN ('charge', 'overrun', 'adjust', 'refund') AN
  * as text, then the window); `platform` is every entry that names a job (the window only). The groups
  * are positional in GROUP BY and ORDER BY, so no alias is parsed. A group whose entries sum to zero has
  * no row. `LEFT JOIN` for a person, so an administrator's correction (no job) is in their total with
- * `null` for app, partition and source; an inner join for the platform, whose rows are all jobs'.
+ * `null` for app, partition and source; an inner join for the platform, whose rows are all jobs'. The
+ * entry's pool is joined only when `pool` is asked for; every entry names a pool that exists (migration
+ * 0114's trigger), so the inner join drops no entry.
  */
 export function usageSql(
   scope: "account" | "platform",
   groups: readonly ComputeUsageGroup[],
 ): string {
-  const from =
+  const jobs =
     scope === "account"
       ? "compute_ledger e LEFT JOIN compute_jobs j ON j.id = e.job_id"
       : "compute_ledger e JOIN compute_jobs j ON j.id = e.job_id";
+  const from = groups.includes("pool") ? `${jobs} JOIN compute_pools p ON p.id = e.pool_id` : jobs;
   const poolFilter =
     scope === "account"
       ? "e.pool_id IN (SELECT id FROM compute_pools WHERE holder_kind = 'account' AND holder_ref = ?1) AND "
@@ -180,8 +188,9 @@ function usageRows(raw: UsageRowRaw[], groups: readonly ComputeUsageGroup[]): Co
   return raw.map((r) => {
     const row: ComputeUsageRow = { charged_milli: r.charged_milli, jobs: r.jobs };
     for (const g of groups) {
-      // A day is always a string (the entry has a time); the others are null for a correction.
-      if (g === "day") row.day = r.day as string;
+      // A day and a pool are always strings (the entry has a time and names its pool); the others are
+      // null for a correction.
+      if (g === "day" || g === "pool") row[g] = r[g] as string;
       else row[g] = r[g] ?? null;
     }
     return row;

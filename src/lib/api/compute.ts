@@ -629,7 +629,7 @@ export async function getComputeMe(): Promise<ComputeMeResponse> {
   return request("/compute/me", {}, true, ComputeMeResponseSchema);
 }
 
-/** `GET /compute/me/usage`: the net charge by `group` (day, app, partition, source) over `from` to `to` (UTC days). */
+/** `GET /compute/me/usage`: the net charge by `group` (day, app, partition, source, pool) over `from` to `to` (UTC days). */
 export async function getComputeUsage(
   q: { from?: string; to?: string; group?: string[] } = {},
 ): Promise<ComputeUsageResponse> {
