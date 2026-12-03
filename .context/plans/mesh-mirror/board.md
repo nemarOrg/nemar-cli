@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 4 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,8 +60,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| P1 | [#2730 tri-state live lookups](cards/P1.md) | - | worker |  | claude-worker | review |  | 2750 |  | 2026-12-03T15:12 | 3h | r1 panel running (contract, verification) |
-| P2 | [#2732 schema, parser, store](cards/P2.md) | - | worker-hard |  |  | todo |  |  |  |  | 1d | dispatch |
+| P1 | [#2730 tri-state live lookups](cards/P1.md) | - | worker |  | claude-worker | review |  | 2750 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug, all fixed (ef0995b0); no r2 (not substantial) | 2026-12-03T15:12 | 3h | CI red: timings table (ours, sent back), live NLM test (fixed by dev merge 0b981b7d), workflow parity (infra, PR #2752) |
+| P2 | [#2732 schema, parser, store](cards/P2.md) | - | worker-hard |  | claude-worker | active |  |  |  | 2026-12-03T15:40 | 1d | impl-P2 running (Opus high) |
 | P3 | [#2733 sync step, admin, CLI](cards/P3.md) | - | worker-hard |  |  | todo | P2 |  |  |  | 1d | after P2; checkpoint re-read |
 | P4 | [#2734 validator mirror first](cards/P4.md) | - | worker |  |  | todo | P1,P2 |  |  |  | 5h | after P1, P2 |
 | P5 | [#2735 public lookup](cards/P5.md) | - | worker |  |  | todo | P4 |  |  |  | 5h | after P4 |
@@ -87,5 +87,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|
 | impl-P1 | implementer | claude-worker | Opus medium | P1 | 2026-12-03T15:12 | done |
 | pack-review | reviewer | claude-worker | Opus high | F1 | 2026-12-03T15:12 | done |
-| rev-P1-contract | reviewer | claude-worker | Opus medium | P1 | 2026-12-03T15:25 | running |
-| rev-P1-verification | reviewer | claude-worker | Opus medium | P1 | 2026-12-03T15:25 | running |
+| rev-P1-contract | reviewer | claude-worker | Opus medium | P1 | 2026-12-03T15:25 | done |
+| rev-P1-verification | reviewer | claude-worker | Opus medium | P1 | 2026-12-03T15:25 | done |
+| impl-P2 | implementer | claude-worker | Opus high | P2 | 2026-12-03T15:40 | running |
