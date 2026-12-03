@@ -1,0 +1,410 @@
+[
+  {
+    "title": "0.10.70",
+    "description": "G1a ci-foundation: guards every later epic relies on (migration-number guard, loopback-only and home-directory guards for the unit tier, fixture ids, the symlink-safe cleanup helper). Also carries the verify-and-close sweep: issues that look fixed or superseded are rechecked and closed; one that does not verify moves to its group's milestone.",
+    "issues": [
+      2128,
+      2724,
+      1349,
+      2622,
+      1057,
+      2424,
+      2679,
+      283,
+      448,
+      520,
+      627,
+      817,
+      921,
+      993,
+      998,
+      1058,
+      1068,
+      1249,
+      1280,
+      1322,
+      1371,
+      1396,
+      1483,
+      1491,
+      1494,
+      1513,
+      1515,
+      1516,
+      1518,
+      1543,
+      1656,
+      1679,
+      1750,
+      1751,
+      1752,
+      1764,
+      1977,
+      2125,
+      2221,
+      2651,
+      2677
+    ]
+  },
+  {
+    "title": "0.10.71",
+    "description": "G1b ci-foundation: a sharded nightly that alerts on cancel, test isolation (one stuck test no longer wedges the rest), injected clocks for timing tests, a second git-annex leg, live jobs ordered after the dev deploy, and no duplicate deploy gate.",
+    "issues": [
+      1438,
+      2434,
+      2332,
+      1885,
+      2377,
+      2207,
+      2431,
+      1798,
+      2688,
+      2420
+    ]
+  },
+  {
+    "title": "0.10.72",
+    "description": "G2a reliability-floor: a D1 access wrapper that retries a blocked read and answers 503 with Retry-After instead of a bare 500, the backup moved off the export path (ADR 0004 amendment), per-message queue failures in the error record, one stated per-invocation budget.",
+    "issues": [
+      1508,
+      2698,
+      2475,
+      2124,
+      1995,
+      2672,
+      2591
+    ]
+  },
+  {
+    "title": "0.10.73",
+    "description": "G3a data-plane: the data host tells absent from unavailable (404 against 503), the over-bound manifest answer links to a listing that works and the CLI walks it, exposed headers reach cross-origin readers, one fenced S3 endpoint read. Lands before the backend contract (#2738) pins these answers.",
+    "issues": [
+      1507,
+      1785,
+      1506,
+      2401,
+      1987,
+      583
+    ]
+  },
+  {
+    "title": "0.10.74",
+    "description": "G2b reliability-floor: a heartbeat ledger for every scheduled job, reported in the weekly report (late or cancelled counts as failed); coverage probe error kinds; credential expiry and the open-ticket digest as sections of that report.",
+    "issues": [
+      632,
+      2160,
+      1967
+    ]
+  },
+  {
+    "title": "0.10.75",
+    "description": "G8a zarr-truth (wave 1, no engine bump): a host error is never a verdict about a recording, typed failures are published on total failure, drifted sources are requeued, failure codes reach the API, every served store gets a verdict, the conversion host stops running unreviewed commits.",
+    "issues": [
+      1833,
+      1666,
+      1802,
+      1803,
+      1805,
+      1567,
+      1806,
+      2192,
+      2292,
+      1379,
+      1545,
+      1122
+    ]
+  },
+  {
+    "title": "0.10.76",
+    "description": "G1c ci-foundation: test debt from three release reviews, mutation claims proven or narrowed, then the dependency card on its own (zod advisory, zod 4).",
+    "issues": [
+      2666,
+      1056,
+      1533,
+      308,
+      2129,
+      1316
+    ]
+  },
+  {
+    "title": "0.10.77",
+    "description": "G4a deposit-path: an upload that says complete is complete (object size checked against its key, a failed git-annex branch push fails the step), credentials renew on push, upload credentials list only their own prefix, admin commands exit non-zero when not signed in, the update banner names a command that works across minor versions.",
+    "issues": [
+      1934,
+      2600,
+      941,
+      2141,
+      2219,
+      2212,
+      2669,
+      2607
+    ]
+  },
+  {
+    "title": "0.10.78",
+    "description": "G5a accounts-access: a collaborator grant is recorded when GitHub confirms it (with a reconcile sweep), legacy account holders can sign in again, the email-verified loop is closed, a deferred credential cleanup is recorded without a status the database refuses.",
+    "issues": [
+      2196,
+      2691,
+      1765,
+      833,
+      2315,
+      1267
+    ]
+  },
+  {
+    "title": "0.10.79",
+    "description": "G5b accounts-access: one module for SQL time and one migration that normalizes every expiry column, device sign-ins that do not pile up keys, the cookie half of the sign-in rate limit, keyed address hashes, owner attestation on invite.",
+    "issues": [
+      1286,
+      1359,
+      1329,
+      1354,
+      1733,
+      1016
+    ]
+  },
+  {
+    "title": "0.10.80",
+    "description": "G4b deposit-path: faster tracking of large and many-file uploads, the validator's 1,000-row limit, the unused upload-urls route, the HTTP half of --debug, docs search in the CLI, table rendering.",
+    "issues": [
+      1704,
+      1877,
+      2593,
+      2661,
+      1259,
+      1476,
+      1234
+    ]
+  },
+  {
+    "title": "0.10.81",
+    "description": "Provisional slot. G6a publication-flow: every check result names the commit it read (validator, identifier screen), title comparison normalizes source markup, a scanner fault is not a finding, approval-path leftovers.",
+    "issues": [
+      2592,
+      2692,
+      2595,
+      2474,
+      2569,
+      1773,
+      1766,
+      1580,
+      2202
+    ]
+  },
+  {
+    "title": "0.10.82",
+    "description": "Provisional slot. G7a repo-governance: dataset repositories stop holding an organization-wide credential, fleet commands cover the whole fleet, the review workflow is hardened, tests and CI for the dataset workflow repository.",
+    "issues": [
+      1155,
+      1873,
+      1839,
+      1763,
+      1884,
+      2493,
+      2115,
+      1075
+    ]
+  },
+  {
+    "title": "0.10.83",
+    "description": "Provisional slot, rides any release. G12a pipeline-quality: a pipeline run's state is true at every read (transient reads, nothing-to-process, refused dispatches), and contract copies are exported or pinned.",
+    "issues": [
+      2576,
+      2588,
+      2705,
+      2469,
+      2468,
+      2338,
+      2336,
+      2470,
+      2509,
+      2681,
+      2328,
+      2535,
+      2396,
+      2498,
+      2499,
+      2344,
+      2461,
+      2301
+    ]
+  },
+  {
+    "title": "0.10.84",
+    "description": "Provisional slot. G6b publication-flow: the identifier screen reads root documents, scrub verification reads decoded strings, naming policy and the evidence packet, the duplicate rule, the anonymous-deposit docs, and the publication-review epics closed.",
+    "issues": [
+      1736,
+      1630,
+      1675,
+      2183,
+      2182,
+      427,
+      1412,
+      1406,
+      1726,
+      1732
+    ]
+  },
+  {
+    "title": "0.10.85",
+    "description": "Provisional slot. G9a doi-catalog-license: the DOI boundary (only dataset suffixes are minted, a public listing of dataset DOIs, the delegation ADR), Zenodo retired from code and help text, a curator on every version DOI.",
+    "issues": [
+      2281,
+      2282,
+      2283,
+      350,
+      2568,
+      1261
+    ]
+  },
+  {
+    "title": "0.10.86",
+    "description": "Provisional slot. G11a ecosystem: the Neurobagel node is registered and stays healthy (three refused datasets, fifteen mismatched tables reported, a cold load that finishes, edge rules and an alert).",
+    "issues": [
+      1593,
+      1623,
+      1624,
+      1827,
+      1829
+    ]
+  },
+  {
+    "title": "0.10.87",
+    "description": "Provisional slot. G10a artifact-integrity: a dispatch ledger (every dispatch records the callback it expects; a sweep re-dispatches or reports), the central manifest workflow reads its bucket input, the canary authenticates, key vectors live in one file, the archive builder gets tests.",
+    "issues": [
+      626,
+      1136,
+      1138,
+      1451,
+      1453,
+      2658,
+      1045
+    ]
+  },
+  {
+    "title": "0.10.88",
+    "description": "Provisional slot. G7b repo-governance: the pull-request review is on in production as a required check, with its soak recorded and the two argue-first phases decided.",
+    "issues": [
+      1743,
+      1813,
+      1861,
+      1862
+    ]
+  },
+  {
+    "title": "0.10.89",
+    "description": "Provisional slot. G3b data-plane: no cron or admin path reads a whole manifest, access metrics say who asked, the long stalls are attributed, the cross-origin rule for the Zarr host is decided.",
+    "issues": [
+      1510,
+      1509,
+      1537,
+      1033,
+      1034,
+      1063,
+      1465
+    ]
+  },
+  {
+    "title": "0.10.90",
+    "description": "Provisional slot. G10b artifact-integrity: archive entries are checked against their declared size, availability reports are rebuilt when files change, the bucket policy matches the catalog, a stopped re-pull resumes and its lock retries in smaller batches.",
+    "issues": [
+      1040,
+      1044,
+      2138,
+      1524,
+      2110,
+      1994
+    ]
+  },
+  {
+    "title": "0.10.91",
+    "description": "Provisional slot. G9b doi-catalog-license: catalog fields that mean what they say (sortable versions, counts per modality, whole-tree subject counts, no null status), metadata.json conformance, one visibility predicate for list, facets and search, search filter semantics.",
+    "issues": [
+      1163,
+      949,
+      867,
+      1786,
+      2133,
+      1247,
+      1576,
+      2203,
+      1032,
+      1436,
+      2132,
+      1569
+    ]
+  },
+  {
+    "title": "0.10.92",
+    "description": "Provisional slot, rides any release. G12b pipeline-quality: the quality-axes epic rebuilt on current dev and finished (signal axis, per-recording index, annotation axis), with the private and admin quality mounts.",
+    "issues": [
+      2524,
+      2527,
+      2528,
+      2529,
+      2530,
+      2546,
+      2220,
+      2384,
+      2415,
+      2403,
+      2334,
+      2333
+    ]
+  },
+  {
+    "title": "0.10.93",
+    "description": "Provisional slot. G9c doi-catalog-license: one SPDX-based license module for the CLI, the backend and the website, and the copies register.",
+    "issues": [
+      1222,
+      300,
+      1161
+    ]
+  },
+  {
+    "title": "0.10.94",
+    "description": "Provisional slot. G11b ecosystem: a public recordings read for outside clients, with its contract, and the published contract package.",
+    "issues": [
+      1886,
+      1888,
+      1889,
+      1456,
+      937,
+      2195
+    ]
+  },
+  {
+    "title": "0.10.95",
+    "description": "Provisional slot. G8b zarr-truth (wave 2): one engine bump for every change to stored bytes or store-embedded metadata, then one reconversion of the catalog.",
+    "issues": [
+      1626,
+      2343,
+      2407,
+      2544,
+      1214,
+      944,
+      1544,
+      1240,
+      1568,
+      1804,
+      1800
+    ]
+  },
+  {
+    "title": "0.11.0",
+    "description": "One nemar CLI and one sign-in over several backends: backend contract, resolver, audience-bound tokens, Zarr on authenticated hosts, upload, groups, compute on non-public inputs, authenticated MCP.",
+    "issues": [
+      2737,
+      2738,
+      2739,
+      2740,
+      2741,
+      2742,
+      2743,
+      2744,
+      2745,
+      2746
+    ]
+  }
+]
