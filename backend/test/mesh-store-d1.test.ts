@@ -191,7 +191,9 @@ describe("loading a generation", () => {
     expect(await count(db, "SELECT COUNT(DISTINCT rowid) AS n FROM mesh_label_fts")).toBe(
       DESCRIPTORS,
     );
-    // The cursor never moves backwards, whichever writer finished last.
+    expect((await releaseRow(db, g))?.cursor).toBe(DESCRIPTORS);
+    // A late retry of the first batch does not move the cursor backwards.
+    await writeMeshDescriptorBatch(db, g, batches[0].records, batches[0].cursorAfter, NOW);
     expect((await releaseRow(db, g))?.cursor).toBe(DESCRIPTORS);
   });
 
