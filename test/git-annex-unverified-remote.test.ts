@@ -9,10 +9,10 @@
  * the source's remotes for a user's clone and none for a pipeline's (`autoenable: false`).
  *
  * Real throughout: real git and git-annex, bare repositories standing in for GitHub, `directory`
- * and `rsync` special remotes on local paths, and for the S3 marker the local S3 stand-in reached by
- * the real `aws` CLI with dummy credentials (never a real bucket). The gate's tests are skipped,
- * with the reason printed, on a git-annex without the gate (CI's 10.20251029); the clone test runs
- * on both.
+ * and `rsync` special remotes on local paths, and for the S3 marker the local S3 stand-in, which
+ * the CLI reads natively with requests signed with dummy credentials (no `aws` CLI, PR #2697; never
+ * a real bucket). The gate's tests are skipped, with the reason printed, on a git-annex without
+ * the gate (CI's 10.20251029); the clone test runs on both.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -46,7 +46,6 @@ const GATED = Bun.spawnSync(["git", "annex", "verifyremote", "--help"], {
 }).success;
 const GATE_REASON = "needs git-annex 10.20261113 or later (the unverified-remote gate)";
 if (!GATED) console.log(`[git-annex-unverified-remote] gate tests skipped: ${GATE_REASON}`);
-const awsInstalled = which("aws") !== null;
 
 const DIRECTORY: ExpectedRemotes = {
   "nemar-s3": { fields: { type: "directory", encryption: "none" } },
@@ -468,7 +467,7 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
     expect(await verifiedState(clone, "s3-PUBLIC")).toBe("manual");
   }, 60_000);
 
-  describe.skipIf(!awsInstalled)("an S3 remote's bucket marker", () => {
+  describe("an S3 remote's bucket marker", () => {
     let standin: S3Standin;
     let awsEnv: Record<string, string>;
 
