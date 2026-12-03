@@ -121,3 +121,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T16:17-08:00 | INCIDENT E8: the worker spawned three Sonnet sub-agents of its own (each in a temporary worktree, since removed); counted against Agents today. Briefs say one worker; future briefs forbid sub-agents. E8 -> PR #2665; filed #2666. |
 | 2026-12-02T16:18-08:00 | Merged #2642 #2649 #2646 #2648 #2653 #2654; closed #1052 #1441 #1220 #1473 #1838 #631; #1436 #627 commented. #2655 merging. |
 | 2026-12-02T16:19-08:00 | Merged #2655 (df0ec9fd); closed #1754 #1918. D9b advisor fixes at 840486b3. Dispatched D6, D12, D14, E10, F5b. |
+| 2026-12-02T16:20-08:00 | B13 CI break cause: Ubuntu 26.04 caches git-annex_..._amd64v3.deb while dpkg says amd64. D18 boundary test fixed at 838c9d54. |
