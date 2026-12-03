@@ -659,6 +659,10 @@ describe("rules, field by field", () => {
       "sub-07",
       "S07",
       "Color01_sess01",
+      // The shared redaction markers (S1).
+      "removed",
+      "Redacted",
+      "deleted",
       "x",
       "Q",
       "--",

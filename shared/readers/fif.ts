@@ -62,6 +62,7 @@ import type {
 import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { foldFindings } from "./mat-generic";
+import { REDACTION_MARKERS } from "./person-fields";
 import { type SubjectIdReading, bidsSubjectLabel, readSubjectId } from "./snirf";
 import { capText, contactIn } from "./text-header";
 
@@ -834,6 +835,8 @@ export function hasMneAnonymizeMarks(
  * (card R1's false-positive run), or MNE-Python's own placeholder. Compared whole, ignoring case.
  */
 export const FIF_NAME_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  // The shared redaction markers (`removed`, `redacted`, ...), never a name in any reader.
+  ...REDACTION_MARKERS,
   MNE_ANONYMIZED,
   "anonymous",
   "anon",
