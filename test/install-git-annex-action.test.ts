@@ -187,14 +187,14 @@ function tamper(content: string): string {
  * dpkg got `-i` and exactly `expected`, each a copy in a fresh directory under RUNNER_TEMP (never a
  * file in the cache directory) holding the genuine bytes.
  */
-function expectInstalledCopies(r: Run, expected: string[]) {
+function expectInstalledCopies(r: Run, expected: string[], contents = GENUINE) {
   expect(r.dpkg[0]).toBe("-i");
   const paths = r.dpkg.slice(1);
   expect(paths.map((p) => p.split("/").pop()).sort()).toEqual([...expected].sort());
   for (const p of paths) {
     expect(p.startsWith(`${r.tmp}/`)).toBe(true);
     expect(p.startsWith(r.cacheDir)).toBe(false);
-    expect(readFileSync(p, "utf8")).toBe(GENUINE[p.split("/").pop() ?? ""] ?? "missing");
+    expect(readFileSync(p, "utf8")).toBe(contents[p.split("/").pop() ?? ""] ?? "missing");
   }
 }
 
@@ -288,14 +288,51 @@ describe("install-git-annex verifies cached packages before dpkg -i", () => {
     );
   });
 
-  test("a foreign-architecture package fails the step, even with its own valid checksum", () => {
+  test("a foreign-architecture package is never installed, even with its own valid checksum", () => {
     const arm = GIT_ANNEX.replace("_amd64", "_arm64");
     const files = {
       [arm]: ARM64_BUILD,
       [GCRYPT]: GENUINE[GCRYPT] ?? "",
       [NOCACHE]: GENUINE[NOCACHE] ?? "",
     };
-    expectRefused(runInstall(files, genuineIndex()), arm);
+    const r = runInstall(files, genuineIndex());
+    expectMirrorInstall(r);
+    expect(r.output).toContain(arm);
+  });
+
+  // The shape CI restored on Ubuntu 26.04 (run 46997525368): an amd64v3 variant build, while
+  // dpkg --print-architecture says amd64. apt may list it under either architecture name.
+  const VARIANT = "git-annex_10.20251029-1ubuntu1_amd64v3.deb";
+  const VARIANT_FILES = {
+    [VARIANT]: "git-annex amd64v3 package bytes\n",
+    [GCRYPT]: GENUINE[GCRYPT] ?? "",
+    [NOCACHE]: GENUINE[NOCACHE] ?? "",
+  };
+  const variantIndex = (listedAs: string): Ref[] => [
+    ...genuineIndex(),
+    { ...ref(VARIANT, VARIANT_FILES[VARIANT]), arch: listedAs },
+  ];
+
+  for (const listedAs of ["amd64", "amd64v3"]) {
+    test(`an amd64v3 variant build listed as ${listedAs} is verified and installed`, () => {
+      const r = runInstall(VARIANT_FILES, variantIndex(listedAs));
+      expect(r.exitCode).toBe(0);
+      expectInstalledCopies(r, [GCRYPT, VARIANT, NOCACHE], VARIANT_FILES);
+      expect(r.aptGet).toEqual([]);
+    });
+  }
+
+  test("a tampered amd64v3 variant build fails the step", () => {
+    const files = { ...VARIANT_FILES, [VARIANT]: tamper(VARIANT_FILES[VARIANT]) };
+    expectRefused(runInstall(files, variantIndex("amd64")), VARIANT);
+  });
+
+  test("a variant build matches only records for this machine's architecture", () => {
+    const r = runInstall(VARIANT_FILES, [
+      ...genuineIndex(),
+      { ...ref(VARIANT, VARIANT_FILES[VARIANT]), arch: "arm64" },
+    ]);
+    expectMirrorInstall(r);
   });
 
   test("another architecture's build renamed to this one does not match", () => {

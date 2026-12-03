@@ -20,15 +20,15 @@ runs:
         key: git-annex-debs-${{ runner.arch }}-${{ steps.ubuntu.outputs.release }}-v1
 
     # A cached package is installed as root in jobs that later hold credentials, and is trusted
-    # only because the cache is (#2632). Each restored .deb must be a regular file (no symlink),
-    # name a package this action installs, once, for this machine's architecture or `all`; it is
-    # copied into a fresh directory, and the copy must match a SHA256 that apt's signed package
-    # lists, already on the runner image, give for that name, version and architecture. Only the
-    # copies reach dpkg, so nothing changes between the hash and the install. That costs one copy,
-    # one sha256sum and one apt-cache call per package and no network. Anything else fails the
-    # step. A version the lists do not hold (they are older or newer than the cached files) is never
-    # installed either: the cache is set aside and apt installs from the mirror, checking what it
-    # downloads. Bump the -v suffix of the key above if that warning repeats.
+    # only because the cache is (#2632). Each restored .deb must be a regular file (no symlink) and
+    # name a package this action installs, once; it is copied into a fresh directory, and the copy
+    # must match a SHA256 that apt's signed package lists, already on the runner image, give for
+    # that name, version and architecture. Only the copies reach dpkg, so nothing changes between
+    # the hash and the install. That costs one copy, one sha256sum and one apt-cache call per
+    # package and no network. A mismatch or any other package fails the step. A package for
+    # another architecture, or a version the lists do not hold (they are older or newer than the
+    # cached files), is never installed either: the cache is set aside and apt installs from the
+    # mirror, checking what it downloads. Bump the -v suffix of the key above if that repeats.
     - name: Install git-annex
       shell: bash
       run: |
@@ -64,12 +64,19 @@ runs:
                 ;;
             esac
             seen="$seen$name "
-            if [ "$arch" != "$native" ] && [ "$arch" != all ]; then
-              echo "::error::cached $file is not for this machine's architecture ($native); refusing every cached package"
-              exit 1
-            fi
-            # SHA256 of every record apt lists for this name and version on this architecture.
-            reference="$(apt-cache show "$name=$version" 2> /dev/null | awk -v arch="$arch" '
+            # Ubuntu names an architecture-variant build after the variant (amd64v3 on 26.04
+            # runners) while dpkg still reports the base architecture (amd64).
+            case "$arch" in
+              "$native" | all | "$native"v[0-9]*) ;;
+              *)
+                echo "::warning::cached $file is not for this machine's architecture ($native); it will not be installed"
+                unverified="$unverified $file"
+                continue
+                ;;
+            esac
+            # SHA256 of every record apt lists for this name and version on this architecture
+            # (for a variant build, records under the variant or the base architecture).
+            reference="$(apt-cache show "$name=$version" 2> /dev/null | awk -v arch="$arch" -v native="$native" '
               BEGIN { RS = ""; FS = "\n" }
               {
                 a = ""; s = ""
@@ -77,7 +84,8 @@ runs:
                   if ($i ~ /^Architecture: /) a = substr($i, 15)
                   if ($i ~ /^SHA256: /) s = substr($i, 9)
                 }
-                if (a == arch && s != "") print s
+                variant = arch ~ ("^" native "v[0-9]+$")
+                if (s != "" && (a == arch || (variant && a == native))) print s
               }' || true)"
             if [ -z "$reference" ]; then
               unverified="$unverified $file"
