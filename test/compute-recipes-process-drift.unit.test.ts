@@ -9,8 +9,8 @@
  *
  * The checkout is named in `NEMAR_PROCESS_DIR`. Without it the comparison SKIPS VISIBLY on a developer
  * machine; `NEMAR_REQUIRE_PROCESS_RECIPES=1` (set by the CI workflow, which checks out nemar-process `dev`,
- * or while epic #2324's recipes are ahead of it a pinned commit of nemar-process's epic branch, with these
- * files in its sparse list) makes a missing checkout or file FAIL, so a broken checkout cannot quietly
+ * or a pinned nemar-process commit while the two repositories' recipes are mid-release out of step, with
+ * these files in its sparse list) makes a missing checkout or file FAIL, so a broken checkout cannot quietly
  * disable the comparison.
  *
  * The same checkout holds each recipe's `STEP_ORDER`, `PRE_CHECKS` and `CHECKPOINTS`, which the registry's
@@ -21,8 +21,8 @@
  *
  * A recipe's quality plugins (ADR 0134 decisions 6 and 7) are steps of the map too, all at `quality` (ADR 0137
  * removed the `figures` checkpoint), declared in nemar-process as `PLUGINS = (("name", "version"), ...)` beside
- * `STEP_ORDER`, which does not list them. Until a `steps.py` declares `PLUGINS` (nemar-process `dev` and its epic branch before phase 5
- * P4), its `CHECKPOINTS` may hold all of the registry's plugin steps (nemar-process #78 lists `quality`) or
+ * `STEP_ORDER`, which does not list them. Until a `steps.py` declares `PLUGINS` (nemar-process
+ * commits from before it added them), its `CHECKPOINTS` may hold all of the registry's plugin steps (nemar-process #78 lists `quality`) or
  * none, the comparison then leaving them out, and a checkpoint left empty by that; once it declares them, its
  * plugin names, in order, must be the map's plugin steps and its `CHECKPOINTS` the whole map.
  *

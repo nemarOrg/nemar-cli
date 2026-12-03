@@ -135,6 +135,8 @@ Update the CLI on each host that imports, prepares exemplars, uploads or pushes,
   On a fork pull request the jobs that need secrets print a notice and succeed; `mirror-fork-pr.yml` (dispatched by hand) copies a reviewed fork head to `contrib/pr-N-SHA12` and opens "Mirror of #N", the step #2630 and #2645 were made by hand.
   `passwordless-auth.yml` runs the live passwordless suite on dev after a successful deploy whose push touched the email paths, with fresh addresses for the profile tests; it no longer runs on release pull requests.
   The install-git-annex action installs a cached package only after its SHA256 matches apt's signed package lists.
+- **Continuous integration: the test workflow checks out nemar-process at `a1c49189` (its `dev` before the floor-then-ica epic), not `dev` (refs #2584, nemarOrg/nemar-process#148).**
+  That epic's recipes (`1.0.0-b3`, eegprep `172b4d48`, one `line_noise` step) are ahead of this registry, so the recipe drift test would fail against `dev` once it merges there; the checkout returns to `ref: dev` with the b3 registry (#2586) at the image release.
 
 ### Fixed
 
@@ -155,9 +157,13 @@ Update the CLI on each host that imports, prepares exemplars, uploads or pushes,
 - **Pushes and uploads work on git-annex 10.20261113 and later, which refuses every push while a special remote another repository set up is unverified (#2686, fixes #2675).**
   Before a push, an upload's remote setup or a copy, NEMAR vouches (`git annex verifyremote`) for an unverified `nemar-s3`, or an `on` dataset's `s3-PUBLIC`, only when every git-annex branch in the clone names one uuid for it, that uuid is the enabled one, and its recorded fields are the expected bucket and prefix plus a closed list of variants measured across the fleet.
   Anything else is refused by name, with the difference and the way forward (`git remote remove <name>`, or `git annex verifyremote <name>` if you trust it), and nothing is pushed.
-  A copy with NEMAR credentials also checks the bucket's `annex-uuid` marker, which needs the `aws` CLI.
+  A copy with NEMAR credentials also checks the bucket's `annex-uuid` marker, which the CLI reads itself with signed requests, so no command needs the `aws` CLI for it (#2697).
   `nemar download` and `dataset get` vouch for the remotes that match and never refuse, and import and exemplar clones no longer autoenable the source's remotes.
   On git-annex without the gate (CI's 10.20251029) nothing changes.
+- **Push, upload finalize, update, release, sandbox, normalize, fleet and the admin revert pass the unverified-remote gate too (#2694, closes #2675).**
+  With upload credentials, `dataset push` and `dataset update` vouch for `nemar-s3` as the backend's S3 configuration names it, so a staging dataset on `nemar-dev` is accepted, and an upload hands the same expectation to its metadata push; a sandbox push expects the remote it configured.
+  `dataset release`, `admin rework revert`, normalize and the fleet's working clones no longer autoenable the source's remotes, and normalize vouches only for the `nemar-s3` it configured.
+  A staging dataset pushed without credentials or with `--no-s3` keeps a named refusal by design: without credentials there is no backend S3 configuration to vouch from.
 - **Dataset names are trimmed, at every write and in the stored rows (#2612, fixes #1479; migration 0172).**
   A leading space sorted `on004256` ahead of every title in `GET /datasets?sort=name`; the upload, import and exemplar schemas and the enrichment writer trim the name (a whitespace-only name is refused as missing), and migration 0172 trims the stored rows.
 - **S3 keys containing `#` or `?` are refused (#2609, fixes #1530).**

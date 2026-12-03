@@ -6,6 +6,7 @@
  */
 
 import { join } from "node:path";
+import { AwsClient } from "aws4fetch";
 import { runCommand } from "./run-command.js";
 
 /**
@@ -729,80 +730,168 @@ async function branchNemarS3Uuids(
   return { uuids: uuidsNamedInRemoteLog(shown.stdout, remoteName) };
 }
 
-/** Run one command, an exception (no `aws` on PATH, say) answered as a failure. */
-async function runOrFail(
-  cmd: string[],
-  options: { env?: Record<string, string>; unsetEnv?: string[] },
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+/** How long each of the marker's two requests may take, unless a caller (a test) says less. */
+const MARKER_TIMEOUT_MS = 30_000;
+/** The listing asks for one key (`max-keys=1`); its answer is a few hundred bytes. */
+const MARKER_LIST_MAX_BYTES = 64 * 1024;
+/** The marker holds one uuid (36 characters and a newline). */
+const MARKER_MAX_BYTES = 1024;
+
+/**
+ * The credentials the marker is read with: `env`'s when it names an access key (every caller's
+ * case: NEMAR's upload credentials, or the environment's, through `awsCredentialEnv`), otherwise
+ * this process's environment, as the aws CLI this replaced would have inherited them. Nothing else
+ * is read (no profile, no instance metadata); without a key and a secret there is no answer.
+ */
+function markerCredentials(
+  env: Record<string, string> | undefined,
+): { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | null {
+  const source: Record<string, string | undefined> = env?.AWS_ACCESS_KEY_ID ? env : process.env;
+  const accessKeyId = source.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = source.AWS_SECRET_ACCESS_KEY;
+  if (!accessKeyId || !secretAccessKey) return null;
+  const sessionToken = source.AWS_SESSION_TOKEN || undefined;
+  return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+}
+
+/**
+ * Where the annex-uuid marker of `prefix` in `bucket` is read: its key, the listing that tells
+ * whether it is there, and the object itself. The bucket is the test stand-in path-style when
+ * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
+ * (`<bucket>.s3.<region>.amazonaws.com`, where the aws CLI sent these requests), or path-style for
+ * a name with a dot, which a virtual host's certificate does not cover. The listing asks for one
+ * key: a key sorts before every longer key it is a prefix of, so when the marker exists it is the
+ * first key listed under its own name. Pure, exported for its unit test.
+ */
+export function bucketMarkerUrls(args: {
+  bucket: string;
+  prefix: string;
+  region: string;
+  testEndpoint?: string;
+}): { key: string; list: string; object: string } {
+  const { bucket, region, testEndpoint } = args;
+  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  const bucketUrl = testEndpoint
+    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
+    : bucket.includes(".")
+      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
+      : `https://${bucket}.s3.${region}.amazonaws.com`;
+  const query = new URLSearchParams({ "list-type": "2", prefix: key, "max-keys": "1" });
+  return {
+    key,
+    list: `${bucketUrl}/?${query.toString()}`,
+    object: `${bucketUrl}/${key.split("/").map(encodeURIComponent).join("/")}`,
+  };
+}
+
+/** XML text as S3 escapes it, back to the characters. */
+function xmlText(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/**
+ * One signed GET, its body read up to `maxBytes`: the text of a 2xx answer, or why there is none
+ * (no answer within `timeoutMs`, a network failure, a redirect, a status other than 2xx with S3's
+ * error code when it sent one, or a body over the cap). A redirect is never followed, so the signed
+ * headers go to no other host; it is answered at once, naming its status and, when S3 says so, the
+ * bucket's region. Never retried and never throws.
+ */
+async function signedGet(
+  client: AwsClient,
+  url: string,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<{ status: number; body: string } | { error: string }> {
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    return await runCommand(cmd, options);
+    const res = await fetch(await client.sign(url, { method: "GET", signal, redirect: "manual" }));
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      await res.body?.cancel();
+      const region = res.headers.get("x-amz-bucket-region");
+      return {
+        error: `HTTP ${res.status}, a redirect, not followed${region ? ` (the bucket is in ${region})` : ""}`,
+      };
+    }
+    const reader = res.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let over = false;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        over = true;
+        await reader.cancel();
+        break;
+      }
+      chunks.push(value);
+    }
+    const body = new TextDecoder().decode(Buffer.concat(chunks));
+    if (!res.ok) {
+      const code = /<Code>([^<]{1,100})<\/Code>/.exec(body)?.[1];
+      return { error: `HTTP ${res.status}${code ? ` ${code}` : ""}` };
+    }
+    if (over) return { error: `the answer is larger than ${maxBytes} bytes` };
+    return { status: res.status, body };
   } catch (err) {
-    return { stdout: "", stderr: err instanceof Error ? err.message : String(err), exitCode: -1 };
+    if (signal.aborted) return { error: `no answer within ${timeoutMs} ms` };
+    return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
 /**
  * The annex-uuid git-annex keeps at an S3 prefix: the uuid of the special remote that bucket prefix
  * belongs to, null when there is none, or why it could not be told. Listed first and read second,
- * so an absent marker is told apart from one this run cannot read. `env` is added to the aws CLI's
- * environment: the credentials, and for a test the stand-in's endpoint.
+ * so an absent marker is told apart from one this run cannot read: a GET alone would answer a
+ * missing key 404 only to credentials that may also list the bucket, and 403 otherwise, and the
+ * listing is what the aws CLI version of this read relied on.
+ *
+ * The CLI makes both requests itself, signed with Signature Version 4 (`aws4fetch`), so no `aws`
+ * CLI is needed (owner, 2026-12-03). `env` carries the credentials (see `markerCredentials`) and,
+ * for a test, `NEMAR_TEST_S3_ENDPOINT`. Each request is bounded by `timeoutMs` (default 30
+ * seconds) and a body cap, and is never retried or redirected.
  */
 export async function readBucketAnnexUuid(args: {
   bucket: string;
   prefix: string;
   region: string;
   env?: Record<string, string>;
+  /** Per request; a test shortens it. */
+  timeoutMs?: number;
 }): Promise<{ uuid: string | null } | { error: string }> {
-  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
   // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
   // named in NEMAR_TEST_S3_ENDPOINT (#2675).
   const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
-  const endpointArgs = testEndpoint ? ["--endpoint-url", testEndpoint] : [];
-  const awsOptions = {
-    env: args.env,
-    unsetEnv: ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"],
-  };
+  const urls = bucketMarkerUrls({ ...args, testEndpoint });
+  const key = urls.key;
   const uuidObject = `s3://${args.bucket}/${key}`;
-  const listed = await runOrFail(
-    [
-      "aws",
-      "s3api",
-      "list-objects-v2",
-      "--bucket",
-      args.bucket,
-      "--prefix",
-      key,
-      "--region",
-      args.region,
-      "--output",
-      "json",
-      ...endpointArgs,
-    ],
-    awsOptions,
+  const credentials = markerCredentials(args.env);
+  if (!credentials) {
+    return { error: `listing ${uuidObject} failed: no AWS credentials to sign with` };
+  }
+  const client = new AwsClient({ ...credentials, region: args.region, service: "s3" });
+  const timeoutMs = args.timeoutMs ?? MARKER_TIMEOUT_MS;
+
+  const listed = await signedGet(client, urls.list, MARKER_LIST_MAX_BYTES, timeoutMs);
+  if ("error" in listed) return { error: `listing ${uuidObject} failed: ${listed.error}` };
+  if (!listed.body.includes("<ListBucketResult")) {
+    return { error: `listing ${uuidObject} was unreadable: the answer is not a bucket listing` };
+  }
+  const keys = [...listed.body.matchAll(/<Contents>[\s\S]*?<Key>([\s\S]*?)<\/Key>/g)].map((m) =>
+    xmlText(m[1] as string),
   );
-  if (listed.exitCode !== 0) {
-    return { error: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
-  }
-  let present = false;
-  try {
-    const parsed = listed.stdout.trim()
-      ? (JSON.parse(listed.stdout) as { Contents?: Array<{ Key?: string }> })
-      : {};
-    present = (parsed.Contents ?? []).some((o) => o.Key === key);
-  } catch (err) {
-    return {
-      error: `listing ${uuidObject} was unreadable: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-  if (!present) return { uuid: null };
-  const got = await runOrFail(
-    ["aws", "s3", "cp", uuidObject, "-", "--region", args.region, ...endpointArgs],
-    awsOptions,
-  );
-  const uuid = got.stdout.trim();
-  if (got.exitCode !== 0 || uuid === "") {
-    return { error: `reading ${uuidObject} failed: ${got.stderr.trim()}` };
-  }
+  if (!keys.includes(key)) return { uuid: null };
+
+  const got = await signedGet(client, urls.object, MARKER_MAX_BYTES, timeoutMs);
+  if ("error" in got) return { error: `reading ${uuidObject} failed: ${got.error}` };
+  const uuid = got.body.trim();
+  if (uuid === "") return { error: `reading ${uuidObject} failed: the marker is empty` };
   return { uuid };
 }
 
@@ -815,8 +904,8 @@ export async function readBucketAnnexUuid(args: {
  * exists and does not -- the answer is `unchecked`, never clear or conflict, and prepare proceeds
  * as it did before the preflight existed.
  *
- * `env` is added to the aws CLI's environment: the credentials, and for a test the stand-in's
- * endpoint.
+ * `env` carries the credentials the marker is read with, and for a test the stand-in's endpoint
+ * (`readBucketAnnexUuid`).
  */
 export async function preflightBucketAnnexUuid(
   datasetPath: string,

@@ -29,7 +29,8 @@ describe("planReadmeBadgeCommit", () => {
     // Silent-failure guard: a previous publish (re-registered DOI or
     // provider migration) could have left a stale badge. The helper must
     // detect the mismatch and rewrite, not silently skip.
-    const stale = `[![DOI](https://img.shields.io/badge/DOI-10.5072%2FFK2.OLD-blue)](https://doi.org/10.5072/FK2.OLD)\n\n# My Dataset\n`;
+    const stale =
+      "[![DOI](https://img.shields.io/badge/DOI-10.5072%2FFK2.OLD-blue)](https://doi.org/10.5072/FK2.OLD)\n\n# My Dataset\n";
     const plan = planReadmeBadgeCommit({
       readmeContent: stale,
       doiBadge: BADGE,
@@ -86,7 +87,8 @@ describe("planReadmeBadgeCommit", () => {
 
   test("rewrites when an unrelated badge shape is present but no DOI match", () => {
     // Zenodo-shaped badge with a different concept DOI ID.
-    const stale = `[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.1234567.svg)](https://doi.org/10.5281/zenodo.1234567)\n# X\n`;
+    const stale =
+      "[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.1234567.svg)](https://doi.org/10.5281/zenodo.1234567)\n# X\n";
     const plan = planReadmeBadgeCommit({
       readmeContent: stale,
       doiBadge: BADGE,

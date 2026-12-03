@@ -86,6 +86,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "annexRemoteExists",
     "annexUuidPreflightAction",
     "awsCredentialEnv",
+    "bucketMarkerUrls",
     "buildS3RemoteArgs",
     "clearAnnexCredentials",
     "configureS3Remote",
@@ -324,6 +325,8 @@ const INTERNAL_WIRING = [
   "expectedNemarS3Remote",
   "expectedOpenNeuroPublicRemote",
   "readBucketAnnexUuid",
+  // The marker read's key and URLs (PR #2697), pure and exported for its unit test.
+  "bucketMarkerUrls",
 ];
 
 /**

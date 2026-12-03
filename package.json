@@ -1,7 +1,7 @@
 {
   "name": "nemar-cli",
   "packageManager": "bun@1.4.3",
-  "version": "0.10.68-dev64",
+  "version": "0.10.69-dev2",
   "description": "CLI for NEMAR (Neuroelectromagnetic Data Archive and Tools Resource) dataset management",
   "type": "module",
   "main": "dist/index.js",
@@ -13,13 +13,13 @@
     "dev": "bun run src/index.ts",
     "build": "bun build src/index.ts src/git-annex-remote-nemar.ts --outdir dist --target bun --minify && sed '1s|#!/usr/bin/env node|#!/usr/bin/env bun|' dist/index.js > dist/index.js.tmp && mv dist/index.js.tmp dist/index.js && chmod +x dist/index.js",
     "test": "bun test",
-    "lint": "biome check src/",
+    "lint": "biome check src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
     "lint:scrub": "biome check scripts/scrub shared/identifier-scrub.ts test/scrub",
     "test:scrub": "bun test --preload ./test/scrub/helpers/temp-dirs-preload.ts --path-ignore-patterns='__run_every_scrub_suite__' test/scrub test/identifier-scan.test.ts test/identifier-scrub.test.ts test/identifier-dates.test.ts test/identifier-fleet.test.ts",
     "migrations:d1-check": "bun run scripts/d1-migration-check.ts",
     "zarr:geometry-check": "bun run backend/scripts/zarr-geometry-conformance.ts",
-    "lint:fix": "biome check --fix src/",
-    "format": "biome format --write src/",
+    "lint:fix": "biome check --fix src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
+    "format": "biome format --write src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
     "typecheck": "tsc --noEmit && tsc --noEmit -p backend",
     "generate-openapi": "bun run scripts/generate-openapi.ts",
     "prepublishOnly": "bun run build",
@@ -59,6 +59,7 @@
     "LICENSE"
   ],
   "dependencies": {
+    "aws4fetch": "^1.0.20",
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
     "conf": "^13.0.1",
