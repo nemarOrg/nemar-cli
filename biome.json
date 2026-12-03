@@ -53,6 +53,18 @@
       "VectorizeIndex"
     ]
   },
+  "overrides": [
+    {
+      "include": ["test/**", "backend/test/**"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noDelete": "off"
+          }
+        }
+      }
+    }
+  ],
   "files": {
     "ignore": ["node_modules", "dist", "*.json", "*.jsonld", "test/neurobagel/**"]
   }

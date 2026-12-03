@@ -763,27 +763,17 @@ jobs:
       - name: Type check
         run: bun run tsc --noEmit
 
+      # `bun run lint` is the full `biome check` of src/, backend/src/, backend/test/, shared/,
+      # scripts/ci/ and test/ (#1890, #936); it used to read only src/. The test dirs are
+      # NOT type-checked (`tsconfig.json` includes only `src` and `shared`: 82 root test
+      # files import backend sources, and `bun-types` and `@cloudflare/workers-types`
+      # disagree about globals like `Request`, `fetch` and `caches`), so Biome's
+      # `noUndeclaredVariables` is what catches a test that would die at module scope
+      # (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five live suites).
+      # biome.json turns `noDelete` off in the test dirs only: they delete env keys and
+      # globals on purpose, and assigning `undefined` instead stores the string "undefined".
       - name: Lint
         run: bun run lint
-
-      # `test/` and `backend/test/` are NOT type-checked -- `tsconfig.json` includes
-      # only `src` and `shared`, and widening it is a real project rather than a flag:
-      # 82 root test files import backend sources, so the test tier needs BOTH
-      # `bun-types` and `@cloudflare/workers-types`, and those two disagree about
-      # globals like `Request`, `fetch` and `caches` (582 errors when combined).
-      #
-      # This is the cheap half of that, and it is the half that actually bit: five live
-      # suites once died at module scope with `ReferenceError: LIVE_TARGET_BLOCKED is
-      # not defined`, because a script's "already imported?" check was satisfied by a
-      # comment it had just inserted. Biome needs no type information to see an
-      # identifier that is never declared, and it names the file and the line.
-      #
-      # `--only` rather than a full `biome check` on the test dirs: those carry
-      # pre-existing style findings (non-null assertions, `delete`, string concat) that
-      # would fail the job for reasons unrelated to this guard, and fixing them is a
-      # separate change from installing the guard.
-      - name: Lint tests for undeclared identifiers
-        run: bunx biome lint --only=correctness/noUndeclaredVariables test/ backend/test/
 
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.

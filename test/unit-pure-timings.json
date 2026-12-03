@@ -894,6 +894,7 @@
     "test/license-permission.unit.test.ts": 34,
     "test/license-provenance.test.ts": 37,
     "test/license-tier.test.ts": 34,
+    "test/lint-coverage.unit.test.ts": 59,
     "test/llm-enrich-ref-validation.test.ts": 11,
     "test/llm-guards.test.ts": 7,
     "test/loopback-serve.unit.test.ts": 5,
