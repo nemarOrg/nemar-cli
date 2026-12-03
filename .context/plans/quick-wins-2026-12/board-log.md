@@ -140,3 +140,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T17:52-08:00 | Merged #2673 (f7976f33, closes #2065) and #2674 (92ec0c0d, closes #955). |
 | 2026-12-02T18:00-08:00 | Merged #2680 (95e9304f); #2098 commented (F7b remains). Hotfix #2652 CI: one re-pull live test failed (unrelated to the change); failed job rerun. |
 | 2026-12-02T18:16-08:00 | OWNER: the loop opens the website PR into staging for orcid_signed_in (copy key, matrix row, drift test). F7b -> #2685 at c8caa834; advisor running. |
+| 2026-12-02T18:23-08:00 | OWNER 2026-12-02: best user experience: user clones keep s3-PUBLIC autoenabled; NEMAR vouches for it only when its recorded config matches (reverses the earlier (b)). New high-priority card E12 for push/upload/sandbox/normalize/fleet expectations (owner). |
