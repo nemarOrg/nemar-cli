@@ -3265,7 +3265,10 @@ Examples:
       if (needsClone) {
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
         const cloneSpinner = ora("Cloning dataset...").start();
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: it edits and pushes metadata and never transfers, so it enables
+        // no special remote (one autoenabled here would be left unverified by git-annex
+        // 10.20261113 and later, #2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           process.exit(1);
@@ -4029,6 +4032,11 @@ Examples:
       }
       commitSpinner.succeed("Committed changes");
 
+      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
+      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
+      // upload credentials came with one, over the remotes NEMAR expects of any clone.
+      let updateExpected: ExpectedRemotes = {};
+
       // If data files exist and git-annex is available, copy to S3
       if (dataFiles.length > 0) {
         const annexCheck = spawn({
@@ -4050,6 +4058,10 @@ Examples:
           }
 
           if (updateCreds) {
+            updateExpected = expectedFromS3Config(
+              updateCreds.s3,
+              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
+            );
             // Ensure S3 remote is configured (may not exist for pre-fix datasets)
             const s3Remotes = await getAnnexS3Remotes(workDir);
             if (s3Remotes.length === 0) {
@@ -4078,6 +4090,13 @@ Examples:
             // Only attempt upload if S3 remote is configured
             const s3RemotesAfterConfig = await getAnnexS3Remotes(workDir);
             if (s3RemotesAfterConfig.includes("nemar-s3")) {
+              // Before the copy: a remote NEMAR will not vouch for would refuse the copy and the
+              // push alike, so the update stops here with nothing sent.
+              const vouched = await verifyExpectedRemotes(workDir, updateExpected);
+              if (!vouched.ok) {
+                console.log(chalk.red(`Error: ${vouched.error}`));
+                process.exit(1);
+              }
               s3Spinner = ora("Uploading data files to S3...").start();
               const copyResult = await copyToAnnexRemote(
                 workDir,
@@ -4103,7 +4122,9 @@ Examples:
 
       // Push branch (and git-annex branch if it exists)
       const pushSpinner = ora("Pushing branch...").start();
-      const pushResult = await pushBranch(workDir, branchName);
+      const pushResult = await pushBranch(workDir, branchName, "origin", {
+        expectedRemotes: updateExpected,
+      });
       if (!pushResult.success) {
         pushSpinner.fail(`Push failed: ${pushResult.error}`);
         process.exit(1);
