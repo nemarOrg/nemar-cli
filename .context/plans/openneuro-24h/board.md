@@ -60,9 +60,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| P1 | publish held import on verdict (#2714) |  | hard |  |  | todo | none |  |  |  | 2d | dispatch |
-| P4 | time-to-publish and availability metrics (#2717) |  | implement |  |  | todo | none |  |  |  | 1d | dispatch |
-| R1 | FIF reader (#2721) |  | hard |  |  | todo | none |  |  |  | 2d | dispatch |
+| P1 | publish held import on verdict (#2714) |  | hard |  | claude-worker | active | none |  |  | 2026-12-03 09:14 | 2d | await report |
+| P4 | time-to-publish and availability metrics (#2717) |  | implement |  | claude-worker | active | none |  |  | 2026-12-03 09:14 | 1d | await report |
+| R1 | FIF reader (#2721) |  | hard |  | claude-worker | active | none |  |  | 2026-12-03 09:14 | 2d | await report |
 | R2 | NIfTI reader (#2721) |  | implement |  |  | todo | none |  |  |  | 1d | dispatch |
 | R3 | MEF3 reader (#2721) |  | hard |  |  | todo | none |  |  |  | 2d | dispatch |
 | P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  |  | todo | P1 |  |  |  | 2d | after P1 |
@@ -92,3 +92,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-P1 Opus-high | implementer | claude-worker |  | P1 Opus-high | 2026-12-03 09:14 | running |
 | impl-P4 Opus-medium | implementer | claude-worker |  | P4 Opus-medium | 2026-12-03 09:14 | running |
 | impl-R1 Opus-high | implementer | claude-worker |  | R1 Opus-high | 2026-12-03 09:14 | running |
+| impl-P1 | implementer | claude-worker | Opus high | P1 | 2026-12-03 09:14 | running |
+| impl-P4 | implementer | claude-worker | Opus medium | P4 | 2026-12-03 09:14 | running |
+| impl-R1 | implementer | claude-worker | Opus high | R1 | 2026-12-03 09:14 | running |
