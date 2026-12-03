@@ -581,6 +581,44 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
   });
 
+  test("the run backfills older mirrors' snapshot times from OpenNeuro first", async () => {
+    const db = freshDb();
+    seedImported(db, "ds003645", { daysAgo: 400 });
+    db.query(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, source_version, source_version_basis)
+       VALUES ('on003645', '1.0.0', '10.82901/nemar.on003645.v1.0.0', '2.0.0', 'doi')`,
+    ).run();
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+
+    // Answered from OpenNeuro's recorded response, through the stand-in.
+    expect(
+      db
+        .query("SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times")
+        .all(),
+    ).toEqual([
+      {
+        source_id: "ds003645",
+        tag: "2.0.0",
+        created_at: "2022-01-11T04:53:57.000Z",
+        first_seen_at: null,
+      },
+    ]);
+    expect(r.facts?.publishMetrics).not.toBeNull();
+  });
+
+  test("a backfill that fails does not stop the figures", async () => {
+    const db = freshDb();
+    seedImported(db, "ds003645", { daysAgo: 400 });
+    // The backfill's candidate query reads this table; without it the backfill throws.
+    db.run("DROP TABLE openneuro_snapshot_backfill_attempts");
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+
+    expect(r.facts?.publishMetrics).not.toBeNull();
+    expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+  });
+
   test("a dropped table makes that section unknown, not zero", async () => {
     const db = freshDb();
     seedImported(db, "ds000001", { daysAgo: 1 });

@@ -71,7 +71,7 @@ import {
 } from "./import-weekly-summary.js";
 import { readLedger } from "./neurobagel-plan.js";
 import { VERIFY_ACTIONS, parseHeartbeat } from "./neurobagel-verify.js";
-import { computePublishMetrics } from "./publish-metrics.js";
+import { backfillSnapshotTimes, computePublishMetrics } from "./publish-metrics.js";
 import { gatherRfcFacts } from "./rfc-weekly.js";
 import { gatherRepullFacts } from "./upstream-repull-weekly.js";
 import { runUpstreamFleetSummary } from "./upstream-status.js";
@@ -513,7 +513,9 @@ async function gatherRfcs(
 
 /**
  * Time to publish and availability (epic #2713, #2717), from the one service the admin route and
- * the public stats route read. D1 only: the weekly run never asks OpenNeuro for it. A failure leaves
+ * the public stats route read. First a bounded backfill of older mirrors' snapshot times (at most
+ * 50, one OpenNeuro request); it fails open: a backfill that throws is logged and the figures are
+ * computed anyway, with what it did not reach still unknown. A failure of the figures leaves
  * `publishMetrics` null (unknown, never zero) and lists a failed part.
  */
 async function gatherPublishMetrics(
@@ -521,6 +523,11 @@ async function gatherPublishMetrics(
   facts: WeeklySummaryFacts,
   now: Date,
 ): Promise<void> {
+  try {
+    await backfillSnapshotTimes(env, { now });
+  } catch (err) {
+    console.error("[import-weekly] snapshot backfill failed; computing without it:", err);
+  }
   try {
     facts.publishMetrics = await computePublishMetrics(env.DB, { now });
   } catch (err) {
