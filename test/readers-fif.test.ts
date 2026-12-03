@@ -771,7 +771,30 @@ describe("rules, field by field", () => {
     expect(kinds(outside.findings)).toContain("fif-birthday/identifier/fif.subject.birthday");
   });
 
+  test("a birthday after the measurement date, or after today without one, is no birthday", () => {
+    const june2023 = Date.UTC(2023, 5, 7) / 1000;
+    const julian2024 = 2460312; // 2024-01-02
+    const julian2100 = 2488071; // 2100-01-02
+    expect(julianToIso(julian2024)).toBe("2024-01-02");
+    expect(julianToIso(julian2100)).toBe("2100-01-02");
+    const fires = ["fif-birthday/identifier/fif.subject.birthday"];
+    const bday = (birthday: number, measDate: [number, number] | null) =>
+      run(header({ measDate, subjects: [{ birthday }] })).filter((k) =>
+        k.startsWith("fif-birthday"),
+      );
+    expect(bday(julian2024, [june2023, 0])).toEqual([]);
+    expect(bday(julian2024, null)).toEqual(fires);
+    expect(bday(julian2100, null)).toEqual([]);
+    expect(bday(2446961, [june2023, 0])).toEqual(fires);
+  });
 
+  test("a reference to NUL, a surrogate or past U+10FFFF decodes to U+FFFD, as html.unescape", () => {
+    expect(ruleText("a&#0;b")).toBe("a\ufffdb");
+    expect(ruleText("&#xD800;&#57343;")).toBe("\ufffd\ufffd");
+    expect(ruleText("&#x110000;&#99999999;")).toBe("\ufffd\ufffd");
+    expect(ruleText("&#x10FFFF;")).toBe("\u{10ffff}");
+    expect(fifString(new TextEncoder().encode("&#000000;&#xD800;"))).toBe("\ufffd\ufffd");
+  });
 
   test("measurement dates: day-precise fires as a date kind; 1 January and no-date do not", () => {
     const june = Date.UTC(2023, 5, 7) / 1000;

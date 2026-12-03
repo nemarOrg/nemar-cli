@@ -482,10 +482,14 @@ export function ruleText(text: string): string {
     .replace(/&([a-zA-Z]+);/g, (m, name: string) => NAMED_REFERENCES[name] ?? m);
 }
 
-function fromCode(code: number, original: string): string {
-  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-    ? String.fromCodePoint(code)
-    : original;
+/**
+ * A character reference's character. As Python's `html.unescape`: NUL, a surrogate
+ * (U+D800 to U+DFFF) or a code point past U+10FFFF is the replacement character U+FFFD.
+ */
+function fromCode(code: number, _original: string): string {
+  if (!Number.isInteger(code) || code === 0 || code > 0x10ffff) return "\ufffd";
+  if (code >= 0xd800 && code <= 0xdfff) return "\ufffd";
+  return String.fromCodePoint(code);
 }
 
 /** The empty header a walk starts from. */
@@ -953,6 +957,8 @@ export function readBirthday(
   if (julian === null) return "day";
   const iso = julianToIso(julian);
   if (iso === null || iso.startsWith("-") || iso < EARLIEST_BIRTHDAY) return "none";
+  // Born after the recording (or after today, when the file has no measurement date): a filler.
+  if (iso > latest) return "none";
   return iso.endsWith("-01-01") ? "year" : "day";
 }
 
