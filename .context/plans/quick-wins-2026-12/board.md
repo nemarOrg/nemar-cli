@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 1 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 17 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -76,8 +76,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
-| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | claude-worker | active | B7 | - |  | 2026-12-03 00:25 | 4h | - |
-| B12 | Type-check test files (#1444) | - | worker | - | - | todo | B11 | - |  | - | 1d | - |
+| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | claude-worker | done | B7 | 2708 | r1 + lead-verified fixes at 00fe20e3 | 2026-12-03 00:25 | 4h | merged cf84a7c1; #1890 #936 closed |
+| B12 | Type-check test files (#1444) | - | worker | - | claude-worker | active | B11 | - |  | 2026-12-03 01:30 | 1d | - |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
@@ -160,19 +160,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | A6 | Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? | Manager refreshes it, delta review, merges (Recommended) / Manager refreshes, you merge / Leave it out of this loop | none | 2026-12-04 | closed | Manager refreshes #2210, delta review, merges (owner, 2026-12-02T11:04-08:00) |
-| Q2 | D9b | #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? | Unattributed everywhere (Recommended) / Unattributed in production only / Keep as is, close #1717 | none | 2026-12-05 | closed | Unattributed everywhere (owner, 2026-12-02T11:04-08:00) |
-| Q3 | D10 | #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? | Write 'nemar' and hide exemplars from the source facet (Recommended) / Add 'nemar-exemplar' to the enum and facet / Write 'other' | none | 2026-12-04 | closed | Write source 'nemar' (owner, 2026-12-02T11:04-08:00) |
 | Q4 | E4 | #1838: ADR 0085 (lines ~221, ~399) says the converter writes four technical flags; it now writes five (brainvision_dropped_bytes). The code comment already says five. Append a dated amendment note to ADR 0085 saying so? | Append an amendment note (Recommended) / Supersede ADR 0085 with a new ADR / Leave the ADR, close #1838 | none | 2026-12-04 | answered | Yes: dated amendment note to ADR 0085 (owner 2026-12-02) |
-| Q5 | B6 | PR #2629: run passwordless-auth-test after the dev deploy instead of polling /health for 45 min? | Trigger after dev deploy (Recommended) / Accept polling / Keep on release PRs | none | 2026-12-03 | closed | Trigger after dev deploy (owner, 2026-12-02T12:48-08:00) |
 
 ## Proposals
 
 | ID | Time | Proposal | Why | State |
 |---|---|---|---|---|
 | P1 | 2026-12-02T11:09-08:00 | Owner checks at CP1: run nemar admin anonymity-sweep for nm000284 (#1515) and a clone plus annex get from the dev data host (#1977); both would close their issues | A2 verdict partly fixed; the remaining acceptance needs an authenticated read the loop may not run | open |
-| P2 | 2026-12-02T11:13-08:00 | Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch | 12 of the first 16 triaged issues were already fixed on dev; each stale dispatch costs an implementer slot | accepted |
-| P-B7 | 2026-12-02 15:20 | New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ | B7 found #1094 fixed; the cache is trusted only because nothing outside the repo can write it | accepted |
 
 ## Agents
 
@@ -295,4 +289,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-F3 | advisor | - | Opus xhigh | F3 | 2026-12-02 19:45 | done |
 | impl-E12 | implementer | claude-worker | Opus xhigh | E12 | 2026-12-02 20:25 | done |
 | adv-E12 | advisor | - | Opus xhigh | E12 | 2026-12-02 21:00 | done |
-| impl-B11 | implementer | claude-worker | Opus medium | B11 | 2026-12-03 00:25 | running |
+| impl-B11 | implementer | claude-worker | Opus medium | B11 | 2026-12-03 00:25 | done |
+| rev-B11-a | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
+| rev-B11-b | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
+| impl-B12 | implementer | claude-worker | Opus medium | B12 | 2026-12-03 01:30 | running |

@@ -36,6 +36,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:51-08:00 | Owner 2026-12-02: the manager may drive the fine-grained token setup; complete the Infisical migration (epic #885 phases 2-5) as part of this round | owner |  |
 | 2026-12-02T13:59-08:00 | Owner: Infisical finish plan approved; read-only steps (S0, S1, G0, H1) start next; Q-A: restore live callback values into prod/shared first; G4: the manager drives the browser to create the nemar-ci-mirror App, the owner generates and stores its private key | owner |  |
 | 2026-12-03T00:21-08:00 | Release B11 and B12 from outline to todo with their existing cards; H, D and B8 holds stay | owner | owner 'go for it' on the manager's suggestion, 2026-12-03 |
+| 2026-12-03T00:27-08:00 | B11: accept the 18 hand fixes outside the safe-fix set (zenodo.ts noUselessElse, test template literals, ??=) and the test-only noDelete override | lead | the card's 50-diagnostic threshold implies fixing at or under 50; the hand fixes are lint-only and stay in this PR |
 
 ## Log
 
@@ -157,3 +158,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T00:21-08:00 | budget reset (daily): Agents today was 173 |
 | 2026-12-03T00:21-08:00 | v0.10.68 released; dev merges resumed; B11 then B12 released by owner |
 | 2026-12-03T00:22-08:00 | B11 dispatched (impl-B11, Opus medium) on origin/dev 0a9d9e11; B12 waits on B11 (runs alone) |
+| 2026-12-03T00:31-08:00 | B11 r1: 0 Critical, 3 Important (scripts/ not linted though Fixes #1890; biome.json in no paths filter; noUndeclaredVariables unpinned), 5 suggestions; all sent to impl-B11 |
+| 2026-12-03T00:51-08:00 | archived question Q1 closed: Your PR #2210 (remove owner/admin review skip, #2209) is reviewed but CONFLICTING with dev, 13 days behind, possible ADR 0127 number collision. Who lands it? -> Manager refreshes #2210, delta review, merges (owner, 2026-12-02T11:04-08:00) |
+| 2026-12-03T00:51-08:00 | archived question Q2 closed: #1717: should forwarded private-range addresses (RFC 1918, CGNAT, ULA) be unattributed in every environment, including a dev or private-network website deployment? -> Unattributed everywhere (owner, 2026-12-02T11:04-08:00) |
+| 2026-12-03T00:51-08:00 | archived question Q3 closed: #1441: exemplar rows write source='nemar-exemplar', outside the declared enum. Add it to the enum, or write an existing value? -> Write source 'nemar' (owner, 2026-12-02T11:04-08:00) |
+| 2026-12-03T00:51-08:00 | archived question Q5 closed: PR #2629: run passwordless-auth-test after the dev deploy instead of polling /health for 45 min? -> Trigger after dev deploy (owner, 2026-12-02T12:48-08:00) |
+| 2026-12-03T00:51-08:00 | archived proposal P2 accepted: Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch |
+| 2026-12-03T00:51-08:00 | archived proposal P-B7 accepted: New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ |
+| 2026-12-03T00:51-08:00 | B11 merged cf84a7c1 (#2708), #1890 #936 closed; B12 dispatched (impl-B12) on cf84a7c1 |
