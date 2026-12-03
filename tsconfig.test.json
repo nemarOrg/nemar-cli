@@ -372,6 +372,7 @@
     "test/standard-edits-participants.test.ts",
     "test/sync-dev-merge.unit.test.ts",
     "test/terminal-safe-text.unit.test.ts",
+    "test/test-import-check-cli.test.ts",
     "test/test-import-check.unit.test.ts",
     "test/test-typecheck-ratchet.unit.test.ts",
     "test/update-check.test.ts",
