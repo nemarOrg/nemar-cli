@@ -103,7 +103,7 @@ const WEBSITE_TABLE: Record<string, TableRow> = {
   // attested iD lacks. The website's transcription follows in the same release.
   orcid_signed_in: {
     blocks: ["compute_access"],
-    web: "Settings",
+    web: "Settings (sign in with ORCID there)",
     cli: "nemar auth profile orcid link",
     label: "An ORCID sign-in",
     derivable: true,
@@ -577,10 +577,10 @@ describe("the sentences", () => {
   });
 
   test("the sign-in row tells the person to sign in with ORCID, for compute access", () => {
-    // The same command and Settings control as the `orcid_verified` row: linking IS a sign-in, and it
-    // writes the `oauth_identities` row the compute request reads (#2098).
+    // The web half names the act; the CLI half is the `orcid_verified` row's command: linking IS a
+    // sign-in, and it writes the `oauth_identities` row the compute request reads (#2098).
     expect(describeProfileGap(resolveProfileGap("orcid_signed_in"))).toBe(
-      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings or run `nemar auth profile orcid link`.",
+      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings (sign in with ORCID there) or run `nemar auth profile orcid link`.",
     );
   });
 

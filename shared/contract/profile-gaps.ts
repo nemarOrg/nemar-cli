@@ -220,12 +220,13 @@ export const PROFILE_GAP_MATRIX: Record<GapField, ProfileGapDefinition> = {
     // Compute access only (#2098; ADR 0106, amendment of 2026-12-02): the
     // owner's ruling is that compute access needs an ORCID sign-in, which an
     // attestation is not. `checkComputeAccessRequest` refuses this gap with its
-    // own code, `orcid_not_proven`, ahead of the profile gaps. The same command
-    // and the same Settings control that verify an iD also sign in with it, so
-    // the set-on halves are the `orcid_verified` row's; only the label is new.
+    // own code, `orcid_not_proven`, ahead of the profile gaps. The web half
+    // names the act (sign in with ORCID), since an attested account already
+    // sees a verified iD in Settings; the CLI half is the `orcid_verified`
+    // row's link command, because linking is the sign-in that writes the row.
     blocks: ["compute_access"],
     labelKey: "gap.field.orcid_signed_in.label",
-    webKey: "gap.field.orcid_verified.set_on.web",
+    webKey: "gap.field.orcid_signed_in.set_on.web",
     cliKey: "gap.field.orcid_verified.set_on.cli",
     // `!== true`, and the same exemption, for the reasons the row above gives:
     // an absent fact fails closed, and so does an absent kind (ADR 0048).

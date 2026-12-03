@@ -258,7 +258,7 @@ describe("nemar compute request-access", () => {
     const r = await request("person", GOOD);
     expect(r.exitCode).toBe(1);
     expect(r.stdout + r.stderr).toContain(
-      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings or run `nemar auth profile orcid link`.",
+      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings (sign in with ORCID there) or run `nemar auth profile orcid link`.",
     );
   });
 

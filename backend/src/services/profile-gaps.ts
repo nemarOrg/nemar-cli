@@ -46,6 +46,19 @@ export function orcidSignedInSql(userIdColumn: "users.id" | "u.id"): string {
 }
 
 /**
+ * The `orcid_signed_in` column as the four payload rows select it ({@link orcidSignedInSql} named for
+ * {@link ProfileGapRow}). `GET /users/me` (`USERS_ME_ROW_SQL`), `POST /auth/code/verify`
+ * (`PUBLIC_USER_BY_EMAIL_SQL`), the by-id re-read behind `publicUser` (`PUBLIC_USER_BY_ID_SQL`) and the
+ * `/auth/me` session lookup (`SESSION_LOOKUP_SQL`) all use it, and
+ * `backend/test/compute-access-orcid-gap.test.ts` runs each of the four against a real database, so a
+ * query that drops it fails there rather than compiling and raising the gap for everyone once the
+ * compute terms are published.
+ */
+export function orcidSignedInColumn(userIdColumn: "users.id" | "u.id"): string {
+  return `${orcidSignedInSql(userIdColumn)} AS orcid_signed_in`;
+}
+
+/**
  * The columns the gap rules read, as SQLite hands them over.
  *
  * Both flags accept `number | boolean` because `publicUser` has already

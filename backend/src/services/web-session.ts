@@ -23,7 +23,7 @@ import type { AccountKind, AccountStatus } from "../../../shared/contract/user.j
 import { isPartnerHost } from "../../../shared/partner-hosts.js";
 import { flag } from "../db/flag";
 import { type Bindings, type UserRole, parseRole } from "../types/bindings";
-import { orcidSignedInSql } from "./profile-gaps";
+import { orcidSignedInColumn } from "./profile-gaps";
 
 /** The app session cookie's name once `HOST_PREFIXED_SESSION_COOKIE` is on (ADR 0119 decision 10).
  *
@@ -396,31 +396,12 @@ export interface WebSessionUser {
  *  HTTP app needs to hand over so a background write outlives it. */
 export type BackgroundContext = Pick<ExecutionContext, "waitUntil">;
 
-/** Look up an active session by cookie value, returning the joined
- *  user row. Returns null if the cookie doesn't match, is revoked,
- *  or has expired. Touches last_used_at as a side effect.
- *
- *  `ctx` is optional and only changes how long that touch is kept alive. A
- *  caller outside the HTTP app (the service-binding entrypoint, `rpc/`)
- *  passes its `ExecutionContext` so the write is handed to `waitUntil`: a
- *  promise left floating there may be cancelled when the method returns. */
-export async function findSessionByCookieId(
-  env: Bindings,
-  cookieIdRaw: string,
-  scope: SessionScope = "app",
-  ctx?: BackgroundContext,
-): Promise<{ session: WebSessionRow; user: WebSessionUser } | null> {
-  if (!cookieIdRaw) return null;
-  const cookieHash = await hashCookieId(cookieIdRaw);
-  // `u.status != 'revoked'` retires sessions for users an admin
-  // revoked after the cookie was issued. Without it, a stale cookie
-  // resolves to a valid login until the cookie expires or /auth/logout
-  // lands.
-  const row = await env.DB.prepare(
-    `SELECT ws.id, ws.user_id, ws.remember, ws.expires_at, ws.last_used_at,
+/** The session lookup: the live session for a cookie hash (`?1`) and scope (`?2`), joined to its
+ *  account's row. Exported so a test can run it against a real database (#2098). */
+export const SESSION_LOOKUP_SQL = `SELECT ws.id, ws.user_id, ws.remember, ws.expires_at, ws.last_used_at,
             u.email, u.role, u.status, u.email_verified,
             u.given_name, u.family_name, u.orcid, u.orcid_verified,
-            ${orcidSignedInSql("u.id")} AS orcid_signed_in,
+            ${orcidSignedInColumn("u.id")},
             u.github_username, u.city, u.country, u.affiliation, u.service_access,
             u.username, u.username_auto_assigned,
             u.service_access_granted_at, u.upload_access_requested_at, u.account_kind,
@@ -433,50 +414,73 @@ export async function findSessionByCookieId(
         AND ws.expires_at > datetime('now')
         AND u.status != 'revoked'
         AND u.deleted_at IS NULL
-      LIMIT 1`,
-  )
-    .bind(cookieHash, scope)
-    .first<{
-      id: number;
-      user_id: number;
-      remember: number;
-      expires_at: string;
-      last_used_at: string;
-      email: string;
-      role: string | null;
-      // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
-      status: AccountStatus;
-      // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
-      email_verified: number;
-      given_name: string | null;
-      family_name: string | null;
-      orcid: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
-      orcid_verified: number;
-      // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
-      orcid_signed_in: number;
-      github_username: string | null;
-      city: string | null;
-      country: string | null;
-      affiliation: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
-      service_access: number;
-      // NULL on every web/ORCID row until onboarding sets one (migration 0026).
-      username: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
-      username_auto_assigned: number;
-      // The two dates the dashboard needs to render "granted"/"requested" as
-      // events rather than as flags (ADR 0042; nemarOrg/website#306).
-      service_access_granted_at: string | null;
-      upload_access_requested_at: string | null;
-      // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
-      // #1284; ADR 0048).
-      account_kind: AccountKind;
-      // Compute access (migration 0131): its own grant, never `service_access`.
-      compute_access: ComputeAccessState;
-      compute_access_requested_at: string | null;
-      compute_access_granted_at: string | null;
-    }>();
+      LIMIT 1`;
+
+/** Look up an active session by cookie value, returning the joined
+ *  user row. Returns null if the cookie doesn't match, is revoked,
+ *  or has expired. Touches last_used_at as a side effect.
+ *
+ *  `ctx` is optional and only changes how long that touch is kept alive. A
+ *  caller outside the HTTP app (the service-binding entrypoint, `rpc/`)
+ *  passes its `ExecutionContext` so the write is handed to `waitUntil`: a
+ *  promise left floating there may be cancelled when the method returns.
+ *
+ *  The row carries `orcid_signed_in` for the compute-access gap (#2098), an EXISTS over
+ *  `oauth_identities` that runs on EVERY session-authenticated request; it is an index lookup on
+ *  `idx_oauth_identities_user` (migration 0050), one probe per request. */
+export async function findSessionByCookieId(
+  env: Bindings,
+  cookieIdRaw: string,
+  scope: SessionScope = "app",
+  ctx?: BackgroundContext,
+): Promise<{ session: WebSessionRow; user: WebSessionUser } | null> {
+  if (!cookieIdRaw) return null;
+  const cookieHash = await hashCookieId(cookieIdRaw);
+  // `u.status != 'revoked'` retires sessions for users an admin
+  // revoked after the cookie was issued. Without it, a stale cookie
+  // resolves to a valid login until the cookie expires or /auth/logout
+  // lands.
+  const row = await env.DB.prepare(SESSION_LOOKUP_SQL).bind(cookieHash, scope).first<{
+    id: number;
+    user_id: number;
+    remember: number;
+    expires_at: string;
+    last_used_at: string;
+    email: string;
+    role: string | null;
+    // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
+    status: AccountStatus;
+    // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
+    email_verified: number;
+    given_name: string | null;
+    family_name: string | null;
+    orcid: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
+    orcid_verified: number;
+    // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+    orcid_signed_in: number;
+    github_username: string | null;
+    city: string | null;
+    country: string | null;
+    affiliation: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
+    service_access: number;
+    // NULL on every web/ORCID row until onboarding sets one (migration 0026).
+    username: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
+    username_auto_assigned: number;
+    // The two dates the dashboard needs to render "granted"/"requested" as
+    // events rather than as flags (ADR 0042; nemarOrg/website#306).
+    service_access_granted_at: string | null;
+    upload_access_requested_at: string | null;
+    // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
+    // #1284; ADR 0048).
+    account_kind: AccountKind;
+    // Compute access (migration 0131): its own grant, never `service_access`.
+    compute_access: ComputeAccessState;
+    compute_access_requested_at: string | null;
+    compute_access_granted_at: string | null;
+  }>();
   if (!row) return null;
 
   // Bump last_used_at on every hit. This is fire-and-forget — we don't

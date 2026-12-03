@@ -25,15 +25,19 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { COMPUTE_TERMS_VERSION } from "../../shared/contract/compute-terms";
 import { userMeResponseSchema, webUserSchema } from "../../shared/contract/user";
-import { authWebRoutes } from "../src/routes/auth-web";
-import { userRoutes } from "../src/routes/users";
+import {
+  PUBLIC_USER_BY_EMAIL_SQL,
+  PUBLIC_USER_BY_ID_SQL,
+  authWebRoutes,
+} from "../src/routes/auth-web";
+import { USERS_ME_ROW_SQL, userRoutes } from "../src/routes/users";
 import {
   type ProfileGapRow,
   orcidSignedInSql,
   profileGapsForRow,
 } from "../src/services/profile-gaps";
 import { hashApiKey } from "../src/services/token";
-import { issueSession } from "../src/services/web-session";
+import { SESSION_LOOKUP_SQL, hashCookieId, issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { withFakeResend } from "./helpers/resend";
@@ -212,6 +216,34 @@ describe("an attested account with no ORCID sign-in (ADR 0106, amendment of 2026
     expect(body.error).toBe("orcid_not_proven");
     expect(body.missing).toEqual(["orcid_signed_in"]);
     expect(computeGapsPublished()).toEqual(body.missing as string[]);
+  });
+});
+
+describe("the four payload rows select the sign-in (#2098)", () => {
+  // While the compute terms are unpublished the routes' `profile_gaps` cannot show the sign-in gap, so
+  // a payload query that dropped `orcid_signed_in` would pass every route test and then raise the gap
+  // for everyone at publication. These run the routes' own SQL against the real schema. MUTATION:
+  // drop `orcidSignedInColumn` from any one of the four and its case fails (undefined, not 0 or 1).
+  async function signedInPerQuery(id: number): Promise<Record<string, unknown>> {
+    const { cookieIdRaw } = await issueSession(env(), id, false, null, null, "orcid");
+    const read = (sql: string, ...binds: (string | number)[]) =>
+      (db.query(sql).get(...binds) as { orcid_signed_in?: unknown } | null)?.orcid_signed_in;
+    return {
+      usersMe: read(USERS_ME_ROW_SQL, id, id),
+      codeVerify: read(PUBLIC_USER_BY_EMAIL_SQL, USER_EMAIL),
+      byId: read(PUBLIC_USER_BY_ID_SQL, id),
+      session: read(SESSION_LOOKUP_SQL, await hashCookieId(cookieIdRaw), "app"),
+    };
+  }
+
+  test("1 for an account that signed in with ORCID", async () => {
+    const id = await seed({ proven: true });
+    expect(await signedInPerQuery(id)).toEqual({ usersMe: 1, codeVerify: 1, byId: 1, session: 1 });
+  });
+
+  test("0 for an attested account with no sign-in row", async () => {
+    const id = await seed({ proven: false, attested: true });
+    expect(await signedInPerQuery(id)).toEqual({ usersMe: 0, codeVerify: 0, byId: 0, session: 0 });
   });
 });
 
