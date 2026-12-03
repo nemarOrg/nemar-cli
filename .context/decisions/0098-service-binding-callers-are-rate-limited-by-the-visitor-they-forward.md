@@ -334,3 +334,20 @@ To find the line: in Workers Logs, filter on the debug log level (check the exac
 `wrangler tail --search "forwarded visitor"` still matches it.
 The Miniflare canary in `backend/test/site-binding-identity.test.ts` reads the line from the runtime's stdout and so shows that workerd forwards debug-level output there.
 Local workerd is not the Cloudflare edge: that Workers Logs keeps a debug line was not checked.
+
+## Amendment, 2026-12-02 (#1717): a forwarded non-public address is no visitor
+
+The owner decided this on 2026-12-02 (decision Q2 on #1717), for every environment.
+Decision 2 now also treats as no address a first entry that falls, after canonicalization (an IPv4-mapped address included, as the IPv4 address it wraps), in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 0.0.0.0/8, 224.0.0.0/3, fe80::/10, fc00::/7 or ff00::/8.
+Such an address names a network, or nothing, rather than a visitor, and thousands of visitors can sit behind one.
+The documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32) stay public, because the tests and the verification gate use them.
+6to4, Teredo and NAT64 addresses are not unwrapped to the IPv4 address they carry, and the deprecated site-local fec0::/10 stays a visitor.
+
+Decision 4 gains the reason `non-public-address`, logged with the header's length and never its value.
+Such a request is counted in `site-unattributed` (20,000 a window) and in the shared strict, data and Neurobagel buckets, with the warning,
+instead of in a silent `site:` key capped at 2000.
+`CF-Connecting-IP` is untouched: an edge caller with a non-public address is keyed by it as before.
+A marked internal request that carries such an address has no usable address, so the data plane's exemption applies to it as it did to a loopback forward.
+Development needs no exception, because the development Worker bypasses the limiter.
+The text of decisions 2 and 4 above is left as written; this amendment extends them.
+The follow-up "#1717: send forwarded non-public addresses to the unattributed bucket" under "Open follow-ups" is settled by it.

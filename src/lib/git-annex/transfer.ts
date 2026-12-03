@@ -17,18 +17,6 @@ import { credentialValues, redactCredentials, runCommand } from "./run-command.j
 import { type S3Credentials, awsCredentialEnv } from "./s3-remote.js";
 
 /**
- * Dataset upload progress
- */
-export interface UploadProgress {
-  phase: "metadata" | "data" | "finalize";
-  current: number;
-  total: number;
-  currentFile?: string;
-  bytesTransferred?: number;
-  bytesTotal?: number;
-}
-
-/**
  * git-annex JSON progress line (from --json-progress output).
  *
  * For byte-progress events, git-annex nests file/key/command under `action`:

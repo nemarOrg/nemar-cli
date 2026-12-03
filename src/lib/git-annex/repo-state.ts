@@ -12,49 +12,6 @@ import chalk from "chalk";
 import { runCommand } from "./run-command.js";
 
 /**
- * Get dataset file statistics
- */
-export async function getDatasetStats(path: string): Promise<{
-  totalFiles: number;
-  totalSize: number;
-  annexedFiles: number;
-  annexedSize: number;
-}> {
-  try {
-    // Use git annex info for statistics
-    const { stdout, exitCode } = await runCommand(["git", "annex", "info", "--json"], {
-      cwd: path,
-    });
-
-    if (exitCode === 0) {
-      const info = JSON.parse(stdout);
-      return {
-        totalFiles: info["local annex keys"] || 0,
-        totalSize: info["local annex size"] || 0,
-        annexedFiles: info["local annex keys"] || 0,
-        annexedSize: info["local annex size"] || 0,
-      };
-    }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
-
-    // Log the error before falling back
-    console.warn("git annex info failed, falling back to manual counting:", errorMsg);
-  }
-
-  // Fallback: count files manually
-  const { stdout: findOutput } = await runCommand(["find", path, "-type", "f"], { cwd: path });
-  const files = findOutput.trim().split("\n").filter(Boolean);
-
-  return {
-    totalFiles: files.length,
-    totalSize: 0,
-    annexedFiles: 0,
-    annexedSize: 0,
-  };
-}
-
-/**
  * Check whether the local clone has the NEMAR metadata commit that
  * `import-openneuro` emits as its final step before pushing
  * (`Add NEMAR metadata (imported from OpenNeuro ds######)`).
