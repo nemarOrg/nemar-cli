@@ -82,13 +82,13 @@ describe("pathAnswerCacheKey", () => {
       "a%252Fb",
       "a/b",
       "a/b/",
-      "café.tsv", // NFC
-      "café.tsv", // NFD
+      "caf\u00e9.tsv", // NFC
+      "cafe\u0301.tsv", // NFD
       "a b",
       "a+b",
     ];
-    expect("café.tsv".normalize("NFC")).toBe("café.tsv");
-    expect("café.tsv".normalize("NFC")).toBe("café.tsv");
+    expect("caf\u00e9.tsv".normalize("NFC")).toBe("caf\u00e9.tsv");
+    expect("cafe\u0301.tsv".normalize("NFC")).toBe("caf\u00e9.tsv");
     const keys = paths.map((p) => pathAnswerCacheKey(ORIGIN, ID, VERSION, etag, p));
     expect(new Set(keys).size).toBe(paths.length);
     for (const [i, key] of keys.entries()) {
