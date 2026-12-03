@@ -18,18 +18,17 @@
  * LETTER CASE AND ENCODED SLASHES (#2651). Both routes are matched without regard to letter case, and
  * each of their slashes may also be spelled `%2F` (either case): a line prints whatever path was
  * requested, so `/MAIL/unsubscribe/<token>` or `/webhooks%2Ftapis%2F...` would otherwise keep the token,
- * even though the router serves neither spelling. `%2F` is the one escape every path here still holds:
- * Hono's `c.req.path` (the maintenance and rate-limit lines) is decoded with `decodeURI`, which leaves it
- * encoded, and `url.pathname` (the failure records of `server-errors.ts`) decodes nothing. The matched text
- * is kept as it was written, so the line still shows the spelling that was requested.
+ * even though the router serves neither spelling. Every caller passes Hono's `c.req.path` (the maintenance
+ * and rate-limit lines and the failure records of `server-errors.ts`), the path the router matches, so any
+ * other escaped letter (`/webhooks/%74apis/...`) is already decoded here; `%2F` is the one escape it still
+ * holds, because `decodeURI` leaves it encoded. The matched text is kept as it was written, so the line
+ * still shows the spelling that was requested.
  *
  * RESIDUALS, stated so nobody assumes more: this covers what THIS Worker prints. The platform's own
  * request logging (Workers Logs, a log push, a tail) records the request URL before any of this code runs
  * and is not changed by it; the redaction is only as complete as the routes that carry a token in a path.
  * Any new route that does so must be added here, and `backend/test/access-log.test.ts` pins that the entry
- * point mounts no per-request logger. A route name with another escaped letter (`/webhooks/%74apis/...`)
- * is not matched in a path that was never decoded: `url.pathname`, which `server-errors.ts` records, keeps
- * it, while the router decodes it and serves the route.
+ * point mounts no per-request logger.
  */
 
 import { COMPUTE_JOB_ID_RE } from "../../../shared/contract/compute.js";

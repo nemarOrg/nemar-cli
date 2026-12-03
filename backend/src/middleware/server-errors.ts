@@ -20,8 +20,11 @@
  *   blob1   = host kind: `api`, `data`, `zarr` or `mcp` (`resolveHostRoute` on the request URL's
  *             hostname, never the Host header), or `queue`, `email` or `scheduled` for a handler
  *   blob2   = the request method cut to 16 characters; empty for a handler
- *   blob3   = `redactSecretPaths(url.pathname)` cut to 512 characters, never the query string; for a
- *             handler, the queue name, `email`, or the cron expression
+ *   blob3   = `redactSecretPaths(c.req.path)` cut to 512 characters, never the query string; for a
+ *             handler, the queue name, `email`, or the cron expression. `c.req.path` is the path Hono
+ *             routes on (escapes decoded as `decodeURI` decodes them, run by run when the whole path
+ *             will not decode), so a route name with an escaped letter (`/webhooks/%74apis/...`) is
+ *             redacted as the route it reached; the raw `url.pathname` would keep its token
  *   blob4   = the ray id (the `cf-ray` request header) cut to 64 characters, or empty
  *   blob5   = the colo (`request.cf.colo`), or empty
  *   blob6   = the dataset id, or empty: the first path segment on the data host, or the segment after
@@ -299,7 +302,7 @@ function recordRequestFailure(c: ServerErrorContext, status: number, reason: Err
     recordFailure(c.env, {
       kind,
       method: request.method,
-      path: redactSecretPaths(url.pathname),
+      path: redactSecretPaths(c.req.path),
       ray: request.headers.get("cf-ray") ?? "",
       colo: typeof colo === "string" ? colo : "",
       datasetId: datasetIdOfPath(kind, url.pathname),
