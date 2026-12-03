@@ -1,0 +1,490 @@
+/**
+ * The FIF reader (`shared/readers/fif.ts`, card R1 of the OpenNeuro 24-hour plan).
+ *
+ * The files read here are real public FIF files from OpenNeuro, cut by FIF's own rules, or copies
+ * with made-up values (`test/fixtures/fif/README.md`): a raw Neuromag recording with HPI epochs
+ * inside its measurement info, a part of a split recording, a gzip-compressed ICA solution, and
+ * edited copies. Every file's fields are compared with what MNE-Python reads from it, the way
+ * biosigio reads FIF (`<file>.oracle.json`, from `scripts/dev/fif-oracle.py`). Rules over a single
+ * field are also checked on headers built here, each with a twin that differs in one thing.
+ *
+ * CI TIER: unit-pure. Offline.
+ */
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  READERS,
+  type RangeSource,
+  type ReaderLimits,
+  bufferSource,
+  cachedSource,
+  formatCoverage,
+  readerFor,
+} from "../shared/identifier-readers";
+import { readRecordings } from "../shared/identifier-report-builder";
+import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
+import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
+import {
+  FIF_BOUNDS,
+  FIF_READER,
+  type FifHeader,
+  type FifSubject,
+  fifString,
+  julianToIso,
+  readFif,
+  readFifName,
+  scanFifHeader,
+  stampToIso,
+} from "../shared/readers/fif";
+import { screenLocalDataset } from "../src/lib/dataset-screen";
+import { Repo, cleanScratch } from "./helpers/dataset-screen-fixture";
+
+afterAll(cleanScratch);
+
+const DIR = join(import.meta.dir, "fixtures", "fif");
+const load = (name: string) => new Uint8Array(readFileSync(join(DIR, name)));
+
+interface Oracle {
+  description: string | null;
+  experimenter: string | null;
+  file_id: { machid: number[]; secs: number; usecs: number; version: number } | null;
+  meas_id: { machid: number[]; secs: number; usecs: number; version: number } | null;
+  meas_date: [number, number] | null;
+  proj_id: number | null;
+  proj_name: string | null;
+  subject_info: Record<string, string | number> | null;
+  data_tags?: Array<[number, number]>;
+  gzip?: { fname: string | null; fcomment: string | null };
+}
+const oracle = (name: string): Oracle =>
+  JSON.parse(readFileSync(join(DIR, `${name}.oracle.json`), "utf8")) as Oracle;
+
+/** The fixtures, each with the path it is screened at (its BIDS subject label matters). */
+const RAW = "sub-01_task-audiovisual_run-01_meg.fif";
+const SPLIT = "sub-A0523_ses-02_task-lexicaldecision_split-02_meg.fif";
+const ICA = "sub-003_ses-01_task-AversiveLearningReplay_proc-ICA.fif.gz";
+const EDITED = "sub-A0523_edited_meg.fif";
+const ANONYMIZED = "sub-A0523_edited-anonymized_meg.fif";
+const EDITED_GZ = "sub-003_edited-gzip-header_proc-ICA.fif.gz";
+const PATHS: Record<string, string> = {
+  [RAW]: `sub-01/meg/${RAW}`,
+  [SPLIT]: `sub-A0523/ses-02/meg/${SPLIT}`,
+  [ICA]: `derivatives/preprocessing/sub-003/ICA/${ICA}`,
+  [EDITED]: `sub-A0523/ses-02/meg/${EDITED}`,
+  [ANONYMIZED]: `sub-A0523/ses-02/meg/${ANONYMIZED}`,
+  [EDITED_GZ]: `derivatives/preprocessing/sub-003/ICA/${EDITED_GZ}`,
+};
+const ALL = Object.keys(PATHS);
+
+/** Scan a fixture through the registry's page cache and limits, as the screen does. */
+async function scan(name: string, limits: ReaderLimits = FIF_READER.limits) {
+  const cached = cachedSource(bufferSource(load(name)), limits);
+  const result = await FIF_READER.scan(cached, PATHS[name] as string, limits);
+  return { result, cached };
+}
+
+const kinds = (findings: Finding[]) =>
+  findings.map((f) => `${f.kind}/${f.severity}/${f.field}`).sort();
+
+/** A source that records every range the reader asks of it. */
+function logged(bytes: Uint8Array): { src: RangeSource; reads: Array<[number, number]> } {
+  const inner = bufferSource(bytes);
+  const reads: Array<[number, number]> = [];
+  return {
+    reads,
+    src: {
+      size: inner.size,
+      read: (offset, length) => {
+        reads.push([offset, length]);
+        return inner.read(offset, length);
+      },
+    },
+  };
+}
+
+describe("registration", () => {
+  test(".fif and .fif.gz are FIF's, and count as read, not unscreened", () => {
+    expect(readerFor("sub-01/meg/a_meg.FIF")?.id).toBe("fif");
+    expect(readerFor("derivatives/a_ica.fif.gz")?.id).toBe("fif");
+    expect(READERS).toContain(FIF_READER);
+    const coverage = formatCoverage(["sub-01/meg/a_meg.fif", "sub-01/meg/b_split-01_meg.fif.gz"]);
+    expect(coverage.byReader.fif).toBe(2);
+    expect(coverage.unscreened).toEqual({});
+    expect(READER_LABEL.fif).toBe("FIF");
+  });
+
+  test("every new kind has its copy; names and birthdays are direct; dates are a date kind", () => {
+    for (const k of [
+      "fif-subject-name",
+      "fif-subject-id",
+      "fif-birthday",
+      "fif-meas-date",
+      "fif-freetext",
+    ] as const) {
+      expect(KIND_COPY[k].anchor).toBe(`kind-${k}`);
+    }
+    expect(DIRECT_KINDS.has("fif-subject-name")).toBe(true);
+    expect(DIRECT_KINDS.has("fif-birthday")).toBe(true);
+    expect(DIRECT_KINDS.has("fif-subject-id")).toBe(false);
+    expect(DATE_KINDS.has("fif-meas-date")).toBe(true);
+    expect(DIRECT_KINDS.has("fif-meas-date")).toBe(false);
+  });
+});
+
+describe("the oracle: every fixture's fields are what MNE-Python reads", () => {
+  /** The reader's subject block in the oracle's words. */
+  function subjectAsOracle(s: FifSubject | undefined): Record<string, string | number> | null {
+    if (s === undefined) return null;
+    const out: Record<string, string | number> = {};
+    const put = (key: string, v: string | number | null | undefined) => {
+      if (v !== undefined && v !== null) out[key] = v;
+    };
+    put("id", s.id);
+    put("his_id", s.hisId);
+    put("last_name", s.lastName);
+    put("first_name", s.firstName);
+    put("middle_name", s.middleName);
+    put("sex", s.sex);
+    put("hand", s.hand);
+    put("weight", s.weight);
+    put("height", s.height);
+    if (s.birthday !== undefined && s.birthday !== null) {
+      put("birthday", julianToIso(s.birthday));
+      put("birthday_julian", s.birthday);
+    }
+    return out;
+  }
+
+  for (const name of ALL) {
+    test(name, async () => {
+      const read = await readFif(bufferSource(load(name)), FIF_READER.limits);
+      const o = oracle(name);
+      const h = read.header;
+      expect(read.incomplete).toBeUndefined();
+      expect(h.fileId).toEqual(o.file_id as FifHeader["fileId"]);
+      expect(h.measId).toEqual(o.meas_id as FifHeader["measId"]);
+      expect(h.measDate).toEqual(o.meas_date);
+      expect(h.description).toEqual(o.description);
+      expect(h.experimenter).toEqual(o.experimenter);
+      expect(h.projId).toEqual(o.proj_id);
+      expect(h.projName).toEqual(o.proj_name);
+      // MNE-Python reads one subject block, inside the measurement info.
+      expect(h.subjects.length).toBeLessThanOrEqual(1);
+      expect(subjectAsOracle(h.subjects[0])).toEqual(o.subject_info);
+      if (o.gzip) expect(h.gzip).toEqual({ name: o.gzip.fname, comment: o.gzip.fcomment });
+      else expect(h.gzip).toBeNull();
+    });
+  }
+
+  test("the comment MNE-Python does not read is the one inserted", async () => {
+    const read = await readFif(bufferSource(load(EDITED)), FIF_READER.limits);
+    expect(read.header.subjects[0]?.comment).toBe("Call Q. Marlow at tel +1 555 010 7788");
+  });
+});
+
+describe("real files", () => {
+  test("the real files are complete and hold only acquisition dates", async () => {
+    for (const name of [RAW, SPLIT, ICA]) {
+      const { result, cached } = await scan(name);
+      expect(result.coverage, name).toBe("complete");
+      expect(cached.limited, name).toBe(false);
+      expect(
+        result.findings.every((f) => DATE_KINDS.has(f.kind)),
+        name,
+      ).toBe(true);
+    }
+    // The MNE sample data's measurement date and measurement id both fall in 1921, day-precise.
+    expect(kinds((await scan(RAW)).result.findings)).toEqual([
+      "fif-meas-date/review/fif.meas_date",
+      "fif-meas-date/review/fif.meas_id",
+    ]);
+  });
+
+  test("a split part is read on its own; the missing part is not a finding or a gap", async () => {
+    const path = PATHS[SPLIT] as string;
+    const outcome = await readRecordings({
+      entries: [{ path, size: load(SPLIT).length }],
+      paths: [path],
+      open: () => bufferSource(load(SPLIT)),
+      concurrency: 1,
+      now: () => 0,
+      datasetTimeMs: 60_000,
+      failureClass: () => "x",
+    });
+    expect(outcome.tallies.fif).toEqual({ files: 1, read: 1, partial: 0, failed: 0 });
+    expect(outcome.companionMissing).toBe(0);
+    expect(outcome.findings.every((f) => DATE_KINDS.has(f.kind))).toBe(true);
+  });
+
+  test("made-up identity fires each rule once per field", async () => {
+    const { result } = await scan(EDITED);
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual([
+      "fif-birthday/identifier/fif.subject.birthday",
+      "fif-freetext/review/fif.description",
+      "fif-freetext/review/fif.subject.comment",
+      "fif-meas-date/review/fif.meas_date",
+      "fif-subject-id/review/fif.subject.his_id",
+      "fif-subject-name/identifier/fif.subject.first_name",
+      "fif-subject-name/identifier/fif.subject.last_name",
+      "fif-subject-name/identifier/fif.subject.middle_name",
+    ]);
+  });
+
+  test("MNE-Python's anonymizer: names, his_id and the 2000-01-01 date are quiet; its shifted birthday fires", async () => {
+    // The owner's open question on this rule (card R1): `anonymize` shifts the birthday with the
+    // measurement date rather than removing it, so an anonymized file still holds a full date.
+    const { result } = await scan(ANONYMIZED);
+    expect(kinds(result.findings)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+  });
+
+  test("the gzip header's FNAME and FCOMMENT get the free-text rules", async () => {
+    const { result } = await scan(EDITED_GZ);
+    expect(kinds(result.findings).filter((k) => !k.startsWith("fif-meas-date"))).toEqual([
+      "fif-freetext/review/gzip.fcomment",
+      "fif-freetext/review/gzip.fname",
+    ]);
+    // The real file's FNAME is its own file name: no finding.
+    expect((await scan(ICA)).result.findings.some((f) => f.field.startsWith("gzip."))).toBe(false);
+  });
+
+  test("findings carry shapes and fixed field words, never a value", async () => {
+    for (const name of [EDITED, EDITED_GZ]) {
+      const text = JSON.stringify((await scan(name)).result);
+      for (const value of ["Quillfeather", "Marlow", "qmarlow", "1987", "555"]) {
+        expect(text, name).not.toContain(value);
+      }
+    }
+  });
+
+  test("the screen's entry point reads FIF: the edited copy holds direct identifiers", async () => {
+    const description = JSON.stringify({ Name: "Fixture", BIDSVersion: "1.9.0" });
+    const repo = new Repo("fif-edited");
+    repo.file("dataset_description.json", description);
+    repo.file(`sub-A0523/ses-02/meg/${EDITED}`, load(EDITED)).commit("data");
+    const { report } = await screenLocalDataset(repo.dir, { committed: true });
+    expect(report.scan?.status).toBe("direct-identifiers");
+    expect(report.scan?.findings_by_kind?.["fif-subject-name"]).toBe(3);
+    expect(report.scan?.read_by_format?.fif).toEqual({ files: 1, read: 1, partial: 0, failed: 0 });
+
+    const real = new Repo("fif-real");
+    real.file("dataset_description.json", description);
+    real.file(PATHS[SPLIT] as string, load(SPLIT)).commit("data");
+    const clean = await screenLocalDataset(real.dir, { committed: true });
+    expect(clean.report.scan?.status).toBe("dates-only");
+    expect(clean.report.scan?.incomplete).toBe(false);
+  });
+});
+
+describe("bounds", () => {
+  test("the reader never reads inside a data tag, and stops when the measurement info closes", async () => {
+    // The reader's own requests, not the page cache's: a 64 KiB page around a tag header holds
+    // the end of the HPI epoch before it, and that is the cache's read, not the reader's.
+    const { src, reads } = logged(load(RAW));
+    const result = await FIF_READER.scan(src, PATHS[RAW] as string, FIF_READER.limits);
+    expect(result.coverage).toBe("complete");
+    const dataTags = oracle(RAW).data_tags ?? [];
+    // Four HPI epochs inside the measurement info and the data buffer the cut kept.
+    expect(dataTags.length).toBe(5);
+    for (const [pos, size] of dataTags) {
+      const payload = [pos + 16, pos + 16 + size];
+      for (const [offset, length] of reads) {
+        const overlaps =
+          offset < (payload[1] as number) && offset + length > (payload[0] as number);
+        expect(overlaps, `read ${offset}+${length} inside the data tag at ${pos}`).toBe(false);
+      }
+    }
+    // The raw data buffer comes after the measurement info: not even its header is read.
+    const buffer = dataTags[dataTags.length - 1] as [number, number];
+    expect(Math.max(...reads.map(([offset]) => offset))).toBeLessThan(buffer[0]);
+  });
+
+  test("a positive next is followed: the walk jumps over what the tag list skips", async () => {
+    // Neuromag acquisition files point from the measurement info's start to its body at the end
+    // of the file (ds002885 in the false-positive run). Here 32 bytes that are no tag are put
+    // after the directory pointer tag (bytes 36 to 55), whose `next` is set to jump over them; the
+    // edited copy has no tag directory and no other positive `next`, so nothing else moves.
+    const bytes = load(EDITED);
+    const jumped = new Uint8Array(bytes.length + 32);
+    jumped.set(bytes.subarray(0, 56), 0);
+    jumped.fill(0xff, 56, 88);
+    jumped.set(bytes.subarray(56), 88);
+    new DataView(jumped.buffer).setInt32(36 + 12, 88);
+    const read = await readFif(bufferSource(jumped), FIF_READER.limits);
+    expect(read.incomplete).toBeUndefined();
+    expect(read.jumped).toBe(true);
+    const result = await FIF_READER.scan(
+      bufferSource(jumped),
+      PATHS[EDITED] as string,
+      FIF_READER.limits,
+    );
+    expect(kinds(result.findings)).toEqual(kinds((await scan(EDITED)).result.findings));
+  });
+
+  test("a lowered inflation cap makes a .fif.gz partial (limit), never clean", async () => {
+    const { result } = await scan(ICA, { ...FIF_READER.limits, maxInflatedBytes: 8 * 1024 });
+    expect(result.coverage).toBe("partial");
+    expect(result.incomplete).toBe("limit");
+  });
+
+  test("a byte budget spent keeps what was found, as partial (limit)", async () => {
+    const { result, cached } = await scan(EDITED, { ...FIF_READER.limits, maxBytes: 100_000 });
+    expect(cached.limited).toBe(true);
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+  });
+
+  test("the tag, depth and string bounds each end the walk as limit", async () => {
+    const bytes = load(EDITED);
+    const at = (bounds: Partial<typeof FIF_BOUNDS>) =>
+      readFif(bufferSource(bytes), FIF_READER.limits, { ...FIF_BOUNDS, ...bounds });
+    expect((await at({})).incomplete).toBeUndefined();
+    expect((await at({ maxTags: 50 })).incomplete).toBe("limit");
+    expect((await at({ maxDepth: 2 })).incomplete).toBe("limit");
+    const cut = await at({ maxStringBytes: 8 });
+    expect(cut.incomplete).toBe("limit");
+    expect([...cut.cut]).toContain("fif.subject.first_name");
+    // An unscanned field longer than the bound (the experimenter) cuts nothing.
+    expect([...cut.cut].some((f) => f.includes("experimenter"))).toBe(false);
+  });
+
+  test("a file cut inside its measurement info, or not FIF at all, is corrupt", async () => {
+    const bytes = load(SPLIT);
+    const short = await scan(SPLIT, FIF_READER.limits);
+    expect(short.result.coverage).toBe("complete");
+    const cutShort = await FIF_READER.scan(
+      bufferSource(bytes.subarray(0, 50_000)),
+      PATHS[SPLIT] as string,
+      FIF_READER.limits,
+    );
+    expect(cutShort).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+    const text = new TextEncoder().encode("version https://git-lfs.github.com/spec/v1\n");
+    const notFif = await FIF_READER.scan(bufferSource(text), "a_meg.fif", FIF_READER.limits);
+    expect(notFif).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+
+  test("a gzip stream that does not inflate is corrupt", async () => {
+    const bytes = load(ICA).slice();
+    bytes.fill(0xff, 100, 4000);
+    const result = await FIF_READER.scan(bufferSource(bytes), "a_ica.fif.gz", FIF_READER.limits);
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+});
+
+describe("rules, field by field", () => {
+  const PATH = "sub-07/meg/sub-07_task-rest_meg.fif";
+  const header = (over: Partial<FifHeader> = {}): FifHeader => ({
+    gzip: null,
+    fileId: null,
+    measId: null,
+    measDate: null,
+    description: null,
+    experimenter: null,
+    projId: null,
+    projName: null,
+    subjects: [],
+    ...over,
+  });
+  const run = (h: FifHeader, path = PATH) => kinds(scanFifHeader(h, path, new Set()));
+
+  test("a name is a name; placeholders, labels, codes and the experimenter are not", () => {
+    for (const name of ["Marlow", "Li", "quillfeather", "Ann-Marie"]) {
+      expect(readFifName(name, PATH), name).toBe(true);
+    }
+    for (const value of [
+      "",
+      "n/a",
+      "mne_anonymize",
+      "Firstname",
+      "subj",
+      "XXX",
+      "07",
+      "sub-07",
+      "S07",
+      "Color01_sess01",
+      "x",
+      "Q",
+      "--",
+      "1234",
+    ]) {
+      expect(readFifName(value, PATH), value).toBe(false);
+    }
+    // The label with `sub-`, where no digit makes it a code: `sub-emptyroom`.
+    expect(readFifName("sub-emptyroom", "sub-emptyroom/meg/a_meg.fif")).toBe(false);
+    expect(readFifName("sub-emptyroom", PATH)).toBe(true);
+    // A part of the subject label (`Mb` in `sub-Mb160304`) tells nothing the path does not.
+    expect(readFifName("Mb", "sub-Mb160304/meg/a_meg.fif")).toBe(false);
+    expect(readFifName("Mb", PATH)).toBe(true);
+    // The experimenter's own name typed into the subject's names names no participant.
+    expect(readFifName("Marlow", PATH, "marlow")).toBe(false);
+    expect(readFifName("Marlow", PATH, "Quill")).toBe(true);
+  });
+
+  test("his_id: the label (any punctuation) and short codes are quiet; a name is review", () => {
+    const his = (hisId: string, path = PATH) => run(header({ subjects: [{ hisId }] }), path);
+    expect(his("sub-07")).toEqual([]);
+    expect(his("0")).toEqual([]);
+    expect(his("S07")).toEqual([]);
+    expect(his("empty-room", "sub-emptyroom/meg/a_meg.fif")).toEqual([]);
+    expect(his("Marlow")).toEqual(["fif-subject-id/review/fif.subject.his_id"]);
+  });
+
+  test("a birthday fires unless it is 1 January; one that is no Julian day fires too", () => {
+    const julian1987 = 2446961; // 1987-06-14
+    const julianNewYear = 2446797; // 1987-01-01
+    expect(julianToIso(julian1987)).toBe("1987-06-14");
+    expect(julianToIso(julianNewYear)).toBe("1987-01-01");
+    const bday = (birthday: number | null) => run(header({ subjects: [{ birthday }] }));
+    expect(bday(julian1987)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+    expect(bday(julianNewYear)).toEqual([]);
+    expect(bday(null)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+    expect(run(header({ subjects: [{}] }))).toEqual([]);
+  });
+
+  test("measurement dates: day-precise fires as a date kind; 1 January and no-date do not", () => {
+    const june = Date.UTC(2023, 5, 7) / 1000;
+    const newYear = Date.UTC(2000, 0, 1) / 1000;
+    expect(stampToIso(june, 0)).toBe("2023-06-07");
+    expect(stampToIso(0, 2 ** 31 - 1)).toBeNull();
+    const id = (secs: number) => ({
+      version: 1,
+      machid: [0, 0] as [number, number],
+      secs,
+      usecs: 0,
+    });
+    expect(run(header({ measDate: [june, 0] }))).toEqual(["fif-meas-date/review/fif.meas_date"]);
+    expect(run(header({ fileId: id(june) }))).toEqual(["fif-meas-date/review/fif.file_id"]);
+    expect(run(header({ measId: id(june) }))).toEqual(["fif-meas-date/review/fif.meas_id"]);
+    expect(run(header({ measDate: [newYear, 0], fileId: id(0), measId: id(newYear) }))).toEqual([]);
+  });
+
+  test("free text: paths and contacts fire; plain text, the experimenter and the project do not", () => {
+    expect(run(header({ description: "Anonymized using a time shift to preserve age" }))).toEqual(
+      [],
+    );
+    expect(run(header({ description: "data in /home/qmarlow/meg" }))).toEqual([
+      "fif-freetext/review/fif.description",
+    ]);
+    expect(run(header({ subjects: [{ comment: "mail qmarlow@example.org" }] }))).toEqual([
+      "fif-freetext/review/fif.subject.comment",
+    ]);
+    expect(
+      run(header({ experimenter: "Quillfeather Marlow", projName: "Marlow lab", projId: 7 })),
+    ).toEqual([]);
+    expect(run(header({ gzip: { name: "/Users/qmarlow/a.fif", comment: null } }))).toEqual([
+      "fif-freetext/review/gzip.fname",
+    ]);
+    expect(run(header({ gzip: { name: "a_meg.fif", comment: "tel +1 555 010 7788" } }))).toEqual([
+      "fif-freetext/review/gzip.fcomment",
+    ]);
+  });
+
+  test("strings decode as ISO 8859-1, with MNE-Python's character references", () => {
+    expect(fifString(new Uint8Array([0x4d, 0xfc, 0x6c]))).toBe("Mül");
+    const ref = new TextEncoder().encode("&#001052;&#1072;");
+    expect(fifString(ref)).toBe("Ма");
+    // Without a six-digit reference MNE-Python leaves the text as it is.
+    expect(fifString(new TextEncoder().encode("&#1052;"))).toBe("&#1052;");
+  });
+});
