@@ -30,6 +30,7 @@ import {
   type ExemplarFleetEntry,
   INHERITED_REMOTE,
   type PrepareExemplarResult,
+  checkRecordedDevRemote,
   copyExemplarData,
   findMissingCopiedKeys,
   isAnnexContentKey,
@@ -41,6 +42,7 @@ import {
   renameInheritedRemote,
   rewriteArchiveKeyPrefix,
   rewriteObjectKeyPrefix,
+  s3DevRemoteFields,
   scrubDatasetDescription,
 } from "../src/lib/exemplar-clone";
 import { runCommand } from "../src/lib/git-annex/run-command";
@@ -713,5 +715,37 @@ describe("resuming an earlier attempt (#955)", () => {
     expect(remoteLogFields(log, "u1")?.get("bucket")).toBe("elsewhere");
     expect(remoteLogFields(log, "u2")?.get("name")).toBe("nemar-s3");
     expect(remoteLogFields(log, "u3")).toBeNull();
+  });
+
+  test("checkRecordedDevRemote accepts exactly the expected S3 configuration and nothing else", () => {
+    const expect3 = s3DevRemoteFields({
+      name: "nemar-s3-dev",
+      bucket: "nemar-dev",
+      prefix: "xx099907/objects",
+      region: "us-east-2",
+    });
+    const line = (extra: string) =>
+      `u1 ${Object.entries(expect3)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(" ")} name=nemar-s3-dev${extra} timestamp=1s`;
+    expect(checkRecordedDevRemote("", "nemar-s3-dev", expect3)).toBeNull();
+    expect(checkRecordedDevRemote(line(""), "nemar-s3-dev", expect3)).toBe("u1");
+    expect(() =>
+      checkRecordedDevRemote(
+        line("").replace("fileprefix=xx099907/objects/", "fileprefix=xx099906/objects/"),
+        "nemar-s3-dev",
+        expect3,
+      ),
+    ).toThrow("fileprefix is xx099906/objects/, expected xx099907/objects/");
+    expect(() => checkRecordedDevRemote(line(" chunk=1MiB"), "nemar-s3-dev", expect3)).toThrow(
+      "chunk=1MiB is not expected",
+    );
+    expect(() =>
+      checkRecordedDevRemote(
+        `${line("")}\n${line("").replace("u1", "u2")}`,
+        "nemar-s3-dev",
+        expect3,
+      ),
+    ).toThrow("names 2 remotes nemar-s3-dev");
   });
 });

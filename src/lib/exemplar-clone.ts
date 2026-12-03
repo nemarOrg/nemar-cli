@@ -34,9 +34,13 @@ import { configureGitHubRemote } from "./git-annex/github.js";
 import { runCommand } from "./git-annex/run-command.js";
 import {
   type S3Credentials,
+  type S3RemoteConfig,
+  awsCredentialEnv,
+  buildS3RemoteArgs,
   configureS3Remote,
   fetchOriginAnnexBranch,
   markInheritedOpenNeuroRemotesIgnored,
+  preflightBucketAnnexUuid,
   uuidsNamedInRemoteLog,
 } from "./git-annex/s3-remote.js";
 import { batchSetKeysPresent, getRemoteUuid } from "./git-annex/transfer.js";
@@ -137,20 +141,75 @@ export function remoteLogFields(remoteLog: string, uuid: string): Map<string, st
 }
 
 /**
- * Confirm to git-annex that the dev remote a resumed prepare enabled is the one this exemplar
- * expects (#955). git-annex (since 10.20261113) treats a special remote enabled from another
- * repository's git-annex branch as unverified and refuses every push until `git annex
- * verifyremote` vouches for it, a question meant for a person: "is this a location you expected?".
- * Here the remote is this exemplar's own, recorded by an earlier attempt, so the answer is checked
- * rather than assumed: the configuration the branch records for its uuid must carry every field of
- * `expect` (the dev bucket and this exemplar's prefix), or nothing is vouched for and prepare
- * stops. A remote git-annex does not mark unverified (initialized here, or an older git-annex
- * that does not ask) is left alone.
+ * The configuration fields `configureS3Remote` passes for `config`, as `remote.log` records them:
+ * what a resumed S3 dev remote must carry, exactly. Pure.
+ */
+export function s3DevRemoteFields(config: S3RemoteConfig): Record<string, string> {
+  return Object.fromEntries(
+    buildS3RemoteArgs(config).map((arg) => {
+      const eq = arg.indexOf("=");
+      return [arg.slice(0, eq), arg.slice(eq + 1)];
+    }),
+  );
+}
+
+/** Fields git-annex keeps on every `remote.log` line that are bookkeeping, not configuration. */
+const REMOTE_LOG_BOOKKEEPING = new Set(["name", "timestamp"]);
+
+/**
+ * What a resumed prepare may do with the dev remote `name`, decided from the git-annex branch
+ * folded in from the exemplar's repository BEFORE anything is configured (#955): `enableremote`
+ * with parameters rewrites the uuid's line, so a check made after it would read its own write.
+ * Returns null when the branch records no remote of that name (it is initialized), or the one uuid
+ * it records when that uuid's current configuration is exactly `expect`: every field of `expect`
+ * with the same value and no other configuration field (a `chunk=` or a second `fileprefix` makes
+ * it another remote). Throws, naming the difference, on anything else, two uuids of the name
+ * included. `expect` holds the fields the configure call passes and git-annex records. Pure.
+ */
+export function checkRecordedDevRemote(
+  remoteLog: string,
+  name: string,
+  expect: Record<string, string>,
+): string | null {
+  const uuids = uuidsNamedInRemoteLog(remoteLog, name);
+  if (uuids.length === 0) return null;
+  const refuse = (why: string) =>
+    new Error(
+      `The exemplar's git-annex branch ${why}, so it is not resumed as this exemplar's dev remote; nothing was configured or pushed.`,
+    );
+  if (uuids.length > 1) throw refuse(`names ${uuids.length} remotes ${name} (${uuids.join(", ")})`);
+  const uuid = uuids[0] as string;
+  const fields = remoteLogFields(remoteLog, uuid);
+  if (!fields) throw refuse(`records no configuration for ${name} (${uuid})`);
+  const differences: string[] = [];
+  for (const [key, value] of Object.entries(expect)) {
+    if (fields.get(key) !== value) {
+      differences.push(`${key} is ${fields.get(key) ?? "unset"}, expected ${value}`);
+    }
+  }
+  for (const [key, value] of fields) {
+    if (!(key in expect) && !REMOTE_LOG_BOOKKEEPING.has(key)) {
+      differences.push(`${key}=${value} is not expected`);
+    }
+  }
+  if (differences.length > 0) {
+    throw refuse(`records ${name} (${uuid}) as another remote: ${differences.join("; ")}`);
+  }
+  return uuid;
+}
+
+/**
+ * Vouch to git-annex for the dev remote a resumed prepare enabled (#955). git-annex (since
+ * 10.20261113) treats a special remote enabled from another repository's git-annex branch as
+ * unverified and refuses every push until `git annex verifyremote` vouches for it. The vouching
+ * rests on {@link checkRecordedDevRemote}, made before the remote was enabled: `recordedUuid` is
+ * the uuid it accepted, and the enabled remote must be that one. A remote git-annex does not mark
+ * unverified (initialized here, or an older git-annex that does not ask) is left alone.
  */
 export async function verifyResumedDevRemote(
   datasetPath: string,
   name: string,
-  expect: Record<string, string>,
+  recordedUuid: string | null,
 ): Promise<void> {
   const cwd = datasetPath;
   const state = await runCommand(["git", "config", "--get", `remote.${name}.annex-verified`], {
@@ -158,17 +217,10 @@ export async function verifyResumedDevRemote(
   });
   const verified = state.stdout.trim();
   if (verified === "" || verified === "verified") return;
-  const uuid = await getRemoteUuid(datasetPath, name);
-  const log = await runCommand(["git", "cat-file", "blob", "git-annex:remote.log"], { cwd });
-  const fields = uuid && log.exitCode === 0 ? remoteLogFields(log.stdout, uuid) : null;
-  const wrong = Object.entries(expect).filter(([k, v]) => fields?.get(k) !== v);
-  if (!fields || wrong.length > 0) {
+  const enabled = await getRemoteUuid(datasetPath, name);
+  if (recordedUuid === null || enabled !== recordedUuid) {
     throw new Error(
-      `The ${name} remote the exemplar's git-annex branch records is not this exemplar's dev remote (${
-        fields
-          ? wrong.map(([k, v]) => `${k} is ${fields.get(k) ?? "unset"}, expected ${v}`).join("; ")
-          : "its configuration could not be read"
-      }); it was not verified, and nothing was pushed.`,
+      `git-annex asks to verify ${name} (${enabled ?? "no uuid"}), which is not the remote checked before it was enabled (${recordedUuid ?? "none"}); it was not verified, and nothing was pushed.`,
     );
   }
   const asked = await runCommand(["git", "annex", "verifyremote", name], { cwd });
@@ -263,12 +315,12 @@ export async function prepareDevRemote(
      * names the fixture's own remote `nemar-s3`, and a rename after the fold would take that one
      * for the inherited production remote.
      */
-    foldInEarlierAttempt?: () => Promise<void>;
+    foldInEarlierAttempt?: (devRemote: string) => Promise<void>;
   },
 ): Promise<{ devRemote: string; uuid: string }> {
   const devRemote = opts.mirror ? REPULL_REMOTE : DEV_REMOTE;
   if (opts.mirror) await renameInheritedRemote(datasetPath, REPULL_REMOTE, INHERITED_REMOTE);
-  if (opts.foldInEarlierAttempt) await opts.foldInEarlierAttempt();
+  if (opts.foldInEarlierAttempt) await opts.foldInEarlierAttempt(devRemote);
   await markInheritedOpenNeuroRemotesIgnored(datasetPath, opts.onWarn, [
     opts.mirror ? INHERITED_REMOTE : REPULL_REMOTE,
   ]);
@@ -635,8 +687,9 @@ interface ExemplarPrepareOptions {
     name: string,
   ) => Promise<{ success: boolean; error?: string }>;
   /**
-   * The `remote.log` fields a resumed dev remote must record before it is vouched for (see
-   * {@link verifyResumedDevRemote}). Absent is the dev bucket's S3 remote at this exemplar's prefix.
+   * The configuration a resumed dev remote must record, exactly, before it is enabled and vouched
+   * for (see {@link checkRecordedDevRemote}). Absent is the dev bucket's S3 remote at this
+   * exemplar's prefix, as `configureS3Remote` passes it.
    */
   devRemoteExpect?: Record<string, string>;
 }
@@ -808,6 +861,13 @@ export async function prepareExemplar(
   // attempt pushed folded in (#955), then the dev-bucket remote: enabled when that branch records
   // it, initialized otherwise.
   const s3Spinner = ora("Configuring the dev-bucket remote...").start();
+  const s3Config = (name: string) => ({
+    name,
+    bucket: DEST_BUCKET,
+    prefix: `${xxId}/objects`,
+    region: S3_REGION,
+  });
+  let recordedUuid: string | null = null;
   let dev: { devRemote: string; uuid: string };
   try {
     dev = await prepareDevRemote(datasetPath, {
@@ -820,7 +880,7 @@ export async function prepareExemplar(
           ),
         );
       },
-      foldInEarlierAttempt: async () => {
+      foldInEarlierAttempt: async (name) => {
         const origin = await fetchOriginAnnexBranch(datasetPath);
         if (origin.state === "failed") {
           // Without it, the remote below would be initialized under a new uuid beside the one
@@ -829,25 +889,55 @@ export async function prepareExemplar(
             `Could not fetch or merge ${xxId}'s git-annex branch (${origin.error}); nothing was configured or pushed. Re-run once the repository can be read.`,
           );
         }
+        // Checked here, before configure: enabling with parameters rewrites the recorded line.
+        const listed = await runCommand(["git", "ls-tree", "git-annex", "--", "remote.log"], {
+          cwd: datasetPath,
+        });
+        const log =
+          listed.exitCode === 0 && listed.stdout.trim() !== ""
+            ? await runCommand(["git", "cat-file", "blob", "git-annex:remote.log"], {
+                cwd: datasetPath,
+              })
+            : { exitCode: listed.exitCode, stdout: "", stderr: listed.stderr };
+        if (log.exitCode !== 0) {
+          throw new Error(
+            `Could not read the git-annex branch's remote.log (${log.stderr.trim()}); nothing was configured or pushed.`,
+          );
+        }
+        recordedUuid = checkRecordedDevRemote(
+          log.stdout,
+          name,
+          options.devRemoteExpect ?? s3DevRemoteFields(s3Config(name)),
+        );
+        if (recordedUuid !== null && !options.configureDevRemote) {
+          // The bucket must name the same remote: its prefix's annex-uuid is that uuid.
+          const bucket = await preflightBucketAnnexUuid(datasetPath, {
+            bucket: DEST_BUCKET,
+            prefix: `${xxId}/objects`,
+            region: S3_REGION,
+            originAnnex: origin.state,
+            remoteName: name,
+            env: awsCredentialEnv(resolveS3Credentials()),
+          });
+          if (bucket.kind !== "clear" || bucket.bucketUuid !== recordedUuid) {
+            throw new Error(
+              `The dev bucket's s3://${DEST_BUCKET}/${xxId}/objects/annex-uuid does not name ${name} (${recordedUuid}) as the exemplar's git-annex branch does (${
+                bucket.kind === "clear"
+                  ? `it names ${bucket.bucketUuid ?? "none"}`
+                  : bucket.kind === "conflict"
+                    ? bucket.detail
+                    : bucket.reason
+              }); nothing was configured or pushed.`,
+            );
+          }
+        }
       },
       configure: async (name) => {
         const configured = options.configureDevRemote
           ? await options.configureDevRemote(datasetPath, name)
-          : await configureS3Remote(
-              datasetPath,
-              { name, bucket: DEST_BUCKET, prefix: `${xxId}/objects`, region: S3_REGION },
-              resolveS3Credentials(),
-            );
+          : await configureS3Remote(datasetPath, s3Config(name), resolveS3Credentials());
         if (configured.success) {
-          await verifyResumedDevRemote(
-            datasetPath,
-            name,
-            options.devRemoteExpect ?? {
-              type: "S3",
-              bucket: DEST_BUCKET,
-              fileprefix: `${xxId}/objects/`,
-            },
-          );
+          await verifyResumedDevRemote(datasetPath, name, recordedUuid);
         } else if (/different special remote/.test(configured.error ?? "")) {
           return {
             success: false,

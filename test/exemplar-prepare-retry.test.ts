@@ -270,8 +270,71 @@ describe("exemplar prepare after a partial failure (#955)", () => {
     // The branch records a directory remote; this run expects an S3 one at the dev bucket.
     const second = await prepare(2, "nm099900", undefined, { type: "S3", bucket: "nemar-dev" });
     expect(second.ok).toBe(false);
-    expect(second.error).toContain("is not this exemplar's dev remote");
+    expect(second.error).toContain("is not resumed as this exemplar's dev remote");
     expect(second.error).toContain("type is directory, expected S3");
+    expect(refs()).toBe(before);
+  }, 120_000);
+
+  /**
+   * Record `line` in the exemplar repository's git-annex `remote.log`, as a later writer to it
+   * would: through a plain clone, a commit on the branch, and a push to the bare stand-in.
+   */
+  function recordInExemplarRemoteLog(line: string): void {
+    const edit = join(root, "edit");
+    git(root, ["git", "clone", "-q", join(root, "gh", `${XX}.git`), edit]);
+    git(edit, ["git", "checkout", "-q", "-b", "git-annex", "origin/git-annex"]);
+    const log = git(edit, ["git", "show", "HEAD:remote.log"]);
+    writeFileSync(join(edit, "remote.log"), `${log}\n${line}\n`);
+    git(edit, ["git", "commit", "-qam", "update remote.log"]);
+    git(edit, ["git", "push", "-q", "origin", "git-annex"]);
+    rmSync(edit, { recursive: true, force: true });
+  }
+
+  /** A first prepare, then `line` recorded for its dev remote; returns the refs to compare with. */
+  async function firstThenRecord(line: (uuid: string) => string) {
+    publishSource("nm099900");
+    const first = await prepare(1, "nm099900");
+    expect(first.ok, first.log).toBe(true);
+    recordInExemplarRemoteLog(line(first.result?.nemarS3DevUuid as string));
+    const bare = join(root, "gh", `${XX}.git`);
+    const refs = () => git(bare, ["git", "for-each-ref", "--format=%(refname) %(objectname)"]);
+    return { refs, before: refs() };
+  }
+
+  // The line enableremote would write after the check, were the check made after it: the latest
+  // timestamp wins, so each of these is the remote's current configuration.
+  const LATER = "timestamp=9999999999s";
+
+  test("a recorded dev remote with another configuration value is refused before it is enabled", async () => {
+    const { refs, before } = await firstThenRecord(
+      (uuid) => `${uuid} encryption=shared name=nemar-s3-dev type=directory ${LATER}`,
+    );
+    const second = await prepare(2, "nm099900");
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain("encryption is shared, expected none");
+    expect(second.error).toContain("nothing was configured or pushed");
+    expect(refs()).toBe(before);
+  }, 120_000);
+
+  test("a recorded dev remote with an extra chunk= value is refused before it is enabled", async () => {
+    const { refs, before } = await firstThenRecord(
+      (uuid) => `${uuid} chunk=1MiB encryption=none name=nemar-s3-dev type=directory ${LATER}`,
+    );
+    const second = await prepare(2, "nm099900");
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain("chunk=1MiB is not expected");
+    expect(refs()).toBe(before);
+  }, 120_000);
+
+  test("two remotes named nemar-s3-dev are refused", async () => {
+    const other = "0b6f3f7e-5d1c-4c8a-9e2b-8a1f2c3d4e5f";
+    const { refs, before } = await firstThenRecord(
+      () => `${other} encryption=none name=nemar-s3-dev type=directory ${LATER}`,
+    );
+    const second = await prepare(2, "nm099900");
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain("names 2 remotes nemar-s3-dev");
+    expect(second.error).toContain(other);
     expect(refs()).toBe(before);
   }, 120_000);
 
