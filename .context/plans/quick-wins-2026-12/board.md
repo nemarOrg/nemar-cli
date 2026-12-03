@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 160 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 162 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 32 | 11 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 32 | 12 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -127,14 +127,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | done | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | merged d381a221 |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | done | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | merged 3906be8e |
-| E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | review | D10 | 2674 | r2 | 2026-12-02T16:19-08:00 | 1d | CI: retry tests fail on git-annex 10.20251029; worker reproducing in ubuntu:26.04 |
+| E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | review | D10 | 2674 | r2 | 2026-12-02T16:19-08:00 | 1d | 6c404b99: adopts the exemplar's own annex branch, origin annex-ignore; passes on both git-annex versions; merge on green (past two rounds, CI is the check) |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | done | C6 | 2676 | r1 | 2026-12-02T16:42-08:00 | 4h | merged 809bf450 (first merge attempt refused: base moved; issues briefly closed in error and reopened) |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | done | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | merged 8320deae |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
-| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | claude-worker | active | F1 | - |  | 2026-12-02T17:32-08:00 | 4h | implementer running |
+| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | review | F1 | 2683 | r1 | 2026-12-02T17:32-08:00 | 4h | review r1 (Opus medium); migration 0176 |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
 | F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | verified: #2092 partly fixed (#2113), kept open for the post-first-run revision; #2093 closed |
-| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | claude-worker | active | F2 | - |  | 2026-12-02T17:32-08:00 | 4h | implementer running |
+| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | review | F2 | 2680 | r1 | 2026-12-02T17:32-08:00 | 4h | final d92b085b (comments only); merge on green |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -153,6 +153,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | done | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | merged 32953486 |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | review | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | CI run cancelled; rerun |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | todo | E10 | - |  | - | 1d | - |
+| F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | todo | F7 | - |  | - | 4h | - |
 
 ## Questions
 
@@ -278,5 +279,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-E10 | advisor | - | Opus xhigh | E10 | 2026-12-02 17:40 | done |
 | adv-F1 | advisor | - | Opus xhigh | F1 | 2026-12-02 17:55 | done |
 | adv2-E10 | advisor | - | Opus xhigh | E10 | 2026-12-02 18:05 | done |
-| impl-F4 | implementer | claude-worker | Opus medium | F4 | 2026-12-02 17:40 | running |
-| impl-F7 | implementer | claude-worker | Opus xhigh | F7 | 2026-12-02 17:40 | running |
+| impl-F4 | implementer | claude-worker | Opus medium | F4 | 2026-12-02 17:40 | done |
+| impl-F7 | implementer | claude-worker | Opus xhigh | F7 | 2026-12-02 17:40 | done |
+| adv-F7 | advisor | - | Opus xhigh | F7 | 2026-12-02 17:55 | done |
+| rev-F4 | reviewer | - | Opus medium | F4 | 2026-12-02 18:15 | running |
