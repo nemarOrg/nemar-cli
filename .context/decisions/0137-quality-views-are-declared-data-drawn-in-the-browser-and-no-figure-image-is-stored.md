@@ -7,6 +7,10 @@
 
 Completed by nemarOrg/nemar-cli#2412 on `dev`, nemarOrg/nemar-process#98 on nemar-process `dev`, nemarOrg/website#608 on website `staging` and nemarOrg/nemar-cli#2439 on `dev`.
 
+Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-only-on-enough-cleaned-data.md) (proposed, 2026-12-01; nemar-floor and nemar-ica 1.0.0-b3):
+decision 5's line-noise method (a conditional band-stop, with ZapLine-plus to come as a GPL-3.0 extension package) is replaced by ZapLine-plus in eegprep's core, fitted by the floor and replayed by nemar-ica, and the decomposition gains a data gate.
+**The rest of decision 5 is NOT superseded and still governs:** the views it names, the spectrum's method, the Zarr input, ASR, the channel types and `decomposition_input`.
+
 Partially supersedes [ADR 0134](0134-pipelines-report-checkpoints-live-and-quality-metrics-are-reviewed-plugins.md) where it names figures or a floor value:
 its decisions 2, 6, 7 and 9 (the `figures` checkpoint, figure formats and caps, the first figure plugins, a plugin that re-reports a floor value, and the homes of figure rules), and its rejected alternative of array outputs;
 the word "figures" in its decision 1 now reads "views".
@@ -101,11 +105,8 @@ the bound is 125 Hz unless the recording's Nyquist frequency is lower, and the r
 nemar-ica reads the Zarr serving copy, the copy a browser reads, so that its record names that store by its content digest (nemarOrg/nemar-process#79).
 Its decomposition always reads preprocessed data, as the legacy NEMAR pipeline's did, whether its input is the Zarr serving copy or the BIDS archive copy:
 a high-pass filter, line-noise removal, ASR with a cutoff of 30 and the removal of bad channels, then the decomposition.
-Line-noise removal is ZapLine-plus, ported into eegprep's core (BSD-2-Clause) by sccn/eegprep#1061 under Zapline-plus's MIT License (relicensed 2026-11-30, which also covers the NoiseTools functions it bundles), with its parity with the MATLAB implementation measured:
-the floor fits it once, before its bad-channel and window steps, and stores each chunk's low-rank filter factors in its record; `nemar-ica` applies the floor's stored filters when given the stored floor (`--floor-decisions`), and otherwise runs the floor's fit-then-apply (nemarOrg/nemar-process#142).
-The floor runs one extra pass where more than 3 dB of a line is left after the plugin's own cleaning (`extra_pass_db=3.0`), a deliberate EEGPrep extension beyond the MATLAB plugin, and records what is left after it.
-`nemar-ica` decomposes a recording only when it has enough data for its size, frames over the square of the decomposition's rank at least 20 (the owner's ruling of 2026-12-01, after Onton and Makeig); below that it is skipped as `insufficient_data`, and one with enough data whose line the floor left in (shorter than the 8 s the line-noise step needs) as `line_noise_not_removed`.
-Amended 2026-12-01: this paragraph first said line-noise removal was a conditional band-stop at 50 or 60 Hz, with ZapLine-plus to come as a GPL-3.0 extension package (`eegprep-ext-zapline-plus`); neither holds, because a notch degrades the decomposition, so none is applied, and no GPL package is used.
+Line-noise removal is a conditional band-stop at 50 or 60 Hz today;
+ZapLine-plus comes later as an eegprep extension under the GNU General Public License version 3 (GPL-3.0), `eegprep-ext-zapline-plus`, and becomes the default once its parity with the MATLAB implementation is measured.
 ASR repairs bursts and cuts nothing;
 the share of samples its reconstruction changed is recorded per recording as the quality metric `asrBurstFraction`, and ASR's lack of a mask of repaired samples is tracked upstream (sccn/eegprep#684).
 Channel types are kept per row, so a typed lead that is not EEG never enters the decomposition (sccn/eegprep#669),
@@ -296,6 +297,12 @@ because no value may be drawn at another sensor's place.
   activations are labeled `a.u.`, since an unmixed time course has no physical unit.
 - The spectrum's Welch estimate detrends each window by its mean, averages by the mean, is one-sided, and leaves out the 0 Hz row, which a mean detrend makes meaningless.
 - `nemar.ic-classes` labels a bar's variance "summed variance of components classed X", never "variance explained by X", because the components are not orthogonal.
+
+## Amendment 2026-12-01: decision 5's line-noise method and the data gate are ADR 0152's
+
+Decision 5's sentences on line-noise removal (a conditional band-stop at 50 or 60 Hz, then ZapLine-plus as the GPL-3.0 extension `eegprep-ext-zapline-plus`) are superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-only-on-enough-cleaned-data.md) from the `1.0.0-b3` recipes on:
+line noise is ZapLine-plus in eegprep's core, with no notch and no GPL package, and `nemar-ica` decomposes a recording only when it has enough ZapLine-cleaned data.
+Decision 5 is left as it was written; the `1.0.0-b2` runs it describes keep its band-stops.
 
 ## Alternatives considered
 

@@ -36,7 +36,9 @@ function indexedFiles(readme: string): string[] {
  */
 // 0127: reserved for PR #2210 (pull request review regardless of owner role); delete this entry when that ADR lands
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([127, 146]);
+// 0148-0151: on `dev` but not on this branch, which is stacked on feature/floor-b3-registry (#2586) and adds
+// ADR 0152 (#2594); delete these entries when the branch takes `dev`
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([127, 146, 148, 149, 150, 151]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {
