@@ -501,11 +501,28 @@ function pathAnswerKeyAfterScan<T>(
 ): string | null {
   // An empty ETag keys nothing, as it keys no memo entry.
   if (layer === null || !etag || counter === null) return null;
-  if (counter.bytes < PATH_ANSWER_MIN_MANIFEST_BYTES) {
-    manifestAnswerMemo.set(underFloorKey(layer, etag), true);
+  try {
+    if (counter.bytes < PATH_ANSWER_MIN_MANIFEST_BYTES) {
+      manifestAnswerMemo.set(underFloorKey(layer, etag), true);
+      return null;
+    }
+    return pathAnswerCacheKey(
+      layer.origin,
+      layer.datasetId,
+      layer.version,
+      etag,
+      layer.lookup.path,
+    );
+  } catch (err) {
+    // A key that cannot be built (`encodeURIComponent` throws on a lone
+    // surrogate) only means this answer is not stored: the scan has already
+    // answered, and that answer stands.
+    console.warn(
+      `[manifest-answer] no key for this path; not storing dataset=${layer.datasetId} version=${layer.version}:`,
+      err instanceof Error ? err.message : String(err),
+    );
     return null;
   }
-  return pathAnswerCacheKey(layer.origin, layer.datasetId, layer.version, etag, layer.lookup.path);
 }
 
 /**
@@ -520,25 +537,37 @@ async function answerFromPathCache<T>(
   etag: string,
   memoKey: string | null,
 ): Promise<ManifestRead<T> | null> {
-  if (manifestAnswerMemo.get(underFloorKey(layer, etag)) !== undefined) return null;
-  const key = pathAnswerCacheKey(
-    layer.origin,
-    layer.datasetId,
-    layer.version,
-    etag,
-    layer.lookup.path,
-  );
-  const stored = await matchPathAnswer(layer.cache, key);
-  if (stored === null) return null;
-  return {
-    kind: "ok",
-    header: stored.header,
-    query: memoizedQuery(layer.lookup.answerFor(stored.entry)),
-    source: "answer",
-    etag,
-    memoKey,
-    pathAnswerKey: null,
-  };
+  // Every step is inside the try, so a throw anywhere (a key that cannot be
+  // built, an answer that cannot be rebuilt) is a miss by construction: the
+  // caller still holds the copy's body, unread, and scans it, which also
+  // feeds the edge-copy writer after a 304 (ADR 0150, I5 and I11).
+  try {
+    if (manifestAnswerMemo.get(underFloorKey(layer, etag)) !== undefined) return null;
+    const key = pathAnswerCacheKey(
+      layer.origin,
+      layer.datasetId,
+      layer.version,
+      etag,
+      layer.lookup.path,
+    );
+    const stored = await matchPathAnswer(layer.cache, key);
+    if (stored === null) return null;
+    return {
+      kind: "ok",
+      header: stored.header,
+      query: memoizedQuery(layer.lookup.answerFor(stored.entry)),
+      source: "answer",
+      etag,
+      memoKey,
+      pathAnswerKey: null,
+    };
+  } catch (err) {
+    console.warn(
+      `[manifest-answer] lookup failed; scanning instead dataset=${layer.datasetId} version=${layer.version}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
