@@ -49,6 +49,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { rateLimiter } from "../middleware/rateLimit.js";
+import { exceptionReason, withErrorReason } from "../middleware/server-errors.js";
 import { recordAccess, zarrObjectType } from "../services/access-metrics";
 import { ZARR_DATASET_DOCUMENTS } from "../services/cloudflare.js";
 import { isNemarWebOrigin, isOscOrigin } from "../services/cors-origins";
@@ -841,7 +842,11 @@ export function createZarrDataRoutes(
   // the underlying failure.
   app.onError((err, c) => {
     console.error("[zarr-data] unhandled", { path: c.req.path }, err);
-    return c.body(null, 500, corsHeaders(c.req.header("origin") ?? null));
+    // The entry point's `recordServerErrors` records `exception:<name>` and removes the header (#2634).
+    return withErrorReason(
+      c.body(null, 500, corsHeaders(c.req.header("origin") ?? null)),
+      exceptionReason(err),
+    );
   });
 
   // #901: the zarr host fork in index.ts dispatches straight here, bypassing the
