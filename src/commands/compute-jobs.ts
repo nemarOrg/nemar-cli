@@ -107,7 +107,8 @@ export function logNotes(
         : "The log was cut at 1 MiB: this is its beginning. --tail <n> shows its end.",
     );
   }
-  if (log.copyCut) {
+  // Only an end can be "not the last line": a head that reached a cut copy's bound already says it was cut.
+  if (log.window === "tail" && log.copyCut) {
     notes.push(
       "The stored copy of this log was cut at its limit when the job ended: the job wrote more after these lines.",
     );
@@ -125,7 +126,9 @@ Description:
   last n lines of its first 1 MiB with a note saying so. NEMAR stores at most the first 5 MiB of a log,
   and a note says when the stored copy was cut.
 
-  With --json standard output is { "job_id", "truncated", "text" } and nothing else.
+  With --json standard output is { "job_id", "truncated", "window", "copy_cut", "text" } and nothing else:
+  window is "head" (the log's beginning) or "tail" (its end), and copy_cut is true when the stored copy of
+  the log was cut, so its end is not the job's last line.
 
 Exit codes:
   0  the log was printed.
@@ -163,7 +166,19 @@ export const logsCommand = new Command("logs")
           : lastLines(wholeLinesOfTail(log.text, log.window === "tail" && log.truncated), tail);
       const notes = logNotes(log, tail !== undefined);
       if (o.json) {
-        console.log(JSON.stringify({ job_id: job, truncated: log.truncated, text }, null, 2));
+        console.log(
+          JSON.stringify(
+            {
+              job_id: job,
+              truncated: log.truncated,
+              window: log.window,
+              copy_cut: log.copyCut,
+              text,
+            },
+            null,
+            2,
+          ),
+        );
       } else {
         process.stdout.write(plainLog(text));
         if (text !== "" && !text.endsWith("\n")) process.stdout.write("\n");

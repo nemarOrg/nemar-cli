@@ -121,7 +121,9 @@ async function finalize(c: ComputeCtx): Promise<Response> {
 async function logs(c: ComputeCtx): Promise<Response> {
   const job = await ownJob(c.env, c.req.param("id") ?? "", c.get("user").id);
   if (!job) return refuseWith(c, "job_not_found");
-  const tailBytes = parseTailBytes(c.req.query(COMPUTE_LOG_TAIL_QUERY));
+  // One value or none: a repeated `tail_bytes` is as ambiguous as a malformed one, and is refused the same way.
+  const tailValues = c.req.queries(COMPUTE_LOG_TAIL_QUERY) ?? [];
+  const tailBytes = tailValues.length > 1 ? undefined : parseTailBytes(tailValues[0]);
   if (tailBytes === undefined) return refuseWith(c, "invalid_spec", COMPUTE_LOG_TAIL_QUERY);
   const log = await readJobLog(c.env, job, tailBytes);
   if (!log.ok) return refuseWith(c, log.code);

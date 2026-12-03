@@ -720,7 +720,14 @@ describe("logs and cancel of a job that ended", () => {
     const tail = await cli(p, "logs", id, "--tail", "2");
     expect(tail.stdout).toBe("[31mred[0m\nline four\n");
     const asJson = await cli(p, "logs", id, "--json");
-    expect(Object.keys(jsonOf(asJson)).sort()).toEqual(["job_id", "text", "truncated"]);
+    expect(Object.keys(jsonOf(asJson)).sort()).toEqual([
+      "copy_cut",
+      "job_id",
+      "text",
+      "truncated",
+      "window",
+    ]);
+    expect(jsonOf(asJson)).toMatchObject({ window: "head", copy_cut: false, truncated: false });
   }, 90_000);
 
   test("--tail reads the END of a long stored log (#2094); a live log's end cannot be read and it says so", async () => {
@@ -766,11 +773,19 @@ describe("logs and cancel of a job that ended", () => {
     const head = await cli(p, "logs", id);
     expect(head.stdout.startsWith("log line 0\nlog line 1\n")).toBe(true);
     expect(head.stderr).toContain("The log was cut at 1 MiB");
+    // The copy-cut note is about an end; the beginning has its own note.
+    expect(head.stderr).not.toContain("The stored copy of this log was cut");
+    expect(jsonOf(await cli(p, "logs", id, "--json"))).toMatchObject({
+      window: "head",
+      copy_cut: true,
+    });
     // --json: standard output is the one document; the notes stay on standard error.
     const asJson = await cli(p, "logs", id, "--tail", "1", "--json");
     expect(jsonOf(asJson)).toEqual({
       job_id: id,
       truncated: true,
+      window: "tail",
+      copy_cut: true,
       text: `log line ${count - 1}\n`,
     });
     expect(asJson.stderr).toContain("The stored copy of this log was cut");

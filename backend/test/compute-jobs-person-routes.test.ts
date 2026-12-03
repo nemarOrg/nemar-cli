@@ -13,6 +13,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { isSafeComputePath } from "../../shared/contract/compute";
 import { ComputeCancelResponseSchema } from "../../shared/contract/compute-responses";
 import {
   COMPUTE_LOG_COPY_CUT_HEADER,
@@ -28,6 +29,7 @@ import {
   submitComputeJob,
 } from "../src/services/compute-lifecycle";
 import { logKey } from "../src/services/compute-records";
+import { buildContentDisposition } from "../src/services/data-router";
 import { hashApiKey } from "../src/services/token";
 import {
   MINUTE,
@@ -440,6 +442,19 @@ describe("the end of a long log (#2094)", () => {
       ]);
       if (bad.length > 1) expect(r.text).not.toContain(bad);
     }
+    // Repeated, even with two valid values: the same refusal, neither value echoed.
+    for (const q of [
+      `${tailQuery(10)}&${COMPUTE_LOG_TAIL_QUERY}=20`,
+      `${tailQuery(5)}&${COMPUTE_LOG_TAIL_QUERY}=5`,
+    ]) {
+      const r = await logsOf(k, q);
+      expect([q, r.status, r.body.code, r.body.field]).toEqual([
+        q,
+        400,
+        "invalid_spec",
+        COMPUTE_LOG_TAIL_QUERY,
+      ]);
+    }
     expect((await logsOf(k, tailQuery(1))).status).toBe(200);
     expect((await logsOf(k, tailQuery(COMPUTE_LOG_MAX_BYTES))).status).toBe(200);
   });
@@ -487,6 +502,20 @@ describe("result links download as attachments (#2095)", () => {
     const tampered = new URL(byPath.get("report.html") as string);
     tampered.searchParams.set("response-content-disposition", "inline");
     expect((await fetch(tampered)).status).toBe(403);
+  });
+
+  test("a CR or LF in a name becomes _ in the header's plain filename and is percent-encoded in filename*", () => {
+    for (const name of ["a\rb.txt", "a\nb.txt", "a\r\nb.txt"]) {
+      const value = buildContentDisposition(name);
+      expect(/[\r\n]/.test(value)).toBe(false);
+      expect(value.startsWith(`attachment;filename="a${"_".repeat(name.length - 6)}b.txt";`)).toBe(
+        true,
+      );
+      expect(value).toContain(`filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    // And no such name reaches a link: the contract refuses a control character in an output path.
+    expect(isSafeComputePath("sub/a\nb.txt", 512)).toBe(false);
+    expect(isSafeComputePath("sub/a\rb.txt", 512)).toBe(false);
   });
 
   test("a renewed link is an attachment too", async () => {
