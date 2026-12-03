@@ -106,6 +106,8 @@ function getCreds(ctx: E2EContext) {
 /**
  * The nemar-s3 this run configures (#2675): the backend's S3 configuration for the test dataset,
  * which names staging's own bucket on staging. With `credentials`, its bucket marker is read too.
+ * At the pushes it is redundant today (configureS3Remote, or the vouch after the clone, has already
+ * verified the remote), and kept so a push never falls back to the production defaults.
  */
 function expectedNemarS3(ctx: E2EContext, credentials?: S3Credentials): ExpectedRemotes {
   return expectedFromS3Config(getCreds(ctx).s3, awsCredentialEnv(credentials));

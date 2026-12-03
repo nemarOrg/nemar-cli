@@ -423,6 +423,9 @@ export async function normalizeDatasetRepo(
     if (!configured.success) {
       throw new Error(`Failed to enable ${remoteName}: ${configured.error}`);
     }
+    // Redundant today: configureS3Remote has just vouched for this remote, and the pipeline clone
+    // enabled no other, so the push finds nothing unverified. Kept so the push never falls back
+    // to the production defaults if either changes.
     expectedRemotes = expectedFromS3Config(creds.s3, awsCredentialEnv(s3Credentials), remoteName);
     const uuid = await getRemoteUuid(datasetPath, remoteName);
     if (!uuid) {
