@@ -17,6 +17,13 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:47-08:00 | P4 deviations accepted: auto-import.ts and import-coverage-sweep.ts one-line wiring; backlog = snapshot before MIN(first_seen_at) | lead |  |
 | 2026-12-03T09:57-08:00 | P1 deviations: ancestor-commit data gate pending r1 review; cf-ray logging and --screen-wait-minutes removal and ADR 0089 status line go into P1's fix round (src/lib/api/client.ts and src/commands/admin.ts added to scope); test reaching real AWS filed as #2724 | lead |  |
 | 2026-12-03T10:06-08:00 | PR 2723 Critical: attempt_started_at must be stamped at every attempt start (server-side), imports.ts and attempt-start paths added to P1 scope; all 15 r1 items accepted | lead |  |
+| 2026-12-03T10:16-08:00 | P4 clock rule: start at first_seen_at only when a recorded scan between created and first_seen_at missed the dataset; else created (accepted over 'unknown') | lead |  |
+| 2026-12-03T14:24-08:00 | FIF birthday: exempt files with MNE anonymize marks, other real birthdays identifier | owner |  |
+| 2026-12-03T14:24-08:00 | on004078/on007523 names: verify, then ADR 0085 scrub plan with dry run plus OpenNeuro note; owner runs the write | owner |  |
+| 2026-12-03T14:24-08:00 | Docs PR for new kind anchors may be opened now; owner merges it before the reader PRs | owner |  |
+| 2026-12-03T14:28-08:00 | R3: start-date offset rule accepted; session_name scanned with the subject-id rule at review severity (to send with R3's fix round) | lead |  |
+| 2026-12-03T14:28-08:00 | R2: comment-extension cap raised so large PAR comments get the free-text rules; no PAR-specific rule (to send with R2's fix round) | lead |  |
+| 2026-12-03T14:28-08:00 | OpenNeuro: one combined unsent draft at /Volumes/S1/nemar-work/openneuro-communique/; owner sends | owner |  |
 
 ## Log
 
@@ -34,3 +41,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:57-08:00 | P1 PR 2723 verified scope; r1 panel started; R3 dispatched |
 | 2026-12-03T10:03-08:00 | PR 2723 r1 errors+auth: 0 Critical, 2 Important, 4 Moderate, 3 Suggestion; waiting for the concurrency reviewer |
 | 2026-12-03T10:06-08:00 | PR 2723 r1: 1 Critical, 6 Important, rest moderate/suggestion; fix round sent to impl-P1 |
+| 2026-12-03T10:16-08:00 | PR 2722 r1 fixes pushed (acd1f12a); one small commit requested (purity scan test, admin.ts stage union) before r2 delta |
+| 2026-12-03T14:28-08:00 | tick: P4 post-r2 fixes, R1 r1 fixes, P1 r2 delta, R2/R3/S1 r1 reviews, exposure verification dispatched |
