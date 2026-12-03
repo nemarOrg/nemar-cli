@@ -60,17 +60,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| P1 | publish held import on verdict (#2714) |  | hard |  | claude-opus | review | none | 2723 |  | 2026-12-03 09:14 | 2d | r2 delta |
-| P4 | time-to-publish and availability metrics (#2717) |  | implement |  | claude-opus | review | none | 2722 |  | 2026-12-03 09:14 | 1d | post-r2 fixes; lead verifies; then merge |
+| P1 | publish held import on verdict (#2714) |  | hard |  | claude-opus | review | none | 2723 |  | 2026-12-03 09:14 | 2d | post-r2 fixes (2 Important); lead verifies |
+| P4 | time-to-publish and availability metrics (#2717) |  | implement |  | claude-opus | review | none | 2722 |  | 2026-12-03 09:14 | 1d | lead verifying post-r2 fixes; CI running (unit-pure shard 3 failed, reading) |
 | R1 | FIF reader (#2721) |  | hard |  | claude-opus | review | none | 2725 |  | 2026-12-03 09:14 | 2d | r1 fixes + owner birthday rule; then docs PR; r2 delta |
-| R2 | NIfTI reader (#2721) |  | implement |  | claude-opus | review | none | 2727 |  | 2026-12-03 10:01 | 1d | r1 review |
-| R3 | MEF3 reader (#2721) |  | hard |  | claude-opus | review | none | 2728 |  | 2026-12-03 10:40 | 2d | r1 review |
+| R2 | NIfTI reader (#2721) |  | implement |  | claude-opus | review | none | 2727 |  | 2026-12-03 10:01 | 1d | r1 fixes (2 Important) |
+| R3 | MEF3 reader (#2721) |  | hard |  | claude-opus | review | none | 2728 |  | 2026-12-03 10:40 | 2d | r1 fixes (2 Important) |
 | P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  |  | todo | P1 |  |  |  | 2d | after P1 |
 | P3 | no pace cap, quarantine recovery (#2716) |  | hard |  |  | todo | P1 |  |  |  | 2d | after P1 |
 | P5a | observability section (#2718) |  | implement |  |  | todo | P4 |  |  |  | 1d | after P4 |
 | P5b | website card and admin list (#2718) |  | implement |  |  | todo | P4,P2 |  |  |  | 1d | after P4 |
 | REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  |  |  | 2d | owner at C2 |
-| S1 | redaction markers are not names (#2715) |  | implement |  | claude-opus | review | none | 2726 |  | 2026-12-03 11:05 | 0.5d | r1 review |
+| S1 | redaction markers are not names (#2715) |  | implement |  | claude-opus | review | none | 2726 |  | 2026-12-03 11:05 | 0.5d | r1 clean; nits; then merge |
 
 ## Questions
 
@@ -79,7 +79,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q1 | - | FIF birthday: 156 of 471 public FIF files fire fif-birthday (83 shifted by MNE anonymize); the reader alone would hold 22 of 49 datasets vs 7 without it. Rule? | Exempt MNE-anonymized files, rest identifier (Recommended) / Keep identifier everywhere / Review severity | none | 2026-12-04T17:00 | closed | Exempt MNE-anonymized files; every other real birthday stays identifier (owner, 2026-12-03T14:24-08:00) |
 | Q2 | - | Published mirrors on004078 and on007523 appear to carry real participant names in FIF headers (also public on OpenNeuro). Scrub under ADR 0085? | Verify, then scrub per ADR 0085 and tell OpenNeuro (Recommended) / Verify only, decide later | none | 2026-12-03T17:00 | closed | Verify, then prepare an ADR 0085 scrub (dry run) and an OpenNeuro note; owner runs the write (owner, 2026-12-03T14:24-08:00) |
 | Q3 | - | R1 needs the docs identifier-screening page regenerated (five kind-fif anchors) and merged on nemarOrg/docs before PR 2725 can go green. OK to open that docs PR now? | Yes, open it; I merge (Recommended) / Wait until all readers land | none | 2026-12-04T17:00 | closed | Yes, open the docs PR; owner merges (owner, 2026-12-03T14:24-08:00) |
-| Q4 | - | Add the new date kinds (fif-meas-date, nifti-dicom-date, mef3-start-date) and the fif, nifti, mef3 readers to the ADR 0086 amendment's closed tables, so mirrors with only dates plus unread formats can be acknowledged automatically? | Yes, in P2 under ADR 0153 (Recommended) / No, hold those for a person | none | 2026-12-04T17:00 | open |  |
+| Q4 | - | Add the new date kinds (fif-meas-date, nifti-dicom-date, mef3-start-date) and the fif, nifti, mef3 readers to the ADR 0086 amendment's closed tables, so mirrors with only dates plus unread formats can be acknowledged automatically? | Yes, in P2 under ADR 0153 (Recommended) / No, hold those for a person | none | 2026-12-04T17:00 | closed | Yes: add the three date kinds and the fif, nifti, mef3 readers to the amendment's closed tables in P2 (ADR 0153); names and birthdays never qualify (owner, 2026-12-03T14:44-08:00) |
 
 ## Proposals
 
@@ -96,20 +96,20 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-P1 Opus-high | implementer | claude-worker |  | P1 Opus-high | 2026-12-03 09:14 | running |
 | impl-P4 Opus-medium | implementer | claude-worker |  | P4 Opus-medium | 2026-12-03 09:14 | running |
 | impl-R1 Opus-high | implementer | claude-worker |  | R1 Opus-high | 2026-12-03 09:14 | running |
-| impl-P1 | implementer | claude-worker | Opus high | P1 | 2026-12-03 09:14 | idle |
+| impl-P1 | implementer | claude-worker | Opus high | P1 | 2026-12-03 09:14 | running |
 | impl-P4 | implementer | claude-worker | Opus medium | P4 | 2026-12-03 09:14 | running |
 | impl-R1 | implementer | claude-worker | Opus high | R1 | 2026-12-03 09:14 | running |
 | rev-2722-a | r1 code+tests | claude-opus | Opus medium | P4 | 2026-12-03 10:00 | done |
 | rev-2722-b | r1 errors+types | claude-opus | Opus medium | P4 | 2026-12-03 10:00 | done |
-| impl-R2 | implementer | claude-worker | Opus medium | R2 | 2026-12-03 10:01 | idle |
+| impl-R2 | implementer | claude-worker | Opus medium | R2 | 2026-12-03 10:01 | running |
 | rev-2723-a | r1 code+tests+concurrency | claude-opus | Opus medium | P1 | 2026-12-03 10:40 | done |
 | rev-2723-b | r1 errors+auth+types | claude-opus | Opus medium | P1 | 2026-12-03 10:40 | done |
-| impl-R3 | implementer | claude-worker | Opus high | R3 | 2026-12-03 10:40 | idle |
+| impl-R3 | implementer | claude-worker | Opus high | R3 | 2026-12-03 10:40 | running |
 | rev-2722-r2 | r2 delta | claude-opus | Opus medium | P4 | 2026-12-03 11:00 | done |
 | rev-2725-a | r1 code+tests | claude-opus | Opus medium | R1 | 2026-12-03 11:05 | done |
-| impl-S1 | implementer | claude-worker | Opus medium | S1 | 2026-12-03 11:05 | idle |
-| rev-2723-r2 | r2 delta | claude-opus | Opus medium | P1 | 2026-12-03 11:30 | running |
-| rev-2727-a | r1 code+tests+errors | claude-opus | Opus medium | R2 | 2026-12-03 11:30 | running |
-| rev-2728-a | r1 code+tests+errors | claude-opus | Opus medium | R3 | 2026-12-03 11:30 | running |
-| rev-2726-a | r1 code+tests | claude-opus | Opus medium | S1 | 2026-12-03 11:30 | running |
+| impl-S1 | implementer | claude-worker | Opus medium | S1 | 2026-12-03 11:05 | running |
+| rev-2723-r2 | r2 delta | claude-opus | Opus medium | P1 | 2026-12-03 11:30 | done |
+| rev-2727-a | r1 code+tests+errors | claude-opus | Opus medium | R2 | 2026-12-03 11:30 | done |
+| rev-2728-a | r1 code+tests+errors | claude-opus | Opus medium | R3 | 2026-12-03 11:30 | done |
+| rev-2726-a | r1 code+tests | claude-opus | Opus medium | S1 | 2026-12-03 11:30 | done |
 | ops-exposure | verify FIF names, scrub plan, OpenNeuro draft | claude-opus | Opus medium | ops | 2026-12-03 11:30 | running |
