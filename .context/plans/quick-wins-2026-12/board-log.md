@@ -137,3 +137,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T17:32-08:00 | INCIDENT (manager): #2676's first merge was refused (base moved) but my script closed #2094-#2096 with the error text as the commit; reopened with an explanation, merged on retry as 809bf450, closed again. Fix: merge loops now check the hash shape before closing. |
 | 2026-12-02T17:44-08:00 | OWNER: compute requires an ORCID sign-in (attestation not enough); card F7b with ADR 0106 amendment. E10 6c404b99; F7 d92b085b; F4 -> #2683. |
 | 2026-12-02T17:44-08:00 | E10 6c404b99: real bug on git-annex 10.20251029 (re-merged source history restored a machine-specific description the push refused); fixed by adopting the exemplar's own annex branch. |
+| 2026-12-02T17:52-08:00 | Merged #2673 (f7976f33, closes #2065) and #2674 (92ec0c0d, closes #955). |
