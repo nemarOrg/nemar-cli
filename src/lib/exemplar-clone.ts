@@ -157,14 +157,32 @@ export function s3DevRemoteFields(config: S3RemoteConfig): Record<string, string
 const REMOTE_LOG_BOOKKEEPING = new Set(["name", "timestamp"]);
 
 /**
+ * Fields git-annex may record on an S3 remote's line that configure never passes, each accepted only
+ * at a value that names no other location or storage. `initremote type=S3` with exactly
+ * `buildS3RemoteArgs`' parameters recorded `storageclass=STANDARD` beside them (measured with
+ * git-annex 10.20261113 against the local S3 stand-in; test/exemplar-prepare-retry.test.ts keeps
+ * it measured). `host` and `port` are git-annex's endpoint defaults, accepted absent or at AWS's own
+ * values, because a recorded line may carry them: any other host or port is another location, the
+ * evil-host case. Nothing else is accepted. A default git-annex 10.20251029 (the CI runners) writes
+ * and this list lacks makes a resume refuse, naming the field, which fails safe: add it here,
+ * pinned to its default, once measured.
+ */
+const S3_LOCATION_NEUTRAL_DEFAULTS: Readonly<Record<string, readonly string[]>> = {
+  storageclass: ["STANDARD"],
+  host: ["s3.amazonaws.com"],
+  port: ["80", "443"],
+};
+
+/**
  * What a resumed prepare may do with the dev remote `name`, decided from the git-annex branch
  * folded in from the exemplar's repository BEFORE anything is configured (#955): `enableremote`
  * with parameters rewrites the uuid's line, so a check made after it would read its own write.
  * Returns null when the branch records no remote of that name (it is initialized), or the one uuid
- * it records when that uuid's current configuration is exactly `expect`: every field of `expect`
- * with the same value and no other configuration field (a `chunk=` or a second `fileprefix` makes
- * it another remote). Throws, naming the difference, on anything else, two uuids of the name
- * included. `expect` holds the fields the configure call passes and git-annex records. Pure.
+ * it records when that uuid's current configuration is `expect`: every field of `expect` with the
+ * same value and no other configuration field (a `chunk=` or a different `host` makes
+ * it another remote), save git-annex's own S3 defaults at their default values
+ * ({@link S3_LOCATION_NEUTRAL_DEFAULTS}). Throws, naming the difference, on anything else, two
+ * uuids of the name included. `expect` holds every field the configure call passes. Pure.
  */
 export function checkRecordedDevRemote(
   remoteLog: string,
@@ -188,9 +206,9 @@ export function checkRecordedDevRemote(
     }
   }
   for (const [key, value] of fields) {
-    if (!(key in expect) && !REMOTE_LOG_BOOKKEEPING.has(key)) {
-      differences.push(`${key}=${value} is not expected`);
-    }
+    if (key in expect || REMOTE_LOG_BOOKKEEPING.has(key)) continue;
+    const neutral = expect.type === "S3" ? S3_LOCATION_NEUTRAL_DEFAULTS[key] : undefined;
+    if (!neutral?.includes(value)) differences.push(`${key}=${value} is not expected`);
   }
   if (differences.length > 0) {
     throw refuse(`records ${name} (${uuid}) as another remote: ${differences.join("; ")}`);

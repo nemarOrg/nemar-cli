@@ -20,10 +20,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "bun";
-import { INHERITED_REMOTE } from "../src/lib/exemplar-clone";
-import { uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
+import { spawn, which } from "bun";
+import {
+  INHERITED_REMOTE,
+  checkRecordedDevRemote,
+  s3DevRemoteFields,
+} from "../src/lib/exemplar-clone";
+import { buildS3RemoteArgs, uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
 import { type IsolatedCli, type RecordedRequest, startIsolatedCli } from "./helpers/isolated-cli";
+import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
 const RUNNER = join(import.meta.dir, "helpers", "exemplar-prepare-runner.ts");
 const XX = "xx099907";
@@ -114,6 +119,7 @@ async function prepare(
   sourceId: string,
   mirror?: string,
   expect?: Record<string, string>,
+  s3?: { env: Record<string, string> },
 ): Promise<{ ok: boolean; result?: { nemarS3DevUuid: string }; error?: string; log: string }> {
   const proc = spawn({
     cmd: [
@@ -126,9 +132,10 @@ async function prepare(
         devStore: join(root, "dev-store"),
         ...(mirror !== undefined ? { mirror } : {}),
         ...(expect !== undefined ? { expect } : {}),
+        ...(s3 !== undefined ? { s3: true } : {}),
       }),
     ],
-    env: cli.env(gitEnv),
+    env: cli.env({ ...gitEnv, ...(s3?.env ?? {}) }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -357,4 +364,170 @@ describe("exemplar prepare after a partial failure (#955)", () => {
     expect(exemplarRepo().description().Name).toBe("[TEST COPY] Source");
     expect(exemplarRepo().scrubCommits()).toBe(1);
   }, 120_000);
+
+  // -------------------------------------------------------------------------------------------
+  // The S3 dev remote, as git-annex really records it. Its line comes from a real `git annex
+  // initremote type=S3` with buildS3RemoteArgs' parameters, against the local S3 stand-in (never a
+  // real bucket); reaching the stand-in takes host, port, protocol=http and requeststyle=path,
+  // which the test then normalizes back to what prepare passes.
+  // -------------------------------------------------------------------------------------------
+
+  const S3_CONFIG = {
+    name: "nemar-s3-dev",
+    bucket: "nemar-dev",
+    prefix: `${XX}/objects`,
+    region: "us-east-2",
+  };
+
+  /** Dummy credentials and an AWS home of the test's own: nothing of the developer's is read. */
+  function awsEnvFor(standin: S3Standin): Record<string, string> {
+    const home = join(root, "aws-home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "config"), "[profile exemplar-retry]\nregion = us-east-2\n");
+    writeFileSync(join(home, "credentials"), "");
+    return {
+      AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
+      AWS_SECRET_ACCESS_KEY: "dummySecretAccessKeyForExemplarRetry",
+      AWS_CONFIG_FILE: join(home, "config"),
+      AWS_SHARED_CREDENTIALS_FILE: join(home, "credentials"),
+      AWS_PROFILE: "exemplar-retry",
+      AWS_EC2_METADATA_DISABLED: "true",
+      AWS_MAX_ATTEMPTS: "1",
+      AWS_ENDPOINT_URL_S3: standin.url,
+    };
+  }
+
+  /** Run a command without blocking the event loop the stand-in answers on. */
+  async function runAsync(cwd: string, args: string[], env: Record<string, string>) {
+    const p = spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    if (code !== 0) throw new Error(`${args.join(" ")}: ${stderr}`);
+    return stdout.trim();
+  }
+
+  /** The remote.log line a real initremote of the S3 dev remote records, and its uuid. */
+  async function realS3Line(standin: S3Standin): Promise<{ raw: string; uuid: string }> {
+    const repo = join(root, "s3-initremote");
+    mkdirSync(repo);
+    const env = { ...gitEnv, ...awsEnvFor(standin) };
+    await runAsync(repo, ["git", "init", "-q"], env);
+    await runAsync(repo, ["git", "annex", "init", "-q", "probe"], env);
+    // git-annex refuses loopback addresses unless told otherwise; the stand-in is loopback.
+    await runAsync(
+      repo,
+      ["git", "config", "annex.security.allowed-ip-addresses", "127.0.0.1"],
+      env,
+    );
+    const port = new URL(standin.url).port;
+    const params = buildS3RemoteArgs(S3_CONFIG).map((a) =>
+      a === "protocol=https" ? "protocol=http" : a,
+    );
+    await runAsync(
+      repo,
+      [
+        "git",
+        "annex",
+        "initremote",
+        S3_CONFIG.name,
+        ...params,
+        "host=127.0.0.1",
+        `port=${port}`,
+        "requeststyle=path",
+      ],
+      env,
+    );
+    const raw = await runAsync(repo, ["git", "cat-file", "blob", "git-annex:remote.log"], env);
+    const uuid = uuidsNamedInRemoteLog(raw, S3_CONFIG.name)[0] as string;
+    return { raw: raw.split("\n").find((l) => l.startsWith(uuid)) as string, uuid };
+  }
+
+  /** The line with what only the stand-in needed put back to what prepare passes. */
+  const normalized = (line: string) =>
+    line
+      .split(" ")
+      .filter((t) => !/^(host|port|requeststyle)=/.test(t))
+      .map((t) => (t === "protocol=http" ? "protocol=https" : t))
+      .join(" ");
+
+  const awsInstalled = which("aws") !== null;
+
+  test("a real initremote's S3 line is resumed, git-annex's defaults only at their defaults", async () => {
+    const standin = startS3Standin({ region: "us-east-2" });
+    try {
+      const { raw, uuid } = await realS3Line(standin);
+      const expected = s3DevRemoteFields(S3_CONFIG);
+      // Measured: git-annex records storageclass=STANDARD, which prepare never passes.
+      expect(raw).toContain("storageclass=STANDARD");
+      const line = normalized(raw);
+      expect(checkRecordedDevRemote(line, S3_CONFIG.name, expected)).toBe(uuid);
+      expect(
+        checkRecordedDevRemote(`${line} host=s3.amazonaws.com port=443`, S3_CONFIG.name, expected),
+      ).toBe(uuid);
+      // Another location, or another storage, is another remote.
+      expect(() =>
+        checkRecordedDevRemote(`${line} host=evil.example`, S3_CONFIG.name, expected),
+      ).toThrow("host=evil.example is not expected");
+      expect(() => checkRecordedDevRemote(`${line} port=8080`, S3_CONFIG.name, expected)).toThrow(
+        "port=8080 is not expected",
+      );
+      expect(() => checkRecordedDevRemote(raw, S3_CONFIG.name, expected)).toThrow(
+        "host=127.0.0.1 is not expected",
+      );
+      expect(() =>
+        checkRecordedDevRemote(
+          line.replace("storageclass=STANDARD", "storageclass=GLACIER"),
+          S3_CONFIG.name,
+          expected,
+        ),
+      ).toThrow("storageclass=GLACIER is not expected");
+      expect(() =>
+        checkRecordedDevRemote(
+          line.replace(`fileprefix=${XX}/objects/`, "fileprefix=xx099906/objects/"),
+          S3_CONFIG.name,
+          expected,
+        ),
+      ).toThrow(`fileprefix is xx099906/objects/, expected ${XX}/objects/`);
+    } finally {
+      standin.stop();
+    }
+  }, 120_000);
+
+  test.skipIf(!awsInstalled)(
+    "a resumed S3 dev remote whose bucket marker names another uuid is refused before it is enabled",
+    async () => {
+      const standin = startS3Standin({ region: "us-east-2" });
+      try {
+        const { raw, uuid: probeUuid } = await realS3Line(standin);
+        const { refs, before } = await firstThenRecord((uuid) =>
+          normalized(raw)
+            .replace(probeUuid, uuid)
+            .replace(/timestamp=\S+/, "timestamp=9999999999s"),
+        );
+        const other = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+        standin.putObject("nemar-dev", `${XX}/objects/annex-uuid`, new TextEncoder().encode(other));
+        const seen = standin.log.length;
+
+        // prepare's own S3 path: no injected configure or expectation.
+        const second = await prepare(2, "nm099900", undefined, undefined, {
+          env: awsEnvFor(standin),
+        });
+        expect(second.ok, second.log).toBe(false);
+        expect(second.error).toContain("does not name nemar-s3-dev");
+        expect(second.error).toContain(other);
+        expect(second.error).toContain("nothing was configured or pushed");
+        // The marker was read from the stand-in, and nothing was written to it.
+        const asked = standin.log.slice(seen);
+        expect(asked.some((e) => e.key === `${XX}/objects/annex-uuid`)).toBe(true);
+        expect(asked.filter((e) => /Put|Copy|Delete|Create|Upload/.test(e.op))).toEqual([]);
+        expect(refs()).toBe(before);
+      } finally {
+        standin.stop();
+      }
+    },
+    120_000,
+  );
 });

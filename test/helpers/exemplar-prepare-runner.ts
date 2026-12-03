@@ -20,13 +20,13 @@ const args = JSON.parse(process.argv[2] ?? "{}") as {
   devStore: string;
   mirror?: string;
   expect?: Record<string, string>;
+  /** Use prepare's own S3 dev remote: no injected configure or expectation. */
+  s3?: boolean;
 };
 
 try {
-  const result = await prepareExemplar(args.xxId, args.sourceId, {
-    workDir: args.workDir,
-    ...(args.mirror !== undefined ? { mirror: args.mirror } : {}),
-    configureDevRemote: (datasetPath, name) =>
+  const directory = {
+    configureDevRemote: (datasetPath: string, name: string) =>
       initOrEnableSpecialRemote(
         datasetPath,
         name,
@@ -34,6 +34,11 @@ try {
         {},
       ),
     devRemoteExpect: args.expect ?? { type: "directory", encryption: "none" },
+  };
+  const result = await prepareExemplar(args.xxId, args.sourceId, {
+    workDir: args.workDir,
+    ...(args.mirror !== undefined ? { mirror: args.mirror } : {}),
+    ...(args.s3 ? {} : directory),
   });
   console.log(JSON.stringify({ ok: true, result }));
 } catch (err) {
