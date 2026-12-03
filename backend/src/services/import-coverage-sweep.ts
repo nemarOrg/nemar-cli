@@ -187,10 +187,14 @@ export interface ImportCoverageSweepResult {
   /**
    * Which stage failed, because they mean different things: `discovery` and `d1`
    * invalidate the verdict entirely, `report` means the verdict is sound and only
-   * the GitHub write failed, and `anomaly` is a data fault worth surfacing that
-   * invalidates nothing.
+   * the GitHub write failed, `anomaly` is a data fault worth surfacing that
+   * invalidates nothing, and `publish-metrics` means the body's time-to-publish
+   * section could not be computed (it says unknown; the verdict stands).
    */
-  errors: { stage: "discovery" | "d1" | "report" | "anomaly"; error: string }[];
+  errors: {
+    stage: "discovery" | "d1" | "report" | "anomaly" | "publish-metrics";
+    error: string;
+  }[];
 }
 
 /**
@@ -486,6 +490,25 @@ function labelsForKind(issue: GitHubIssue | null, kind: ImportCoverageKind | nul
 }
 
 /**
+ * Time to publish and availability for the issue body (epic #2713, #2717). D1 only, and called only
+ * when a body is about to be written. A failure is listed in the result's `errors` (stage
+ * `publish-metrics`) and the section says unknown: it must not stop the coverage issue it rides on.
+ */
+async function gatherPublishMetrics(
+  env: Bindings,
+  now: Date,
+  result: ImportCoverageSweepResult,
+): Promise<PublishMetrics | null> {
+  try {
+    return await computePublishMetrics(env.DB, { now });
+  } catch (err) {
+    console.error("[import-coverage] publish metrics could not be computed:", err);
+    result.errors.push({ stage: "publish-metrics", error: errText(err) });
+    return null;
+  }
+}
+
+/**
  * Create, refresh or close the ONE standing coverage issue.
  *
  * Four rules. Two are inherited from phase 2, one CORRECTS it, and one came out of
@@ -512,19 +535,6 @@ function labelsForKind(issue: GitHubIssue | null, kind: ImportCoverageKind | nul
  *      caller returning early, and asserted again here so a future caller cannot
  *      lose it.
  */
-/**
- * Time to publish and availability for the issue body (epic #2713, #2717). D1 only. A failure is
- * logged and the section says unknown: it must not stop the coverage issue it rides on.
- */
-async function gatherPublishMetrics(env: Bindings, now: Date): Promise<PublishMetrics | null> {
-  try {
-    return await computePublishMetrics(env.DB, { now });
-  } catch (err) {
-    console.error("[import-coverage] publish metrics could not be computed:", err);
-    return null;
-  }
-}
-
 async function reportCoverage(
   env: Bindings,
   result: ImportCoverageSweepResult,
@@ -550,7 +560,7 @@ async function reportCoverage(
   const existing = open.find((i) => i.title === title) ?? null;
   const nowIso = ctx.now.toISOString();
 
-  const facts: CoverageReportFacts = {
+  const facts: Omit<CoverageReportFacts, "publishMetrics"> = {
     enabled: result.enabled,
     dispatchAgeHours: result.dispatchAgeHours,
     lastDispatchAt: result.lastDispatchAt,
@@ -562,9 +572,14 @@ async function reportCoverage(
     inFlight: result.inFlight,
     terminal: result.terminal,
     backlog: result.backlog,
-    publishMetrics: await gatherPublishMetrics(env, ctx.now),
   };
-  const body = buildCoverageIssueBody({ verdict, facts, nowIso });
+  // Rendered only on a path that writes it, so a dry run or a close computes no metrics.
+  const renderBody = async (): Promise<string> =>
+    buildCoverageIssueBody({
+      verdict,
+      facts: { ...facts, publishMetrics: await gatherPublishMetrics(env, ctx.now, result) },
+      nowIso,
+    });
 
   if (verdict.status === "healthy") {
     if (!existing) return null;
@@ -582,7 +597,7 @@ async function reportCoverage(
           action: clearing.length > 0 ? "relabelled" : "refreshed",
         };
       }
-      await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body }, pat);
+      await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body: await renderBody() }, pat);
       if (clearing.length === 0) {
         console.log(
           `[import-coverage] refreshed ${IMPORT_FAILURE_ISSUES_REPO}#${existing.number}: still off, nothing accruing`,
@@ -641,7 +656,7 @@ async function reportCoverage(
     const created = await create(
       IMPORT_FAILURE_ISSUES_REPO,
       title,
-      body,
+      await renderBody(),
       labelsForKind(null, kind),
       pat,
     );
@@ -659,7 +674,7 @@ async function reportCoverage(
 
   // Body first: it is the authoritative statement of current state, and it is
   // idempotent, so a failure here leaves a stale body rather than a wrong one.
-  await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body }, pat);
+  await update(IMPORT_FAILURE_ISSUES_REPO, existing.number, { body: await renderBody() }, pat);
 
   if (settled) {
     // Same problem as yesterday. The refreshed body is the whole update; a comment

@@ -864,6 +864,27 @@ describe("one issue, updated in place", () => {
     expect(deps.created[0]?.labels).toContain(IMPORT_COVERAGE_KIND_LABELS.silence);
   });
 
+  test("metrics are computed only for a body that is written, and a failure is listed", async () => {
+    const db = alarmingDb();
+    // The metrics read this table; without it they fail.
+    db.run("DROP TABLE openneuro_snapshot_times");
+
+    const dry = await runImportCoverageSweep(
+      envFor(db),
+      { apply: false },
+      recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []),
+    );
+    // A dry run writes no body, so it never computed the metrics.
+    expect(dry.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+
+    const deps = recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []);
+    const applied = await runImportCoverageSweep(envFor(db), { apply: true }, deps);
+    expect(applied.errors.filter((e) => e.stage === "publish-metrics")).toHaveLength(1);
+    // The verdict and the issue stand; the section says unknown.
+    expect(applied.issue?.action).toBe("created");
+    expect(deps.created[0]?.body).toContain("Time to publish could not be computed");
+  });
+
   test("the body carries the time-to-publish section, computed from D1", async () => {
     const db = alarmingDb();
     // One snapshot seen three days ago and never imported: an open miss of the 24-hour target.
