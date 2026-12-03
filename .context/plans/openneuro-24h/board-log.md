@@ -30,6 +30,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
 | 2026-12-03T15:25-08:00 | R3 session_name: name reading only (identifier); codes, BIDS-shaped values and the directory name fire nothing; keeps the FP gate | lead |  |
 | 2026-12-03T15:30-08:00 | Load average about 40: P5a held back until a worker slot frees; P2 and P3 dispatched | lead |  |
+| 2026-12-03T15:36-08:00 | ds003483 constant last-name word: implementer classifies it privately; a generic non-name token joins the placeholder list (tested with a different word), else it stays held and a dataset-level constant-value rule is filed | lead |  |
 
 ## Log
 
@@ -59,3 +60,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:25-08:00 | R3 r1 fixes pushed 6b74896a; session_name narrowed by lead |
 | 2026-12-03T15:29-08:00 | P1 merged (cb2faa4d); S1 shard 6 flaked again on #2751, rerun; P2 and P3 now ready |
 | 2026-12-03T15:30-08:00 | P2, P3 dispatched; R2 r1 fixes 713e3e3c, r2 delta started; S1 rerun after flake #2751 |
+| 2026-12-03T15:33-08:00 | PR 2727 r2: 1 Medium, 1 Low, 1 nit; fix round sent |
+| 2026-12-03T15:36-08:00 | R1 r1 fixes f38c59c1 (FP: review 2.12/100, holds 13 of 49); r2 delta started |
+| 2026-12-03T15:37-08:00 | ds003483 word is class (b), stays held; dataset-level constant-name rule filed as #2753 |
+| 2026-12-03T15:38-08:00 | S1 merged (75e20a5b) |
+| 2026-12-03T15:38-08:00 | P5a dispatched (nemar-observability) |
