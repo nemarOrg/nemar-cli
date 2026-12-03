@@ -916,6 +916,8 @@ const BASE_CLAIM_SQL = `UPDATE compute_jobs SET
     AND EXISTS (SELECT 1 FROM compute_runners r JOIN users u ON u.id = r.registered_by
                  WHERE r.id = ?1 AND r.revoked_at IS NULL AND u.role = 'owner' AND u.status = 'approved' AND u.deleted_at IS NULL)`;
 
+// Updated for #2065: the `nothing_to_process` term and its exclusion from the counted failures (ADR 0118,
+// amendment of 2026-12-02). The predicate inside is unchanged.
 const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anonymous,
     d.first_published_at, d.withdrawn_at, d.ezid_status, d.is_sandbox, d.is_exemplar, d.modalities,
     EXISTS (SELECT 1 FROM dataset_versions dv WHERE dv.dataset_id = d.dataset_id) AS has_version,
@@ -953,12 +955,22 @@ const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anon
      ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1) ELSE (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = s.dataset_id
      ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1) END))
               AND NOT EXISTS (
+                SELECT 1 FROM compute_pipeline_stamps n
+                 WHERE n.dataset_id = d.dataset_id AND n.recipe = ?2 AND n.recipe_version = ?3
+                   AND n.engine = ?4 AND n.input = ?8 AND n.state = 'failed'
+                   AND n.refusal_code = 'nothing_to_process'
+                   AND n.version = (CASE WHEN substr((SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = n.dataset_id
+     ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1), 1, 1) BETWEEN '0' AND '9' THEN 'v' || (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = n.dataset_id
+     ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1) ELSE (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = n.dataset_id
+     ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1) END))
+              AND NOT EXISTS (
                 SELECT 1 FROM compute_pipeline_stamps f
                  WHERE f.dataset_id = d.dataset_id AND f.recipe = ?2 AND f.recipe_version = ?3
                    AND f.engine = ?4 AND f.input = ?8 AND f.state = 'failed'
-                   AND (f.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
-    OR EXISTS (SELECT 1 FROM compute_jobs cj
-                WHERE cj.id = f.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))
+                   AND (f.refusal_code IS NOT 'nothing_to_process'
+    AND (f.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
+      OR EXISTS (SELECT 1 FROM compute_jobs cj
+                  WHERE cj.id = f.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))
                    AND f.updated_at >= datetime('now', ?6)
                    AND f.version = (CASE WHEN substr((SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = f.dataset_id
      ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1), 1, 1) BETWEEN '0' AND '9' THEN 'v' || (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = f.dataset_id
@@ -968,9 +980,10 @@ const BASE_CANDIDATES_SQL = `SELECT d.dataset_id, d.status, d.visibility, d.anon
                 SELECT COUNT(*) FROM compute_pipeline_stamps c
                  WHERE c.dataset_id = d.dataset_id AND c.recipe = ?2 AND c.recipe_version = ?3
                    AND c.engine = ?4 AND c.input = ?8 AND c.state = 'failed'
-                   AND (c.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
-    OR EXISTS (SELECT 1 FROM compute_jobs cj
-                WHERE cj.id = c.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))
+                   AND (c.refusal_code IS NOT 'nothing_to_process'
+    AND (c.refusal_code NOT IN ('code_fetch_failed', 'dataset_fetch_failed', 'tapis_submit_failed', 'submit_timeout', 'staging_failed', 'launch_failed', 'archive_failed', 'tapis_error', 'records_unavailable', 'runner_lost', 'job_cancelled', 'no_job', 'job_missing', 'create_failed', 'recipe_unknown', 'tuple_mismatch', 'tuple_already_stamped', 'tuple_attempt_taken', 'zarr_source_unverifiable')
+      OR EXISTS (SELECT 1 FROM compute_jobs cj
+                  WHERE cj.id = c.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))
                    AND c.version = (CASE WHEN substr((SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = c.dataset_id
      ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1), 1, 1) BETWEEN '0' AND '9' THEN 'v' || (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = c.dataset_id
      ORDER BY dv.created_at DESC, dv.id DESC LIMIT 1) ELSE (SELECT dv.version FROM dataset_versions dv WHERE dv.dataset_id = c.dataset_id

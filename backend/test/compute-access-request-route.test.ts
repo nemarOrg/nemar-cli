@@ -261,7 +261,7 @@ describe("the refusals, in the order the rulebook gives them", () => {
     const ok = await withFakeResend(() =>
       request({
         ...GOOD,
-        purpose: `Run ICA on public EEG data.\n\tFirst: nm000104\n\tThen: nm000105`,
+        purpose: "Run ICA on public EEG data.\n\tFirst: nm000104\n\tThen: nm000105",
       }),
     );
     expect(ok.status).toBe(201);
@@ -287,7 +287,7 @@ describe("the refusals, in the order the rulebook gives them", () => {
     expect(body.missing).toEqual(["email_verified"]);
   });
 
-  test("an unproven ORCID iD is refused before the profile gaps, naming orcid_verified", async () => {
+  test("an unproven ORCID iD is refused before the profile gaps, naming orcid_signed_in", async () => {
     // MUTATION: swap the ORCID and profile checks in `checkComputeAccessRequest`, and this row (which
     // fails both) is answered `profile_incomplete`.
     await seedRequester({ identity: false, given_name: null, affiliation: null });
@@ -295,7 +295,8 @@ describe("the refusals, in the order the rulebook gives them", () => {
     expect(res.status).toBe(400);
     const body = await asJson(res);
     expect(body.error).toBe("orcid_not_proven");
-    expect(body.missing).toEqual(["orcid_verified"]);
+    // The matrix's sign-in row (#2098; ADR 0106, amendment of 2026-12-02), the field the status names.
+    expect(body.missing).toEqual(["orcid_signed_in"]);
   });
 
   test("every profile gap that stops compute is reported at once, in matrix order", async () => {

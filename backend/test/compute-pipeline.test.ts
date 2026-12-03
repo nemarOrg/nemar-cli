@@ -945,7 +945,11 @@ describe("the stamp follows its job to the end", () => {
       get(target, prop) {
         if (prop === "prepare") {
           return (sql: string) => {
-            if (sql.startsWith("SELECT id, state, failure_code FROM compute_jobs")) {
+            if (
+              sql.startsWith(
+                "SELECT id, state, failure_code, failure_detail, entry_exit_code FROM compute_jobs",
+              )
+            ) {
               throw new Error("injected: database fault");
             }
             return target.prepare(sql);

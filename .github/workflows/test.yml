@@ -996,6 +996,7 @@ jobs:
             deploy/tapis/systems/exec.json.tmpl
             recipes/nemar_process/nemar_floor/steps.py
             recipes/nemar_process/nemar_ica/steps.py
+            recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
           ref: dev

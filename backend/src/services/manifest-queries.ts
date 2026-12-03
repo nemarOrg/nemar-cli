@@ -112,6 +112,16 @@ export class ResolvePathQuery implements ManifestQuery<ResolvedFile> {
     this.prefix = this.normalized === null || this.normalized === "" ? "" : `${this.normalized}/`;
   }
 
+  /**
+   * The path `normalizeBidsPath` returned for this query: `null` for an
+   * invalid path, `""` for the root. The per-path answer cache keys on this
+   * value as it is, so the route never normalizes a second time (ADR 0150,
+   * item 2 and I12).
+   */
+  get normalizedPath(): string | null {
+    return this.normalized;
+  }
+
   reset(): void {
     this.exactFound = false;
     this.exactValue = undefined;

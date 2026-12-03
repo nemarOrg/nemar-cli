@@ -48,6 +48,7 @@ import {
 } from "../src/middleware/server-errors";
 import { createMcpRoutes } from "../src/routes/mcp";
 import { createZarrDataRoutes } from "../src/routes/zarr-data";
+import { __resetHeadRefusalDiagnosticCapForTests } from "../src/services/chunked-delivery";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -173,6 +174,8 @@ beforeEach(() => {
   s3.log.length = 0;
   resetManifestAnswerMemo();
   __resetServerErrorCapForTests();
+  // Case (a) expects the diagnostic GET (#2656), whatever another file spent of its cap.
+  __resetHeadRefusalDiagnosticCapForTests();
   rec = recorder();
 });
 
@@ -223,9 +226,10 @@ describe("the entry point records every 5xx (#2634)", () => {
     });
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get(ERROR_REASON_HEADER)).toBeNull();
-    // The S3 HEAD really was signed and really was refused.
+    // The S3 HEAD really was signed and really was refused; the diagnostic GET (#2656) followed it.
     expect(s3.log.filter((r) => r.path === OBJECT_PATH)).toEqual([
       expect.objectContaining({ method: "HEAD", signed: true, status: 403 }),
+      expect.objectContaining({ method: "GET", signed: true, status: 403 }),
     ]);
     expect(rec.points).toEqual([
       {

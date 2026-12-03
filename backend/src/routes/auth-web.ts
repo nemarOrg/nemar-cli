@@ -94,7 +94,7 @@ import {
   normalizeProfilePatch,
   profileRefusal,
 } from "../services/profile";
-import { profileGapsForRow } from "../services/profile-gaps";
+import { orcidSignedInColumn, profileGapsForRow } from "../services/profile-gaps";
 import {
   isUsernameUniqueViolation,
   pickAvailableUsername,
@@ -169,6 +169,25 @@ function userStatusForDashboard(internal: string): "active" | "pending" | null {
   return null; // revoked or unknown
 }
 
+/** The columns `publicUser` is built from when a route reads the row itself (the session lookup in
+ *  services/web-session.ts selects the same ones through its join). */
+const PUBLIC_USER_COLUMNS = `id, email, role, status, email_verified,
+          given_name, family_name, orcid, orcid_verified,
+          ${orcidSignedInColumn("users.id")},
+          github_username, city, country, affiliation, service_access,
+          username, username_auto_assigned,
+          service_access_granted_at, upload_access_requested_at, account_kind,
+          compute_access, compute_access_requested_at, compute_access_granted_at`;
+
+/** The `POST /auth/code/verify` row, by address. COLLATE NOCASE: see the call site. Exported so a test
+ *  can run it against a real database (#2098). */
+export const PUBLIC_USER_BY_EMAIL_SQL = `SELECT ${PUBLIC_USER_COLUMNS}
+     FROM users WHERE email = ? COLLATE NOCASE AND deleted_at IS NULL LIMIT 1`;
+
+/** The same row by id, for `fetchPublicUserById`. Exported for the same test. */
+export const PUBLIC_USER_BY_ID_SQL = `SELECT ${PUBLIC_USER_COLUMNS}
+     FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1`;
+
 /**
  * Shape the public user payload returned by /verify and /me. `role`
  * is the validated `UserRole` from the DB; null falls back to
@@ -189,6 +208,10 @@ function publicUser(row: {
   family_name: string | null;
   orcid: string | null;
   orcid_verified: boolean;
+  /** Whether an ORCID sign-in row exists (`orcidSignedInSql`), read ONLY to feed `profileGapsForRow`
+   *  below: the compute-access gap reads it (#2098; ADR 0106, amendment of 2026-12-02). Deliberately
+   *  NOT put on the wire, like `account_kind`. */
+  orcid_signed_in: boolean;
   github_username: string | null;
   city: string | null;
   country: string | null;
@@ -496,50 +519,41 @@ authWebRoutes.post("/code/verify", zValidator("json", verifySchema), async (c) =
     // was issued against the normalised address, and the row that owns it may
     // be stored mixed-case. Without this a legacy user could receive a code
     // and still not be able to redeem it.
-    const userRow = await db
-      .prepare(
-        `SELECT id, email, role, status, email_verified,
-                given_name, family_name, orcid, orcid_verified,
-                github_username, city, country, affiliation, service_access,
-                username, username_auto_assigned,
-                service_access_granted_at, upload_access_requested_at, account_kind,
-                compute_access, compute_access_requested_at, compute_access_granted_at
-           FROM users WHERE email = ? COLLATE NOCASE AND deleted_at IS NULL LIMIT 1`,
-      )
-      .bind(email)
-      .first<{
-        id: number;
-        email: string;
-        role: string | null;
-        // Closed by migration 0001's CHECK constraint, so this is a claim the
-        // database enforces rather than an assumption (shared/contract/user.ts).
-        status: AccountStatus;
-        // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
-        email_verified: number;
-        given_name: string | null;
-        family_name: string | null;
-        orcid: string | null;
-        // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
-        orcid_verified: number;
-        github_username: string | null;
-        city: string | null;
-        country: string | null;
-        affiliation: string | null;
-        // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
-        service_access: number;
-        username: string | null;
-        // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
-        username_auto_assigned: number;
-        service_access_granted_at: string | null;
-        upload_access_requested_at: string | null;
-        // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
-        // #1284; ADR 0048).
-        account_kind: AccountKind;
-        // Compute access (migration 0131): its own grant, never `service_access`.
-        compute_access: ComputeAccessState;
-        compute_access_requested_at: string | null;
-        compute_access_granted_at: string | null;
-      }>();
+    const userRow = await db.prepare(PUBLIC_USER_BY_EMAIL_SQL).bind(email).first<{
+      id: number;
+      email: string;
+      role: string | null;
+      // Closed by migration 0001's CHECK constraint, so this is a claim the
+      // database enforces rather than an assumption (shared/contract/user.ts).
+      status: AccountStatus;
+      // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
+      email_verified: number;
+      given_name: string | null;
+      family_name: string | null;
+      orcid: string | null;
+      // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
+      orcid_verified: number;
+      // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+      orcid_signed_in: number;
+      github_username: string | null;
+      city: string | null;
+      country: string | null;
+      affiliation: string | null;
+      // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
+      service_access: number;
+      username: string | null;
+      // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
+      username_auto_assigned: number;
+      service_access_granted_at: string | null;
+      upload_access_requested_at: string | null;
+      // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
+      // #1284; ADR 0048).
+      account_kind: AccountKind;
+      // Compute access (migration 0131): its own grant, never `service_access`.
+      compute_access: ComputeAccessState;
+      compute_access_requested_at: string | null;
+      compute_access_granted_at: string | null;
+    }>();
     if (!userRow) {
       // No live users row for a matched code. Normally impossible
       // (/code/request creates the row), but it now happens cleanly when the
@@ -730,6 +744,7 @@ authWebRoutes.post("/code/verify", zValidator("json", verifySchema), async (c) =
       family_name: userRow.family_name,
       orcid: userRow.orcid,
       orcid_verified: userRow.orcid_verified === 1,
+      orcid_signed_in: userRow.orcid_signed_in === 1,
       github_username: userRow.github_username,
       city: userRow.city,
       country: userRow.country,
@@ -1413,49 +1428,40 @@ async function fetchPublicUserById(
   db: D1Database,
   userId: number,
 ): Promise<ReturnType<typeof publicUser> | null> {
-  const row = await db
-    .prepare(
-      `SELECT id, email, role, status, email_verified,
-              given_name, family_name, orcid, orcid_verified,
-              github_username, city, country, affiliation, service_access,
-              username, username_auto_assigned,
-              service_access_granted_at, upload_access_requested_at, account_kind,
-                compute_access, compute_access_requested_at, compute_access_granted_at
-         FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
-    )
-    .bind(userId)
-    .first<{
-      id: number;
-      email: string;
-      role: string | null;
-      // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
-      status: AccountStatus;
-      // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
-      email_verified: number;
-      given_name: string | null;
-      family_name: string | null;
-      orcid: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
-      orcid_verified: number;
-      github_username: string | null;
-      city: string | null;
-      country: string | null;
-      affiliation: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
-      service_access: number;
-      username: string | null;
-      // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
-      username_auto_assigned: number;
-      service_access_granted_at: string | null;
-      upload_access_requested_at: string | null;
-      // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
-      // #1284; ADR 0048).
-      account_kind: AccountKind;
-      // Compute access (migration 0131): its own grant, never `service_access`.
-      compute_access: ComputeAccessState;
-      compute_access_requested_at: string | null;
-      compute_access_granted_at: string | null;
-    }>();
+  const row = await db.prepare(PUBLIC_USER_BY_ID_SQL).bind(userId).first<{
+    id: number;
+    email: string;
+    role: string | null;
+    // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
+    status: AccountStatus;
+    // NOT NULL DEFAULT 0 in D1 (0001), so plain number.
+    email_verified: number;
+    given_name: string | null;
+    family_name: string | null;
+    orcid: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0050), so plain number.
+    orcid_verified: number;
+    // `orcidSignedInSql`: 1 when an ORCID sign-in row exists, read for the compute-access gap only.
+    orcid_signed_in: number;
+    github_username: string | null;
+    city: string | null;
+    country: string | null;
+    affiliation: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0062), so plain number.
+    service_access: number;
+    username: string | null;
+    // NOT NULL DEFAULT 0 in D1 (0079), so plain number.
+    username_auto_assigned: number;
+    service_access_granted_at: string | null;
+    upload_access_requested_at: string | null;
+    // Closed by migration 0082's CHECK constraint (epic #1272 phase 4,
+    // #1284; ADR 0048).
+    account_kind: AccountKind;
+    // Compute access (migration 0131): its own grant, never `service_access`.
+    compute_access: ComputeAccessState;
+    compute_access_requested_at: string | null;
+    compute_access_granted_at: string | null;
+  }>();
   if (!row) return null;
   return publicUser({
     id: row.id,
@@ -1467,6 +1473,7 @@ async function fetchPublicUserById(
     family_name: row.family_name,
     orcid: row.orcid,
     orcid_verified: row.orcid_verified === 1,
+    orcid_signed_in: row.orcid_signed_in === 1,
     github_username: row.github_username,
     city: row.city,
     country: row.country,

@@ -62,7 +62,7 @@ import { appBase } from "../services/environment";
 import { validateGitHubUsername } from "../services/github";
 import { getDatasetsToken } from "../services/github-auth";
 import { loadEmailPreferences, saveEmailPreferences } from "../services/mail-preferences";
-import { profileGapsForRow } from "../services/profile-gaps";
+import { orcidSignedInColumn, profileGapsForRow } from "../services/profile-gaps";
 import {
   ALREADY_APPROVED_REFUSAL,
   GITHUB_UNAVAILABLE_REFUSAL,
@@ -218,17 +218,9 @@ userMailPreferenceRoutes.put("/", async (c) => {
 // All user routes require authentication
 userRoutes.use("*", authMiddleware);
 
-/**
- * GET /users/me - Get current authenticated user info
- */
-userRoutes.get("/me", async (c) => {
-  const user = c.get("user");
-  const db = c.env.DB;
-
-  // Get additional user details including sandbox status
-  const userDetails = await db
-    .prepare(
-      `
+/** The `GET /users/me` row: the account's own columns, its ORCID sign-in and its dataset count. Binds the
+ *  user id twice. Exported so a test can run it against a real database (#2098). */
+export const USERS_ME_ROW_SQL = `
     SELECT
       status,
       account_kind,
@@ -236,6 +228,7 @@ userRoutes.get("/me", async (c) => {
       approved_at,
       email_verified,
       orcid_verified,
+      ${orcidSignedInColumn("users.id")},
       given_name,
       family_name,
       username,
@@ -255,48 +248,58 @@ userRoutes.get("/me", async (c) => {
       (SELECT COUNT(*) FROM datasets WHERE owner_user_id = ? AND is_sandbox = 0) as dataset_count
     FROM users
     WHERE id = ?
-  `,
-    )
-    .bind(user.id, user.id)
-    .first<{
-      // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
-      status: AccountStatus;
-      // Read from the ROW rather than reused from the credential, for the same
-      // reason `username` below is: it is what exempts a `service`/`test`
-      // account from the `orcid_verified` gap (#1271, ADR 0048), and the gap
-      // list has to describe the account as it is now. Closed by migration
-      // 0082's CHECK constraint.
-      account_kind: AccountKind;
-      created_at: string;
-      approved_at: string;
-      email_verified: number;
-      orcid_verified: number;
-      given_name: string | null;
-      family_name: string | null;
-      // Read from the ROW rather than reused from the credential (#1268): the
-      // gap list must describe the account as it is now, and `AuthUser` types
-      // both of these non-null because a token-bearing CLI account has them --
-      // which is exactly the assumption a NULL-username web row breaks.
-      username: string | null;
-      github_username: string | null;
-      city: string | null;
-      country: string | null;
-      // Read for the compute-access gap (epic #2021 phase D1): without it every account would be
-      // reported as missing an affiliation.
-      affiliation: string | null;
-      // When this account asked for upload access (ADR 0042), echoed as `GET /auth/me` does (#1303).
-      upload_access_requested_at: string | null;
-      // Compute access (migration 0131): its own grant, never `service_access`.
-      compute_access: ComputeAccessState;
-      compute_access_requested_at: string | null;
-      compute_access_granted_at: string | null;
-      username_auto_assigned: number;
-      sandbox_completed: number;
-      sandbox_completed_at: string | null;
-      sandbox_dataset_id: string | null;
-      service_access: number;
-      dataset_count: number;
-    }>();
+  `;
+
+/**
+ * GET /users/me - Get current authenticated user info
+ */
+userRoutes.get("/me", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+
+  // Get additional user details including sandbox status
+  const userDetails = await db.prepare(USERS_ME_ROW_SQL).bind(user.id, user.id).first<{
+    // Closed by migration 0001's CHECK constraint (shared/contract/user.ts).
+    status: AccountStatus;
+    // Read from the ROW rather than reused from the credential, for the same
+    // reason `username` below is: it is what exempts a `service`/`test`
+    // account from the `orcid_verified` gap (#1271, ADR 0048), and the gap
+    // list has to describe the account as it is now. Closed by migration
+    // 0082's CHECK constraint.
+    account_kind: AccountKind;
+    created_at: string;
+    approved_at: string;
+    email_verified: number;
+    orcid_verified: number;
+    // Whether an ORCID sign-in row exists, for the compute-access gap (#2098; ADR 0106, amendment
+    // of 2026-12-02). Not put on the wire.
+    orcid_signed_in: number;
+    given_name: string | null;
+    family_name: string | null;
+    // Read from the ROW rather than reused from the credential (#1268): the
+    // gap list must describe the account as it is now, and `AuthUser` types
+    // both of these non-null because a token-bearing CLI account has them --
+    // which is exactly the assumption a NULL-username web row breaks.
+    username: string | null;
+    github_username: string | null;
+    city: string | null;
+    country: string | null;
+    // Read for the compute-access gap (epic #2021 phase D1): without it every account would be
+    // reported as missing an affiliation.
+    affiliation: string | null;
+    // When this account asked for upload access (ADR 0042), echoed as `GET /auth/me` does (#1303).
+    upload_access_requested_at: string | null;
+    // Compute access (migration 0131): its own grant, never `service_access`.
+    compute_access: ComputeAccessState;
+    compute_access_requested_at: string | null;
+    compute_access_granted_at: string | null;
+    username_auto_assigned: number;
+    sandbox_completed: number;
+    sandbox_completed_at: string | null;
+    sandbox_dataset_id: string | null;
+    service_access: number;
+    dataset_count: number;
+  }>();
 
   // Get token info
   const tokenInfo = await db
