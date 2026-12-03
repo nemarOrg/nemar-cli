@@ -205,30 +205,30 @@ describe("a forwarded non-public address names a place, not a visitor (#1717)", 
   // environment, as loopback is.
   test.each([
     // RFC 1918, 10.0.0.0/8
-    ["10.0.0.0", "9.255.255.255", "11.0.0.0", "10.255.255.255"],
+    ["10.0.0.0", "10.255.255.255", "9.255.255.255", "11.0.0.0"],
     // RFC 1918, 172.16.0.0/12
-    ["172.16.0.0", "172.15.255.255", "172.32.0.0", "172.31.255.255"],
+    ["172.16.0.0", "172.31.255.255", "172.15.255.255", "172.32.0.0"],
     // RFC 1918, 192.168.0.0/16
-    ["192.168.0.0", "192.167.255.255", "192.169.0.0", "192.168.255.255"],
+    ["192.168.0.0", "192.168.255.255", "192.167.255.255", "192.169.0.0"],
     // CGNAT, 100.64.0.0/10
-    ["100.64.0.0", "100.63.255.255", "100.128.0.0", "100.127.255.255"],
+    ["100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0"],
     // IPv4 link-local, 169.254.0.0/16
-    ["169.254.0.0", "169.253.255.255", "169.255.0.0", "169.254.255.255"],
+    ["169.254.0.0", "169.254.255.255", "169.253.255.255", "169.255.0.0"],
     // IPv6 link-local, fe80::/10
     [
       "fe80::",
+      "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fec0::",
-      "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     ],
     // IPv6 unique local, fc00::/7
     [
       "fc00::",
+      "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fe00::",
-      "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     ],
-  ])("%s to %s is non-public; %s and %s, just outside, are visitors", (low, below, above, high) => {
+  ])("%s to %s is non-public; %s and %s, just outside, are visitors", (low, high, below, above) => {
     for (const inside of [low, high]) {
       expect(__parseForwardedFor(inside)).toEqual({
         ok: false,
