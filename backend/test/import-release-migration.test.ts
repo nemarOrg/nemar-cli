@@ -62,6 +62,17 @@ describe("migration 0177: import_jobs data check and attempt start", () => {
     db.close();
   });
 
+  test("adds the release tick's rotation marker to publication_requests, nullable", () => {
+    const db = freshDb();
+    const col = (db.prepare("PRAGMA table_info(publication_requests)").all() as Column[]).find(
+      (c) => c.name === "auto_release_tried_at",
+    );
+    expect(col).toBeDefined();
+    expect(col?.notnull).toBe(0);
+    expect(col?.dflt_value).toBeNull();
+    db.close();
+  });
+
   test("the columns do not exist before it, and a row from then reads them back NULL", () => {
     const file = migrations().find((f) => f.startsWith("0177_"));
     expect(file).toBe("0177_import_jobs_data_verified.sql");

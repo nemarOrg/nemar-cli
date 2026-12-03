@@ -25,3 +25,9 @@ ALTER TABLE import_jobs ADD COLUMN data_verified_at TEXT;
 ALTER TABLE import_jobs ADD COLUMN data_verified_commit TEXT;
 ALTER TABLE import_jobs ADD COLUMN data_verified_keys INTEGER;
 ALTER TABLE import_jobs ADD COLUMN attempt_started_at TEXT;
+
+-- The release tick's rotation (ADR 0152): when the tick last tried to release this request. A
+-- request whose outcome cannot change soon goes to the back of the tick's window once tried, so it
+-- never holds the window against the requests behind it. Not `updated_at`, which is the approval
+-- lease's heartbeat. NULL is never tried, first in line.
+ALTER TABLE publication_requests ADD COLUMN auto_release_tried_at TEXT;

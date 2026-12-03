@@ -10,16 +10,28 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import type { Server } from "bun";
 import { Hono } from "hono";
+import { APPROVAL_DISPATCH_TOKEN_HEADER } from "../../shared/contract/publication";
 import { adminRoutes } from "../src/routes/admin";
 import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import {
   RELEASE_AUDIT_ACTION,
+  RELEASE_SWEEP_LIMIT,
   dataCoversHead,
   recheckCiPendingMirrors,
+  redispatchLapsedRun,
   releaseHeldImport,
   sweepHeldImports,
 } from "../src/services/import-release";
@@ -45,7 +57,17 @@ let mainHead = SCREENED_HEAD;
 /** The BIDS validation conclusion each repository's runs answer; `none` is no run. */
 let runs: Record<string, "success" | "failure" | "running" | "none"> = {};
 /** What `GET /compare/<a>...<b>` answers: the files it lists and its status. */
-let compare: { status: string; files: { filename: string }[]; total_commits: number } | null = null;
+let compare: {
+  status: string;
+  files: { filename: string; patch?: string; previous_filename?: string }[];
+  total_commits: number;
+} | null = null;
+/** An answer for a dispatch of this event type other than 204; the dispatch is recorded either way. */
+let dispatchStatus: Record<string, number> = {};
+/** What the GitHub stand-in was asked to dispatch and answered something other than 204 for. */
+let refusedDispatches: string[] = [];
+/** A text diff GitHub would show for a metadata change. */
+const TEXT_PATCH = '@@ -1 +1 @@\n-{"pipeline_stage": "new"}\n+{"pipeline_stage": "validated"}';
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
@@ -59,7 +81,13 @@ beforeAll(() => {
     async fetch(req) {
       const p = new URL(req.url).pathname;
       if (req.method === "POST" && p === "/repos/nemarDatasets/.github/dispatches") {
-        dispatches.push((await req.json()) as Dispatch);
+        const d = (await req.json()) as Dispatch;
+        const status = dispatchStatus[d.event_type];
+        if (status !== undefined) {
+          refusedDispatches.push(d.event_type);
+          return new Response('{"message":"refused"}', { status });
+        }
+        dispatches.push(d);
         return new Response(null, { status: 204 });
       }
       if (/^\/repos\/nemarDatasets\/[^/]+\/git\/ref\/heads\/main$/.test(p)) {
@@ -127,6 +155,8 @@ afterAll(() => {
 });
 
 afterEach(() => {
+  dispatchStatus = {};
+  refusedDispatches = [];
   const left = offHost;
   offHost = [];
   mails = 0;
@@ -233,6 +263,14 @@ const request = (id: number) =>
     identifier_screen_status: string | null;
   };
 
+/** The audit row the server's release writes when it dispatches a request's run. */
+function serverStarted(requestId: number, datasetId = DATASET): void {
+  db.run(
+    "INSERT INTO audit_log (action, resource_type, resource_id, details) VALUES (?, 'dataset', ?, ?)",
+    [RELEASE_AUDIT_ACTION, datasetId, JSON.stringify({ request_id: requestId, trigger: "sweep" })],
+  );
+}
+
 beforeEach(async () => {
   db = freshDb();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -332,24 +370,50 @@ describe("exactly once", () => {
       },
       env(),
     );
-    const [, , answer] = await Promise.all([
+    const [callback, , answer] = await Promise.all([
       releaseHeldImport(env(), DATASET, "screen-callback"),
       sweepHeldImports(env()),
       approve,
     ]);
-    // The administrator's call is their own act: it marks the request (and takes over any claim
-    // a release made, so that run's executor is refused at its first call). Its first step fails
-    // here by the stand-in's design, after the mark.
-    expect([200, 409, 422]).toContain(answer.status);
-    expect(approvals().length).toBeLessThanOrEqual(1);
+    // The administrator's call is their own act: it marks the request and takes over any claim a
+    // release made. Its first step (ci_check) fails here by the stand-in's design, after the mark.
+    expect(answer.status).toBe(422);
     const r = request(id);
     expect(r.approved_by).toBe(importerId);
     expect(r.status).toBe("approving");
+    // No claim is left on the request, whichever came first: the approval cleared it.
     expect(r.approval_requested_by).toBeNull();
+    expect(r.approval_dispatched_at).toBeNull();
+    // At most one executor run was dispatched, and when one was, its first call is refused: the
+    // token names a claim the administrator's approval took over.
+    expect(approvals().length).toBeLessThanOrEqual(1);
+    const dispatched = approvals()[0];
+    if (dispatched) {
+      expect(callback === "released" || callback === "in-flight").toBe(true);
+      const executor = await app.request(
+        `/admin/publish/${DATASET}/approve`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${IMPORTER_KEY}`,
+            "Content-Type": "application/json",
+            [APPROVAL_DISPATCH_TOKEN_HEADER]: String(dispatched.client_payload.dispatch_token),
+          },
+          body: JSON.stringify({ resume: true, request_id: id }),
+        },
+        env(),
+      );
+      expect(executor.status).toBe(409);
+      expect(((await executor.json()) as { error: string }).error).toBe("dispatch_superseded");
+    } else {
+      // The approval marked the request first: no release could claim it.
+      expect(["not-requested", "in-flight"]).toContain(callback);
+    }
   });
 
   test("a lapsed, errored run left approving is re-dispatched once, and resumes", async () => {
     const id = seed({ status: "approving" });
+    serverStarted(id);
     db.run(
       `UPDATE publication_requests
           SET approved_by = ?, last_error = 'Step update_metadata failed: GitHub 502',
@@ -375,6 +439,42 @@ describe("exactly once", () => {
   });
 });
 
+describe("re-dispatch is claimed first, and only for runs the server started", () => {
+  const lapse = (id: number) =>
+    db.run(
+      `UPDATE publication_requests
+          SET approved_by = ?, last_error = 'Step update_metadata failed: GitHub 502',
+              steps_completed = '["ci_check","enrichment_check","s3_public_read","repo_public"]',
+              updated_at = datetime('now', '-40 minutes'),
+              approval_requested_by = ?, approval_dispatched_at = datetime('now', '-40 minutes')
+        WHERE id = ?`,
+      [importerId, importerId, id],
+    );
+
+  test("a run a person started is theirs to resume: never re-dispatched", async () => {
+    const id = seed({ status: "approving" });
+    lapse(id);
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("not-server-started");
+    expect((await sweepHeldImports(env())).redispatched).toBe(0);
+    expect(dispatches).toEqual([]);
+  });
+
+  test("an unconfirmed dispatch still spends the one re-dispatch", async () => {
+    const id = seed({ status: "approving" });
+    serverStarted(id);
+    lapse(id);
+    dispatchStatus["approve-publication"] = 502;
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("dispatch-dispatch_unconfirmed");
+    expect(refusedDispatches).toEqual(["approve-publication"]);
+    // The lease lapses, the run never started: the claim was made before the dispatch, so no
+    // later tick dispatches again.
+    lapse(id);
+    dispatchStatus = {};
+    expect(await redispatchLapsedRun(env(), DATASET)).toBe("redispatch-spent");
+    expect(approvals()).toEqual([]);
+  });
+});
+
 describe("the job and its data", () => {
   test("a job still finalizing is not eligible", async () => {
     seed({ jobStatus: "finalizing" });
@@ -395,8 +495,8 @@ describe("the job and its data", () => {
       status: "ahead",
       total_commits: 2,
       files: [
-        { filename: ".github/workflows/bids-validation.yml" },
-        { filename: "sub-01/eeg/x.edf" },
+        { filename: ".github/workflows/bids-validation.yml", patch: TEXT_PATCH },
+        { filename: "sub-01/eeg/x.edf", patch: TEXT_PATCH },
       ],
     };
     expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("data-moved");
@@ -404,7 +504,7 @@ describe("the job and its data", () => {
     compare = {
       status: "diverged",
       total_commits: 1,
-      files: [{ filename: ".nemar/metadata.json" }],
+      files: [{ filename: ".nemar/metadata.json", patch: TEXT_PATCH }],
     };
     expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("data-moved");
     compare = null;
@@ -415,19 +515,45 @@ describe("the job and its data", () => {
       status: "ahead",
       total_commits: 2,
       files: [
-        { filename: ".github/workflows/bids-validation.yml" },
-        { filename: ".nemar/metadata.json" },
-        { filename: "participants.tsv" },
+        { filename: ".github/workflows/bids-validation.yml", patch: TEXT_PATCH },
+        { filename: ".nemar/metadata.json", patch: TEXT_PATCH },
+        { filename: ".bidsignore", patch: "@@ -0,0 +1 @@\n+.nemar/" },
       ],
     };
     expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("released");
+  });
+
+  test("a participants table, an annexed file or a change GitHub shows no diff for is not NEMAR's own", async () => {
+    const covers = async (file: { filename: string; patch?: string }) => {
+      compare = { status: "ahead", total_commits: 1, files: [file] };
+      return dataCoversHead(env(), DATASET, VERIFIED, SCREENED_HEAD);
+    };
+    // The control: a text change to enrichment's metadata is covered.
+    expect(await covers({ filename: ".nemar/metadata.json", patch: TEXT_PATCH })).toBe(true);
+    // A table the dataset's own data may carry.
+    expect(await covers({ filename: "participants.tsv", patch: TEXT_PATCH })).toBe(false);
+    // An annexed symlink, even under a path NEMAR writes.
+    expect(
+      await covers({
+        filename: ".nemar/derived.bin",
+        patch:
+          "@@ -0,0 +1 @@\n+../.git/annex/objects/Xk/Fq/SHA256E-s10--abc.bin/SHA256E-s10--abc.bin",
+      }),
+    ).toBe(false);
+    // An unlocked annex pointer, or a key named outright.
+    expect(
+      await covers({ filename: ".nemar/x", patch: "@@ -0,0 +1 @@\n+/annex/objects/SHA256E-s5--d" }),
+    ).toBe(false);
+    expect(await covers({ filename: ".nemar/x", patch: "@@ -1 +1 @@\n+MD5E-s12--0f" })).toBe(false);
+    // No diff to read: binary, too large, or a pure rename.
+    expect(await covers({ filename: ".nemar/metadata.json" })).toBe(false);
   });
 
   test("the privacy ledger is not enrichment's", async () => {
     compare = {
       status: "ahead",
       total_commits: 1,
-      files: [{ filename: ".nemar/corrections.jsonl" }],
+      files: [{ filename: ".nemar/corrections.jsonl", patch: TEXT_PATCH }],
     };
     expect(await dataCoversHead(env(), DATASET, VERIFIED, SCREENED_HEAD)).toBe(false);
   });
@@ -438,7 +564,11 @@ describe("the screen", () => {
     const id = seed();
     mainHead = MOVED_HEAD;
     // The release is checked against the re-run's head, which moved only by NEMAR's own files.
-    compare = { status: "ahead", total_commits: 1, files: [{ filename: ".nemar/metadata.json" }] };
+    compare = {
+      status: "ahead",
+      total_commits: 1,
+      files: [{ filename: ".nemar/metadata.json", patch: TEXT_PATCH }],
+    };
     expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
     expect(screens()).toHaveLength(1);
     expect(approvals()).toEqual([]);
@@ -591,5 +721,52 @@ describe("the approval's data gate", () => {
     // Past the data gate: marked, then stopped at ci_check by the stand-in.
     expect(res.status).not.toBe(409);
     expect(request(id).approved_by).toBe(importerId);
+  });
+});
+
+describe("the single re-screen is spent only by a screen that was dispatched", () => {
+  test("a start GitHub refuses leaves it for the next trigger, which re-screens", async () => {
+    seed({ screen: null });
+    db.run("UPDATE publication_requests SET identifier_screen_status = 'unreported'");
+    dispatchStatus["run-identifier-screen"] = 422;
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreen-failed");
+    expect(refusedDispatches).toEqual(["run-identifier-screen"]);
+    dispatchStatus = {};
+    expect(await releaseHeldImport(env(), DATASET, "sweep")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+  });
+});
+
+describe("the tick's window rotates", () => {
+  test("requests that stay held go to the back once tried, and every held one is logged with its reason", async () => {
+    // A window's worth of requests that stay held (their account is not an administrator), filed
+    // first, and one releasable request filed after them.
+    const member = await seedUser("member", "member");
+    for (let n = 0; n < RELEASE_SWEEP_LIMIT; n++) {
+      const id = seed({ dataset: `on0006${String(n).padStart(2, "0")}` });
+      db.run(
+        "UPDATE publication_requests SET requested_by = ?, requested_at = datetime('now', '-2 hours') WHERE id = ?",
+        [member, id],
+      );
+    }
+    seed({ dataset: "on000699" });
+    const lines: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    let first: Awaited<ReturnType<typeof sweepHeldImports>>;
+    let second: Awaited<ReturnType<typeof sweepHeldImports>>;
+    try {
+      first = await sweepHeldImports(env());
+      second = await sweepHeldImports(env());
+    } finally {
+      spy.mockRestore();
+    }
+    expect(first.tried).toBe(RELEASE_SWEEP_LIMIT);
+    expect(first.released).toBe(0);
+    // Without the rotation the same window would be tried again, and the last request never.
+    expect(second.released).toBe(1);
+    expect(approvals().map((d) => d.client_payload.dataset_id)).toEqual(["on000699"]);
+    expect(lines).toContain("[import-release] on000600 (sweep): held, clicker-not-admin");
   });
 });

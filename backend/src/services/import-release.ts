@@ -30,7 +30,7 @@
 import { CI_PENDING_BLOCK_REASONS } from "../../../shared/contract/publication.js";
 import { type ScreenState, screenGate } from "../../../shared/identifier-screen-report.js";
 import { publishingStanding } from "../../../shared/publication-steps.js";
-import { isEnrichmentPath } from "../../../shared/repull-merge-acceptance.js";
+import { LEDGER_REPO_PATH } from "../../../shared/repull-merge-acceptance.js";
 import { auditLogParams, auditLogStatement } from "../db/audit-log";
 import { type Bindings, hasRole, parseRole } from "../types/bindings";
 import { isActiveAccountStatus } from "./account-tier";
@@ -48,7 +48,6 @@ import {
   RERUN_GUARD_SQL,
   RESET_SCREEN_COLUMNS_SQL,
   approvalContentGate,
-  notifyAdminsOfScreen,
   screenStateGate,
   startIdentifierScreen,
   startScreenAndNotify,
@@ -101,6 +100,7 @@ export type ReleaseOutcome =
   | "rescreen-spent"
   | "rescreen-failed"
   | "redispatch-spent"
+  | "not-server-started"
   | "clicker-not-admin"
   | "gate-refused"
   | "head-unverified"
@@ -135,12 +135,28 @@ export async function importDataUnverified(db: D1Database, datasetId: string): P
 }
 
 /**
+ * The paths NEMAR itself writes after an import, none of which holds annexed data: the CI
+ * workflows (`.github/`), enrichment's `.nemar/` files but the privacy ledger, and `.bidsignore`.
+ * Narrower than `isEnrichmentPath`, which also takes `participants.tsv`, a table a dataset's own
+ * data may carry (ADR 0152).
+ */
+export function isNemarWrittenPath(path: string): boolean {
+  if (path === LEDGER_REPO_PATH) return false;
+  return path.startsWith(".github/") || path.startsWith(".nemar/") || path === ".bidsignore";
+}
+
+/** A change that names an annex key: a symlink or pointer file to an annex object, or a key itself. */
+const ANNEX_KEY_IN_PATCH = /\.git\/annex\/objects\/|\/annex\/objects\/|\b[A-Z0-9]+E?-s\d+--/;
+
+/**
  * Does the tree check of `verified` hold for `head`, the commit the screen read? Yes when they are
- * the same commit, or when `head` is a descendant of `verified` by a few commits that touch only
- * what NEMAR itself writes after an import and that holds no annexed data: the CI workflows
- * (`.github/`) and enrichment's files (`isEnrichmentPath`: `.nemar/` but the privacy ledger,
- * `.bidsignore`, `participants.tsv`). Anything else, or a comparison GitHub could not give in
- * full, is "no": the release waits for an administrator.
+ * the same commit, or when `head` is a descendant of `verified` by at most
+ * {@link COMPARE_COMMITS_MAX} commits whose every changed path is one NEMAR itself writes
+ * ({@link isNemarWrittenPath}) and whose every change GitHub shows as a text diff naming no annex
+ * object or key: an annexed symlink or pointer file, or a key change, is refused wherever it is,
+ * and a change GitHub gives no diff for (binary, too large, a pure rename) cannot be read and is
+ * refused too. Anything else, or a comparison GitHub could not give in full, is "no": the release
+ * waits for an administrator.
  */
 export async function dataCoversHead(
   env: Bindings,
@@ -156,11 +172,12 @@ export async function dataCoversHead(
   if (typeof b.total_commits !== "number" || b.total_commits > COMPARE_COMMITS_MAX) return false;
   if (!Array.isArray(b.files) || b.files.length >= COMPARE_FILES_MAX) return false;
   return b.files.every((f) => {
-    const name = isObject(f) ? f.filename : null;
-    const previous = isObject(f) ? f.previous_filename : undefined;
-    const ok = (p: unknown) =>
-      typeof p === "string" && (p.startsWith(".github/") || isEnrichmentPath(p));
-    return ok(name) && (previous === undefined || ok(previous));
+    if (!isObject(f)) return false;
+    const ok = (p: unknown) => typeof p === "string" && isNemarWrittenPath(p);
+    if (!ok(f.filename)) return false;
+    if (f.previous_filename !== undefined && !ok(f.previous_filename)) return false;
+    // The diff is what says the change is text that names no annex object.
+    return typeof f.patch === "string" && !ANNEX_KEY_IN_PATCH.test(f.patch);
   });
 }
 
@@ -205,16 +222,33 @@ async function isActiveAdmin(db: D1Database, userId: number): Promise<boolean> {
   return role !== null && hasRole(role, "admin");
 }
 
-/**
- * Claim this request's one automatic re-screen, by an audit row written only when none exists for
- * it, in one statement, so two triggers racing cannot both re-run it.
- */
-async function claimRescreen(
+/** Has this request's one automatic `action` (a re-screen, a re-dispatch) been spent? */
+async function onceSpent(
   db: D1Database,
+  action: string,
   datasetId: string,
   requestId: number,
-  trigger: ReleaseTrigger,
-  why: string,
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS done FROM audit_log
+        WHERE action = ? AND resource_id = ? AND json_extract(details, '$.request_id') = ? LIMIT 1`,
+    )
+    .bind(action, datasetId, requestId)
+    .first<{ done: number }>();
+  return row !== null;
+}
+
+/**
+ * Spend this request's one automatic `action`: an audit row written only when none exists for the
+ * request, in one statement, so two triggers racing cannot both spend it. True when this call did.
+ */
+async function claimOnce(
+  db: D1Database,
+  action: string,
+  datasetId: string,
+  requestId: number,
+  details: Record<string, unknown>,
 ): Promise<boolean> {
   const res = await db
     .prepare(
@@ -222,17 +256,17 @@ async function claimRescreen(
        SELECT ?, ?, ?, ?, ?
         WHERE NOT EXISTS (
           SELECT 1 FROM audit_log
-           WHERE action = '${RESCREEN_AUDIT_ACTION}' AND resource_id = ?
-             AND json_extract(details, '$.request_id') = ?)`,
+           WHERE action = ? AND resource_id = ? AND json_extract(details, '$.request_id') = ?)`,
     )
     .bind(
       ...auditLogParams({
         userId: null,
-        action: RESCREEN_AUDIT_ACTION,
+        action,
         resourceType: "dataset",
         resourceId: datasetId,
-        details: JSON.stringify({ request_id: requestId, trigger, why }),
+        details: JSON.stringify({ request_id: requestId, ...details }),
       }),
+      action,
       datasetId,
       requestId,
     )
@@ -240,7 +274,13 @@ async function claimRescreen(
   return (res.meta.changes ?? 0) === 1;
 }
 
-/** Re-run the request's screen once (a stale or unreported one); a second non-clear stays held. */
+/**
+ * Re-run the request's screen once (a stale or verdictless one); a second non-clear stays held.
+ * The single re-screen is spent only by a screen that was dispatched: a start that failed (the
+ * Worker could not mint a token, GitHub refused) or one the re-run guard refused (a fresh screen is
+ * already running) leaves it for the next trigger. The guard is what keeps two triggers from both
+ * dispatching one.
+ */
 async function rescreenOnce(
   env: Bindings,
   datasetId: string,
@@ -248,7 +288,7 @@ async function rescreenOnce(
   trigger: ReleaseTrigger,
   why: string,
 ): Promise<ReleaseOutcome> {
-  if (!(await claimRescreen(env.DB, datasetId, requestId, trigger, why))) return "rescreen-spent";
+  if (await onceSpent(env.DB, RESCREEN_AUDIT_ACTION, datasetId, requestId)) return "rescreen-spent";
   const ds = await env.DB.prepare("SELECT github_repo FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
     .first<{ github_repo: string | null }>();
@@ -258,10 +298,9 @@ async function rescreenOnce(
     RERUN_GUARD_SQL,
   );
   if (started === null) return "screen-pending";
-  if (started.kind === "failed") {
-    await notifyAdminsOfScreen(env, requestId);
-    return "rescreen-failed";
-  }
+  // A failed start is stored as the screen's `error` result, which the watchdog mails.
+  if (started.kind === "failed") return "rescreen-failed";
+  await claimOnce(env.DB, RESCREEN_AUDIT_ACTION, datasetId, requestId, { trigger, why });
   console.log(`[import-release] ${datasetId} request ${requestId}: re-screened (${why})`);
   return "rescreened";
 }
@@ -328,6 +367,37 @@ export async function releaseHeldImport(
   datasetId: string,
   trigger: ReleaseTrigger,
 ): Promise<ReleaseOutcome> {
+  const outcome = await decideRelease(env, datasetId, trigger);
+  logHeld(datasetId, trigger, outcome);
+  return outcome;
+}
+
+/**
+ * Outcomes that say nothing is wrong, only not yet or not here: not logged, so a log line is always
+ * a request someone may need to look at. `released` and `rescreened` log their own line, `error` its
+ * cause.
+ */
+const QUIET_OUTCOMES: ReadonlySet<ReleaseOutcome> = new Set<ReleaseOutcome>([
+  "released",
+  "rescreened",
+  "error",
+  "non-production",
+  "not-mirror",
+  "in-flight",
+  "screen-pending",
+]);
+
+/** Every outcome that holds a request for a reason is logged with the dataset and the reason. */
+function logHeld(datasetId: string, trigger: ReleaseTrigger, outcome: ReleaseOutcome): void {
+  if (QUIET_OUTCOMES.has(outcome)) return;
+  console.log(`[import-release] ${datasetId} (${trigger}): held, ${outcome}`);
+}
+
+async function decideRelease(
+  env: Bindings,
+  datasetId: string,
+  trigger: ReleaseTrigger,
+): Promise<ReleaseOutcome> {
   if (isNonProductionEnv(env)) return "non-production";
   if (!MIRROR_ID_RE.test(datasetId)) return "not-mirror";
   try {
@@ -379,6 +449,7 @@ export async function releaseHeldImport(
       gated: true,
       review: decided.review,
       action: RELEASE_AUDIT_ACTION,
+      record: true,
     });
   } catch (err) {
     console.error(`[import-release] ${datasetId} (${trigger}): ${errorMessage(err)}`);
@@ -392,7 +463,15 @@ async function dispatch(
   request: RequestRow,
   trigger: ReleaseTrigger,
   attributed: number,
-  opts: { resume: boolean; gated: boolean; review: ReviewGateResult; action: string },
+  opts: {
+    resume: boolean;
+    gated: boolean;
+    review: ReviewGateResult;
+    /** The audit action this dispatch is recorded under. */
+    action: string;
+    /** False when the action's row was written before the dispatch, as its claim. */
+    record: boolean;
+  },
 ): Promise<ReleaseOutcome> {
   const { resume, gated, review, action } = opts;
   const answer = await claimAndDispatchApproval(env, {
@@ -410,6 +489,10 @@ async function dispatch(
     const code = typeof answer.body.error === "string" ? answer.body.error : "refused";
     console.warn(`[import-release] ${datasetId} request ${request.id}: dispatch ${code}`);
     return `dispatch-${code}`;
+  }
+  if (!opts.record) {
+    console.log(`[import-release] ${datasetId} request ${request.id}: dispatched (${trigger})`);
+    return "released";
   }
   try {
     await auditLogStatement(env.DB, {
@@ -435,10 +518,20 @@ async function dispatch(
 // Re-dispatch of a lapsed, errored server run
 // ============================================================================
 
+/** The request's run was started by the server's release (an `import_auto_release` row names it). */
+async function serverStarted(db: D1Database, datasetId: string, requestId: number) {
+  return onceSpent(db, RELEASE_AUDIT_ACTION, datasetId, requestId);
+}
+
 /**
- * Re-dispatch, once, a mirror request left `approving` whose lease lapsed after a step errored.
- * The executor resumes from `steps_completed`. Attributed to the run's approver of record, which
- * must still be an active administrator; a run that has not started publishing is gated again.
+ * Re-dispatch, once, a mirror request left `approving` whose lease lapsed after a step errored,
+ * ONLY when the server's release started the run (an `import_auto_release` audit row for the
+ * request): a run a person started at a terminal or on the website is theirs to resume. The
+ * executor resumes from `steps_completed`. Attributed to the run's approver of record, which must
+ * still be an active administrator; a run that has not started publishing is gated again. The
+ * single re-dispatch is claimed (an `import_auto_redispatch` row written only when none exists)
+ * BEFORE the dispatch, so an unconfirmed dispatch or a lost audit write can never let a later tick
+ * dispatch again.
  */
 export async function redispatchLapsedRun(
   env: Bindings,
@@ -446,34 +539,46 @@ export async function redispatchLapsedRun(
 ): Promise<ReleaseOutcome> {
   if (isNonProductionEnv(env)) return "non-production";
   if (!MIRROR_ID_RE.test(datasetId)) return "not-mirror";
+  let outcome: ReleaseOutcome;
   try {
-    const request = await readRequestInForce(env.DB, datasetId);
-    if (!request) return "no-request";
-    if (request.status !== "approving" || request.last_error === null) return "not-requested";
-    if (request.in_flight === 1) return "in-flight";
-    const attributed = request.approved_by ?? request.approval_requested_by ?? request.requested_by;
-    const gated = publishingStanding(request) !== "publishing";
-    const decided = await decideDispatch(env, datasetId, request, "redispatch", gated, attributed);
-    if (!decided.ok) return decided.outcome;
-    // Once per request: the claim is an audit row written only when none exists.
-    const claimed = await env.DB.prepare(
-      `SELECT 1 AS done FROM audit_log
-        WHERE action = '${REDISPATCH_AUDIT_ACTION}' AND resource_id = ?
-          AND json_extract(details, '$.request_id') = ? LIMIT 1`,
-    )
-      .bind(datasetId, request.id)
-      .first<{ done: number }>();
-    if (claimed) return "redispatch-spent";
-    return dispatch(env, datasetId, request, "redispatch", attributed, {
-      resume: true,
-      gated,
-      review: decided.review,
-      action: REDISPATCH_AUDIT_ACTION,
-    });
+    outcome = await decideRedispatch(env, datasetId);
   } catch (err) {
     console.error(`[import-release] re-dispatch of ${datasetId}: ${errorMessage(err)}`);
     return "error";
   }
+  logHeld(datasetId, "redispatch", outcome);
+  return outcome;
+}
+
+async function decideRedispatch(env: Bindings, datasetId: string): Promise<ReleaseOutcome> {
+  const request = await readRequestInForce(env.DB, datasetId);
+  if (!request) return "no-request";
+  if (request.status !== "approving" || request.last_error === null) return "not-requested";
+  if (request.in_flight === 1) return "in-flight";
+  if (!(await serverStarted(env.DB, datasetId, request.id))) return "not-server-started";
+  if (await onceSpent(env.DB, REDISPATCH_AUDIT_ACTION, datasetId, request.id)) {
+    return "redispatch-spent";
+  }
+  const attributed = request.approved_by ?? request.approval_requested_by ?? request.requested_by;
+  const gated = publishingStanding(request) !== "publishing";
+  const decided = await decideDispatch(env, datasetId, request, "redispatch", gated, attributed);
+  if (!decided.ok) return decided.outcome;
+  if (
+    !(await claimOnce(env.DB, REDISPATCH_AUDIT_ACTION, datasetId, request.id, {
+      trigger: "redispatch",
+      attributed_to: attributed,
+      resume: true,
+    }))
+  ) {
+    return "redispatch-spent";
+  }
+  return dispatch(env, datasetId, request, "redispatch", attributed, {
+    resume: true,
+    gated,
+    review: decided.review,
+    action: REDISPATCH_AUDIT_ACTION,
+    record: false,
+  });
 }
 
 // ============================================================================
@@ -498,8 +603,9 @@ const AS_READ_SQL =
 /**
  * Re-check the BIDS validation of mirror requests blocked while it was pending or running, the
  * daily sweep's rule (`evaluateBlockedBidsValidation`) on the 30-minute tick: green releases the
- * request to `requested` and starts its screen; red re-blocks it as `bids_validation_failed`, the
- * cause P2 reports as `bids-failed`; anything else waits.
+ * request to `requested` and starts its screen; red re-blocks it with the block reason
+ * `bids_validation_failed` ("BIDS validation failed"), which holds it for a person; anything else
+ * waits.
  */
 export async function recheckCiPendingMirrors(
   env: Bindings,
@@ -631,8 +737,12 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     console.error(`[import-release] CI re-check failed: ${errorMessage(err)}`);
   }
   try {
+    // Rotated by the last attempt (`auto_release_tried_at`, migration 0177): a request whose
+    // outcome cannot change soon (an acknowledgment nobody gave, a check of another commit) goes to
+    // the back once tried, so it never holds the window against the requests behind it. Never tried
+    // comes first. `updated_at` is not touched: it is the approval's heartbeat.
     const held = await env.DB.prepare(
-      `SELECT pr.dataset_id FROM publication_requests pr
+      `SELECT pr.id, pr.dataset_id FROM publication_requests pr
          JOIN import_jobs j ON j.dataset_id = pr.dataset_id
         WHERE pr.status = 'requested' AND pr.dataset_id LIKE 'on%'
           AND j.status = 'complete' AND j.data_verified_commit IS NOT NULL
@@ -644,12 +754,19 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
                      SELECT 1 FROM audit_log a
                       WHERE a.action = '${RESCREEN_AUDIT_ACTION}' AND a.resource_id = pr.dataset_id
                         AND json_extract(a.details, '$.request_id') = pr.id)))
-        ORDER BY pr.requested_at ASC LIMIT ?`,
+        ORDER BY pr.auto_release_tried_at IS NOT NULL, pr.auto_release_tried_at ASC,
+                 pr.requested_at ASC
+        LIMIT ?`,
     )
       .bind(RELEASE_SWEEP_LIMIT)
-      .all<{ dataset_id: string }>();
+      .all<{ id: number; dataset_id: string }>();
     for (const row of held.results) {
       result.tried++;
+      await env.DB.prepare(
+        "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",
+      )
+        .bind(row.id)
+        .run();
       const outcome = await releaseHeldImport(env, row.dataset_id, "sweep");
       if (outcome === "released") result.released++;
       else if (outcome === "error") result.errors++;
@@ -665,6 +782,10 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
         WHERE pr.status = 'approving' AND pr.dataset_id LIKE 'on%'
           AND pr.last_error IS NOT NULL AND NOT ${approvalInFlightSql("pr.")}
           AND j.status = 'complete'
+          AND EXISTS (
+            SELECT 1 FROM audit_log r
+             WHERE r.action = '${RELEASE_AUDIT_ACTION}' AND r.resource_id = pr.dataset_id
+               AND json_extract(r.details, '$.request_id') = pr.id)
           AND NOT EXISTS (
             SELECT 1 FROM audit_log a
              WHERE a.action = '${REDISPATCH_AUDIT_ACTION}' AND a.resource_id = pr.dataset_id
