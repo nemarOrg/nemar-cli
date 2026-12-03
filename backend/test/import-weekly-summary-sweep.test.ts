@@ -581,7 +581,7 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
   });
 
-  test("the run backfills older mirrors' snapshot times from OpenNeuro first", async () => {
+  test("an applied run backfills older mirrors' snapshot times from OpenNeuro first; a dry run does not", async () => {
     const db = freshDb();
     seedImported(db, "ds003645", { daysAgo: 400 });
     db.query(
@@ -589,7 +589,16 @@ describe("a failure in one section does not zero it or abort the report", () => 
        VALUES ('on003645', '1.0.0', '10.82901/nemar.on003645.v1.0.0', '2.0.0', 'doi')`,
     ).run();
 
-    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+    // A dry run makes no backfill request and writes nothing. The upstream freshness pass asks
+    // OpenNeuro about this mirror in both runs, so the backfill shows as the one extra request
+    // of the applied run.
+    await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+    const dryRequests = openneuro.log.length;
+    expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 0 });
+    openneuro.log.length = 0;
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, apply: true }, recordingDeps());
+    expect(openneuro.log.length).toBe(dryRequests + 1);
 
     // Answered from OpenNeuro's recorded response, through the stand-in.
     expect(
@@ -613,7 +622,7 @@ describe("a failure in one section does not zero it or abort the report", () => 
     // The backfill's candidate query reads this table; without it the backfill throws.
     db.run("DROP TABLE openneuro_snapshot_backfill_attempts");
 
-    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, apply: true }, recordingDeps());
 
     expect(r.facts?.publishMetrics).not.toBeNull();
     expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);

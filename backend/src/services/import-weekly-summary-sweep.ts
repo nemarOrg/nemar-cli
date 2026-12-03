@@ -389,7 +389,7 @@ export async function runWeeklyImportSummary(
   await gatherUpstream(env, facts);
   await gatherRepulls(env, facts, now);
   await gatherRfcs(env, facts, now, deps);
-  await gatherPublishMetrics(env, facts, now);
+  await gatherPublishMetrics(env, facts, now, apply);
 
   // Rendered before posting, and returned whether or not the post happens: a dry
   // run's whole value is seeing this.
@@ -513,8 +513,8 @@ async function gatherRfcs(
 
 /**
  * Time to publish and availability (epic #2713, #2717), from the one service the admin route and
- * the public stats route read. First a bounded backfill of older mirrors' snapshot times (at most
- * 50, one OpenNeuro request); it fails open: a backfill that throws is logged and the figures are
+ * the public stats route read. On an applied run, first a bounded backfill of older mirrors' snapshot
+ * times (at most 50, one OpenNeuro request); it fails open: a backfill that throws is logged and the figures are
  * computed anyway, with what it did not reach still unknown. A failure of the figures leaves
  * `publishMetrics` null (unknown, never zero) and lists a failed part.
  */
@@ -522,11 +522,16 @@ async function gatherPublishMetrics(
   env: Bindings,
   facts: WeeklySummaryFacts,
   now: Date,
+  apply: boolean,
 ): Promise<void> {
-  try {
-    await backfillSnapshotTimes(env, { now });
-  } catch (err) {
-    console.error("[import-weekly] snapshot backfill failed; computing without it:", err);
+  // The backfill asks OpenNeuro and writes rows, so only an applied run does it: a dry run (the
+  // admin route's default) reads.
+  if (apply) {
+    try {
+      await backfillSnapshotTimes(env, { now });
+    } catch (err) {
+      console.error("[import-weekly] snapshot backfill failed; computing without it:", err);
+    }
   }
   try {
     facts.publishMetrics = await computePublishMetrics(env.DB, { now });
