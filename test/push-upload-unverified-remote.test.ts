@@ -29,6 +29,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,6 +106,9 @@ function apiAnswer(req: RecordedRequest): Response {
         status: "active",
       },
     });
+  }
+  if (req.method === "GET" && rest === "/versions") {
+    return Response.json({ dataset_id: id, current_version: "v1.0.0", versions: [] });
   }
   if (
     req.method === "POST" &&
@@ -446,6 +450,28 @@ describe(`nemar dataset update from a clone, on git-annex ${VERSION}`, () => {
       await sh(out, ["git", "rev-parse", "HEAD"]),
     );
     if (GATED) expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("verified");
+  }, 240_000);
+});
+
+describe(`nemar dataset release, a NEMAR working clone, on git-annex ${VERSION}`, () => {
+  test("a staging-shaped dataset: the clone enables no remote, and the release branch is pushed", async () => {
+    const id = "nm099933";
+    const bare = await publishDataset(id, { recordedBucket: "nemar-dev" });
+    const cwd = join(scratch.root, `release-${id}`);
+    mkdirSync(cwd, { recursive: true });
+    const r = await nemar(cwd, ["dataset", "release", id, "--type", "patch", "--yes"]);
+    const workDir = /Working directory: (\S+)/.exec(r.log)?.[1];
+    try {
+      expect(r.log).toContain("Pushed branch");
+      expect(await sh(bare, ["git", "branch", "--list", "release/v1.0.1"])).not.toBe("");
+      expect(workDir).toBeDefined();
+      expect(await config(workDir as string, "remote.nemar-s3.annex-uuid")).toBe("");
+    } finally {
+      if (workDir?.includes("nemar-release-")) {
+        Bun.spawnSync(["chmod", "-R", "u+w", workDir]);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
   }, 240_000);
 });
 
