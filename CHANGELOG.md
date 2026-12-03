@@ -24,13 +24,16 @@ Migrations 0171 to 0176 apply with the release: the deploy workflow applies all 
 `bun run migrations:d1-check` replays every migration on local D1 and matches bun:sqlite (284 objects, 79 tables).
 The new Analytics Engine binding `ANALYTICS_ERRORS` (`nemar_api_errors`, staging `nemar_api_errors_dev`) is declared in `backend/wrangler-sccn.toml`, and its dataset appears on the first write; no manual step.
 The dataset holds private dataset ids and paths, so it is for administrators only; nemar-observability does not read it yet.
-Production Workers Logs stay sampled at 0.2, matching the 20% the owner set in the dashboard on 2026-12-02: the file now carries `head_sampling_rate = 0.2`, so the deploy no longer resets it to 100% (staging keeps 1).
+Production Workers Logs stay sampled at 0.2, matching the 20% the owner set in the dashboard on 2026-12-02: the file now carries `head_sampling_rate = 0.2`, so the deploy no longer resets it to 100% (staging keeps 1; ADR 0151).
 With sampling, and with the per-request logger and the `[data] reject:` lines gone (#2640), a missing log line no longer means there was no request.
 Sending signed S3 requests past Cloudflare's cache (#2678) is an unconfirmed fix for the 503s on `.gz` and `.jpg` files (#2656).
 Verify it with `nemar_api_errors` points whose `blob7` is `annex-head-403` and with the `head-cache=` and `get=` fields of the `[data] annex delivery unavailable` line; that diagnostic (#2682) adds at most 10 signed GETs per minute per isolate.
 For manifests of at least 256 KiB, a file answer from the per-path cache carries `Server-Timing` `desc="answer"` (#2684); ADR 0150 stays proposed, and no path index is built.
 The rate limiter sends a forwarded non-public address to `site-unattributed` (#2662).
 Compute access now needs an ORCID sign-in (`orcid_signed_in`, #2685), and the production website shows generic text for that gap until its own release adds the row (website `staging` has it from nemarOrg/website#637; `main` does not yet).
+`GET /compute/open` is a new public route (#2689): no credential, no database read, the ordinary anonymous rate-limit bucket, and `Cache-Control: public, max-age=60`.
+Production answers `false` for both of its fields, because the compute terms are unpublished and the production Worker holds no Tapis credential (runner jobs only), so `nemar compute balance` there says new jobs are paused; the website reads neither field yet.
+After the deploy, `curl https://api.nemar.org/compute/open` should answer `{"requests_open":false,"submissions_open":false}`.
 `GET /users/me` gains `city`, `country` and `upload_access_requested_at` (#2626), and `POST /admin/notices` bounds `expires_at` to the years 2000 to 2100 (#2610).
 After the release, register the production GPU runners `prod_a_gpu` and `prod_b_gpu` again at 6 cores (#2587; the production runbook, step 5); until then their 10-core registrations still claim the 6-core `nemar-ica` job.
 Two new workflows run only from `main`, so from this release on.
@@ -38,10 +41,12 @@ Two new workflows run only from `main`, so from this release on.
 `mirror-fork-pr.yml` needs a `fork-mirror` environment, limited to `main`, holding the secret `MIRROR_PR_TOKEN`: a token scoped to nemarOrg/nemar-cli with contents, pull requests and workflows write (ADR 0149); the repository does not have that environment yet.
 Expect more background work in production: the derivative store's storing pass runs on the 30-minute tick (see Added), owner and administrator dataset pull requests are reviewed (see Changed), and the next administrator enrichment batch makes model calls and enrichment commits for datasets whose only README is `README.rst` or `README.txt`.
 An administrator updates the CLI before a bulk reindex: a CLI from before this release is refused 409 once more than 5 datasets match (#2670).
+On git-annex 10.20261113 or later (Homebrew's current release), pushes need this CLI (#2686): there, git-annex's unverified-remote gate refuses an older CLI's push from a fresh clone and the push of every import with data.
+Update the CLI on each host that imports, prepares exemplars, uploads or pushes, and confirm which git-annex each runs (#2675); CI runs 10.20251029, which has no gate, so the gate's tests skip there (#2688).
 
 ### Added
 
-- **Every 5xx and every queue, email or scheduled handler that throws is recorded unsampled in Analytics Engine (#2668; part of #2633).**
+- **Every 5xx and every queue, email or scheduled handler that throws is recorded unsampled in Analytics Engine (#2668; ADR 0151; part of #2633).**
   With logs sampled at 20%, most failures would leave no log line, so the Worker writes one `nemar_api_errors` point per response at or above 500 on every host (api, data, zarr, mcp) and per throw from a `queue`, `email` or `scheduled` handler, which is then rethrown.
   A point carries the host kind, method, redacted path (no query string), `cf-ray`, colo, dataset id, status and a closed reason (`annex-head-403`, `annex-missing`, `maintenance`, `exception:<name>`, `unclassified` and a few more), never an address, other header or body; it holds private dataset ids and paths, so a public reader may show only aggregate counts.
   Per isolate and minute it writes at most 120 points for responses, 5 for maintenance refusals and 20 for each handler kind; past a cap the next point carries the suppressed count in `double2`, so a reader sums `_sample_interval * (1 + double2)`.
@@ -73,6 +78,11 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
 - **`GET /compute/me/usage` groups by `pool`, and the orphaned-job reads use an index (#2683, fixes #2078, #2131; ADR 0118 amendment of 2026-12-02; migration 0176).**
   The pool is the one the ledger entry names, so an administrator's correction keeps its pool.
   Migration 0176 adds the partial index `compute_jobs_orphan`, so the tenant guard's orphan count and the orphan sweep no longer scan `compute_jobs`; neither result changes.
+- **Whether compute is open is one public answer, `GET /compute/open`, which `GET /compute/me` also carries (#2689, fixes #2080, #2090).**
+  `requests_open` says whether a compute access request would be taken now; the new `submissions_open` says whether a new job would be, and is false while the compute switch is off, the records bucket is unbound or the Worker cannot submit to Tapis, the tests with which `POST /compute/jobs` refuses everyone.
+  `GET /compute/open` takes no credential, reads no account or database row, and answers exactly the two booleans with `Cache-Control: public, max-age=60`.
+  `GET /compute/me` gains `access.submissions_open` (optional in the contract), and `nemar compute balance` says new jobs are paused when it is false; `--json` passes the field through.
+  A refusal that concerns one request, account or moment (concurrency, a busy platform, a runtime, an unreadable policy) and the read-only maintenance mode are not reported.
 - **`GET /users/me` returns `city`, `country` and `upload_access_requested_at` (#2626, fixes #1303).**
   They are the values `GET /auth/me` already carried, optional in the contract so an older backend still parses.
 - **`GET /datasets/search?correct=0` searches the words as typed (#2608, refs #2132).**
@@ -84,7 +94,7 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
 
 ### Changed
 
-- **Production Workers Logs are sampled at 20%, and the per-request log lines are gone (#2639, #2640; owner, 2026-12-02; part of #2633; ADR 0118 amendment).**
+- **Production Workers Logs are sampled at 20%, and the per-request log lines are gone (#2639, #2640; owner, 2026-12-02; part of #2633; ADR 0151, ADR 0118 amendment).**
   `head_sampling_rate` is `0.2` in production and `1` in staging, pinned by `backend/test/observability-sampling.test.ts`; sampling keeps or drops a whole invocation.
   The Hono logger lines (`<-- GET ...`, `--> GET ... 200`) and the data route's three `[data] reject:` lines are removed, since the invocation log already records method, URL, status and timing; no response changes.
 - **Owner and administrator dataset pull requests are reviewed like everyone else's (#2210, fixes #2209; ADR 0127 supersedes ADR 0107's exemption).**
@@ -134,12 +144,20 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
 - **Signed S3 requests go past Cloudflare's cache (#2678, refs #2656, #2636; part of #2633).**
   `fetchS3Object` (the data plane's HEAD and ranged GET), the HEAD `lockObjectKeys` reads its version id from, and the archive `.zip` HEAD send `cache: "no-store"`, so a signed HEAD for an extension Cloudflare caches by default (`.gz`, `.jpg`, `.zip`) cannot reach S3 as a GET under a HEAD signature, the suspected cause of #2656's 403 and 503.
   Nothing that is signed changes.
+- **Secret paths are redacted in any letter case and with an escaped slash (#2695, fixes #2651).**
+  The Tapis webhook and unsubscribe tokens are taken out of `/WEBHOOKS/Tapis/...`, `/mail%2Funsubscribe%2F...` and similar spellings in the maintenance and rate-limit lines, and a `nemar_api_errors` point records the path Hono routed, so an escaped letter in a route name cannot keep a token there either.
 - **Upload and push integrate a `main` that moved on a git-annex adjusted branch, and `dataset push` renews its credentials (#2630, from the fork pull request #2173; fixes #2140, refs #2141).**
   A push refused because NEMAR's post-validation commit moved `main` is integrated with `git annex merge` and retried (at most 3 times, never forced); a conflict stops with the conflicting paths and a clean tree, and `upload` integrates before validation, so the validated tree is the pushed tree.
   `dataset push` copies data before the git push under a renewed lease and pushes no git if the copy fails; if `main` is pushed but the git-annex branch is refused, it exits 1 and says to run it again.
   A re-run after a successful upload with an unchanged file list no longer tracks every data file again.
 - **One transient error while renewing upload credentials no longer ends an upload (#2645, from the fork pull request #2231; fixes #2230).**
   `nemar dataset upload` and `dataset push` try the renewal up to 8 times (7 retries), waiting 5 seconds doubling to 60 (about 4 minutes in all); 401, 403 and 404 stay final.
+- **Pushes and uploads work on git-annex 10.20261113 and later, which refuses every push while a special remote another repository set up is unverified (#2686, fixes #2675).**
+  Before a push, an upload's remote setup or a copy, NEMAR vouches (`git annex verifyremote`) for an unverified `nemar-s3`, or an `on` dataset's `s3-PUBLIC`, only when every git-annex branch in the clone names one uuid for it, that uuid is the enabled one, and its recorded fields are the expected bucket and prefix plus a closed list of variants measured across the fleet.
+  Anything else is refused by name, with the difference and the way forward (`git remote remove <name>`, or `git annex verifyremote <name>` if you trust it), and nothing is pushed.
+  A copy with NEMAR credentials also checks the bucket's `annex-uuid` marker, which needs the `aws` CLI.
+  `nemar download` and `dataset get` vouch for the remotes that match and never refuse, and import and exemplar clones no longer autoenable the source's remotes.
+  On git-annex without the gate (CI's 10.20251029) nothing changes.
 - **Dataset names are trimmed, at every write and in the stored rows (#2612, fixes #1479; migration 0172).**
   A leading space sorted `on004256` ahead of every title in `GET /datasets?sort=name`; the upload, import and exemplar schemas and the enrichment writer trim the name (a whitespace-only name is refused as missing), and migration 0172 trims the stored rows.
 - **S3 keys containing `#` or `?` are refused (#2609, fixes #1530).**
@@ -174,6 +192,7 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
   the re-pull test headers' mutation claims audited (#2665),
   dirty rows seeded in the D1 migration check (#2611),
   dead exports removed (#2659),
+  an explicit timeout for the derivative tick test and the ADR 0107 index entry pointing at ADR 0127 (#2695),
   and `.rules/git.md` branching from `origin/dev` (#2604).
 
 ## 0.10.67 - 2026-12-01
