@@ -233,10 +233,13 @@ export async function* parseMeshDescriptors(
       for (;;) {
         RECORD_OPEN.lastIndex = pos;
         const open = RECORD_OPEN.exec(buf);
-        const rootEnd = buf.indexOf(ROOT_CLOSE, pos);
-        if (rootEnd !== -1 && (!open || rootEnd < open.index)) {
+        // The root can only close in the gap before the next record; searching the whole buffer
+        // for it at every record would make a large chunk cost quadratic time.
+        const gapEnd = open ? open.index : buf.length;
+        const rootInGap = buf.substring(pos, gapEnd).indexOf(ROOT_CLOSE);
+        if (rootInGap !== -1) {
           rootClosed = true;
-          pos = rootEnd + ROOT_CLOSE.length;
+          pos += rootInGap + ROOT_CLOSE.length;
           break;
         }
         if (!open) {
