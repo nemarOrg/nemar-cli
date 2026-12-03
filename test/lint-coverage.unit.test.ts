@@ -1,4 +1,6 @@
 /**
+ * CI TIER: process (it runs the Biome binary as a child process).
+ *
  * Which directories CI lints (#1890, #936).
  *
  * `bun run lint` once read only `src/`, so backend, shared, scripts and the tests were
