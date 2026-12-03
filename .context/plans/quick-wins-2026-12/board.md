@@ -98,7 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | done | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | merged e230b18a on dev; hotfix #2652 into main is the owner's to merge and promote |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
-| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | review | D9c | 2662 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor fixes at 840486b3 (ADR 0098 amendment, ranges); merge on green |
+| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | done | D9c | 2662 | r1 | 2026-12-02T16:00-08:00 | 4h | merged e8f9fd3d |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | done | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 8a54c1b8 |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | done | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | merged 500fc245 |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | done | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | merged 4d2e168f |
@@ -119,7 +119,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
-| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | final 7431dea1; merge on green |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | CI: patch-duration-test lacks git-annex, real-annex tests skip; install it in that job |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | done | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | merged f3fc08a5 |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
