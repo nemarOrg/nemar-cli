@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getApiUrl } from "../src/lib/api/client";
-import { finalizeImport, reportDataVerified } from "../src/lib/import-openneuro";
+import { REPORT_ATTEMPTS, finalizeImport, reportDataVerified } from "../src/lib/import-openneuro";
 import {
   IMPORTER_HOLD_REASONS,
   REQUEST_ATTEMPTS,
@@ -348,9 +348,7 @@ describe("the data check finalize reports (ADR 0152)", () => {
   };
 
   test("is posted to the import-state callback with the webhook token", async () => {
-    expect(
-      await withToken("wh-token", () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
-    ).toBe(true);
+    await withToken("wh-token", () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED));
     expect(importStates).toEqual([
       {
         token: "wh-token",
@@ -367,15 +365,42 @@ describe("the data check finalize reports (ADR 0152)", () => {
     ]);
   }, 30_000);
 
-  test("without the token, or when the callback refuses, it is not reported and the run goes on", async () => {
-    expect(
-      await withToken(undefined, () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
-    ).toBe(false);
+  test("a refused report is tried three times, each failure logged with its answer, then fails the run", async () => {
+    importStateStatus = 500;
+    const lines: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    const pauses: number[] = [];
+    try {
+      await expect(
+        withToken("wh-token", () =>
+          reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED, {
+            retryMs: 5,
+            sleep: async (ms) => {
+              pauses.push(ms);
+            },
+          }),
+        ),
+      ).rejects.toThrow(
+        `the data check could not be recorded (HTTP 500 {"ok":false,"dataset_id":"${NEMAR_ID}"}). Run finalize again: nemar admin import openneuro ${UPSTREAM_ID} --phase finalize.`,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(importStates).toHaveLength(REPORT_ATTEMPTS);
+    expect(pauses).toEqual([5, 10]);
+    expect(lines.filter((l) => l.includes("Reporting the data check failed"))).toHaveLength(
+      REPORT_ATTEMPTS,
+    );
+    expect(lines.join("\n")).not.toContain("an admin approves it");
+  }, 30_000);
+
+  test("without the token it is not reported, and the run is told to run again with it", async () => {
+    await expect(
+      withToken(undefined, () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
+    ).rejects.toThrow("no NEMAR_WEBHOOK_TOKEN");
     expect(importStates).toEqual([]);
-    importStateStatus = 401;
-    expect(
-      await withToken("wh-token", () => reportDataVerified(UPSTREAM_ID, NEMAR_ID, VERIFIED)),
-    ).toBe(false);
   }, 30_000);
 
   test("--skip-data proves nothing, so a finalize that copied nothing reports no check", async () => {

@@ -2186,49 +2186,73 @@ export function dataVerifiedPayload(
   };
 }
 
+/** Attempts at reporting the data check, and the first pause between them (doubled each time). */
+export const REPORT_ATTEMPTS = 3;
+const REPORT_RETRY_MS = 2_000;
+
+/** The words of a failed attempt: the status, or the error's class and message with its cause. */
+function reportFailureWords(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = err.cause instanceof Error ? `; cause: ${err.cause.message}` : "";
+  return `${err.name}: ${err.message}${cause}`;
+}
+
 /**
  * Report finalize's size-checked tree check to the server (ADR 0152) through the import-state
- * callback, which takes the onboard workflow's webhook token. Without the token, or when the
- * callback cannot be reached, the check is not recorded: the import still completes and its
- * request is still filed, but the server will not publish it by itself, and the log says so.
- * A Worker that predates the fields ignores them.
+ * callback, which takes the onboard workflow's webhook token. Tried {@link REPORT_ATTEMPTS} times
+ * with a doubling pause; each failure is logged with its cause. A check that cannot be recorded
+ * THROWS: without it the server never publishes the import and an approval is refused as
+ * `data_unverified`, so finalize must fail and be run again. A Worker that predates the fields
+ * ignores them.
  */
 export async function reportDataVerified(
   openneuroId: string,
   nemarId: string,
   verified: { commit: string; keys: number },
-): Promise<boolean> {
+  opts: { sleep?: (ms: number) => Promise<void>; retryMs?: number } = {},
+): Promise<void> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const rerun = `Run finalize again: nemar admin import openneuro ${openneuroId} --phase finalize`;
   const spinner = ora("Reporting the data check...").start();
   const token = process.env.NEMAR_WEBHOOK_TOKEN;
   if (!token) {
-    spinner.warn(
-      "Data check not reported: no NEMAR_WEBHOOK_TOKEN in this environment. The server will not publish this import by itself; an admin approves it.",
+    spinner.fail(
+      "The data check could not be recorded: no NEMAR_WEBHOOK_TOKEN in this environment.",
     );
-    return false;
+    throw new Error(
+      `the data check could not be recorded (no NEMAR_WEBHOOK_TOKEN). ${rerun} with the token set.`,
+    );
   }
-  try {
-    const res = await fetch(`${getApiUrl()}/webhooks/import-state`, {
-      method: "POST",
-      headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify(dataVerifiedPayload(openneuroId, nemarId, verified)),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) {
-      spinner.warn(
-        `Data check not reported: the server answered HTTP ${res.status}. The server will not publish this import by itself; an admin approves it.`,
-      );
-      return false;
+  let last = "";
+  for (let attempt = 1; attempt <= REPORT_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(`${getApiUrl()}/webhooks/import-state`, {
+        method: "POST",
+        headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify(dataVerifiedPayload(openneuroId, nemarId, verified)),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.ok) {
+        spinner.succeed(
+          `Reported the data check: ${verified.keys} annexed key(s) present at commit ${verified.commit.slice(0, 12)}`,
+        );
+        return;
+      }
+      const body = (await res.text().catch(() => "")).slice(0, 300);
+      last = `HTTP ${res.status}${body ? ` ${body}` : ""}`;
+    } catch (err) {
+      last = reportFailureWords(err);
     }
-  } catch {
-    spinner.warn(
-      "Data check not reported: the server could not be reached. The server will not publish this import by itself; an admin approves it.",
+    console.error(
+      chalk.yellow(
+        `  Reporting the data check failed (attempt ${attempt}/${REPORT_ATTEMPTS}): ${last}`,
+      ),
     );
-    return false;
+    if (attempt < REPORT_ATTEMPTS)
+      await sleep((opts.retryMs ?? REPORT_RETRY_MS) * 2 ** (attempt - 1));
   }
-  spinner.succeed(
-    `Reported the data check: ${verified.keys} annexed key(s) present at commit ${verified.commit.slice(0, 12)}`,
-  );
-  return true;
+  spinner.fail(`The data check could not be recorded after ${REPORT_ATTEMPTS} attempts.`);
+  throw new Error(`the data check could not be recorded (${last}). ${rerun}.`);
 }
 
 /**
@@ -2397,7 +2421,6 @@ export async function finalizeImport(
     // Proven present and now cloneable: the tree check holds for the commit the clone read.
     dataVerified = { commit: await headCommit(datasetPath), keys: treeKeys.size };
   }
-  if (dataVerified) await reportDataVerified(openneuroId, nemarId, dataVerified);
 
   // Step 8: Deploy CI workflows now that remote main exists.
   // addCi failure is fatal: --trust-upstream bypasses validation lookup,
@@ -2492,6 +2515,19 @@ export async function finalizeImport(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       pubSpinner.fail(`Failed to request publication: ${msg}`);
+      process.exit(1);
+    }
+  }
+  // The data check is reported LAST, only for a request in force that the importer did not hold:
+  // it is what makes the import releasable, so a run that dies before its hold (or is held) leaves
+  // nothing the server could publish. A check that cannot be recorded fails the run.
+  if (publication.outcome === "requested" && dataVerified) {
+    pubSpinner.stop();
+    try {
+      await reportDataVerified(openneuroId, nemarId, dataVerified);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(chalk.red(`✖ ${msg}`));
       process.exit(1);
     }
   }
