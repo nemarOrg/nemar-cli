@@ -310,6 +310,8 @@ async function expectSweepRefusal(id: string, status: number, fragment: string):
   expect(s3Events()).toEqual([]);
   expect(stamp(id)).toBeNull();
   expect(body.remaining).toBe(1);
+  // No report was committed, so there is nothing to summarize.
+  expect(db.query("SELECT COUNT(*) AS n FROM dataset_availability").get()).toEqual({ n: 0 });
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +535,36 @@ describe("main present: the report is written exactly once", () => {
     expect(puts()).toHaveLength(1);
     expect(stamp("nm000360")).not.toBeNull();
   });
+
+  test("a committed report is summarized in dataset_availability, and the summary is replaced, not added to", async () => {
+    seedDataset("nm000360");
+    refState.set("nm000360", "present");
+
+    await sweep();
+    const summary = () =>
+      db
+        .query(
+          "SELECT dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at FROM dataset_availability",
+        )
+        .all();
+    const report = JSON.parse(atob(puts()[0]?.body?.content ?? "")) as { generated_at: string };
+    // The summary is the committed report's: the same version, counts and timestamp.
+    expect(summary()).toEqual([
+      {
+        dataset_id: "nm000360",
+        version: "1.0.0",
+        complete: 1,
+        pct_bytes: 1,
+        files_present: 1,
+        files_declared: 1,
+        generated_at: report.generated_at,
+      },
+    ]);
+
+    const res = await post("/admin/datasets/nm000360/availability-report");
+    expect(res.status).toBe(200);
+    expect(summary()).toHaveLength(1);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -550,6 +582,8 @@ describe("paths that never need GitHub's branch", () => {
     expect(((await res.json()) as { dataset_id: string }).dataset_id).toBe("nm000358");
     expect(githubEvents()).toEqual([]);
     expect(s3Events().length).toBeGreaterThan(0);
+    // A dry run commits nothing, so it summarizes nothing either.
+    expect(db.query("SELECT COUNT(*) AS n FROM dataset_availability").get()).toEqual({ n: 0 });
   });
 });
 
