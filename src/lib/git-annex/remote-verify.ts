@@ -83,21 +83,28 @@ const S3_LOCATION_NEUTRAL_DEFAULTS: Readonly<Record<string, readonly string[]>> 
   port: ["80", "443"],
 };
 
+/** What an optional field may hold: one of these values, or any value the pattern matches. */
+export type AllowedValues = readonly string[] | RegExp;
+
+function allows(allowed: AllowedValues, value: string): boolean {
+  return Array.isArray(allowed) ? allowed.includes(value) : (allowed as RegExp).test(value);
+}
+
 /**
  * What a git-annex branch's `remote.log` records for the remote `name`, against `expect`: `uuid`
  * null when it records no remote of that name, the one uuid it records when that uuid's current
- * configuration is `expect` (every field of `expect` with the same value and no other
- * configuration field, a `chunk=` or a different `host` making it another remote, save git-annex's
- * own S3 defaults at their default values, {@link S3_LOCATION_NEUTRAL_DEFAULTS}), and otherwise a
- * `problem` naming the difference, two uuids of the name included. A field in `optional` may be
- * absent or one of the values it lists, and nothing else. The problem reads after "the git-annex
- * branch". Pure.
+ * configuration is `expect`, and otherwise a `problem` naming the difference, two uuids of the
+ * name included. The list is closed: every field of `expect` must be recorded with the same value;
+ * a field in `optional` may be absent or hold an allowed value; git-annex's own S3 defaults are
+ * accepted at their default values ({@link S3_LOCATION_NEUTRAL_DEFAULTS}); any other field (a
+ * `chunk=`, `embedcreds`, `cipher`, an unknown `x-amz-*`) makes it another remote. The problem
+ * reads after "the git-annex branch". Pure.
  */
 export function checkRecordedRemote(
   remoteLog: string,
   name: string,
   expect: Record<string, string>,
-  optional: Readonly<Record<string, readonly string[]>> = {},
+  optional: Readonly<Record<string, AllowedValues>> = {},
 ): { uuid: string | null } | { problem: string } {
   const uuids = uuidsNamedInRemoteLog(remoteLog, name);
   if (uuids.length === 0) return { uuid: null };
@@ -116,9 +123,7 @@ export function checkRecordedRemote(
     if (key in expect || REMOTE_LOG_BOOKKEEPING.has(key)) continue;
     const allowed = optional[key];
     if (allowed) {
-      if (!allowed.includes(value)) {
-        differences.push(`${key} is ${value}, expected ${allowed.join(" or ")} or unset`);
-      }
+      if (!allows(allowed, value)) differences.push(`${key}=${value} is not an accepted value`);
       continue;
     }
     const neutral = expect.type === "S3" ? S3_LOCATION_NEUTRAL_DEFAULTS[key] : undefined;
@@ -134,8 +139,8 @@ export function checkRecordedRemote(
 export interface ExpectedRemote {
   /** Every configuration field the remote's `remote.log` line must record, exactly. */
   fields: Record<string, string>;
-  /** Fields the line may leave out, or record at one of these values only. */
-  optional?: Readonly<Record<string, readonly string[]>>;
+  /** Fields the line may leave out, or record at an allowed value only. */
+  optional?: Readonly<Record<string, AllowedValues>>;
   /** The uuid the remote must be, when the caller checked one before enabling it. */
   uuid?: string;
   /**
@@ -148,118 +153,162 @@ export interface ExpectedRemote {
 /** The remotes NEMAR expects, by name. A remote absent from it is never vouched for. */
 export type ExpectedRemotes = Readonly<Record<string, ExpectedRemote>>;
 
-/** What NEMAR expects of the S3 remote `configureS3Remote` sets up for `config`. */
-export function expectedS3Remote(
-  config: S3RemoteConfig,
-  env?: Record<string, string>,
-): ExpectedRemote {
-  return {
-    fields: s3RemoteFields(config),
-    bucket: {
-      bucket: config.bucket,
-      prefix: config.prefix,
-      region: config.region,
-      ...(env ? { env } : {}),
-    },
-  };
-}
-
 /** NEMAR's bucket and region, where every `nm`/`on` dataset's `nemar-s3` remote points. */
 const NEMAR_BUCKET = "nemar";
 const NEMAR_REGION = "us-east-2";
-/** OpenNeuro's public bucket, where an `on` dataset's inherited `s3-PUBLIC` remote points. */
+/** OpenNeuro's public bucket and its region, where an `on` dataset's `s3-PUBLIC` points. */
 const OPENNEURO_BUCKET = "openneuro.org";
+const OPENNEURO_REGION = "us-east-1";
+
+/** A part size as git-annex writes one (`1GiB`, `500MiB`): a performance setting, not a place. */
+const PARTSIZE = /^\d+[KMG]iB$/;
 
 /**
- * Where git-annex's S3 remotes are expected to point. Absent `AWS_ENDPOINT_URL_S3` (production),
- * AWS itself: no endpoint fields, git-annex's own defaults ({@link S3_LOCATION_NEUTRAL_DEFAULTS}).
- * With it set, as NEMAR's own `aws` calls then honor it, that endpoint: a remote recording it is
- * the expected one, and one recording AWS is not. A test's S3 stand-in is reached this way.
+ * Where git-annex's S3 remotes are expected to point.
+ *
+ * TEST SEAM. Absent `AWS_ENDPOINT_URL_S3`, as in every production run, AWS itself: no endpoint
+ * fields are pinned, and git-annex's own defaults are accepted ({@link S3_LOCATION_NEUTRAL_DEFAULTS}).
+ * With it set (the variable the `aws` CLI already honors, which tests point at the local S3
+ * stand-in), that endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the
+ * stand-in's bucket URLs are accepted as public URLs, and a remote recording AWS's own host is
+ * then refused. `configureS3Remote` points the remotes it sets up at the same endpoint, so a test
+ * runs the real configure, verify, copy and push against the stand-in. Setting it outside a test
+ * moves where NEMAR expects its remotes to be, which only someone already redirecting NEMAR's S3
+ * traffic would do.
  */
-function s3Endpoint(): {
+export function s3Endpoint(): {
+  /** Fields pinned for the endpoint; empty for AWS. */
   fields: Record<string, string>;
-  /** The URL form a public URL in a bucket takes at this endpoint, for `bucket`. */
-  publicUrl: (bucket: string, awsForm: string) => string;
-  protocol: string;
+  /** The stand-in's URL of a bucket, or null for AWS. */
+  bucketUrl: (bucket: string) => string | null;
 } {
   const raw = process.env.AWS_ENDPOINT_URL_S3?.trim();
-  if (!raw) return { fields: {}, publicUrl: (_b, aws) => aws, protocol: "https" };
+  if (!raw) return { fields: {}, bucketUrl: () => null };
   const url = new URL(raw);
   const protocol = url.protocol.replace(/:$/, "");
   const port = url.port || (protocol === "https" ? "443" : "80");
-  const base = `${url.origin}`;
   return {
-    fields: { host: url.hostname, port, requeststyle: "path" },
-    publicUrl: (bucket) => `${base}/${bucket}`,
-    protocol,
+    fields: { host: url.hostname, port, protocol, requeststyle: "path" },
+    bucketUrl: (bucket) => `${url.origin}/${bucket}`,
   };
 }
 
 /**
- * What NEMAR expects of the `nemar-s3` remote of dataset `datasetId` (`nm` or `on`), as any of
- * the paths that write it records it: `configureS3Remote`'s parameters (`buildS3RemoteArgs`), with
- * `partsize` absent on a remote set up before #886, and `publicurl` absent (the import) or the
- * bucket URL the backend hands an upload (`https://<bucket>.s3.<region>.amazonaws.com`,
- * backend/src/routes/datasets/upload.ts). No bucket marker: a user's clone has no credentials to
- * read it with.
+ * The public URLs of `bucket` in AWS's own forms, path-style and virtual-host, global and
+ * regional, over http or https, with or without a trailing slash, each followed by `suffix`; and
+ * the stand-in's when the test seam is set. Pure but for {@link s3Endpoint}.
  */
-export function expectedNemarS3Remote(datasetId: string): ExpectedRemote {
-  const endpoint = s3Endpoint();
-  const fields = s3RemoteFields({
-    name: "nemar-s3",
-    bucket: NEMAR_BUCKET,
-    prefix: `${datasetId}/objects`,
-    region: NEMAR_REGION,
-  });
-  const { partsize, autoenable, protocol: _protocol, ...required } = fields;
+export function bucketPublicUrls(bucket: string, region: string, suffix = ""): string[] {
+  const hosts = [
+    `s3.amazonaws.com/${bucket}`,
+    `s3.${region}.amazonaws.com/${bucket}`,
+    `${bucket}.s3.amazonaws.com`,
+    `${bucket}.s3.${region}.amazonaws.com`,
+  ];
+  const bases = hosts.flatMap((h) => [`https://${h}`, `http://${h}`]);
+  const standIn = s3Endpoint().bucketUrl(bucket);
+  if (standIn) bases.push(standIn);
+  return bases.flatMap((base) => [`${base}${suffix}`, `${base}${suffix}/`]);
+}
+
+/** Fields an S3 remote may carry at a value that names no other place, for either remote. */
+function s3VariantFields(): Record<string, AllowedValues> {
+  const endpoint = s3Endpoint().fields;
   return {
-    fields: { ...required, protocol: endpoint.protocol, ...endpoint.fields },
+    autoenable: ["true", "false"],
+    partsize: PARTSIZE,
+    public: ["yes", "no"],
+    versioning: ["yes"],
+    ...(endpoint.protocol ? {} : { protocol: ["http", "https"] }),
+  };
+}
+
+/**
+ * What NEMAR expects of an S3 remote at `bucket`/`prefix` that NEMAR set up (`nemar-s3`, an
+ * exemplar's dev remote): pinned `type=S3`, the bucket, `fileprefix`, `encryption=none`,
+ * `datacenter` (the region) and `signature=v4`, as `configureS3Remote` passes them. Accepted
+ * besides: a public URL of that bucket in an AWS form, alone (the backend's
+ * `https://<bucket>.s3.<region>.amazonaws.com`, backend/src/routes/datasets/upload.ts) or followed
+ * by the prefix (e2e-test.ts records that for nm099999); any part size; `autoenable`, `public`,
+ * `versioning` and `protocol` at their usual values. Measured across a sample of the fleet (32 nm
+ * and 62 on datasets' `remote.log`, 2026-12-02): four field sets, all of them accepted.
+ */
+export function expectedS3Remote(
+  config: Pick<S3RemoteConfig, "bucket" | "prefix" | "region">,
+  env?: Record<string, string>,
+  options: { marker?: boolean } = {},
+): ExpectedRemote {
+  const prefix = config.prefix.replace(/\/$/, "");
+  return {
+    fields: {
+      type: "S3",
+      bucket: config.bucket,
+      fileprefix: `${prefix}/`,
+      encryption: "none",
+      datacenter: config.region,
+      signature: "v4",
+      ...s3Endpoint().fields,
+    },
     optional: {
-      autoenable: [autoenable as string],
-      partsize: [partsize as string],
+      ...s3VariantFields(),
       publicurl: [
-        endpoint.publicUrl(
-          NEMAR_BUCKET,
-          `https://${NEMAR_BUCKET}.s3.${NEMAR_REGION}.amazonaws.com`,
-        ),
+        ...bucketPublicUrls(config.bucket, config.region),
+        ...bucketPublicUrls(config.bucket, config.region, `/${prefix}`),
       ],
     },
+    ...(options.marker === false
+      ? {}
+      : {
+          bucket: {
+            bucket: config.bucket,
+            prefix: config.prefix,
+            region: config.region,
+            ...(env ? { env } : {}),
+          },
+        }),
   };
+}
+
+/**
+ * What NEMAR expects of the `nemar-s3` remote of dataset `datasetId` (`nm` or `on`) in a user's
+ * clone: {@link expectedS3Remote} at `nemar/<id>/objects`, without the bucket marker, which a
+ * user's clone has no credentials to read.
+ */
+export function expectedNemarS3Remote(datasetId: string): ExpectedRemote {
+  return expectedS3Remote(
+    { bucket: NEMAR_BUCKET, prefix: `${datasetId}/objects`, region: NEMAR_REGION },
+    undefined,
+    { marker: false },
+  );
 }
 
 /**
  * What NEMAR expects of the `s3-PUBLIC` remote an `on` dataset inherits from OpenNeuro's mirror of
- * `openneuroId`: OpenNeuro's public export of that dataset. Measured on an imported dataset's
- * branch (git-annex 10.20261113 reading on004745's `remote.log`): `type=S3 bucket=openneuro.org
- * fileprefix=ds004745/ exporttree=yes versioning=yes encryption=none autoenable=true
- * datacenter=US partsize=1GiB public=no publicurl=https://s3.amazonaws.com/openneuro.org`, with
- * `host`, `port` and `storageclass` at git-annex's defaults. The public URL is the one NEMAR reads
- * OpenNeuro's objects from (`OPENNEURO_S3_BASE_URL`, src/lib/openneuro.ts): the same for every
- * dataset, the dataset being in `fileprefix`. Fields older mirrors may lack are optional, at those
- * values only. No bucket marker: an export remote keeps none, and the bucket is OpenNeuro's.
+ * `openneuroId`: OpenNeuro's public export of that dataset. Pinned: `type=S3`,
+ * `bucket=openneuro.org`, `fileprefix=<ds>/`, `encryption=none`, `exporttree=yes`. Accepted besides:
+ * a public URL of openneuro.org in an AWS form (the fleet records
+ * `https://s3.amazonaws.com/openneuro.org`, which is `OPENNEURO_S3_BASE_URL` in src/lib/openneuro.ts,
+ * the same for every dataset), `datacenter=US`, any part size, `public` yes or no, `versioning=yes`,
+ * and `x-amz-tagging` at `access=public` or `access=private` (7 of 62 sampled mirrors carry it: an
+ * object tag set on upload, not a place). Measured across 62 `on` datasets' `remote.log`
+ * (2026-12-02): two field sets, both accepted. No bucket marker: an export remote keeps none, and
+ * the bucket is OpenNeuro's.
  */
 export function expectedOpenNeuroPublicRemote(openneuroId: string): ExpectedRemote {
-  const endpoint = s3Endpoint();
   return {
     fields: {
       type: "S3",
       bucket: OPENNEURO_BUCKET,
       fileprefix: `${openneuroId}/`,
-      exporttree: "yes",
       encryption: "none",
-      ...endpoint.fields,
-      ...(endpoint.protocol === "https" ? {} : { protocol: endpoint.protocol }),
+      exporttree: "yes",
+      ...s3Endpoint().fields,
     },
     optional: {
-      autoenable: ["true"],
+      ...s3VariantFields(),
       datacenter: ["US"],
-      partsize: ["1GiB"],
-      public: ["no"],
-      versioning: ["yes"],
-      ...(endpoint.protocol === "https" ? { protocol: ["https"] } : {}),
-      publicurl: [
-        endpoint.publicUrl(OPENNEURO_BUCKET, `https://s3.amazonaws.com/${OPENNEURO_BUCKET}`),
-      ],
+      "x-amz-tagging": ["access=public", "access=private"],
+      publicurl: bucketPublicUrls(OPENNEURO_BUCKET, OPENNEURO_REGION),
     },
   };
 }
@@ -428,10 +477,12 @@ async function vouchFor(path: string, name: string): Promise<void> {
 export async function verifyExpectedRemotes(
   path: string,
   expected: ExpectedRemotes = {},
-  options: { defaults?: boolean } = {},
+  options: { defaults?: boolean; only?: readonly string[] } = {},
 ): Promise<{ ok: true; verified: string[] } | { ok: false; error: string }> {
   try {
-    const unverified = await unverifiedSpecialRemotes(path);
+    const unverified = (await unverifiedSpecialRemotes(path)).filter(
+      (r) => !options.only || options.only.includes(r.name),
+    );
     if (unverified.length === 0) return { ok: true, verified: [] };
     const all =
       options.defaults === false
@@ -442,7 +493,7 @@ export async function verifyExpectedRemotes(
       if (problem) {
         return {
           ok: false,
-          error: `git-annex has not verified the special remote ${name} (${state}), and NEMAR did not vouch for it: ${problem}. It was not verified; nothing was pushed.`,
+          error: `git-annex has not verified the special remote ${name} (${state}), and NEMAR did not vouch for it: ${problem}. It was not verified; nothing was pushed. If you do not need ${name} here, run \`git remote remove ${name}\`; downloads still work. If you trust it, run \`git annex verifyremote ${name}\`. Then re-run.`,
         };
       }
     }
