@@ -952,7 +952,13 @@ export async function validateMeshTerms(
       source === "nlm"
         ? await lookupNlm(term, { baseUrl: opts.nlmBaseUrl, timeoutMs: opts.timeoutMs })
         : await lookupOls(term, { baseUrl: opts.olsBaseUrl, timeoutMs: opts.timeoutMs });
-    if (result.status === "unavailable" && result.outage) tripped.add(source);
+    if (result.status === "unavailable" && result.outage) {
+      tripped.add(source);
+      // Without this line an NLM outage that OLS4 covers would leave no trace in the logs.
+      console.warn(
+        `[mesh] ${source} outage (${result.reason}); skipping it for the rest of this run`,
+      );
+    }
     return result;
   };
 

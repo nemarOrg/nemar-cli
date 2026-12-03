@@ -232,6 +232,11 @@ describe("validateMeshTerms when NLM is down", () => {
 
   test("after an NLM outage the later keywords say NLM was skipped", async () => {
     nlmAnswer = down;
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
     const { log } = await validateMeshTerms(
       meta(
         { term: "A", subject_scheme: "MeSH" },
@@ -239,8 +244,14 @@ describe("validateMeshTerms when NLM is down", () => {
         { term: "C", subject_scheme: "MeSH" },
       ),
       opts,
-    );
+    ).finally(() => {
+      console.warn = originalWarn;
+    });
     expect(nlmRequests).toHaveLength(1);
+    // Each source that trips is reported once, so an outage OLS4 covers still shows in the logs.
+    expect(warnings).toEqual([
+      "[mesh] nlm outage (HTTP 503); skipping it for the rest of this run",
+    ]);
     expect(log.map((e) => e.reason)).toEqual([
       "nlm: HTTP 503; ols4: not found",
       "nlm: skipped after an outage in this run; ols4: not found",

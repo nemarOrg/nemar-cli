@@ -985,8 +985,10 @@ export async function enrichDataset(
       meshValidated = meshResult.metadata;
       if (meshResult.log.length > 0) {
         const counts = { confirmed: 0, corrected: 0, scheme_removed: 0, unchecked: 0 };
+        let viaOls = 0;
         for (const entry of meshResult.log) {
           counts[entry.action]++;
+          if (entry.source === "ols4") viaOls++;
           if (entry.action === "corrected") {
             console.log(`[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}"`);
           } else if (entry.action === "scheme_removed") {
@@ -996,7 +998,7 @@ export async function enrichDataset(
           }
         }
         console.log(
-          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed, ${counts.unchecked} unchecked`,
+          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed, ${counts.unchecked} unchecked, ${viaOls} via OLS4`,
         );
       }
     } catch (meshErr) {

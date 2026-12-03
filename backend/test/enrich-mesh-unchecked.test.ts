@@ -35,6 +35,7 @@ const blob = (text: string) =>
 
 let fake: FakeGithubServer;
 let messagesCalls = 0;
+let olsAnswer: () => Response = () => new Response("down", { status: 503 });
 
 beforeAll(() => {
   fake = startFakeGithub({
@@ -70,7 +71,7 @@ beforeAll(() => {
       });
     },
     "GET /mesh/lookup/descriptor": () => new Response("down", { status: 503 }),
-    "GET /api/search": () => new Response("down", { status: 503 }),
+    "GET /api/search": () => olsAnswer(),
   });
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = fake.url;
 });
@@ -85,6 +86,7 @@ let db: Database;
 beforeEach(() => {
   fake.reset();
   messagesCalls = 0;
+  olsAnswer = () => new Response("down", { status: 503 });
   db = freshDb();
   db.prepare(
     `INSERT INTO users (id, username, email, github_username, status, role)
@@ -149,7 +151,36 @@ describe("Stage 2b keeps a MeSH keyword when both MeSH sources are down", () => 
       '[llm-enrich]   MeSH unchecked: "Electroencephalography" (nlm: HTTP 503; ols4: HTTP 503)',
     );
     expect(lines).toContain(
-      `[llm-enrich] Stage 2b (MeSH): ${REPO} - 0 confirmed, 0 corrected, 0 scheme removed, 1 unchecked`,
+      `[llm-enrich] Stage 2b (MeSH): ${REPO} - 0 confirmed, 0 corrected, 0 scheme removed, 1 unchecked, 0 via OLS4`,
+    );
+  });
+
+  test("an NLM outage that OLS4 covers is confirmed and counted as via OLS4", async () => {
+    olsAnswer = () =>
+      json(200, {
+        response: {
+          docs: [{ iri: "http://id.nlm.nih.gov/mesh/D004569", label: "Electroencephalography" }],
+          numFound: 1,
+          start: 0,
+        },
+      });
+    const { result: out, lines } = await captureLog(() =>
+      enrichDataset(envFor(), { datasetId: REPO, clientCommits: true }),
+    );
+    expect(out.ok).toBe(true);
+    const row = db
+      .prepare("SELECT enrichment_json FROM datasets WHERE dataset_id = ?")
+      .get(REPO) as { enrichment_json: string | null };
+    const written = JSON.parse(row.enrichment_json ?? "{}") as {
+      keywords?: Array<Record<string, unknown>>;
+    };
+    expect(written.keywords).toContainEqual({
+      term: "Electroencephalography",
+      subject_scheme: "MeSH",
+      value_uri: "http://id.nlm.nih.gov/mesh/D004569",
+    });
+    expect(lines).toContain(
+      `[llm-enrich] Stage 2b (MeSH): ${REPO} - 1 confirmed, 0 corrected, 0 scheme removed, 0 unchecked, 1 via OLS4`,
     );
   });
 });
