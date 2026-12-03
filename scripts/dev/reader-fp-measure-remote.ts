@@ -15,6 +15,10 @@
  * reader). Entries a reader counted unscreened inside a file (a ZIP's `zip:<ext>`) are totalled. Files are read by HTTP range requests through the registry's page
  * cache and limits, exactly as the screen reads them, so nothing is downloaded whole and nothing
  * is written to disk. Output names kinds, counts, dataset ids and byte counts; never a value.
+ *
+ * Per dataset it also says whether the reader alone would hold it: any finding that is not a date
+ * kind (`DATE_KINDS`, which never gate), or a partial or failed read. A reader may add facts of
+ * its own ({@link FACTS}): yes-or-no questions about each file, counted, never a value.
  */
 
 import { parseArgs } from "node:util";
@@ -26,6 +30,8 @@ import {
   type ReaderId,
   cachedSource,
 } from "../../shared/identifier-readers";
+import { DATE_KINDS, type FindingKind } from "../../shared/identifier-scan";
+import { FIF_NAME_PLACEHOLDERS, MNE_ANONYMIZED, readFif } from "../../shared/readers/fif";
 
 const { values: args } = parseArgs({
   options: {
@@ -39,6 +45,48 @@ const { values: args } = parseArgs({
     "any-extension": { type: "boolean", default: false },
   },
 });
+
+/**
+ * Facts a reader's measurement also counts, per file: each a yes-or-no question, read again from
+ * the same page cache (no new fetch for what the scan read).
+ *
+ * FIF (card R1): whether a data tag sat outside and before the measurement info (the card's stop
+ * condition), whether MNE-Python's anonymizer wrote the file (its placeholder in a subject name or
+ * the experimenter), whether the file holds a birthday, and both at once (the owner's question on
+ * the birthday rule).
+ */
+const FACTS: Partial<
+  Record<
+    ReaderId,
+    (src: RangeSource, limits: FormatReader["limits"]) => Promise<Record<string, boolean>>
+  >
+> = {
+  async fif(src, limits) {
+    const read = await readFif(src, limits);
+    const h = read.header;
+    const anonymized =
+      h.experimenter === MNE_ANONYMIZED ||
+      h.subjects.some((s) =>
+        [s.firstName, s.middleName, s.lastName].some((v) => v === MNE_ANONYMIZED),
+      );
+    const birthday = h.subjects.some((s) => s.birthday !== undefined);
+    const placeholderName = h.subjects.some((s) =>
+      [s.firstName, s.middleName, s.lastName].some(
+        (v) => v !== undefined && FIF_NAME_PLACEHOLDERS.has(v.trim().toLowerCase()),
+      ),
+    );
+    return {
+      "data-before-meas-info": read.dataBeforeMeasInfo,
+      "next-jump-before-meas-info-closed": read.jumped,
+      "meas-info-closed": read.measInfoClosed,
+      "subject-block": h.subjects.length > 0,
+      "mne-anonymized": anonymized,
+      birthday,
+      "mne-anonymized-with-birthday": anonymized && birthday,
+      "placeholder-name": placeholderName,
+    };
+  },
+};
 
 const found = READERS.find((r) => r.id === (args.reader as ReaderId));
 if (!found || !args.list) {
@@ -105,6 +153,7 @@ interface FileOutcome {
   reads: number;
   bytes: number;
   ms: number;
+  facts?: Record<string, boolean>;
 }
 
 const outcomes: FileOutcome[] = [];
@@ -135,6 +184,14 @@ async function worker() {
         const k = o.kinds[f.kind] ?? { identifier: 0, review: 0 };
         k[f.severity]++;
         o.kinds[f.kind] = k;
+      }
+      const facts = FACTS[reader.id];
+      if (facts) {
+        try {
+          o.facts = await facts(src, reader.limits);
+        } catch {
+          o.facts = { "facts-unread": true };
+        }
       }
     } catch (e) {
       o.failure = e instanceof ReadFailure ? e.cls : e instanceof Error ? e.name : "unknown";
@@ -198,5 +255,34 @@ for (const [kind, t] of Object.entries(kindTotals).sort()) {
   console.log(
     `  ${kind}: ${per100(t.identifier)} / ${per100(t.review)}; files ${t.files}; ${JSON.stringify(kindByDataset[kind])}`,
   );
+}
+// Per dataset: would the reader alone hold it? Date kinds never gate; any other finding, or a
+// partial or failed read, does.
+const holds = (o: FileOutcome) =>
+  o.outcome !== "complete" || Object.keys(o.kinds).some((k) => !DATE_KINDS.has(k as FindingKind));
+const datasets = [...new Set(outcomes.map((o) => o.dataset))].sort();
+const held = datasets.filter((d) => outcomes.some((o) => o.dataset === d && holds(o)));
+console.log(
+  `datasets held by this reader alone: ${held.length} of ${datasets.length} (${((held.length * 100) / Math.max(1, datasets.length)).toFixed(1)}%)`,
+);
+for (const d of held) {
+  const why = new Set<string>();
+  for (const o of outcomes.filter((x) => x.dataset === d)) {
+    if (o.outcome !== "complete") why.add(o.incomplete ?? o.failure ?? o.outcome);
+    for (const k of Object.keys(o.kinds)) if (!DATE_KINDS.has(k as FindingKind)) why.add(k);
+  }
+  console.log(`  ${d}: ${[...why].sort().join(", ")}`);
+}
+const factNames = [...new Set(outcomes.flatMap((o) => Object.keys(o.facts ?? {})))];
+if (factNames.length > 0) {
+  console.log("facts (files where true, of files read):");
+  for (const name of factNames) {
+    const withFact = outcomes.filter((o) => o.facts !== undefined);
+    const yes = withFact.filter((o) => o.facts?.[name] === true);
+    const sets = [...new Set(yes.map((o) => o.dataset))].sort();
+    console.log(
+      `  ${name}: ${yes.length} of ${withFact.length}; datasets ${sets.length}: ${sets.join(" ")}`,
+    );
+  }
 }
 if (args.json) await Bun.write(args.json, JSON.stringify(outcomes, null, 1));
