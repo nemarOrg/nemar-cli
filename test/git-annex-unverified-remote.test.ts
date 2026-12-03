@@ -686,6 +686,23 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
       });
     }, 120_000);
 
+    test("a copy with credentials reads the bucket marker: another remote's is not vouched for, and the error says why", async () => {
+      await withS3Env(async () => {
+        const { clone } = await uploadedThenCloned("nm099908");
+        const other = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+        standin.putObject("nemar", "nm099908/objects/annex-uuid", new TextEncoder().encode(other));
+        const sent = await copyToAnnexRemote(clone, "nemar-s3", 1, CREDS);
+        expect(sent.success).toBe(false);
+        expect(sent.error).toContain(
+          `NEMAR did not vouch for nemar-s3: s3://nemar/nm099908/objects/annex-uuid names ${other}`,
+        );
+        expect(sent.error).toContain(
+          "If you do not need nemar-s3 here, run `git remote remove nemar-s3`; downloads still work. If you trust it, run `git annex verifyremote nemar-s3`. Then re-run.",
+        );
+        expect(await verifiedState(clone, "nemar-s3")).toBe("automatic");
+      });
+    }, 120_000);
+
     test("a nemar-s3 recorded public=yes is refused by name and never vouched for", async () => {
       await withS3Env(async () => {
         const { clone } = await uploadedThenCloned("nm099907", ["public=yes"]);

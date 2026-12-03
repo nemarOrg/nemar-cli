@@ -13,7 +13,7 @@ import { displayName } from "../display-name.js";
 import { annexKeyDeclaredSize } from "../s3-server-copy.js";
 import { chunkAddTargets } from "./init.js";
 import { shouldAnnex } from "./policy.js";
-import { vouchForExpectedRemotes } from "./remote-verify.js";
+import { expectedForCopy, vouchForExpectedRemotes, wayForward } from "./remote-verify.js";
 import { credentialValues, redactCredentials, runCommand } from "./run-command.js";
 import { type S3Credentials, awsCredentialEnv } from "./s3-remote.js";
 
@@ -1150,8 +1150,16 @@ export async function copyToAnnexRemote(
   try {
     // As in getDatasetData: a remote NEMAR expects of this dataset is vouched for before git-annex
     // is asked to send to it (#2675); any other is left as it is.
-    await vouchForExpectedRemotes(datasetPath);
-    return await runJsonCopy(datasetPath, remoteName, jobs, ["."], awsCredentialEnv(credentials));
+    const env = awsCredentialEnv(credentials);
+    const vouched = await vouchForExpectedRemotes(
+      datasetPath,
+      await expectedForCopy(datasetPath, env),
+    );
+    return explainUnverified(
+      await runJsonCopy(datasetPath, remoteName, jobs, ["."], env),
+      remoteName,
+      vouched.skipped,
+    );
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return {
@@ -1163,6 +1171,23 @@ export async function copyToAnnexRemote(
       output: "understood",
     };
   }
+}
+
+/**
+ * A copy that failed while `remoteName` is one NEMAR would not vouch for (#2675): git-annex's own
+ * words, then why NEMAR did not vouch, then what the person can do. Any other outcome unchanged.
+ */
+function explainUnverified(
+  outcome: CopyOutcome,
+  remoteName: string,
+  skipped: Record<string, string>,
+): CopyOutcome {
+  const why = skipped[remoteName];
+  if (outcome.success || !why) return outcome;
+  return {
+    ...outcome,
+    error: `${outcome.error ?? "copy failed"} NEMAR did not vouch for ${remoteName}: ${why}. ${wayForward(remoteName)}`,
+  };
 }
 
 /** Drop orphan annex keys (no longer referenced by any branch). */
@@ -1782,48 +1807,55 @@ export async function copyPathsToAnnexRemote(
     return { success: true, filesCopied: 0, filesSent: 0, sentPaths: [], output: "understood" };
   }
   // As in copyToAnnexRemote (#2675).
-  await vouchForExpectedRemotes(datasetPath);
-
   const env = awsCredentialEnv(credentials);
-  let filesCopied = 0;
-  let filesSent = 0;
-  const sentPaths = new Set<string>();
-  let output: OutputState = "understood";
-  // The worst state of any chunk: unrecognized beats partial beats understood.
-  const worse = (a: OutputState, b: OutputState): OutputState =>
-    a === "unrecognized" || b === "unrecognized"
-      ? "unrecognized"
-      : a === "partial" || b === "partial"
-        ? "partial"
-        : "understood";
-  try {
-    for (const chunk of chunkAddTargets(paths)) {
-      const run = await runJsonCopy(datasetPath, remoteName, jobs, chunk, env, chunk.length);
-      filesCopied += run.filesCopied;
-      filesSent += run.filesSent;
-      for (const path of run.sentPaths) sentPaths.add(path);
-      output = worse(output, run.output);
-      if (!run.success) {
-        return {
-          success: false,
-          error: run.error,
-          filesCopied,
-          filesSent,
-          sentPaths: [...sentPaths],
-          output,
-        };
+  const vouched = await vouchForExpectedRemotes(
+    datasetPath,
+    await expectedForCopy(datasetPath, env),
+  );
+  const outcome = await copyPathsInChunks();
+  return explainUnverified(outcome, remoteName, vouched.skipped);
+
+  async function copyPathsInChunks(): Promise<CopyOutcome> {
+    let filesCopied = 0;
+    let filesSent = 0;
+    const sentPaths = new Set<string>();
+    let output: OutputState = "understood";
+    // The worst state of any chunk: unrecognized beats partial beats understood.
+    const worse = (a: OutputState, b: OutputState): OutputState =>
+      a === "unrecognized" || b === "unrecognized"
+        ? "unrecognized"
+        : a === "partial" || b === "partial"
+          ? "partial"
+          : "understood";
+    try {
+      for (const chunk of chunkAddTargets(paths)) {
+        const run = await runJsonCopy(datasetPath, remoteName, jobs, chunk, env, chunk.length);
+        filesCopied += run.filesCopied;
+        filesSent += run.filesSent;
+        for (const path of run.sentPaths) sentPaths.add(path);
+        output = worse(output, run.output);
+        if (!run.success) {
+          return {
+            success: false,
+            error: run.error,
+            filesCopied,
+            filesSent,
+            sentPaths: [...sentPaths],
+            output,
+          };
+        }
       }
+      return { success: true, filesCopied, filesSent, sentPaths: [...sentPaths], output };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return {
+        success: false,
+        error: msg || "Unknown error during copy",
+        filesCopied,
+        filesSent,
+        sentPaths: [...sentPaths],
+        output,
+      };
     }
-    return { success: true, filesCopied, filesSent, sentPaths: [...sentPaths], output };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return {
-      success: false,
-      error: msg || "Unknown error during copy",
-      filesCopied,
-      filesSent,
-      sentPaths: [...sentPaths],
-      output,
-    };
   }
 }

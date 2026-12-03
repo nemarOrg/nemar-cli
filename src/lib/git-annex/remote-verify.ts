@@ -495,7 +495,7 @@ export async function verifyExpectedRemotes(
       if (problem) {
         return {
           ok: false,
-          error: `git-annex has not verified the special remote ${name} (${state}), and NEMAR did not vouch for it: ${problem}. It was not verified; nothing was pushed. If you do not need ${name} here, run \`git remote remove ${name}\`; downloads still work. If you trust it, run \`git annex verifyremote ${name}\`. Then re-run.`,
+          error: `git-annex has not verified the special remote ${name} (${state}), and NEMAR did not vouch for it: ${problem}. It was not verified; nothing was pushed. ${wayForward(name)}`,
         };
       }
     }
@@ -507,6 +507,31 @@ export async function verifyExpectedRemotes(
       error: `Could not check the special remotes git-annex has not verified (${err instanceof Error ? err.message : String(err)}); nothing was pushed.`,
     };
   }
+}
+
+/** What a person can do about a remote NEMAR would not vouch for. NEMAR itself never does either. */
+export function wayForward(name: string): string {
+  return `If you do not need ${name} here, run \`git remote remove ${name}\`; downloads still work. If you trust it, run \`git annex verifyremote ${name}\`. Then re-run.`;
+}
+
+/**
+ * What a copy with credentials expects: the dataset's `nemar-s3` ({@link expectedS3Remote} at
+ * `nemar/<id>/objects`) with its bucket marker read using those credentials, for an `nm` or `on`
+ * dataset `origin` names; nothing otherwise (the defaults then apply, without the marker).
+ */
+export async function expectedForCopy(
+  path: string,
+  credentialsEnv: Record<string, string> | undefined,
+): Promise<ExpectedRemotes> {
+  if (!credentialsEnv) return {};
+  const id = await getDatasetIdFromRemote(path);
+  if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
+  return {
+    "nemar-s3": expectedS3Remote(
+      { bucket: NEMAR_BUCKET, prefix: `${id}/objects`, region: NEMAR_REGION },
+      credentialsEnv,
+    ),
+  };
 }
 
 /**
