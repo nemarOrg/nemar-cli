@@ -494,6 +494,20 @@ describe("autoImportTick leases what it dispatched", () => {
     expect(leased(db, now + 30 * MIN)).toEqual(["ds000007"]);
   });
 
+  test("a dispatch whose job write was lost is not re-sent while leased", async () => {
+    resetStandIn(["ds000011"]);
+    const db = freshDb();
+    const now = Date.now();
+    const first = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(first.dispatched).toEqual(["ds000011"]);
+    // The state a failed job write leaves: the dispatch went, no job row says so.
+    db.run("DELETE FROM import_jobs WHERE source_id = 'ds000011'");
+    const second = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 30 * MIN });
+    expect(second.dispatched).toEqual([]);
+    const after = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 181 * MIN });
+    expect(after.dispatched).toEqual(["ds000011"]);
+  });
+
   test("the lease ends at the run's first callback, and at dispatched_until", async () => {
     resetStandIn(["ds000007"]);
     const db = freshDb();
