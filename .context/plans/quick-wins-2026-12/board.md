@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T15:34-08:00 |
-| Next tick | 2026-12-02T16:04-08:00 |
+| Last tick | 2026-12-02T16:18-08:00 |
+| Next tick | 2026-12-02T16:48-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -81,7 +81,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
-| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | review | C3 | 2646 | r2 | 2026-12-02T15:21-08:00 | 4h | final c001c2f5; merge on green |
+| C4 | Subcommand -v/--verbose no longer shadowed (#1220) | - | worker-hard | - | - | done | C3 | 2646 | r2 | 2026-12-02T15:21-08:00 | 4h | merged f8b3b24c |
 | C5 | --debug records failing steps beyond upload (#1259) | - | worker | - | - | done | C2 | 2643 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 23da83a4; #1259 open for the HTTP-trace half |
 | C6 | Remove dead exports in lib/api and lib/git-annex (#921) | - | worker | - | - | review | C5 | 2659 | r1 | 2026-12-02T15:49-08:00 | 2h | final 9de8594b; merge on green |
 | C7 | Empty modality filter shows the vocabulary (CLI and MCP) (#1744) | - | worker | - | - | done | - | 2606 | r1 panel 4 fixed; r2 delta clean | 2026-12-02 12:45 | 2h | merged f8006d84 |
@@ -95,13 +95,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
 | D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
-| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | final: #2642 cc3f2bd9 (merge on green), hotfix #2652 d5865fa6 (owner merges main and promotes) |
+| D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | done | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | merged e230b18a on dev; hotfix #2652 into main is the owner's to merge and promote |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
 | D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | review | D9c | 2662 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor FIX FIRST: ADR 0098 amendment (owner Q2) + 0/8, 224/3, ff00::/8 ranges |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | done | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 8a54c1b8 |
-| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | review | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | r1 fixed at 8a2a33fa (trigger and index evidence in PR body); merge when CI green |
-| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | r1 fixed at 4a4e55f3; merge when CI green |
+| D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | done | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | merged 500fc245 |
+| D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | done | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | merged 4d2e168f |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | todo | D11 | - |  | - | 2h | - |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | todo | C4 | - |  | - | 2h | - |
@@ -113,7 +113,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
 | D22 | One shared s3OptionsFromEnv (#633) | - | worker | - | - | done | D5 | 2627 | r1 single: clean (prod URLs unchanged, fence verified) | 2026-12-02 12:25 | 2h | merged 0319bf5b |
-| D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | review | D22 | 2654 | r1 | 2026-12-02T15:34-08:00 | 2h | fix round r1 (escape reason, null summary corrupt, old-backend CLI test, fix block only when actionable) |
+| D22b | Coverage probe: corrupt kind; page bundle logs backfill (#631, #627) | - | worker | - | - | done | D22 | 2654 | r1 | 2026-12-02T15:34-08:00 | 2h | merged 722a741d |
 | D22c | Coverage probe error_kind and cron escalation (#632) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D23 | Unsigned-first fallback for redirects and presigned GETs (#583) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
@@ -121,7 +121,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
 | E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | r2 MERGE; closing two small items; then merge on green |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
-| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b38a8bea (amendment dropped, ADR_0085_TECHNICAL_FLAGS, companion refusal test); merge on green |
+| E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | done | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | merged f3fc08a5 |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
