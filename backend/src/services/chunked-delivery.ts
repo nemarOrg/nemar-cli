@@ -142,7 +142,7 @@ export async function resolveAnnexDelivery(args: {
         kind: "unavailable",
         status: full.status === 404 ? 502 : 503,
         reason: `plain object GET returned HTTP ${full.status}`,
-        code: "annex-fetch-error",
+        code: "annex-get-status",
       };
     }
     const getSize = parseContentLength(full.headers.get("Content-Length"));
