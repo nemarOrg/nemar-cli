@@ -55,9 +55,13 @@ SECTION_3 = (
 
 
 def plain(value):
-    """A JSON value: bytes decoded as meflib decodes text, numbers as Python numbers."""
+    """A JSON value: bytes as the reader decodes text, numbers as Python numbers.
+
+    Bytes are cut at the first NUL and decoded as UTF-8 with U+FFFD for an invalid sequence, as the
+    reader's `TextDecoder` does, so the two agree on a field that is not valid UTF-8.
+    """
     if isinstance(value, bytes):
-        return value.split(b"\0", 1)[0].decode("utf-8", "backslashreplace")
+        return value.split(b"\0", 1)[0].decode("utf-8", "replace")
     if hasattr(value, "item"):
         return value.item()
     return value
@@ -117,13 +121,15 @@ def read(tmet: Path) -> dict:
                 f"pymef reads a whole segment: {tmet.with_suffix(ext).name} is missing"
             )
     md = pymef3_file.read_mef_segment_metadata(
-        str(segment), "", copy_metadata_to_dict=True
+        str(segment), "", copy_metadata_to_dict=False
     )
-    header = md["universal_headers"]["metadata"]
+    # The raw records (numpy structures over meflib's buffers), so text reaches `plain` as bytes
+    # and is decoded the reader's way, not by pymef's own decoder.
+    header = md["universal_headers"]["metadata"][0]
     out = {name: plain(header[name]) for name in UNIVERSAL_HEADER}
-    out.update({name: plain(md["section_1"][name]) for name in SECTION_1})
-    out.update({name: plain(md["section_2"][name]) for name in SECTION_2})
-    out.update({name: plain(md["section_3"][name]) for name in SECTION_3})
+    out.update({name: plain(md["section_1"][0][name]) for name in SECTION_1})
+    out.update({name: plain(md["section_2"][0][name]) for name in SECTION_2})
+    out.update({name: plain(md["section_3"][0][name]) for name in SECTION_3})
     return out
 
 
