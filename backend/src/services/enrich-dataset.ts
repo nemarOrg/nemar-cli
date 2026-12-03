@@ -464,7 +464,7 @@ export function decideSkipEnrichment(args: {
  *   1b. Discover author ORCIDs from referenced DOIs
  *   1c. Read participants.tsv for the metadata-columns writer
  *   2.  LLM enrichment (description, keywords, methods, ...)
- *   2b. MeSH term validation via NLM API
+ *   2b. MeSH term validation via NLM, with OLS4 when NLM cannot answer
  *   2c. Second ORCID discovery pass on LLM-extracted DOIs
  *   3.  LLM validation with up to 3 correction attempts
  *
@@ -975,23 +975,28 @@ export async function enrichDataset(
       `[llm-enrich] Stage 2 (enrich): ${datasetId} - extracted: ${enrichedFields.join(", ")}`,
     );
 
-    // Stage 2b: MeSH term validation (NLM API, deterministic)
+    // Stage 2b: MeSH term validation (NLM, then OLS4 when NLM cannot answer; deterministic)
     let meshValidated = enriched;
     try {
-      const meshResult = await validateMeshTerms(enriched);
+      const meshResult = await validateMeshTerms(enriched, {
+        nlmBaseUrl: env.MESH_NLM_BASE_URL,
+        olsBaseUrl: env.MESH_OLS_BASE_URL,
+      });
       meshValidated = meshResult.metadata;
       if (meshResult.log.length > 0) {
-        const counts = { confirmed: 0, corrected: 0, scheme_removed: 0 };
+        const counts = { confirmed: 0, corrected: 0, scheme_removed: 0, unchecked: 0 };
         for (const entry of meshResult.log) {
           counts[entry.action]++;
           if (entry.action === "corrected") {
             console.log(`[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}"`);
           } else if (entry.action === "scheme_removed") {
             console.log(`[llm-enrich]   MeSH not found: "${entry.term}" (scheme stripped)`);
+          } else if (entry.action === "unchecked") {
+            console.log(`[llm-enrich]   MeSH unchecked: "${entry.term}" (${entry.reason})`);
           }
         }
         console.log(
-          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed`,
+          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed, ${counts.unchecked} unchecked`,
         );
       }
     } catch (meshErr) {
