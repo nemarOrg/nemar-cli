@@ -132,3 +132,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T16:56-08:00 | B13 CI log: cached install verified ('each matching apt's SHA256'). Merging six green PRs. #2663 whole-row users read (real); #2660 #2671 flakes rerun. |
 | 2026-12-02T16:58-08:00 | E10 r2: round-1 critical confirmed fixed; new: S3 defaults recorded by git-annex break the exact match (fails closed). Final fix round; no third review. |
 | 2026-12-02T16:58-08:00 | Merged #2647 #2650 #2665 #2667 #2670 #2645; closed #2632 #1474 #1973 #1298 #1555 #2230 and Bru's #2231 (credited). D6 follow-up: website docs page for reindex paging and --after. |
+| 2026-12-02T17:00-08:00 | OWNER 2026-12-02: advisor consults limit 12 -> 32, mostly Opus xhigh. |
