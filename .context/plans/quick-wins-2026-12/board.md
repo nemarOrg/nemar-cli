@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 153 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 154 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 12 | 7 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 12 | 8 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -119,7 +119,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
-| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | CI: patch-duration-test lacks git-annex, real-annex tests skip; install it in that job |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | dd1a4668 (git-annex installed in patch-duration-test); merge on green |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | done | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | merged f3fc08a5 |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
@@ -151,7 +151,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | done | - | 2631 | r1 panel + Opus security fixed; r2 advisor 2 fixes verified by manager (mask, same-repo lookup) | 2026-12-02 13:20 | 1d | merged |
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
 | B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | final c6b25ed2; merge on green after the log shows the verified cache-hit line (or the mirror warning, noted) |
-| F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | claude-worker | active | D10 | - |  | 2026-12-02T16:19-08:00 | 1d | implementer running |
+| F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | review | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | advisor review (Opus xhigh); migration 0175; test.yml sparse-checkout line kept |
 
 ## Questions
 
@@ -268,7 +268,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D12 | implementer | claude-worker | Opus medium | D12 | 2026-12-02 16:25 | done |
 | impl-D14 | implementer | claude-worker | Opus medium | D14 | 2026-12-02 16:25 | done |
 | impl-E10 | implementer | claude-worker | Opus xhigh | E10 | 2026-12-02 16:25 | running |
-| impl-F5b | implementer | claude-worker | Opus xhigh | F5b | 2026-12-02 16:25 | running |
+| impl-F5b | implementer | claude-worker | Opus xhigh | F5b | 2026-12-02 16:25 | done |
 | rev-D14 | reviewer | - | Opus medium | D14 | 2026-12-02 16:50 | done |
 | rev-D6 | reviewer | - | Opus medium | D6 | 2026-12-02 17:00 | done |
 | rev-D12 | reviewer | - | Opus medium | D12 | 2026-12-02 17:10 | done |
+| adv-F5b | advisor | - | Opus xhigh | F5b | 2026-12-02 17:30 | running |
