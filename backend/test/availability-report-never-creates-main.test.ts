@@ -47,6 +47,7 @@ import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import {
   AvailabilityReportError,
+  SUMMARY_READ_MAX_BYTES,
   writeAvailabilityReport,
 } from "../src/services/availability-report";
 import { hashApiKey } from "../src/services/token";
@@ -90,6 +91,8 @@ let events: Event[];
 const refState = new Map<string, RefState>();
 /** What the raw host serves as each repository's committed `.nemar/availability-report.json`. */
 const rawReports = new Map<string, string>();
+/** A raw answer streamed past the summary read's byte cap, with no Content-Length. */
+const OVERSIZED = "\u0000oversized";
 const repoVisible = new Map<string, boolean>();
 let previousGithubUrl: string | undefined;
 
@@ -133,6 +136,21 @@ beforeAll(() => {
       );
       if (raw && req.method === "GET") {
         const text = rawReports.get(raw[1] ?? "");
+        if (text === OVERSIZED) {
+          // Streamed with no Content-Length, one byte past the cap.
+          const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+          let sent = 0;
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                if (sent >= SUMMARY_READ_MAX_BYTES + 1) return controller.close();
+                const n = Math.min(chunk.byteLength, SUMMARY_READ_MAX_BYTES + 1 - sent);
+                controller.enqueue(chunk.subarray(0, n));
+                sent += n;
+              },
+            }),
+          );
+        }
         return text === undefined
           ? new Response("404: Not Found", { status: 404 })
           : new Response(text);
@@ -932,6 +950,28 @@ describe("the dataset_availability summary", () => {
     expect(tried.t).not.toBeNull();
     // The report stamp is untouched: the dataset is not swept again.
     expect(stamp("nm000371")).toBe("2026-10-01 00:00:00");
+  });
+
+  test("a committed report older than the stamp is a stale copy: not stored, tried again later", async () => {
+    seedDataset("nm000374");
+    markStamped("nm000374"); // stamped 2026-10-01 00:00:00
+    rawReports.set("nm000374", committed("nm000374", { generated_at: "2026-09-01T00:00:00.000Z" }));
+
+    const body = (await sweep()) as SweepBody & { summaries: unknown };
+
+    expect(body.summaries).toEqual({ examined: 1, written: 0, failed: 1 });
+    expect(summaries()).toEqual([]);
+  });
+
+  test("an answer past the byte cap with no Content-Length is not read whole and not stored", async () => {
+    seedDataset("nm000375");
+    markStamped("nm000375");
+    rawReports.set("nm000375", OVERSIZED);
+
+    const body = (await sweep()) as SweepBody & { summaries: unknown };
+
+    expect(body.summaries).toEqual({ examined: 1, written: 0, failed: 1 });
+    expect(summaries()).toEqual([]);
   });
 
   test("at most 50 per pass, and a dataset already summarized is never read", async () => {

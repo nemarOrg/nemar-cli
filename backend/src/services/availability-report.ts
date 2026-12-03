@@ -26,6 +26,7 @@ import {
 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
 import { getManifest } from "./s3.js";
+import { AVAILABILITY_REPORT_AT_PATH, AVAILABILITY_SUMMARY_TRIED_AT_PATH } from "./sweep-stamps.js";
 
 /** One manifest PATH whose declared annex key is not present in S3 at its
  *  declared size. Entries are built by walking manifest PATHS (not annex
@@ -575,21 +576,63 @@ export const AVAILABILITY_SUMMARY_BACKFILL_MAX = 50;
  * Never tried first, then the least recently tried (`$.availability_summary_tried_at`), so a block
  * of repositories that keep failing cannot hold every pass.
  */
-export const AVAILABILITY_SUMMARY_BACKFILL_SQL = `SELECT d.dataset_id, d.github_repo FROM datasets d
+export const AVAILABILITY_SUMMARY_BACKFILL_SQL = `SELECT d.dataset_id, d.github_repo,
+       json_extract(d.sweep_stamps, '${AVAILABILITY_REPORT_AT_PATH}') AS report_at
+  FROM datasets d
  WHERE d.github_repo IS NOT NULL
-   AND json_extract(d.sweep_stamps, '$.availability_report_at') IS NOT NULL
+   AND json_extract(d.sweep_stamps, '${AVAILABILITY_REPORT_AT_PATH}') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM dataset_availability a WHERE a.dataset_id = d.dataset_id)
- ORDER BY json_extract(d.sweep_stamps, '$.availability_summary_tried_at') IS NOT NULL,
-          json_extract(d.sweep_stamps, '$.availability_summary_tried_at') ASC,
+ ORDER BY json_extract(d.sweep_stamps, '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}') IS NOT NULL,
+          json_extract(d.sweep_stamps, '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}') ASC,
           d.dataset_id
  LIMIT ?`;
 
 /** A read that gave no summary: tried last next time. The COALESCE is load-bearing (#1183). */
-export const AVAILABILITY_SUMMARY_TRIED_SQL =
-  "UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '$.availability_summary_tried_at', ?) WHERE dataset_id = ?";
+export const AVAILABILITY_SUMMARY_TRIED_SQL = `UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}', ?) WHERE dataset_id = ?`;
 
-/** A committed report is a few KB per missing file; anything larger is not read whole. */
-const SUMMARY_READ_MAX_BYTES = 8 * 1024 * 1024;
+/** A committed report is a few KB per missing file; anything larger is not read whole. Enforced
+ *  on the bytes as they arrive, not on `Content-Length`, which a chunked answer does not send. */
+export const SUMMARY_READ_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How much older than the dataset's `availability_report_at` stamp a committed report may be and
+ * still be the one that stamp records. The stamp is written seconds after the commit, so a report
+ * older than this is an earlier one, which GitHub's raw cache (300 s) can still serve after a new
+ * commit; storing it would put an old figure under a new stamp.
+ */
+export const SUMMARY_STAMP_TOLERANCE_MS = 15 * 60_000;
+
+/** Epoch ms of an ISO time or of SQLite's zone-less `datetime()` shape (UTC), or null. */
+function parseUtc(ts: string | null): number | null {
+  if (!ts) return null;
+  const ms = Date.parse(ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** The text of `response`, or null once it passes `max` bytes (the read is cancelled there). */
+export async function readCappedText(response: Response, max: number): Promise<string | null> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
 const SUMMARY_READ_TIMEOUT_MS = 10_000;
 
 export interface AvailabilitySummaryBackfillResult {
@@ -647,11 +690,11 @@ export async function backfillAvailabilitySummaries(
     AVAILABILITY_SUMMARY_BACKFILL_MAX,
   );
   const result: AvailabilitySummaryBackfillResult = { examined: 0, written: 0, failed: 0 };
-  let rows: { dataset_id: string; github_repo: string }[];
+  let rows: { dataset_id: string; github_repo: string; report_at: string | null }[];
   try {
     const res = await env.DB.prepare(AVAILABILITY_SUMMARY_BACKFILL_SQL)
       .bind(limit)
-      .all<{ dataset_id: string; github_repo: string }>();
+      .all<{ dataset_id: string; github_repo: string; report_at: string | null }>();
     rows = res.results ?? [];
   } catch (err) {
     console.error("[availability-report] summary backfill candidate query failed:", err);
@@ -679,7 +722,7 @@ export async function backfillAvailabilitySummaries(
     for (const r of rows) await markTried(r.dataset_id);
     return result;
   }
-  for (const { dataset_id, github_repo } of rows) {
+  for (const { dataset_id, github_repo, report_at } of rows) {
     const repo = github_repo.split("/")[1];
     if (!repo) {
       await markTried(dataset_id);
@@ -697,14 +740,23 @@ export async function backfillAvailabilitySummaries(
         headers: { Authorization: `Bearer ${pat}`, "User-Agent": "NEMAR-API" },
         signal: AbortSignal.timeout(SUMMARY_READ_TIMEOUT_MS),
       });
-      const size = Number(response.headers.get("content-length") ?? "0");
-      if (response.ok && size <= SUMMARY_READ_MAX_BYTES) {
-        report = summaryFromCommittedReport(dataset_id, await response.text());
+      if (response.ok) {
+        const text = await readCappedText(response, SUMMARY_READ_MAX_BYTES);
+        report = text === null ? null : summaryFromCommittedReport(dataset_id, text);
       } else {
         await response.body?.cancel().catch(() => {});
       }
     } catch (err) {
       console.error(`[availability-report] reading the report of ${dataset_id} failed:`, err);
+    }
+    // An older report than the stamp records is a stale copy: tried again later, not stored.
+    const generated = report === null ? null : parseUtc(report.generated_at);
+    const stamped = parseUtc(report_at);
+    if (
+      report !== null &&
+      (generated === null || (stamped !== null && generated < stamped - SUMMARY_STAMP_TOLERANCE_MS))
+    ) {
+      report = null;
     }
     if (report === null) {
       await markTried(dataset_id);
