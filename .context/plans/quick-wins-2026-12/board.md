@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 168 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 170 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
-| Advisor consults | 32 | 14 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 32 | 15 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -130,8 +130,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | done | D10 | 2674 | r2 | 2026-12-02T16:19-08:00 | 1d | merged 92ec0c0d |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | done | C6 | 2676 | r1 | 2026-12-02T16:42-08:00 | 4h | merged 809bf450 (first merge attempt refused: base moved; issues briefly closed in error and reopened) |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | done | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | merged 8320deae |
-| F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
-| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | review | F1 | 2683 | r1 | 2026-12-02T17:32-08:00 | 4h | final 415fd8a2; merge on green |
+| F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | claude-worker | active | F4 | - |  | 2026-12-02T19:06-08:00 | 4h | implementer running |
+| F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | done | F1 | 2683 | r1 | 2026-12-02T17:32-08:00 | 4h | merged b604823a |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
 | F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | verified: #2092 partly fixed (#2113), kept open for the post-first-run revision; #2093 closed |
 | F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | done | F2 | 2680 | r1 | 2026-12-02T17:32-08:00 | 4h | merged 95e9304f |
@@ -152,7 +152,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
 | B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | done | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | merged 32953486 |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
-| E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | review | E10 | 2686 | r1 | 2026-12-02T17:52-08:00 | 1d | advisor FIX FIRST: upload enable path vouches, closed-list rule + fleet sample, actionable refusal, weak assert; worker fixing |
+| E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | review | E10 | 2686 | r2 | 2026-12-02T17:52-08:00 | 1d | 55bc4441 (fleet sample 94/94 + 62/62 accepted); round 2 advisor on fix commits: endpoint env var change, x-amz-tagging |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | done | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | merged 3780344d |
 | E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | todo | E11 | - |  | - | 1d | high priority (owner); nemar download must keep working (contract) |
 
@@ -290,3 +290,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-F7b-web | implementer | claude-worker | Opus medium | F7b | 2026-12-02 18:35 | done |
 | rev-F7b-web | reviewer | - | Opus medium | F7b | 2026-12-02 18:50 | done |
 | adv-E11 | advisor | - | Opus xhigh | E11 | 2026-12-02 19:05 | done |
+| adv2-E11 | advisor | - | Opus xhigh | E11 | 2026-12-02 19:20 | running |
+| impl-F3 | implementer | claude-worker | Opus xhigh | F3 | 2026-12-02 19:30 | running |

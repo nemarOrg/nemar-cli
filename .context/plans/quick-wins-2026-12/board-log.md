@@ -145,3 +145,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T18:28-08:00 | Merged website #637 into staging (94510014; no production change) so #2685's copy parity can pass. |
 | 2026-12-02T18:48-08:00 | Merged #2685 (F7b) and #2683 (F4); issues closed only on a confirmed hash. |
 | 2026-12-02T18:49-08:00 | OWNER: hotfix #2652 closed; the #2642 fix ships with the next dev-to-main release (release PR gets its own full review first). #2685 merged 3780344d, closes #2098. #2683 conflicts with dev; worker merging dev in. Filed #2688 (CI never runs the gated git-annex tests). |
+| 2026-12-02T19:06-08:00 | Merged #2683 (F4, b604823a; closes #2078 #2131). Website #638 CI fails a pre-existing drift (views pin vs nemar-cli #2547, staging fails it too); worker re-syncs the pin in a separate commit. |
