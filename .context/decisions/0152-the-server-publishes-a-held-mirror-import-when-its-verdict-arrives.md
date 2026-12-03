@@ -21,7 +21,7 @@ What proved the data was finalize's size-checked tree check, which no record kep
 ## Decision
 
 **Finalize never approves a mirror.**
-It runs its tree check, requests publication, writes the importer's own holds (ADR 0089), and only then, for a request in force it did not hold, reports the tree check, so a run that dies before its hold leaves nothing the server could release; it exits 0 with "Publication requested; the server publishes it when every gate clears."
+It runs its tree check, requests publication, writes the importer's own holds (ADR 0089), and only then reports the tree check, so a run that dies before its hold leaves nothing the server could release; a held import reports it too, so a person can approve it by hand, and the server never releases one whose request in this attempt the importer denied with a hold reason (`IMPORTER_HOLD_PREFIX`); it exits 0 with "Publication requested; the server publishes it when every gate clears."
 A check that cannot be recorded (three attempts with a doubling pause, each failure logged with its cause) fails the run with a line that says to run finalize again.
 A request in force is success: a fresh one, an open one an earlier run left, one held while BIDS validation runs, and one the server recorded behind a 5xx.
 A 5xx is logged with its status, body and `cf-ray` and followed by a status read; a request in force there is success, and the request is otherwise tried again, three times in all.
@@ -30,7 +30,7 @@ The cause of the November 500s was not found: in all five runs the request and t
 **The tree check is recorded.**
 Finalize posts it to the import-state callback (the finalize step carries `NEMAR_WEBHOOK_TOKEN`) as `import_jobs.data_verified_at`, `data_verified_commit` (the commit whose tree it read) and `data_verified_keys`, migration 0177.
 The fields ride the existing payload, so a Worker that predates them ignores them; the workflow and the CLI may ship first.
-Every statement that starts an import attempt stamps `attempt_started_at` and clears the previous attempt's check in the same statement (`ATTEMPT_START_SET_SQL`): the import route's seed of the job (`POST /admin/datasets/import`), the retry route (`POST /admin/imports/:id/retry`), the auto-import's re-dispatch of a failed import, the retry engine's dispatch, and the import-state `preparing` callback (which the onboard workflow does not post today).
+Every statement that starts an import attempt stamps `attempt_started_at` and clears the previous attempt's check in the same statement (`ATTEMPT_START_SET_SQL`): the import route's seed of the job (`POST /admin/datasets/import`), the retry route (`POST /admin/imports/:id/retry`), the auto-import's dispatch (an upsert after the dispatch, the first one included), the retry engine's dispatch, the import-state `preparing` callback (which the onboard workflow does not post today), and the insert of a job row first created by any other import-state callback (an existing row is never restamped by a later stage).
 
 **The approval refuses a mirror without it.**
 `runPublicationApproval` refuses an `on` dataset whose job's attempt began after migration 0177 (it carries `attempt_started_at`) and has no recorded check, with the code `data_unverified` and a sentence.
@@ -45,7 +45,7 @@ The run is attributed to the request's `requested_by` (the import's admin accoun
 Every orchestrator check still runs on the executor's calls; the release only decides when to dispatch.
 
 **One re-screen per request.**
-A screen whose commit `main` has moved past, or whose gate is `rerun` (unreported, error, none), is re-run once; the re-run is spent (an `import_auto_rescreen` audit row) only by a screen that was dispatched, and the re-run guard keeps two triggers from both dispatching one; its callback releases it.
+A screen whose commit `main` has moved past, or whose gate is `rerun` (unreported, error, none), is re-run once; the re-run is spent (an `import_auto_rescreen` audit row) by a screen that was dispatched, or by three failed starts or six hours after the first (each an `import_auto_rescreen_failed` row; each failed start is a mailed `error` result, so an outage costs at most three mails), and the re-run guard keeps two triggers from both dispatching one, a refused start costing nothing; its callback releases it.
 A second verdict that is not clear stays held for an administrator.
 
 **The triggers**: the identifier-screen callback, and the 30-minute tick (`sweepHeldImports`), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run the server's release started (an `import_auto_release` row names the request) that was left `approving` with its lease lapsed on an error (the executor resumes from `steps_completed`); the re-dispatch is claimed by an `import_auto_redispatch` row written only when none exists, BEFORE the dispatch, so an unconfirmed dispatch cannot be repeated.
