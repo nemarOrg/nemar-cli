@@ -3,7 +3,7 @@
   "description": "nemar-ica's product with every view, copied byte for byte from nemarOrg/nemar-process at source_commit (its README says how it is made): each copy's path here, its path in that repository, its size and its SHA-256. The fixture of the backend's quality phases B1 and B2 (ADR 0137, nemar-cli #2341).",
   "note": "Do not hand-edit; copy again from nemar-process with git show <source_commit>:<source> and update this file.",
   "source": "https://github.com/nemarOrg/nemar-process",
-  "source_commit": "90e248d73be13f5b9e99b0befa32ef1b877a5b09",
+  "source_commit": "c428d5731d548a3bcaac24912a6695d13efd0114",
   "attribution": "Derived from OpenNeuro ds007823 v1.0.1 (NEMAR on007823), CC0 1.0; see nemar-process tests/fixtures/eeg/README.md.",
   "files": [
     {
@@ -13,124 +13,130 @@
       "sha256": "fb030cb42dbf97a3e76f3bd890991c95e703fd5a42198b9d0d7adda0e6efcf0c"
     },
     {
+      "path": "product/desc-nemarica_datagate.json",
+      "source": "tests/fixtures/ica-views/product/desc-nemarica_datagate.json",
+      "size": 388,
+      "sha256": "54428c5dc9d327c6913d278de8cf4b52695e499a6161dd5692b3b18a2f5b53dc"
+    },
+    {
       "path": "product/desc-nemarica_dataquality.json",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_dataquality.json",
-      "size": 7745,
-      "sha256": "ca7bd203a5fe75ec46f8decb1a436c60ab8d241a71c69d5b19c202f03fceb4fe"
+      "size": 7719,
+      "sha256": "0fc4dc62a66ae5638eb5c45534881dd927acc1b2d9c74fbdc2613dbc8c96197e"
     },
     {
       "path": "product/desc-nemarica_recordings.tsv",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_recordings.tsv",
-      "size": 728,
-      "sha256": "82739e0f42cc2adf7554f68812641dc299000911d02925d9a1ebd4012a49ea9f"
+      "size": 719,
+      "sha256": "747e7f2d6c5b219375d445535b0866b8d2cffa2cf9f2999c4d233f85f477f18f"
     },
     {
       "path": "product/desc-nemarica_signalJourney.json",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_signalJourney.json",
-      "size": 27411,
-      "sha256": "bb64f6cb7ef9fe891763f4952c48ad1acd4e29082060dce62adf66a67a7e1cac"
+      "size": 27632,
+      "sha256": "9e02f4d09e2ce1fd2d91a42e7e82567b6b7e8dee688608fd39b68b79c0cfd8c2"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_asr.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_asr.json",
-      "size": 18304,
-      "sha256": "b283f72d043fc071c48d8d39bddb3d29b58745a892c75a1807831f0ad551f46f"
+      "size": 21646,
+      "sha256": "a5ae23eb7b73eeb07d3b7336aa5b0b1092577feb4e1b415d7ee0fa10e983281d"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_badsegments.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_badsegments.tsv",
-      "size": 4039,
-      "sha256": "90cefa3eeb9413c3eb8aaae05e05a70444093cfcd8eca3b4a89ab5d1ec54dcb4"
+      "size": 4395,
+      "sha256": "a7c17a6f4e412af9f66827888955b5f3cbf8defdb7796e11721c7c2e18f425ef"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
-      "size": 1008,
-      "sha256": "80b91f4cb77048e7834c2442a551d88805869b73210840862ac47785978a5b6c"
+      "size": 1123,
+      "sha256": "25f27df3412a33fb33dffdba500908adebf8536fd4109f1d046bb663a4d408d0"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_channels.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_channels.tsv",
-      "size": 750,
-      "sha256": "b3ab512ffefeb98851ab2c8daada8b06c66052a7dc657ebe7dacabe77078dc2e"
+      "size": 610,
+      "sha256": "3ee06d14e2ad99f3b6936d47fef30faeb3c53336c0139be64e2c176a172cb644"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
-      "size": 1448,
-      "sha256": "164a56083952cce2fdef1a854d0ce62284f74166fefbf5dc68d96a96cfd4b096"
+      "size": 1600,
+      "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
-      "size": 648,
-      "sha256": "2137dbc93050cca4949ef9d04204b84a9eeaf29dc3bbe8a108ab264c80bd9ffd"
+      "size": 9265,
+      "sha256": "b1198d94147ab231a5a0287e897ef8334f0ae734323de2119b607347b7784b94"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
-      "size": 9723,
-      "sha256": "4b67ddd4eafb5857eb1b59a0e1a0190d3e724ad0f592bcd65e5e4f41c6ea573f"
+      "size": 10094,
+      "sha256": "3e7a5ae0fa4a9cce0a50791652616e019221d025ef93db803f60d02f426580d4"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_icclasses.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_icclasses.json",
-      "size": 353,
-      "sha256": "9c8faaa4efcfaada74273f11dade28a08135b94de3c3d38ec6bb50f97c4b841f"
+      "size": 355,
+      "sha256": "5db9be799ac1feadb7201f6cd334ddb6e0245e5c497bd03aedbf4bac4b240876"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_mixing.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_mixing.tsv",
-      "size": 7012,
-      "sha256": "f34f98780de6b14149cde412831a5f40c257bd19076a3af7ea5c1e5e87ea9c38"
+      "size": 8619,
+      "sha256": "6b3e25006c233538e6974b9fd0e423729379787b81ea98dee7497d942479c28f"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
-      "size": 3080,
-      "sha256": "090a506aaded8d4c9bca564de261c8a9fb888e4436a23b5d17f081631984266d"
+      "size": 3322,
+      "sha256": "e09616fc5fbbd506bd4a4e2540e8d3a0ff1fd8fbf5dc7497744b44de86abb815"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_samplemask.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_samplemask.tsv",
-      "size": 3251,
-      "sha256": "e4e86a51cf887bfb579930b8d9136da5bc755da2c84e5f80ea1d3204fe157c06"
+      "size": 3542,
+      "sha256": "1ba5753e3fc1ee88a6b94c4de0808beda9b029bbfbfdf2c96ad417f26470ac0f"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_servingunmixing.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_servingunmixing.tsv",
-      "size": 7552,
-      "sha256": "3e09a37450c851022cb9b7d8f513b8fc53084ca89f4354f1503932224f338cdb"
+      "size": 9243,
+      "sha256": "515909c8483bf44c12a3202eca5d290561b3d288c8e4e38420926b4f5207f733"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_signalJourney.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_signalJourney.json",
-      "size": 80117,
-      "sha256": "793647a6df82c7798705f25368fb9a93c242f68445bfe67d7683462ce9ed8740"
+      "size": 84915,
+      "sha256": "6a2bfc41490569247331e3617d592349ba182389e419f6faad6bf493629584f8"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_spectrum.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_spectrum.tsv",
-      "size": 76263,
-      "sha256": "98aa4016ebde00b63abadf7b01c96bd93706cf2171822c0359f9895f6ee6d85b"
+      "size": 84197,
+      "sha256": "a09b03e1800a93b8be7d8596d66236d301ed3679b29f4c135ff6778784e7c5d9"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_sphere.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_sphere.tsv",
-      "size": 7544,
-      "sha256": "7ca2fed2e51f3288e4d36d0bdc37e026c99ef6b5d5106f24629b5a77f9e19458"
+      "size": 9225,
+      "sha256": "9572dd01cd46e7b5670a18417952068a4c928f0a88fb8b8ff7067f9841020115"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_unmixing.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_unmixing.tsv",
-      "size": 7540,
-      "sha256": "c0e5237835cd51a31ec40ecfc4084cae46055a455287cf1db03c27dee9e26c06"
+      "size": 9231,
+      "sha256": "adf2454941e063aa4fd081e83db8d8ec1a0a9c061b9b0304362d6a5ed028bbe6"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_weights.tsv",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_weights.tsv",
-      "size": 7396,
-      "sha256": "3a6fd246994f5d58ea8274b3f46a1fdfd53c4ff3adafb7826e039f35040c7583"
+      "size": 9099,
+      "sha256": "52ca40b3ab8aa5904f6588f594ebbb08427555e0f449c0b2590ad00de49b9464"
     }
   ]
 }
