@@ -12,7 +12,9 @@
  * finished, verified job, only for the job's owner (the route checks), only while the objects exist
  * (a head finds them gone: `results_expired`), and at most `RESULT_LINKS_MAX` at a time. Anyone who
  * holds a link can download until it expires, and the terms say so. A link is returned to the owner and
- * never logged, never mailed and never stored.
+ * never logged, never mailed and never stored. Every link is signed with `response-content-disposition:
+ * attachment` and the output's own file name (#2095), so a browser saves a result rather than rendering it
+ * (an HTML result opened inline would run in the store's origin).
  */
 
 import { COMPUTE_REFUSAL_STATUS } from "../../../shared/compute-state.js";
@@ -23,6 +25,7 @@ import type { ComputeJobRow } from "./compute-jobs.js";
 import { getPolicy } from "./compute-policy.js";
 import { COMPUTE_PRESIGN_MAX_SECONDS, computeS3, presignGet } from "./compute-s3.js";
 import { readDeclared } from "./compute-verify.js";
+import { buildContentDisposition } from "./data-router.js";
 import { resolveEmailConfig, sendEmail } from "./email.js";
 import { appBase } from "./environment.js";
 
@@ -207,6 +210,8 @@ export async function mintResultLinks(
   for (const o of chosen) {
     const signed = await presignGet(s3, "results", resultsOutputKey(job.id, o.path), {
       expiresIn: RESULT_LINK_SECONDS,
+      // A download, never a page: the output's own file name, made safe for the header.
+      contentDisposition: buildContentDisposition(o.path.slice(o.path.lastIndexOf("/") + 1)),
     });
     links.push({ path: o.path, size: o.size, sha256: o.sha256, url: signed.url });
     expires = expires === "" || signed.expires_at < expires ? signed.expires_at : expires;

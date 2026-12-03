@@ -455,6 +455,48 @@ describe("the end of a long log (#2094)", () => {
   });
 });
 
+/** The decoded `response-content-disposition` of a presigned link. */
+const dispositionOf = (url: string) =>
+  new URL(url).searchParams.get("response-content-disposition");
+
+describe("result links download as attachments (#2095)", () => {
+  test("each link is signed with attachment and its file's own name, a quote and a non-ASCII name too", async () => {
+    const j = await finished([
+      { path: "report.html", content: "<script>alert(1)</script>" },
+      { path: 'sub/say "hi".txt', content: "q" },
+      { path: "sub/r\u00e9sum\u00e9.csv", content: "a,b\n" },
+    ]);
+    const r = await get(`/compute/jobs/${j.job.id}/results`, j.key);
+    expect(r.status).toBe(200);
+    const byPath = new Map<string, string>(r.body.files.map((f: any) => [f.path, f.url]));
+    expect(dispositionOf(byPath.get("report.html") as string)).toBe(
+      `attachment;filename="report.html";filename*=UTF-8''report.html`,
+    );
+    const quoted = dispositionOf(byPath.get('sub/say "hi".txt') as string) as string;
+    expect(quoted.startsWith("attachment;")).toBe(true);
+    expect(quoted).toContain('filename="say__hi_.txt"');
+    expect(quoted).toContain("filename*=UTF-8''say%20%22hi%22.txt");
+    const accented = dispositionOf(byPath.get("sub/r\u00e9sum\u00e9.csv") as string) as string;
+    expect(accented.startsWith("attachment;")).toBe(true);
+    expect(accented).toContain('filename="r_sum_.csv"');
+    expect(decodeURIComponent(accented.split("UTF-8''")[1] as string)).toBe("r\u00e9sum\u00e9.csv");
+    // The disposition is inside the signature: the link downloads, and a changed one is refused.
+    for (const url of byPath.values()) expect((await fetch(url)).status).toBe(200);
+    const tampered = new URL(byPath.get("report.html") as string);
+    tampered.searchParams.set("response-content-disposition", "inline");
+    expect((await fetch(tampered)).status).toBe(403);
+  });
+
+  test("a renewed link is an attachment too", async () => {
+    const j = await finished();
+    const renewed = await post(`/compute/jobs/${j.job.id}/results/renew`, j.key);
+    expect(renewed.status).toBe(200);
+    expect(dispositionOf(renewed.body.files[0].url)).toBe(
+      `attachment;filename="report.txt";filename*=UTF-8''report.txt`,
+    );
+  });
+});
+
 describe("results", () => {
   test("seven-day bearer links with the declared checksum, which download to the bytes", async () => {
     const j = await finished([
