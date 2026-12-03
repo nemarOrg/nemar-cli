@@ -38,6 +38,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T00:21-08:00 | Release B11 and B12 from outline to todo with their existing cards; H, D and B8 holds stay | owner | owner 'go for it' on the manager's suggestion, 2026-12-03 |
 | 2026-12-03T00:27-08:00 | B11: accept the 18 hand fixes outside the safe-fix set (zenodo.ts noUselessElse, test template literals, ??=) and the test-only noDelete override | lead | the card's 50-diagnostic threshold implies fixing at or under 50; the hand fixes are lint-only and stay in this PR |
 | 2026-12-03T06:25-08:00 | B12 replaced by B12b: import-resolution check for test dirs plus a ratchet tsconfig of clean test files; full fix not planned now | owner | Q6; B12 measured ~1,580 test type errors |
+| 2026-12-03T06:38-08:00 | B12b: the lint job's new step runs the whole bun run typecheck (root, backend, test ratchet, import check), folded into the r1 fixes | lead | PR CI ran only root tsc; backend/src type errors surfaced first at deploy-backend after merge; the new B12b lint step already installs backend deps |
 
 ## Log
 
@@ -168,3 +169,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T00:51-08:00 | archived proposal P-B7 accepted: New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ |
 | 2026-12-03T00:51-08:00 | B11 merged cf84a7c1 (#2708), #1890 #936 closed; B12 dispatched (impl-B12) on cf84a7c1 |
 | 2026-12-03T00:53-08:00 | B12 stopped at its stop condition: root tests 455 errors in 148 files, backend tests 1,126 in 286 files; no PR; asked Q6 |
+| 2026-12-03T06:42-08:00 | B12b r1: 0 Critical; Important: root tsconfig.test.json in no paths filter, CLI wrapper untested, empty dir passes, compiler options unpinned, dynamic import() unchecked; all sent to impl-B12b with the backend typecheck decision |
+| 2026-12-03T07:03-08:00 | B12b merged 36802a4b (#2710), #1444 closed; all released steps done; loop stopped, remaining work waits on the owner |
+| 2026-12-03T07:03-08:00 | all released steps done; rest waits on the owner |

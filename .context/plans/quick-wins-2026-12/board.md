@@ -17,10 +17,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | dev |
 | Manager id | mba-claude-opus |
-| State | running |
+| State | stopped |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T00:21-08:00 |
-| Next tick | 2026-12-03T00:51-08:00 |
+| Last tick | 2026-12-03T07:03-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 6 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 9 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 17 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -155,7 +155,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | done | E10 | 2686 | r2 | 2026-12-02T17:52-08:00 | 1d | merged 67408e1a; #2675 stays open for E12 |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | done | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | merged 3780344d |
 | E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | done | E11 | 2694 | r2 | 2026-12-02T20:22-08:00 | 1d | merged 4cc42829 |
-| B12b | Test import check and type-check ratchet (#1444) | - | worker | - | claude-worker | active | B11 | - |  | 2026-12-03 02:00 | 1d | - |
+| B12b | Test import check and type-check ratchet (#1444) | - | worker | - | claude-worker | done | B11 | 2710 | r1 + lead-verified fixes at 77f3f770 | 2026-12-03 02:00 | 1d | merged 36802a4b; #1444 closed |
 
 ## Questions
 
@@ -295,4 +295,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-B11-a | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
 | rev-B11-b | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
 | impl-B12 | implementer | claude-worker | Opus medium | B12 | 2026-12-03 01:30 | done |
-| impl-B12b | implementer | claude-worker | Opus medium | B12b | 2026-12-03 02:00 | running |
+| impl-B12b | implementer | claude-worker | Opus medium | B12b | 2026-12-03 02:00 | done |
+| rev-B12b-a | reviewer | - | Opus medium | B12b | 2026-12-03 02:20 | done |
+| rev-B12b-b | reviewer | - | Opus medium | B12b | 2026-12-03 02:20 | done |
