@@ -1,7 +1,8 @@
 # ADR 0150: A data-file path is looked up in an ETag-keyed index, and the manifest scan becomes the fallback
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-02
+**Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
 **Approved:** by the owner, as written, on 2026-12-02 (with the index gate and the per-path floor below, also the owner's answers that day).
 **Accepted when:** the pull request that completes the decision merges into `dev`: the one that brings the index work into `dev` if the index gate (Consequences) passes, or the per-path answer cache's own pull request if it fails, which then records the gate's reading and that no index is built.
@@ -117,6 +118,13 @@ So the index is justified by the tail alone, and is built only if the index gate
   The index is built only if, over the full UTC day of 2026-12-03 on data.nemar.org, the CPU of 302 responses above a 6 ms floor (their CPU sum minus 6 ms times their count) is at least 30% of all data.nemar.org CPU, and 302 medians rise with manifest size; otherwise this ADR is revisited with whichever status class carries the CPU.
   A full day after the sampling switch is used so the traffic mix, and every ratio over it, is one day's own.
   The query: nemar-api Workers Observability, query builder, that UTC day, filter `$workers.event.request.url` starts with `https://data.nemar.org/`, grouped by `$workers.event.response.status`, with the Count, Sum, Avg, Median, P90 and P99 of `$workers.cpuTimeMs`; then status 302 alone, grouped by request URL, top 50 by Sum; then the 302 medians of the five datasets with the largest Sum, set beside the bench's scan time for their manifests.
+- **The index gate's reading, and the outcome (2026-12-03).**
+  The owner moved the read day to the full UTC day of 2026-12-02, and the query above was read in the owner's Cloudflare dashboard (measured, the owner's reading; logs were sampled at 100% until about 23:00 UTC and at 20% after, which a ratio cancels).
+  All data.nemar.org CPU was 71,951,497 ms over 929,584 invocations; 302 responses were 393,933 with 21,032,209 ms of CPU (median 12 ms).
+  The gate is (21,032,209 - 6 x 393,933) / 71,951,497 = 25.9% (computed), below the 30% threshold.
+  The 302 medians do rise with manifest size (nm000229 6 ms, nm000254 70 ms, on003825 123 ms, on006110 693 ms), but both conditions are required, so the gate failed.
+  No index is built; the scan stays the fallback for every manifest under 256 KiB and on a per-path cache miss.
+  The decision is complete with the per-path answer cache (#2684, released in 0.10.68).
 - **What operators see in `Server-Timing`.**
   The `manifest` stage's `desc` gains `"index"` (the index answered) and `"answer"` (the per-path cache answered) beside `"memo"`, `"fresh"`, `"revalidated"` and `"rewrite"`.
   An `index` stage appears whenever a lookup ran, with its duration and a `desc` of an outcome and the Cache API reads it took: `hit` (the index answered), `absent` (the path is not a key, so the scan answered), `none` (no header under this ETag yet), `refused` (a refusal header), or `broken` (a header or shard that was missing or did not parse), as in `desc="hit reads=1"`.
