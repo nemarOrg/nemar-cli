@@ -50,6 +50,7 @@ import { oidcDiscoveryRoutes } from "./routes/oidc-discovery";
 import { openApiRoutes } from "./routes/openapi";
 import { sandboxRoutes } from "./routes/sandbox";
 import { schemaRoutes } from "./routes/schemas";
+import { statsRoutes } from "./routes/stats";
 import { userMailPreferenceRoutes, userRoutes } from "./routes/users";
 import webhooks from "./routes/webhooks";
 import { zarrDataRoutes } from "./routes/zarr-data";
@@ -252,6 +253,9 @@ api.get("/notices", optionalAuthMiddleware, async (c) => {
 // posts' images from the NEWS_MEDIA bucket. Admin writes are in
 // routes/admin/news.ts.
 api.route("/news", newsRoutes);
+// Public statistics (epic #2713, #2717): aggregates of the OpenNeuro mirrors' time to publish and
+// availability, no dataset named. The website's status card reads it.
+api.route("/stats", statsRoutes);
 // Unsubscribe links in community mail (epic #2260 phase 2): public, no session, the signed token is the
 // whole authority. Mounted with the rest of `api`, so it is also at /nemar/mail.
 api.route("/mail", mailRoutes);
