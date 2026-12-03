@@ -25,6 +25,11 @@ beforeAll(() => {
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
+      // The queue's depth (ADR 0154): 39 queued leaves room for one dispatch, so the tick sends
+      // exactly one of the hundreds of datasets a fresh database has never imported.
+      if (req.method === "GET" && url.pathname.endsWith("/actions/runs")) {
+        return Response.json({ total_count: 39, workflow_runs: [] });
+      }
       if (req.method === "POST" && url.pathname.endsWith("/dispatches")) {
         dispatches.push({
           path: url.pathname,

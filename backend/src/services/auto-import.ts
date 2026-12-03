@@ -1,17 +1,28 @@
 /**
- * Automatic OpenNeuro import — the paced engine (epic #775, Phase 2).
+ * Automatic OpenNeuro import (epic #775; no pace cap since epic #2713, ADR 0154).
  *
- * A prod-only cron (every ~30 min) calls autoImportTick, which imports ONE new
- * in-scope OpenNeuro dataset roughly every 90 min: gate -> discover + dedup
- * (Phase 1, zero GitHub calls) -> pick one resiliently -> dispatch
- * onboard-openneuro. Owner-locked: import AND publish (no review gate), one
- * dataset / ~90 min. Behind AUTO_IMPORT_ENABLED so it ships dark.
+ * A prod-only cron (every 30 min) calls autoImportTick, which dispatches EVERY eligible new
+ * in-scope OpenNeuro dataset, one id per `repository_dispatch` of onboard-openneuro, plus the
+ * fast first retry of failed imports: gate on GitHub's and OpenNeuro's rate signals -> discover +
+ * dedup (zero GitHub calls) -> recover quarantined imports by cause -> dispatch. Each dispatch
+ * leases its dataset so a run still queued is never re-sent. Owner-locked: import AND publish (no
+ * review gate). Behind AUTO_IMPORT_ENABLED so it ships dark.
  */
 
 import type { Bindings } from "../types/bindings";
 import { triggerOpenNeuroOnboard } from "./github";
 import { getDatasetsToken } from "./github-auth";
+import { CENTRAL_WORKFLOW_REPO } from "./github/dispatch";
+import { GITHUB_API } from "./github/shared";
 import { ATTEMPT_START_SET_SQL } from "./import-recovery";
+import {
+  AUTO_IMPORT_DISPATCH_ACTION,
+  AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
+  DISPATCH_LEASE_MS,
+  LEASED_SOURCE_IDS_QUERY,
+  recoverQuarantinedImports,
+  runFastFirstRetries,
+} from "./import-retry";
 import {
   type DiscoveredDataset,
   diffNewDatasets,
@@ -22,26 +33,17 @@ import {
 
 /** The cron schedule that drives the tick (must match wrangler-sccn.toml). */
 export const AUTO_IMPORT_CRON = "*/30 * * * *";
-/**
- * Default pace (minutes) when the AUTO_IMPORT_MIN_INTERVAL_MIN macro is unset or
- * invalid. 25 is just UNDER the 30-min cron tick so each tick clears the gate
- * (a dispatch lands a few seconds after a tick -> the next tick is ~30 min later
- * -> >= 25 -> fires) for a ~30-min cadence; a flat 30 would slip to ~60 on tick
- * alignment. Faster than the original 90 is safe: discovery + dedup are D1-only
- * (no GitHub on the check), so the rate limit that motivated the slow pace doesn't
- * apply. RAISE the macro to slow imports down live (no deploy) if a run misbehaves.
- */
-const DEFAULT_MIN_INTERVAL_MIN = 25;
 
 /**
- * Resolve the dispatch gate (ms) from the AUTO_IMPORT_MIN_INTERVAL_MIN env macro,
- * falling back to the default. Tunable at runtime so the pace can be retuned (or
- * throttled back) without a code change. Exported for testing.
+ * The emergency brake (ADR 0154): AUTO_IMPORT_MIN_INTERVAL_MIN, in minutes, is the least time
+ * between two ticks that dispatch. Unset, `0`, or anything that is not a positive number means no
+ * brake: the pace is set by the rate signals alone. Production sets none; an owner who needs to
+ * slow the importer sets it in the toml and deploys (a dashboard value is dropped by the next
+ * deploy). Exported for testing.
  */
 export function resolveMinIntervalMs(env: Pick<Bindings, "AUTO_IMPORT_MIN_INTERVAL_MIN">): number {
   const raw = Number(env.AUTO_IMPORT_MIN_INTERVAL_MIN);
-  const minutes = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MIN_INTERVAL_MIN;
-  return minutes * 60 * 1000;
+  return Number.isFinite(raw) && raw > 0 ? raw * 60 * 1000 : 0;
 }
 /** Bounded retries: after this many auto-dispatches a failed dataset is parked. */
 const MAX_AUTO_ATTEMPTS = 3;
@@ -67,7 +69,7 @@ export function parseSqliteUtc(ts: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** ~90-min gate decision. Pure so the cadence is unit-testable. */
+/** The emergency brake's decision (see {@link resolveMinIntervalMs}). Pure so it is unit-testable. */
 export function decideAutoImportGate(args: {
   lastDispatchAt: string | null;
   now: number;
@@ -90,18 +92,18 @@ export function decideAutoImportGate(args: {
 export type FailedJobInfo = Map<string, { autoAttempts: number; updatedAt: string }>;
 
 /**
- * Pick the next dataset to import. `candidates` is the Phase-1 diff (already
- * minus imported / in-flight / quarantined / rolled_back); some carry a prior
- * `failed` import_jobs row in `jobInfo`. Resilience (#775): exclude a failed
- * candidate that has exhausted retries or is still in backoff; order fresh-first
- * then oldest-failed, so failures rotate to the back and the trickle never wedges
- * on one bad dataset. Pure -> exhaustively unit-tested.
+ * Order the datasets to import this tick. `candidates` is the discovery diff (already minus
+ * imported / in-flight / quarantined / rolled_back / leased); some carry a prior `failed`
+ * import_jobs row in `jobInfo`. Resilience (#775): exclude a failed candidate that has exhausted
+ * retries or is still in backoff; order fresh-first then oldest-failed, so failures go to the back.
+ * Every eligible dataset is returned: the tick dispatches all of them (ADR 0154), bounded only by
+ * the queue's headroom. Pure -> exhaustively unit-tested.
  */
-export function pickNextDataset(
+export function pickEligibleDatasets(
   candidates: DiscoveredDataset[],
   jobInfo: FailedJobInfo,
   opts: { maxAttempts: number; backoffMs: number; now: number },
-): DiscoveredDataset | null {
+): DiscoveredDataset[] {
   const eligible = candidates
     .map((c, i) => ({ c, i }))
     .filter(({ c }) => {
@@ -123,7 +125,7 @@ export function pickNextDataset(
     }
     return a.i - b.i; // stable: discovered order
   });
-  return eligible[0]?.c ?? null;
+  return eligible.map(({ c }) => c);
 }
 
 async function loadFailedJobInfo(db: D1Database): Promise<FailedJobInfo> {
@@ -144,135 +146,381 @@ async function loadFailedJobInfo(db: D1Database): Promise<FailedJobInfo> {
   return map;
 }
 
-/**
- * One auto-import tick. No-op unless AUTO_IMPORT_ENABLED='true' and ~90 min have
- * passed since the last dispatch (gate checked FIRST so the OpenNeuro scan only
- * runs every ~90 min). Dispatches one dataset and records it in audit_log (which
- * is both the gate source and the Phase-3 activity feed).
- */
 /** Gate-source query: the last auto-import dispatch time (audit_log.timestamp,
  *  NOT created_at -- the column is `timestamp` since migration 0001). Exported
- *  so a test runs the real SQL and locks the column name. */
+ *  so a test runs the real SQL and locks the column name. Read by the emergency
+ *  brake and by the import-coverage sweep. */
 export const AUTO_IMPORT_GATE_QUERY =
   "SELECT timestamp FROM audit_log WHERE action = 'auto_import_dispatch' ORDER BY id DESC LIMIT 1";
 
-export async function autoImportTick(env: Bindings): Promise<void> {
+/** More queued runs than this in nemarDatasets/.github is a rate signal (ADR 0154); below it, a
+ *  tick dispatches at most the difference, so one tick never queues past it. */
+export const QUEUED_RUNS_LIMIT = 40;
+
+/** The back-off a rate signal starts, and its ceiling: 15 minutes, doubling to 2 hours. */
+export const BACKOFF_BASE_MIN = 15;
+export const BACKOFF_CAP_MIN = 120;
+
+/** Audit actions holding the back-off: the latest of the two is the state. */
+export const AUTO_IMPORT_BACKOFF_ACTION = "auto_import_backoff";
+export const AUTO_IMPORT_BACKOFF_CLEARED_ACTION = "auto_import_backoff_cleared";
+export const AUTO_IMPORT_BACKOFF_STATE_QUERY = `SELECT action, details FROM audit_log
+  WHERE action IN ('${AUTO_IMPORT_BACKOFF_ACTION}', '${AUTO_IMPORT_BACKOFF_CLEARED_ACTION}')
+  ORDER BY id DESC LIMIT 1`;
+
+/** The back-off in force, read from its latest audit row. */
+export interface BackoffState {
+  /** Epoch ms until which the tick dispatches nothing, or null when none is recorded. */
+  untilMs: number | null;
+  /** The length of the last uncleared back-off, which the next signal doubles; null after a
+   *  clear (or none ever). */
+  lastMinutes: number | null;
+}
+
+/** Read {@link BackoffState} from the latest back-off row. A row it cannot read counts as none. */
+export function readBackoffState(
+  row: { action: string; details: string | null } | null | undefined,
+): BackoffState {
+  if (!row || row.action !== AUTO_IMPORT_BACKOFF_ACTION)
+    return { untilMs: null, lastMinutes: null };
+  try {
+    const d = JSON.parse(row.details ?? "") as { until?: unknown; minutes?: unknown };
+    const untilMs = typeof d.until === "string" ? Date.parse(d.until) : Number.NaN;
+    const minutes = typeof d.minutes === "number" ? d.minutes : Number.NaN;
+    return {
+      untilMs: Number.isFinite(untilMs) ? untilMs : null,
+      lastMinutes: Number.isFinite(minutes) && minutes > 0 ? minutes : null,
+    };
+  } catch {
+    return { untilMs: null, lastMinutes: null };
+  }
+}
+
+/** The next back-off's length: 15 minutes, or double the last uncleared one, capped at 2 hours. */
+export function nextBackoffMinutes(lastMinutes: number | null): number {
+  return lastMinutes === null ? BACKOFF_BASE_MIN : Math.min(lastMinutes * 2, BACKOFF_CAP_MIN);
+}
+
+/**
+ * The rate signal an error carries, or null (ADR 0154): GitHub 403 or 429, OpenNeuro 429 or any
+ * 5xx. Read from the status the throwing call puts in its message, which `triggerOpenNeuroOnboard`
+ * ("HTTP 429 - ...") and `discoverOpenNeuroDatasets` ("returned HTTP 503 on page 0") both do;
+ * a test drives each real call against a stand-in, so a reworded message fails it.
+ */
+export function rateSignalOf(err: unknown, source: "github" | "openneuro"): string | null {
+  const message = err instanceof Error ? err.message : String(err);
+  const m = /\bHTTP (\d{3})\b/.exec(message);
+  if (!m) return null;
+  const status = Number(m[1]);
+  if (source === "github") return status === 403 || status === 429 ? `github ${status}` : null;
+  return status === 429 || status >= 500 ? `openneuro ${status}` : null;
+}
+
+/**
+ * The number of queued workflow runs in nemarDatasets/.github: one GET per tick (`per_page=1`,
+ * `total_count`). Throws on any non-2xx with its status ("HTTP 429") for {@link rateSignalOf}.
+ */
+export async function countQueuedRuns(
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<number> {
+  const res = await fetchImpl(
+    `${GITHUB_API()}/repos/${CENTRAL_WORKFLOW_REPO}/actions/runs?status=queued&per_page=1`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "NEMAR-API",
+      },
+    },
+  );
+  if (!res.ok) throw new Error(`queued-runs read failed: HTTP ${res.status}`);
+  const body = (await res.json()) as { total_count?: unknown };
+  if (typeof body.total_count !== "number" || !Number.isFinite(body.total_count)) {
+    throw new Error("queued-runs read failed: no total_count in the answer");
+  }
+  return body.total_count;
+}
+
+/** What one tick did, for its log line and the tests. */
+export interface AutoImportTickResult {
+  /** Why the tick stopped before dispatching, when it did. */
+  skipped?: string;
+  /** The OpenNeuro ids dispatched as new imports, in order. */
+  dispatched: string[];
+  /** Fast first retries dispatched. */
+  retried: number;
+  /** The rate signal that recorded a back-off this tick, if one did. */
+  backoff?: { signal: string; minutes: number };
+}
+
+/** The tick's seams: where OpenNeuro is reached and what "now" is. Neither replaces logic. */
+export interface AutoImportTickOptions {
+  /** The fetch discovery uses; injectable to vary the endpoint, as discovery's own option is. */
+  openNeuroFetch?: typeof fetch;
+  /** Epoch ms of the tick; defaults to the clock. */
+  now?: number;
+}
+
+function sqliteUtc(ms: number): string {
+  return new Date(ms)
+    .toISOString()
+    .replace("T", " ")
+    .replace(/\.\d+Z$/, "");
+}
+
+async function recordBackoff(
+  db: D1Database,
+  now: number,
+  state: BackoffState,
+  signal: string,
+): Promise<{ signal: string; minutes: number }> {
+  const minutes = nextBackoffMinutes(state.lastMinutes);
+  const until = new Date(now + minutes * 60 * 1000).toISOString();
+  await db
+    .prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, 'auto-import', ?)")
+    .bind(AUTO_IMPORT_BACKOFF_ACTION, JSON.stringify({ signal, minutes, until }))
+    .run();
+  console.warn(`[auto-import] ${signal}: backing off ${minutes} min, until ${until}`);
+  return { signal, minutes };
+}
+
+/**
+ * One auto-import tick (ADR 0154). A no-op unless AUTO_IMPORT_ENABLED='true'. In order:
+ *   1. the emergency brake (AUTO_IMPORT_MIN_INTERVAL_MIN; none by default);
+ *   2. a recorded back-off still running -> nothing;
+ *   3. the queue: more than {@link QUEUED_RUNS_LIMIT} queued runs, or a GitHub 403/429 on the read,
+ *      records a back-off and dispatches nothing; any other failed read skips the tick;
+ *   4. discovery (an OpenNeuro 429/5xx records a back-off), then the quarantine-recovery pass with
+ *      the discovered ids;
+ *   5. every eligible new dataset, leased ones left out, one id per dispatch, at most the queue's
+ *      headroom: each reserves its slot and lease first, then dispatches, then stamps the attempt;
+ *   6. the fast first retries, in what headroom is left.
+ * The tick stops at the first failed dispatch; a GitHub 403/429 there records a back-off. A tick
+ * that ran to its end clears an expired back-off, so the next signal starts at 15 minutes again.
+ */
+export async function autoImportTick(
+  env: Bindings,
+  opts: AutoImportTickOptions = {},
+): Promise<AutoImportTickResult> {
+  const result: AutoImportTickResult = { dispatched: [], retried: 0 };
   if (env.AUTO_IMPORT_ENABLED !== "true") {
     console.log("[auto-import] disabled (AUTO_IMPORT_ENABLED != 'true'); skipping");
-    return;
+    return { ...result, skipped: "disabled" };
   }
-  const now = Date.now();
+  const now = opts.now ?? Date.now();
 
-  const last = await env.DB.prepare(AUTO_IMPORT_GATE_QUERY).first<{ timestamp: string }>();
-  const gate = decideAutoImportGate({
-    lastDispatchAt: last?.timestamp ?? null,
-    now,
-    minIntervalMs: resolveMinIntervalMs(env),
-  });
-  if (!gate.proceed) {
-    console.log(`[auto-import] gated: ${gate.reason}`);
-    return;
+  const minIntervalMs = resolveMinIntervalMs(env);
+  if (minIntervalMs > 0) {
+    const last = await env.DB.prepare(AUTO_IMPORT_GATE_QUERY).first<{ timestamp: string }>();
+    const gate = decideAutoImportGate({
+      lastDispatchAt: last?.timestamp ?? null,
+      now,
+      minIntervalMs,
+    });
+    if (!gate.proceed) {
+      console.log(`[auto-import] braked: ${gate.reason}`);
+      return { ...result, skipped: `brake: ${gate.reason}` };
+    }
   }
-  if (gate.reason.startsWith("unparseable")) {
-    // Fail-open is deliberate (don't stall forever), but an unparseable
-    // last-dispatch timestamp is a data anomaly worth surfacing at error level.
-    console.error(`[auto-import] ${gate.reason} (last="${last?.timestamp}"); proceeding`);
+
+  const backoff = readBackoffState(
+    await env.DB.prepare(AUTO_IMPORT_BACKOFF_STATE_QUERY).first<{
+      action: string;
+      details: string | null;
+    }>(),
+  );
+  if (backoff.untilMs !== null && backoff.untilMs > now) {
+    console.log(`[auto-import] backing off until ${new Date(backoff.untilMs).toISOString()}`);
+    return { ...result, skipped: "backoff" };
   }
+
+  const token = await getDatasetsToken(env);
+  let queued: number;
+  try {
+    queued = await countQueuedRuns(token);
+  } catch (err) {
+    const signal = rateSignalOf(err, "github");
+    if (signal) {
+      result.backoff = await recordBackoff(env.DB, now, backoff, signal);
+      return { ...result, skipped: "backoff" };
+    }
+    // Not a rate signal, and the queue's depth is unknown: dispatching blind could queue more runs
+    // than start within the stuck sweep's six hours. Nothing is sent; the next tick reads again.
+    console.error(
+      `[auto-import] could not read the queue; dispatching nothing this tick: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { ...result, skipped: "queue unread" };
+  }
+  if (queued > QUEUED_RUNS_LIMIT) {
+    result.backoff = await recordBackoff(
+      env.DB,
+      now,
+      backoff,
+      `${queued} queued runs (> ${QUEUED_RUNS_LIMIT})`,
+    );
+    return { ...result, skipped: "backoff" };
+  }
+  let headroom = QUEUED_RUNS_LIMIT - queued;
 
   // `db`: the scan also records each in-scope snapshot's time, from which the time to publish is
   // measured (epic #2713). It writes only `openneuro_snapshot_times`; the set-diff stays id-only.
-  const discovered = await discoverOpenNeuroDatasets({ db: env.DB });
+  let discovered: DiscoveredDataset[];
+  try {
+    discovered = await discoverOpenNeuroDatasets({ db: env.DB, fetchImpl: opts.openNeuroFetch });
+  } catch (err) {
+    const signal = rateSignalOf(err, "openneuro");
+    if (!signal) throw err;
+    result.backoff = await recordBackoff(env.DB, now, backoff, signal);
+    return { ...result, skipped: "backoff" };
+  }
+
+  // Quarantined imports by cause (ADR 0154), before the candidates are read: a `not_found_dataset`
+  // discovery lists again becomes `failed`, a candidate of this very tick.
+  try {
+    const recovered = await recoverQuarantinedImports(env.DB, {
+      now,
+      discovered: new Set(discovered.map((d) => d.id)),
+    });
+    if (Object.values(recovered).some((n) => n > 0)) {
+      console.log(`[auto-import] quarantine recovery: ${JSON.stringify(recovered)}`);
+    }
+  } catch (err) {
+    console.error(
+      `[auto-import] quarantine recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   const imported = await getImportedSourceIds(env.DB);
   const { inFlight, terminal } = await getActiveImportSourceIds(env.DB);
-  const candidates = diffNewDatasets(discovered, imported, inFlight, terminal);
+  const leased = await loadLeasedSourceIds(env.DB, now);
+  const candidates = diffNewDatasets(discovered, imported, inFlight, terminal).filter(
+    (d) => !leased.has(d.id),
+  );
   const jobInfo = await loadFailedJobInfo(env.DB);
-
-  const picked = pickNextDataset(candidates, jobInfo, {
+  const eligible = pickEligibleDatasets(candidates, jobInfo, {
     maxAttempts: MAX_AUTO_ATTEMPTS,
     backoffMs: RETRY_BACKOFF_MS,
     now,
   });
-  if (!picked) {
-    console.log(
-      `[auto-import] nothing to import (discovered=${discovered.length} candidates=${candidates.length})`,
-    );
-    return;
-  }
 
-  const datasetId = mapToNemarId(picked.id);
-  if (!datasetId) {
-    console.error(`[auto-import] unexpected OpenNeuro id shape: ${picked.id}; skipping`);
-    return;
-  }
+  let stopped = false;
+  for (const picked of eligible) {
+    if (headroom <= 0) break;
+    const datasetId = mapToNemarId(picked.id);
+    if (!datasetId) {
+      console.error(`[auto-import] unexpected OpenNeuro id shape: ${picked.id}; skipping`);
+      continue;
+    }
+    const retry = jobInfo.has(picked.id);
+    const priorAttempts = jobInfo.get(picked.id)?.autoAttempts ?? 0;
 
-  const priorAttempts = jobInfo.get(picked.id)?.autoAttempts ?? 0;
-
-  // RESERVE THE SLOT BEFORE DISPATCHING. Writing the audit_log gate row first
-  // means a failure anywhere after this can't let the next tick (30 min) re-pick
-  // the same dataset before its import registers as in-flight -- which would
-  // double-dispatch and, since we auto-publish, risk a duplicate version DOI. If
-  // the gate write itself throws we never dispatch (the tick aborts loudly). If
-  // the gate is set but the dispatch fails, the dataset simply waits for the next
-  // ~90-min window. (#780 review)
-  await env.DB.prepare(
-    "INSERT INTO audit_log (action, resource_id, details) VALUES ('auto_import_dispatch', ?, ?)",
-  )
-    .bind(
-      picked.id,
-      JSON.stringify({
-        dataset_id: datasetId,
-        // The upstream tag discovery saw, which the import is pinned to (ADR 0111 decision 10).
-        tag: picked.latestTag,
-        modalities: picked.modalities,
-        attempt: priorAttempts + 1,
-        candidates: candidates.length,
-      }),
-    )
-    .run();
-
-  // Bump the bounded-retry counter for a re-dispatched failed dataset (survives
-  // the workflow's preparing-upsert, which doesn't touch this column). A 0-row
-  // no-op means the cap wouldn't advance -- surface it.
-  if (jobInfo.has(picked.id)) {
-    const upd = await env.DB.prepare(
-      "UPDATE import_jobs SET auto_attempts = auto_attempts + 1, updated_at = datetime('now') WHERE dataset_id = ?",
-    )
-      .bind(datasetId)
+    // RESERVE THE SLOT AND THE LEASE BEFORE DISPATCHING (#780 review, ADR 0154). The row is the
+    // lease: until `dispatched_until`, or the run's first callback, the dataset is no candidate of
+    // either engine, so a run still queued is never re-sent. If this write throws, nothing is sent
+    // and the tick aborts loudly. A dispatch GitHub refuses ends the lease again (below).
+    await env.DB.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)")
+      .bind(
+        AUTO_IMPORT_DISPATCH_ACTION,
+        picked.id,
+        JSON.stringify({
+          dataset_id: datasetId,
+          // The upstream tag discovery saw, which the import is pinned to (ADR 0111 decision 10).
+          tag: picked.latestTag,
+          modalities: picked.modalities,
+          attempt: priorAttempts + 1,
+          candidates: candidates.length,
+          dispatched_until: sqliteUtc(now + DISPATCH_LEASE_MS),
+        }),
+      )
       .run();
-    if ((upd.meta.changes ?? 0) === 0) {
+
+    try {
+      // Pinned to the tag discovery found, never the mirror's default HEAD (ADR 0111 decision 10).
+      await triggerOpenNeuroOnboard(picked.id, token, { tag: picked.latestTag });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const signal = rateSignalOf(err, "github");
+      console.error(`[auto-import] dispatch of ${picked.id} failed; stopping the tick: ${message}`);
+      // GitHub answered with a refusal, so no run was queued: the lease ends here. Without an
+      // answer (a network error) GitHub may have queued it, and the lease runs out instead.
+      if (/\bHTTP \d{3}\b/.test(message)) {
+        await env.DB.prepare(
+          "INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)",
+        )
+          .bind(
+            AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
+            picked.id,
+            JSON.stringify({ error: message.slice(0, 300) }),
+          )
+          .run();
+      }
+      if (signal) result.backoff = await recordBackoff(env.DB, now, backoff, signal);
+      stopped = true;
+      break;
+    }
+    headroom--;
+    result.dispatched.push(picked.id);
+
+    // The dispatch starts an attempt (ADR 0152), the first one included: the job row is upserted
+    // with the attempt stamped, any earlier attempt's data check cleared, and the run URL cleared
+    // (the run's first callback sets it, which is what ends the lease early). After the dispatch,
+    // so a dispatch GitHub refused leaves no row behind for the stuck sweep to quarantine; a new
+    // row is `preparing` at `prepare`, which the workflow's own callbacks move on. An existing row
+    // keeps its status, and a re-dispatched failed one counts the attempt against its bound.
+    // A failed write is logged, not thrown: the dispatch has already gone, and the lease holds.
+    try {
+      await env.DB.prepare(
+        `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
+                                  attempt_started_at)
+         VALUES (?1, 'openneuro', ?2, 'prepare', 'preparing', datetime('now'), datetime('now'),
+                 datetime('now'))
+         ON CONFLICT(dataset_id) DO UPDATE SET
+           auto_attempts = auto_attempts + ?3, workflow_run_url = NULL,
+           updated_at = datetime('now'), ${ATTEMPT_START_SET_SQL}`,
+      )
+        .bind(datasetId, picked.id, retry ? 1 : 0)
+        .run();
+    } catch (err) {
       console.error(
-        `[auto-import] auto_attempts UPDATE matched 0 rows for ${datasetId} (${picked.id}); retry cap may not advance`,
+        `[auto-import] could not stamp the attempt of ${datasetId}: ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+    console.log(
+      `[auto-import] dispatched ${picked.id} -> ${datasetId} at ${picked.latestTag ?? "the latest tag"} (attempt ${priorAttempts + 1}, ${candidates.length} candidates)`,
+    );
+  }
+
+  if (!stopped && headroom > 0) {
+    const retries = await runFastFirstRetries(env, { now, budget: headroom });
+    result.retried = retries.dispatched;
+    if (retries.dispatchError !== undefined) {
+      stopped = true;
+      const signal = rateSignalOf(retries.dispatchError, "github");
+      if (signal) result.backoff = await recordBackoff(env.DB, now, backoff, signal);
     }
   }
 
-  const token = await getDatasetsToken(env);
-  // Pinned to the tag discovery found, never the mirror's default HEAD (ADR 0111 decision 10). A
-  // workflow older than the pin ignores the key; the CLI resolves the latest tag itself then.
-  await triggerOpenNeuroOnboard(picked.id, token, { tag: picked.latestTag });
-  // The dispatch starts an attempt (ADR 0152), the first one included: the job row is upserted
-  // with the attempt stamped and any earlier attempt's data check cleared. After the dispatch, so
-  // a dispatch GitHub refused leaves no row behind for the stuck sweep to quarantine; a new row is
-  // `preparing` at `prepare`, which the workflow's own callbacks move on. An existing row keeps its
-  // status: only the attempt columns change.
-  // A failed write is logged, not thrown: the dispatch has already gone, and a job without the stamp
-  // only keeps today's manual approval.
-  try {
+  if (!stopped && !result.backoff && backoff.lastMinutes !== null) {
     await env.DB.prepare(
-      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
-                                attempt_started_at)
-       VALUES (?, 'openneuro', ?, 'prepare', 'preparing', datetime('now'), datetime('now'),
-               datetime('now'))
-       ON CONFLICT(dataset_id) DO UPDATE SET updated_at = datetime('now'), ${ATTEMPT_START_SET_SQL}`,
+      "INSERT INTO audit_log (action, resource_id, details) VALUES (?, 'auto-import', ?)",
     )
-      .bind(datasetId, picked.id)
+      .bind(AUTO_IMPORT_BACKOFF_CLEARED_ACTION, JSON.stringify({ after: backoff.lastMinutes }))
       .run();
-  } catch (err) {
-    console.error(
-      `[auto-import] could not stamp the attempt of ${datasetId}: ${err instanceof Error ? err.message : String(err)}`,
-    );
   }
   console.log(
-    `[auto-import] dispatched ${picked.id} -> ${datasetId} at ${picked.latestTag ?? "the latest tag"} (attempt ${priorAttempts + 1}, ${candidates.length} candidates)`,
+    `[auto-import] dispatched ${result.dispatched.length} new and ${result.retried} first retries (${candidates.length} candidates, ${queued} queued before)`,
   );
+  return result;
+}
+
+/** The source ids leased at `now` (`LEASED_SOURCE_IDS_QUERY`). A null result throws, as the
+ *  other dedup reads do: an empty set would re-send every queued run. */
+async function loadLeasedSourceIds(db: D1Database, now: number): Promise<Set<string>> {
+  const rows = await db
+    .prepare(LEASED_SOURCE_IDS_QUERY)
+    .bind(sqliteUtc(now))
+    .all<{ resource_id: string }>();
+  if (!rows.results) throw new Error("[auto-import] loadLeasedSourceIds: D1 returned null results");
+  return new Set(rows.results.map((r) => r.resource_id));
 }

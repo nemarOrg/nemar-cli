@@ -1,29 +1,45 @@
 /**
- * Epic #775 Phase 2 — paced auto-import engine.
+ * Epic #775 Phase 2 — the auto-import engine; no pace cap since ADR 0154.
  *
- * No mocks: the pure decisions (gate, pick, id-map, timestamp parse) are tested
- * directly; the dispatch is tested with an injected fetch returning a real
- * Response; migration 0047 is applied to a real bun:sqlite DB.
+ * No mocks: the pure decisions (brake, pick, id-map, timestamp parse) are tested
+ * directly; the tick itself runs for real over the production schema in SQLite, with
+ * a local Bun.serve stand-in for GitHub (the `NEMAR_GITHUB_API_URL` override) and
+ * for OpenNeuro's GraphQL endpoint (discovery's injectable fetch, which only moves
+ * the destination); the import-state callback that ends a lease is the real route.
  */
 
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Hono } from "hono";
+import { OPENNEURO_MIRROR_LAG_MARKER } from "../../shared/import-markers";
+import webhooks from "../src/routes/webhooks";
 import {
+  AUTO_IMPORT_BACKOFF_STATE_QUERY,
   AUTO_IMPORT_GATE_QUERY,
   type FailedJobInfo,
+  autoImportTick,
   decideAutoImportGate,
   mapToNemarId,
   parseSqliteUtc,
-  pickNextDataset,
+  pickEligibleDatasets,
+  readBackoffState,
   resolveMinIntervalMs,
 } from "../src/services/auto-import";
 import { triggerOpenNeuroOnboard } from "../src/services/github";
 import { buildOpenNeuroOnboardPayload } from "../src/services/github/dispatch";
+import { LEASED_SOURCE_IDS_QUERY } from "../src/services/import-retry";
 import type { DiscoveredDataset } from "../src/services/openneuro-discovery";
+import type { Bindings } from "../src/types/bindings";
+import { freshDb, realD1 } from "./helpers/d1";
 
-const ds = (id: string): DiscoveredDataset => ({ id, latestTag: "1.0.0", modalities: ["eeg"] });
+const ds = (id: string): DiscoveredDataset => ({
+  id,
+  latestTag: "1.0.0",
+  latestCreated: null,
+  modalities: ["eeg"],
+});
 const GATE_MS = 25 * 60 * 1000;
 
 describe("mapToNemarId", () => {
@@ -46,18 +62,18 @@ describe("parseSqliteUtc", () => {
   });
 });
 
-describe("resolveMinIntervalMs (tunable pacing macro)", () => {
-  test("parses a valid AUTO_IMPORT_MIN_INTERVAL_MIN to ms", () => {
+describe("resolveMinIntervalMs (the emergency brake, ADR 0154)", () => {
+  test("a positive AUTO_IMPORT_MIN_INTERVAL_MIN is a brake, in ms", () => {
     expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "45" })).toBe(45 * 60 * 1000);
     expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "90" })).toBe(90 * 60 * 1000);
   });
-  test("falls back to the 25-min default when unset/invalid/non-positive", () => {
-    const def = 25 * 60 * 1000;
-    expect(resolveMinIntervalMs({})).toBe(def);
-    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: undefined })).toBe(def);
-    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "abc" })).toBe(def);
-    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "0" })).toBe(def);
-    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "-5" })).toBe(def);
+  test("unset, 0, or not a positive number means no brake at all", () => {
+    expect(resolveMinIntervalMs({})).toBe(0);
+    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: undefined })).toBe(0);
+    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "" })).toBe(0);
+    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "abc" })).toBe(0);
+    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "0" })).toBe(0);
+    expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "-5" })).toBe(0);
   });
 });
 
@@ -87,44 +103,52 @@ describe("decideAutoImportGate", () => {
   });
 });
 
-describe("pickNextDataset", () => {
+describe("pickEligibleDatasets", () => {
   const now = Date.parse("2026-06-17T12:00:00Z");
   const opts = { maxAttempts: 3, backoffMs: 6 * 60 * 60 * 1000, now };
   const recent = "2026-06-17 11:30:00"; // 30 min ago (within 6h backoff)
   const old = "2026-06-10 12:00:00"; // a week ago (past backoff)
+  const ids = (list: DiscoveredDataset[]) => list.map((d) => d.id);
 
-  test("fresh datasets first, in discovered order", () => {
-    const picked = pickNextDataset([ds("dsA"), ds("dsB"), ds("dsC")], new Map(), opts);
-    expect(picked?.id).toBe("dsA");
+  test("every fresh dataset, in discovered order", () => {
+    expect(ids(pickEligibleDatasets([ds("dsA"), ds("dsB"), ds("dsC")], new Map(), opts))).toEqual([
+      "dsA",
+      "dsB",
+      "dsC",
+    ]);
   });
 
-  test("fresh chosen over a failed candidate", () => {
+  test("fresh before a failed candidate", () => {
     const jobInfo: FailedJobInfo = new Map([["dsA", { autoAttempts: 1, updatedAt: old }]]);
-    const picked = pickNextDataset([ds("dsA"), ds("dsB")], jobInfo, opts);
-    expect(picked?.id).toBe("dsB"); // dsA failed -> rotated behind fresh dsB
+    expect(ids(pickEligibleDatasets([ds("dsA"), ds("dsB")], jobInfo, opts))).toEqual([
+      "dsB",
+      "dsA",
+    ]);
   });
 
   test("failed candidate in backoff is excluded", () => {
     const jobInfo: FailedJobInfo = new Map([["dsA", { autoAttempts: 1, updatedAt: recent }]]);
-    expect(pickNextDataset([ds("dsA")], jobInfo, opts)).toBeNull();
+    expect(pickEligibleDatasets([ds("dsA")], jobInfo, opts)).toEqual([]);
   });
 
   test("failed candidate at the retry cap is excluded (bounded)", () => {
     const jobInfo: FailedJobInfo = new Map([["dsA", { autoAttempts: 3, updatedAt: old }]]);
-    expect(pickNextDataset([ds("dsA")], jobInfo, opts)).toBeNull();
+    expect(pickEligibleDatasets([ds("dsA")], jobInfo, opts)).toEqual([]);
   });
 
-  test("among only-failed candidates, the oldest failure (past backoff) is retried", () => {
+  test("among only-failed candidates, the oldest failure (past backoff) comes first", () => {
     const jobInfo: FailedJobInfo = new Map([
       ["dsA", { autoAttempts: 1, updatedAt: "2026-06-12 12:00:00" }],
       ["dsB", { autoAttempts: 1, updatedAt: "2026-06-10 12:00:00" }], // older
     ]);
-    const picked = pickNextDataset([ds("dsA"), ds("dsB")], jobInfo, opts);
-    expect(picked?.id).toBe("dsB");
+    expect(ids(pickEligibleDatasets([ds("dsA"), ds("dsB")], jobInfo, opts))).toEqual([
+      "dsB",
+      "dsA",
+    ]);
   });
 
-  test("empty candidates -> null", () => {
-    expect(pickNextDataset([], new Map(), opts)).toBeNull();
+  test("empty candidates -> none", () => {
+    expect(pickEligibleDatasets([], new Map(), opts)).toEqual([]);
   });
 });
 
@@ -247,5 +271,379 @@ describe("migration 0047: import_jobs.auto_attempts", () => {
       auto_attempts: number;
     };
     expect(after.auto_attempts).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The tick (ADR 0154): no pace cap, a lease per dispatch, back-off on rate signals
+// ---------------------------------------------------------------------------
+
+/** What the stand-in answers, set per test, and what it saw. */
+const standIn = {
+  queued: 0,
+  queuedStatus: 200,
+  /** Statuses for the next dispatches, in order; 204 once empty. */
+  dispatchStatuses: [] as number[],
+  openNeuroStatus: 200,
+  /** The OpenNeuro ids discovery lists. */
+  listed: [] as string[],
+  /** OpenNeuro ids of every dispatch GitHub accepted, in order. */
+  sent: [] as string[],
+  dispatchAttempts: 0,
+  queueReads: 0,
+};
+let server: ReturnType<typeof Bun.serve>;
+let base = "";
+
+function resetStandIn(listed: string[]): void {
+  standIn.queued = 0;
+  standIn.queuedStatus = 200;
+  standIn.dispatchStatuses = [];
+  standIn.openNeuroStatus = 200;
+  standIn.listed = listed;
+  standIn.sent = [];
+  standIn.dispatchAttempts = 0;
+  standIn.queueReads = 0;
+}
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/repos/nemarDatasets/.github/actions/runs") {
+        standIn.queueReads++;
+        expect(url.searchParams.get("status")).toBe("queued");
+        if (standIn.queuedStatus !== 200)
+          return new Response("no", { status: standIn.queuedStatus });
+        return Response.json({ total_count: standIn.queued, workflow_runs: [] });
+      }
+      if (req.method === "POST" && url.pathname === "/repos/nemarDatasets/.github/dispatches") {
+        standIn.dispatchAttempts++;
+        const status = standIn.dispatchStatuses.shift() ?? 204;
+        const body = (await req.json()) as { client_payload: { openneuro_ids: string } };
+        if (status !== 204) return new Response("refused", { status });
+        standIn.sent.push(body.client_payload.openneuro_ids);
+        return new Response(null, { status: 204 });
+      }
+      if (req.method === "POST" && url.pathname === "/graphql") {
+        if (standIn.openNeuroStatus !== 200) {
+          return new Response("busy", { status: standIn.openNeuroStatus });
+        }
+        return Response.json({
+          data: {
+            datasets: {
+              pageInfo: { count: standIn.listed.length, hasNextPage: false, endCursor: null },
+              edges: standIn.listed.map((id) => ({
+                node: {
+                  id,
+                  latestSnapshot: {
+                    tag: "1.0.0",
+                    created: "2026-12-01T00:00:00.000Z",
+                    summary: { modalities: ["EEG"] },
+                  },
+                },
+              })),
+            },
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  base = `http://127.0.0.1:${server.port}`;
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = base;
+});
+
+afterAll(() => {
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  server.stop(true);
+});
+
+/** Discovery's fetch, sent to the stand-in instead of openneuro.org. */
+const openNeuroFetch = ((_input: string | URL | Request, init?: RequestInit) =>
+  fetch(`${base}/graphql`, init)) as typeof fetch;
+
+function tickEnv(db: Database, vars: Record<string, string> = {}): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "production",
+    AUTO_IMPORT_ENABLED: "true",
+    GITHUB_ADMIN_PAT: "test-pat",
+    ...vars,
+  } as unknown as Bindings;
+}
+
+const FIVE = ["ds000001", "ds000002", "ds000003", "ds000004", "ds000005"];
+const MIN = 60 * 1000;
+
+function sqliteAt(ms: number): string {
+  return new Date(ms)
+    .toISOString()
+    .replace("T", " ")
+    .replace(/\.\d+Z$/, "");
+}
+
+describe("autoImportTick dispatches every eligible dataset", () => {
+  test("five eligible datasets give five dispatches in one tick, one id each, each attempt stamped", async () => {
+    resetStandIn(FIVE);
+    const db = freshDb();
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+
+    expect(r.dispatched).toEqual(FIVE);
+    expect(standIn.sent).toEqual(FIVE);
+    const jobs = db
+      .query("SELECT source_id, status, attempt_started_at FROM import_jobs ORDER BY source_id")
+      .all() as { source_id: string; status: string; attempt_started_at: string | null }[];
+    expect(jobs.map((j) => j.source_id)).toEqual(FIVE);
+    for (const j of jobs) {
+      expect(j.status).toBe("preparing");
+      expect(j.attempt_started_at).not.toBeNull();
+    }
+    const leases = db
+      .query("SELECT resource_id, details FROM audit_log WHERE action = 'auto_import_dispatch'")
+      .all() as { resource_id: string; details: string }[];
+    expect(leases.map((l) => l.resource_id)).toEqual(FIVE);
+    for (const l of leases) {
+      expect(JSON.parse(l.details).dispatched_until).toMatch(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+      );
+    }
+  });
+
+  test("one tick never queues past the limit: 38 queued leaves room for two", async () => {
+    resetStandIn(FIVE);
+    standIn.queued = 38;
+    const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
+    expect(r.dispatched).toEqual(["ds000001", "ds000002"]);
+  });
+
+  test("no brake by default; a positive AUTO_IMPORT_MIN_INTERVAL_MIN still brakes", async () => {
+    resetStandIn(FIVE);
+    const db = freshDb();
+    db.run(
+      "INSERT INTO audit_log (action, resource_id, details) VALUES ('auto_import_dispatch', 'ds000099', '{}')",
+    );
+    const braked = await autoImportTick(tickEnv(db, { AUTO_IMPORT_MIN_INTERVAL_MIN: "60" }), {
+      openNeuroFetch,
+      now: Date.now(),
+    });
+    expect(braked.skipped).toMatch(/^brake/);
+    expect(standIn.dispatchAttempts).toBe(0);
+    const free = await autoImportTick(tickEnv(db, { AUTO_IMPORT_MIN_INTERVAL_MIN: "0" }), {
+      openNeuroFetch,
+      now: Date.now(),
+    });
+    expect(free.dispatched).toEqual(FIVE);
+  });
+
+  test("a failed dispatch stops the tick; a 500 is no rate signal, so nothing backs off", async () => {
+    resetStandIn(FIVE);
+    standIn.dispatchStatuses = [204, 500];
+    const db = freshDb();
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+    expect(r.dispatched).toEqual(["ds000001"]);
+    expect(standIn.dispatchAttempts).toBe(2);
+    expect(r.backoff).toBeUndefined();
+    expect(db.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get()).toBeNull();
+  });
+
+  test("a queue read that fails without a rate signal sends nothing and records nothing", async () => {
+    resetStandIn(FIVE);
+    standIn.queuedStatus = 500;
+    const db = freshDb();
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+    expect(r.skipped).toBe("queue unread");
+    expect(standIn.dispatchAttempts).toBe(0);
+    expect(db.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get()).toBeNull();
+  });
+});
+
+describe("autoImportTick leases what it dispatched", () => {
+  /** A failed first import of ds000007, failed 7 hours ago: past the tick's own six-hour backoff,
+   *  never retried by the engine, and no dataset row, so it is a candidate of the tick AND of the
+   *  fast first retry. Only the lease keeps the second from re-sending what the first sent. */
+  function failedSevenHoursAgo(db: Database, now: number): void {
+    const at = sqliteAt(now - 7 * 60 * MIN);
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                updated_at, completed_at, workflow_run_url)
+       VALUES ('on000007', 'openneuro', 'ds000007', 'copy', 'failed', 'stuck > 6h (scheduled sweep)',
+               ?, ?, 'https://github.com/nemarDatasets/.github/actions/runs/1')`,
+      [at, at],
+    );
+  }
+  const leased = (db: Database, now: number) =>
+    (db.query(LEASED_SOURCE_IDS_QUERY).all(sqliteAt(now)) as { resource_id: string }[]).map(
+      (r) => r.resource_id,
+    );
+
+  test("a leased (queued) dataset is not re-sent, in the same tick or the next", async () => {
+    resetStandIn(["ds000007"]);
+    const db = freshDb();
+    const now = Date.now();
+    failedSevenHoursAgo(db, now);
+
+    const first = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(first.dispatched).toEqual(["ds000007"]);
+    expect(first.retried).toBe(0);
+    const second = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 30 * MIN });
+    expect(second.dispatched).toEqual([]);
+    expect(second.retried).toBe(0);
+    expect(standIn.sent).toEqual(["ds000007"]);
+    expect(leased(db, now + 30 * MIN)).toEqual(["ds000007"]);
+  });
+
+  test("the lease ends at the run's first callback, and at dispatched_until", async () => {
+    resetStandIn(["ds000007"]);
+    const db = freshDb();
+    const now = Date.now();
+    failedSevenHoursAgo(db, now);
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(leased(db, now)).toEqual(["ds000007"]);
+    // No callback yet: the lease runs to dispatched_until, three hours on.
+    expect(leased(db, now + 179 * MIN)).toEqual(["ds000007"]);
+    expect(leased(db, now + 181 * MIN)).toEqual([]);
+
+    const app = new Hono();
+    app.route("/webhooks", webhooks);
+    const res = await app.request(
+      "/webhooks/import-state",
+      {
+        method: "POST",
+        headers: { "X-Webhook-Token": "tok", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset_id: "on000007",
+          source: "openneuro",
+          source_id: "ds000007",
+          stage: "copy",
+          status: "copying",
+          shards_total: 8,
+          workflow_run_url: "https://github.com/nemarDatasets/.github/actions/runs/2",
+        }),
+      },
+      { DB: realD1(db), NEMAR_WEBHOOK_TOKEN: "tok", ENVIRONMENT: "test" } as never,
+      { waitUntil() {}, passThroughOnException() {} } as never,
+    );
+    expect(res.status).toBe(200);
+    expect(leased(db, now)).toEqual([]);
+  });
+});
+
+describe("autoImportTick backs off on rate signals, not on a pace", () => {
+  test("41 queued runs stop dispatch until the back-off ends; the next clean tick clears it", async () => {
+    resetStandIn(FIVE);
+    standIn.queued = 41;
+    const db = freshDb();
+    const now = Date.now();
+    const first = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(first.skipped).toBe("backoff");
+    expect(first.backoff).toEqual({ signal: "41 queued runs (> 40)", minutes: 15 });
+    expect(standIn.dispatchAttempts).toBe(0);
+
+    standIn.queued = 0;
+    const during = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 10 * MIN });
+    expect(during.skipped).toBe("backoff");
+    expect(standIn.queueReads).toBe(1); // nothing is asked of GitHub while backing off
+
+    const after = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 16 * MIN });
+    expect(after.dispatched).toEqual(FIVE);
+    const state = readBackoffState(db.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get() as never);
+    expect(state).toEqual({ untilMs: null, lastMinutes: null });
+  });
+
+  test("a GitHub 429 on a dispatch backs off, doubling while it repeats", async () => {
+    resetStandIn(FIVE);
+    standIn.dispatchStatuses = [429];
+    const db = freshDb();
+    const now = Date.now();
+    const first = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(first.dispatched).toEqual([]);
+    expect(first.backoff).toEqual({ signal: "github 429", minutes: 15 });
+
+    standIn.dispatchStatuses = [429];
+    const again = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 16 * MIN });
+    expect(again.backoff).toEqual({ signal: "github 429", minutes: 30 });
+
+    const during = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 40 * MIN });
+    expect(during.skipped).toBe("backoff");
+    // A refused dispatch queued no run, so it leaves no lease behind: all five go.
+    const after = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 47 * MIN });
+    expect(after.dispatched).toEqual(FIVE);
+  });
+
+  test("an OpenNeuro 503 backs off", async () => {
+    resetStandIn(FIVE);
+    standIn.openNeuroStatus = 503;
+    const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
+    expect(r.backoff).toEqual({ signal: "openneuro 503", minutes: 15 });
+    expect(standIn.dispatchAttempts).toBe(0);
+  });
+});
+
+describe("autoImportTick retries a failure fast, once, and recovers quarantines by cause", () => {
+  test("a mirror lag's first retry goes out 30 to 60 minutes after it failed, by the tick", async () => {
+    resetStandIn([]);
+    const db = freshDb();
+    const now = Date.now();
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                updated_at, completed_at)
+       VALUES ('on000008', 'openneuro', 'ds000008', 'prepare', 'quarantined', ?, ?, ?)`,
+      [
+        `${OPENNEURO_MIRROR_LAG_MARKER} ds000008: upstream tag 1.0.0 is not on the mirror yet`,
+        sqliteAt(now - 20 * MIN),
+        sqliteAt(now - 20 * MIN),
+      ],
+    );
+    const early = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(early.retried).toBe(0);
+    const due = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 15 * MIN });
+    expect(due.retried).toBe(1);
+    expect(standIn.sent).toEqual(["ds000008"]);
+    const job = db
+      .query(
+        "SELECT recovery_attempts, attempt_started_at FROM import_jobs WHERE dataset_id = 'on000008'",
+      )
+      .get() as { recovery_attempts: number; attempt_started_at: string | null };
+    expect(job.recovery_attempts).toBe(1);
+    expect(job.attempt_started_at).not.toBeNull();
+    // Later retries are the daily engine's.
+    const later = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 45 * MIN });
+    expect(later.retried).toBe(0);
+  });
+
+  test("not_found_dataset is re-checked against discovery once: listed -> retried, else noted", async () => {
+    resetStandIn(["ds000009"]);
+    const db = freshDb();
+    const now = Date.now();
+    const old = sqliteAt(now - 2 * 24 * 60 * MIN);
+    for (const id of ["000009", "000010"]) {
+      db.run(
+        `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                  updated_at, completed_at)
+         VALUES (?, 'openneuro', ?, 'prepare', 'quarantined', 'quarantined: not_found_dataset', ?, ?)`,
+        [`on${id}`, `ds${id}`, old, old],
+      );
+    }
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    // ds000009 is listed upstream: into the retry lane, and its first retry goes in this tick.
+    expect(r.retried).toBe(1);
+    expect(standIn.sent).toEqual(["ds000009"]);
+    const rows = db
+      .query("SELECT dataset_id, status, last_error FROM import_jobs ORDER BY dataset_id")
+      .all() as { dataset_id: string; status: string; last_error: string }[];
+    expect(rows[1]).toEqual({
+      dataset_id: "on000010",
+      status: "quarantined",
+      last_error: `quarantined: not_found_dataset (not found upstream on ${new Date(now).toISOString().slice(0, 10)})`,
+    });
+
+    // Once: a second tick neither re-checks nor re-notes.
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 30 * MIN });
+    const again = db
+      .query("SELECT last_error FROM import_jobs WHERE dataset_id = 'on000010'")
+      .get() as { last_error: string };
+    expect(again.last_error).toBe(rows[1]?.last_error as string);
   });
 });
