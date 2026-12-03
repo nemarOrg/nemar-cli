@@ -210,15 +210,16 @@ export function bucketPublicUrls(bucket: string, region: string, suffix = ""): s
   return bases.flatMap((base) => [`${base}${suffix}`, `${base}${suffix}/`]);
 }
 
-/** Fields an S3 remote may carry at a value that names no other place, for either remote. */
-function s3VariantFields(): Record<string, AllowedValues> {
-  const endpoint = s3Endpoint().fields;
+/**
+ * Fields a remote NEMAR set up (`nemar-s3`) may carry besides the pinned ones: `autoenable`, the
+ * part size, and the protocol. Never `public` or `versioning`: NEMAR never passes either, and the
+ * fleet sample records neither on nemar-s3.
+ */
+function commonVariantFields(): Record<string, AllowedValues> {
   return {
     autoenable: ["true", "false"],
     partsize: PARTSIZE,
-    public: ["yes", "no"],
-    versioning: ["yes"],
-    ...(endpoint.protocol ? {} : { protocol: ["http", "https"] }),
+    ...(s3Endpoint().fields.protocol ? {} : { protocol: ["http", "https"] }),
   };
 }
 
@@ -228,8 +229,8 @@ function s3VariantFields(): Record<string, AllowedValues> {
  * `datacenter` (the region) and `signature=v4`, as `configureS3Remote` passes them. Accepted
  * besides: a public URL of that bucket in an AWS form, alone (the backend's
  * `https://<bucket>.s3.<region>.amazonaws.com`, backend/src/routes/datasets/upload.ts) or followed
- * by the prefix (e2e-test.ts records that for nm099999); any part size; `autoenable`, `public`,
- * `versioning` and `protocol` at their usual values. Measured across a sample of the fleet (32 nm
+ * by the prefix (e2e-test.ts records that for nm099999); any part size; `autoenable` and
+ * `protocol` at their usual values. Never `public` or `versioning`. Measured across a sample of the fleet (32 nm
  * and 62 on datasets' `remote.log`, 2026-12-02): four field sets, all of them accepted.
  */
 export function expectedS3Remote(
@@ -249,7 +250,7 @@ export function expectedS3Remote(
       ...s3Endpoint().fields,
     },
     optional: {
-      ...s3VariantFields(),
+      ...commonVariantFields(),
       publicurl: [
         ...bucketPublicUrls(config.bucket, config.region),
         ...bucketPublicUrls(config.bucket, config.region, `/${prefix}`),
@@ -304,7 +305,9 @@ export function expectedOpenNeuroPublicRemote(openneuroId: string): ExpectedRemo
       ...s3Endpoint().fields,
     },
     optional: {
-      ...s3VariantFields(),
+      ...commonVariantFields(),
+      public: ["yes", "no"],
+      versioning: ["yes"],
       datacenter: ["US"],
       "x-amz-tagging": ["access=public", "access=private"],
       publicurl: bucketPublicUrls(OPENNEURO_BUCKET, OPENNEURO_REGION),

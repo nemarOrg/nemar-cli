@@ -241,8 +241,6 @@ describe("the closed list NEMAR vouches against", () => {
         "publicurl=http://s3.us-east-2.amazonaws.com/nemar/",
         "publicurl=https://s3.amazonaws.com/nemar",
         "partsize=500MiB",
-        "versioning=yes",
-        "public=yes",
         "protocol=http",
       ]) {
         const line = `${NEMAR_BASE.replace("nm000133", "nm099999").replace("protocol=https", "")} ${extra}`;
@@ -278,6 +276,9 @@ describe("the closed list NEMAR vouches against", () => {
           "host=evil.example is not expected",
         ],
         [`${NEMAR_BASE} partsize=lots`, "partsize=lots is not an accepted value"],
+        // NEMAR never makes its own bucket public through git-annex, nor asks for versioning.
+        [`${NEMAR_BASE} public=yes`, "public=yes is not expected"],
+        [`${NEMAR_BASE} versioning=yes`, "versioning=yes is not expected"],
       ];
       for (const [line, why] of refused) {
         const r = check(line, "nemar-s3", nemar);
@@ -620,7 +621,7 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
      * named for the dataset; then a user's clone of it (nemar-s3 autoenabled) with a new annexed
      * file to upload.
      */
-    async function uploadedThenCloned(id: string) {
+    async function uploadedThenCloned(id: string, recordAlso: string[] = []) {
       n += 1;
       const root = join(scratch.root, `upload-${n}`);
       const first = join(root, "first");
@@ -639,6 +640,10 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
       await must(["git", "remote", "add", "origin", bare], first);
       const made = await configureS3Remote(first, config, CREDS);
       expect(made.success, made.error).toBe(true);
+      if (recordAlso.length > 0) {
+        // Another writer's change to the recorded configuration, as one that is not NEMAR's.
+        await must(["git", "annex", "enableremote", "nemar-s3", ...recordAlso], first);
+      }
       writeFileSync(join(first, "one.edf"), "first upload bytes\n");
       await must(["git", "annex", "add", "one.edf"], first);
       await must(["git", "commit", "-q", "-m", "first"], first);
@@ -678,6 +683,16 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
         expect(sent.success, sent.error).toBe(true);
         expect(await verifiedState(clone, "nemar-s3")).toBe("verified");
         expect(standin.current("nemar", `nm099905/objects/${key}`)).toBeDefined();
+      });
+    }, 120_000);
+
+    test("a nemar-s3 recorded public=yes is refused by name and never vouched for", async () => {
+      await withS3Env(async () => {
+        const { clone } = await uploadedThenCloned("nm099907", ["public=yes"]);
+        const pushed = await pushToGitHub(clone, "origin");
+        expect(pushed.success).toBe(false);
+        expect(pushed.error).toContain("public=yes is not expected");
+        expect(await verifiedState(clone, "nemar-s3")).toBe("automatic");
       });
     }, 120_000);
 
