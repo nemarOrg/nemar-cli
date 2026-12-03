@@ -4,6 +4,7 @@ import {
   findCompleteChunkSet,
   parseChunkKey,
 } from "../../../shared/annex-key.js";
+import type { AnnexUnavailableCode } from "../middleware/server-errors.js";
 import type { ManifestFile } from "./manifest.js";
 import { type PresignedUrlOptions, fetchS3Object, listObjectSizesBounded } from "./s3.js";
 
@@ -14,7 +15,7 @@ export const CHUNK_GETS_USED_HEADER = "x-nemar-chunk-gets-used";
 export type AnnexDelivery =
   | { kind: "plain" }
   | { kind: "missing" }
-  | { kind: "unavailable"; status: 502 | 503; reason: string }
+  | { kind: "unavailable"; status: 502 | 503; reason: string; code: AnnexUnavailableCode }
   | {
       kind: "streamed";
       body: ReadableStream<Uint8Array>;
@@ -64,14 +65,24 @@ export async function resolveAnnexDelivery(args: {
   const plainKey = `${objectPrefix}${file.key}`;
   const keySize = annexKeyFieldSize(file.key);
   if (keySize === null || keySize !== file.size) {
-    return { kind: "unavailable", status: 502, reason: "manifest size does not match annex key" };
+    return {
+      kind: "unavailable",
+      status: 502,
+      reason: "manifest size does not match annex key",
+      code: "annex-mismatch",
+    };
   }
 
   let plain: Response;
   try {
     plain = await fetchS3Object(options, plainKey, { method: "HEAD" });
   } catch (error) {
-    return { kind: "unavailable", status: 503, reason: errorMessage(error) };
+    return {
+      kind: "unavailable",
+      status: 503,
+      reason: errorMessage(error),
+      code: "annex-fetch-error",
+    };
   }
   if (plain.status === 404) {
     await plain.body?.cancel().catch(() => {});
@@ -81,6 +92,7 @@ export async function resolveAnnexDelivery(args: {
       kind: "unavailable",
       status: 503,
       reason: `plain object HEAD returned HTTP ${plain.status}`,
+      code: plain.status === 403 ? "annex-head-403" : "annex-head-status",
     };
   } else {
     const size = parseContentLength(plain.headers.get("Content-Length"));
@@ -89,6 +101,7 @@ export async function resolveAnnexDelivery(args: {
         kind: "unavailable",
         status: 502,
         reason: `plain object size ${size ?? "unknown"} does not match manifest size ${file.size}`,
+        code: "annex-mismatch",
       };
     }
 
@@ -116,7 +129,12 @@ export async function resolveAnnexDelivery(args: {
     try {
       full = await fetchS3Object(options, plainKey, { method: "GET" });
     } catch (error) {
-      return { kind: "unavailable", status: 503, reason: errorMessage(error) };
+      return {
+        kind: "unavailable",
+        status: 503,
+        reason: errorMessage(error),
+        code: "annex-fetch-error",
+      };
     }
     if (full.status !== 200) {
       await full.body?.cancel().catch(() => {});
@@ -124,6 +142,7 @@ export async function resolveAnnexDelivery(args: {
         kind: "unavailable",
         status: full.status === 404 ? 502 : 503,
         reason: `plain object GET returned HTTP ${full.status}`,
+        code: "annex-get-status",
       };
     }
     const getSize = parseContentLength(full.headers.get("Content-Length"));
@@ -133,10 +152,16 @@ export async function resolveAnnexDelivery(args: {
         kind: "unavailable",
         status: 502,
         reason: `plain object GET size ${getSize} does not match manifest size ${file.size}`,
+        code: "annex-mismatch",
       };
     }
     if (!full.body) {
-      return { kind: "unavailable", status: 503, reason: "plain object GET returned no body" };
+      return {
+        kind: "unavailable",
+        status: 503,
+        reason: "plain object GET returned no body",
+        code: "annex-fetch-error",
+      };
     }
     return {
       kind: "streamed",
@@ -149,20 +174,31 @@ export async function resolveAnnexDelivery(args: {
 
   const relativePrefix = annexChunkObjectPrefix(file.key);
   if (!relativePrefix) {
-    return { kind: "unavailable", status: 502, reason: "annex key has no usable chunk prefix" };
+    return {
+      kind: "unavailable",
+      status: 502,
+      reason: "annex key has no usable chunk prefix",
+      code: "annex-chunks",
+    };
   }
 
   let listing: Awaited<ReturnType<typeof listObjectSizesBounded>>;
   try {
     listing = await listObjectSizesBounded(options, `${objectPrefix}${relativePrefix}`);
   } catch (error) {
-    return { kind: "unavailable", status: 503, reason: errorMessage(error) };
+    return {
+      kind: "unavailable",
+      status: 503,
+      reason: errorMessage(error),
+      code: "annex-fetch-error",
+    };
   }
   if (!listing.complete) {
     return {
       kind: "unavailable",
       status: 503,
       reason: "chunk listing exceeded its bounded page or object limit",
+      code: "annex-chunks",
     };
   }
 
@@ -181,6 +217,7 @@ export async function resolveAnnexDelivery(args: {
       kind: "unavailable",
       status: 502,
       reason: "chunk set is incomplete or exceeds the serving limit",
+      code: "annex-chunks",
     };
   }
 
@@ -251,6 +288,7 @@ export async function resolveAnnexDelivery(args: {
       kind: "unavailable",
       status: 503,
       reason: "chunk stream exceeds the caller's remaining request budget",
+      code: "annex-chunks",
     };
   }
 
@@ -258,16 +296,26 @@ export async function resolveAnnexDelivery(args: {
   try {
     first = await fetchChunk(options, spans[0] as ChunkSpan);
   } catch (error) {
-    return { kind: "unavailable", status: 503, reason: errorMessage(error) };
+    return {
+      kind: "unavailable",
+      status: 503,
+      reason: errorMessage(error),
+      code: "annex-fetch-error",
+    };
   }
   const firstSpan = spans[0] as ChunkSpan;
   const firstError = validateChunkResponse(first, firstSpan);
   if (firstError) {
     await first.body?.cancel().catch(() => {});
-    return { kind: "unavailable", status: 503, reason: firstError };
+    return { kind: "unavailable", status: 503, reason: firstError, code: "annex-chunks" };
   }
   if (!first.body) {
-    return { kind: "unavailable", status: 503, reason: "chunk GET returned no response body" };
+    return {
+      kind: "unavailable",
+      status: 503,
+      reason: "chunk GET returned no response body",
+      code: "annex-chunks",
+    };
   }
 
   const body = sequentialChunkBody({

@@ -26,10 +26,13 @@ describe("backend/src/index.ts exports only the default handler", () => {
     expect(typeof entry.default.scheduled).toBe("function");
   });
 
-  test("the source has exactly one export statement", () => {
+  test("the source has exactly one export statement, the default one", () => {
+    // The line's text may change (#2634 wraps the handler object in `recordHandlerFailures(...)`);
+    // what is pinned is that it is the default export and the only export line.
     const src = readFileSync(join(import.meta.dir, "../src/index.ts"), "utf-8");
     const exports = src.split("\n").filter((line) => /^export\b/.test(line));
-    expect(exports).toEqual(["export default {"]);
+    expect(exports).toHaveLength(1);
+    expect(exports[0]).toStartWith("export default ");
   });
 });
 

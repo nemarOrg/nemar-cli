@@ -23,7 +23,10 @@
  *    with no policy attached;
  *  - `PUT /?policy` replaces that document (204), or answers the status set
  *    by `setPolicyPutStatus` without storing anything, so a test can drive
- *    the carve-out write to success or to failure (#2497).
+ *    the carve-out write to success or to failure (#2497);
+ *  - `setFixedStatus` makes one object path answer a fixed status to every
+ *    request, or to one method's, signed or not (the plain annex HEAD that
+ *    S3 refuses with 403, #2634 and #2656).
  *
  * Every request is logged with the headers that matter, so a test asserts
  * on what was actually sent and answered rather than on what the code under
@@ -92,6 +95,10 @@ export interface S3ManifestStandin {
   /** Make `PUT /?policy` answer this status and store nothing; `null` (the
    *  default) accepts the write. */
   setPolicyPutStatus(status: number | null): void;
+  /** Make every request for the object at `path` (only `method`'s, when given), signed or not,
+   *  answer `status` with an S3-style error body (no body for 204, 205 and 304), whether or not an
+   *  object is stored there; `null` (the default) clears it. Other paths and methods are unaffected. */
+  setFixedStatus(path: string, status: number | null, method?: "GET" | "HEAD"): void;
   stop(): void;
 }
 
@@ -106,6 +113,7 @@ export function startS3ManifestStandin(): S3ManifestStandin {
   const log: StandinRequest[] = [];
   let bucketPolicy: string | null = null;
   let policyPutStatus: number | null = null;
+  const fixedStatuses = new Map<string, { status: number; method?: string }>();
 
   const server: Server = Bun.serve({
     port: 0,
@@ -147,6 +155,16 @@ export function startS3ManifestStandin(): S3ManifestStandin {
         return new Response(bucketPolicy, {
           status: 200,
           headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const fixed = fixedStatuses.get(path);
+      if (fixed !== undefined && (fixed.method === undefined || fixed.method === req.method)) {
+        entry.status = fixed.status;
+        // A Response with one of these statuses may not carry a body.
+        const bodiless = fixed.status === 204 || fixed.status === 205 || fixed.status === 304;
+        return new Response(bodiless ? null : "<Error><Code>FixedStatus</Code></Error>", {
+          status: fixed.status,
         });
       }
 
@@ -238,6 +256,10 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     },
     setPolicyPutStatus(status) {
       policyPutStatus = status;
+    },
+    setFixedStatus(path, status, method) {
+      if (status === null) fixedStatuses.delete(path);
+      else fixedStatuses.set(path, { status, method });
     },
     put(path, body, opts) {
       const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;

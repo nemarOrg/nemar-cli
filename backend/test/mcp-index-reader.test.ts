@@ -9,7 +9,7 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { MAX_INDEX_BYTES, readZarrIndex } from "../src/mcp/index-reader.js";
+import { INDEX_SIZE_SURVEY, MAX_INDEX_BYTES, readZarrIndex } from "../src/mcp/index-reader.js";
 import { createZarrDataRoutes } from "../src/routes/zarr-data.js";
 import type { Bindings } from "../src/types/bindings.js";
 import nm000111IndexV1 from "./fixtures/mcp/nm000111-index-v1.json";
@@ -180,8 +180,8 @@ describe("index-reader", () => {
     });
 
     test("a document just UNDER the bound is read normally", async () => {
-      // The bound must not be a blanket refusal: nm000281's real index.json is
-      // 12,846,915 bytes and has to keep working, so this checks the near edge
+      // The bound must not be a blanket refusal: nm000281's real index.json
+      // (INDEX_SIZE_SURVEY) has to keep working, so this checks the near edge
       // rather than only the far one.
       const realIndex = JSON.stringify(nm000329Index);
       const result = await readZarrIndex(
@@ -195,6 +195,52 @@ describe("index-reader", () => {
       // With no content-length header, `bytes` falls back to the body length
       // rather than reporting a misleading 0.
       expect(result.bytes).toBe(realIndex.length);
+    });
+
+    // #1662: the recorded catalog sizes against the unchanged cap. nm000281
+    // must stay readable; nm000229 is refused both before and after the #1660
+    // re-key, and the refusal is the documented outcome, not a cap to raise.
+    function declaringLength(bytes: number, body: BodyInit | null) {
+      return {
+        fetch: () =>
+          new Response(body, {
+            status: 200,
+            headers: { "content-type": "application/json", "content-length": String(bytes) },
+          }),
+      };
+    }
+
+    test("nm000229's recorded sizes are refused, nm000281's is admitted (#1662)", async () => {
+      const { largestUnderCap, largestOverall } = INDEX_SIZE_SURVEY;
+      for (const bytes of [largestOverall.bytes, largestOverall.bytesAfterRekey]) {
+        // Unreadable body: the header alone has to decide, as above.
+        const body = new ReadableStream<Uint8Array>({
+          pull() {
+            throw new Error("body must not be read once the header is over the bound");
+          },
+        });
+        const refused = await readZarrIndex(
+          { zarrRoutes: declaringLength(bytes, body) },
+          env,
+          ctx,
+          V3_ID,
+        );
+        expect(refused.status).toBe("too_large");
+        if (refused.status !== "too_large") throw new Error("unreachable");
+        // The refusal is actionable: it names the size, the public URL and
+        // what to do with it.
+        expect(refused.detail).toContain(`is ${bytes} bytes`);
+        expect(refused.detail).toContain(`/${V3_ID}/zarr/index.json`);
+        expect(refused.detail).toContain("read it directly");
+      }
+
+      const admitted = await readZarrIndex(
+        { zarrRoutes: declaringLength(largestUnderCap.bytes, JSON.stringify(nm000329Index)) },
+        env,
+        ctx,
+        V3_ID,
+      );
+      expect(admitted.status).toBe("ok");
     });
   });
 

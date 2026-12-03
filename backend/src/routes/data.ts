@@ -14,6 +14,7 @@
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { PUBLISHED_FILE_MISSING_ERROR } from "../../../shared/contract/data-plane";
 import { checkDataMissBudget } from "../middleware/rateLimit";
+import { withErrorReason } from "../middleware/server-errors";
 import { recordAccess } from "../services/access-metrics";
 import { CONCEPT_DOI_SQL } from "../services/anonymity";
 import { shouldSkipArchive } from "../services/archive-policy";
@@ -1471,13 +1472,13 @@ async function fileOrIndexHandler(
       console.error(
         `[data] ANNEX OBJECT MISSING dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path} key=${result.file.key}`,
       );
-      return manifestObjectMissing(dataset.dataset_id);
+      return withErrorReason(manifestObjectMissing(dataset.dataset_id), "annex-missing");
     }
     if (delivery.kind === "unavailable") {
       console.error(
         `[data] annex delivery unavailable dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path}: ${delivery.reason}`,
       );
-      return new Response(
+      const response = new Response(
         JSON.stringify({
           error:
             delivery.status === 502
@@ -1490,6 +1491,8 @@ async function fileOrIndexHandler(
           headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
         },
       );
+      // The entry point's `recordServerErrors` records the code and removes this header.
+      return withErrorReason(response, delivery.code);
     }
 
     if (delivery.kind === "plain") {

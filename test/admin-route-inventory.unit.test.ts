@@ -114,6 +114,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // handler each (the router's admin middleware is the only gate; the decisions are an administrator's,
   // not only an owner's). The by-id twins exist for an account with no username.
   "GET /compute/access": 1,
+  // #2085 and #2088: the count the listing pages through, and one account in its shape. One handler
+  // each: the router's admin middleware is the whole gate.
+  "GET /compute/access/count": 1,
+  "GET /compute/access/by-id/:id": 1,
   "POST /compute/access/grant/:username": 1,
   "POST /compute/access/grant/by-id/:id": 1,
   "POST /compute/access/deny/:username": 1,
@@ -431,7 +435,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(284);
+    expect(adminRoutes.routes.length).toBe(286);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

@@ -42,6 +42,12 @@ export interface Bindings {
   // buildAccessDataPoint's. Optional: recordMcpToolCall() no-ops when absent.
   ANALYTICS_MCP?: AnalyticsEngineDataset;
 
+  // Unsampled failure records (nemar_api_errors, #2634): one data point per
+  // response at or above 500 on every host and per queue, email or scheduled
+  // handler failure, under a per-isolate cap; middleware/server-errors.ts holds
+  // the layout. Optional: nothing is written when absent.
+  ANALYTICS_ERRORS?: AnalyticsEngineDataset;
+
   // News post images (#1551): R2 bucket holding `news/<sha256>.<ext>`,
   // written by POST /admin/news/media and read by GET /news/media/:file.
   // `nemar-news-media` in production, `nemar-news-media-dev` in [env.dev].
