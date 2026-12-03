@@ -103,28 +103,10 @@ const COMMAND_TOOLS: Record<NemarCommand, string[]> = {
   upload: ["git-annex", "gh", "aws", "deno"],
   download: ["gh"],
   clone: ["git", "gh"],
-  push: ["git-annex", "gh", "aws"],
+  push: ["git-annex", "gh"],
   publish: ["gh", "aws"],
   update: ["git", "gh"],
   release: ["git", "gh"],
-};
-
-/**
- * Why a command needs a tool, where the tool's own `purpose` does not say it; printed under the
- * tool when it is missing.
- *
- * `push` and `aws` (#2675): on git-annex 10.20261113 and later a clone's `nemar-s3` remote is
- * unverified until NEMAR vouches for it, and a copy with NEMAR upload credentials vouches by
- * reading the bucket's annex-uuid marker with the aws CLI (`expectedForCopy` in
- * src/lib/git-annex/remote-verify.ts, `readBucketAnnexUuid` in s3-remote.ts). Without aws that
- * read fails, NEMAR does not vouch, and git-annex refuses the copy. Older git-annex and
- * environment credentials never read the marker, but this table has no conditional form, so push
- * requires aws for everyone.
- */
-const COMMAND_TOOL_REASONS: Partial<Record<NemarCommand, Readonly<Record<string, string>>>> = {
-  push: {
-    aws: "nemar dataset push reads the dataset's S3 bucket marker with the AWS CLI before it copies data (git-annex 10.20261113 and later refuse the copy without that check)",
-  },
 };
 
 export type Platform = "macos" | "linux" | "windows";
@@ -260,8 +242,6 @@ export async function warnMissingPrerequisites(): Promise<ToolStatus[]> {
 export interface PrerequisiteFailure {
   tool: string;
   installInstruction: string;
-  /** Why this command needs the tool, when `COMMAND_TOOL_REASONS` says. */
-  reason?: string;
 }
 
 /**
@@ -284,16 +264,12 @@ export interface PrerequisiteFailure {
  */
 export async function checkPrerequisitesForCommand(command: NemarCommand): Promise<void> {
   const toolKeys = COMMAND_TOOLS[command];
-  const reasons = COMMAND_TOOL_REASONS[command] ?? {};
-  const checks = toolKeys.flatMap((key) => {
-    const check = TOOL_CHECKS[key];
-    return check ? [{ key, check }] : [];
-  });
+  const checks = toolKeys.map((key) => TOOL_CHECKS[key]).filter(Boolean);
 
   const results = await Promise.all(
-    checks.map(async ({ key, check }) => {
+    checks.map(async (check) => {
       const probe = await probeTool(check);
-      return { key, check, available: probe.available, timedOut: probe.timedOut };
+      return { check, available: probe.available, timedOut: probe.timedOut };
     }),
   );
 
@@ -310,7 +286,6 @@ export async function checkPrerequisitesForCommand(command: NemarCommand): Promi
     .map((r) => ({
       tool: r.check.name,
       installInstruction: getInstallInstruction(r.check),
-      reason: reasons[r.key],
     }));
 
   if (failures.length === 0) return;
@@ -318,7 +293,6 @@ export async function checkPrerequisitesForCommand(command: NemarCommand): Promi
   const lines = ["\nMissing required tools:"];
   for (const failure of failures) {
     lines.push(`  ${failure.tool} not installed`);
-    if (failure.reason) lines.push(`    Why: ${failure.reason}`);
     lines.push(`    Install: ${failure.installInstruction}`);
   }
   throw new Error(lines.join("\n"));
