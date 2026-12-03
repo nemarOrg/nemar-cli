@@ -389,6 +389,13 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
 
+      # test_generate_zarr.py::TestRealGitAnnexLayout builds throwaway repositories with real
+      # `git annex add` and `git annex drop`, and skips without git-annex, which the "Fail on any
+      # unexpected skip" step below rightly refuses. The mirror can stall on this package (see
+      # scrub-tools-shard); the composite action bounds that.
+      - name: Install git-annex
+        uses: ./.github/actions/install-git-annex
+
       - name: Install biosigIO + pyedflib + the schema/parquet validators
         run: |
           uv pip install --system -r scripts/zarr/requirements.txt pyedflib \
