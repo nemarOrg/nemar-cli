@@ -3,6 +3,7 @@
 **Status:** accepted
 **Date:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
+**Supersedes:** ADR 0089 in part (finalize's wait for the identifier screen)
 
 Epic #2713, issue #2714.
 Supersedes the part of ADR 0089 that has finalize wait for the identifier screen and approve a clear verdict ("Finalize requests publication and waits for the verdict", and the outcome words that come with it).
@@ -20,9 +21,10 @@ What proved the data was finalize's size-checked tree check, which no record kep
 ## Decision
 
 **Finalize never approves a mirror.**
-It runs its tree check, reports it, requests publication, writes the importer's own holds on the request (ADR 0089), and exits 0 with "requested; the server publishes it when every gate clears".
+It runs its tree check, requests publication, writes the importer's own holds (ADR 0089), and only then, for a request in force it did not hold, reports the tree check, so a run that dies before its hold leaves nothing the server could release; it exits 0 with "Publication requested; the server publishes it when every gate clears."
+A check that cannot be recorded (three attempts with a doubling pause, each failure logged with its cause) fails the run with a line that says to run finalize again.
 A request in force is success: a fresh one, an open one an earlier run left, one held while BIDS validation runs, and one the server recorded behind a 5xx.
-A 5xx is logged with its status and body and followed by a status read; a request in force there is success, and the request is otherwise tried again, three times in all.
+A 5xx is logged with its status, body and `cf-ray` and followed by a status read; a request in force there is success, and the request is otherwise tried again, three times in all.
 The cause of the November 500s was not found: in all five runs the request and the import-state callback from the same runner failed within a second (four after a hang of about 300 s), and a callback from another runner 5 s later succeeded; Worker logs from then are past retention, and `nemar_api_errors` records the next one.
 
 **The tree check is recorded.**
@@ -38,21 +40,23 @@ A job whose attempt predates the migration keeps today's manual approval.
 `releaseHeldImport` claims the request with the existing approval lease, signs the dispatch token and dispatches the `approve-publication` executor, through the same `claimAndDispatchApproval` the website's Approve button uses.
 It never runs `runPublicationApproval` in the Worker: Object Lock pages through the bucket after the irreversible DOI publish, and only a caller that loops on `hasMore` finishes it (ADR 0080).
 The lease is the only claim: a callback, the tick and an administrator's own approval racing on one request give one run.
-A release requires: an `on` id; the import job `complete`; the request in force `requested` with no live lease; a recorded tree check whose commit is the screened commit, or an ancestor of it that only NEMAR's own writes moved past (at most 20 commits touching only `.github/` and enrichment's files, `isEnrichmentPath`, the privacy ledger excluded); the screen's gate `clear`, or `acknowledge` with an acknowledgment on record; and the run's account an active administrator.
+A release requires: an `on` id; the import job `complete`; the request in force `requested` with no live lease; a recorded tree check whose commit is the screened commit, or an ancestor of it that only NEMAR's own writes moved past (at most 20 commits touching only `.github/`, `.nemar/` but the privacy ledger, and `.bidsignore`, `participants.tsv` excluded, each change a text diff that names no annex object or key: an annexed symlink, a pointer file, a key, or a change GitHub shows no diff for is refused); the screen's gate `clear`, or `acknowledge` with an acknowledgment on record; and the run's account an active administrator.
 The run is attributed to the request's `requested_by` (the import's admin account), or, for an acknowledged screen, to the administrator who acknowledged, because the approval's screen gate honors an acknowledgment only for its recorder.
 Every orchestrator check still runs on the executor's calls; the release only decides when to dispatch.
 
 **One re-screen per request.**
-A screen whose commit `main` has moved past, or whose gate is `rerun` (unreported, error, none), is re-run once, claimed by an `import_auto_rescreen` audit row written only when none exists for the request; its callback releases it.
+A screen whose commit `main` has moved past, or whose gate is `rerun` (unreported, error, none), is re-run once; the re-run is spent (an `import_auto_rescreen` audit row) only by a screen that was dispatched, and the re-run guard keeps two triggers from both dispatching one; its callback releases it.
 A second verdict that is not clear stays held for an administrator.
 
-**The triggers**: the identifier-screen callback, and the 30-minute tick (`sweepHeldImports`), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run left `approving` whose lease lapsed on an error (the executor resumes from `steps_completed`).
-An acknowledgment recorded without an approval is found by the tick.
+**The triggers**: the identifier-screen callback, and the 30-minute tick (`sweepHeldImports`), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run the server's release started (an `import_auto_release` row names the request) that was left `approving` with its lease lapsed on an error (the executor resumes from `steps_completed`); the re-dispatch is claimed by an `import_auto_redispatch` row written only when none exists, BEFORE the dispatch, so an unconfirmed dispatch cannot be repeated.
+The tick rotates its window by `publication_requests.auto_release_tried_at` (migration 0177), so requests that stay held never starve the ones behind them, and every outcome that holds a request is logged with the dataset and the reason.
+An acknowledgment recorded without an approval (the batch acknowledgment) is found by the tick, and the batch acknowledgment's help and output say that it releases an acknowledged mirror for publication.
 All of them are production only: the dev Worker shares `nemarDatasets`, and its dispatch id pattern accepts `on` ids.
 
 **Recovery never quarantines this attempt's request.**
 `decideImportRecovery` answers `awaiting_publication` when the stage is `finalize`, the error is the generic orphan kind or the reporter's "no failure line", and the dataset's open request was filed at or after `attempt_started_at`.
-The job is then left `complete` at `finalize`, its `last_error` kept with "awaiting publication" appended, and `integrity_checked_at` cleared so the integrity check runs again; no failure issue is filed for it.
+The job is then left `complete` at `finalize`, its `last_error` kept with "awaiting publication" appended, and `integrity_checked_at` cleared so the integrity check runs again; no failure issue is filed for it. If that write fails, the job is quarantined (`awaiting_publication_unrecorded`), never rolled back, and the failure issue is filed.
+The gate applies only to approvals: an upstream re-pull's new version (ADR 0111) is not a publication request and never reaches `runPublicationApproval`, whose one caller is the `/approve` route (pinned by a test).
 A failure in prepare or copy, a specific error, or an open request older than the attempt is decided as before.
 
 ## Consequences
@@ -62,6 +66,7 @@ A failure in prepare or copy, a specific error, or an open request older than th
 - The release attributes publications to the importer's account (or the acknowledging administrator), as finalize's own approvals did.
 - Until the finalize step carries the webhook token, finalize cannot record its check, and every new mirror whose attempt began after migration 0177 is refused by the approval as `data_unverified`, by the server and by hand alike: the org copy of the workflow must ship with or before the Worker.
 - `--trust-upstream`'s skipped CI check no longer reaches an approval: the executor's run applies `ci_check` as any approval does.
+- `--screen-wait-minutes` is gone from `nemar admin import openneuro`.
 - The acknowledgment of a batch (the upstream acknowledgment route) waits for the next tick; calling `releaseHeldImport` from that route would make it immediate.
 - A held request whose verdict cannot change (a spent re-screen on a moved head, a check of another commit) is read by the tick every 30 minutes, at most 20 a tick, with one GitHub read each.
 
@@ -75,6 +80,6 @@ A failure in prepare or copy, a specific error, or an open request older than th
 ## Receipts
 
 - `backend/src/services/import-release.ts`, `backend/src/services/approval-dispatch.ts` (`claimAndDispatchApproval`), `backend/src/services/identifier-screen.ts` (`approvalContentGate`), `backend/src/services/import-recovery.ts` (`isAwaitingPublication`), `backend/src/routes/callbacks/import-state.ts`, `backend/src/db/migrations/0177_import_jobs_data_verified.sql`, `src/lib/import-publication.ts`, `src/lib/import-openneuro.ts` (`reportDataVerified`).
-- Tests: `backend/test/import-release.test.ts`, `backend/test/import-release-migration.test.ts`, `backend/test/import-state-data-verified.test.ts` (with the frozen `dev` validator), `backend/test/import-recovery-decision.test.ts`, `test/import-finalize-screen.test.ts`.
+- Tests: `backend/test/import-attempt-stamp.test.ts`, `backend/test/repull-not-gated-by-data-check.test.ts`, `test/import-finalize-release.test.ts`, `backend/test/import-release.test.ts`, `backend/test/import-release-migration.test.ts`, `backend/test/import-state-data-verified.test.ts` (with the frozen `dev` validator), `backend/test/import-recovery-decision.test.ts`, `test/import-finalize-screen.test.ts`.
 - The held-import release of 2026-12-03 and the five finalize runs (42178026896, 43438681875, 44227305713, 44448335933, 45536907391 on `nemarDatasets/.github`).
 - ADR 0080 (the approve-dispatch path), ADR 0086 (the screen's gate), ADR 0089 (superseded in part), ADR 0105 (the dispatch token and attribution), ADR 0051 (`last_error`), ADR 0053 (a held publication is not a failed import).

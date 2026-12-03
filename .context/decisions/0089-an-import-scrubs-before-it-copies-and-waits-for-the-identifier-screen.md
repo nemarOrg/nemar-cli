@@ -1,6 +1,7 @@
 # ADR 0089: An import scrubs before it copies, never copies what it replaced, and waits for the identifier screen before it approves
 
-**Status:** accepted; superseded in part by ADR 0152 (finalize's wait)
+**Status:** accepted
+**Superseded in part by:** ADR 0152 (finalize's wait)
 **Date:** 2026-10-06
 **Owner:** Seyed Yahya Shirazi
 
