@@ -96,6 +96,19 @@ const failingBinding = {
   },
 } as AnalyticsEngineDataset;
 
+/** A thrown value (not an `Error`, so Hono rethrows it) whose `name` getter throws. */
+function throwingName(): object {
+  return new Proxy(
+    {},
+    {
+      get(_target, key) {
+        if (key === "name") throw new Error("the name getter threw");
+        return undefined;
+      },
+    },
+  );
+}
+
 /**
  * A loopback front for the S3 stand-in that answers ListObjectsV2 (`GET /?list-type=2`) from `listed`
  * (full object keys and sizes) and passes every other request through to the stand-in unchanged.
@@ -661,6 +674,9 @@ describe("recordHandlerFailures", () => {
     await expect(handlers.scheduled({} as ScheduledEvent, noEnv, ctx)).rejects.toBe(original);
     await expect(handlers.scheduled({} as ScheduledEvent, env(), ctx)).rejects.toBe(original);
     expect(rec.points.map((p) => p.blobs?.[2])).toEqual([""]);
+    // A failing Analytics Engine write does not replace the handler's error either.
+    const failing = env({ ANALYTICS_ERRORS: failingBinding });
+    await expect(handlers.queue(batch, failing, ctx)).rejects.toBe(original);
   });
 
   test("handlers that succeed write nothing, and fetch passes through untouched", async () => {
@@ -834,6 +850,30 @@ describe("the pure helpers", () => {
     expect(exceptionReason({ name: "1Leading" })).toBe("exception:Error");
     expect(exceptionReason({ name: `A${"b".repeat(39)}` })).toBe(`exception:A${"b".repeat(39)}`);
     expect(exceptionReason({ name: `A${"b".repeat(40)}` })).toBe("exception:Error");
+    expect(exceptionReason(throwingName())).toBe("exception:Error");
+  });
+
+  test("a thrown value whose `name` getter throws is rethrown itself, through the middleware and the handler wrapper", async () => {
+    const thrown = throwingName();
+    const a = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+    a.use("*", recordServerErrors);
+    a.get("/x", () => {
+      throw thrown;
+    });
+    await expect(a.fetch(platformRequest("https://api.nemar.org/x"), env(), ctx)).rejects.toBe(
+      thrown,
+    );
+    const handlers = recordHandlerFailures({
+      fetch: () => new Response(null),
+      queue: async () => {
+        throw thrown;
+      },
+      email: async () => {},
+      scheduled: async () => {},
+    });
+    const batch = { queue: "q", messages: [] } as unknown as MessageBatch<unknown>;
+    await expect(handlers.queue(batch, env(), ctx)).rejects.toBe(thrown);
+    expect(rec.points.map((p) => p.blobs?.[6])).toEqual(["exception:Error", "exception:Error"]);
   });
 
   test("datasetIdOfPath reads the data host's first segment and the api host's data and datasets routes", () => {
