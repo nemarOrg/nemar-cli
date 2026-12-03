@@ -86,6 +86,67 @@ describe("onboard-openneuro workflow", () => {
  * is run up to the line that would start the import, against the real CLI of this checkout, so it
  * agrees with whatever that CLI's help says.
  */
+describe("onboard-openneuro runs datasets in parallel, never one dataset twice (ADR 0154)", () => {
+  const doc = parse(
+    readFileSync(
+      join(import.meta.dir, "..", ".github/dataset-workflows/onboard-openneuro.yml"),
+      "utf-8",
+    ),
+  ) as {
+    concurrency: { group: string; "cancel-in-progress": boolean };
+    jobs: Record<string, { steps: { id?: string; env?: Record<string, string> }[] }>;
+  };
+
+  /**
+   * Evaluate the group the way Actions does for the one form it uses: literal text around one
+   * `${{ a || b }}` of property paths, where `||` yields the first truthy operand and a missing
+   * property is null. Anything else in the expression fails the test rather than being guessed at.
+   */
+  function groupFor(context: Record<string, unknown>): string {
+    const m = /^([^$]*)\$\{\{\s*(.+?)\s*\}\}$/.exec(doc.concurrency.group);
+    if (!m) throw new Error(`unexpected group shape: ${doc.concurrency.group}`);
+    const value = (m[2] as string)
+      .split("||")
+      .map((path) => path.trim())
+      .map((path) => {
+        if (!/^[a-z_]+(\.[a-z_]+)*$/.test(path)) throw new Error(`unexpected operand: ${path}`);
+        return path
+          .split(".")
+          .reduce<unknown>(
+            (at, key) =>
+              at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : null,
+            context,
+          );
+      })
+      .find((v) => Boolean(v));
+    return `${m[1]}${value ?? ""}`;
+  }
+  const automatic = (ids: string) => ({
+    github: { ref: "refs/heads/main", event: { client_payload: { openneuro_ids: ids } } },
+    inputs: {},
+  });
+  const manual = (ids: string) => ({
+    github: { ref: "refs/heads/main", event: { inputs: { openneuro_ids: ids } } },
+    inputs: { openneuro_ids: ids },
+  });
+
+  test("the group is the id list, for a repository_dispatch and a workflow_dispatch alike", () => {
+    expect(groupFor(automatic("ds000001"))).toBe("onboard-openneuro-ds000001");
+    expect(groupFor(manual("ds000001,ds000002"))).toBe("onboard-openneuro-ds000001,ds000002");
+    // The same dataset by either trigger is one group: the second run waits for the first.
+    expect(groupFor(automatic("ds000001"))).toBe(groupFor(manual("ds000001")));
+    // Two datasets are two groups: they run at once, and neither cancels the other's pending run.
+    expect(groupFor(automatic("ds000001"))).not.toBe(groupFor(automatic("ds000002")));
+    expect(doc.concurrency.group).not.toContain("github.ref");
+    expect(doc.concurrency["cancel-in-progress"]).toBe(false);
+  });
+
+  test("the group reads the ids from where parse-ids reads them", () => {
+    const parseEnv = doc.jobs["parse-ids"]?.steps.find((step) => step.id === "parse")?.env;
+    expect(doc.concurrency.group).toBe(`onboard-openneuro-${parseEnv?.INPUT_IDS}`);
+  });
+});
+
 describe("onboard-openneuro pins the upstream tag", () => {
   type Step = { name?: string; id?: string; run?: string; env?: Record<string, string> };
   const raw = readFileSync(
