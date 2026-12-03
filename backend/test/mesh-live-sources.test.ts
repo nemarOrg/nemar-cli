@@ -11,7 +11,13 @@
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
-import { lookupNlm, lookupOls } from "../src/services/mesh/live-sources";
+import {
+  MESH_NLM_DEFAULT_BASE,
+  MESH_OLS_DEFAULT_BASE,
+  lookupNlm,
+  lookupOls,
+  resolveMeshBase,
+} from "../src/services/mesh/live-sources";
 
 const NLM_EEG_DESCRIPTOR = [
   { resource: "http://id.nlm.nih.gov/mesh/D004569", label: "Electroencephalography" },
@@ -262,5 +268,20 @@ describe("lookupOls", () => {
       reason: "HTTP 503",
       outage: true,
     });
+  });
+});
+
+describe("resolveMeshBase", () => {
+  test("an empty or blank binding falls back to the default, like an unset one", () => {
+    for (const configured of [undefined, "", "  ", "/"]) {
+      expect(resolveMeshBase(configured, MESH_NLM_DEFAULT_BASE)).toBe(MESH_NLM_DEFAULT_BASE);
+      expect(resolveMeshBase(configured, MESH_OLS_DEFAULT_BASE)).toBe(MESH_OLS_DEFAULT_BASE);
+    }
+  });
+
+  test("a configured base is used without its trailing slashes", () => {
+    expect(resolveMeshBase("http://127.0.0.1:9/", MESH_NLM_DEFAULT_BASE)).toBe(
+      "http://127.0.0.1:9",
+    );
   });
 });

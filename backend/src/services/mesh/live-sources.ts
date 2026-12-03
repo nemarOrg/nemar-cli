@@ -27,8 +27,14 @@ const MESH_DESCRIPTOR_IRI = /^http:\/\/id\.nlm\.nih\.gov\/mesh\/D\d+$/;
 
 type Unavailable = Extract<MeshLiveResult, { status: "unavailable" }>;
 
-function trimBase(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "");
+/**
+ * The base URL to call: the configured one without trailing slashes, or the default when it is
+ * unset or empty. An empty binding is treated as unset because `MESH_NLM_BASE_URL = ""` would
+ * otherwise send every lookup to a relative path, which fails as an outage on every run.
+ */
+export function resolveMeshBase(configured: string | undefined, fallback: string): string {
+  const trimmed = (configured ?? "").trim().replace(/\/+$/, "");
+  return trimmed === "" ? fallback : trimmed;
 }
 
 /**
@@ -101,7 +107,7 @@ async function queryNlm(
  * not be answered is returned as is.
  */
 export async function lookupNlm(term: string, opts: MeshLiveOptions = {}): Promise<MeshLiveResult> {
-  const base = trimBase(opts.baseUrl ?? MESH_NLM_DEFAULT_BASE);
+  const base = resolveMeshBase(opts.baseUrl, MESH_NLM_DEFAULT_BASE);
   const timeoutMs = opts.timeoutMs ?? MESH_LOOKUP_TIMEOUT_MS;
   const exact = await queryNlm(term, "exact", base, timeoutMs);
   if (exact.status !== "not_found") return exact;
@@ -114,7 +120,7 @@ export async function lookupNlm(term: string, opts: MeshLiveOptions = {}): Promi
  * supplementary concept) is skipped.
  */
 export async function lookupOls(term: string, opts: MeshLiveOptions = {}): Promise<MeshLiveResult> {
-  const base = trimBase(opts.baseUrl ?? MESH_OLS_DEFAULT_BASE);
+  const base = resolveMeshBase(opts.baseUrl, MESH_OLS_DEFAULT_BASE);
   const timeoutMs = opts.timeoutMs ?? MESH_LOOKUP_TIMEOUT_MS;
   const url = `${base}/api/search?q=${encodeURIComponent(term)}&ontology=mesh&exact=true&rows=10&fieldList=iri,label,is_obsolete`;
   const got = await fetchJson(url, timeoutMs);
