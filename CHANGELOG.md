@@ -23,24 +23,36 @@ Migrations 0171 to 0176 apply with the release: the deploy workflow applies all 
 0174 (`idx_audit_resource`) and 0176 (`compute_jobs_orphan`, a partial index) are indexes only and change no row.
 `bun run migrations:d1-check` replays every migration on local D1 and matches bun:sqlite (284 objects, 79 tables).
 The new Analytics Engine binding `ANALYTICS_ERRORS` (`nemar_api_errors`, staging `nemar_api_errors_dev`) is declared in `backend/wrangler-sccn.toml`, and its dataset appears on the first write; no manual step.
-Production Workers Logs stay sampled at the 20% the owner set in the dashboard on 2026-12-02: the file now carries `head_sampling_rate = 0.2`, so the deploy no longer resets it to 100% (staging keeps 1).
+The dataset holds private dataset ids and paths, so it is for administrators only; nemar-observability does not read it yet.
+Production Workers Logs stay sampled at 0.2, matching the 20% the owner set in the dashboard on 2026-12-02: the file now carries `head_sampling_rate = 0.2`, so the deploy no longer resets it to 100% (staging keeps 1).
+With sampling, and with the per-request logger and the `[data] reject:` lines gone (#2640), a missing log line no longer means there was no request.
+Sending signed S3 requests past Cloudflare's cache (#2678) is an unconfirmed fix for the 503s on `.gz` and `.jpg` files (#2656).
+Verify it with `nemar_api_errors` points whose `blob7` is `annex-head-403` and with the `head-cache=` and `get=` fields of the `[data] annex delivery unavailable` line; that diagnostic (#2682) adds at most 10 signed GETs per minute per isolate.
+For manifests of at least 256 KiB, a file answer from the per-path cache carries `Server-Timing` `desc="answer"` (#2684); ADR 0150 stays proposed, and no path index is built.
+The rate limiter sends a forwarded non-public address to `site-unattributed` (#2662).
+Compute access now needs an ORCID sign-in (`orcid_signed_in`, #2685), and the production website shows generic text for that gap until its own release adds the row (website `staging` has it from nemarOrg/website#637; `main` does not yet).
+`GET /users/me` gains `city`, `country` and `upload_access_requested_at` (#2626), and `POST /admin/notices` bounds `expires_at` to the years 2000 to 2100 (#2610).
 After the release, register the production GPU runners `prod_a_gpu` and `prod_b_gpu` again at 6 cores (#2587; the production runbook, step 5); until then their 10-core registrations still claim the 6-core `nemar-ica` job.
-Two new workflows run only from `main`, so from this release on: `passwordless-auth.yml` runs the passwordless suite after each dev deploy, and `mirror-fork-pr.yml` needs a `fork-mirror` environment limited to `main` holding the secret `MIRROR_PR_TOKEN`, which the repository does not have yet (ADR 0149).
+Two new workflows run only from `main`, so from this release on.
+`passwordless-auth.yml` runs the passwordless suite after a dev deploy whose push touched the email paths.
+`mirror-fork-pr.yml` needs a `fork-mirror` environment, limited to `main`, holding the secret `MIRROR_PR_TOKEN`: a token scoped to nemarOrg/nemar-cli with contents, pull requests and workflows write (ADR 0149); the repository does not have that environment yet.
 Expect more background work in production: the derivative store's storing pass runs on the 30-minute tick (see Added), owner and administrator dataset pull requests are reviewed (see Changed), and the next administrator enrichment batch makes model calls and enrichment commits for datasets whose only README is `README.rst` or `README.txt`.
 An administrator updates the CLI before a bulk reindex: a CLI from before this release is refused 409 once more than 5 datasets match (#2670).
 
 ### Added
 
-- **Every 5xx and every failed queue, email or scheduled handler is recorded unsampled in Analytics Engine (#2668; part of #2633).**
+- **Every 5xx and every queue, email or scheduled handler that throws is recorded unsampled in Analytics Engine (#2668; part of #2633).**
   With logs sampled at 20%, most failures would leave no log line, so the Worker writes one `nemar_api_errors` point per response at or above 500 on every host (api, data, zarr, mcp) and per throw from a `queue`, `email` or `scheduled` handler, which is then rethrown.
   A point carries the host kind, method, redacted path (no query string), `cf-ray`, colo, dataset id, status and a closed reason (`annex-head-403`, `annex-missing`, `maintenance`, `exception:<name>`, `unclassified` and a few more), never an address, other header or body; it holds private dataset ids and paths, so a public reader may show only aggregate counts.
   Per isolate and minute it writes at most 120 points for responses, 5 for maintenance refusals and 20 for each handler kind; past a cap the next point carries the suppressed count in `double2`, so a reader sums `_sample_interval * (1 + double2)`.
   No response changes; the internal reason header is removed before the answer leaves.
+  Not recorded: a `waitUntil` job with its own catch, a queue message retried or acknowledged without a throw (#2672 tracks those), a stream that fails after its status was sent, and an invocation killed for CPU or memory.
   nemar-observability does not read the dataset yet.
 - **A file request on a large manifest is answered from a per-path answer cache (#2684; ADR 0150, proposed in #2664; part of #2633).**
   For a version manifest of at least 256 KiB, once the edge copy's ETag is vouched for and the per-isolate memo misses, the data route looks up the answer for the normalized path in the Workers Cache API, keyed by dataset, version tag, ETag and path, before it scans the manifest.
   Only a `file` answer a scan produced is stored (7 days, in `waitUntil`); a miss, an unreadable entry or a failed lookup scans as before, the layer never answers 404, and `Server-Timing` reads `desc="answer"` on a hit.
-  ADR 0150 (proposed) also decides an ETag-keyed path index in front of this cache, which is not built yet; its bench measured 73.9% of sampled data-file requests repeating a path within 60 seconds.
+  The cache was kept because a 297-second production `wrangler tail` sample (the S4 findings on #2636) had 73.9% of data-file requests repeating a path within 60 seconds.
+  ADR 0150 (proposed) also decides an ETag-keyed path index in front of this cache, which is not built: the index is built only if the 2026-12-02 production CPU reading passes the ADR's gate.
 - **When S3 refuses the signed annex HEAD, the data route's log line says why (#2682, refs #2656; part of #2633).**
   The `[data] annex delivery unavailable` line gains S3's error code and request ids from one diagnostic ranged GET of the same key (at most 10 per isolate per minute, under a 2-second deadline), so the next occurrence of #2656 shows whether it is `AccessDenied`, `SignatureDoesNotMatch` or `RequestTimeTooSkewed`; the response does not change.
 - **The derivative store stores a large product in hours, stores a failed or expired canary key again, and promotes a child's parents (#2590; ADR 0148 decisions 9 to 11; migration 0171).**
@@ -58,8 +70,9 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
 - **The compute job view gains a log tail, download names on result links, and when results expire (#2676, fixes #2094, #2095, #2096).**
   `GET /compute/jobs/:id/logs?tail_bytes=N` serves the end of a stored log (new headers `X-Nemar-Log-Window` and `X-Nemar-Log-Copy-Cut`), and `nemar compute logs <job> --tail <n>` prints its last n lines.
   Every result link carries a `Content-Disposition` with the output's file name, and a finished job with verified results gains `results_expires_at`.
-- **`GET /compute/me/usage` groups by `pool` (#2683, fixes #2078; ADR 0118 amendment of 2026-12-02).**
+- **`GET /compute/me/usage` groups by `pool`, and the orphaned-job reads use an index (#2683, fixes #2078, #2131; ADR 0118 amendment of 2026-12-02; migration 0176).**
   The pool is the one the ledger entry names, so an administrator's correction keeps its pool.
+  Migration 0176 adds the partial index `compute_jobs_orphan`, so the tenant guard's orphan count and the orphan sweep no longer scan `compute_jobs`; neither result changes.
 - **`GET /users/me` returns `city`, `country` and `upload_access_requested_at` (#2626, fixes #1303).**
   They are the values `GET /auth/me` already carried, optional in the contract so an older backend still parses.
 - **`GET /datasets/search?correct=0` searches the words as typed (#2608, refs #2132).**
@@ -106,7 +119,9 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
   The label is stripped of color codes and passed through the secret scrubber, which now also covers NEMAR keys, `sk` and `gh*` tokens, and the account name in home paths.
 - **MCP's `describe_dataset` states the enforced index limit, not a measured size (#2671, fixes #1662).**
   Tools that read `index.json` refuse one over 24 MiB with `too_large`; no cap changes.
-- **Continuous integration: fork pull requests reach the live tiers through a maintainer mirror, and the passwordless suite runs after each dev deploy (#2631, #2629, #2647, fixes #2142, #1427, #1318, #2632; ADR 0149).**
+- **The Worker entry exports only its default handler, with no behavior change (#2613, fixes #1324).**
+  Queue dispatch (`services/queue-dispatch.ts`), the sandbox-cleanup SQL and `DEV_CRON_ALLOWLIST` (`services/cron-safety.ts`) and the route table (`services/worker-route-table.ts`) move out of `backend/src/index.ts`, so `wrangler dev --local` no longer rejects the extra exports as entrypoints.
+- **Continuous integration: fork pull requests reach the live tiers through a maintainer mirror, and the passwordless suite runs after a dev deploy that touched the email paths (#2631, #2629, #2647, fixes #2142, #1427, #1318, #2632; ADR 0149).**
   On a fork pull request the jobs that need secrets print a notice and succeed; `mirror-fork-pr.yml` (dispatched by hand) copies a reviewed fork head to `contrib/pr-N-SHA12` and opens "Mirror of #N", the step #2630 and #2645 were made by hand.
   `passwordless-auth.yml` runs the live passwordless suite on dev after a successful deploy whose push touched the email paths, with fresh addresses for the profile tests; it no longer runs on release pull requests.
   The install-git-annex action installs a cached package only after its SHA256 matches apt's signed package lists.
@@ -123,12 +138,12 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
   A push refused because NEMAR's post-validation commit moved `main` is integrated with `git annex merge` and retried (at most 3 times, never forced); a conflict stops with the conflicting paths and a clean tree, and `upload` integrates before validation, so the validated tree is the pushed tree.
   `dataset push` copies data before the git push under a renewed lease and pushes no git if the copy fails; if `main` is pushed but the git-annex branch is refused, it exits 1 and says to run it again.
   A re-run after a successful upload with an unchanged file list no longer tracks every data file again.
-- **One transient error while renewing upload credentials no longer ends an upload (#2645, from the fork pull request #2231).**
-  `nemar dataset upload` and `dataset push` retry the renewal up to 8 times, 5 seconds doubling to 60 (about 4 minutes); 401, 403 and 404 stay final.
+- **One transient error while renewing upload credentials no longer ends an upload (#2645, from the fork pull request #2231; fixes #2230).**
+  `nemar dataset upload` and `dataset push` try the renewal up to 8 times (7 retries), waiting 5 seconds doubling to 60 (about 4 minutes in all); 401, 403 and 404 stay final.
 - **Dataset names are trimmed, at every write and in the stored rows (#2612, fixes #1479; migration 0172).**
   A leading space sorted `on004256` ahead of every title in `GET /datasets?sort=name`; the upload, import and exemplar schemas and the enrichment writer trim the name (a whitespace-only name is refused as missing), and migration 0172 trims the stored rows.
 - **S3 keys containing `#` or `?` are refused (#2609, fixes #1530).**
-  `assertValidS3Key` refuses both, raw and URL-decoded, for presigned uploads (still `Invalid file path`, 400) and `fetchS3Object`; a QA object whose key holds one now answers 500 instead of a broken redirect.
+  `assertValidS3Key` refuses both, raw and URL-decoded, for presigned uploads (still `Invalid file path`, 400) and `fetchS3Object`; a QA object whose key holds one now answers 404 ("QA path not found") instead of a broken redirect.
 - **The Zarr data route answers 400, not 500, to a stray `%` in the path (#2602, fixes #2150).**
 - **`POST /admin/notices` refuses an `expires_at` outside the years 2000 to 2100 (#2610, fixes #1561).**
   Such a value answered 500 (year 9999 after the offset) or was accepted.
@@ -149,7 +164,17 @@ An administrator updates the CLI before a bulk reindex: a CLI from before this r
   `locationLogs` reads a key's log under git-annex's escaped keyFile name, so a URL key is no longer read as having no log; the dataset pull-request review's hiding tripwire catches an unclosed image opener and a minor edit that opens a code fence; the validation comparison script carries the central workflow's annex classification line for line, held by a vendored copy and a drift test; the five ADR 0085 converter flags are one exported list.
 - **The MCP `search_datasets` rejection says "enum facets take a declared token" (#2648, fixes #1473).**
   A version facet never rejects; the rest of the pull request is tests of every filter over MCP.
-- **Tests, tooling and documentation only:** ORCID tests against orcid-mock 1.1.0 (#2585), a connection-reset retry in the live-tier helper (#2596), temporary directories removed (#2597), the unit tier kept off the network (#2598, and #2627, which also lets `loadVersionJson` honor `S3_ENDPOINT_URL`), two 10-second timeouts (#2599), route-level tests of the upload gate, credential routes and webhook secret (#2615), the annex key parser pinned against the central generator (#2657), the re-pull test headers' mutation claims audited (#2665), dirty rows seeded in the D1 migration check (#2611), dead exports removed (#2659), non-handler exports moved out of the Worker entry so `wrangler dev --local` starts (#2613), and `.rules/git.md` branching from `origin/dev` (#2604).
+- **Tests, tooling and documentation only:** ORCID tests against orcid-mock 1.1.0 (#2585),
+  a connection-reset retry in the live-tier helper (#2596),
+  temporary directories removed (#2597),
+  the unit tier kept off the network (#2598, and #2627, which also lets `loadVersionJson` honor `S3_ENDPOINT_URL`),
+  two 10-second timeouts (#2599),
+  route-level tests of the upload gate, credential routes and webhook secret (#2615),
+  the annex key parser pinned against the central generator (#2657),
+  the re-pull test headers' mutation claims audited (#2665),
+  dirty rows seeded in the D1 migration check (#2611),
+  dead exports removed (#2659),
+  and `.rules/git.md` branching from `origin/dev` (#2604).
 
 ## 0.10.67 - 2026-12-01
 
