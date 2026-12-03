@@ -150,3 +150,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T19:14-08:00 | Website #638 now also adopts F4's pool usage group (website drift test caught it after #2683 merged). Lesson: a nemar-cli contract change needs its website mirror in the same release; F3's /compute/open will too. |
 | 2026-12-02T19:20-08:00 | Merged website #638 into staging (8c819acc): fixture provenance, neuroschema 0.6.2 views pin, pool usage group. Website staging CI should be green against nemar-cli dev. |
 | 2026-12-02T19:51-08:00 | Merged #2689 (F3, b6a0e039; closes #2080 #2090). E11 run cancelled; rerun. |
+| 2026-12-02T20:22-08:00 | Merged #2686 (E11, 67408e1a); #2675 commented, open for E12. |
