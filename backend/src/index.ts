@@ -109,6 +109,7 @@ import {
 import { isGenericImportError, lastErrorAssignmentSql } from "./services/import-error";
 import { importIssueSweepLogLines, runImportIssueSweepCron } from "./services/import-issue-sweep";
 import { runImportRecovery } from "./services/import-recovery";
+import { sweepHeldImports } from "./services/import-release";
 import { sweepImportRetries } from "./services/import-retry";
 import { shouldRunWeeklySummary, weeklyHeadline } from "./services/import-weekly-summary";
 import {
@@ -1002,6 +1003,28 @@ export default recordHandlerFailures({
             .catch((err) =>
               console.error(
                 "[identifier-screen-sweep] sweep failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+        // ADR 0152: held OpenNeuro mirror imports. Re-checks a mirror request blocked while BIDS
+        // validation was pending, publishes held imports whose gates are now clear through the
+        // approve-dispatch path, and re-dispatches a server run whose lease lapsed on an error.
+        // PRODUCTION-ONLY and absent from DEV_CRON_ALLOWLIST: it dispatches approvals against the
+        // shared nemarDatasets org, whose dev id pattern accepts `on` ids. The sweep also refuses
+        // outside production on its own.
+        ctx.waitUntil(
+          sweepHeldImports(env)
+            .then((r) => {
+              const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} ciFailed=${r.ci.failed} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
+              if (r.errors + r.ci.errors > 0) console.error(line);
+              else if (r.released + r.redispatched + r.ci.unblocked + r.ci.failed > 0) {
+                console.log(line);
+              }
+            })
+            .catch((err) =>
+              console.error(
+                "[import-release-sweep] sweep failed:",
                 err instanceof Error ? (err.stack ?? err.message) : err,
               ),
             ),
