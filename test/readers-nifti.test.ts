@@ -27,6 +27,7 @@ import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-sca
 import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
 import {
   NIFTI_MAX_HEADER_BYTES,
+  NIFTI_MAX_TEXT_EXTENSION_BYTES,
   NIFTI_READER,
   type NiftiHeader,
   dicomElements,
@@ -69,6 +70,11 @@ const kinds = (findings: Finding[]) =>
   findings.map((f) => `${f.kind}/${f.severity}/${f.field}`).sort();
 
 /** The parts of a parse the oracle prints. */
+const hex4 = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
+const dicomTags = (h: NiftiHeader) =>
+  h.texts
+    .filter((t) => t.code === 2)
+    .map((t) => dicomElements(t.data).elements.map((e) => `${hex4(e.group)},${hex4(e.element)}`));
 const oracleShape = (h: NiftiHeader) => ({
   endian: h.endian,
   extensions: h.extensions,
@@ -76,7 +82,24 @@ const oracleShape = (h: NiftiHeader) => ({
   format: h.format,
   vox_offset: h.voxOffset,
   ...(h.gzip ? { gzip: h.gzip } : {}),
+  // pydicom's tags of each DICOM extension, file meta and nested elements included.
+  ...(dicomTags(h).length > 0 ? { dicom: dicomTags(h) } : {}),
 });
+
+/** A NIfTI-1 file from dicom-edited.nii's header with one extension of `code` and `data`. */
+function withExtension(code: number, data: Uint8Array): Uint8Array {
+  const base = load("dicom-edited.nii");
+  const esize = 8 + Math.ceil(data.length / 16) * 16;
+  const out = new Uint8Array(352 + esize + 8);
+  out.set(base.subarray(0, 348));
+  const dv = new DataView(out.buffer);
+  dv.setFloat32(108, 352 + esize, true);
+  out[348] = 1;
+  dv.setInt32(352, esize, true);
+  dv.setInt32(356, code, true);
+  out.set(data, 360);
+  return out;
+}
 
 /** A copy of a file with some bytes set. */
 function patched(bytes: Uint8Array, at: number, values: ArrayLike<number>): Uint8Array {
@@ -96,6 +119,7 @@ describe("registration", () => {
     for (const k of [
       "nifti-freetext",
       "nifti-dicom-patient-name",
+      "nifti-dicom-patient-contact",
       "nifti-dicom-birthdate",
       "nifti-dicom-patient-id",
       "nifti-dicom-date",
@@ -106,6 +130,7 @@ describe("registration", () => {
     }
     expect(DIRECT_KINDS.has("nifti-dicom-patient-name")).toBe(true);
     expect(DIRECT_KINDS.has("nifti-dicom-birthdate")).toBe(true);
+    expect(DIRECT_KINDS.has("nifti-dicom-patient-contact")).toBe(true);
     expect(DIRECT_KINDS.has("nifti-dicom-patient-id")).toBe(false);
     expect(DATE_KINDS.has("nifti-dicom-date")).toBe(true);
     expect(READER_LABEL.nifti).toContain("faces unchecked");
@@ -116,7 +141,7 @@ describe("the oracle", () => {
   const files = readdirSync(DIR).filter((f) => /\.nii(\.gz)?$/.test(f));
 
   test("every fixture has its oracle output", () => {
-    expect(files.length).toBe(9);
+    expect(files.length).toBe(14);
     for (const f of files) expect(readdirSync(DIR)).toContain(`${f}.oracle.json`);
   });
 
@@ -166,7 +191,7 @@ describe("the DICOM extension", () => {
       expect(result.coverage, name).toBe("complete");
       expect(kinds(result.findings), name).toEqual([
         "nifti-dicom-birthdate/identifier/dicom.PatientBirthDate",
-        "nifti-dicom-date/review/dicom.date",
+        "nifti-dicom-date/review/dicom.AcquisitionDate",
         "nifti-dicom-patient-id/review/dicom.PatientID",
         "nifti-dicom-patient-name/identifier/dicom.PatientName",
       ]);
@@ -234,6 +259,61 @@ describe("the DICOM extension", () => {
     ]);
     // An element whose length runs past the data: incomplete.
     expect(dicomElements(data.subarray(0, 12)).complete).toBe(false);
+  });
+});
+
+describe("the DICOM extension, round 1", () => {
+  test("an implicit-VR sequence of defined length is walked into (OtherPatientIDsSequence)", async () => {
+    const { result } = await scan(load("dicom-sequence.nii"));
+    expect(result.coverage).toBe("complete");
+    // The PatientID sits inside the item; the PatientName beside it is a placeholder.
+    expect(kinds(result.findings)).toEqual(["nifti-dicom-patient-id/review/dicom.PatientID"]);
+  });
+
+  test("a big-endian dataset is read in the order its transfer syntax names, or by trying both", async () => {
+    for (const name of ["dicom-bigendian.nii", "dicom-bigendian-nometa.nii"]) {
+      const { result } = await scan(load(name));
+      expect(result.coverage, name).toBe("complete");
+      // StudyDate is written in the ACR-NEMA form, 2019.03.12.
+      expect(kinds(result.findings), name).toEqual([
+        "local-user-path/review/dicom.ImageComments",
+        "nifti-dicom-date/review/dicom.StudyDate",
+        "nifti-dicom-patient-contact/identifier/dicom.PatientAddress",
+        "nifti-dicom-patient-name/identifier/dicom.PatientName",
+      ]);
+    }
+  });
+
+  test("a Part 10 stream (preamble, DICM, file meta) is read; birth name and telephone fire", async () => {
+    const { result } = await scan(load("dicom-part10.nii"));
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual([
+      "nifti-dicom-patient-contact/identifier/dicom.PatientTelephoneNumbers",
+      "nifti-dicom-patient-name/identifier/dicom.PatientBirthName",
+    ]);
+  });
+
+  test("a deflated transfer syntax is partial (unsupported-filter), its dataset unread", async () => {
+    const le = (n: number, bytes: number) =>
+      Array.from({ length: bytes }, (_, i) => (n >> (8 * i)) & 0xff);
+    const uid = "1.2.840.10008.1.2.1.99";
+    const meta = [...le(2, 2), ...le(0x10, 2), 0x55, 0x49, ...le(uid.length + 1, 2)];
+    const data = new Uint8Array([...meta, ...[...uid].map((c) => c.charCodeAt(0)), 0, 1, 2, 3]);
+    expect((await scan(withExtension(2, data))).result).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "unsupported-filter",
+    });
+  });
+
+  test("the walk is linear: 1 MiB of NULs with one trailing byte takes well under a second", async () => {
+    const data = new Uint8Array(NIFTI_MAX_HEADER_BYTES - 1024);
+    data[data.length - 1] = 1;
+    const started = performance.now();
+    const walk = dicomElements(data);
+    expect(performance.now() - started).toBeLessThan(1000);
+    // 131,000 empty elements pass the walk's element bound: it stops, incomplete.
+    expect(walk.complete).toBe(false);
   });
 });
 
@@ -314,22 +394,11 @@ describe("bounds and partial reads", () => {
     expect(cached.tally.bytes).toBeLessThan(bytes.length);
   });
 
-  test("extensions running past the 1 MiB cap are partial (limit); the same within it are complete", async () => {
-    // A copy of dicom-edited.nii whose comment extension and vox_offset reach past the cap.
-    const base = load("dicom-edited.nii");
-    const build = (extBytes: number) => {
-      const out = new Uint8Array(352 + extBytes + 8);
-      out.set(base.subarray(0, 348));
-      const dv = new DataView(out.buffer);
-      dv.setFloat32(108, 352 + extBytes, true);
-      out[348] = 1;
-      dv.setInt32(352, extBytes, true);
-      dv.setInt32(356, 6, true);
-      return out;
-    };
-    const within = await scan(build(4096));
+  test("a non-text extension past 1 MiB is partial (limit); the same within it is complete", async () => {
+    // CIFTI (32) is skipped unread, so the region it may reach stays 1 MiB.
+    const within = await scan(withExtension(32, new Uint8Array(4096)));
     expect(within.result.coverage).toBe("complete");
-    const past = build(NIFTI_MAX_HEADER_BYTES + 16);
+    const past = withExtension(32, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
     const { src, ends } = logged(past);
     const result = await NIFTI_READER.scan(src, PATH, NIFTI_READER.limits);
     expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
@@ -337,11 +406,34 @@ describe("bounds and partial reads", () => {
     // The twin whose one extension claims to run 16 bytes past vox_offset: its head says so before
     // the cap is reached, so it is corrupt, not a limit.
     const overrun = past.slice();
-    new DataView(overrun.buffer).setInt32(352, NIFTI_MAX_HEADER_BYTES + 32, true);
+    const esize = new DataView(past.buffer).getInt32(352, true);
+    new DataView(overrun.buffer).setInt32(352, esize + 16, true);
     expect((await scan(overrun)).result).toMatchObject({
       coverage: "partial",
       incomplete: "corrupt",
     });
+  });
+
+  test("a 7.5 MB comment extension (a PAR header, as in ds003688) is read to its end; past 16 MiB it is a limit", async () => {
+    // Lead ruling on #2727: a text extension is read to its end, up to 16 MiB from the file start.
+    const text = new Uint8Array(7_565_000).fill(0x2e);
+    const mail = new TextEncoder().encode(" q.marlow@example.org ");
+    text.set(mail, text.length - 64);
+    const par = withExtension(6, text);
+    const { src, ends } = logged(par);
+    const read = await NIFTI_READER.scan(src, PATH, NIFTI_READER.limits);
+    expect(read.coverage).toBe("complete");
+    expect(kinds(read.findings)).toEqual(["nifti-freetext/review/nifti.ext.comment"]);
+    expect(Math.max(...ends)).toBeLessThanOrEqual(new DataView(par.buffer).getFloat32(108, true));
+    // The same through the page cache and the reader's own limits, gzipped.
+    const gz = new Uint8Array(
+      await new Response(
+        new Blob([par]).stream().pipeThrough(new CompressionStream("gzip")),
+      ).arrayBuffer(),
+    );
+    expect((await scan(gz)).result.findings.length).toBe(1);
+    const huge = withExtension(6, new Uint8Array(NIFTI_MAX_TEXT_EXTENSION_BYTES));
+    expect((await scan(huge)).result).toMatchObject({ coverage: "partial", incomplete: "limit" });
   });
 
   test("a DICOM element running past its extension is corrupt, and what came before it still fires", async () => {
@@ -355,7 +447,7 @@ describe("bounds and partial reads", () => {
     expect(result.coverage).toBe("partial");
     expect(result.incomplete).toBe("corrupt");
     expect(kinds(result.findings)).toEqual([
-      "nifti-dicom-date/review/dicom.date",
+      "nifti-dicom-date/review/dicom.AcquisitionDate",
       "nifti-dicom-patient-id/review/dicom.PatientID",
       "nifti-dicom-patient-name/identifier/dicom.PatientName",
     ]);
@@ -427,6 +519,46 @@ describe("bounds and partial reads", () => {
     expect((await scan(load("example4d.nii.gz"), { limits })).result).toMatchObject({
       coverage: "partial",
       incomplete: "limit",
+    });
+  });
+});
+
+describe("headers and gzip, round 1", () => {
+  test("NIfTI-2 big-endian is read; a 540-byte header without NIfTI-2's magic is unsupported-version", async () => {
+    const bytes = load("nifti2-bigendian.nii");
+    const { result } = await scan(bytes);
+    expect(result).toEqual({ findings: [], coverage: "complete" });
+    const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
+    expect((await scan(nomagic)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "unsupported-version",
+    });
+  });
+
+  test("a non-finite vox_offset with the extension flag set is corrupt; with the flag clear it is complete", async () => {
+    const base = load("dicom-edited.nii");
+    const nan = patched(base, 108, new Uint8Array(new Float32Array([Number.NaN]).buffer));
+    expect((await scan(nan)).result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+    const clear = patched(nan, 348, [0]);
+    expect((await scan(clear)).result.coverage).toBe("complete");
+  });
+
+  test("a gzip FEXTRA field is stepped over; a gzip header cut short is corrupt", async () => {
+    // freetext-edited.nii.gz with a 6-byte FEXTRA field put before its FNAME.
+    const base = load("freetext-edited.nii.gz");
+    const extra = new Uint8Array(base.length + 8);
+    extra.set(base.subarray(0, 10));
+    extra[3] = (base[3] as number) | 0x04;
+    extra.set([6, 0, 0x41, 0x42, 2, 0, 0, 0], 10);
+    extra.set(base.subarray(10), 18);
+    expect(kinds((await scan(extra)).result.findings)).toEqual(
+      kinds((await scan(base)).result.findings),
+    );
+    // Cut inside its FNAME: no NUL ends it, and the file ends.
+    expect((await scan(base.subarray(0, 20))).result).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "corrupt",
     });
   });
 });

@@ -1,10 +1,10 @@
 # NIfTI fixtures (card R2)
 
 These files test the NIfTI reader (`shared/readers/nifti.ts`, `test/readers-nifti.test.ts`).
-Each has beside it what nibabel reads of its header and extensions, `<file>.oracle.json`, printed by:
+Each has beside it what nibabel reads of its header and extensions, and pydicom of its DICOM extensions, `<file>.oracle.json`, printed by:
 
 ```sh
-uv run --no-project --with 'nibabel==5.5.0' python -I scripts/dev/nifti-oracle.py test/fixtures/nifti/<file> > test/fixtures/nifti/<file>.oracle.json
+uv run --no-project --with 'nibabel==5.5.0' --with 'pydicom==3.0.1' python -I scripts/dev/nifti-oracle.py test/fixtures/nifti/<file> > test/fixtures/nifti/<file>.oracle.json
 ```
 
 CI does not run Python; the tests read the committed JSON.
@@ -25,9 +25,9 @@ The cut files are cut by the format's own rule: a NIfTI file's header and extens
 
 ## Edited copies
 
-Built with nibabel 5.5.0 and numpy from `anatomical-header.nii`'s header text fields: a new NIfTI-1 single file (`n+1`) with the extensions listed and a 2 x 2 x 2 `uint8` image of zeros, written by `Nifti1Image.to_file_map`.
-A DICOM extension's data is explicit-VR little-endian elements written by hand (tag, two-letter VR, 2-byte length, value padded to even length with a space).
-Every value written is made up (`Marlow^Quentin`, `/home/qmarlow/...`, `q.marlow@example.org`); no real person is named.
+Built with nibabel 5.5.0 and numpy (the round-1 files with pydicom 3.0.1 installed beside them) from `anatomical-header.nii`'s header text fields: a new NIfTI-1 single file (`n+1`) with the extensions listed and a 2 x 2 x 2 `uint8` image of zeros, written by `Nifti1Image.to_file_map`.
+A DICOM extension's data is elements written by hand: explicit VR (tag, two-letter VR, 2-byte length, or two reserved bytes and a 4-byte length for SQ, UN and OB), or implicit VR (tag, 4-byte length), little-endian unless the row says otherwise; each value padded to even length with a space, a UID with a NUL.
+Every value written is made up (`Marlow^Quentin`, `Quill^Ada`, `12 Elm Row, Avonmere`, `+1 555 0100 9999`, `/home/qmarlow/...`, `q.marlow@example.org`); no real person is named.
 
 | File | Bytes | Edit |
 |---|---|---|
@@ -35,6 +35,11 @@ Every value written is made up (`Marlow^Quentin`, `/home/qmarlow/...`, `q.marlow
 | `dicom-edited.nii` | 472 | One DICOM extension: AcquisitionDate `20190312`, OperatorsName `Okafor^Bea` (not scanned), PatientName `Marlow^Quentin`, PatientID `MRN4471902`, PatientBirthDate `19820417` |
 | `dicom-edited-be.nii` | 472 | `dicom-edited.nii` written with a big-endian header (`Nifti1Header(endianness=">")`); the extension heads are big-endian, the DICOM data stays little-endian |
 | `freetext-edited.nii.gz` | 197 | `descrip` `/home/qmarlow/scans/run1`; one comment extension (code 6) holding `contact q.marlow@example.org for the protocol`; gzipped by hand (RFC 1952: `FNAME` `/Users/qmarlow/Desktop/t1.nii`, `FCOMMENT` `sent by q.marlow@example.org`, MTIME 0) |
+| `dicom-sequence.nii` | 424 | One DICOM extension, implicit VR little endian: PatientName `Anonymous`, then OtherPatientIDsSequence (0010,1002) of defined length holding one item of defined length with PatientID `MRN5512` |
+| `dicom-bigendian.nii` | 504 | One DICOM extension: file meta (explicit VR little endian) with Transfer Syntax UID 1.2.840.10008.1.2.2, then an explicit VR big endian dataset: StudyDate `2019.03.12` (the ACR-NEMA form), PatientName `Marlow^Quentin`, PatientAddress `12 Elm Row, Avonmere`, ImageComments `copy to /home/qmarlow/out` |
+| `dicom-bigendian-nometa.nii` | 472 | The same big-endian dataset with no file meta, so no transfer syntax |
+| `dicom-part10.nii` | 584 | One DICOM extension holding a Part 10 stream: 128-byte zero preamble, `DICM`, file meta (group length and Transfer Syntax UID 1.2.840.10008.1.2.1), then PatientBirthName `Quill^Ada` and PatientTelephoneNumbers `+1 555 0100 9999` |
+| `nifti2-bigendian.nii` | 600 | A NIfTI-2 single file (`Nifti2Header(endianness=">")`) with one comment extension; text fields from `anatomical-header.nii` |
 
 SHA-256:
 
@@ -47,6 +52,11 @@ SHA-256:
 - `dicom-edited.nii`: `57803abf2ec4d05c1e9fe647dd13dfa28ce11803c84718ded9b4995ad96bf1c6`
 - `dicom-edited-be.nii`: `e390c3374540de6d7493ca28a8122d05cab3844db5e4e63073362bcdb645e2ec`
 - `freetext-edited.nii.gz`: `8e1f43ddd1bd8fc826b0f8838b3adec7193f1c2419f7abdd9c098ff09a535d49`
+- `dicom-sequence.nii`: `77a6b5b4f0fbbe7c93348082bdf547509b7f1b86b6daae74d0c64e53021ddaf0`
+- `dicom-bigendian.nii`: `7cf6c6abb65c05edf01df12d90024da526cfee0d82c0c5c946804f5d2e8abdbe`
+- `dicom-bigendian-nometa.nii`: `a9707f6d6947a599ee905d74927554d8893e6c6c08181c03442264163d992b58`
+- `dicom-part10.nii`: `6050dd33014e0d1888ea4e60d481df187c66ddfbef7149b17eeeb7a30bd43eeb`
+- `nifti2-bigendian.nii`: `692bebbe255b5834bf9bda4b5637e44bad346bdc25c442b069d207e6bffdd8f5`
 
 No real public NIfTI file with a DICOM extension was found, so the DICOM fixtures are edited copies.
 Of 1,538 headers sampled from the 80 in-scope OpenNeuro datasets that hold NIfTI files (2026-12-03, up to 25 per dataset), and of every uncompressed `.nii` in them (1,456), the extensions carry codes 4 (AFNI, 44 files), 6 (comment, 6 files) and 14 (FreeSurfer, 25 files) only.

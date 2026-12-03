@@ -1,0 +1,16 @@
+{
+ "endian": "big",
+ "extensions": [
+  {
+   "code": 6,
+   "size": 48
+  }
+ ],
+ "fields": {
+  "aux_file": "",
+  "descrip": "spm - 3D normalized",
+  "intent_name": ""
+ },
+ "format": "nifti2",
+ "vox_offset": 592.0
+}

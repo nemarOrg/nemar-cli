@@ -1,6 +1,6 @@
 """The NIfTI reader's oracle (card R2): what nibabel reads of a file's header and extensions.
 
-    uv run --no-project --with 'nibabel==5.5.0' python -I scripts/dev/nifti-oracle.py <file> > <file>.oracle.json
+    uv run --no-project --with 'nibabel==5.5.0' --with 'pydicom==3.0.1' python -I scripts/dev/nifti-oracle.py <file> > <file>.oracle.json
 
 Prints sorted JSON, read by nibabel's header class (`Nifti1Header` or `Nifti2Header`): the format (nifti1 or nifti2), the byte order, vox_offset, the header text
 fields (descrip, aux_file, intent_name, and for NIfTI-1 db_name and data_type) as Latin-1 with
@@ -11,8 +11,11 @@ Python's gzip module, which does not expose FNAME or FCOMMENT, so those two are 
 RFC 1952 directly. Dev-only; the screen never imports nibabel (rule of 2026-11-25).
 """
 
+import io
 import json
+import struct
 import sys
+import warnings
 
 import nibabel as nib
 from nibabel.openers import ImageOpener
@@ -36,6 +39,74 @@ def gzip_fields(path):
     return out
 
 
+def read_clean(data, implicit, little, read_dataset, known):
+    """The dataset pydicom reads, or None when it warns, fails, or names a tag it does not know."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ds = read_dataset(io.BytesIO(data), implicit, little)
+            tags = [e.tag for e in ds.iterall()]
+    except (
+        Warning,
+        ValueError,
+        KeyError,
+        EOFError,
+        OSError,
+        NotImplementedError,
+        struct.error,
+    ):
+        return None
+    return ds if tags and all(known(t) for t in tags) else None
+
+
+def dicom_tags(data):
+    """pydicom's tags of a DICOM extension, file meta and nested elements included, sequences not.
+
+    A Part 10 stream is read by dcmread. Otherwise a leading group 0002 is read as file meta
+    (explicit VR little endian) and the dataset in the order its Transfer Syntax names; with no
+    transfer syntax, explicit VR little endian, implicit VR little endian and explicit VR big
+    endian are tried in turn, and the first that pydicom reads without a warning, every tag in its
+    data dictionary, is taken. Trailing NUL padding (an extension's 16-byte alignment) is dropped first.
+    """
+    import pydicom
+    from pydicom.datadict import dictionary_has_tag
+    from pydicom.filereader import read_dataset
+
+    data = data.rstrip(b"\x00")
+    elements = []
+    if data[128:132] == b"DICM":
+        ds = pydicom.dcmread(io.BytesIO(data), force=True)
+        sets = [ds.file_meta, ds]
+    else:
+        fp = io.BytesIO(data)
+        meta = None
+        if data[:2] == b"\x02\x00":
+            meta = read_dataset(
+                fp, False, True, stop_when=lambda tag, vr, length: tag.group != 2
+            )
+        rest = data[fp.tell() :]
+        uid = str(meta.get("TransferSyntaxUID", "")) if meta is not None else ""
+        orders = {
+            "1.2.840.10008.1.2": [(True, True)],
+            "1.2.840.10008.1.2.1": [(False, True)],
+            "1.2.840.10008.1.2.2": [(False, False)],
+        }.get(uid, [(False, True), (True, True), (False, False)])
+        ds = next(
+            (
+                d
+                for o in orders
+                if (d := read_clean(rest, *o, read_dataset, dictionary_has_tag))
+            ),
+            None,
+        )
+        sets = [s for s in (meta, ds) if s is not None]
+    for dataset in sets:
+        for elem in dataset.iterall():
+            if elem.VR != "SQ":
+                elements.append(f"{elem.tag.group:04X},{elem.tag.element:04X}")
+    return elements
+
+
 def main(path):
     # The header class's own reader, not nib.load: an image's header is a copy whose vox_offset
     # nibabel resets, and a CIFTI-2 file loads as a Cifti2Image. sizeof_hdr picks the class.
@@ -57,6 +128,11 @@ def main(path):
             for e in hdr.extensions
         ],
     }
+    # The extension's bytes as stored (`_raw`, nibabel 5.5): with pydicom installed nibabel parses
+    # a DICOM extension itself, in the header's byte order, which need not be the data's.
+    dicom = [dicom_tags(e._raw) for e in hdr.extensions if e.get_code() == 2]
+    if dicom:
+        out["dicom"] = dicom
     gz = gzip_fields(path)
     if gz:
         out["gzip"] = gz
