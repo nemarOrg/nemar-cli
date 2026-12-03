@@ -492,8 +492,8 @@ describe("neuroschema bundle: record root and processing extensions", () => {
 describe("neuroschema 0.6.0: views and the vendored view files", () => {
   const VENDOR_DIR = join(import.meta.dir, "../shared/contract/neuroschema");
   const VIEWS_DIR = join(VENDOR_DIR, "views");
-  // neuroschema 0.6.2: 0.6.0's schemas with the sensor vectors regenerated at the recipes' eegprep
-  // commit, 4df5bbe8 (tag v0.6.2, nemarOrg/neuroschema#51, #2547; 0.6.1, nemarOrg/neuroschema#40, did the same
+  // neuroschema 0.6.2: 0.6.0's schemas with the sensor vectors regenerated at eegprep 4df5bbe8, the
+  // recipes' engine at the time (tag v0.6.2, nemarOrg/neuroschema#51, #2547; 0.6.1, nemarOrg/neuroschema#40, did the same
   // at 871bc7f8 for #2411).
   const RELEASE_COMMIT = "e14a548c98a85846b2d412c714aa4a4e1bf6a9d0";
   const bundle = JSON.parse(readFileSync(join(VENDOR_DIR, "dataset.bundle.json"), "utf8")) as {
@@ -552,10 +552,15 @@ describe("neuroschema 0.6.0: views and the vendored view files", () => {
   });
 
   // The vectors were made at eegprep 4df5bbe8 and are not regenerated when the engine moves past it
-  // without touching the reference: the engine commits listed here have the same
-  // `functions/sigprocfunc/topoplot.py` (which holds `griddata_v4`), blob b90a46f1, checked by hand.
+  // without touching the reference. Checked by hand for each engine commit listed here:
+  // - `src/eegprep/functions/sigprocfunc/topoplot.py` (which holds `griddata_v4`) has blob b90a46f1;
+  // - `src/eegprep/functions/miscfunc/linspace.py`, the eegprep module its interpolation imports, has
+  //   blob 20b7da6c;
+  // - its one other eegprep import, `src/eegprep/functions/popfunc/plot_utils.py`, is used only for
+  //   `show_figures`, which is unchanged (at 172b4d48 that file only gains `dialog_time_range`);
+  // - eegprep's core `dependencies` in pyproject.toml are unchanged.
   // 172b4d48 is sccn/eegprep#1061 (ZapLine-plus), the engine of nemar-floor and nemar-ica 1.0.0-b3.
-  // A new engine commit joins this list only after the same check; otherwise the vectors are regenerated.
+  // A new engine commit joins this list only when all four hold; otherwise the vectors are regenerated.
   const VECTORS_COMMIT = "4df5bbe8cd4adcdcc9e1235b59d05854338778f4";
   const ENGINES_WITH_THE_VECTORS_REFERENCE = [
     VECTORS_COMMIT,
