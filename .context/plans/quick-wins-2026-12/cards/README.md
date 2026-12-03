@@ -13,5 +13,5 @@
 - Commits: atomic, under 50 characters, no emojis, no co-author or AI attribution lines. PR body: what changed, the issues (`Fixes #N` or `Refs #N`), the gates with quoted results, the revert checks. Plain GitHub text: one line per paragraph.
 - Do not edit `package.json`'s version, the owner's switches (`AUTO_REPULL_*`, `REPULL_DAILY_*`, `COMPUTE_*`, `VECTORIZE_VISIBILITY_FILTER`), or anything about `nm000103` to `nm000107` or `nm099998`.
 - Stop and report on any stop condition, or when the card seems wrong.
-- No computer use, no visible GUI runs, no secrets read or printed.
+- No computer use, no visible GUI runs, no secrets read or printed. Do not spawn sub-agents or other workers: you are the one worker on this card.
 - The final message is the report, in the card's schema.
