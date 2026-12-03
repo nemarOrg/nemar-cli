@@ -1292,3 +1292,11 @@ That invocation log records the full URL, token included, before any of this cod
 `redactSecretPaths` stays, and it still redacts the path in the maintenance middleware's refusal line and in the rate limiter's logged path, so the token is still absent from every line the Worker itself prints.
 `backend/test/access-log.test.ts` now pins that no per-request logger is mounted, in place of pinning that the Worker's own logger is.
 No switch, no wrangler file and no route changes.
+
+## Amendment, 2026-12-02 (#2078): usage is also grouped by pool
+
+The D2 amendment's point 5 stands, with one addition.
+`pool` is the fifth `group` word of `GET /compute/me/usage`, listed last in the fixed order (`COMPUTE_USAGE_GROUPS`).
+It is the ledger entry's own pool (`e.pool_id`, a row of `compute_pools`, `cpu` or `gpu`), never the job's, so it is never `null`: an administrator's correction that names no job has `null` for app, partition and source but its pool all the same.
+A row carries `pool` only when it was asked for, and a request without it answers as before.
+The partner's aggregate (`/compute/stats`) is unchanged.

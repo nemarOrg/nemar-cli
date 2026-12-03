@@ -3,7 +3,7 @@
  * this phase), registered into the `/compute` router by `registerComputeReadRoutes`:
  *
  *   GET /compute/me              the caller's access, pools, limits and queue estimates
- *   GET /compute/me/usage        the caller's net charge by day, app, partition and source
+ *   GET /compute/me/usage        the caller's net charge by day, app, partition, source and pool
  *   GET /compute/me/jobs         the caller's jobs, newest first, paged
  *   GET /compute/me/jobs/:id     one of the caller's jobs (live ones are refreshed from Tapis when stale)
  *   GET /compute/stats           platform-wide aggregates, for a partner's CLIENT
