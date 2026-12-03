@@ -264,7 +264,7 @@ async function publishDataset(
   }
   writeFileSync(
     join(work, "dataset_description.json"),
-    `${JSON.stringify({ Name: "A production-shaped dataset", BIDSVersion: "1.9.0" })}\n`,
+    `${JSON.stringify({ Name: "A production-shaped dataset", BIDSVersion: "1.9.0", Version: "1.0.0" })}\n`,
   );
   await sh(work, ["git", "add", "dataset_description.json"]);
   for (const [path, content] of Object.entries(FILES)) {
@@ -410,6 +410,34 @@ describe(`nemar dataset push after a clone, on git-annex ${VERSION}`, () => {
     expect(r.code, r.log).toBe(0);
     expect(await mainOf(bare)).toBe(await mainOf(out));
     expect(objectsAt("nemar-dev", `${id}/objects/`).length).toBe(before + 1);
+    if (GATED) expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("verified");
+  }, 240_000);
+});
+
+describe(`nemar dataset update from a clone, on git-annex ${VERSION}`, () => {
+  test("a staging-shaped nm dataset (nemar-dev, as the backend says): the branch is pushed", async () => {
+    const id = "nm099931";
+    const bare = await publishDataset(id, { recordedBucket: "nemar-dev" });
+    const out = join(scratch.root, `clone-${id}`);
+    const cloned = await nemar(scratch.root, ["dataset", "clone", id, "-o", out]);
+    expect(cloned.code, cloned.log).toBe(0);
+    // A data file in an existing folder, so `git status` names it and the update uploads it.
+    writeFileSync(join(out, "sub-01/eeg/sub-01_task-other_eeg.edf"), "recording three bytes\n");
+    const r = await nemar(out, [
+      "dataset",
+      "update",
+      "--branch",
+      "update/add-sub-03",
+      "-m",
+      "Add a second task recording",
+      "--description",
+      "Adds the first subject's recording of the second task.",
+      "--yes",
+    ]);
+    expect(r.log).toContain("Pushed branch");
+    expect(await sh(bare, ["git", "rev-parse", "update/add-sub-03"])).toBe(
+      await sh(out, ["git", "rev-parse", "HEAD"]),
+    );
     if (GATED) expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("verified");
   }, 240_000);
 });
