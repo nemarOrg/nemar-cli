@@ -131,6 +131,17 @@ export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecisio
  */
 export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure line captured";
 
+/**
+ * The SET fragment every statement that STARTS an import attempt carries (ADR 0152): the attempt is
+ * stamped, and the previous attempt's data check is cleared, because it proved another run's copy.
+ * The import route's seed, the retry route, the auto-import's re-dispatch, the retry engine's
+ * dispatch and the import-state `preparing` callback all start one. Recovery reads the stamp to
+ * tell this attempt's publication request from an older one, and the approval's data gate applies
+ * to the jobs that carry it. No trailing comma; a module constant, never input.
+ */
+export const ATTEMPT_START_SET_SQL =
+  "attempt_started_at = datetime('now'), data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL";
+
 /** What recovery appends to a job it leaves `complete` for the server's release. */
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 

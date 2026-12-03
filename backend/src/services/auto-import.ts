@@ -11,6 +11,7 @@
 import type { Bindings } from "../types/bindings";
 import { triggerOpenNeuroOnboard } from "./github";
 import { getDatasetsToken } from "./github-auth";
+import { ATTEMPT_START_SET_SQL } from "./import-recovery";
 import {
   type DiscoveredDataset,
   diffNewDatasets,
@@ -232,7 +233,9 @@ export async function autoImportTick(env: Bindings): Promise<void> {
   // no-op means the cap wouldn't advance -- surface it.
   if (jobInfo.has(picked.id)) {
     const upd = await env.DB.prepare(
-      "UPDATE import_jobs SET auto_attempts = auto_attempts + 1, updated_at = datetime('now') WHERE dataset_id = ?",
+      // The re-dispatch starts a new attempt (ADR 0152): stamped, the old data check cleared.
+      `UPDATE import_jobs SET auto_attempts = auto_attempts + 1, updated_at = datetime('now'),
+              ${ATTEMPT_START_SET_SQL} WHERE dataset_id = ?`,
     )
       .bind(datasetId)
       .run();

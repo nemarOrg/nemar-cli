@@ -11,6 +11,7 @@ import { isValidDatasetId } from "../../services/datasetId.js";
 import { isGenericImportError, lastErrorAssignmentSql } from "../../services/import-error.js";
 import { fileImportFailureIssueIfNeeded } from "../../services/import-failure-issue.js";
 import {
+  ATTEMPT_START_SET_SQL,
   IMPORT_STATUSES,
   type ImportStatus,
   runImportRecovery,
@@ -155,8 +156,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
              shards_total = COALESCE(excluded.shards_total, import_jobs.shards_total),
              workflow_run_url = COALESCE(excluded.workflow_run_url, import_jobs.workflow_run_url),
              last_error = NULL, completed_at = NULL, updated_at = datetime('now'),
-             attempt_started_at = datetime('now'), data_verified_at = NULL,
-             data_verified_commit = NULL, data_verified_keys = NULL`,
+             ${ATTEMPT_START_SET_SQL}`,
         )
           .bind(body.dataset_id, body.source, body.source_id, stage, shardsTotal, runUrl)
           .run();

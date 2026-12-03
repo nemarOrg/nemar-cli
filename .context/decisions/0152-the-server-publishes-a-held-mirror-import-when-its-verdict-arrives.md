@@ -28,7 +28,7 @@ The cause of the November 500s was not found: in all five runs the request and t
 **The tree check is recorded.**
 Finalize posts it to the import-state callback (the finalize step carries `NEMAR_WEBHOOK_TOKEN`) as `import_jobs.data_verified_at`, `data_verified_commit` (the commit whose tree it read) and `data_verified_keys`, migration 0177.
 The fields ride the existing payload, so a Worker that predates them ignores them; the workflow and the CLI may ship first.
-The `preparing` callback stamps `attempt_started_at` and clears the previous attempt's check.
+Every statement that starts an import attempt stamps `attempt_started_at` and clears the previous attempt's check in the same statement (`ATTEMPT_START_SET_SQL`): the import route's seed of the job (`POST /admin/datasets/import`), the retry route (`POST /admin/imports/:id/retry`), the auto-import's re-dispatch of a failed import, the retry engine's dispatch, and the import-state `preparing` callback (which the onboard workflow does not post today).
 
 **The approval refuses a mirror without it.**
 `runPublicationApproval` refuses an `on` dataset whose job's attempt began after migration 0177 (it carries `attempt_started_at`) and has no recorded check, with the code `data_unverified` and a sentence.
