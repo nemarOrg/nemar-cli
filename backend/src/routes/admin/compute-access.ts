@@ -167,10 +167,13 @@ const LAST_DECISION_SQL = `(SELECT json_object('action', a.action, 'at', a.times
      AND a.resource_type = 'user' AND a.resource_id = CAST(users.id AS TEXT)
    ORDER BY a.id DESC LIMIT 1) AS last_decision`;
 
-const ACCOUNT_COLUMNS = `id, username, email, given_name, family_name, affiliation, city, country, orcid,
-  account_kind, status, email_verified, orcid_verified, deleted_at, compute_access,
+/** The `users` columns an account row reads, named one by one (never a whole row of `users`). */
+const ACCOUNT_USER_COLUMNS = `id, username, email, given_name, family_name, affiliation, city, country,
+  orcid, account_kind, status, email_verified, orcid_verified, deleted_at, compute_access,
   compute_access_requested_at, compute_access_notified_at, compute_access_granted_at,
-  compute_access_granted_by, compute_purpose, compute_terms_version, compute_terms_accepted_at,
+  compute_access_granted_by, compute_purpose, compute_terms_version, compute_terms_accepted_at`;
+
+const ACCOUNT_COLUMNS = `${ACCOUNT_USER_COLUMNS},
   ${LAST_DECISION_SQL}`;
 
 export const ACCESS_ACCOUNT_BY_ID_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?1`;
@@ -339,11 +342,11 @@ export const ACCESS_LIST_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM users
  *
  * THE PAGE IS PICKED FIRST, in a derived table, and only its rows are read in full: this order needs a
  * sort, and a flat query would run the newest-decision subquery for every open request before sorting
- * them. The derived table is named `users` so {@link ACCOUNT_COLUMNS} (whose subquery says `users.id`)
- * reads it unchanged; the outer ORDER BY restates the order, which a derived table does not promise.
+ * them. The derived table selects {@link ACCOUNT_USER_COLUMNS} and is named `users` so
+ * {@link ACCOUNT_COLUMNS} (whose subquery says `users.id`) reads it unchanged; the outer ORDER BY restates the order, which a derived table does not promise.
  */
 export const ACCESS_LIST_BY_REQUEST_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM (
-    SELECT * FROM users
+    SELECT ${ACCOUNT_USER_COLUMNS} FROM users
      WHERE ${LISTED_WHERE}
        AND (COALESCE(compute_access_requested_at, ''), id) > (?2, ?3)
      ORDER BY COALESCE(compute_access_requested_at, ''), id LIMIT ?4
