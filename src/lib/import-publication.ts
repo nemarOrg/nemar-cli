@@ -144,7 +144,7 @@ export async function requestImportPublication(
       // Logged whole, so the next one can be traced: the server's error record (`nemar_api_errors`)
       // is keyed by the time, the route and the dataset.
       log(
-        `Request publication answered HTTP ${err.statusCode} at ${new Date().toISOString()} (attempt ${attempt}/${REQUEST_ATTEMPTS}): ${bodyOf(err)}`,
+        `Request publication answered HTTP ${err.statusCode} at ${new Date().toISOString()} (attempt ${attempt}/${REQUEST_ATTEMPTS}, cf-ray ${err.responseHeaders?.get("cf-ray") ?? "none"}): ${bodyOf(err)}`,
       );
     }
     // A 5xx says nothing about whether the request was recorded: the status says.

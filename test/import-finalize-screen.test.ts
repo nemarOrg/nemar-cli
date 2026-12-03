@@ -113,7 +113,10 @@ beforeAll(() => {
         case `POST /datasets/${NEMAR_ID}/publish/request`: {
           const answer = script.request[Math.min(requestCalls, script.request.length - 1)];
           requestCalls++;
-          return Response.json(answer?.body, { status: answer?.status ?? 500 });
+          return Response.json(answer?.body, {
+            status: answer?.status ?? 500,
+            headers: { "cf-ray": "8f0a1b2c3d4e5f60-SJC" },
+          });
         }
         case `GET /datasets/${NEMAR_ID}/publish/status`:
           if (script.requestStatus === "none") {
@@ -245,6 +248,7 @@ describe("finalize requests publication and never approves it", () => {
     expect(approveCalls()).toEqual([]);
     const logged = lines.join("\n");
     expect(logged).toContain("Request publication answered HTTP 500");
+    expect(logged).toContain("cf-ray 8f0a1b2c3d4e5f60-SJC");
     expect(logged).toContain('"error":"Internal Server Error"');
     expect(logged).toContain("A request is in force after that answer (status requested)");
   }, 30_000);
