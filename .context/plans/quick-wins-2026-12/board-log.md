@@ -166,3 +166,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T00:51-08:00 | archived proposal P2 accepted: Lead: one read-only pre-screen card that checks every remaining todo issue against origin/dev and closes the already-fixed ones before their steps dispatch |
 | 2026-12-03T00:51-08:00 | archived proposal P-B7 accepted: New card for #2632: verify cached git-annex .debs (pinned sha256 or apt-signed install, fail closed), Scope .github/actions/install-git-annex/ |
 | 2026-12-03T00:51-08:00 | B11 merged cf84a7c1 (#2708), #1890 #936 closed; B12 dispatched (impl-B12) on cf84a7c1 |
+| 2026-12-03T00:53-08:00 | B12 stopped at its stop condition: root tests 455 errors in 148 files, backend tests 1,126 in 286 files; no PR; asked Q6 |
