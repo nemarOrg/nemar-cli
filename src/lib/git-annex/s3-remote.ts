@@ -700,6 +700,61 @@ async function runOrFail(
 }
 
 /**
+ * The annex-uuid git-annex keeps at an S3 prefix: the uuid of the special remote that bucket prefix
+ * belongs to, null when there is none, or why it could not be told. Listed first and read second,
+ * so an absent marker is told apart from one this run cannot read. `env` is added to the aws CLI's
+ * environment: the credentials, and for a test the stand-in's endpoint.
+ */
+export async function readBucketAnnexUuid(args: {
+  bucket: string;
+  prefix: string;
+  region: string;
+  env?: Record<string, string>;
+}): Promise<{ uuid: string | null } | { error: string }> {
+  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  const uuidObject = `s3://${args.bucket}/${key}`;
+  const listed = await runOrFail(
+    [
+      "aws",
+      "s3api",
+      "list-objects-v2",
+      "--bucket",
+      args.bucket,
+      "--prefix",
+      key,
+      "--region",
+      args.region,
+      "--output",
+      "json",
+    ],
+    { env: args.env },
+  );
+  if (listed.exitCode !== 0) {
+    return { error: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
+  }
+  let present = false;
+  try {
+    const parsed = listed.stdout.trim()
+      ? (JSON.parse(listed.stdout) as { Contents?: Array<{ Key?: string }> })
+      : {};
+    present = (parsed.Contents ?? []).some((o) => o.Key === key);
+  } catch (err) {
+    return {
+      error: `listing ${uuidObject} was unreadable: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!present) return { uuid: null };
+  const got = await runOrFail(["aws", "s3", "cp", uuidObject, "-", "--region", args.region], {
+    env: args.env,
+  });
+  const uuid = got.stdout.trim();
+  if (got.exitCode !== 0 || uuid === "") {
+    return { error: `reading ${uuidObject} failed: ${got.stderr.trim()}` };
+  }
+  return { uuid };
+}
+
+/**
  * The #1320 preflight, run before `configureS3Remote`: compare the annex-uuid git-annex keeps at
  * the S3 prefix with the `nemar-s3` uuids the dataset's git-annex branch records, after Step 4b
  * merged origin's (`originAnnex`). Listed first and read second, so an absent marker is told apart
@@ -729,50 +784,10 @@ export async function preflightBucketAnnexUuid(
       reason: "origin's git-annex branch could not be fetched or merged",
     };
   }
-  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
-  const uuidObject = `s3://${args.bucket}/${key}`;
-  const listed = await runOrFail(
-    [
-      "aws",
-      "s3api",
-      "list-objects-v2",
-      "--bucket",
-      args.bucket,
-      "--prefix",
-      key,
-      "--region",
-      args.region,
-      "--output",
-      "json",
-    ],
-    { env: args.env },
-  );
-  if (listed.exitCode !== 0) {
-    return { kind: "unchecked", reason: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
-  }
-  let present = false;
-  try {
-    const parsed = listed.stdout.trim()
-      ? (JSON.parse(listed.stdout) as { Contents?: Array<{ Key?: string }> })
-      : {};
-    present = (parsed.Contents ?? []).some((o) => o.Key === key);
-  } catch (err) {
-    return {
-      kind: "unchecked",
-      reason: `listing ${uuidObject} was unreadable: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  let bucketUuid: string | null = null;
-  if (present) {
-    const got = await runOrFail(["aws", "s3", "cp", uuidObject, "-", "--region", args.region], {
-      env: args.env,
-    });
-    bucketUuid = got.stdout.trim();
-    if (got.exitCode !== 0 || bucketUuid === "") {
-      return { kind: "unchecked", reason: `reading ${uuidObject} failed: ${got.stderr.trim()}` };
-    }
-  }
+  const uuidObject = `s3://${args.bucket}/${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  const read = await readBucketAnnexUuid(args);
+  if ("error" in read) return { kind: "unchecked", reason: read.error };
+  const bucketUuid = read.uuid;
 
   const branch = await branchNemarS3Uuids(datasetPath, args.remoteName);
   if ("error" in branch) return { kind: "unchecked", reason: branch.error };

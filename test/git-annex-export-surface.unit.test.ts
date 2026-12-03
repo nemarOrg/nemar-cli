@@ -95,9 +95,19 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "initOrEnableSpecialRemote",
     "markInheritedOpenNeuroRemotesIgnored",
     "preflightBucketAnnexUuid",
+    "readBucketAnnexUuid",
     "selectAnnexS3Remote",
     "toS3Credentials",
     "uuidsNamedInRemoteLog",
+  ],
+  "remote-verify": [
+    "checkRecordedRemote",
+    "disableSpecialRemote",
+    "expectedS3Remote",
+    "remoteLogFields",
+    "s3RemoteFields",
+    "unverifiedSpecialRemotes",
+    "verifyExpectedRemotes",
   ],
   github: [
     "acceptGitHubInvitation",
@@ -282,6 +292,18 @@ const INTERNAL_WIRING = [
   "PRIME_MIN_FILE_BYTES",
   "primeIndexStat",
   "restoreSuspendedFilterProcess",
+  // remote-verify.ts postdates the split (#2675): vouching for the special remotes git-annex
+  // 10.20261113 and later leaves unverified, run by pushToGitHub and by the import and exemplar
+  // paths that enable a remote, and the S3 marker read it shares with the #1320 preflight.
+  // Consumed by those modules and the tests, never by the CLI directly.
+  "checkRecordedRemote",
+  "disableSpecialRemote",
+  "expectedS3Remote",
+  "remoteLogFields",
+  "s3RemoteFields",
+  "unverifiedSpecialRemotes",
+  "verifyExpectedRemotes",
+  "readBucketAnnexUuid",
 ];
 
 /**
