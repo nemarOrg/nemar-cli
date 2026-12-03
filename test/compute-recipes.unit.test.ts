@@ -222,11 +222,10 @@ describe("the registry", () => {
 });
 
 /**
- * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.2) reports as
+ * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.6) reports as
  * `nemar-recipe version`, as `test/fixtures/nemar-recipe-version.json` records it: versions, digests, inputs and
- * checkpoints. The file is ASSEMBLED, not printed by the image (its `provenance` says how): the source output at the
- * commit and lock the image's labels name, with the flavor and the amica15 digest read from the image's layers. The
- * registry's tuple is a copy of it, and the inputs the registry lists are the ones the recipe says it reads.
+ * checkpoints. The image printed it (its `provenance` says how). The registry's tuple is a copy of it, and the inputs
+ * the registry lists are the ones the recipe says it reads.
  */
 const IMAGE_VERSION = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version.json"), "utf8"),
