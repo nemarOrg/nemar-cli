@@ -392,7 +392,7 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // FIRST on `app`, before the host fork below, so it sees every host's response (api, data, zarr,
 // mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
-// (#2634). See middleware/server-errors.ts for the layout and the cap.
+// (#2634). See middleware/server-errors.ts for the layout and the per-kind caps.
 app.use("*", recordServerErrors);
 
 // data.nemar.org dispatches to the data sub-app at root, so the public

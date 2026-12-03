@@ -6,7 +6,7 @@
 **Owner:** Seyed Yahya Shirazi
 
 Epic #2633, issue #2634.
-Records two decisions the owner made on 2026-12-02 and that #2639, #2640 and #2668 built; until now they were stated only in code comments, pull requests and a plan that is not on `dev`.
+Records two decisions the owner made on 2026-12-02, built by #2639, #2640 and #2668, which no ADR recorded: code comments, pull requests and a plan that is not on `dev` stated them.
 
 ## Context
 
@@ -28,14 +28,15 @@ Head sampling keeps or drops a whole invocation, so sampling the logs also drops
 
 **2. Every server failure writes one point to the `nemar_api_errors` Analytics Engine dataset, unsampled by the logs (#2668).**
 
-The contract is the module comment of `backend/src/middleware/server-errors.ts`; this is its verdict.
+This ADR records the decision; the module comment of `backend/src/middleware/server-errors.ts` is the contract, in full.
 
 - **Binding and datasets.** `ANALYTICS_ERRORS`, bound to `nemar_api_errors` in production and `nemar_api_errors_dev` on staging, so staging failures never count as production's.
   The binding is optional: without it nothing is written.
 - **What writes a point.** Every response with a status at or above 500 on every host (`api`, `data`, `zarr`, `mcp`), recorded by `recordServerErrors`, the first middleware on the entry point's `app`; a throw that escapes every error handler (status 500, then rethrown); and a throw from the `queue`, `email` or `scheduled` handler (`recordHandlerFailures`; status 500, then rethrown).
 - **Layout.**
-  `index1` is the dataset id when there is one, else `<host kind>:<status>` (`api:503`, `queue:500`), because Analytics Engine samples per index value under load and a low-cardinality index would be sampled hardest.
-  `blob1` host kind (or `queue`, `email`, `scheduled`); `blob2` method, cut to 16, empty for a handler; `blob3` `redactSecretPaths(url.pathname)` cut to 512, never the query string (for a handler: the queue name, `email` or the cron expression); `blob4` the `cf-ray` header cut to 64, or empty; `blob5` the colo, or empty; `blob6` the dataset id, or empty; `blob7` the reason.
+  The dataset id, when there is one, is the first path segment on the data host, or the segment after `/data/` or `/datasets/` on the api host (with or without `/nemar`), when `isValidDatasetId` accepts it; the zarr and mcp hosts and the handlers carry none.
+  `index1` is that dataset id, else `<host kind>:<status>` (`api:503`, `queue:500`), because Analytics Engine samples per index value under load and a low-cardinality index would be sampled hardest.
+  `blob1` host kind (or `queue`, `email`, `scheduled`); `blob2` method, cut to 16, empty for a handler; `blob3` `redactSecretPaths(c.req.path)` cut to 512, never the query string (for a handler: the queue name, `email` or the cron expression), where `c.req.path` is the path Hono routes on, so an escaped letter in a route name (`/webhooks/%74apis/...`) is redacted as the route it reached; `blob4` the `cf-ray` header cut to 64, or empty; `blob5` the colo, or empty; `blob6` the dataset id, or empty; `blob7` the reason.
   `double1` the status; `double2` how many failures of the same cap kind were suppressed before this point.
 - **Reasons**, a bounded vocabulary carried in the internal header `x-nemar-error-reason`, which is always removed before a response leaves:
   `annex-head-403`, `annex-head-status`, `annex-get-status`, `annex-fetch-error`, `annex-mismatch`, `annex-chunks`, `annex-missing`, `maintenance`, `exception:<name>` (the error's `name` when it matches `^[A-Za-z][A-Za-z0-9]{0,39}$`, else `exception:Error`), and `unclassified` for a 5xx nothing labeled or a header value outside the list.

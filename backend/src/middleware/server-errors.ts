@@ -1,5 +1,5 @@
 /**
- * Unsampled failure records (#2634, part of #2633; ADR 0151 records the decision and this contract).
+ * Unsampled failure records (#2634, part of #2633). ADR 0151 records the decision; this comment is the contract.
  *
  * Production samples Workers Logs at 0.2, and head sampling keeps or drops a whole invocation, so four
  * failures in five leave no log line at all. This module writes one Analytics Engine data point, to the
