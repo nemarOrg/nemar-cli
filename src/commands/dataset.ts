@@ -197,6 +197,11 @@ import {
 } from "../lib/git-annex/init.js";
 import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex/prereq.js";
 import {
+  type ExpectedRemotes,
+  expectedFromS3Config,
+  verifyExpectedRemotes,
+} from "../lib/git-annex/remote-verify.js";
+import {
   detectImportMarker,
   ensureLocalMainBranch,
   getCurrentBranch,
@@ -210,6 +215,7 @@ import {
   resolveUpstreamRef,
 } from "../lib/git-annex/repo-state.js";
 import {
+  awsCredentialEnv,
   clearAnnexCredentials,
   configureS3Remote,
   enableS3Remote,
@@ -983,7 +989,8 @@ Examples:
       uploadProgress = dataSteps.value;
 
       // Step 12: Push metadata to GitHub
-      if ((await pushMetadata(absolutePath, uploadProgress)).status === "fail") process.exit(1);
+      if ((await pushMetadata(absolutePath, uploadProgress, datasetInfo)).status === "fail")
+        process.exit(1);
 
       // Step 12b: Deploy BIDS validation CI
       const ciOutcome = await deployCiStep(absolutePath, datasetInfo.dataset_id, uploadProgress);
@@ -5956,6 +5963,11 @@ Examples:
     // succeeds, so the pushed git-annex branch already records the copies.
     let spinner: ReturnType<typeof ora>;
     let s3PushFailed = false;
+    // What this push vouches for when git-annex 10.20261113 or later has left a special remote
+    // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
+    // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
+    // the dataset. Empty leaves only those defaults.
+    let pushExpected: ExpectedRemotes = {};
     if (options.s3 !== false) {
       const s3Remotes = await getAnnexS3Remotes(cwd);
       const remoteName = await selectAnnexS3Remote(cwd, s3Remotes);
@@ -6043,6 +6055,17 @@ Examples:
             }
           }
 
+          if (pushCreds) {
+            pushExpected = expectedFromS3Config(pushCreds.s3, awsCredentialEnv(s3Creds));
+          }
+          // Before the first transfer, so a remote NEMAR will not vouch for stops the push
+          // here rather than after hours of copying; a no-op on a git-annex without the gate.
+          const vouched = await verifyExpectedRemotes(cwd, pushExpected);
+          if (!vouched.ok) {
+            console.log(chalk.red(`Error: ${vouched.error}`));
+            process.exit(1);
+          }
+
           spinner = ora(`Copying data to S3 (${remoteName})...`).start();
           if (pushCreds && pushDatasetId) {
             const datasetIdForRenewal = pushDatasetId;
@@ -6116,7 +6139,9 @@ Examples:
 
     // Push git to GitHub (main + git-annex, which now records the S3 copies)
     spinner = ora("Pushing to GitHub...").start();
-    const gitResult = await pushToGitHub(cwd);
+    const gitResult = await pushToGitHub(cwd, "origin", undefined, {
+      expectedRemotes: pushExpected,
+    });
 
     if (!gitResult.success) {
       const err = gitResult.error || "";
