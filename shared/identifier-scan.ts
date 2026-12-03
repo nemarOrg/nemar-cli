@@ -76,7 +76,11 @@ export type FindingKind =
   | "eeglab-setname-name"
   | "mat-freetext"
   | "mat-freetext-name"
-  | "mat-identifier-field";
+  | "mat-identifier-field"
+  | "mef3-subject-name"
+  | "mef3-subject-id"
+  | "mef3-freetext"
+  | "mef3-start-date";
 
 /**
  * Finding kinds that name a person or a clinical record: what must not stay public. A finding
@@ -101,6 +105,7 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "eeglab-subject-name",
   "mat-freetext-name",
   "mat-identifier-field",
+  "mef3-subject-name",
 ]);
 
 /**
@@ -115,6 +120,7 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "snirf-measurement-date",
   "brainvision-segment-date",
   "nirx-header-date",
+  "mef3-start-date",
 ]);
 
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */

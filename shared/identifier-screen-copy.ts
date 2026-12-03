@@ -56,6 +56,8 @@ const EEGLAB =
   "the text fields of EEGLAB .set files (classic MAT-files and v7.3), never the signal data and never the .fdt file";
 const MATLAB_TEXT =
   "every character array of a MATLAB file (EEGLAB .set, Homer .nirs or .mat), walking its structs and cells; numeric arrays only under an identifier-key name, and signal data never";
+const MEF3 =
+  "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 const MATLAB_REMEDY =
   "Blank the value or replace it with a code in the file (in MATLAB, load it, edit the field and save it again) and upload again.";
 
@@ -312,6 +314,30 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     MATLAB_TEXT,
     "Scrub the field (blank it, or for a birth date keep the year only) in every file that has it, and resubmit.",
     "mat-identifier-field",
+  ),
+  "mef3-subject-name": kind(
+    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder.",
+    MEF3,
+    "Blank the subject name fields of every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "mef3-subject-name",
+  ),
+  "mef3-subject-id": kind(
+    "The subject ID of a MEF3 file holds text that is neither the BIDS subject label nor a short code, and may name someone.",
+    MEF3,
+    "Check that it names nobody; replace subject_ID with the BIDS subject label if in doubt.",
+    "mef3-subject-id",
+  ),
+  "mef3-freetext": kind(
+    "The recording location, session description or channel description of a MEF3 file holds a path into someone's home directory or contact details.",
+    MEF3,
+    "Remove the path or the contact details from the field in every .tmet file of the session and upload again.",
+    "mef3-freetext",
+  ),
+  "mef3-start-date": kind(
+    "The universal header of a MEF3 file holds a recording start time finer than the year, as a MEF3 reader shows it.",
+    MEF3,
+    "Remove or coarsen the date if it could identify someone (in MEF3, apply a recording time offset and do not keep the offset in the file).",
+    "mef3-start-date",
   ),
   "brainvision-marker-text": kind(
     "A marker description in a BrainVision marker file, or text in a BrainVision file the reader could not place, holds an email address or a phone number.",
@@ -794,6 +820,7 @@ export const READER_LABEL: Record<ReaderId, string> = {
   "homer-nirs": "Homer .nirs",
   mat: "MATLAB",
   zip: "ZIP",
+  mef3: "MEF3",
 };
 
 // ---------------------------------------------------------------------------------------
