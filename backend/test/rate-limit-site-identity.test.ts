@@ -51,9 +51,9 @@ describe("__firstForwardedIp", () => {
   test.each([
     ["203.0.113.7", "203.0.113.7"],
     ["  203.0.113.7  ", "203.0.113.7"],
-    ["255.255.255.255", "255.255.255.255"],
-    // Only the exact unspecified address is refused, not its neighbors.
-    ["0.0.0.1", "0.0.0.1"],
+    ["223.255.255.255", "223.255.255.255"],
+    // Only 0.0.0.0/8 and loopback are refused, not their neighbors.
+    ["1.0.0.0", "1.0.0.0"],
     ["126.255.255.255", "126.255.255.255"],
     ["128.0.0.1", "128.0.0.1"],
     ["2001:db8::1", "2001:db8::1"],
@@ -73,10 +73,10 @@ describe("__firstForwardedIp", () => {
     ["2001:db9::ffff:1:2", "2001:db9::ffff:1:2"],
     ["::ffff:1:2:3", "::ffff:1:2:3"],
     ["1::ffff:1:2", "1::ffff:1:2"],
-    ["ffff::ffff:1:2", "ffff::ffff:1:2"],
+    ["abcd::ffff:1:2", "abcd::ffff:1:2"],
     ["::abcd:102:304", "::abcd:102:304"],
     // The longest legitimate literal is 45 characters, and is accepted (as the IPv4 it wraps).
-    ["0000:0000:0000:0000:0000:ffff:255.255.255.255", "255.255.255.255"],
+    ["0000:0000:0000:0000:0000:ffff:223.255.255.255", "223.255.255.255"],
   ])("%j reads as %j", (header, expected) => {
     expect(__firstForwardedIp(header)).toBe(expected);
   });
@@ -199,6 +199,119 @@ describe("__parseForwardedFor says why there is no address", () => {
   });
 });
 
+describe("a forwarded non-public address names a place, not a visitor (#1717)", () => {
+  // Each range at both of its ends, and the address just outside each end. Thousands
+  // of visitors can sit behind one such address, so it is no address at all, in every
+  // environment, as loopback is.
+  test.each([
+    // RFC 1918, 10.0.0.0/8
+    ["10.0.0.0", "10.255.255.255", "9.255.255.255", "11.0.0.0"],
+    // RFC 1918, 172.16.0.0/12
+    ["172.16.0.0", "172.31.255.255", "172.15.255.255", "172.32.0.0"],
+    // RFC 1918, 192.168.0.0/16
+    ["192.168.0.0", "192.168.255.255", "192.167.255.255", "192.169.0.0"],
+    // CGNAT, 100.64.0.0/10
+    ["100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0"],
+    // "This network", 0.0.0.0/8 (0.0.0.0 itself is the unspecified placeholder, and
+    // nothing lies below it, so both outside cases sit above it)
+    ["0.0.0.1", "0.255.255.255", "1.0.0.0", "9.255.255.255"],
+    // Multicast, reserved and broadcast, 224.0.0.0/3 (nothing lies above it)
+    ["224.0.0.0", "255.255.255.255", "223.255.255.255", "223.0.0.0"],
+    // IPv4 link-local, 169.254.0.0/16
+    ["169.254.0.0", "169.254.255.255", "169.253.255.255", "169.255.0.0"],
+    // IPv6 link-local, fe80::/10
+    [
+      "fe80::",
+      "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fec0::",
+    ],
+    // IPv6 multicast, ff00::/8 (nothing lies above it; fec0:: is site-local, a visitor)
+    [
+      "ff00::",
+      "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fec0::",
+    ],
+    // IPv6 unique local, fc00::/7
+    [
+      "fc00::",
+      "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fe00::",
+    ],
+  ])("%s to %s is non-public; %s and %s, just outside, are visitors", (low, high, below, above) => {
+    for (const inside of [low, high]) {
+      expect(__parseForwardedFor(inside)).toEqual({
+        ok: false,
+        reason: "non-public-address",
+        forwardedLength: inside.length,
+      });
+    }
+    for (const outside of [below, above]) {
+      expect(__parseForwardedFor(outside)).toMatchObject({ ok: true });
+    }
+  });
+
+  test.each([
+    // However the address is written: mapped, upper case, uncompressed, with entries after it.
+    ["::ffff:10.0.0.1"],
+    ["::ffff:c0a8:101"],
+    ["FE80::1"],
+    ["FD12:3456::1"],
+    ["fe80:0:0:0:0:0:0:1"],
+    ["192.168.1.1, 203.0.113.7"],
+    ["0.1.2.3"],
+    ["224.0.0.1"],
+    ["240.0.0.1"],
+    ["255.255.255.255"],
+    ["ff02::1"],
+  ])("%j is non-public", (header) => {
+    expect(__parseForwardedFor(header)).toMatchObject({ ok: false, reason: "non-public-address" });
+  });
+
+  test.each([
+    // The documentation ranges the tests use stay public, at both ends.
+    ["192.0.2.0"],
+    ["192.0.2.255"],
+    ["198.51.100.0"],
+    ["198.51.100.255"],
+    ["203.0.113.0"],
+    ["203.0.113.255"],
+    ["2001:db8::"],
+    ["2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"],
+    // Not unwrapped (6to4, NAT64), and the deprecated site-local range stays a visitor.
+    ["2002:a00:1::"],
+    ["64:ff9b::a00:1"],
+    ["fec0::"],
+  ])("%j is a visitor", (header) => {
+    expect(__parseForwardedFor(header)).toEqual({ ok: true, ip: header });
+  });
+
+  test("through the app it is counted in the shared bucket, with its reason, never its value", async () => {
+    const app = buildApp();
+    const res = await hit(app, viaBinding("192.168.7.42"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-RateLimit-Bucket")).toBe("site-unattributed");
+    expect(res.headers.get("X-RateLimit-Caller")).toBe("unattributed");
+    const second = await hit(app, viaBinding("fd00::42"));
+    expect(second.headers.get("X-RateLimit-Bucket")).toBe("site-unattributed");
+    expect(Number(second.headers.get("X-RateLimit-Remaining"))).toBe(
+      Number(res.headers.get("X-RateLimit-Remaining")) - 1,
+    );
+    const [call] = h.warn.mock.calls.filter((c) => String(c[0]).startsWith("[rate-limit]"));
+    expect(call?.[1]).toMatchObject({ reason: "non-public-address", forwardedLength: 12 });
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain("192.168.7.42");
+  });
+
+  test("a public caller's own non-public CF-Connecting-IP is unchanged", () => {
+    expect(__readCallerIdentity("10.0.0.1", "203.0.113.7")).toEqual({
+      source: "edge",
+      key: "10.0.0.1",
+    });
+  });
+});
+
 describe("__readCallerIdentity", () => {
   test("CF-Connecting-IP decides, and X-Forwarded-For is then never read", () => {
     expect(__readCallerIdentity("198.51.100.1", "203.0.113.7")).toEqual({
@@ -237,6 +350,7 @@ describe("__readCallerIdentity", () => {
       ["203.0.113.7:80", "first-entry-not-an-ip"],
       ["a".repeat(600), "too-long"],
       ["0.0.0.0", "unspecified-or-loopback"],
+      ["10.0.0.1", "non-public-address"],
     ] as const;
     for (const [forwarded, reason] of cases) {
       expect(__readCallerIdentity(undefined, forwarded)).toMatchObject({
@@ -792,6 +906,7 @@ describe("the identity log", () => {
       [{ "X-Forwarded-For": "203.0.113.7:8080" }, "first-entry-not-an-ip"],
       [{ "X-Forwarded-For": "x".repeat(600) }, "too-long"],
       [{ "X-Forwarded-For": "0.0.0.0" }, "unspecified-or-loopback"],
+      [{ "X-Forwarded-For": "fe80::1" }, "non-public-address"],
     ] as const;
     for (const [headers, reason] of cases) {
       __resetRateLimitLogsForTests();

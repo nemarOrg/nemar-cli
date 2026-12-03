@@ -35,7 +35,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
   auth: [
     "checkGitHubUsername",
     "checkOrcidName",
-    "checkSSHKeyStatus",
     "checkUsername",
     "completeSandbox",
     "createApiKey",
@@ -46,7 +45,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "login",
     "mintDocsSession",
     "pollDeviceToken",
-    "registerSSHKey",
     "requestEmailChange",
     "requestKeyRegeneration",
     "requestUploadAccess",
@@ -115,7 +113,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "lockS3Objects",
     "requestDownloadCredentials",
     "requestUploadCredentials",
-    "requestUploadUrls",
   ],
   admin: [
     "addCi",
@@ -511,7 +508,11 @@ const POST_SPLIT_ADDITIONS = [
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
 ];
 
-/** The api.ts monolith's runtime surface, captured at #908 commit 1. */
+/**
+ * The api.ts monolith's runtime surface, captured at #908 commit 1, minus the
+ * dead exports removed in #921 (requestUploadUrls, registerSSHKey,
+ * checkSSHKeyStatus).
+ */
 const MONOLITH_EXPORTS = [
   "ApiError",
   "IS_DEV_BUILD",
@@ -530,7 +531,6 @@ const MONOLITH_EXPORTS = [
   "changeUserRole",
   "checkGitHubUsername",
   "checkHealth",
-  "checkSSHKeyStatus",
   "checkUsername",
   "completeSandbox",
   "createConceptDoi",
@@ -578,7 +578,6 @@ const MONOLITH_EXPORTS = [
   "listUsers",
   "login",
   "publishVersionDoi",
-  "registerSSHKey",
   "reindexBulk",
   "reindexDataset",
   "remintExemplarDois",
@@ -587,7 +586,6 @@ const MONOLITH_EXPORTS = [
   "requestKeyRegeneration",
   "requestPublication",
   "requestUploadCredentials",
-  "requestUploadUrls",
   "rerunIdentifierScreen", // epic #1610 phase 4: POST /admin/publish/:id/identifier-screen
   "resendPublishNotification",
   "resendVerification",

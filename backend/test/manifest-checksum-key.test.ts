@@ -23,6 +23,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { REQUIRE_TOOLS, toolOrFail } from "../../test/scrub/helpers/require-tools";
 import { dataRoutes } from "../src/routes/data";
 import {
   ANNEX_DIGEST_HEX_LENGTH,
@@ -38,6 +39,36 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { DrainingCache } from "./helpers/cache";
 import { freshDb, realD1 } from "./helpers/d1";
 import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+
+/** The digest length, in hex characters, of each of the 23 git-annex hash backends (issue #2125). */
+const EXPECTED_DIGEST_HEX_LENGTH: Record<string, number> = {
+  md5: 32,
+  sha1: 40,
+  sha224: 56,
+  sha256: 64,
+  sha384: 96,
+  sha512: 128,
+  sha3_224: 56,
+  sha3_256: 64,
+  sha3_384: 96,
+  sha3_512: 128,
+  skein256: 64,
+  skein512: 128,
+  blake2b160: 40,
+  blake2b224: 56,
+  blake2b256: 64,
+  blake2b384: 96,
+  blake2b512: 128,
+  blake2bp512: 128,
+  blake2s160: 40,
+  blake2s224: 56,
+  blake2s256: 64,
+  blake2sp224: 56,
+  blake2sp256: 64,
+};
+
+const HAS_GIT_ANNEX =
+  spawnSync("git", ["annex", "version", "--raw"], { encoding: "utf8" }).status === 0;
 
 const COR = "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31";
 const BRAIN = "a61f15d4bcaf7ceafd6f07da5192495bfdeec4492a415e8d46577405caeb7897";
@@ -128,38 +159,50 @@ describe("extractChecksumFromKey on real annex key shapes", () => {
     expect(extractChecksumFromKey(`URL--${"b".repeat(90)}`)).toBe("b".repeat(90));
   });
 
-  test("the digest length table matches git-annex itself, for every backend, E or not", () => {
-    // Real git-annex, when installed. On a machine without it the key shapes above are the
-    // evidence; the table was produced from this very loop.
-    const probe = spawnSync("git", ["annex", "version", "--raw"], { encoding: "utf8" });
-    if (probe.status !== 0) return;
-    const dir = mkdtempSync(join(tmpdir(), "annex-lengths-"));
-    try {
-      spawnSync("git", ["init", "-q", dir]);
-      spawnSync("git", ["-C", dir, "annex", "init", "-q"]);
-      writeFileSync(join(dir, "f.edf"), "x");
-      for (const name of Object.keys(ANNEX_DIGEST_HEX_LENGTH)) {
-        for (const suffix of ["", "E"]) {
-          const backend = `${name.toUpperCase()}${suffix}`;
-          const r = spawnSync(
-            "git",
-            ["-C", dir, "annex", "calckey", "--backend", backend, "f.edf"],
-            {
-              encoding: "utf8",
-            },
-          );
-          expect(r.status).toBe(0);
-          const key = r.stdout.trim();
-          expect(identifyAnnexBackend(key)?.backend).toBe(backend);
-          const digest = key.match(/--([0-9a-f]+)/)?.[1] ?? "";
-          expect(digest.length).toBe(ANNEX_DIGEST_HEX_LENGTH[name]);
-          expect(extractChecksumFromKey(`${key}face`)).toBe(digest);
-        }
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("the digest length table is exactly the 23 backend lengths written out here", () => {
+    // Written out on purpose, as the central generator's test does: a table edit must change this
+    // test, and it must not depend on git-annex being installed (the loop below is skipped
+    // without it, which pinned nothing for sha224, skein, blake2 and sha3_256/sha3_224).
+    expect(ANNEX_DIGEST_HEX_LENGTH).toEqual(EXPECTED_DIGEST_HEX_LENGTH);
+    expect(Object.keys(ANNEX_DIGEST_HEX_LENGTH).length).toBe(23);
   });
+
+  // Skipped without git-annex, never passed; under NEMAR_REQUIRE_SCRUB_TOOLS=1 (every CI job that
+  // installs git-annex) it runs and FAILS on a missing git-annex instead of skipping.
+  test.skipIf(!HAS_GIT_ANNEX && !REQUIRE_TOOLS)(
+    "the digest length table matches git-annex itself, for every backend, E or not",
+    () => {
+      toolOrFail("git-annex", HAS_GIT_ANNEX);
+      const dir = mkdtempSync(join(tmpdir(), "annex-lengths-"));
+      try {
+        spawnSync("git", ["init", "-q", dir]);
+        spawnSync("git", ["-C", dir, "annex", "init", "-q"]);
+        writeFileSync(join(dir, "f.edf"), "x");
+        const listed = spawnSync("git", ["-C", dir, "annex", "version"], { encoding: "utf8" });
+        for (const [name, expectedLength] of Object.entries(EXPECTED_DIGEST_HEX_LENGTH)) {
+          // git-annex knows every backend the table names.
+          expect(listed.stdout).toContain(` ${name.toUpperCase()}E `);
+          for (const suffix of ["", "E"]) {
+            const backend = `${name.toUpperCase()}${suffix}`;
+            const r = spawnSync(
+              "git",
+              ["-C", dir, "annex", "calckey", "--backend", backend, "f.edf"],
+              { encoding: "utf8" },
+            );
+            expect(r.status).toBe(0);
+            const key = r.stdout.trim();
+            expect(identifyAnnexBackend(key)?.backend).toBe(backend);
+            const digest = key.match(/--([0-9a-f]+)/)?.[1] ?? "";
+            expect(digest.length).toBe(expectedLength);
+            expect(digest.length).toBe(ANNEX_DIGEST_HEX_LENGTH[name]);
+            expect(extractChecksumFromKey(`${key}face`)).toBe(digest);
+          }
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("a backend named like an Object.prototype property is unknown, not a table hit", () => {
     // `constructor` and `__proto__` used to be found on the prototype of the lookup table:
@@ -184,8 +227,7 @@ describe("extractChecksumFromKey on real annex key shapes", () => {
 /**
  * `fixtures/annex-key-vectors.json` is shared byte for byte with the central manifest generator's own
  * test (`emit_manifest.py` in the dataset organization's `.github` repository), which has the same
- * parse. A live parity pin against the central copy is a follow-up that can land only after the
- * central change merges; until then the two copies are kept identical by hand.
+ * parse. `test/dataset-workflow-parity.test.ts` pins this copy to the central one.
  */
 describe("the shared annex key vectors", () => {
   const vectors = (
@@ -202,6 +244,42 @@ describe("the shared annex key vectors", () => {
     test(`${v.why}: ${v.key.slice(0, 40)}`, () => {
       expect(extractHashAlgorithm(v.key)).toBe(v.algorithm);
       expect(extractChecksumFromKey(v.key)).toBe(v.digest);
+    });
+  }
+});
+
+/**
+ * `fixtures/annex-backend-vectors.json`: one real `git annex calckey` key for each of the 23 backends
+ * (issue #2125), so every backend's length is exercised through the parser with no git-annex installed.
+ * Same schema as the shared file; not yet mirrored in the central repository (the 23 entries move into
+ * both shared files in one step, nemarOrg/nemar-cli#2658).
+ */
+describe("one real key per hash backend", () => {
+  const backendVectors = (
+    JSON.parse(
+      readFileSync(join(import.meta.dir, "fixtures/annex-backend-vectors.json"), "utf8"),
+    ) as { vectors: Array<{ key: string; algorithm: string; digest: string }> }
+  ).vectors;
+
+  test("the file holds exactly one vector for each of the 23 backends", () => {
+    expect(backendVectors.map((v) => v.algorithm).sort()).toEqual(
+      Object.keys(EXPECTED_DIGEST_HEX_LENGTH).sort(),
+    );
+  });
+
+  for (const v of backendVectors) {
+    test(`${v.algorithm}: the digest is ${EXPECTED_DIGEST_HEX_LENGTH[v.algorithm]} characters and survives a hex-starting tail`, () => {
+      expect(v.digest.length).toBe(EXPECTED_DIGEST_HEX_LENGTH[v.algorithm]);
+      expect(extractHashAlgorithm(v.key)).toBe(v.algorithm);
+      expect(extractChecksumFromKey(v.key)).toBe(v.digest);
+      // The #2118 shape: a dotless name starting with hex characters straight after the digest.
+      const noExtension = v.key.replace(/\.edf$/, "");
+      expect(extractChecksumFromKey(`${noExtension}COR-001`)).toBe(v.digest);
+      expect(extractChecksumFromKey(`${noExtension}01_brain_surface`)).toBe(v.digest);
+      // The non-E backend, the same digest.
+      const plain = noExtension.replace(/^([A-Z0-9_]+?)E-/, "$1-");
+      expect(identifyAnnexBackend(plain)?.name).toBe(v.algorithm);
+      expect(extractChecksumFromKey(`${plain}face`)).toBe(v.digest);
     });
   }
 });

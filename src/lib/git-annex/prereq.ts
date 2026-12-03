@@ -163,36 +163,6 @@ export async function checkGitHubSSH(): Promise<{
 }
 
 /**
- * Check if AWS credentials are configured
- */
-export async function checkAWSCredentials(): Promise<{ configured: boolean; source?: string }> {
-  // Check environment variables first
-  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
-    return { configured: true, source: "environment" };
-  }
-
-  // Check AWS CLI configuration
-  try {
-    const { stdout, exitCode } = await runCommand(["aws", "configure", "get", "aws_access_key_id"]);
-
-    if (exitCode === 0 && stdout.trim()) {
-      return { configured: true, source: "aws-cli" };
-    }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
-
-    // Differentiate between AWS CLI not installed vs other errors
-    if (errorMsg.includes("ENOENT") || errorMsg.includes("not found")) {
-      console.info("AWS CLI not found in PATH");
-    } else {
-      console.error("Error checking AWS credentials:", errorMsg);
-    }
-  }
-
-  return { configured: false };
-}
-
-/**
  * Get platform-specific installation command for git-annex
  */
 function getGitAnnexInstallCommand(): string {
