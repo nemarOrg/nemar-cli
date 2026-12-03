@@ -162,7 +162,7 @@ async function world(sourceDatasets: unknown[] | undefined): Promise<{
 async function prepare(
   root: string,
   tag: string,
-  options: { workDir?: boolean } = {},
+  options: { workDir?: boolean; skipData?: boolean } = {},
 ): Promise<{ code: number; log: string; lastFailure: string }> {
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
@@ -184,7 +184,7 @@ async function prepare(
       `await prepareImport(${JSON.stringify(DS)}, ${JSON.stringify({
         tag,
         ...(workDir ? { workDir } : {}),
-        skipData: true,
+        skipData: options.skipData ?? true,
         persistStaging: false,
         openNeuroLookup: {
           graphqlUrl: `http://127.0.0.1:${graphql.port}/crn/graphql`,
@@ -290,5 +290,74 @@ describe("prepareImport at a tag against a dataset that already exists", () => {
     const desc = JSON.parse(await git(bare, "show", "main:dataset_description.json"));
     expect(hasSourceEntryFor(desc, DS)).toBe(false);
     expect(r.log).toContain(`${NEMAR_ID}'s main records no upstream tag for ${DS}`);
+  }, 120_000);
+});
+
+/** Whether this git-annex has the unverified-remote gate (#2675): it knows `verifyremote`. */
+const GATED = Bun.spawnSync(["git", "annex", "verifyremote", "--help"], {
+  stdout: "ignore",
+  stderr: "ignore",
+}).success;
+
+describe("prepareImport's data path and OpenNeuro's s3-PUBLIC (#2675)", () => {
+  /**
+   * A mirror whose git-annex branch records `s3-PUBLIC` (autoenable, as OpenNeuro's does) but that
+   * annexes nothing, so prepare's data path runs (`skipData` off: s3-PUBLIC enabled, whereis) and
+   * then has no key to copy and no `nemar-s3` to configure, and reaches no bucket. The remote is an
+   * `rsync` one on a local path, which git-annex enables without a network.
+   */
+  async function worldWithS3Public(): Promise<{ root: string; bare: string }> {
+    n += 1;
+    const root = join(scratch.root, `world-${n}`);
+    const upstream = join(root, "openneuro", `${DS}.git`);
+    mkdirSync(upstream, { recursive: true });
+    await git(upstream, "init", "-q", "-b", "main");
+    await git(upstream, "annex", "init", "-q", "upstream");
+    await git(
+      upstream,
+      "annex",
+      "initremote",
+      "s3-PUBLIC",
+      "type=rsync",
+      `rsyncurl=${join(root, "rsync-store")}`,
+      "encryption=none",
+      "autoenable=true",
+    );
+    writeFileSync(
+      join(upstream, "dataset_description.json"),
+      `${JSON.stringify({ Name: "A tagged upstream", BIDSVersion: "1.8.0", License: "CC0", Authors: ["Ada Lovelace"] })}\n`,
+    );
+    writeFileSync(join(upstream, "README"), "README at 1.0.0\n");
+    await git(upstream, "add", "dataset_description.json", "README");
+    await git(upstream, "commit", "-q", "-m", "snapshot 1.0.0");
+    await git(upstream, "tag", "1.0.0");
+    const bare = join(root, "datasets", `${NEMAR_ID}.git`);
+    mkdirSync(bare, { recursive: true });
+    await git(bare, "init", "-q", "--bare", "-b", "main");
+    return { root, bare };
+  }
+
+  test("s3-PUBLIC is read and disabled, never vouched for, and the push goes through", async () => {
+    setReleased(false);
+    const { root, bare } = await worldWithS3Public();
+    const r = await prepare(root, "1.0.0", { skipData: false });
+    expect({ code: r.code, lastFailure: r.lastFailure }, r.log).toEqual({
+      code: 0,
+      lastFailure: "",
+    });
+    // The data path ran: s3-PUBLIC was enabled and mapped, and had nothing annexed.
+    expect(r.log).toContain("No annexed files found, skipping data copy");
+    expect(await git(bare, "show", "main:README.md")).toBe("README at 1.0.0");
+    // The clone prepare pushed from has no s3-PUBLIC enabled: on a git-annex with the gate, an
+    // enabled one would have been unverified and the push refused.
+    const clone = join(root, "work", NEMAR_ID);
+    const enabled = await run(["git", "config", "--get-regexp", "^remote\\.s3-PUBLIC\\."], clone);
+    expect(enabled.stdout.trim()).toBe("");
+    if (GATED) {
+      const states = await run(["git", "config", "--get-regexp", "annex-verified$"], clone);
+      expect(states.stdout).not.toContain("manual");
+    }
+    // Its record stays in the git-annex branch the dataset carries.
+    expect(await git(bare, "cat-file", "blob", "git-annex:remote.log")).toContain("name=s3-PUBLIC");
   }, 120_000);
 });
