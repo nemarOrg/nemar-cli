@@ -135,6 +135,8 @@ Update the CLI on each host that imports, prepares exemplars, uploads or pushes,
   On a fork pull request the jobs that need secrets print a notice and succeed; `mirror-fork-pr.yml` (dispatched by hand) copies a reviewed fork head to `contrib/pr-N-SHA12` and opens "Mirror of #N", the step #2630 and #2645 were made by hand.
   `passwordless-auth.yml` runs the live passwordless suite on dev after a successful deploy whose push touched the email paths, with fresh addresses for the profile tests; it no longer runs on release pull requests.
   The install-git-annex action installs a cached package only after its SHA256 matches apt's signed package lists.
+- **CI: the test workflow checks out nemar-process at `a1c49189` (its `dev` before the floor-then-ica epic), not `dev` (refs #2584, nemarOrg/nemar-process#148).**
+  That epic's recipes (`1.0.0-b3`, eegprep `172b4d48`, one `line_noise` step) are ahead of this registry, so the recipe drift test would fail against `dev` once it merges there; the checkout returns to `ref: dev` with the b3 registry (#2586) at the image release.
 
 ### Fixed
 
