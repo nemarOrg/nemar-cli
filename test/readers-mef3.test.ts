@@ -54,7 +54,7 @@ const TMETS = FILES.filter((f) => f.endsWith(".tmet"));
 
 /** The `.tmet` of the fixture whose path holds `part`. */
 const tmetOf = (part: string) => TMETS.find((f) => f.includes(part)) as string;
-const REAL_C02 = tmetOf("acq-Stim612001");
+const REAL_C02 = TMETS.find((f) => f.startsWith("sub-c02_")) as string;
 const REAL_2 = tmetOf("DigitalInput10");
 const EDITED = (name: string) => tmetOf(`${name}.timd/`);
 const load = (path: string) => new Uint8Array(readFileSync(join(DIR, path)));
@@ -100,6 +100,8 @@ function withInt64(bytes: Uint8Array, offset: number, value: bigint): Uint8Array
 
 const SUBJECT_NAME_1 = 13_340;
 const SUBJECT_ID = 13_596;
+const SUBJECT_NAME_2 = 13_468;
+const SESSION_NAME = 308;
 const RECORDING_LOCATION = 13_724;
 const START_TIME = 16;
 const RECORDING_TIME_OFFSET = 13_312;
@@ -205,21 +207,25 @@ describe("the fields equal pymef's", () => {
 });
 
 describe("the real and edited files", () => {
-  test("the real files are complete; one shows its start date, the other is at 1 January 1970", async () => {
+  test("the real files are complete: a start date in one, a session named off its directory in the other", async () => {
     const c02 = await scan(load(REAL_C02), REAL_C02);
     expect(c02.result.coverage).toBe("complete");
     expect(kinds(c02.result.findings)).toEqual(["mef3-start-date/review"]);
+    // ds004977 names its sessions after a pre-BIDS subject code, not the directory: for review.
+    // Its times are at 1 January 1970, which is no date finding.
     const two = await scan(load(REAL_2), REAL_2);
     expect(two.result.coverage).toBe("complete");
-    expect(two.result.findings).toEqual([]);
+    expect(two.result.findings.map((f) => `${f.kind}/${f.severity}/${f.field}`)).toEqual([
+      "mef3-subject-id/review/mef3.session_name",
+    ]);
   });
 
-  test("made-up names are identifiers; the made-up ID is for review", async () => {
+  test("made-up names are identifiers, and so is the made-up ID, which reads as a name", async () => {
     const { result } = await scan(load(EDITED("subject")), EDITED("subject"));
     expect(result.coverage).toBe("complete");
     expect(kinds(result.findings)).toEqual([
       "mef3-start-date/review",
-      "mef3-subject-id/review",
+      "mef3-subject-name/identifier",
       "mef3-subject-name/identifier",
       "mef3-subject-name/identifier",
     ]);
@@ -258,7 +264,10 @@ describe("the real and edited files", () => {
   });
 
   test("an encrypted section 3 is partial (encrypted), never read; section 2 still is", async () => {
-    // The edited copy holds a made-up name in section 3, marked encrypted at level 2.
+    // The edited copy holds a made-up name in section 3, marked encrypted at level 2. It is the
+    // only encrypted coverage there is: no public MEF3 file is encrypted (the encryption bytes of
+    // one .tmet in each of the 640 public OpenNeuro sessions are -1, -2 or 0, 0), and an encrypted
+    // file cannot be made without meflib's AES; the reader never decrypts, so the flag is enough.
     const { result } = await scan(load(EDITED("encrypted")), EDITED("encrypted"));
     expect(result.coverage).toBe("partial");
     expect(result.incomplete).toBe("encrypted");
@@ -277,6 +286,27 @@ describe("the real and edited files", () => {
     expect(none.result.findings).toEqual([]);
   });
 
+  test("section 2 encrypted alone is partial (encrypted): section 3 is still read, section 2 not", async () => {
+    // The clear edited copies, with section 2 marked encrypted at level 1.
+    const subject = load(EDITED("subject")).slice();
+    subject[1024] = 1;
+    const names = await scan(subject, EDITED("subject"));
+    expect(names.result.coverage).toBe("partial");
+    expect(names.result.incomplete).toBe("encrypted");
+    const fields = names.result.findings.map((f) => `${f.kind}/${f.field}`).sort();
+    expect(fields).toContain("mef3-subject-name/mef3.subject_name_1");
+    expect(fields).toContain("mef3-subject-name/mef3.subject_name_2");
+    expect(fields.some((f) => f.startsWith("mef3-freetext"))).toBe(false);
+    // The free-text copy: the location (section 3) still fires, the descriptions (section 2) not.
+    const freetext = load(EDITED("freetext")).slice();
+    freetext[1024] = 1;
+    const text = await scan(freetext, EDITED("freetext"));
+    expect(text.result.incomplete).toBe("encrypted");
+    expect(
+      text.result.findings.filter((f) => f.kind === "mef3-freetext").map((f) => f.field),
+    ).toEqual(["mef3.recording_location"]);
+  });
+
   test("the decrypted mark (-1, -2) some writers leave on disk is in the clear", () => {
     const m = metadataOf(load(REAL_C02));
     expect([m.section2Encryption, m.section3Encryption]).toEqual([-1, -2]);
@@ -287,7 +317,8 @@ describe("the real and edited files", () => {
 });
 
 describe("the rules", () => {
-  const base = load(REAL_2);
+  // ds004977's segment, its session name set to its directory's so that it fires nothing itself.
+  const base = withText(load(REAL_2), SESSION_NAME, 256, "sub-2_ses-ieeg01_task-ccep_run-12_ieeg");
   const PATH = REAL_2;
 
   test("subject names: any value but a placeholder or the BIDS label is an identifier", () => {
@@ -295,6 +326,17 @@ describe("the rules", () => {
       kinds(scanMef3Metadata(metadataOf(withText(base, SUBJECT_NAME_1, 128, value)), PATH));
     expect(fires("Avery")).toEqual(["mef3-subject-name/identifier"]);
     expect(fires("P12")).toEqual(["mef3-subject-name/identifier"]);
+    // Names in any script, and of one character, are names.
+    expect(fires("王")).toEqual(["mef3-subject-name/identifier"]);
+    expect(fires("A")).toEqual(["mef3-subject-name/identifier"]);
+    const second = (value: string) =>
+      scanMef3Metadata(metadataOf(withText(base, SUBJECT_NAME_2, 128, value)), PATH);
+    const accented = second("Ólafsdóttir");
+    expect(kinds(accented)).toEqual(["mef3-subject-name/identifier"]);
+    expect(accented[0]?.field).toBe("mef3.subject_name_2");
+    expect(
+      metadataOf(withText(base, SUBJECT_NAME_2, 128, "Ólafsdóttir")).section3?.subjectName2,
+    ).toBe("Ólafsdóttir");
     for (const placeholder of [
       "",
       "not_entered",
@@ -310,14 +352,41 @@ describe("the rules", () => {
     expect(isMef3Placeholder("sub-2", "sub-3/ieeg/a.tmet")).toBe(false);
   });
 
-  test("subject ID: a short code, the label or a placeholder is nothing; other text review", () => {
-    const fires = (value: string) =>
-      kinds(scanMef3Metadata(metadataOf(withText(base, SUBJECT_ID, 128, value)), PATH));
-    expect(fires("Avery Marlow")).toEqual(["mef3-subject-id/review"]);
-    expect(fires("MRN 0012345 a")).toEqual(["mef3-subject-id/review"]);
+  test("subject ID: a name is an identifier; a code, the label or a placeholder nothing; other text review", () => {
+    const found = (value: string) =>
+      scanMef3Metadata(metadataOf(withText(base, SUBJECT_ID, 128, value)), PATH);
+    const fires = (value: string) => kinds(found(value));
+    expect(fires("Marlow")).toEqual(["mef3-subject-name/identifier"]);
+    expect(found("Marlow")[0]?.field).toBe("mef3.subject_ID");
+    expect(fires("Avery Marlow")).toEqual(["mef3-subject-name/identifier"]);
+    expect(fires("RESP0123")).toEqual(["mef3-subject-id/review"]);
+    expect(found("RESP0123")[0]?.field).toBe("mef3.subject_ID");
     for (const nothing of ["not_entered", "None", "sub-2", "2", "P12", "S0012"]) {
       expect(fires(nothing), nothing).toEqual([]);
     }
+  });
+
+  test("session name: the subject-ID rule, and nothing when it is the session directory's name", () => {
+    const found = (value: string) =>
+      scanMef3Metadata(metadataOf(withText(base, SESSION_NAME, 256, value)), PATH);
+    const fires = (value: string) => found(value).map((f) => `${f.kind}/${f.severity}/${f.field}`);
+    expect(fires("Marlow")).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
+    expect(fires("sub-RESP0123_ses-ieeg01_task-ccep_run-12_ieeg")).toEqual([
+      "mef3-subject-id/review/mef3.session_name",
+    ]);
+    for (const nothing of [
+      "",
+      "SUB-2_ses-ieeg01_task-ccep_run-12_IEEG",
+      "sub-2",
+      "not_entered",
+      "S0012",
+    ]) {
+      expect(fires(nothing), nothing).toEqual([]);
+    }
+    // The real ds004624 file's session name is its directory's.
+    expect(scanMef3Metadata(metadataOf(load(REAL_C02)), REAL_C02).map((f) => f.field)).toEqual([
+      "mef3.start_time",
+    ]);
   });
 
   test("free text: a contact or a home path fires once per field; other text does not", () => {
@@ -329,9 +398,8 @@ describe("the rules", () => {
     expect(fires("tel +1 555 010 0123")).toEqual(["mef3-freetext/review"]);
   });
 
-  test("anonymized_name, session_name, channel_name and reference_description are not scanned", () => {
+  test("anonymized_name, channel_name and reference_description are not scanned", () => {
     let bytes = withText(base, 564, 256, "Avery Marlow");
-    bytes = withText(bytes, 308, 256, "Avery Marlow /Users/amarlow");
     bytes = withText(bytes, 52, 256, "a.marlow@example.org");
     bytes = withText(bytes, 6664, 2048, "/Users/amarlow");
     expect(scanMef3Metadata(metadataOf(bytes), PATH)).toEqual([]);
@@ -486,6 +554,6 @@ describe("shape and bounds", () => {
     named.commit("data");
     const held = await screenLocalDataset(named.dir, { committed: true });
     expect(held.report.scan?.status).toBe("direct-identifiers");
-    expect(held.report.scan?.findings_by_kind?.["mef3-subject-name"]).toBe(2);
+    expect(held.report.scan?.findings_by_kind?.["mef3-subject-name"]).toBe(3);
   });
 });

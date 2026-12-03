@@ -316,15 +316,15 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "mat-identifier-field",
   ),
   "mef3-subject-name": kind(
-    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder.",
+    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, or its subject ID or session name holds a name.",
     MEF3,
-    "Blank the subject name fields of every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "Blank the field in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
     "mef3-subject-name",
   ),
   "mef3-subject-id": kind(
-    "The subject ID of a MEF3 file holds text that is neither the BIDS subject label nor a short code, and may name someone.",
+    "The subject ID or session name of a MEF3 file holds text that is neither the BIDS subject label nor a short code, and may name someone.",
     MEF3,
-    "Check that it names nobody; replace subject_ID with the BIDS subject label if in doubt.",
+    "Check that it names nobody; replace subject_ID or session_name with the BIDS subject label (or the session's BIDS name) if in doubt.",
     "mef3-subject-id",
   ),
   "mef3-freetext": kind(

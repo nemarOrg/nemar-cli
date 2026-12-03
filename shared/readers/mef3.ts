@@ -20,20 +20,24 @@
  * - `subject_name_1` and `subject_name_2`: any value that is not a placeholder
  *   ({@link MEF3_PLACEHOLDERS}, or the BIDS subject label of the path) is `mef3-subject-name`
  *   (identifier).
- * - `subject_ID`: a value that is not a placeholder, the BIDS subject label or a short code
- *   (`readSubjectId`, the one rule for a recording's own subject identifier) is `mef3-subject-id`
- *   (review).
+ * - `subject_ID` and `session_name`: the one rule for a recording's own subject identifier
+ *   (`readSubjectId`, as SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label
+ *   or a short code; a name (a word of letters the name test flags, `Marlow`) is
+ *   `mef3-subject-name` (identifier); any other text is `mef3-subject-id` (review). A session name
+ *   that is the session directory's own name (the `.mefd` without its extension) is nothing: the
+ *   path rules see that name. A writer may name the session after a pre-BIDS subject code, which
+ *   is why it is read (lead ruling on review round 1).
  * - `recording_location`, `session_description` and `channel_description`: the free-text rules
  *   (`freeTextFindings`: a home-directory path, an email address or a phone number), as
  *   `mef3-freetext` (review).
- * - The start time of the universal header, as a MEF3 reader shows it, at day precision (not
- *   1 January, the year-only date of the EDF rule): `mef3-start-date`, a date kind that never
- *   gates on its own. A time the file marks as offset (negative) while the offset is not in it
+ * - The start time of the universal header, as a MEF3 reader shows it, at day precision:
+ *   `mef3-start-date`, a date kind that never gates on its own. 1 January is suppressed in every
+ *   year, as the EDF rule reads it as year-only (so 1970-01-01, where writers that shift times to
+ *   the epoch put a recording, is not a finding, and neither is a real 1 January). A time the file marks as offset (negative) while the offset is not in it
  *   (section 3 encrypted, or no offset entered) is already offset: what the reader would show is
  *   not the acquisition date, so it is not a finding.
- * - Not scanned: `anonymized_name` (the anonymized label), `session_name` and `channel_name`
- *   (the labels the writer gave the session and the channel), `reference_description` and every
- *   number. An experimenter or operator names no participant, and MEF3 has no field for one.
+ * - Not scanned: `anonymized_name` (the anonymized label), `channel_name` (the electrode's
+ *   label), `reference_description` and every number. An experimenter or operator names no participant, and MEF3 has no field for one.
  *
  * An encrypted section 2 or 3 (encryption level above 0; the screen has no password) is never
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
@@ -254,7 +258,7 @@ export function isMef3Placeholder(value: string, path: string): boolean {
 
 /**
  * The start date a MEF3 reader shows (`YYYY-MM-DD`, UTC), when it is finer than the year: null
- * for no time, a time already offset whose offset is not in the file, or 1 January.
+ * for no time, a time already offset whose offset is not in the file, or 1 January of any year.
  */
 export function mef3StartDate(metadata: Mef3Metadata): string | null {
   const time = metadata.startTime;
@@ -263,6 +267,32 @@ export function mef3StartDate(metadata: Mef3Metadata): string | null {
   if (Number.isNaN(date.getTime())) return null;
   if (date.getUTCMonth() === 0 && date.getUTCDate() === 1) return null;
   return date.toISOString().slice(0, 10);
+}
+
+/** The session directory's own name in a path (`a.mefd/...` gives `a`), or null. */
+function sessionDirName(path: string): string | null {
+  const dir = path.split("/").find((s) => s.toLowerCase().endsWith(".mefd"));
+  return dir === undefined ? null : dir.slice(0, -".mefd".length);
+}
+
+/**
+ * The subject-identifier rule over one field (`subject_ID`, `session_name`): nothing for a
+ * placeholder, the BIDS subject label or a short code; `mef3-subject-name` (identifier) for a name;
+ * `mef3-subject-id` (review) for other text.
+ */
+function subjectIdFindings(value: string, field: string, path: string): Finding[] {
+  if (isMef3Placeholder(value, path)) return [];
+  const reading = readSubjectId(value, path);
+  if (reading === "none") return [];
+  const name = reading === "name";
+  return [
+    {
+      kind: name ? "mef3-subject-name" : "mef3-subject-id",
+      severity: name ? "identifier" : "review",
+      field,
+      shape: shapeOf(value.trim()),
+    },
+  ];
 }
 
 /** The MEF3 rules over one `.tmet` file's fields, for the file at `path`. */
@@ -282,15 +312,11 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
         shape: shapeOf(value.trim()),
       });
     }
-    const id = s3.subjectId;
-    if (!isMef3Placeholder(id, path) && readSubjectId(id, path) !== "none") {
-      out.push({
-        kind: "mef3-subject-id",
-        severity: "review",
-        field: "mef3.subject_ID",
-        shape: shapeOf(id.trim()),
-      });
-    }
+    out.push(...subjectIdFindings(s3.subjectId, "mef3.subject_ID", path));
+  }
+  const session = metadata.sessionName.trim();
+  if (session !== "" && session.toLowerCase() !== sessionDirName(path)?.toLowerCase()) {
+    out.push(...subjectIdFindings(session, "mef3.session_name", path));
   }
   const text: [string, string][] = [];
   if (s3) text.push(["mef3.recording_location", s3.recordingLocation]);
