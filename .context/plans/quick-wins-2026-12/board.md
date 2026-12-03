@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 132 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 137 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 12 | 5 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -98,7 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | final: #2642 cc3f2bd9 (merge on green), hotfix #2652 d5865fa6 (owner merges main and promotes) |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
-| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | todo | D9c | - |  | - | 4h | - |
+| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | claude-worker | active | D9c | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | done | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 8a54c1b8 |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | review | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | r1 fixed at 8a2a33fa (trigger and index evidence in PR body); merge when CI green |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | r1 fixed at 4a4e55f3; merge when CI green |
@@ -119,7 +119,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
-| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | claude-worker | active | E1 | - |  | 2026-12-02T15:34-08:00 | 2h | implementer running |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r1 | 2026-12-02T15:34-08:00 | 2h | review r1 (Opus medium) |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b38a8bea (amendment dropped, ADR_0085_TECHNICAL_FLAGS, companion refusal test); merge on green |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
@@ -129,11 +129,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b5f87185 (suggestions only); merge on green |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
-| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | todo | - | - |  | - | 4h | card written at CP2 |
+| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | claude-worker | active | - | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
-| F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | todo | - | - |  | - | 4h | card written at CP2 |
-| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | todo | - | - |  | - | 4h | card written at CP2 |
+| F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
+| F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T16:00-08:00 | 4h | implementer running |
 | F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | todo | F2 | - |  | - | 4h | card written at CP2 |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -236,7 +236,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-C4 | reviewer | - | Sonnet | C4 | 2026-12-02 16:12 | done |
 | rev-B13 | reviewer | - | Sonnet | B13 | 2026-12-02 16:20 | done |
 | impl-D22b | implementer | claude-worker | Sonnet xhigh | D22b | 2026-12-02 16:24 | done |
-| impl-E2 | implementer | claude-worker | Sonnet xhigh | E2 | 2026-12-02 16:24 | running |
+| impl-E2 | implementer | claude-worker | Sonnet xhigh | E2 | 2026-12-02 16:24 | done |
 | rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | done |
 | impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | running |
 | rev-D10 | reviewer | - | Sonnet | D10 | 2026-12-02 16:45 | done |
@@ -253,3 +253,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D19 | reviewer | - | Opus medium | D19 | 2026-12-02 18:20 | done |
 | rev-E9 | reviewer | - | Opus medium | E9 | 2026-12-02 18:24 | done |
 | impl-C6 | implementer | claude-worker | Opus medium | C6 | 2026-12-02 18:30 | running |
+| rev-E2 | reviewer | - | Opus medium | E2 | 2026-12-02 18:50 | running |
+| impl-D9b | implementer | claude-worker | Opus xhigh | D9b | 2026-12-02 18:55 | running |
+| impl-F2 | implementer | claude-worker | Opus xhigh | F2 | 2026-12-02 18:55 | running |
+| impl-F5 | implementer | claude-worker | Opus medium | F5 | 2026-12-02 18:55 | running |
+| impl-F6 | implementer | claude-worker | Opus medium | F6 | 2026-12-02 18:55 | running |

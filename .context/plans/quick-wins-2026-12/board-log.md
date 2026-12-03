@@ -115,3 +115,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T15:51-08:00 | Merged #2644 (8a54c1b8); closed #1712. |
 | 2026-12-02T15:58-08:00 | OWNER 2026-12-02 (CP2): QF1 close #2079 (closed); QF6 close #2093 (closed); QF3 both compute-open reads, #2091 to second run as a yes/no fact; QF7 ORCID row also blocks compute access; advisor consults limit 6 -> 12. |
 | 2026-12-02T15:58-08:00 | CP2 complete: F1-F7 cards ready (checker passes); triage evidence/CP2-triage.md (102 issues since 2026-11-15: 24 quick wins, 6 hard, 2 already fixed #2331 #2399); note evidence/CP2-note.md. D24 slot cleared. |
+| 2026-12-02T16:00-08:00 | Closed #2331 and #2399 (fixed by #2375, #2400, on dev and main). Dispatched D9b, F2, F5, F6. E2 -> PR #2660, review r1. |
