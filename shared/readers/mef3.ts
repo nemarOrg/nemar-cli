@@ -20,13 +20,14 @@
  * - `subject_name_1` and `subject_name_2`: any value that is not a placeholder
  *   ({@link MEF3_PLACEHOLDERS}, or the BIDS subject label of the path) is `mef3-subject-name`
  *   (identifier).
- * - `subject_ID` and `session_name`: the one rule for a recording's own subject identifier
- *   (`readSubjectId`, as SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label
- *   or a short code; a name (a word of letters the name test flags, `Marlow`) is
- *   `mef3-subject-name` (identifier); any other text is `mef3-subject-id` (review). A session name
- *   that is the session directory's own name (the `.mefd` without its extension) is nothing: the
- *   path rules see that name. A writer may name the session after a pre-BIDS subject code, which
- *   is why it is read (lead ruling on review round 1).
+ * - `subject_ID`: the one rule for a recording's own subject identifier (`readSubjectId`, as
+ *   SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label or a short code; a
+ *   name (a word of letters the name test flags, `Marlow`) is `mef3-subject-name` (identifier);
+ *   any other text is `mef3-subject-id` (review).
+ * - `session_name`: the name reading of that rule only (lead ruling on review round 1). A value
+ *   that reads as a person's name is `mef3-subject-name` (identifier); a code, a pre-BIDS lab code,
+ *   a BIDS-shaped name (`sub-<code>_ses-..._ieeg`) or the session directory's own name fires
+ *   nothing: writers name sessions after codes, which a person need not review.
  * - `recording_location`, `session_description` and `channel_description`: the free-text rules
  *   (`freeTextFindings`: a home-directory path, an email address or a phone number), as
  *   `mef3-freetext` (review).
@@ -276,9 +277,9 @@ function sessionDirName(path: string): string | null {
 }
 
 /**
- * The subject-identifier rule over one field (`subject_ID`, `session_name`): nothing for a
- * placeholder, the BIDS subject label or a short code; `mef3-subject-name` (identifier) for a name;
- * `mef3-subject-id` (review) for other text.
+ * The subject-identifier rule over one field: nothing for a placeholder, the BIDS subject label or
+ * a short code; `mef3-subject-name` (identifier) for a name; `mef3-subject-id` (review) for other
+ * text.
  */
 function subjectIdFindings(value: string, field: string, path: string): Finding[] {
   if (isMef3Placeholder(value, path)) return [];
@@ -316,7 +317,12 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
   }
   const session = metadata.sessionName.trim();
   if (session !== "" && session.toLowerCase() !== sessionDirName(path)?.toLowerCase()) {
-    out.push(...subjectIdFindings(session, "mef3.session_name", path));
+    // The name reading only: other text in a session name is a code, not a person's call.
+    out.push(
+      ...subjectIdFindings(session, "mef3.session_name", path).filter(
+        (f) => f.kind === "mef3-subject-name",
+      ),
+    );
   }
   const text: [string, string][] = [];
   if (s3) text.push(["mef3.recording_location", s3.recordingLocation]);

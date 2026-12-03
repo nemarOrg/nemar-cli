@@ -207,17 +207,18 @@ describe("the fields equal pymef's", () => {
 });
 
 describe("the real and edited files", () => {
-  test("the real files are complete: a start date in one, a session named off its directory in the other", async () => {
+  test("the real files are complete: a start date in one, nothing in the other", async () => {
     const c02 = await scan(load(REAL_C02), REAL_C02);
     expect(c02.result.coverage).toBe("complete");
     expect(kinds(c02.result.findings)).toEqual(["mef3-start-date/review"]);
-    // ds004977 names its sessions after a pre-BIDS subject code, not the directory: for review.
-    // Its times are at 1 January 1970, which is no date finding.
+    // ds004977 names its sessions `sub-<pre-BIDS code>_ses-..._ieeg_...`, not after the directory:
+    // a code, which the session-name rule leaves alone. Its times are at 1 January 1970, which is
+    // no date finding.
     const two = await scan(load(REAL_2), REAL_2);
     expect(two.result.coverage).toBe("complete");
-    expect(two.result.findings.map((f) => `${f.kind}/${f.severity}/${f.field}`)).toEqual([
-      "mef3-subject-id/review/mef3.session_name",
-    ]);
+    expect(metadataOf(load(REAL_2)).sessionName.startsWith("sub-")).toBe(true);
+    expect(metadataOf(load(REAL_2)).sessionName).not.toBe("sub-2_ses-ieeg01_task-ccep_run-12_ieeg");
+    expect(two.result.findings).toEqual([]);
   });
 
   test("made-up names are identifiers, and so is the made-up ID, which reads as a name", async () => {
@@ -366,16 +367,21 @@ describe("the rules", () => {
     }
   });
 
-  test("session name: the subject-ID rule, and nothing when it is the session directory's name", () => {
+  test("session name: a person's name is an identifier; a code, a BIDS-shaped name or the directory's fires nothing", () => {
     const found = (value: string) =>
       scanMef3Metadata(metadataOf(withText(base, SESSION_NAME, 256, value)), PATH);
     const fires = (value: string) => found(value).map((f) => `${f.kind}/${f.severity}/${f.field}`);
     expect(fires("Marlow")).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
-    expect(fires("sub-RESP0123_ses-ieeg01_task-ccep_run-12_ieeg")).toEqual([
-      "mef3-subject-id/review/mef3.session_name",
-    ]);
+    expect(fires("Avery Marlow")).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
+    // Shaped as ds004977's: a pre-BIDS lab code in a BIDS-like name. Under subject_ID this text is
+    // for review; as a session name it fires nothing.
+    expect(fires("sub-RESP0123_ses-ieeg01_task-ccep_run-12_ieeg_original")).toEqual([]);
+    expect(
+      kinds(scanMef3Metadata(metadataOf(withText(base, SUBJECT_ID, 128, "RESP0123")), PATH)),
+    ).toEqual(["mef3-subject-id/review"]);
     for (const nothing of [
       "",
+      "RESP0123",
       "SUB-2_ses-ieeg01_task-ccep_run-12_IEEG",
       "sub-2",
       "not_entered",
