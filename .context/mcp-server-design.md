@@ -35,9 +35,8 @@ Three rules follow from that constraint and recur throughout this document:
    formula, and two ready-to-run code snippets), not bytes.
 2. **Cache the expensive parse once per `(dataset_id, source_commit)`, then
    slice the cached result on every call.**
-   On 2026-10-07 the largest `index.json` in the catalog measured 308 MB
-   (nm000229; 34.8 MB after the #1660 re-key), and nm000281's 21.7 MB
-   (`INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`); no tool
+   An `index.json` is large for the biggest datasets (the recorded sizes
+   are `INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`); no tool
    should parse one more than once per conversion.
 3. **Reuse the existing zarr gateway's D1 gate and edge cache for
    `index.json` itself**, rather than re-implementing dataset visibility or
@@ -316,8 +315,8 @@ spelling.
 **Outputs:** the catalog row's descriptive fields, plus a `cost_hint` object
 naming the next cheapest tool and why.
 **Cost class:** the D1 row plus the dataset's `catalog.json` entry.
-**Never `index.json`** -- one measured 308 MB on 2026-10-07
-(`INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`), and
+**Never `index.json`** -- see `INDEX_SIZE_SURVEY` in
+`backend/src/mcp/index-reader.ts` for how large one gets -- and
 this tool answers a question `catalog.json` already answers per dataset.
 **Cache behavior:** none beyond what the underlying D1 read and
 `catalog.json` fetch already have (the catalog document itself is

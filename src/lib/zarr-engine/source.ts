@@ -66,10 +66,8 @@ import {
   withRangeCache,
 } from "./http.js";
 
-/** The most `index.json` the engine parses: the MCP's bound (`MAX_INDEX_BYTES`). It admits
- *  nm000281 (21,718,823 bytes) and refuses nm000229 (34,838,254 bytes after the #1660 re-key),
- *  as measured on 2026-10-07; the dated figures are `INDEX_SIZE_SURVEY` in
- *  `backend/src/mcp/index-reader.ts`. */
+/** The most `index.json` the engine parses: the MCP's bound (`MAX_INDEX_BYTES`). The recorded
+ *  index sizes it is judged against are `INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`. */
 export const MAX_INDEX_BYTES = 24 * 1024 * 1024;
 const MAX_LISTING_BYTES = 1024 * 1024;
 const MAX_RECORDS_BYTES = 64 * 1024 * 1024;

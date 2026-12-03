@@ -128,31 +128,29 @@ export const INDEX_SIZE_SURVEY = {
  * Upper bound on an `index.json` this server will parse inline.
  *
  * The document's size is not bounded by anything this code controls: it grows
- * with a dataset's store count and with the length of its keys. Store counts
- * in the live catalog run to 25,253 (nm000281, 21,718,823 bytes on 2026-10-07;
- * {@link INDEX_SIZE_SURVEY}). Parsing that costs a `JSON.parse` plus a full zod
- * validation, and up to four copies are alive at peak (raw text, parsed
- * document, validated clone, and the projection about to be serialized). The
- * warm path is not free either: the cached projection is re-parsed and
- * re-validated on every later call, so the cache removes the S3 fetch but not
- * the parse.
+ * with a dataset's store count and with the length of its keys (the recorded
+ * figures are {@link INDEX_SIZE_SURVEY}). Parsing costs a `JSON.parse` plus a
+ * full zod validation, and up to four copies are alive at peak (raw text,
+ * parsed document, validated clone, and the projection about to be
+ * serialized). The warm path is not free either: the cached projection is
+ * re-parsed and re-validated on every later call, so the cache removes the S3
+ * fetch but not the parse.
  *
- * 24 MiB still admits nm000281, with little headroom left, and refuses
- * nm000229 even after the #1660 re-key (34,838,254 bytes). That refusal is
- * accepted rather than fixed by raising the cap: the parse cost grows with the
- * cap, and the `too_large` answer names the public URL the caller can read
- * directly. `describe_dataset` never reads index.json at all for the same
- * reason.
+ * The survey's largest index under the cap still fits, and its largest index
+ * overall is refused even after the #1660 re-key. That refusal is accepted
+ * rather than fixed by raising the cap: the parse cost grows with the cap, and
+ * the `too_large` answer names the public URL the caller can read directly.
+ * `describe_dataset` never reads index.json at all for the same reason.
  */
 export const MAX_INDEX_BYTES = 24 * 1024 * 1024;
 
-/** The size figure `describe_dataset`'s tool description shows MCP clients,
- *  derived from {@link INDEX_SIZE_SURVEY} so the advertised number and the
- *  recorded one cannot drift apart. */
-export function largestIndexSizeNote(): string {
-  const { measuredOn, largestOverall } = INDEX_SIZE_SURVEY;
-  const mb = Math.round(largestOverall.bytes / 1_000_000);
-  return `one dataset's index.json measured ${mb} MB on ${measuredOn}`;
+/** The index.json limit as `describe_dataset`'s tool description states it to
+ *  MCP clients, built from {@link MAX_INDEX_BYTES} so the advertised limit and
+ *  the enforced one cannot drift apart. It matches what {@link readZarrIndex}
+ *  answers: status `too_large` with the public URL to read directly. */
+export function indexReadLimitNote(): string {
+  const mib = MAX_INDEX_BYTES / (1024 * 1024);
+  return `tools that read index.json refuse one over ${mib} MiB with status too_large and return its public URL to read directly`;
 }
 
 /** True when a raw parsed JSON value's own `format_version` field is

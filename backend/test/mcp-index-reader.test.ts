@@ -212,10 +212,6 @@ describe("index-reader", () => {
 
     test("nm000229's recorded sizes are refused, nm000281's is admitted (#1662)", async () => {
       const { largestUnderCap, largestOverall } = INDEX_SIZE_SURVEY;
-      expect(largestUnderCap.bytes).toBeLessThan(MAX_INDEX_BYTES);
-      expect(largestOverall.bytesAfterRekey).toBeGreaterThan(MAX_INDEX_BYTES);
-      expect(largestOverall.bytes).toBeGreaterThan(largestOverall.bytesAfterRekey);
-
       for (const bytes of [largestOverall.bytes, largestOverall.bytesAfterRekey]) {
         // Unreadable body: the header alone has to decide, as above.
         const body = new ReadableStream<Uint8Array>({
@@ -231,7 +227,11 @@ describe("index-reader", () => {
         );
         expect(refused.status).toBe("too_large");
         if (refused.status !== "too_large") throw new Error("unreachable");
+        // The refusal is actionable: it names the size, the public URL and
+        // what to do with it.
         expect(refused.detail).toContain(`is ${bytes} bytes`);
+        expect(refused.detail).toContain(`/${V3_ID}/zarr/index.json`);
+        expect(refused.detail).toContain("read it directly");
       }
 
       const admitted = await readZarrIndex(

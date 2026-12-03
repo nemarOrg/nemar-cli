@@ -42,10 +42,9 @@ export interface ZarrPublicOptions {
   log: (line: string) => void;
 }
 
-/** An index.json is large for a big dataset; anything past this is not one. Measured on
- *  2026-10-07 (`INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`): nm000281 is
- *  21,718,823 bytes and nm000229 34,838,254 bytes after the #1660 re-key, both under this cap,
- *  but nm000229's pre-#1660 index (308,246,913 bytes) exceeds it. */
+/** An index.json is large for a big dataset; anything past this is not one. The recorded
+ *  sizes are `INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`: a re-keyed index fits,
+ *  but a pre-#1660 index (nm000229's) can exceed this 64 MiB cap. */
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 
 type Fetched = { status: number; bytes?: Uint8Array };
