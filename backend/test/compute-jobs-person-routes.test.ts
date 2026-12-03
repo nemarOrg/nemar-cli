@@ -447,7 +447,7 @@ describe("the end of a long log (#2094)", () => {
   test("another person's job is still job_not_found with tail_bytes, a valid one or not", async () => {
     const k = await endedWithLog(numberedLog(100));
     const stranger = await newPerson(w);
-    const none = await get(`/compute/jobs/job_000000000000000000000000/logs`, k.key);
+    const none = await get("/compute/jobs/job_000000000000000000000000/logs", k.key);
     for (const q of [tailQuery(10), tailQuery("abc")]) {
       const r = await get(`/compute/jobs/${k.job.id}/logs${q}`, stranger.key);
       expect([q, r.status, r.text]).toEqual([q, 404, none.text]);
@@ -468,7 +468,9 @@ describe("result links download as attachments (#2095)", () => {
     ]);
     const r = await get(`/compute/jobs/${j.job.id}/results`, j.key);
     expect(r.status).toBe(200);
-    const byPath = new Map<string, string>(r.body.files.map((f: any) => [f.path, f.url]));
+    const byPath = new Map<string, string>(
+      r.body.files.map((f: { path: string; url: string }) => [f.path, f.url]),
+    );
     expect(dispositionOf(byPath.get("report.html") as string)).toBe(
       `attachment;filename="report.html";filename*=UTF-8''report.html`,
     );
