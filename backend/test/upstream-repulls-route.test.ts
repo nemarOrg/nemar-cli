@@ -3,7 +3,8 @@
  * on `upstream-backfill-route.test.ts`: real SQLite behind `realD1` carrying every migration, the
  * real auth and admin middleware with seeded tokens, the real routes and service.
  *
- * The properties that matter, each with a test that fails when its line is changed:
+ * The properties that matter, each one mutated at the line that carries it, and failed by a test
+ * below (audit of #1973):
  *  - outside production only an `xx` dataset is re-pulled, and an unset or unknown ENVIRONMENT
  *    counts as outside production;
  *  - an anonymous, withdrawn, mid-import or non-mirror dataset is refused, each by its own code;
@@ -475,6 +476,13 @@ describe("create", () => {
     expect(rows()).toEqual([]);
   });
 
+  test("a dataset whose source is not openneuro is not a mirror, though its source_id names the ds", async () => {
+    seedMirror("xx090123", { source: "nemar-exemplar" });
+    const res = await call("POST", "/repulls", plan());
+    expect([res.status, res.body.code]).toEqual([409, "not-a-mirror"]);
+    expect(rows()).toEqual([]);
+  });
+
   test("an anonymous dataset is refused with no override", async () => {
     seedMirror("xx090123", { anonymous: true });
     const res = await call("POST", "/repulls", plan({ lineage_recordable: true }));
@@ -688,6 +696,21 @@ describe("create: the dataset's own version rows must agree with the plan", () =
         { version: "0.9.0", tag: "0.9.0", basis: "doi" },
       ],
     });
+    expect((await call("POST", "/repulls", plan())).status).toBe(201);
+  });
+
+  test("every row at the highest version is checked, in either spelling", async () => {
+    seedMirror("xx090123", {
+      versions: [
+        { version: "1.0.0", tag: "1.0.0", basis: "doi" },
+        { version: "v1.0.0", tag: "0.9.0", basis: "doi" },
+      ],
+    });
+    await refused();
+  });
+
+  test("a row already recorded by lineage for the same tag agrees with the plan", async () => {
+    seedMirror("xx090123", { versions: [{ version: "1.0.0", tag: "1.0.0", basis: "lineage" }] });
     expect((await call("POST", "/repulls", plan())).status).toBe(201);
   });
 
@@ -912,6 +935,23 @@ describe("create: the lineage word", () => {
     });
   });
 
+  test("another dataset's row at the same version is left as it was", async () => {
+    seedMirror("xx090123");
+    seedMirror("xx090124", { versions: [{ version: "1.0.0", tag: null, basis: null }] });
+    seedMirror("xx090125");
+    const res = await call("POST", "/repulls", plan({ lineage_recordable: true }));
+    expect(res.status).toBe(201);
+    expect(snapshotOf("xx090123")).toEqual({
+      source_version: "1.0.0",
+      source_version_basis: "lineage",
+    });
+    expect(snapshotOf("xx090124")).toEqual({ source_version: null, source_version_basis: null });
+    expect(snapshotOf("xx090125")).toEqual({
+      source_version: "1.0.0",
+      source_version_basis: "doi",
+    });
+  });
+
   test("the statement itself never overwrites a row it should not, whatever calls it", () => {
     seedMirror("xx090123", { versions: [{ version: "1.0.0", tag: null, basis: "unknown" }] });
     seedMirror("xx090124", { versions: [{ version: "1.0.0", tag: "0.9.0", basis: "doi" }] });
@@ -1092,6 +1132,18 @@ describe("transition: what is refused", () => {
     expect(res.status).toBe(409);
     expect(res.body.code).toBe("stale-status");
     expect(res.body.repull.status).toBe("prepared");
+    expect(rowOf(id)).toEqual(before);
+    expect(audits()).toEqual([]);
+  });
+
+  test("a stale from is refused before anything about the edge is checked", async () => {
+    // The edge registered to pr_open needs a branch, a pull request and a head, and carries none;
+    // the row is planned, so the answer is the row having moved, never the missing fields.
+    const id = seedRow("planned");
+    const before = rowOf(id);
+    const res = await move(id, { from: "registered", to: "pr_open" });
+    expect([res.status, res.body.code]).toEqual([409, "stale-status"]);
+    expect(res.body.error).toContain("is planned, not registered");
     expect(rowOf(id)).toEqual(before);
     expect(audits()).toEqual([]);
   });
