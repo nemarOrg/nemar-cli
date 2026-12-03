@@ -8308,6 +8308,8 @@ adminUsersCommand
           `\n${mismatches.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
         ),
       );
+      // A mismatch is a real finding: exit 1, through exitCode so the output still flushes.
+      process.exitCode = 1;
     } catch (err) {
       spinner.fail("Account kind check failed");
       console.error(chalk.red(errorDetail(err)));

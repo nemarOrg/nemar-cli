@@ -483,7 +483,7 @@ describe("nemar admin users kind-check", () => {
     const server = startAdminUserServer(users);
     try {
       const result = await runCli(["admin", "users", "kind-check"], server.url);
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).toBe(1);
       const combined = `${result.stdout}${result.stderr}`;
       expect(combined).toContain("kind mismatch");
       expect(combined).toContain("nemarOwner: expected 'service', found 'person'");
@@ -536,6 +536,7 @@ describe("nemar admin users kind-check", () => {
     const server = startAdminUserServer(users);
     try {
       const result = await runCli(["admin", "users", "kind-check"], server.url);
+      expect(result.exitCode).toBe(1);
       const combined = `${result.stdout}${result.stderr}`;
       expect(combined).toContain("nemarOwner: expected 'service', found 'person'");
       expect(combined).toContain("account absent");
