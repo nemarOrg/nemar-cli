@@ -54,6 +54,7 @@ import {
   seedPipelinesAccount,
   setTapisExit,
 } from "./helpers/compute-pipeline-fixture";
+import { startGithubCompareStandin } from "./helpers/github-compare-standin";
 
 let fx: LifecycleFixture;
 
@@ -71,6 +72,8 @@ beforeEach(async () => {
 
 const floor = findRecipe("nemar-floor");
 if (!floor) throw new Error("no nemar-floor");
+const ica = findRecipe("nemar-ica");
+if (!ica) throw new Error("no nemar-ica");
 const ADMIN = { kind: "admin", userId: 1 } as const;
 
 async function world(ids: string[] = ["nm000104", "nm000105", "nm000106"]) {
@@ -420,10 +423,10 @@ describe("a dataset with nothing to process (#2065)", () => {
   async function entryFailed(
     env: Bindings,
     entryExit: number,
-    o: { untrusted?: boolean; detail?: string } = {},
+    o: { untrusted?: boolean; detail?: string; recipe?: string } = {},
   ): Promise<{ jobId: string; stampId: number }> {
     const dispatched = await dispatchPipelineJob(env, {
-      recipe: "nemar-floor",
+      recipe: o.recipe ?? "nemar-floor",
       datasetId: "nm000104",
       actor: ADMIN,
     });
@@ -434,7 +437,7 @@ describe("a dataset with nothing to process (#2065)", () => {
       failureCode: "runtime_error",
       detail: o.detail ?? "entry_failed",
       entryExitCode: entryExit,
-      outputs: floorOutputs(),
+      ...(o.recipe === undefined ? { outputs: floorOutputs() } : {}),
       // Another job's result.json: the Worker does not trust it (ADR 0118 decision 7).
       ...(o.untrusted ? { jobIdInDocs: `job_${"9".repeat(24)}` } : {}),
     });
@@ -482,6 +485,68 @@ describe("a dataset with nothing to process (#2065)", () => {
       expect(await counted(env)).toBe(0);
     });
   }
+
+  test("nemar-ica's exit 17 (ica_data_gated) ends its stamp nothing_to_process: charged once, never a candidate again for that version and engine, and never counted (MUTATION: drop 17 from NEMAR_ICA_TERMINAL_EXITS)", async () => {
+    // nemar-ica stages the serving index before it dispatches. In a production-shaped Worker the index cannot be
+    // read here and the run is deferred, so this case runs in development with the index seam pointed at a
+    // loopback stand-in of the serving copy that has no index for the dataset (404, `no_index`): the run is
+    // dispatched at once without one, as it would be for a dataset whose Zarr copy holds none.
+    const store = startGithubCompareStandin();
+    const seam = globalThis as { NEMAR_ZARR_INDEX_BASE?: string };
+    const previous = seam.NEMAR_ZARR_INDEX_BASE;
+    seam.NEMAR_ZARR_INDEX_BASE = store.indexBase;
+    try {
+      const env = fx.env({ ENVIRONMENT: "development" });
+      await seedPipelinesAccount(env);
+      // Its pool is the GPU allocation.
+      await fundPipelines(env, 100_000_000, true);
+      await seedEegDataset(env, "nm000104");
+      const run = await entryFailed(env, 17, { recipe: "nemar-ica" });
+      const job = await reread(env, run.jobId);
+      expect([job.state, job.failure_code, job.failure_detail, job.entry_exit_code]).toEqual([
+        "failed",
+        "runtime_error",
+        "entry_failed",
+        17,
+      ]);
+      expect(job.charged_milli).toBeGreaterThan(0);
+      const row = await env.DB.prepare(
+        "SELECT recipe, recipe_version, engine, state, refusal_code FROM compute_pipeline_stamps WHERE id = ?1",
+      )
+        .bind(run.stampId)
+        .first();
+      expect(row).toEqual({
+        recipe: "nemar-ica",
+        recipe_version: ica.version,
+        engine: ica.engine,
+        state: "failed",
+        refusal_code: "nothing_to_process",
+      });
+      expect(await counted(env)).toBe(0);
+      expect(await pipelineCandidates(env, ica, 10)).toHaveLength(0);
+      await backdate(env, RETRY_COOLDOWN_DAYS + 1);
+      expect(await pipelineCandidates(env, ica, 10)).toHaveLength(0);
+      await backdate(env, 400);
+      expect(await pipelineCandidates(env, ica, 10)).toHaveLength(0);
+      expect(await counted(env)).toBe(0);
+    } finally {
+      seam.NEMAR_ZARR_INDEX_BASE = previous;
+      store.stop();
+    }
+  });
+
+  test("exit 17 is nemar-ica's alone: on nemar-floor it stays a counted failure, retried after the cooldown (MUTATION: add 17 to NEMAR_PROCESS_TERMINAL_EXITS)", async () => {
+    const env = await world(["nm000104"]);
+    const run = await entryFailed(env, 17);
+    expect((await reread(env, run.jobId)).entry_exit_code).toBe(17);
+    expect(await stamp(env, run.stampId)).toEqual({
+      state: "failed",
+      refusal_code: "runtime_error",
+    });
+    expect(await counted(env)).toBe(1);
+    await backdate(env, RETRY_COOLDOWN_DAYS + 1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
 
   test("exit 4 (no recording succeeded) stays a counted failure, and is retried after the cooldown", async () => {
     const env = await world(["nm000104"]);
