@@ -10,16 +10,27 @@
  * resolves imports directly instead of filtering a full type-check's diagnostics:
  *
  * It builds one TypeScript program over every `.ts` file under the given test directories, with no
- * global types loaded, and for each relative (`./`, `../`) or path-alias (`@/`) specifier in an
- * `import` or `export ... from` statement, `import type` included, it asks the checker for the
- * module and for each named binding. The checker binds and resolves exports lazily, so no function
- * body is type-checked, and no unrelated type error can make the check fail or pass.
+ * global types loaded, and asks the checker about each relative (`./`, `../`) or path-alias (`@/`)
+ * specifier. The checker binds and resolves exports lazily, so no function body is type-checked,
+ * and no unrelated type error can make the check fail or pass. Checked:
+ *
+ * - `import` and `export ... from` statements (named, default, namespace, `import type`, inline
+ *   `type`, side-effect, `export *`): the module resolves, and it exports every named binding.
+ * - `import("...")` with a string literal: the module resolves; when the call is awaited straight
+ *   into an object destructure (`const { a, b: c } = await import("./m")`), each name is exported.
+ * - `require("...")` and Bun's `mock.module("...", ...)` with a string literal: the module resolves.
+ *
+ * Not checked: members read through a namespace or a dynamic-import result (`ns.member`,
+ * `(await import("./m")).member`), a specifier that is not a string literal, bare package
+ * specifiers (`bun:test`, `hono`), and files outside the test directories. The `@/` alias, and
+ * any other `paths`, come from `tsconfig.json` in the root directory when it has one.
  *
  *   bun run scripts/ci/test-import-check.ts [--cwd DIR] [TEST_DIR ...]
  *
  * TEST_DIR defaults to `test` and `backend/test`, relative to DIR (default: the working directory).
- * Prints one line per dangling import, `file:line: 'specifier': reason`, and exits 1 when there
- * is any; exits 0 when every import resolves, and 2 for bad arguments.
+ * Prints one line per dangling import, `file:line: 'specifier' reason`, and exits 1 when there
+ * is any; exits 0 when every import resolves; exits 2 for bad arguments, a missing test directory,
+ * a test directory with no `.ts` file in it, or an unreadable `tsconfig.json`.
  */
 
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -56,6 +67,52 @@ function listSourceFiles(dir: string): string[] {
   return out;
 }
 
+/** `require(...)` or `mock.module(...)`. */
+function isRequireOrMockModule(callee: ts.Expression): boolean {
+  if (ts.isIdentifier(callee)) return callee.text === "require";
+  return (
+    ts.isPropertyAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "mock" &&
+    callee.name.text === "module"
+  );
+}
+
+/**
+ * The names of `const { a, b: c } = await import("./m")`, or `undefined` (resolution only) for
+ * any other shape. A rest element or a computed key makes the names unknowable, so resolution only.
+ */
+function destructuredNames(call: ts.CallExpression): { node: ts.Node; name: string }[] | undefined {
+  let node: ts.Node = call;
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  if (!ts.isAwaitExpression(node.parent)) return undefined;
+  const declaration = node.parent.parent;
+  if (!ts.isVariableDeclaration(declaration) || !ts.isObjectBindingPattern(declaration.name)) {
+    return undefined;
+  }
+  const names: { node: ts.Node; name: string }[] = [];
+  for (const e of declaration.name.elements) {
+    if (e.dotDotDotToken) return undefined;
+    const key = e.propertyName ?? e.name;
+    if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) return undefined;
+    names.push({ node: e, name: key.text });
+  }
+  return names;
+}
+
+/** `baseUrl` and `paths` from `tsconfig.json` in `root`, read the way tsc reads them. */
+export function aliasOptions(root: string): Pick<ts.CompilerOptions, "baseUrl" | "paths"> {
+  const path = join(root, "tsconfig.json");
+  if (!existsSync(path)) return {};
+  const read = ts.readConfigFile(path, ts.sys.readFile);
+  if (read.error) {
+    throw new Error(`${path}: ${ts.flattenDiagnosticMessageText(read.error.messageText, "\n")}`);
+  }
+  const { options } = ts.convertCompilerOptionsFromJson(read.config?.compilerOptions ?? {}, root);
+  if (!options.paths) return options.baseUrl ? { baseUrl: options.baseUrl } : {};
+  return { baseUrl: options.baseUrl ?? root, paths: options.paths };
+}
+
 /** Find every dangling import in the `.ts` files under `testDirs`, relative to `rootDir`. */
 export function findDanglingImports(
   rootDir: string,
@@ -68,12 +125,16 @@ export function findDanglingImports(
     if (!existsSync(abs) || !statSync(abs).isDirectory()) {
       throw new Error(`test directory not found: ${dir}`);
     }
-    files.push(...listSourceFiles(abs));
+    const listed = listSourceFiles(abs);
+    // An empty scan passes vacuously, so it is an error: a moved or renamed test tree must not
+    // turn the check into a no-op.
+    if (listed.length === 0) throw new Error(`no .ts files under test directory: ${dir}`);
+    files.push(...listed);
   }
   files.sort();
 
-  // The root tsconfig's resolution settings, without its global types: resolving a module and
-  // reading its exports needs no globals, and loading both global sets is what conflicts.
+  // Resolution settings only, without global types: resolving a module and reading its exports
+  // needs no globals, and loading both global sets is what conflicts.
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -86,8 +147,7 @@ export function findDanglingImports(
     noEmit: true,
     skipLibCheck: true,
     types: [],
-    baseUrl: root,
-    paths: { "@/*": ["src/*"] },
+    ...aliasOptions(root),
   };
   const program = ts.createProgram({ rootNames: files, options });
   const checker = program.getTypeChecker();
@@ -103,22 +163,24 @@ export function findDanglingImports(
       found.push({ file, line: line + 1, specifier, name, reason });
     };
 
-    for (const statement of sourceFile.statements) {
-      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-      const moduleSpecifier = statement.moduleSpecifier;
-      if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) continue;
+    /** Check one specifier: the module resolves, and (when `names` is given) exports each name. */
+    const check = (
+      statement: ts.Node,
+      moduleSpecifier: ts.StringLiteralLike,
+      names?: { node: ts.Node; name: string }[],
+    ) => {
       const specifier = moduleSpecifier.text;
-      if (!isCheckedSpecifier(specifier)) continue;
-
+      if (!isCheckedSpecifier(specifier)) return;
       const resolved = ts.resolveModuleName(specifier, fileName, options, ts.sys).resolvedModule;
       if (!resolved) {
         report(statement, specifier, "cannot resolve module");
-        continue;
+        return;
       }
+      if (!names) return;
       const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
       if (!moduleSymbol) {
         report(statement, specifier, "resolves to a file that is not a module");
-        continue;
+        return;
       }
       // `export =` (a JSON file, a CommonJS-shaped module): a default import takes the whole
       // value, and a named import takes one of its properties.
@@ -132,29 +194,49 @@ export function findDanglingImports(
           undefined
         );
       };
-      const need = (node: ts.Node, name: string) => {
+      for (const { node, name } of names) {
         if (!hasExport(name)) report(node, specifier, `has no export '${name}'`, name);
-      };
+      }
+    };
+    const element = (e: ts.ImportSpecifier | ts.ExportSpecifier) => ({
+      node: e,
+      name: (e.propertyName ?? e.name).text,
+    });
 
-      if (ts.isImportDeclaration(statement)) {
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
         const clause = statement.importClause;
-        if (!clause) continue; // side-effect import: resolving the module is the whole check
-        if (clause.name) need(clause.name, "default");
-        const bindings = clause.namedBindings;
-        if (bindings && ts.isNamedImports(bindings)) {
-          for (const element of bindings.elements) {
-            need(element, (element.propertyName ?? element.name).text);
-          }
-        }
-      } else {
+        const names: { node: ts.Node; name: string }[] = [];
+        if (clause?.name) names.push({ node: clause.name, name: "default" });
+        const bindings = clause?.namedBindings;
+        if (bindings && ts.isNamedImports(bindings)) names.push(...bindings.elements.map(element));
+        // A side-effect import has no clause: resolving the module is the whole check.
+        check(statement, statement.moduleSpecifier, clause ? names : undefined);
+      } else if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
         const clause = statement.exportClause;
-        if (clause && ts.isNamedExports(clause)) {
-          for (const element of clause.elements) {
-            need(element, (element.propertyName ?? element.name).text);
+        const names = clause && ts.isNamedExports(clause) ? clause.elements.map(element) : [];
+        check(statement, statement.moduleSpecifier, names);
+      }
+    }
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const [first] = node.arguments;
+        if (first && ts.isStringLiteralLike(first)) {
+          if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+            check(node, first, destructuredNames(node));
+          } else if (isRequireOrMockModule(node.expression)) {
+            check(node, first);
           }
         }
       }
-    }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
   }
   return found;
 }

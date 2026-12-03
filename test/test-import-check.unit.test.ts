@@ -5,6 +5,8 @@
  * temp directory and runs the real check over it, so the resolver, the export lookup and the
  * report are all exercised; nothing is stubbed.
  *
+ * The command-line wrapper (exit codes, default directories) is test/test-import-check-cli.test.ts.
+ *
  * CI TIER: unit-pure. Offline: it writes files to a temp directory and builds a TypeScript program
  * in process; it spawns nothing.
  */
@@ -15,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   type DanglingImport,
+  aliasOptions,
   findDanglingImports,
   formatDanglingImport,
 } from "../scripts/ci/test-import-check";
@@ -185,5 +188,92 @@ describe("findDanglingImports", () => {
   test("a test directory that does not exist is an error, not an empty pass", () => {
     const root = tree({});
     expect(() => findDanglingImports(root, ["test"])).toThrow("test directory not found: test");
+  });
+
+  test("a test directory with no .ts file is an error, not an empty pass", () => {
+    const root = tree({ "test/README.md": "no tests here" });
+    expect(() => findDanglingImports(root, ["test"])).toThrow(
+      "no .ts files under test directory: test",
+    );
+  });
+
+  test("an export * from a missing module fails", () => {
+    const found = check({ "test/helpers/re.ts": 'export * from "../../src/gone";' });
+    expect(found.map((d) => [d.file, d.specifier, d.reason])).toEqual([
+      [join("test", "helpers", "re.ts"), "../../src/gone", "cannot resolve module"],
+    ]);
+  });
+
+  test("the @/ alias resolves through tsconfig.json paths, and a missing name behind it fails", () => {
+    const tsconfig = JSON.stringify({
+      compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+    });
+    const found = check({
+      "tsconfig.json": tsconfig,
+      "test/a.test.ts": 'import { present } from "@/mod";\nimport { gone } from "@/mod";',
+    });
+    expect(found.map((d) => [d.line, d.specifier, d.name])).toEqual([[2, "@/mod", "gone"]]);
+  });
+
+  test("the @/ alias does not resolve without tsconfig.json paths", () => {
+    const found = check({ "test/a.test.ts": 'import { present } from "@/mod";' });
+    expect(found.map((d) => d.reason)).toEqual(["cannot resolve module"]);
+  });
+
+  test("aliasOptions reads the repository's tsconfig.json as tsc does", () => {
+    const root = join(import.meta.dir, "..");
+    expect(aliasOptions(root)).toEqual({ baseUrl: root, paths: { "@/*": ["src/*"] } });
+  });
+
+  test("a dynamic import of a missing module fails, and of a present one passes", () => {
+    const found = check({
+      "test/a.test.ts": [
+        'const ok = await import("../src/mod");',
+        'const gone = await import("../src/gone");',
+        "void [ok, gone];",
+      ].join("\n"),
+    });
+    expect(found.map((d) => [d.line, d.specifier, d.reason])).toEqual([
+      [2, "../src/gone", "cannot resolve module"],
+    ]);
+  });
+
+  test("names destructured from an awaited dynamic import are checked", () => {
+    const found = check({
+      "test/a.test.ts": [
+        'const { present, helper: h } = await import("../src/mod");',
+        'const { gone } = await import("../src/mod");',
+        'const { ...rest } = await import("../src/mod");',
+        "void [present, h, gone, rest];",
+      ].join("\n"),
+    });
+    expect(found.map((d) => [d.line, d.name])).toEqual([[2, "gone"]]);
+  });
+
+  test("require and mock.module of a missing module fail", () => {
+    const found = check({
+      "test/a.test.ts": [
+        'import { mock } from "bun:test";',
+        'mock.module("../src/mod", () => ({}));',
+        'mock.module("../src/gone", () => ({}));',
+        'const r = require("../src/also-gone");',
+        "void r;",
+      ].join("\n"),
+    });
+    expect(found.map((d) => [d.line, d.specifier])).toEqual([
+      [3, "../src/gone"],
+      [4, "../src/also-gone"],
+    ]);
+  });
+
+  test("with no directories given, a dangling import under backend/test is caught", () => {
+    const root = tree({
+      "test/a.test.ts": 'import { present } from "../src/mod";',
+      "backend/src/svc.ts": "export const svc = 1;",
+      "backend/test/b.test.ts": 'import { gone } from "../src/svc";',
+    });
+    expect(findDanglingImports(root).map(formatDanglingImport)).toEqual([
+      `${join("backend", "test", "b.test.ts")}:1: '../src/svc' has no export 'gone'`,
+    ]);
   });
 });
