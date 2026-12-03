@@ -112,6 +112,10 @@ describe("lookupNlm", () => {
       "response is not JSON",
     ],
     ["a 200 JSON of the wrong shape", () => json(200, { error: "x" }), "unexpected response shape"],
+    // An array whose first item is unreadable is not an empty result: reading it as not_found
+    // would strip a correct tag.
+    ["a 200 array holding an empty object", () => json(200, [{}]), "unexpected response shape"],
+    ["a 200 array holding null", () => json(200, [null]), "unexpected response shape"],
   ];
   for (const [name, respond, reason] of outages) {
     test(`${name} on exact is an outage, and contains is not asked`, async () => {

@@ -117,6 +117,21 @@ describe("validateMeshTerms with NLM answering", () => {
 });
 
 describe("validateMeshTerms when NLM is down", () => {
+  test("an unreadable NLM item keeps the keyword instead of stripping it", async () => {
+    nlmAnswer = () => json(200, [{}]);
+    const input = { term: "Electroencephalography", subject_scheme: "MeSH" };
+    const { metadata, log } = await validateMeshTerms(meta({ ...input }), opts);
+    expect(metadata.keywords).toEqual([input]);
+    expect(log).toEqual([
+      {
+        term: "Electroencephalography",
+        original_scheme: "MeSH",
+        action: "unchecked",
+        reason: "nlm: unexpected response shape; ols4: not found",
+      },
+    ]);
+  });
+
   test("OLS4 found under another label corrects, with source ols4", async () => {
     nlmAnswer = down;
     olsAnswer = olsEeg;
