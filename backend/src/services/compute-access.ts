@@ -125,9 +125,12 @@ function refusal(
  *  5. `profile_incomplete`: the remaining gaps that stop compute access, AT ONCE.
  *
  * The gap list is `profileGapFields(..., "compute_access")` over the same matrix `/users/me` reports, so a
- * refusal and a status nudge cannot name different fields (ADR 0045). It is split at `email_verified`
- * because the inbox has its own code; the ORCID flag is not in the compute list at all (the proof is the
- * row above).
+ * refusal and a status nudge cannot name different fields (ADR 0045). The matrix's `orcid_verified` row
+ * blocks compute access (#2098), and the exemption of the `service` and `test` kinds is that row's, so
+ * the account's kind goes in with the proof. The proof passed as `orcid_verified` is the `oauth_identities`
+ * row (`orcid_proven`), not the `users.orcid_verified` flag (ADR 0106). The list is split at
+ * `email_verified` and at `orcid_verified` because each has its own code, so neither reaches
+ * `profile_incomplete`.
  */
 export function checkComputeAccessRequest(
   profile: ComputeAccessProfile,
@@ -161,6 +164,10 @@ export function checkComputeAccessRequest(
   const gaps = profileGapFields(
     {
       email_verified: profile.email_verified === 1,
+      // Both REQUIRED here: the row reads an absent proof as unproven and an absent kind as not
+      // exempt (ADR 0048, fails closed), so leaving either out refuses every account.
+      orcid_verified: profile.orcid_proven,
+      account_kind: profile.account_kind,
       given_name: profile.given_name,
       family_name: profile.family_name,
       affiliation: profile.affiliation,
@@ -178,8 +185,7 @@ export function checkComputeAccessRequest(
     );
   }
 
-  const exempt = profile.account_kind === "service" || profile.account_kind === "test";
-  if (!profile.orcid_proven && !exempt) {
+  if (gaps.includes("orcid_verified")) {
     return refusal(
       "orcid_not_proven",
       "Prove your ORCID iD by signing in with ORCID before requesting compute access",
@@ -187,6 +193,7 @@ export function checkComputeAccessRequest(
     );
   }
 
+  // The two checks above returned on their own fields, so `gaps` here names neither: it is the profile.
   if (gaps.length > 0) {
     return refusal(
       "profile_incomplete",

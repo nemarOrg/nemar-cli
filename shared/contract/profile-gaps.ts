@@ -23,7 +23,9 @@
  * owner is later refused with `orcid_in_use` — and DOI attribution on that path
  * rests on an unproven record. `orcid_verified` therefore blocks
  * `upload_access`: an admin needs the provenance signal before granting the
- * tier. An `orcid` entry would still name nothing, because an unlinked iD is
+ * tier. It blocks `compute_access` too (#2098): the compute-access request
+ * refuses an unproven iD with `orcid_not_proven`, and a status that never said
+ * so would disagree with that refusal. An `orcid` entry would still name nothing, because an unlinked iD is
  * not what anything is waiting on. In practice this row is CLI-only: ORCID
  * OAuth is the only web creation path (ADR 0008), so every web account already
  * carries a verified iD by the time it can reach this list. What a verified iD
@@ -191,7 +193,10 @@ export const PROFILE_GAP_MATRIX: Record<GapField, ProfileGapDefinition> = {
     // (ORCID OAuth is the only web creation path, ADR 0008). No `orcidWebKey`
     // -- an iD is not a name, so a verified record does not move where this one
     // is set, and `gapSurfaces` needs no special case to keep it web + cli.
-    blocks: ["upload_access"],
+    // Compute access too (#2098): `checkComputeAccessRequest` refuses an
+    // unproven iD with its own code, `orcid_not_proven`, ahead of the profile
+    // gaps. It passes its proof (an ORCID sign-in row) as `orcid_verified`.
+    blocks: ["upload_access", "compute_access"],
     labelKey: "gap.field.orcid_verified.label",
     webKey: "gap.field.orcid_verified.set_on.web",
     cliKey: "gap.field.orcid_verified.set_on.cli",

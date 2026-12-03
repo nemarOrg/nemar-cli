@@ -92,8 +92,9 @@ const WEBSITE_TABLE: Record<string, TableRow> = {
     label: "Family name",
     derivable: true,
   },
+  // Compute access added by #2098; the website's transcription follows in the same release.
   orcid_verified: {
-    blocks: ["upload_access"],
+    blocks: ["upload_access", "compute_access"],
     web: "Settings",
     cli: "nemar auth profile orcid link",
     label: "Verified ORCID iD",
@@ -248,18 +249,28 @@ describe("the block filter (epic #2021 phase D1)", () => {
     );
   });
 
-  test("the compute list is the five fields of the brief plus the inbox, and nothing else", () => {
-    // given name, family name, affiliation, city and country block compute access; so does the
-    // inbox. The username, the GitHub handle and the ORCID flag do not (ORCID is proven by a
-    // sign-in row, not by the flag, ADR 0106).
+  test("the compute list is the five fields of the brief plus the inbox and the ORCID proof, and nothing else", () => {
+    // given name, family name, affiliation, city and country block compute access; so do the inbox
+    // and the ORCID proof (#2098; the compute request passes its sign-in row as `orcid_verified`,
+    // ADR 0106). The username and the GitHub handle do not.
     expect(profileGapFields(accountMissing(DERIVABLE), "compute_access")).toEqual([
       "email_verified",
       "given_name",
       "family_name",
+      "orcid_verified",
       "city",
       "country",
       "affiliation",
     ]);
+  });
+
+  test("the ORCID proof blocks compute access unless the kind is exempt (#2098)", () => {
+    for (const account_kind of ["person", "service", "test", undefined] as const) {
+      const exempt = account_kind === "service" || account_kind === "test";
+      const account = { ...fullAccount(), orcid_verified: false, account_kind };
+      expect(profileGapFields(account, "compute_access")).toEqual(exempt ? [] : ["orcid_verified"]);
+      expect(profileGapFields({ ...account, orcid_verified: true }, "compute_access")).toEqual([]);
+    }
   });
 
   test("an absent affiliation reads as blank: a SELECT that forgot it raises the gap", () => {
