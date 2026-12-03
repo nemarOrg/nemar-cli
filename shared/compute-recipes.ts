@@ -213,9 +213,17 @@ const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
  * frames for its rank (`insufficient_data`, K = frames / rank^2 under 20) or too low a rank (`rank_too_low`).
  * Running the dataset again gives the same answer, so it is terminal (the stamp ends
  * {@link NOTHING_TO_PROCESS_WORD}). Only `insufficient_data` recordings may be helped by concatenation
- * (nemarOrg/nemar-process#145): the job's `desc-nemarica_datagate.json` says whether the dataset is a
- * `concatenation_candidate`. The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later dispatch
- * selects the `nothing_to_process` stamps whose job exited 17 and reads that document; nothing dispatches on it yet.
+ * (nemarOrg/nemar-process#145). The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later dispatch
+ * selects the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+ *
+ * What lasts: the launcher uploads the entry's outputs after a non-zero exit too, so the job's results hold
+ * nemar-ica's gate document (`desc-nemarica_datagate.json`, which marks a `concatenation_candidate`), but only as
+ * long as the job's results (`retention.resultsDays`, 30 by default): a failed stamp's outputs are never copied
+ * to the derivative store, which takes succeeded stamps only (`compute-derivatives.ts`). The lasting source is
+ * the stored `nemar-floor` derivative's decisions file (`desc-nemarfloor_decisions.json`), which nemar-ica's gate
+ * is computed from: per recording its channel table (the good channels, so `rank = min(N_good - 1, 64)`) and
+ * its `mask_grid.n_samples` (the frames), so the #145 step recomputes the gate from it with nemar-ica's
+ * constants; the gate document is a convenience.
  */
 export const NEMAR_ICA_GATED_EXITS: Readonly<Record<number, string>> = Object.freeze({
   17: "ica_data_gated",
@@ -425,8 +433,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     ]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
-    // plus the dataset's three: the policy's 5,000 stops at about 294 recordings; 25,000 admits about
-    // 1,470, headroom over a 1,000-recording dataset.
+    // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data
+    // gate document `desc-nemarica_datagate.json`): the policy's 5,000 stops at about 293 recordings; 25,000
+    // admits about 1,470, headroom over a 1,000-recording dataset.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
     terminalEntryExits: NEMAR_ICA_TERMINAL_EXITS,
   }),
