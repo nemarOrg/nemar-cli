@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 141 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 145 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 12 | 7 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -64,7 +64,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A2 | Verify closure candidates: data plane and manifest (#2118, #1419, #1516, #1515, #1977) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #2118 #1419; #1516 #1515 #1977 partly, commented |
 | A3 | Verify superseded trackers (#1757, #1585, #522) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:08 | 1h | closed #1757 #522; #1585 left open for owner |
 | A4 | Bring outside PR #2173 (#2140, #2141) to merge (#2140, #2141) | - | worker-hard | - | - | done | - | 2630 | r1 panel + advisor (integrity) + r2 delta clean | 2026-12-02 11:32 | 1d | merged a797bc69; #2173 closed |
-| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | review | A4 | 2645 | r1 | 2026-12-02T15:21-08:00 | 2h | r1 fixed at bd6705fd (accepted: dataset.ts push caller, 'retry N/7' wording); merge on the contrib branch's own green run; then close #2231 crediting Bru |
+| A5 | Bring outside PR #2231 (#2230) to merge (#2230) | - | worker | - | - | review | A4 | 2645 | r1 | 2026-12-02T15:21-08:00 | 2h | CI: env-undefined guard fails (run 46996100609); worker fixing |
 | A6 | Owner PR #2210 (#2209, remove owner/admin review skip) (#2209) | - | worker | - | - | done | - | 2210 | r1+r2 at b6d71fbc (prior); delta of refresh merge 7b8bb52d clean | 2026-12-02 11:32 | 4h | merged bcaa2673; #2209 closed |
 | B1 | Deterministic flaky unit tests (readdir order, base64 kty, scrub timeo (#2170, #2172, #2174) | - | worker | - | claude-worker | done | - | - |  | 2026-12-02 11:32 | 2h | already fixed on dev; closed #2170 #2172 #2174 |
 | B2 | Unit tier must not reach real network (page bundle S3, OpenNeuro S3) (#1548, #1313) | - | worker | - | - | done | - | 2598 | r1 panel; 0 Critical/Important; 1 minor fixed, 1 rejected; no r2 | 2026-12-02 11:32 | 2h | merged a69d0e76 |
@@ -98,7 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | review | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | final: #2642 cc3f2bd9 (merge on green), hotfix #2652 d5865fa6 (owner merges main and promotes) |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
-| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | review | D9c | 2662 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor review (Opus xhigh); ADR 0098 amendment for #1717 to follow |
+| D9b | Limiter: non-public forwarded addresses (#1717) | - | worker-hard | - | - | review | D9c | 2662 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor FIX FIRST: ADR 0098 amendment (owner Q2) + 0/8, 224/3, ff00::/8 ranges |
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | done | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 8a54c1b8 |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | review | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | r1 fixed at 8a2a33fa (trigger and index evidence in PR body); merge when CI green |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | review | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | r1 fixed at 4a4e55f3; merge when CI green |
@@ -108,7 +108,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
-| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | review | D17 | 2650 | r2 | 2026-12-02T15:29-08:00 | 4h | r2 MERGE, no findings; merge on green at 1788d601 |
+| D18 | CLI confirmation before approving a fixture's publication (#1474) | - | worker | - | - | review | D17 | 2650 | r2 | 2026-12-02T15:29-08:00 | 4h | CI: stored-screen import-boundary test fails (run 46997158002); worker fixing |
 | D19 | One README name list and one .bidsignore rule (#1754, #1918) | - | worker | - | - | review | D16 | 2655 | r1 | 2026-12-02T15:33-08:00 | 2h | r1 fixed at 0721434f (suggestions only; no r2); merge on green |
 | D20 | factSource text for three review finding codes (#1869) | - | worker | - | - | dropped | - | 2617 |  | 2026-12-02 15:05 | 2h | #1869 closed not planned; PR #2617 closed (dead code) |
 | D21 | citation-counts-sync bounds the manifest body (#1573) | - | worker | - | - | done | - | 2618 | r1 single: 1 Important + 3 minor fixed; explicit cancel unpinnable (Bun auto-cancels); no r2 | 2026-12-02 15:20 | 2h | merged b52127ee |
@@ -119,17 +119,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D24 | Manifest dispatch detects zero listeners (#626) | - | worker-hard | - | - | owner | - | - |  | 2026-12-02 15:45 | 1d | held: needs new admin route + CLI + count-only matching or a nemarDatasets/.github run-name; P1 escalation needs a ledger |
 | D24b | Manifest sweep heals by dispatch (#1138) | - | worker | - | - | owner | - | - |  | - | - | - |
 | E1 | Converter bounds the v7.3 EEGLAB nbchan read (#1566) | - | worker | - | - | done | - | 2624 | r1 single: clean | 2026-12-02 15:45 | 2h | merged ecf0e748 |
-| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | r1 fixed at 7851bbfe; r2 review (Opus medium) |
+| E2 | Local mode emits annex_object_missing (#1812) | - | worker | - | - | review | E1 | 2660 | r2 | 2026-12-02T15:34-08:00 | 2h | r2 MERGE; closing two small items; then merge on green |
 | E3 | Collapsed-channel detector lists trees with -z (#1809) | - | worker | - | - | done | - | 2621 | r1 single: 1 medium + 1 nit fixed; no r2 | 2026-12-02 15:45 | 2h | merged a8569fb1 |
 | E4 | Scrub counts five converter technical flags (#1838) | - | worker | - | - | review | - | 2653 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b38a8bea (amendment dropped, ADR_0085_TECHNICAL_FLAGS, companion refusal test); merge on green |
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
-| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | claude-worker | active | - | - |  | 2026-12-02T15:34-08:00 | 1d | implementer running |
-| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | r1 fixed at b5f87185 (suggestions only); merge on green |
+| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | review r1 (Opus medium, spot-checks five mutants); #2666 filed for eight more headers |
+| E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | CI flake (miniflare r2 ECONNREFUSED); rerun of failed jobs |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
-| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | review | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor review (Opus xhigh) |
+| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | review | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor FIX FIRST: audit_log resource index migration + page-first query, enum, cookie refusal test |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
@@ -150,7 +150,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
 | X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | done | - | 2631 | r1 panel + Opus security fixed; r2 advisor 2 fixes verified by manager (mask, same-repo lookup) | 2026-12-02 13:20 | 1d | merged |
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
-| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | final at 9c4d2251; merge on green; check CI log for the verified cache-hit line |
+| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | CI: Install git-annex fails on every shard (run 46997525368); worker diagnosing |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | todo | D10 | - |  | - | 1d | - |
 
 ## Questions
@@ -239,7 +239,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-D22b | implementer | claude-worker | Sonnet xhigh | D22b | 2026-12-02 16:24 | done |
 | impl-E2 | implementer | claude-worker | Sonnet xhigh | E2 | 2026-12-02 16:24 | done |
 | rev-D11 | reviewer | - | Sonnet | D11 | 2026-12-02 16:30 | done |
-| impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | running |
+| impl-E8 | implementer | claude-worker | Sonnet xhigh | E8 | 2026-12-02 16:35 | done |
 | rev-D10 | reviewer | - | Sonnet | D10 | 2026-12-02 16:45 | done |
 | rev-D18 | reviewer | - | Sonnet | D18 | 2026-12-02 16:50 | done |
 | impl-E4 | implementer | claude-worker | Sonnet xhigh | E4 | 2026-12-02 16:52 | done |
@@ -260,6 +260,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-F5 | implementer | claude-worker | Opus medium | F5 | 2026-12-02 18:55 | done |
 | impl-F6 | implementer | claude-worker | Opus medium | F6 | 2026-12-02 18:55 | done |
 | rev-C6 | reviewer | - | Opus medium | C6 | 2026-12-02 19:05 | done |
-| adv-D9b | advisor | - | Opus xhigh | D9b | 2026-12-02 19:20 | running |
-| adv-F2 | advisor | - | Opus xhigh | F2 | 2026-12-02 19:20 | running |
-| rev2-E2 | advisor | - | Opus medium | E2 | 2026-12-02 19:20 | running |
+| adv-D9b | advisor | - | Opus xhigh | D9b | 2026-12-02 19:20 | done |
+| adv-F2 | advisor | - | Opus xhigh | F2 | 2026-12-02 19:20 | done |
+| rev2-E2 | advisor | - | Opus medium | E2 | 2026-12-02 19:20 | done |
+| rev-E8 | reviewer | - | Opus medium | E8 | 2026-12-02 19:40 | running |
