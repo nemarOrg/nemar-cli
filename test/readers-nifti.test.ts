@@ -26,6 +26,7 @@ import {
 import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
 import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
 import {
+  DICOM_RULES,
   NIFTI_MAX_HEADER_BYTES,
   NIFTI_MAX_TEXT_EXTENSION_BYTES,
   NIFTI_READER,
@@ -141,7 +142,7 @@ describe("the oracle", () => {
   const files = readdirSync(DIR).filter((f) => /\.nii(\.gz)?$/.test(f));
 
   test("every fixture has its oracle output", () => {
-    expect(files.length).toBe(14);
+    expect(files.length).toBe(15);
     for (const f of files) expect(readdirSync(DIR)).toContain(`${f}.oracle.json`);
   });
 
@@ -520,6 +521,85 @@ describe("bounds and partial reads", () => {
       coverage: "partial",
       incomplete: "limit",
     });
+  });
+});
+
+/** One explicit-VR element, in either byte order (2-byte length VRs only). */
+function explicit(group: number, element: number, vr: string, text: string, little = true) {
+  const value = text.length % 2 ? `${text} ` : text;
+  const out = new Uint8Array(8 + value.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint16(0, group, little);
+  dv.setUint16(2, element, little);
+  out.set([vr.charCodeAt(0), vr.charCodeAt(1)], 4);
+  dv.setUint16(6, value.length, little);
+  for (let i = 0; i < value.length; i++) out[8 + i] = value.charCodeAt(i);
+  return out;
+}
+
+describe("the DICOM extension, round 2", () => {
+  test("a JPEG baseline transfer syntax is read little-endian, to the pixel data", async () => {
+    const { result } = await scan(load("dicom-jpeg.nii"));
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual([
+      "nifti-dicom-patient-name/identifier/dicom.PatientName",
+    ]);
+  });
+
+  test("with no transfer syntax, both byte orders are read even when the little-endian walk reads cleanly", async () => {
+    // A big-endian PatientName whose length, 0x0202, reads the same both ways: the little-endian
+    // walk reads it to the end too, as an element (1000,1000) that no rule reads.
+    const data = explicit(0x0010, 0x0010, "PN", "Marlow^Quentin".padEnd(0x0202, " "), false);
+    const walk = dicomElements(data);
+    expect(walk.complete).toBe(true);
+    expect(walk.elements.map((e) => [e.group, e.element])).toEqual([[0x1000, 0x1000]]);
+    const { result } = await scan(withExtension(2, data));
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual([
+      "nifti-dicom-patient-name/identifier/dicom.PatientName",
+    ]);
+  });
+
+  test("every element with a rule fires under its own field word", async () => {
+    // Written out here, not read from DICOM_RULES, so a rule changed there fails this test.
+    const name = "Marlow^Quentin";
+    const path = "copy to /home/qmarlow/out";
+    const expected: [number, number, string, string, string][] = [
+      [0x0010, 0x0010, name, "nifti-dicom-patient-name/identifier", "PatientName"],
+      [0x0010, 0x1001, name, "nifti-dicom-patient-name/identifier", "OtherPatientNames"],
+      [0x0010, 0x1005, name, "nifti-dicom-patient-name/identifier", "PatientBirthName"],
+      [0x0010, 0x1060, name, "nifti-dicom-patient-name/identifier", "PatientMotherBirthName"],
+      [0x0010, 0x0020, "MRN4471902", "nifti-dicom-patient-id/review", "PatientID"],
+      [0x0010, 0x1000, "MRN4471902", "nifti-dicom-patient-id/review", "OtherPatientIDs"],
+      [0x0010, 0x1040, "12 Elm Row", "nifti-dicom-patient-contact/identifier", "PatientAddress"],
+      [
+        0x0010,
+        0x2154,
+        "+1 555 0100 9999",
+        "nifti-dicom-patient-contact/identifier",
+        "PatientTelephoneNumbers",
+      ],
+      [0x0010, 0x0030, "19820417", "nifti-dicom-birthdate/identifier", "PatientBirthDate"],
+      [0x0008, 0x0020, "20190312", "nifti-dicom-date/review", "StudyDate"],
+      [0x0008, 0x0021, "20190312", "nifti-dicom-date/review", "SeriesDate"],
+      [0x0008, 0x0022, "20190312", "nifti-dicom-date/review", "AcquisitionDate"],
+      [0x0008, 0x0023, "20190312", "nifti-dicom-date/review", "ContentDate"],
+      [0x0008, 0x002a, "20190312101500", "nifti-dicom-date/review", "AcquisitionDateTime"],
+      [0x0020, 0x4000, path, "local-user-path/review", "ImageComments"],
+      [0x0010, 0x4000, path, "local-user-path/review", "PatientComments"],
+      [0x0008, 0x1030, path, "local-user-path/review", "StudyDescription"],
+      [0x0008, 0x103e, path, "local-user-path/review", "SeriesDescription"],
+      [0x0008, 0x1080, path, "local-user-path/review", "AdmittingDiagnosesDescription"],
+      [0x0032, 0x1060, path, "local-user-path/review", "RequestedProcedureDescription"],
+      [0x0040, 0x0007, path, "local-user-path/review", "ScheduledProcedureStepDescription"],
+      [0x0040, 0x0254, path, "local-user-path/review", "PerformedProcedureStepDescription"],
+    ];
+    expect(DICOM_RULES.size).toBe(expected.length);
+    for (const [group, element, value, kind, field] of expected) {
+      const { result } = await scan(withExtension(2, explicit(group, element, "LO", value)));
+      expect(result.coverage, field).toBe("complete");
+      expect(kinds(result.findings), field).toEqual([`${kind}/dicom.${field}`]);
+    }
   });
 });
 

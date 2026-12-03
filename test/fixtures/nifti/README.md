@@ -39,6 +39,7 @@ Every value written is made up (`Marlow^Quentin`, `Quill^Ada`, `12 Elm Row, Avon
 | `dicom-bigendian.nii` | 504 | One DICOM extension: file meta (explicit VR little endian) with Transfer Syntax UID 1.2.840.10008.1.2.2, then an explicit VR big endian dataset: StudyDate `2019.03.12` (the ACR-NEMA form), PatientName `Marlow^Quentin`, PatientAddress `12 Elm Row, Avonmere`, ImageComments `copy to /home/qmarlow/out` |
 | `dicom-bigendian-nometa.nii` | 472 | The same big-endian dataset with no file meta, so no transfer syntax |
 | `dicom-part10.nii` | 584 | One DICOM extension holding a Part 10 stream: 128-byte zero preamble, `DICM`, file meta (group length and Transfer Syntax UID 1.2.840.10008.1.2.1), then PatientBirthName `Quill^Ada` and PatientTelephoneNumbers `+1 555 0100 9999` |
+| `dicom-jpeg.nii` | 472 | One DICOM extension: file meta with Transfer Syntax UID 1.2.840.10008.1.2.4.50 (JPEG baseline), then an explicit VR little endian dataset: PatientName `Marlow^Quentin`, and encapsulated pixel data (an empty offset table, one 4-byte fragment, the sequence delimiter) |
 | `nifti2-bigendian.nii` | 600 | A NIfTI-2 single file (`Nifti2Header(endianness=">")`) with one comment extension; text fields from `anatomical-header.nii` |
 
 SHA-256:
@@ -56,6 +57,7 @@ SHA-256:
 - `dicom-bigendian.nii`: `7cf6c6abb65c05edf01df12d90024da526cfee0d82c0c5c946804f5d2e8abdbe`
 - `dicom-bigendian-nometa.nii`: `a9707f6d6947a599ee905d74927554d8893e6c6c08181c03442264163d992b58`
 - `dicom-part10.nii`: `6050dd33014e0d1888ea4e60d481df187c66ddfbef7149b17eeeb7a30bd43eeb`
+- `dicom-jpeg.nii`: `540a0c2dde0ac8147207a9b86ff5d78f39413d70436e387be78f905c789bcf01`
 - `nifti2-bigendian.nii`: `692bebbe255b5834bf9bda4b5637e44bad346bdc25c442b069d207e6bffdd8f5`
 
 No real public NIfTI file with a DICOM extension was found, so the DICOM fixtures are edited copies.
