@@ -18,7 +18,7 @@ DATA_TABLE_FILTER="type='table' \
   AND name NOT LIKE 'sqlite_%' \
   AND name NOT LIKE '_cf_%' \
   AND name NOT LIKE 'datasets_fts%' \
-  AND name NOT LIKE 'mesh_%'"
+  AND name NOT LIKE 'mesh\_%' ESCAPE '\'"
 
 SCHEMA_OBJECT_FILTER="sql IS NOT NULL \
   AND name NOT LIKE 'sqlite_%' \
@@ -30,6 +30,19 @@ SCHEMA_OBJECT_FILTER="sql IS NOT NULL \
 plus a comment line naming the mirror tables as derived (rebuilt by `nemar admin mesh sync` or the daily cron after a restore).
 Order: this lands, and one backup run is green, before the release that carries the mirror's migration is promoted to `main`.
 Staging (`dev`) is not backed up, so merging the epic into `dev` does not wait on it.
+
+## Q3. Verify the trigram tokenizer on remote D1 before the epic merges into `dev`
+
+Miniflare accepts `tokenize = 'trigram'`; remote D1 is unverified, and if it refuses, the migration fails at the first dev deploy.
+From `backend/`, on a scratch database (never `nemar-db` or `nemar-db-dev`):
+
+```sh
+bunx cfman wrangler --account sccn d1 create mesh-trigram-probe
+bunx cfman wrangler --account sccn d1 execute mesh-trigram-probe --remote --command "CREATE VIRTUAL TABLE t USING fts5(x, tokenize = 'trigram'); INSERT INTO t(x) VALUES ('electroencephalography'); SELECT rowid FROM t WHERE t MATCH '\"encephalog\"';"
+bunx cfman wrangler --account sccn d1 delete mesh-trigram-probe
+```
+
+Expected: one row. If D1 refuses the tokenizer, the lead edits the unapplied migration (no FTS table, an `instr` scan for contains) before the merge.
 
 ## Q2. docs.nemar.org page for the public lookup
 
