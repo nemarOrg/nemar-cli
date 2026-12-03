@@ -503,8 +503,15 @@ describe("the issue body", () => {
       tracked: ids(3, 100),
       blocklisted: ids(11, 200),
     }),
+    publishMetrics: null,
   };
   const args = { verdict, facts, nowIso: "2026-09-09T12:00:00Z" };
+
+  test("carries the time-to-publish section, unknown when it could not be computed", () => {
+    const body = buildCoverageIssueBody(args);
+    expect(body).toContain("## Time to publish");
+    expect(body).toContain("Time to publish could not be computed for this report.");
+  });
 
   test("states the verdict, the numbers and the never-attempted ids", () => {
     const body = buildCoverageIssueBody(args);

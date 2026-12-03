@@ -13,6 +13,24 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T08:56-08:00 | Lead and manager are one Opus xhigh session; owner's instruction 2026-12-03 | owner |  |
 | 2026-12-03T08:56-08:00 | Scope current 646 first; auto-acknowledge unread formats and images on mirrors; no pace cap; FIF, NIfTI, MEF3 readers in TypeScript with biosigio as oracle | owner |  |
 | 2026-12-03T09:13-08:00 | Photographs and faces on mirrors stay excluded from automatic acknowledgment (inside the ADR 0086 amendment); FIF anonymized-birthday rule goes to the owner with R1's measurement | lead |  |
+| 2026-12-03T09:22-08:00 | P1: HTTP 500 cause waived for resilience (5xx then request-in-force is success, 5xx logged); data gate only for attempts after 0177; publish.ts and the finalize env line added to P1 Scope | lead |  |
+| 2026-12-03T09:47-08:00 | P4 deviations accepted: auto-import.ts and import-coverage-sweep.ts one-line wiring; backlog = snapshot before MIN(first_seen_at) | lead |  |
+| 2026-12-03T09:57-08:00 | P1 deviations: ancestor-commit data gate pending r1 review; cf-ray logging and --screen-wait-minutes removal and ADR 0089 status line go into P1's fix round (src/lib/api/client.ts and src/commands/admin.ts added to scope); test reaching real AWS filed as #2724 | lead |  |
+| 2026-12-03T10:06-08:00 | PR 2723 Critical: attempt_started_at must be stamped at every attempt start (server-side), imports.ts and attempt-start paths added to P1 scope; all 15 r1 items accepted | lead |  |
+| 2026-12-03T10:16-08:00 | P4 clock rule: start at first_seen_at only when a recorded scan between created and first_seen_at missed the dataset; else created (accepted over 'unknown') | lead |  |
+| 2026-12-03T14:24-08:00 | FIF birthday: exempt files with MNE anonymize marks, other real birthdays identifier | owner |  |
+| 2026-12-03T14:24-08:00 | on004078/on007523 names: verify, then ADR 0085 scrub plan with dry run plus OpenNeuro note; owner runs the write | owner |  |
+| 2026-12-03T14:24-08:00 | Docs PR for new kind anchors may be opened now; owner merges it before the reader PRs | owner |  |
+| 2026-12-03T14:28-08:00 | R3: start-date offset rule accepted; session_name scanned with the subject-id rule at review severity (to send with R3's fix round) | lead |  |
+| 2026-12-03T14:28-08:00 | R2: comment-extension cap raised so large PAR comments get the free-text rules; no PAR-specific rule (to send with R2's fix round) | lead |  |
+| 2026-12-03T14:28-08:00 | OpenNeuro: one combined unsent draft at /Volumes/S1/nemar-work/openneuro-communique/; owner sends | owner |  |
+| 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0153 | owner |  |
+| 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
+| 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
+| 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
+| 2026-12-03T15:25-08:00 | R3 session_name: name reading only (identifier); codes, BIDS-shaped values and the directory name fire nothing; keeps the FP gate | lead |  |
+| 2026-12-03T15:30-08:00 | Load average about 40: P5a held back until a worker slot frees; P2 and P3 dispatched | lead |  |
+| 2026-12-03T15:36-08:00 | ds003483 constant last-name word: implementer classifies it privately; a generic non-name token joins the placeholder list (tested with a different word), else it stays held and a dataset-level constant-value rule is filed | lead |  |
 
 ## Log
 
@@ -22,3 +40,28 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:03-08:00 | executability review: 29 findings fixed in the pack |
 | 2026-12-03T09:06-08:00 | held-import release: all 8 published (on009147 by the lead with a recorded acknowledgment); findings folded into P1, P3 and new card S1 |
 | 2026-12-03T09:13-08:00 | design review: 22 findings accepted; P1-P4 designs rewritten, readers updated |
+| 2026-12-03T09:14-08:00 | tick 1: dispatched P1, P4, R1 |
+| 2026-12-03T09:22-08:00 | impl-P1 stopped on two stop conditions; card amended; continued |
+| 2026-12-03T09:47-08:00 | P4 PR 2722 verified (typecheck, 42 acceptance tests on head); r1 panel started; R2 dispatched |
+| 2026-12-03T09:51-08:00 | PR 2722 r1 errors+types: 0 Critical, 5 Important, 7 Suggestion; waiting for code+tests reviewer |
+| 2026-12-03T09:54-08:00 | PR 2722 r1: 0 Critical, 8 Important, 11 Suggestion (2 overlap), all accepted; fix round sent to impl-P4 |
+| 2026-12-03T09:57-08:00 | P1 PR 2723 verified scope; r1 panel started; R3 dispatched |
+| 2026-12-03T10:03-08:00 | PR 2723 r1 errors+auth: 0 Critical, 2 Important, 4 Moderate, 3 Suggestion; waiting for the concurrency reviewer |
+| 2026-12-03T10:06-08:00 | PR 2723 r1: 1 Critical, 6 Important, rest moderate/suggestion; fix round sent to impl-P1 |
+| 2026-12-03T10:16-08:00 | PR 2722 r1 fixes pushed (acd1f12a); one small commit requested (purity scan test, admin.ts stage union) before r2 delta |
+| 2026-12-03T14:28-08:00 | tick: P4 post-r2 fixes, R1 r1 fixes, P1 r2 delta, R2/R3/S1 r1 reviews, exposure verification dispatched |
+| 2026-12-03T14:44-08:00 | reviews in: 2723 r2 (2 Imp), 2727 r1 (2 Imp), 2728 r1 (2 Imp), 2726 r1 clean; fix rounds sent; P4 fixes pushed 5fd7fae3 |
+| 2026-12-03T14:46-08:00 | S1 nits fixed 94495b0f; lead verified 314 tests; CI queued |
+| 2026-12-03T14:49-08:00 | PR 2722 CI: one diff failure (unit-pure timings table missing 4 new files); fix 1 of 2 sent |
+| 2026-12-03T14:53-08:00 | P1 post-r2 fixes verified by lead at 8528b11b |
+| 2026-12-03T15:12-08:00 | P4 merged (9812751d); S1 shard rerun (locale apt flake); P1 CI fix sent; org PR #173 opened; card F1 added |
+| 2026-12-03T15:13-08:00 | triage (0.10.69 release) informed: no conflict with #2586; ADR renumber at epic-to-dev |
+| 2026-12-03T15:14-08:00 | org PR nemarDatasets/.github#173 merged on the owner's instruction |
+| 2026-12-03T15:25-08:00 | R3 r1 fixes pushed 6b74896a; session_name narrowed by lead |
+| 2026-12-03T15:29-08:00 | P1 merged (cb2faa4d); S1 shard 6 flaked again on #2751, rerun; P2 and P3 now ready |
+| 2026-12-03T15:30-08:00 | P2, P3 dispatched; R2 r1 fixes 713e3e3c, r2 delta started; S1 rerun after flake #2751 |
+| 2026-12-03T15:33-08:00 | PR 2727 r2: 1 Medium, 1 Low, 1 nit; fix round sent |
+| 2026-12-03T15:36-08:00 | R1 r1 fixes f38c59c1 (FP: review 2.12/100, holds 13 of 49); r2 delta started |
+| 2026-12-03T15:37-08:00 | ds003483 word is class (b), stays held; dataset-level constant-name rule filed as #2753 |
+| 2026-12-03T15:38-08:00 | S1 merged (75e20a5b) |
+| 2026-12-03T15:38-08:00 | P5a dispatched (nemar-observability) |

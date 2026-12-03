@@ -41,6 +41,10 @@ export interface DiscoveredDataset {
   id: string;
   /** Latest snapshot tag, e.g. "1.0.0", or null if none. */
   latestTag: string | null;
+  /** OpenNeuro's `created` for the latest snapshot (ISO 8601), or null when it sent none. Read
+   *  only to record when the snapshot appeared (`openneuro_snapshot_times`); the set-diff never
+   *  looks at it, so discovery's dedup stays id-only (ADR 0111). */
+  latestCreated: string | null;
   /** Lowercased modality list from the latest snapshot summary. */
   modalities: string[];
 }
@@ -91,6 +95,7 @@ export function parseDatasetsPage(json: unknown): DatasetsPage {
     datasets.push({
       id: node.id,
       latestTag: snapshot && typeof snapshot.tag === "string" ? snapshot.tag : null,
+      latestCreated: snapshot && typeof snapshot.created === "string" ? snapshot.created : null,
       modalities: rawModalities
         .filter((m): m is string => typeof m === "string")
         .map((m) => m.toLowerCase()),
@@ -125,7 +130,7 @@ export function diffNewDatasets(
 const DATASETS_QUERY = `query Datasets($after: String) {
   datasets(first: ${PAGE_SIZE}, after: $after) {
     pageInfo { count hasNextPage endCursor }
-    edges { node { id latestSnapshot { tag summary { modalities } } } }
+    edges { node { id latestSnapshot { tag created summary { modalities } } } }
   }
 }`;
 
@@ -148,6 +153,12 @@ export async function discoverOpenNeuroDatasets(opts?: {
   fetchImpl?: typeof fetch;
   maxPages?: number;
   signal?: AbortSignal;
+  /** When given, a complete scan records every in-scope dataset's latest snapshot in
+   *  `openneuro_snapshot_times` ({@link recordSnapshotTimes}). A truncated or failed scan records
+   *  nothing, because it throws first. */
+  db?: D1Database;
+  /** The instant written as `first_seen_at`; defaults to now. */
+  now?: Date;
 }): Promise<DiscoveredDataset[]> {
   const doFetch = opts?.fetchImpl ?? fetch;
   const maxPages = opts?.maxPages ?? DEFAULT_MAX_PAGES;
@@ -158,6 +169,8 @@ export async function discoverOpenNeuroDatasets(opts?: {
   // we sum the edges we actually see and cross-check at the end (see MIN_COVERAGE).
   let expectedTotal: number | null = null;
   let scannedTotal = 0;
+  // Any page that answered with per-dataset field errors: the scan may have missed a dataset.
+  let partialErrors = false;
 
   let page = 0;
   for (; page < maxPages; page++) {
@@ -195,6 +208,7 @@ export async function discoverOpenNeuroDatasets(opts?: {
       );
     }
     if (errors) {
+      partialErrors = true;
       const msg = errors
         .map((e) => (isRecord(e) && typeof e.message === "string" ? e.message : "unknown"))
         .join("; ");
@@ -233,7 +247,75 @@ export async function discoverOpenNeuroDatasets(opts?: {
   console.log(
     `[openneuro-discovery] scan complete: ${page + 1} page(s), scanned ${scannedTotal}/${expectedTotal ?? "?"} datasets, ${out.length} in-scope`,
   );
+  if (opts?.db) {
+    // The time to publish is measured from these rows, but the scan is the importer's: a failed
+    // write is logged loudly and the scan's answer still stands. A failed write records no scan
+    // row, so the metrics see a gap with no recorded scan and start such a snapshot's clock at its
+    // `created`, not at the late `first_seen_at` a later scan writes.
+    try {
+      // Only an EXACT scan may say what was not in scope: every dataset OpenNeuro counted was
+      // seen, and no page lost a dataset's fields to an error.
+      const exact = expectedTotal !== null && scannedTotal === expectedTotal && !partialErrors;
+      await recordSnapshotTimes(opts.db, out, (opts.now ?? new Date()).toISOString(), { exact });
+    } catch (err) {
+      console.error("[openneuro-discovery] recording snapshot times failed:", err);
+    }
+  }
   return out;
+}
+
+/** Rows per statement: each row is one element of a single JSON parameter, so D1's limit of 100
+ *  bound parameters is never near; the chunk only keeps one statement's parameter small. */
+export const SNAPSHOT_TIMES_CHUNK = 200;
+
+/**
+ * Record each dataset's latest snapshot: one row per (source id, tag), the snapshot's `created`,
+ * and `first_seen_at`, the instant of the first scan that returned the tag. A row that exists keeps
+ * its `first_seen_at` (the first scan is the only one that knows it) and gains a `created_at` only
+ * if it had none. Datasets with no tag are skipped: there is no snapshot to time.
+ *
+ * The rows travel as ONE JSON parameter per statement and are expanded with `json_each`, so the
+ * statement binds two parameters however many rows it carries. `WHERE true` is SQLite's required
+ * disambiguation for an upsert whose source is a SELECT.
+ */
+export const RECORD_SNAPSHOT_TIMES_SQL = `INSERT INTO openneuro_snapshot_times (source_id, tag, created_at, first_seen_at)
+  SELECT json_extract(value, '$.id'), json_extract(value, '$.tag'), json_extract(value, '$.created'), ?2
+    FROM json_each(?1)
+   WHERE true
+  ON CONFLICT (source_id, tag) DO UPDATE
+    SET created_at = COALESCE(openneuro_snapshot_times.created_at, excluded.created_at)`;
+
+/** The scan's own row, written after every snapshot row of the scan was. */
+export const RECORD_DISCOVERY_SCAN_SQL =
+  "INSERT INTO openneuro_discovery_scans (scanned_at, in_scope) VALUES (?, ?) ON CONFLICT (scanned_at) DO NOTHING";
+
+/**
+ * Write the snapshot rows, then, for an `exact` scan only, the scan's row
+ * (`openneuro_discovery_scans`). The scan row is proof that a dataset absent from the snapshot rows
+ * at that instant was not in scope then, so it is written only when that is true: the scan saw
+ * exactly as many datasets as OpenNeuro counted, no page carried a per-dataset field error, and
+ * every snapshot row was written (the scan row comes last). A scan within the truncation guard's
+ * tolerance but short of exact records its snapshot rows and no scan row.
+ */
+export async function recordSnapshotTimes(
+  db: D1Database,
+  datasets: readonly DiscoveredDataset[],
+  firstSeenAt: string,
+  opts: { exact: boolean } = { exact: false },
+): Promise<number> {
+  const rows = datasets
+    .filter((d) => d.latestTag !== null)
+    .map((d) => ({ id: d.id, tag: d.latestTag, created: d.latestCreated }));
+  for (let at = 0; at < rows.length; at += SNAPSHOT_TIMES_CHUNK) {
+    await db
+      .prepare(RECORD_SNAPSHOT_TIMES_SQL)
+      .bind(JSON.stringify(rows.slice(at, at + SNAPSHOT_TIMES_CHUNK)), firstSeenAt)
+      .run();
+  }
+  if (opts.exact) {
+    await db.prepare(RECORD_DISCOVERY_SCAN_SQL).bind(firstSeenAt, datasets.length).run();
+  }
+  return rows.length;
 }
 
 /**

@@ -218,6 +218,10 @@ const SWEEP_WIRING: Record<
   // minutes, so it rides the 30-minute tick; it mails admins, so it is
   // production-only there and absent from DEV_CRON_ALLOWLIST.
   sweepIdentifierScreens: "tick-prod-only",
+  // ADR 0152: held OpenNeuro mirror imports, released through the approve-dispatch path. It
+  // dispatches approvals against the shared nemarDatasets org, so it rides the 30-minute tick's
+  // production guard and is absent from DEV_CRON_ALLOWLIST; it also refuses outside production.
+  sweepHeldImports: "tick-prod-only",
   // Epic #1610 phase 5 (ADR 0088): the scheduled identifier sweep and its weekly
   // report. Both ride the 30-minute tick: the sweep's deadline is the screen's 50
   // minutes, and the report retries on a later tick when a send reached nobody. The

@@ -7,12 +7,15 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  DATASET_AVAILABILITY_UPSERT_SQL,
   buildAvailabilityReport,
+  datasetAvailabilityParams,
   runAvailabilityReportSweep,
   runAvailabilityReportSweepCron,
 } from "../src/services/availability-report";
 import type { DatasetVersionIntegrityResult } from "../src/services/import-integrity";
 import type { Bindings } from "../src/types/bindings";
+import { freshDb } from "./helpers/d1";
 
 const GENERATED_AT = "2026-07-22T00:00:00.000Z";
 
@@ -372,5 +375,98 @@ describe("runAvailabilityReportSweepCron", () => {
       } as unknown as Bindings),
     ).rejects.toThrow(/probe: candidate query reached/);
     expect(p.touched()).toBe(true);
+  });
+});
+
+describe("the dataset_availability summary (epic #2713, #2717)", () => {
+  const integrity = (
+    over: Partial<DatasetVersionIntegrityResult>,
+  ): DatasetVersionIntegrityResult => ({
+    complete: false,
+    missingKeys: [],
+    zeroByteKeys: [],
+    expectedCount: 0,
+    presentCount: 0,
+    bytesPresent: 0,
+    declaredBytes: 0,
+    declaredFiles: 0,
+    version: null,
+    ...over,
+  });
+
+  test("a partial report is stored with its fraction; the next report replaces it", () => {
+    const db = freshDb();
+    const write = (generatedAt: string, i: DatasetVersionIntegrityResult) =>
+      db.prepare(DATASET_AVAILABILITY_UPSERT_SQL).run(
+        ...datasetAvailabilityParams(
+          buildAvailabilityReport({
+            datasetId: "on000001",
+            version: i.version,
+            source: { type: "openneuro", id: "ds000001" },
+            integrity: i,
+            manifest: { "a.edf": { key: "SHA256E-s75--a.edf", size: 75 } },
+            generatedAt,
+          }),
+        ),
+      );
+    write(
+      GENERATED_AT,
+      integrity({
+        version: "1.0.0",
+        missingKeys: ["SHA256E-s75--a.edf"],
+        expectedCount: 2,
+        presentCount: 1,
+        bytesPresent: 25,
+        declaredBytes: 100,
+      }),
+    );
+    expect(db.query("SELECT * FROM dataset_availability").all()).toEqual([
+      {
+        dataset_id: "on000001",
+        version: "1.0.0",
+        complete: 0,
+        pct_bytes: 0.25,
+        files_present: 1,
+        files_declared: 2,
+        generated_at: GENERATED_AT,
+      },
+    ]);
+    write(
+      "2026-07-23T00:00:00.000Z",
+      integrity({
+        version: "1.0.0",
+        complete: true,
+        expectedCount: 2,
+        presentCount: 2,
+        bytesPresent: 100,
+        declaredBytes: 100,
+      }),
+    );
+    expect(
+      db.query("SELECT complete, pct_bytes, generated_at FROM dataset_availability").all(),
+    ).toEqual([{ complete: 1, pct_bytes: 1, generated_at: "2026-07-23T00:00:00.000Z" }]);
+  });
+
+  test("a report that could not measure bytes stores NULL, never 0", () => {
+    const db = freshDb();
+    db.prepare(DATASET_AVAILABILITY_UPSERT_SQL).run(
+      ...datasetAvailabilityParams(
+        buildAvailabilityReport({
+          datasetId: "on000002",
+          version: null,
+          source: null,
+          integrity: integrity({ version: null }),
+          manifest: null,
+          generatedAt: GENERATED_AT,
+        }),
+      ),
+    );
+    expect(db.query("SELECT version, complete, pct_bytes FROM dataset_availability").get()).toEqual(
+      {
+        version: null,
+        complete: 0,
+        pct_bytes: null,
+      },
+    );
   });
 });

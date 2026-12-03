@@ -23,6 +23,7 @@ import {
   type Shape,
   countByKind,
   detectEdfFamily,
+  isNameLike,
   scanAcqTime,
   scanEdfHeader,
   scanJsonKeys,
@@ -32,6 +33,7 @@ import {
   scanTextForLocalPaths,
   shapeOf,
 } from "../shared/identifier-scan";
+import { REDACTION_MARKERS } from "../shared/readers/person-fields";
 
 interface HeaderFields {
   family?: "edf" | "bdf";
@@ -1046,5 +1048,28 @@ describe("a birth date is reported once per field", () => {
       buildHeader({ patient: "P01 F 14-MAR-1993 dob=14.03.1993" }),
     ).filter((f) => f.kind === "edf-patient-birthdate");
     expect(found.length).toBe(1);
+  });
+});
+
+describe("a redaction marker is not a name", () => {
+  test("each marker alone, in any letter case, is no name, in loose and strict slots", () => {
+    for (const marker of REDACTION_MARKERS) {
+      for (const v of [
+        marker,
+        marker.toUpperCase(),
+        `${marker[0]?.toUpperCase()}${marker.slice(1)}`,
+      ]) {
+        expect(isNameLike(v), v).toBe(false);
+        expect(isNameLike(v, true), v).toBe(false);
+      }
+    }
+  });
+
+  test("in the EDF name slot, removed is no name and a name beside it still is", () => {
+    expect(kinds(buildHeader({ patient: "X X X removed" }))).toEqual([]);
+    expect(kinds(buildHeader({ patient: "X X X Redacted" }))).toEqual([]);
+    expect(kinds(buildHeader({ patient: "X X X removed_Hollberry" }))).toEqual([
+      "edf-patient-name",
+    ]);
   });
 });

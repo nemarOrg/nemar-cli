@@ -40,7 +40,7 @@ import {
 } from "./import-failure-issue.js";
 import type { DatasetVersionIntegrityResult } from "./import-integrity.js";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "./import-integrity.js";
-import { OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
+import { ATTEMPT_START_SET_SQL, OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
 
 /** ~2 weeks: the window an incomplete/failed import is retried before an
  *  upstream-inaccessible row is parked on the blocklist. */
@@ -599,7 +599,8 @@ export async function applyRetryPlan(
             SET recovery_attempts = ?,
                 first_incomplete_at = COALESCE(first_incomplete_at, datetime('now')),
                 next_retry_at = ?,
-                updated_at = datetime('now')
+                updated_at = datetime('now'),
+                ${ATTEMPT_START_SET_SQL}
           WHERE dataset_id = ?`,
       )
         .bind(

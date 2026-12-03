@@ -57,11 +57,12 @@ Root cause of the holds (origin/dev 22bf51cb): finalize waits at most 45 minutes
 | P3 | #2716 | No pace cap, and quarantined imports recover by cause | hard | P1 | cards/P3.md |
 | P5a | #2718 | Observability section for time to publish and availability | implement | P4 | cards/P5a.md |
 | P5b | #2718 | Website status card and admin held-import list | implement | P4, P2 | cards/P5b.md |
+| F1 | #2713 | FIF header scrub for imports and corrections; on004078, on007523, on007353 corrected (owner, 2026-12-03) | hard | R1 | cards/F1.md |
 | REL | #2719 | Seam review, epic to dev, dev to main, deploy, start importing | owner | all | runbook.md, "Release" |
 
 ## 3. Numbers reserved for this epic
 
-ADR 0152 (P1), 0153 (P2), 0154 (P3). Migrations 0177 (P1: the release claim and `data_verified_at`), 0178 (P2), 0179 (P4).
+ADR 0152 (P1), 0153 (P2), 0154 (P3), 0155 (F1). Migrations 0177 (P1: the release claim and `data_verified_at`), 0178 (P2), 0179 (P4).
 If `dev` takes one first, the PR that collides renumbers and records it in its body.
 
 ## Appendix: pack review
