@@ -15,6 +15,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:13-08:00 | Photographs and faces on mirrors stay excluded from automatic acknowledgment (inside the ADR 0086 amendment); FIF anonymized-birthday rule goes to the owner with R1's measurement | lead |  |
 | 2026-12-03T09:22-08:00 | P1: HTTP 500 cause waived for resilience (5xx then request-in-force is success, 5xx logged); data gate only for attempts after 0177; publish.ts and the finalize env line added to P1 Scope | lead |  |
 | 2026-12-03T09:47-08:00 | P4 deviations accepted: auto-import.ts and import-coverage-sweep.ts one-line wiring; backlog = snapshot before MIN(first_seen_at) | lead |  |
+| 2026-12-03T09:57-08:00 | P1 deviations: ancestor-commit data gate pending r1 review; cf-ray logging and --screen-wait-minutes removal and ADR 0089 status line go into P1's fix round (src/lib/api/client.ts and src/commands/admin.ts added to scope); test reaching real AWS filed as #2724 | lead |  |
+| 2026-12-03T10:06-08:00 | PR 2723 Critical: attempt_started_at must be stamped at every attempt start (server-side), imports.ts and attempt-start paths added to P1 scope; all 15 r1 items accepted | lead |  |
 
 ## Log
 
@@ -27,3 +29,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T09:14-08:00 | tick 1: dispatched P1, P4, R1 |
 | 2026-12-03T09:22-08:00 | impl-P1 stopped on two stop conditions; card amended; continued |
 | 2026-12-03T09:47-08:00 | P4 PR 2722 verified (typecheck, 42 acceptance tests on head); r1 panel started; R2 dispatched |
+| 2026-12-03T09:51-08:00 | PR 2722 r1 errors+types: 0 Critical, 5 Important, 7 Suggestion; waiting for code+tests reviewer |
+| 2026-12-03T09:54-08:00 | PR 2722 r1: 0 Critical, 8 Important, 11 Suggestion (2 overlap), all accepted; fix round sent to impl-P4 |
+| 2026-12-03T09:57-08:00 | P1 PR 2723 verified scope; r1 panel started; R3 dispatched |
+| 2026-12-03T10:03-08:00 | PR 2723 r1 errors+auth: 0 Critical, 2 Important, 4 Moderate, 3 Suggestion; waiting for the concurrency reviewer |
+| 2026-12-03T10:06-08:00 | PR 2723 r1: 1 Critical, 6 Important, rest moderate/suggestion; fix round sent to impl-P1 |
