@@ -62,6 +62,7 @@ import {
 } from "./helpers/compute-app";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   floorOutputs,
   fundPipelines,
   recipeRecord,
@@ -832,10 +833,10 @@ describe("the queue and the dry run read the input", () => {
         .prepare(
           `INSERT INTO compute_pipeline_stamps
              (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, refusal_code, updated_at)
-           VALUES (?1, 'v1.0.0', 'nemar-floor', '1.0.0-b2', 'eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4', 'zarr', ?2, 'failed',
+           VALUES (?1, 'v1.0.0', 'nemar-floor', ?3, ?4, 'zarr', ?2, 'failed',
                    'outputs_missing', datetime('now', '-30 days'))`,
         )
-        .bind(id, attempt)
+        .bind(id, attempt, FLOOR_TUPLE.version, FLOOR_TUPLE.engine)
         .run();
     }
     expect(await candidates(env, "zarr")).not.toContain(id);
@@ -959,8 +960,8 @@ describe("a succeeded stamp records what the run read", () => {
     expect((await stampsOf(w.d1, id))[0]).toMatchObject({
       state: "succeeded",
       input: "zarr",
-      recipe_version: "1.0.0-b2",
-      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+      recipe_version: FLOOR_TUPLE.version,
+      engine: FLOOR_TUPLE.engine,
       reader: READER,
       input_engine: "0.4.2",
       input_digest: DIGEST,

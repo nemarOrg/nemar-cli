@@ -28,7 +28,8 @@
  *
  * Each recipe's `terminalEntryExits` (#2065; ADR 0118, amendment of 2026-12-02) copies the "nothing to process"
  * exits of `recipes/nemar_process/cli.py`, which both recipes share: `EXIT_NO_RECORDINGS` and `EXIT_NO_COMPATIBLE`,
- * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure.
+ * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure. `nemar-ica` adds its data gate's
+ * (`EXIT_ICA_DATA_GATED`, cli.py's `GATED_EXITS`), whose word `NEMAR_ICA_GATED_EXITS` copies.
  *
  * The parsing helpers are pinned on literal text by the first cases below.
  */
@@ -38,6 +39,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPUTE_RECIPES,
+  NEMAR_ICA_GATED_EXITS,
   RECIPE_PLUGIN_STEPS,
   RECIPE_PRE_CHECKS,
   findRecipe,
@@ -177,6 +179,19 @@ function exitConstantsOf(py: string): Map<string, number> {
   return out;
 }
 
+/**
+ * The `"<word>": EXIT_<NAME>` entries of the `GATED_EXITS = {...}` literal of a Python module, as [word, name]
+ * pairs in order, or null when there is none; comments ignored.
+ */
+function gatedExitsOf(py: string): [string, string][] | null {
+  const m = /^GATED_EXITS\s*(?::[^=\n]+)?=\s*\{([^}]*)\}/m.exec(py);
+  if (m === null) return null;
+  const body = (m[1] as string).replace(/#[^\n]*/g, "");
+  return [...body.matchAll(/["']([a-z0-9_]+)["']\s*:\s*(EXIT_[A-Z0-9_]+)/g)].map(
+    (x) => [x[1] as string, x[2] as string] as [string, string],
+  );
+}
+
 /** The recipes' shared entry module, whose exit codes `terminalEntryExits` copies. */
 const RECIPE_CLI = "recipes/nemar_process/cli.py";
 
@@ -261,6 +276,18 @@ describe("the parsing of the nemar-process sources", () => {
       ["EXIT_NO_COMPATIBLE", 7],
     ]);
     expect(exitConstantsOf("x = 1\n").size).toBe(0);
+  });
+
+  test("GATED_EXITS is read as word and constant pairs, on one line or several, never from a comment", () => {
+    expect(
+      gatedExitsOf(
+        'GATED_EXITS = {\n    "a_word": EXIT_A,  # one\n    # "b": EXIT_B,\n    \'c\': EXIT_C,\n}\n',
+      ),
+    ).toEqual([
+      ["a_word", "EXIT_A"],
+      ["c", "EXIT_C"],
+    ]);
+    expect(gatedExitsOf('# GATED_EXITS = {"a": EXIT_A}\n')).toBeNull();
   });
 
   test("withoutSteps leaves the named steps out, and a checkpoint that ends empty", () => {
@@ -442,9 +469,17 @@ describe("the registry matches the nemar-process sources", () => {
     },
   );
   test.skipIf(!required && !present)(
-    "every recipe's terminal entry exits are cli.py's EXIT_NO_RECORDINGS and EXIT_NO_COMPATIBLE, never EXIT_NONE_SUCCEEDED (#2065)",
+    "every recipe's terminal entry exits are cli.py's EXIT_NO_RECORDINGS and EXIT_NO_COMPATIBLE (and nemar-ica's its GATED_EXITS), never EXIT_NONE_SUCCEEDED (#2065)",
     () => {
-      const exits = exitConstantsOf(readFileSync(join(DIR as string, RECIPE_CLI), "utf8"));
+      const cli = readFileSync(join(DIR as string, RECIPE_CLI), "utf8");
+      const exits = exitConstantsOf(cli);
+      const gated = gatedExitsOf(cli);
+      expect(gated, "cli.py's GATED_EXITS").not.toBeNull();
+      const gatedNumbers = (gated ?? []).map(([, name]) => exits.get(name));
+      expect(
+        Object.fromEntries((gated ?? []).map(([word, name]) => [String(exits.get(name)), word])),
+        "NEMAR_ICA_GATED_EXITS",
+      ).toEqual(Object.fromEntries(Object.entries(NEMAR_ICA_GATED_EXITS)));
       const noRecordings = exits.get("EXIT_NO_RECORDINGS");
       const noCompatible = exits.get("EXIT_NO_COMPATIBLE");
       const noneSucceeded = exits.get("EXIT_NONE_SUCCEEDED");
@@ -455,10 +490,11 @@ describe("the registry matches the nemar-process sources", () => {
       for (const name of processRecipes) {
         const recipe = findRecipe(name);
         if (recipe === null) throw new Error(`${name} is not in the registry`);
+        const own = name === "nemar-ica" ? (gatedNumbers as number[]) : [];
         expect(
           [...recipe.terminalEntryExits].sort((a, b) => a - b),
           recipe.name,
-        ).toEqual([noRecordings as number, noCompatible as number].sort((a, b) => a - b));
+        ).toEqual([noRecordings as number, noCompatible as number, ...own].sort((a, b) => a - b));
         expect(recipe.terminalEntryExits, recipe.name).not.toContain(noneSucceeded as number);
       }
     },
