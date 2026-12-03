@@ -261,6 +261,8 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /imports": 1,
   // Epic #2713 (#2717): time to publish and availability of the OpenNeuro mirrors.
   "GET /imports/publish-metrics": 1,
+  // Epic #2713 (#2715, ADR 0153): the held mirror imports and their causes.
+  "GET /imports/held": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,
   "POST /imports/:id/verify": 1,
