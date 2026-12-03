@@ -986,11 +986,15 @@ Examples:
         author,
       });
       if (dataSteps.status === "fail") process.exit(1);
-      uploadProgress = dataSteps.value;
+      uploadProgress = dataSteps.value.progress;
 
-      // Step 12: Push metadata to GitHub
-      if ((await pushMetadata(absolutePath, uploadProgress, datasetInfo)).status === "fail")
-        process.exit(1);
+      // Step 12: Push metadata to GitHub, vouching only for what step 9 configured here
+      const pushed = await pushMetadata(
+        absolutePath,
+        uploadProgress,
+        dataSteps.value.expectedRemotes,
+      );
+      if (pushed.status === "fail") process.exit(1);
 
       // Step 12b: Deploy BIDS validation CI
       const ciOutcome = await deployCiStep(absolutePath, datasetInfo.dataset_id, uploadProgress);

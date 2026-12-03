@@ -32,8 +32,10 @@ import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import { cloneDataset } from "../src/lib/git-annex/clone-push";
 import { expectedFromS3Config } from "../src/lib/git-annex/remote-verify";
 import { normalizeDatasetRepo, planDatasetNormalization } from "../src/lib/normalize-dataset";
-import type { UploadProgress } from "../src/lib/upload-progress";
+import type { UploadProgress, UploadStep } from "../src/lib/upload-progress";
+import { runDataSteps } from "../src/lib/upload/data-steps";
 import { pushMetadata } from "../src/lib/upload/finalize";
+import type { DatasetInfo } from "../src/lib/upload/types";
 import { makeScratch } from "./helpers/annex-repo";
 import { type IsolatedCli, type RecordedRequest, startIsolatedCli } from "./helpers/isolated-cli";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
@@ -467,47 +469,115 @@ describe(`upload finalize and the sandbox push, on git-annex ${VERSION}`, () => 
     return { bare, out };
   }
 
-  const progress = (id: string): UploadProgress => ({
+  const progress = (id: string, completed: UploadStep[] = []): UploadProgress => ({
     dataset_id: id,
     started_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     files: {},
-    completed_steps: [],
+    completed_steps: completed,
   });
 
-  test("pushMetadata vouches for the nemar-s3 the backend's s3_config names", async () => {
+  /** `.nemar/config.json`'s `s3_config`, as a resumed upload reads it: the user can edit it. */
+  const localInfo = (id: string, bucket: string): DatasetInfo => ({
+    dataset_id: id,
+    ssh_url: `git@github.com:nemarDatasets/${id}.git`,
+    s3_prefix: id,
+    github_url: `https://github.com/nemarDatasets/${id}`,
+    upload_urls: {},
+    s3_config: {
+      bucket,
+      region: REGION,
+      public_url: `https://${bucket}.s3.${REGION}.amazonaws.com`,
+    },
+  });
+
+  /** The test's environment plus the isolated CLI's account, for in-process API calls. */
+  const withAccount = <T>(body: () => Promise<T>): Promise<T> => {
+    const dir = cli.env().NEMAR_CONFIG_DIR as string;
+    const saved = process.env.NEMAR_CONFIG_DIR;
+    process.env.NEMAR_CONFIG_DIR = dir;
+    return inEnv(body).finally(() => {
+      if (saved === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
+      else process.env.NEMAR_CONFIG_DIR = saved;
+    });
+  };
+
+  test("the S3 step hands the push the nemar-s3 the backend names, never the local config's", async () => {
     const id = "nm099925";
     const { bare, out } = await stagingClone(id);
-    const step = await inEnv(() =>
-      pushMetadata(out, progress(id), {
-        dataset_id: id,
-        s3_config: {
-          bucket: "nemar-dev",
-          region: REGION,
-          public_url: `https://nemar-dev.s3.${REGION}.amazonaws.com`,
+    const path = "sub-03/eeg/sub-03_task-rest_eeg.edf";
+    mkdirSync(join(out, "sub-03", "eeg"), { recursive: true });
+    writeFileSync(join(out, path), "recording three bytes\n");
+    const before = objectsAt("nemar-dev", `${id}/objects/`).length;
+    // The local config names another bucket; the backend's credentials name nemar-dev.
+    const info = localInfo(id, "local-edited");
+    info.s3_config.public_url = `https://nemar-dev.s3.${REGION}.amazonaws.com`;
+    const steps = await withAccount(() =>
+      runDataSteps(
+        {
+          absolutePath: out,
+          options: { jobs: "2" },
+          dataFiles: [{ path, size: 22 }],
+          filesToUpload: [{ path, size: 22 }],
+          uploadProgress: null,
+          datasetInfo: info,
+          coAuthorEnrichment: undefined,
+          author: undefined,
         },
-      }),
+        { testEndpoint: standin.url },
+      ),
+    );
+    expect(steps.status).toBe("ok");
+    if (steps.status !== "ok") return;
+    const nemarS3 = steps.value.expectedRemotes["nemar-s3"];
+    expect(nemarS3?.fields.bucket).toBe("nemar-dev");
+    expect(nemarS3?.bucket?.bucket).toBe("nemar-dev");
+    expect(nemarS3?.bucket?.env?.AWS_ACCESS_KEY_ID).toBe(DUMMY_AWS.AWS_ACCESS_KEY_ID);
+    expect(objectsAt("nemar-dev", `${id}/objects/`).length).toBe(before + 1);
+    const step = await inEnv(() =>
+      pushMetadata(out, steps.value.progress, steps.value.expectedRemotes),
     );
     expect(step.status).toBe("ok");
     expect(await mainOf(bare)).toBe(await mainOf(out));
     if (GATED) expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("verified");
-  }, 120_000);
+  }, 180_000);
 
   test.skipIf(!GATED)(
-    "pushMetadata refuses a nemar-s3 at another bucket than s3_config names, and vouches for none",
+    "a resumed upload whose local config names the recorded bucket is refused, and nemar-s3 is never vouched for",
     async () => {
       const id = "nm099926";
-      const { bare, out } = await stagingClone(id);
+      // The clone's nemar-s3 records `elsewhere`, and so does the edited local config.
+      const bare = await publishDataset(id, {
+        recordedBucket: "elsewhere",
+        backendBucket: "nemar",
+      });
+      const out = join(scratch.root, `clone-${id}`);
+      const cloned = await inEnv(() =>
+        cloneDataset(`https://github.com/nemarDatasets/${id}.git`, out),
+      );
+      expect(cloned.success, cloned.error).toBe(true);
+      writeFileSync(join(out, "CHANGES"), "1.0.1\n");
+      await sh(out, ["git", "add", "CHANGES"]);
+      await sh(out, ["git", "commit", "-q", "-m", "change"]);
       const before = await mainOf(bare);
-      const step = await inEnv(() =>
-        pushMetadata(out, progress(id), {
-          dataset_id: id,
-          s3_config: {
-            bucket: "nemar",
-            region: REGION,
-            public_url: `https://nemar.s3.${REGION}.amazonaws.com`,
-          },
+      // Resumed after the S3 step and the save: step 9 does not open the remote here.
+      const steps = await withAccount(() =>
+        runDataSteps({
+          absolutePath: out,
+          options: { jobs: "2" },
+          dataFiles: [],
+          filesToUpload: [],
+          uploadProgress: progress(id, ["tracking", "s3_upload", "dataset_save"]),
+          datasetInfo: localInfo(id, "elsewhere"),
+          coAuthorEnrichment: undefined,
+          author: undefined,
         }),
+      );
+      expect(steps.status).toBe("ok");
+      if (steps.status !== "ok") return;
+      expect(steps.value.expectedRemotes).toEqual({});
+      const step = await inEnv(() =>
+        pushMetadata(out, steps.value.progress, steps.value.expectedRemotes),
       );
       expect(step.status).toBe("fail");
       expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("automatic");
