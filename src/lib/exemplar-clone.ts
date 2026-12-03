@@ -496,6 +496,14 @@ interface ExemplarPrepareOptions {
   description?: string;
   /** A mirror rehearsal fixture of this OpenNeuro `ds` (see the module comment). */
   mirror?: string;
+  /**
+   * Configures the dev-bucket remote named `name` in the clone at `datasetPath`. Absent is the dev
+   * bucket's S3 remote; a test passes a directory remote, so no run of it reaches S3.
+   */
+  configureDevRemote?: (
+    datasetPath: string,
+    name: string,
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 /**
@@ -625,11 +633,13 @@ export async function prepareExemplar(
         );
       },
       configure: (name) =>
-        configureS3Remote(
-          datasetPath,
-          { name, bucket: DEST_BUCKET, prefix: `${xxId}/objects`, region: S3_REGION },
-          resolveS3Credentials(),
-        ),
+        options.configureDevRemote
+          ? options.configureDevRemote(datasetPath, name)
+          : configureS3Remote(
+              datasetPath,
+              { name, bucket: DEST_BUCKET, prefix: `${xxId}/objects`, region: S3_REGION },
+              resolveS3Credentials(),
+            ),
     });
   } catch (err) {
     s3Spinner.fail(err instanceof Error ? err.message : String(err));
