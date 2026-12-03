@@ -48,6 +48,7 @@ import {
 } from "../src/middleware/server-errors";
 import { createMcpRoutes } from "../src/routes/mcp";
 import { createZarrDataRoutes } from "../src/routes/zarr-data";
+import { __resetHeadRefusalDiagnosticCapForTests } from "../src/services/chunked-delivery";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -173,6 +174,8 @@ beforeEach(() => {
   s3.log.length = 0;
   resetManifestAnswerMemo();
   __resetServerErrorCapForTests();
+  // Case (a) expects the diagnostic GET (#2656), whatever another file spent of its cap.
+  __resetHeadRefusalDiagnosticCapForTests();
   rec = recorder();
 });
 
