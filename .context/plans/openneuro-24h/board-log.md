@@ -25,6 +25,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:28-08:00 | R2: comment-extension cap raised so large PAR comments get the free-text rules; no PAR-specific rule (to send with R2's fix round) | lead |  |
 | 2026-12-03T14:28-08:00 | OpenNeuro: one combined unsent draft at /Volumes/S1/nemar-work/openneuro-communique/; owner sends | owner |  |
 | 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0153 | owner |  |
+| 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
+| 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
 
 ## Log
 
@@ -45,3 +47,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T10:16-08:00 | PR 2722 r1 fixes pushed (acd1f12a); one small commit requested (purity scan test, admin.ts stage union) before r2 delta |
 | 2026-12-03T14:28-08:00 | tick: P4 post-r2 fixes, R1 r1 fixes, P1 r2 delta, R2/R3/S1 r1 reviews, exposure verification dispatched |
 | 2026-12-03T14:44-08:00 | reviews in: 2723 r2 (2 Imp), 2727 r1 (2 Imp), 2728 r1 (2 Imp), 2726 r1 clean; fix rounds sent; P4 fixes pushed 5fd7fae3 |
+| 2026-12-03T14:46-08:00 | S1 nits fixed 94495b0f; lead verified 314 tests; CI queued |
+| 2026-12-03T14:49-08:00 | PR 2722 CI: one diff failure (unit-pure timings table missing 4 new files); fix 1 of 2 sent |
+| 2026-12-03T14:53-08:00 | P1 post-r2 fixes verified by lead at 8528b11b |
+| 2026-12-03T15:12-08:00 | P4 merged (9812751d); S1 shard rerun (locale apt flake); P1 CI fix sent; org PR #173 opened; card F1 added |
