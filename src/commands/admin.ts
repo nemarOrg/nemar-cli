@@ -260,6 +260,7 @@ import {
   stillWithdrawn,
 } from "../lib/withdrawn-datasets.js";
 import { computeCommand } from "./admin-compute.js";
+import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
 import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
@@ -10176,6 +10177,8 @@ importWeeklyCommand
   });
 
 importCommand.addCommand(importWeeklyCommand.name("weekly"));
+// Time to publish and availability (epic #2713, #2717): src/commands/admin-import-metrics.ts.
+importCommand.addCommand(importMetricsCommand);
 
 // ============================================================================
 // Username backfill (ADR 0042, #1253, epic #1250)
