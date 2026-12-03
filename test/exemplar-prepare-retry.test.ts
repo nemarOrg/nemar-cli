@@ -274,4 +274,24 @@ describe("exemplar prepare after a partial failure (#955)", () => {
     expect(second.error).toContain("type is directory, expected S3");
     expect(refs()).toBe(before);
   }, 120_000);
+
+  test("a retry after the source moved resumes the exemplar's own main, never re-scrubbing over it", async () => {
+    publishSource("nm099900");
+    const first = await prepare(1, "nm099900");
+    expect(first.ok, first.log).toBe(true);
+
+    // The source releases a renamed description between the attempts.
+    const work = join(root, "source-work");
+    writeFileSync(
+      join(work, "dataset_description.json"),
+      `${JSON.stringify({ Name: "Source renamed", BIDSVersion: "1.9.0" })}\n`,
+    );
+    git(work, ["git", "commit", "-qam", "rename"]);
+    git(work, ["git", "push", "-q", join(root, "gh", "nm099900.git"), "main"]);
+
+    const second = await prepare(2, "nm099900");
+    expect(second.ok, second.log).toBe(true);
+    expect(exemplarRepo().description().Name).toBe("[TEST COPY] Source");
+    expect(exemplarRepo().scrubCommits()).toBe(1);
+  }, 120_000);
 });
