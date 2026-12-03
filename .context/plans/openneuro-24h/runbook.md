@@ -27,6 +27,7 @@ The skill's tick (project:manager-loop, "The tick"), with these project rules:
 ## Release (step REL, the owner's)
 When every other step is done:
 1. Seam review of the epic branch against dev (`project:pr-review-toolkit`, lens `seam`, mode `epic`), two rounds at most.
+1b. Renumber the epic's ADRs (dev took 0152 on 2026-12-03) to the next free numbers on dev in one commit on the epic branch, updating every citation and the index, and rerun `test/adr-index.unit.test.ts`; recheck migration numbers the same way.
 2. Open the nemarDatasets/.github PR that carries P3's `onboard-openneuro.yml` (the per-dataset concurrency group) and ask the owner to merge it FIRST: it is safe with the current Worker, and the live parity test (`test/dataset-workflow-parity.test.ts`) fails the epic PR until the org copy matches. Then open the epic PR into `dev` (regular merge, not squash) and ask the owner to run `gh pr merge <N> --merge -R nemarOrg/nemar-cli` after CI is green.
 3. After it merges and dev CI is green: the release PR `dev` to `main` gets its own full-diff review (memory: release PR needs its own review). Ask the owner for the go; the owner merges.
 4. The pace brake: confirm `AUTO_IMPORT_MIN_INTERVAL_MIN` is absent from the deployed `[vars]` (P3 removes it).

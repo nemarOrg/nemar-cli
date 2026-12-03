@@ -86,6 +86,22 @@ describe("autoImportTick dispatches at the discovered tag", () => {
       .get() as { details: string };
     expect(JSON.parse(audit.details).tag).toBe(payload.openneuro_tag);
 
+    // The scan recorded the snapshot times (epic #2713): every in-scope dataset, the dispatched
+    // one at the tag it was dispatched at, with OpenNeuro's `created` and the scan's instant.
+    const times = db
+      .query("SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times")
+      .all() as {
+      source_id: string;
+      tag: string;
+      created_at: string | null;
+      first_seen_at: string;
+    }[];
+    expect(times.length).toBeGreaterThan(100);
+    const picked = times.find((t) => t.source_id === id);
+    expect(picked?.tag).toBe(payload.openneuro_tag);
+    expect(picked?.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(Date.now() - Date.parse(picked?.first_seen_at ?? "")).toBeLessThan(180_000);
+
     // The same tag OpenNeuro names now, read independently of the scan. A snapshot published
     // between the two reads would differ; that is a minutes-wide race, retried by the tier.
     expect(await latestTagOf(id)).toBe(payload.openneuro_tag);

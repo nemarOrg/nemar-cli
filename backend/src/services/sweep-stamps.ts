@@ -131,6 +131,14 @@ export const DATA_CHECKED_AT_PATH = "$.data_checked_at";
 /** When the per-file availability report was last generated. */
 export const AVAILABILITY_REPORT_AT_PATH = "$.availability_report_at";
 
+/**
+ * When the availability summary backfill last read a stamped dataset's committed report and got no
+ * summary from it (no report, a report about another dataset, an older report than the stamp, a
+ * read that failed). Orders the backfill's candidates, never-tried first, so a block of datasets
+ * that keep failing cannot hold every pass. Never a verdict.
+ */
+export const AVAILABILITY_SUMMARY_TRIED_AT_PATH = "$.availability_summary_tried_at";
+
 // ============================================================================
 // The scheduled identifier sweep (epic #1610 phase 5, ADR 0088)
 // ============================================================================
