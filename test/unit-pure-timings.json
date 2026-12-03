@@ -94,6 +94,7 @@
     "backend/test/compute-access-decision-routes.test.ts": 759,
     "backend/test/compute-access-migration.test.ts": 1540,
     "backend/test/compute-access-oidc.test.ts": 685,
+    "backend/test/compute-access-orcid-gap.test.ts": 279,
     "backend/test/compute-access-reporter.test.ts": 5355,
     "backend/test/compute-access-reports-migration.test.ts": 1695,
     "backend/test/compute-access-reports.test.ts": 2808,
