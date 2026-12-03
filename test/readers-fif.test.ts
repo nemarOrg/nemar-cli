@@ -14,6 +14,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import {
   READERS,
   type RangeSource,
@@ -424,6 +425,119 @@ describe("bounds", () => {
     bytes.fill(0xff, 100, 4000);
     const result = await FIF_READER.scan(bufferSource(bytes), "a_ica.fif.gz", FIF_READER.limits);
     expect(result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+});
+
+describe("the walk's error paths, on built files", () => {
+  // FILE_HEAD is 56 bytes; then the measurement block starts at 56 and its info block at 76.
+  const LOOP_AT = 96;
+
+  test("a well-formed built file reads complete, with the subject's name", async () => {
+    const result = await scanBuilt(fifFile(...meas(...subjectBlock(name(403, "Marlow")))));
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual(["fif-subject-name/identifier/fif.subject.last_name"]);
+  });
+
+  test("a next that loops back on itself ends the walk at the tag bound (limit)", async () => {
+    const bytes = fifFile(start(100), start(101), tag(108, T.INT, int32(0), { next: LOOP_AT }));
+    const result = await scanBuilt(bytes);
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+  });
+
+  test("a jump backward in a .fif.gz stream is corrupt", async () => {
+    // The tags after the jump close both blocks: read from where the stream stands instead of
+    // where the jump points, the file would look whole.
+    const bytes = fifFile(
+      start(100),
+      start(101),
+      tag(108, T.INT, new Uint8Array(0), { next: 56 }),
+      end(101),
+      end(100),
+    );
+    const result = await FIF_READER.scan(
+      bufferSource(gzipSync(bytes)),
+      "a_meg.fif.gz",
+      FIF_READER.limits,
+    );
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+
+  test("a block that closes with none open is corrupt", async () => {
+    expect(await scanBuilt(fifFile(end(100)))).toMatchObject({
+      coverage: "partial",
+      incomplete: "corrupt",
+    });
+  });
+
+  test("a negative size is corrupt", async () => {
+    // Size -16 would point the next tag back at this one: a loop, were the size followed.
+    const bytes = fifFile(...meas(tag(108, T.INT, new Uint8Array(0), { size: -16 })));
+    expect(await scanBuilt(bytes)).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
+  });
+
+  test("a name tag that is not a string is unsupported-datatype", async () => {
+    const bytes = fifFile(...meas(...subjectBlock(tag(401, T.INT, int32(5)))));
+    expect(await scanBuilt(bytes)).toMatchObject({
+      coverage: "partial",
+      incomplete: "unsupported-datatype",
+    });
+  });
+
+  test("integer tags of the wrong size are corrupt, and a hostile one is never read", async () => {
+    const corrupt = { coverage: "partial", incomplete: "corrupt" };
+    // A block start holding two integers, and one claiming a gigabyte.
+    expect(await scanBuilt(fifFile(tag(104, T.INT, int32(100, 0))))).toMatchObject(corrupt);
+    const { src, reads } = logged(fifFile(tag(104, T.INT, int32(100), { size: 2 ** 30 })));
+    expect(await FIF_READER.scan(src, "a_meg.fif", FIF_READER.limits)).toMatchObject(corrupt);
+    // Tag headers (16 bytes) and the file id (20) only: the claimed gigabyte is never asked for.
+    expect(Math.max(...reads.map(([, length]) => length))).toBeLessThanOrEqual(20);
+    expect(await scanBuilt(fifFile(...meas(tag(500, T.INT, int32(7, 7)))))).toMatchObject(corrupt);
+    expect(await scanBuilt(fifFile(...meas(tag(204, T.INT, int32(1, 2, 3)))))).toMatchObject(
+      corrupt,
+    );
+    // The measurement date in seconds alone (old C conversions) is read.
+    const june = Date.UTC(2023, 5, 7) / 1000;
+    const old = await readFif(
+      bufferSource(fifFile(...meas(tag(204, T.INT, int32(june))))),
+      FIF_READER.limits,
+    );
+    expect(old.incomplete).toBeUndefined();
+    expect(old.header.measDate).toEqual([june, 0]);
+  });
+
+  /** A gzip member (RFC 1952) with an extra field and a file name, around `fif`. */
+  function gzipWith(fname: string, fif: Uint8Array): Uint8Array {
+    const head = [0x1f, 0x8b, 8, 4 | 8, 0, 0, 0, 0, 0, 3];
+    const extra = [6, 0, 0x41, 0x42, 2, 0, 1, 2];
+    const body = deflateRawSync(fif);
+    const trailer = new Uint8Array(8);
+    new DataView(trailer.buffer).setUint32(0, crc32(fif), true);
+    new DataView(trailer.buffer).setUint32(4, fif.length, true);
+    return Uint8Array.from([...head, ...extra, ...latin1(fname), 0, ...body, ...trailer]);
+  }
+
+  test("a gzip header with an extra field is read past it, to the file name", async () => {
+    const fif = fifFile(...meas(...subjectBlock(name(403, "Marlow"))));
+    const gz = gzipWith("/home/qmarlow/a.fif", fif);
+    const read = await readFif(bufferSource(gz), FIF_READER.limits);
+    expect(read.incomplete).toBeUndefined();
+    expect(read.header.gzip).toEqual({ name: "/home/qmarlow/a.fif", comment: null });
+    expect(kinds((await scanBuilt(gz)).findings)).toEqual([
+      "fif-freetext/review/gzip.fname",
+      "fif-subject-name/identifier/fif.subject.last_name",
+    ]);
+  });
+
+  test("a gzip file name over 64 KiB is cut: partial (limit), the walk still read", async () => {
+    const fif = fifFile(...meas(...subjectBlock(name(403, "Marlow"))));
+    const gz = gzipWith(`/home/qmarlow/${"a".repeat(70_000)}`, fif);
+    const read = await readFif(bufferSource(gz), FIF_READER.limits);
+    expect(read.incomplete).toBe("limit");
+    expect([...read.cut]).toEqual(["gzip.fname"]);
+    expect(read.header.gzip?.name?.length).toBe(64 * 1024);
+    const result = await scanBuilt(gz);
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(kinds(result.findings)).toContain("fif-subject-name/identifier/fif.subject.last_name");
   });
 });
 

@@ -43,8 +43,12 @@
  *
  * Bounds: 20,000 tags, blocks nested 32 deep, the registry's byte budget (8 MiB fetched) and its
  * inflation cap (256 MiB per file); past any of them the read is `partial` (`limit`) with what it
- * found. A file that does not start with a FIF file id, a tag that runs past the end of the file,
- * or a gzip stream that does not inflate is `partial` (`corrupt`).
+ * found. A file that does not start with a FIF file id, a tag that runs past the end of the file
+ * or has a negative size, a block that closes with none open, an integer tag of the wrong size
+ * (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8), a jump backward
+ * in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial` (`corrupt`). A
+ * name, id, comment or description tag that is not a string is `partial`
+ * (`unsupported-datatype`).
  */
 
 import type {
@@ -630,6 +634,8 @@ async function walkTags(
 
     switch (tag.kind) {
       case FIFF.BLOCK_START: {
+        // A block's kind is one integer; any other size is a damaged or hostile tag, never read.
+        if (tag.size !== 4) throw new FifProblem("corrupt");
         const [kind] = await ints();
         if (kind === undefined) throw new FifProblem("corrupt");
         stack.push(kind);
@@ -707,6 +713,8 @@ async function measInfoTag(
 ): Promise<void> {
   switch (tag.kind) {
     case FIFF.MEAS_DATE: {
+      // Seconds and microseconds, or seconds alone (old C conversions): 8 or 4 bytes.
+      if (tag.size !== 4 && tag.size !== 8) throw new FifProblem("corrupt");
       const v = await ints();
       if (v.length >= 1) header.measDate = [v[0] as number, v.length >= 2 ? (v[1] as number) : 0];
       return;
@@ -728,6 +736,7 @@ async function measInfoTag(
       return;
     }
     case FIFF.PROJ_ID: {
+      if (tag.size !== 4) throw new FifProblem("corrupt");
       const v = await ints();
       if (v.length >= 1) header.projId = v[0] as number;
       return;
