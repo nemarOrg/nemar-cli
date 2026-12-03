@@ -33,6 +33,10 @@ Pull request CI is stricter from now on: a contributor's PR can now fail on lint
   The husky pre-commit hook runs that check once (it used to compile `backend/` twice), about 10 seconds longer than before this release.
 - **ADR 0150 accepted with the index gate reading (#2706).**
   The 2026-12-02 reading was 25.9%, under the 30% bar, so no path index is built; the 206 CPU follow-up is #2707.
+- **An NLM outage no longer blocks a release (#2729).**
+  The two tests in `test/datacite.integration.test.ts` that call NLM's MeSH lookup API now probe it first and are skipped, with a GitHub warning, on a network error, a 60-second timeout, a 429 or a 5xx; NLM reset every connection for more than two hours on 2026-12-03 and held this release.
+  The invalid-term test now also asserts NLM's own "no match" answer, so it cannot pass on a swallowed failure.
+  Enrichment itself still strips valid MeSH tags while NLM is down (#2730); a local MeSH mirror is planned in #2731.
 
 ## 0.10.68 - 2026-12-03
 
