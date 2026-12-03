@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 6 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 17 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -77,7 +77,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
 | B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | claude-worker | done | B7 | 2708 | r1 + lead-verified fixes at 00fe20e3 | 2026-12-03 00:25 | 4h | merged cf84a7c1; #1890 #936 closed |
-| B12 | Type-check test files (#1444) | - | worker | - | claude-worker | blocked | B11 | - |  | 2026-12-03 01:30 | 1d | stop condition: ~1,580 test type errors (>80); owner question Q6 |
+| B12 | Type-check test files (#1444) | - | worker | - | claude-worker | dropped | B11 | - |  | 2026-12-03 01:30 | 1d | replaced by B12b (Q6) |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
@@ -155,13 +155,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | done | E10 | 2686 | r2 | 2026-12-02T17:52-08:00 | 1d | merged 67408e1a; #2675 stays open for E12 |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | done | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | merged 3780344d |
 | E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | done | E11 | 2694 | r2 | 2026-12-02T20:22-08:00 | 1d | merged 4cc42829 |
+| B12b | Test import check and type-check ratchet (#1444) | - | worker | - | claude-worker | active | B11 | - |  | 2026-12-03 02:00 | 1d | - |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
 | Q4 | E4 | #1838: ADR 0085 (lines ~221, ~399) says the converter writes four technical flags; it now writes five (brainvision_dropped_bytes). The code comment already says five. Append a dated amendment note to ADR 0085 saying so? | Append an amendment note (Recommended) / Supersede ADR 0085 with a new ADR / Leave the ADR, close #1838 | none | 2026-12-04 | answered | Yes: dated amendment note to ADR 0085 (owner 2026-12-02) |
-| Q6 | B12 | B12 (#1444): type-checking tests finds ~1,580 errors in 434 test files plus ~81 bun-types/workers-types global conflicts in backend/src (card stops at 80). How to proceed? | Import-resolution check now, plus a ratchet tsconfig of clean test files (Recommended) / Import-resolution check only / Full fix as a multi-card program / Hold B12 | none | 2026-12-05 | open |  |
+| Q6 | B12 | B12 (#1444): type-checking tests finds ~1,580 errors in 434 test files plus ~81 bun-types/workers-types global conflicts in backend/src (card stops at 80). How to proceed? | Import-resolution check now, plus a ratchet tsconfig of clean test files (Recommended) / Import-resolution check only / Full fix as a multi-card program / Hold B12 | none | 2026-12-05 | answered | Import check plus ratchet (owner, 2026-12-03) (owner, 2026-12-03T06:25-08:00) |
 
 ## Proposals
 
@@ -294,3 +295,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-B11-a | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
 | rev-B11-b | reviewer | - | Opus medium | B11 | 2026-12-03 00:40 | done |
 | impl-B12 | implementer | claude-worker | Opus medium | B12 | 2026-12-03 01:30 | done |
+| impl-B12b | implementer | claude-worker | Opus medium | B12b | 2026-12-03 02:00 | running |

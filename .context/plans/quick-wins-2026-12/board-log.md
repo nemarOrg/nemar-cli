@@ -37,6 +37,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:59-08:00 | Owner: Infisical finish plan approved; read-only steps (S0, S1, G0, H1) start next; Q-A: restore live callback values into prod/shared first; G4: the manager drives the browser to create the nemar-ci-mirror App, the owner generates and stores its private key | owner |  |
 | 2026-12-03T00:21-08:00 | Release B11 and B12 from outline to todo with their existing cards; H, D and B8 holds stay | owner | owner 'go for it' on the manager's suggestion, 2026-12-03 |
 | 2026-12-03T00:27-08:00 | B11: accept the 18 hand fixes outside the safe-fix set (zenodo.ts noUselessElse, test template literals, ??=) and the test-only noDelete override | lead | the card's 50-diagnostic threshold implies fixing at or under 50; the hand fixes are lint-only and stay in this PR |
+| 2026-12-03T06:25-08:00 | B12 replaced by B12b: import-resolution check for test dirs plus a ratchet tsconfig of clean test files; full fix not planned now | owner | Q6; B12 measured ~1,580 test type errors |
 
 ## Log
 
