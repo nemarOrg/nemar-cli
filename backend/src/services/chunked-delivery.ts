@@ -15,7 +15,14 @@ export const CHUNK_GETS_USED_HEADER = "x-nemar-chunk-gets-used";
 export type AnnexDelivery =
   | { kind: "plain" }
   | { kind: "missing" }
-  | { kind: "unavailable"; status: 502 | 503; reason: string; code: AnnexUnavailableCode }
+  | {
+      kind: "unavailable";
+      status: 502 | 503;
+      reason: string;
+      code: AnnexUnavailableCode;
+      /** Log-only facts about a refused plain HEAD (`describeHeadRefusal`, #2656); never in a response. */
+      detail?: string;
+    }
   | {
       kind: "streamed";
       body: ReadableStream<Uint8Array>;
@@ -93,6 +100,7 @@ export async function resolveAnnexDelivery(args: {
       status: 503,
       reason: `plain object HEAD returned HTTP ${plain.status}`,
       code: plain.status === 403 ? "annex-head-403" : "annex-head-status",
+      detail: await describeHeadRefusal(options, plainKey, plain),
     };
   } else {
     const size = parseContentLength(plain.headers.get("Content-Length"));
@@ -335,6 +343,121 @@ export async function resolveAnnexDelivery(args: {
       ? { contentRange: `bytes ${selectedRange.start}-${selectedRange.end}/${file.size}` }
       : {}),
   };
+}
+
+/** Diagnostic GETs per isolate per clock minute for refused plain HEADs (#2656). */
+export const HEAD_REFUSAL_DIAGNOSTICS_PER_MINUTE = 10;
+/** The most of the diagnostic GET's body that is read, in bytes. */
+export const HEAD_REFUSAL_BODY_MAX = 4096;
+/** The longest value one field of the detail carries. */
+export const HEAD_REFUSAL_FIELD_MAX = 64;
+
+const headRefusalCap = { minute: -1, used: 0 };
+
+/** Clears the diagnostic cap, so each test starts from an empty minute. */
+export function __resetHeadRefusalDiagnosticCapForTests(): void {
+  headRefusalCap.minute = -1;
+  headRefusalCap.used = 0;
+}
+
+function takeHeadRefusalDiagnostic(): boolean {
+  const minute = Math.floor(Date.now() / 60_000);
+  if (minute !== headRefusalCap.minute) {
+    headRefusalCap.minute = minute;
+    headRefusalCap.used = 0;
+  }
+  if (headRefusalCap.used >= HEAD_REFUSAL_DIAGNOSTICS_PER_MINUTE) return false;
+  headRefusalCap.used++;
+  return true;
+}
+
+/**
+ * DIAGNOSTIC ONLY, for #2656; remove it once that cause is fixed. S3 intermittently refuses the
+ * Worker's signed plain-object HEAD (403) while an anonymous HEAD of the same object answers 200,
+ * and a HEAD answer has no body, so S3's reason is not visible. This makes one more request, a GET
+ * of the same key signed the same way (`fetchS3Object`) for one byte (`Range: bytes=0-0`), whose
+ * refusal carries S3's error XML, and returns one line of space-separated fields for the log:
+ *
+ *   head=<status> head-cache=<the HEAD's cf-cache-status> head-req=<the HEAD's x-amz-request-id>
+ *   get=<the GET's status, or `failed` when it threw> get-req=<the GET's x-amz-request-id>
+ *   code=<the error XML's Code> req=<the error XML's RequestId>
+ *
+ * Every value passes `diagnosticValue`; anything absent is `none`. `get=206` means S3 served the
+ * signed GET it refused as a HEAD, which supports the hypothesis that the zone cache turned the
+ * signed HEAD into a GET (posted on #2656).
+ *
+ * At most `HEAD_REFUSAL_DIAGNOSTICS_PER_MINUTE` GETs per isolate per clock minute; past that, the
+ * HEAD's fields end with `diagnostic=skipped` and no request is made. At most
+ * `HEAD_REFUSAL_BODY_MAX` bytes of the GET's body are read, and only `Code` and `RequestId` are taken
+ * from it (S3's `SignatureDoesNotMatch` body also echoes the access key id and the string it signed).
+ * It never throws, and the caller answers the same 503 whatever it returns.
+ */
+async function describeHeadRefusal(
+  options: PresignedUrlOptions,
+  key: string,
+  head: Response,
+): Promise<string> {
+  const fields = [
+    `head=${head.status}`,
+    `head-cache=${diagnosticValue(head.headers.get("cf-cache-status"))}`,
+    `head-req=${diagnosticValue(head.headers.get("x-amz-request-id"))}`,
+  ];
+  if (!takeHeadRefusalDiagnostic()) return [...fields, "diagnostic=skipped"].join(" ");
+  let get: Response;
+  try {
+    get = await fetchS3Object(options, key, { method: "GET", range: "bytes=0-0" });
+  } catch {
+    return [...fields, "get=failed"].join(" ");
+  }
+  const text = await readTextPrefix(get.body, HEAD_REFUSAL_BODY_MAX);
+  const { code, requestId } = s3ErrorFields(text);
+  return [
+    ...fields,
+    `get=${get.status}`,
+    `get-req=${diagnosticValue(get.headers.get("x-amz-request-id"))}`,
+    `code=${code}`,
+    `req=${requestId}`,
+  ].join(" ");
+}
+
+/** A detail value: only `[A-Za-z0-9._-]` kept, cut to `HEAD_REFUSAL_FIELD_MAX`, `none` when empty. */
+export function diagnosticValue(raw: string | null | undefined): string {
+  const value = (raw ?? "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, HEAD_REFUSAL_FIELD_MAX);
+  return value === "" ? "none" : value;
+}
+
+/** `Code` and `RequestId` of an S3 error XML body, each through `diagnosticValue`; `none` otherwise. */
+export function s3ErrorFields(text: string): { code: string; requestId: string } {
+  if (!/<Error>/.test(text)) return { code: "none", requestId: "none" };
+  return {
+    code: diagnosticValue(/<Code>([^<]{1,256})<\/Code>/.exec(text)?.[1]),
+    requestId: diagnosticValue(/<RequestId>([^<]{1,256})<\/RequestId>/.exec(text)?.[1]),
+  };
+}
+
+/** The first `max` bytes of `body` as text, the rest cancelled; what was read when reading fails. */
+async function readTextPrefix(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const bytes = new Uint8Array(max);
+  let length = 0;
+  try {
+    while (length < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const take = value.subarray(0, max - length);
+      bytes.set(take, length);
+      length += take.byteLength;
+    }
+  } catch {
+    // Keep what was read: a body that fails part way still names what it carried so far.
+  }
+  await reader.cancel().catch(() => {});
+  return new TextDecoder().decode(bytes.subarray(0, length));
 }
 
 function parseContentLength(raw: string | null): number | null {

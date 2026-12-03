@@ -1459,7 +1459,7 @@ async function fileOrIndexHandler(
     }
     if (delivery.kind === "unavailable") {
       console.error(
-        `[data] annex delivery unavailable dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path}: ${delivery.reason}`,
+        `[data] annex delivery unavailable dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path}: ${delivery.reason}${delivery.detail ? ` ${delivery.detail}` : ""}`,
       );
       const response = new Response(
         JSON.stringify({

@@ -223,9 +223,10 @@ describe("the entry point records every 5xx (#2634)", () => {
     });
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get(ERROR_REASON_HEADER)).toBeNull();
-    // The S3 HEAD really was signed and really was refused.
+    // The S3 HEAD really was signed and really was refused; the diagnostic GET (#2656) followed it.
     expect(s3.log.filter((r) => r.path === OBJECT_PATH)).toEqual([
       expect.objectContaining({ method: "HEAD", signed: true, status: 403 }),
+      expect.objectContaining({ method: "GET", signed: true, status: 403 }),
     ]);
     expect(rec.points).toEqual([
       {
