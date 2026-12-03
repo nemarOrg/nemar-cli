@@ -772,13 +772,29 @@ jobs:
       - name: Type check
         run: bun run tsc --noEmit
 
+      # The test trees are not type-checked as a whole: most test files carry unrelated type
+      # errors, and `bun-types` and `@cloudflare/workers-types` disagree about globals like
+      # `Request`, `fetch` and `caches` inside backend/src. So (#1444) two ratchet configs
+      # list the test files that compile clean, root and backend apart, and
+      # test/test-typecheck-ratchet.unit.test.ts keeps each list from shrinking; and
+      # scripts/ci/test-import-check.ts checks every relative import in test/ and
+      # backend/test/ against its module's exports, which a type error elsewhere cannot hide.
+      # The backend config needs workers-types, hence the backend install.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bun install
+
+      - name: Type check the test ratchet and test imports
+        run: |
+          bun run tsc --noEmit -p tsconfig.test.json
+          bun run tsc --noEmit -p backend/tsconfig.test.json
+          bun run scripts/ci/test-import-check.ts
+
       # `bun run lint` is the full `biome check` of src/, backend/src/, backend/scripts/,
-      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/. The test dirs are
-      # NOT type-checked (`tsconfig.json` includes only `src` and `shared`: 82 root test
-      # files import backend sources, and `bun-types` and `@cloudflare/workers-types`
-      # disagree about globals like `Request`, `fetch` and `caches`), so Biome's
-      # `noUndeclaredVariables` is what catches a test that would die at module scope
-      # (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five live suites).
+      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/.
+      # Biome's `noUndeclaredVariables` catches a test that would die at module scope on an
+      # undeclared name (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five
+      # live suites); an import declares its binding, so a dangling import is the step above's.
       # biome.json turns `noDelete` off for test dirs and back on under src/, shared/ and
       # scripts/: tests delete env keys and globals on purpose, and assigning `undefined`
       # instead stores the string "undefined".

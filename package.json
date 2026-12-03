@@ -20,7 +20,7 @@
     "zarr:geometry-check": "bun run backend/scripts/zarr-geometry-conformance.ts",
     "lint:fix": "biome check --fix src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
     "format": "biome format --write src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p backend",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p backend && tsc --noEmit -p backend/tsconfig.test.json && bun run scripts/ci/test-import-check.ts",
     "generate-openapi": "bun run scripts/generate-openapi.ts",
     "prepublishOnly": "bun run build",
     "prepare": "husky",
