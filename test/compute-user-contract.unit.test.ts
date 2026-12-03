@@ -211,6 +211,20 @@ describe("compute-user: no float and no unknown guess on the wire", () => {
     const reread = user.ComputeMeResponseSchema.parse(me);
     expect(reread.access.requests_open).toBeUndefined();
   });
+
+  test("`results_expires_at` (#2096) is optional and nullable, a string when set, and nothing else", () => {
+    expect(user.ComputeUserJobSchema.parse(job).results_expires_at).toBeUndefined();
+    for (const value of [null, "2026-11-04T10:40:00.000Z"]) {
+      expect(
+        user.ComputeUserJobSchema.parse({ ...job, results_expires_at: value }).results_expires_at,
+      ).toBe(value);
+    }
+    for (const value of [0, true, {}]) {
+      expect(
+        user.ComputeUserJobSchema.safeParse({ ...job, results_expires_at: value }).success,
+      ).toBe(false);
+    }
+  });
 });
 
 describe("compute-user: the words", () => {

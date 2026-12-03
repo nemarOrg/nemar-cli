@@ -42,6 +42,7 @@ import {
 import { maintenanceRefuses } from "../../middleware/maintenance.js";
 import { advanceComputeJob } from "../../services/compute-lifecycle.js";
 import { ComputePolicyUnreadable } from "../../services/compute-policy.js";
+import { resultsRetentionDays } from "../../services/compute-results.js";
 import {
   type UserJobRecord,
   accountUsage,
@@ -237,11 +238,17 @@ export function registerComputeReadRoutes(routes: Hono<Env>): void {
     const afterText = c.req.query("after");
     const cursor = afterText === undefined ? undefined : parseCursor(afterText);
     if (cursor === null) return refuse(c, "invalid_cursor");
-    const page = await listUserJobs(c.env.DB, accountId, {
-      ...(stateText === undefined ? {} : { state: stateText }),
-      limit,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
+    // One policy read for the page, not one per job.
+    const page = await listUserJobs(
+      c.env.DB,
+      accountId,
+      {
+        ...(stateText === undefined ? {} : { state: stateText }),
+        limit,
+        ...(cursor === undefined ? {} : { cursor }),
+      },
+      await resultsRetentionDays(c.env.DB),
+    );
     c.header("Cache-Control", "private, no-store");
     return c.json(page);
   });
@@ -258,7 +265,7 @@ export function registerComputeReadRoutes(routes: Hono<Env>): void {
     // Read again: the refresh may have moved the job (and settled it).
     const job = (await getUserJob(c.env.DB, accountId, id)) ?? found;
     c.header("Cache-Control", "private, no-store");
-    return c.json({ job: userJobView(job), stale });
+    return c.json({ job: userJobView(job, await resultsRetentionDays(c.env.DB)), stale });
   });
 
   routes.get("/stats", computeStatsCredential, async (c) => {

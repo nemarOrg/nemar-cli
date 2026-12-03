@@ -218,7 +218,10 @@ export type ComputeUsageResponse = z.infer<typeof ComputeUsageResponseSchema>;
 /**
  * A job as its own person sees it. No flag, no failure attribution, no Slurm or Tapis identifier, no
  * hold figure and no identity: only what the person did and what it cost. `charged_milli` is what the
- * pool was charged so far (0 until the job ends).
+ * pool was charged so far (0 until the job ends). `results_expires_at` (#2096) is when the job's results
+ * stop being kept (ISO 8601, UTC): set only for a `finished` job whose results NEMAR verified, from its end
+ * and the policy's results retention, and null otherwise or when the policy cannot be read. Optional, so an
+ * older Worker's answer still parses; the results route's `410 results_expired` stays authoritative.
  */
 export const ComputeUserJobSchema = z
   .object({
@@ -245,6 +248,7 @@ export const ComputeUserJobSchema = z
     charged_milli: z.number().int().nonnegative(),
     failure_code: nullableString,
     cancel_requested: z.boolean(),
+    results_expires_at: nullableString.optional(),
   })
   .passthrough();
 

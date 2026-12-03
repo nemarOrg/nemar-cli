@@ -20,6 +20,10 @@ import {
   ComputeUserJobResponseSchema,
   ComputeUserJobsResponseSchema,
 } from "../../shared/contract/compute-user";
+import type { ComputeJobRow } from "../src/services/compute-jobs";
+import { resultsRetentionPassed } from "../src/services/compute-results";
+import type { Bindings } from "../src/types/bindings";
+import { setPolicy } from "./helpers/compute-seed";
 import {
   type Person,
   insertJob,
@@ -27,7 +31,7 @@ import {
   readApp,
   sqliteAt,
 } from "./helpers/compute-user-seed";
-import { freshDb } from "./helpers/d1";
+import { freshDb, realD1 } from "./helpers/d1";
 
 let db: Database;
 let me: Person;
@@ -118,6 +122,7 @@ describe("the list", () => {
       charged_milli: 12_345,
       failure_code: "runtime_error",
       cancel_requested: false,
+      results_expires_at: null,
     });
   });
 
@@ -282,6 +287,90 @@ describe("one job", () => {
   });
 });
 
+describe("when a job's results are deleted (#2096)", () => {
+  const verified = (id: string) =>
+    db
+      .query("UPDATE compute_jobs SET results_verified_at = '2026-10-05 10:41:00' WHERE id = ?")
+      .run(id);
+  const storePolicyJson = (policy_json: string) =>
+    db.run("INSERT INTO compute_policy (policy_json, set_by) VALUES (?, ?)", [policy_json, me.id]);
+
+  test("a finished job with verified results: its end plus the policy's days, in the list and the view alike", async () => {
+    const id = insertJob(db, {
+      account_id: me.id,
+      state: "finished",
+      ended_at: "2026-10-05 10:40:00",
+    });
+    verified(id);
+    // The default policy keeps results 30 days.
+    const one = await get(`/me/jobs/${id}`);
+    expect(one.body.job.results_expires_at).toBe("2026-11-04T10:40:00.000Z");
+    expect((await get("/me/jobs")).body.jobs[0].results_expires_at).toBe(
+      "2026-11-04T10:40:00.000Z",
+    );
+    expect(ComputeUserJobResponseSchema.safeParse(one.body).success).toBe(true);
+    // The owner's retention is the clock, not a constant.
+    db.query("UPDATE users SET role = 'owner' WHERE id = ?").run(me.id);
+    await setPolicy(realD1(db), me.id, {
+      retention: { recordsYears: 7, logsDays: 365, resultsDays: 14 },
+    });
+    expect((await get(`/me/jobs/${id}`)).body.job.results_expires_at).toBe(
+      "2026-10-19T10:40:00.000Z",
+    );
+  });
+
+  test("it is the same instant the results route expires at: resultsRetentionPassed shares the rule", async () => {
+    const id = insertJob(db, {
+      account_id: me.id,
+      state: "finished",
+      ended_at: "2026-10-05 10:40:00",
+    });
+    verified(id);
+    const at = Date.parse((await get(`/me/jobs/${id}`)).body.job.results_expires_at);
+    const env = { DB: realD1(db) } as unknown as Bindings;
+    const row = { ended_at: "2026-10-05 10:40:00" } as ComputeJobRow;
+    expect(await resultsRetentionPassed(env, row, at)).toBe(false);
+    expect(await resultsRetentionPassed(env, row, at + 1)).toBe(true);
+  });
+
+  test("null for a live job, a failed job, a finished job not verified, and when the policy cannot be read", async () => {
+    const live = insertJob(db, {
+      account_id: me.id,
+      state: "running",
+      started_at: "2026-10-05 10:10:00",
+    });
+    const failed = insertJob(db, {
+      account_id: me.id,
+      state: "failed",
+      ended_at: "2026-10-05 10:40:00",
+    });
+    verified(failed);
+    const unverified = insertJob(db, {
+      account_id: me.id,
+      state: "finished",
+      ended_at: "2026-10-05 10:40:00",
+    });
+    for (const id of [live, failed, unverified]) {
+      expect([id, (await get(`/me/jobs/${id}`)).body.job.results_expires_at]).toEqual([id, null]);
+    }
+    const kept = insertJob(db, {
+      account_id: me.id,
+      state: "finished",
+      ended_at: "2026-10-05 10:40:00",
+    });
+    verified(kept);
+    // Valid JSON that is not a policy: the stored version cannot be read.
+    storePolicyJson("{}");
+    const one = await get(`/me/jobs/${kept}`);
+    expect([one.status, one.body.job.results_expires_at]).toEqual([200, null]);
+    const list = await get("/me/jobs");
+    expect(list.status).toBe(200);
+    expect(
+      list.body.jobs.every((j: { results_expires_at: unknown }) => j.results_expires_at === null),
+    ).toBe(true);
+  });
+});
+
 describe("what a job view never carries", () => {
   test("the view is exactly its declared keys, and none of the admin-only values is on the wire", async () => {
     const id = insertJob(db, {
@@ -318,6 +407,7 @@ describe("what a job view never carries", () => {
         "partition",
         "pool",
         "resources",
+        "results_expires_at",
         "source",
         "started_at",
         "state",
