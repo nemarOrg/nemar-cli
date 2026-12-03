@@ -23,6 +23,7 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import chalk from "chalk";
 import ora from "ora";
 import { addCi, createExemplar, reindexDataset } from "./api/admin.js";
@@ -34,6 +35,7 @@ import { runCommand } from "./git-annex/run-command.js";
 import {
   type S3Credentials,
   configureS3Remote,
+  fetchOriginAnnexBranch,
   markInheritedOpenNeuroRemotesIgnored,
   uuidsNamedInRemoteLog,
 } from "./git-annex/s3-remote.js";
@@ -72,6 +74,114 @@ export function mirrorProblem(sourceId: string, mirror: string): string | null {
     return `--mirror ${mirror} is cloned from on${mirror.slice(2)}, the NEMAR mirror of it, not ${sourceId}`;
   }
   return null;
+}
+
+/**
+ * The 409 code `POST /admin/datasets/exemplar` answers when the id already holds a row that is not
+ * an exemplar of the requested source (backend `EXEMPLAR_SOURCE_MISMATCH`, which a test keeps equal).
+ */
+export const EXEMPLAR_SOURCE_MISMATCH = "exemplar_source_mismatch";
+
+/**
+ * Step 4 of prepare (#955): when the exemplar's repository already has a `main`, an earlier
+ * attempt pushed it, so this clone of the source is moved onto it (`git reset --hard`) and the
+ * attempt resumes from the tree it left: already scrubbed, and a fast-forward to push. Returns
+ * whether it did. A repository with no `main` is told by `git ls-remote --exit-code`'s status 2,
+ * never by git's localized message; any other failure to ask or to fetch throws, since an
+ * unanswered question is not a repository with nothing in it.
+ */
+export async function baseOnEarlierMain(datasetPath: string): Promise<boolean> {
+  const cwd = datasetPath;
+  const listed = await runCommand(
+    ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"],
+    {
+      cwd,
+    },
+  );
+  if (listed.exitCode === 2) return false;
+  const fetched =
+    listed.exitCode === 0 ? await runCommand(["git", "fetch", "origin", "main"], { cwd }) : listed;
+  if (fetched.exitCode !== 0) {
+    throw new Error(
+      `Could not read the exemplar repository's main (${fetched.stderr.trim()}); nothing was configured or pushed.`,
+    );
+  }
+  const reset = await runCommand(["git", "reset", "--hard", "--quiet", "origin/main"], { cwd });
+  if (reset.exitCode !== 0) {
+    throw new Error(
+      `Could not move onto the main an earlier attempt pushed (${reset.stderr.trim()}); nothing was configured or pushed.`,
+    );
+  }
+  return true;
+}
+
+/**
+ * The configuration fields the git-annex branch's `remote.log` currently records for `uuid` (its
+ * line with the latest timestamp), or null when it records none. Pure, for the test.
+ */
+export function remoteLogFields(remoteLog: string, uuid: string): Map<string, string> | null {
+  let latest: { at: number; fields: Map<string, string> } | null = null;
+  for (const line of remoteLog.split("\n")) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    if (tokens[0] !== uuid || tokens.length < 2) continue;
+    const fields = new Map<string, string>();
+    for (const token of tokens.slice(1)) {
+      const eq = token.indexOf("=");
+      if (eq > 0) fields.set(token.slice(0, eq), token.slice(eq + 1));
+    }
+    const at = Number.parseFloat((fields.get("timestamp") ?? "").replace(/s$/, ""));
+    const stamp = Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
+    if (!latest || stamp >= latest.at) latest = { at: stamp, fields };
+  }
+  return latest?.fields ?? null;
+}
+
+/**
+ * Confirm to git-annex that the dev remote a resumed prepare enabled is the one this exemplar
+ * expects (#955). git-annex (since 10.20261113) treats a special remote enabled from another
+ * repository's git-annex branch as unverified and refuses every push until `git annex
+ * verifyremote` vouches for it, a question meant for a person: "is this a location you expected?".
+ * Here the remote is this exemplar's own, recorded by an earlier attempt, so the answer is checked
+ * rather than assumed: the configuration the branch records for its uuid must carry every field of
+ * `expect` (the dev bucket and this exemplar's prefix), or nothing is vouched for and prepare
+ * stops. A remote git-annex does not mark unverified (initialized here, or an older git-annex
+ * that does not ask) is left alone.
+ */
+export async function verifyResumedDevRemote(
+  datasetPath: string,
+  name: string,
+  expect: Record<string, string>,
+): Promise<void> {
+  const cwd = datasetPath;
+  const state = await runCommand(["git", "config", "--get", `remote.${name}.annex-verified`], {
+    cwd,
+  });
+  const verified = state.stdout.trim();
+  if (verified === "" || verified === "verified") return;
+  const uuid = await getRemoteUuid(datasetPath, name);
+  const log = await runCommand(["git", "cat-file", "blob", "git-annex:remote.log"], { cwd });
+  const fields = uuid && log.exitCode === 0 ? remoteLogFields(log.stdout, uuid) : null;
+  const wrong = Object.entries(expect).filter(([k, v]) => fields?.get(k) !== v);
+  if (!fields || wrong.length > 0) {
+    throw new Error(
+      `The ${name} remote the exemplar's git-annex branch records is not this exemplar's dev remote (${
+        fields
+          ? wrong.map(([k, v]) => `${k} is ${fields.get(k) ?? "unset"}, expected ${v}`).join("; ")
+          : "its configuration could not be read"
+      }); it was not verified, and nothing was pushed.`,
+    );
+  }
+  const asked = await runCommand(["git", "annex", "verifyremote", name], { cwd });
+  const nonce = /--safe (\d+)/.exec(`${asked.stdout}\n${asked.stderr}`)?.[1];
+  if (!nonce) {
+    throw new Error(
+      `git annex verifyremote ${name} did not offer a confirmation (${asked.stderr.trim() || asked.stdout.trim()}); nothing was pushed.`,
+    );
+  }
+  const safe = await runCommand(["git", "annex", "verifyremote", name, "--safe", nonce], { cwd });
+  if (safe.exitCode !== 0) {
+    throw new Error(`git annex verifyremote ${name} --safe failed: ${safe.stderr.trim()}`);
+  }
 }
 
 /** The remote a re-pull reads, which a mirror fixture's dev-bucket remote is named. */
@@ -146,10 +256,19 @@ export async function prepareDevRemote(
     mirror: boolean;
     configure: (name: string) => Promise<{ success: boolean; error?: string }>;
     onWarn?: (remote: string, error: string) => void;
+    /**
+     * Folds in the git-annex branch an earlier attempt pushed to the exemplar's repository (#955),
+     * so `configure` finds the dev remote that attempt recorded and enables it, never minting a
+     * second uuid for the name. Runs AFTER the mirror rename: the earlier attempt's branch already
+     * names the fixture's own remote `nemar-s3`, and a rename after the fold would take that one
+     * for the inherited production remote.
+     */
+    foldInEarlierAttempt?: () => Promise<void>;
   },
 ): Promise<{ devRemote: string; uuid: string }> {
   const devRemote = opts.mirror ? REPULL_REMOTE : DEV_REMOTE;
   if (opts.mirror) await renameInheritedRemote(datasetPath, REPULL_REMOTE, INHERITED_REMOTE);
+  if (opts.foldInEarlierAttempt) await opts.foldInEarlierAttempt();
   await markInheritedOpenNeuroRemotesIgnored(datasetPath, opts.onWarn, [
     opts.mirror ? INHERITED_REMOTE : REPULL_REMOTE,
   ]);
@@ -163,6 +282,9 @@ export async function prepareDevRemote(
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
+
+/** What {@link scrubDatasetDescription} puts before an exemplar's Name. */
+const TEST_COPY_PREFIX = "[TEST COPY] ";
 
 /**
  * Scrub a cloned dataset's `dataset_description.json` before it becomes an
@@ -184,7 +306,11 @@ export async function prepareDevRemote(
 export function scrubDatasetDescription(desc: Record<string, unknown>): Record<string, unknown> {
   const originalName = typeof desc.Name === "string" ? desc.Name : "";
   const { DatasetDOI: _omit, ...rest } = desc;
-  return { ...rest, Name: `[TEST COPY] ${originalName}` };
+  // Idempotent (#955): a retry builds on the exemplar's own, already scrubbed `main`.
+  const name = originalName.startsWith(TEST_COPY_PREFIX)
+    ? originalName
+    : `${TEST_COPY_PREFIX}${originalName}`;
+  return { ...rest, Name: name };
 }
 
 /**
@@ -450,7 +576,11 @@ async function copySubPrefix(
     for (const f of result.failed.slice(0, 5)) {
       console.error(chalk.red(`    ${f.key}: ${f.error}`));
     }
-    console.error(chalk.red(`Re-run to resume [${label}] (already-copied objects are skipped).`));
+    console.error(
+      chalk.red(
+        `Re-run 'nemar admin dataset exemplar create ${xxId}' to resume [${label}] (already-copied objects are skipped).`,
+      ),
+    );
     throw new Error(
       `[${label}] ${result.failed.length} of ${toCopy.length} files failed to copy: ${result.failed
         .slice(0, 5)
@@ -504,13 +634,23 @@ interface ExemplarPrepareOptions {
     datasetPath: string,
     name: string,
   ) => Promise<{ success: boolean; error?: string }>;
+  /**
+   * The `remote.log` fields a resumed dev remote must record before it is vouched for (see
+   * {@link verifyResumedDevRemote}). Absent is the dev bucket's S3 remote at this exemplar's prefix.
+   */
+  devRemoteExpect?: Record<string, string>;
 }
 
 /**
- * Phase 1 (prepare): clone the public source dataset, scrub its
- * dataset_description.json, create the exemplar record + repo, disable the
- * inherited production S3 remote, configure a fresh dev-bucket remote, and
- * push. Does NOT copy data — that's the copy phase.
+ * Phase 1 (prepare): clone the public source dataset, create the exemplar record + repo, scrub
+ * its dataset_description.json, disable the inherited production S3 remote, configure the
+ * dev-bucket remote, and push. Does NOT copy data — that's the copy phase.
+ *
+ * Retry-safe (#955): every stage first checks whether an earlier attempt already ran it. An
+ * existing row of this exemplar is resumed; a `main` already pushed is built on, and its scrubbed
+ * description is not scrubbed again; the git-annex branch already pushed is folded in, so the dev
+ * remote it records is enabled under its uuid rather than initialized under a new one (which S3
+ * refuses with "Cannot reuse this bucket"). Re-running `exemplar create` therefore resumes.
  */
 export async function prepareExemplar(
   xxId: string,
@@ -547,42 +687,10 @@ export async function prepareExemplar(
   // Step 2: Strip inherited version tags (best-effort, non-fatal).
   await stripGitTags(datasetPath);
 
-  // Step 3: Scrub dataset_description.json (Name -> "[TEST COPY] ...",
-  // DatasetDOI removed) and commit. `.nemar/metadata.json` is left as-is.
-  const scrubSpinner = ora("Scrubbing dataset_description.json...").start();
-  const originalDesc = readDatasetDescription(datasetPath);
-  const scrubbedDesc = scrubDatasetDescription(originalDesc);
-  writeFileSync(
-    join(datasetPath, "dataset_description.json"),
-    `${JSON.stringify(scrubbedDesc, null, 2)}\n`,
-  );
-  const addResult = await runCommand(["git", "add", "dataset_description.json"], {
-    cwd: datasetPath,
-  });
-  if (addResult.exitCode !== 0) {
-    const msg = `Failed to stage scrubbed metadata: ${addResult.stderr.trim()}`;
-    scrubSpinner.fail(msg);
-    throw new Error(msg);
-  }
-  const commitResult = await runCommand(
-    [
-      "git",
-      "commit",
-      "-m",
-      `Scrub dataset_description.json for exemplar clone (source: ${sourceId})`,
-    ],
-    { cwd: datasetPath },
-  );
-  if (commitResult.exitCode !== 0 && !commitResult.stdout.includes("nothing to commit")) {
-    const msg = `Failed to commit scrubbed metadata: ${commitResult.stderr.trim()}`;
-    scrubSpinner.fail(msg);
-    throw new Error(msg);
-  }
-  scrubSpinner.succeed("Scrubbed dataset_description.json");
-
-  // Step 4: Create the exemplar record + private nemarDatasets/<xx> repo.
-  const displayName =
-    options.name || (typeof scrubbedDesc.Name === "string" ? scrubbedDesc.Name : undefined);
+  // Step 3: Create the exemplar record + private nemarDatasets/<xx> repo. Its display name is the
+  // scrubbed source Name; the file itself is scrubbed in Step 5, on whichever `main` Step 4 picks.
+  const scrubbedName = scrubDatasetDescription(readDatasetDescription(datasetPath)).Name;
+  const displayName = options.name || (typeof scrubbedName === "string" ? scrubbedName : undefined);
   const createSpinner = ora("Creating exemplar dataset record...").start();
   try {
     const result = await createExemplar({
@@ -595,18 +703,26 @@ export async function prepareExemplar(
     createSpinner.succeed(`Created ${result.dataset_id} (${result.github_repo})`);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    // The backend returns 409 for two conditions that read alike but mean very
-    // different things. "Dataset <id> already exists" means the D1 row is there
-    // and resuming is safe. "GitHub repo ... already exists" is only reachable
-    // when the D1 row is ABSENT (the D1 check runs first), i.e. a previous run
-    // died between repo-create and D1-insert, or its rollback failed. Resuming
-    // on that one limps forward against a dataset that does not exist and only
-    // surfaces much later as a non-fatal reindex 404, so fail fast and name the
-    // actual problem. Keyed off ApiError.statusCode, not a substring of the
-    // message ("409" never appears in the message text).
+    // The backend returns 409 for three conditions that read alike but mean very different
+    // things. `exemplar_source_mismatch`: the row is there but is not this exemplar of this source,
+    // and resuming would mix two datasets in one exemplar. "Dataset <id> already exists": the row
+    // is this exemplar's, an earlier attempt's, and resuming is safe (#955). "GitHub repo ...
+    // already exists" is only reachable when the D1 row is ABSENT (the D1 check runs first), i.e. a
+    // previous run died between repo-create and D1-insert, or its rollback failed. Resuming on that
+    // one limps forward against a dataset that does not exist and only surfaces much later as a
+    // non-fatal reindex 404, so fail fast and name the actual problem. Keyed off
+    // ApiError.statusCode, not a substring of the message ("409" never appears in the message
+    // text).
     const isConflict = error instanceof ApiError && error.statusCode === 409;
+    if (isConflict && error.code === EXEMPLAR_SOURCE_MISMATCH) {
+      const body = error.rawBody as { message?: unknown } | undefined;
+      const detail = typeof body?.message === "string" ? body.message : msg;
+      const failMsg = `${detail} Nothing was configured or pushed. Pass the source this exemplar was made from, or delete it first with 'nemar admin dataset delete ${xxId}'.`;
+      createSpinner.fail(failMsg);
+      throw new Error(failMsg);
+    }
     if (isConflict && msg.includes("Dataset")) {
-      createSpinner.warn(`Exemplar ${xxId} already exists, continuing...`);
+      createSpinner.warn(`Exemplar ${xxId} already exists, resuming...`);
     } else if (isConflict) {
       const orphan = `GitHub repo for ${xxId} exists but has no dataset record — a previous run failed between repo creation and the D1 insert. Delete the orphan with 'nemar admin dataset delete ${xxId}' (or remove the repo manually) and re-run. Original: ${msg}`;
       createSpinner.fail(orphan);
@@ -618,37 +734,9 @@ export async function prepareExemplar(
     }
   }
 
-  // Steps 5 and 6: the inherited production remote out of the way, and the dev-bucket remote.
-  const s3Spinner = ora("Configuring the dev-bucket remote...").start();
-  let dev: { devRemote: string; uuid: string };
-  try {
-    dev = await prepareDevRemote(datasetPath, {
-      mirror: mirror !== undefined,
-      onWarn: (remote, err) => {
-        console.log(
-          chalk.yellow(
-            `  Warning: could not mark ${remote} as annex-ignore (${err}). ` +
-              `Run 'git config remote.${remote}.annex-ignore true' manually.`,
-          ),
-        );
-      },
-      configure: (name) =>
-        options.configureDevRemote
-          ? options.configureDevRemote(datasetPath, name)
-          : configureS3Remote(
-              datasetPath,
-              { name, bucket: DEST_BUCKET, prefix: `${xxId}/objects`, region: S3_REGION },
-              resolveS3Credentials(),
-            ),
-    });
-  } catch (err) {
-    s3Spinner.fail(err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-  const { devRemote, uuid: nemarS3DevUuid } = dev;
-  s3Spinner.succeed(`Configured ${devRemote} remote`);
-
-  // Step 7: Reconfigure origin to the new exemplar repo and push.
+  // Step 4: Point origin at the exemplar's repo, and build on the `main` an earlier attempt pushed
+  // there, if one did (#955): that tree is this exemplar's, already scrubbed, and a fresh scrub
+  // commit on the source's `main` would diverge from it.
   const remoteSpinner = ora("Configuring NEMAR remote...").start();
   const removeResult = await runCommand(["git", "remote", "remove", "origin"], {
     cwd: datasetPath,
@@ -665,8 +753,118 @@ export async function prepareExemplar(
     remoteSpinner.fail(msg);
     throw new Error(msg);
   }
-  remoteSpinner.succeed("Configured NEMAR remote");
+  let resumedMain = false;
+  try {
+    resumedMain = await baseOnEarlierMain(datasetPath);
+  } catch (err) {
+    remoteSpinner.fail(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+  remoteSpinner.succeed(
+    resumedMain
+      ? "Configured NEMAR remote; resuming on the main an earlier attempt pushed"
+      : "Configured NEMAR remote",
+  );
 
+  // Step 5: Scrub dataset_description.json (Name -> "[TEST COPY] ...", DatasetDOI removed) and
+  // commit, unless the tree already carries the scrubbed file (a resumed `main`).
+  // `.nemar/metadata.json` is left as-is.
+  const scrubSpinner = ora("Scrubbing dataset_description.json...").start();
+  const originalDesc = readDatasetDescription(datasetPath);
+  const scrubbedDesc = scrubDatasetDescription(originalDesc);
+  if (isDeepStrictEqual(originalDesc, scrubbedDesc)) {
+    scrubSpinner.succeed("dataset_description.json already scrubbed");
+  } else {
+    writeFileSync(
+      join(datasetPath, "dataset_description.json"),
+      `${JSON.stringify(scrubbedDesc, null, 2)}\n`,
+    );
+    const addResult = await runCommand(["git", "add", "dataset_description.json"], {
+      cwd: datasetPath,
+    });
+    if (addResult.exitCode !== 0) {
+      const msg = `Failed to stage scrubbed metadata: ${addResult.stderr.trim()}`;
+      scrubSpinner.fail(msg);
+      throw new Error(msg);
+    }
+    const commitResult = await runCommand(
+      [
+        "git",
+        "commit",
+        "-m",
+        `Scrub dataset_description.json for exemplar clone (source: ${sourceId})`,
+      ],
+      { cwd: datasetPath },
+    );
+    if (commitResult.exitCode !== 0 && !commitResult.stdout.includes("nothing to commit")) {
+      const msg = `Failed to commit scrubbed metadata: ${commitResult.stderr.trim()}`;
+      scrubSpinner.fail(msg);
+      throw new Error(msg);
+    }
+    scrubSpinner.succeed("Scrubbed dataset_description.json");
+  }
+
+  // Step 6: the inherited production remote out of the way, then the git-annex branch an earlier
+  // attempt pushed folded in (#955), then the dev-bucket remote: enabled when that branch records
+  // it, initialized otherwise.
+  const s3Spinner = ora("Configuring the dev-bucket remote...").start();
+  let dev: { devRemote: string; uuid: string };
+  try {
+    dev = await prepareDevRemote(datasetPath, {
+      mirror: mirror !== undefined,
+      onWarn: (remote, err) => {
+        console.log(
+          chalk.yellow(
+            `  Warning: could not mark ${remote} as annex-ignore (${err}). ` +
+              `Run 'git config remote.${remote}.annex-ignore true' manually.`,
+          ),
+        );
+      },
+      foldInEarlierAttempt: async () => {
+        const origin = await fetchOriginAnnexBranch(datasetPath);
+        if (origin.state === "failed") {
+          // Without it, the remote below would be initialized under a new uuid beside the one
+          // the exemplar's branch may record.
+          throw new Error(
+            `Could not fetch or merge ${xxId}'s git-annex branch (${origin.error}); nothing was configured or pushed. Re-run once the repository can be read.`,
+          );
+        }
+      },
+      configure: async (name) => {
+        const configured = options.configureDevRemote
+          ? await options.configureDevRemote(datasetPath, name)
+          : await configureS3Remote(
+              datasetPath,
+              { name, bucket: DEST_BUCKET, prefix: `${xxId}/objects`, region: S3_REGION },
+              resolveS3Credentials(),
+            );
+        if (configured.success) {
+          await verifyResumedDevRemote(
+            datasetPath,
+            name,
+            options.devRemoteExpect ?? {
+              type: "S3",
+              bucket: DEST_BUCKET,
+              fileprefix: `${xxId}/objects/`,
+            },
+          );
+        } else if (/different special remote/.test(configured.error ?? "")) {
+          return {
+            success: false,
+            error: `${configured.error} An earlier attempt initialized the remote but never pushed the git-annex branch that records it, so its uuid is lost. Once no clone records that uuid, remove s3://${DEST_BUCKET}/${xxId}/objects/annex-uuid (the objects are key-addressed and stay), then re-run.`,
+          };
+        }
+        return configured;
+      },
+    });
+  } catch (err) {
+    s3Spinner.fail(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+  const { devRemote, uuid: nemarS3DevUuid } = dev;
+  s3Spinner.succeed(`Configured ${devRemote} remote`);
+
+  // Step 7: Push.
   const pushSpinner = ora(`Pushing to ${NEMAR_DATASETS_ORG}...`).start();
   const pushResult = await pushToGitHub(datasetPath, "origin");
   if (!pushResult.success) {
@@ -764,7 +962,7 @@ export async function finalizeExemplar(
     const existing = await listExistingObjects(DEST_BUCKET, `${xxId}/objects/`, S3_REGION);
     const missing = findMissingCopiedKeys(copyResult.keys, existing);
     if (missing.length > 0) {
-      const msg = `${missing.length} of ${copyResult.keys.length} objects missing at s3://${DEST_BUCKET}/${xxId}/objects/. Re-run the copy phase before finalizing.`;
+      const msg = `${missing.length} of ${copyResult.keys.length} objects missing at s3://${DEST_BUCKET}/${xxId}/objects/. Re-run 'nemar admin dataset exemplar create ${xxId}' to resume the copy.`;
       verifySpinner.fail(msg);
       throw new Error(msg);
     }
@@ -784,7 +982,7 @@ export async function finalizeExemplar(
     const registerSpinner = ora("Registering files in git-annex...").start();
     const regResult = await batchSetKeysPresent(datasetPath, copyResult.keys, nemarS3DevUuid);
     if (regResult.failed > 0) {
-      const msg = `${regResult.failed} of ${copyResult.keys.length} git-annex key registrations are not in the location log (e.g. ${regResult.missing.slice(0, 3).join(", ")}). Re-run finalize to retry.`;
+      const msg = `${regResult.failed} of ${copyResult.keys.length} git-annex key registrations are not in the location log (e.g. ${regResult.missing.slice(0, 3).join(", ")}). Re-run 'nemar admin dataset exemplar create ${xxId}' to resume.`;
       registerSpinner.fail(msg);
       throw new Error(msg);
     }
