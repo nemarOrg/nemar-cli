@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 154 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 155 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 12 | 8 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -128,7 +128,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | final 83241969 (survivors on #1973); merge on green |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | done | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | merged 3906be8e |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | claude-worker | active | D10 | - |  | 2026-12-02T16:19-08:00 | 1d | implementer running |
-| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
+| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | claude-worker | active | C6 | - |  | 2026-12-02T16:42-08:00 | 4h | implementer running |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | review | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor fixes at 46408eae (migration 0174 index, page-first, enum, session refusals; plan tests); merge on green |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
@@ -273,3 +273,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-D6 | reviewer | - | Opus medium | D6 | 2026-12-02 17:00 | done |
 | rev-D12 | reviewer | - | Opus medium | D12 | 2026-12-02 17:10 | done |
 | adv-F5b | advisor | - | Opus xhigh | F5b | 2026-12-02 17:30 | running |
+| impl-F1 | implementer | claude-worker | Opus medium | F1 | 2026-12-02 17:32 | running |
