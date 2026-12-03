@@ -7857,6 +7857,13 @@ def stage_declared_fdt(
 _VHDR_DATA_EXTS = (".eeg", ".dat")
 
 
+def _header_named_path(directory: str, name: str) -> str:
+    """The tree path of a file a BrainVision header names, beside the header. A
+    header written on Windows separates with backslashes, so `sub\\x.eeg` is
+    `sub/x.eeg`."""
+    return os.path.normpath(os.path.join(directory, name.replace("\\", "/")))
+
+
 def _vhdr_data_file(path: str) -> str | None:
     """The `DataFile=` a BrainVision header names in its `[Common Infos]`
     section, or None when it names none or cannot be read (then the reader
@@ -8001,13 +8008,20 @@ def _refuse_unfetched_companions(
         for key in ("DataFile", "MarkerFile"):
             name = _vhdr_file_ref(primary_local, key)
             if name:
-                named = os.path.normpath(os.path.join(directory, name))
+                named = _header_named_path(directory, name)
                 if named in head_files:
                     refuse_if_unfetched(repo_dir, named)
-    elif ext == ".set" and not fdt_declared and _eeglab_names_an_fdt(primary_local):
+    elif (
+        ext == ".set"
+        and not fdt_declared
+        # biosigIO reads the same-stem `.fdt` first, so a tracked one is the file
+        # read, whatever name the `.set` embeds; `refuse_unfetched_annex` judged it.
+        and os.path.splitext(primary)[0] + ".fdt" not in head_files
+        and _eeglab_names_an_fdt(primary_local)
+    ):
         embedded = _eeglab_fdt_reference(primary_local)
         if embedded:
-            beside = os.path.join(directory, os.path.basename(embedded))
+            beside = os.path.join(directory, os.path.basename(embedded.replace("\\", "/")))
             if beside in head_files:
                 refuse_if_unfetched(repo_dir, beside)
 
@@ -8040,7 +8054,7 @@ def _require_tracked_companions(
         name = _vhdr_data_file(primary_local)
         if name is None:
             return
-        wanted = os.path.normpath(os.path.join(directory, name))
+        wanted = _header_named_path(directory, name)
         if wanted in head_files or _tracked_same_stem(primary, head_files, _VHDR_DATA_EXTS):
             return
         raise CompanionMissing(

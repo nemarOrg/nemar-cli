@@ -16299,6 +16299,30 @@ class TestRequireCompanionsUnfetched(unittest.TestCase):
         os.remove(os.path.join(self.repo, marker))
         self.check(self.VHDR, {data})
 
+    def test_a_windows_separator_in_a_header_name_resolves_like_a_slash(self):
+        data = "sub-01/eeg/sub/x.eeg"
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg", "sub"))
+        self.vhdr("sub\\x.eeg", "sub\\x.vmrk")
+        self.put(data, "locked")
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            self.check(self.VHDR, {data})
+        self.assertIn(data, str(cm.exception))
+
+    def test_a_tracked_same_stem_fdt_is_the_file_read_not_the_embedded_name(self):
+        same, embedded = "sub-01/eeg/sub-01_task-x_eeg.fdt", "sub-01/eeg/orig_name.fdt"
+        write_eeglab_set(
+            os.path.join(self.repo, self.SET), os.path.join(self.repo, embedded),
+            embedded="orig_name.fdt",
+        )
+        self.put(same, "content")
+        os.remove(os.path.join(self.repo, embedded))
+        self.put(embedded, "locked")
+        # The unfetched, differently named file is not the one biosigIO reads.
+        self.check(self.SET, {same, embedded})
+        # The control: without the same-stem file tracked, it is the one judged.
+        with self.assertRaises(generate_zarr.AnnexObjectMissing):
+            self.check(self.SET, {embedded})
+
     def test_an_unfetched_embedded_eeglab_fdt_is_refused(self):
         fdt = "sub-01/eeg/orig_name.fdt"
         write_eeglab_set(
