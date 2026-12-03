@@ -546,4 +546,50 @@ describe("nemar admin users kind-check", () => {
       server.stop();
     }
   });
+
+  test("every account absent means the wrong API, not a clean check: exit 1", async () => {
+    seedAuthenticatedConfig();
+    const server = startAdminUserServer({});
+    try {
+      const result = await runCli(["admin", "users", "kind-check"], server.url);
+      expect(result.exitCode).toBe(1);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("No operational account found; check the API URL.");
+      expect(combined).not.toContain("carry their expected kind");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a non-404 lookup error fails the check: exit 1, no clean summary", async () => {
+    seedAuthenticatedConfig();
+    const users = allExpectedKinds();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/notices") return Response.json({ notices: [] });
+        if (url.pathname === "/datasets/facets") return Response.json({});
+        const match = url.pathname.match(/^\/admin\/users\/([^/]+)$/);
+        if (!match) return Response.json({ error: "not found" }, { status: 404 });
+        const username = decodeURIComponent(match[1]);
+        if (username === "nemarAdmin") {
+          return Response.json({ error: "internal error" }, { status: 500 });
+        }
+        return Response.json({ user: { username, account_kind: users[username] } });
+      },
+    });
+    try {
+      const result = await runCli(
+        ["admin", "users", "kind-check"],
+        `http://localhost:${server.port}`,
+      );
+      expect(result.exitCode).toBe(1);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("Account kind check failed");
+      expect(combined).not.toContain("carry their expected kind");
+    } finally {
+      server.stop(true);
+    }
+  });
 });

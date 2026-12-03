@@ -8292,8 +8292,15 @@ adminUsersCommand
       for (const u of absent) {
         console.log(chalk.dim(`  account absent ${u} (informational, not a finding)`));
       }
+      const present = entries.length - absent.length;
+      if (present === 0) {
+        // Every lookup answered 404: the API is almost certainly the wrong one, not a
+        // deployment that lacks every operational account.
+        console.log(chalk.red("\nNo operational account found; check the API URL."));
+        process.exitCode = 1;
+        return;
+      }
       if (mismatches.length === 0) {
-        const present = entries.length - absent.length;
         console.log(
           chalk.green(
             absent.length === 0
