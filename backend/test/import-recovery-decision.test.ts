@@ -4,7 +4,7 @@
  * every branch). Pure function, no I/O, no mocks.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { SYSTEM_USER_ID } from "../src/lib/constants";
 import {
   AWAITING_PUBLICATION_NOTE,
@@ -16,7 +16,7 @@ import {
   runImportRecovery,
 } from "../src/services/import-recovery";
 import type { Bindings } from "../src/types/bindings";
-import { freshDb, realD1 } from "./helpers/d1";
+import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
 
 // The on004395 orphan signature: private, no DOI, no versions, never completed.
 function orphan(): ImportGuardState {
@@ -218,6 +218,40 @@ describe("runImportRecovery leaves an awaiting import complete", () => {
     expect(j.integrity_checked_at).toBeNull();
     // The dataset is still there: auto-rollback was on, and the rule came first.
     expect(db.query("SELECT COUNT(*) AS n FROM datasets").get()).toEqual({ n: 1 });
+  });
+
+  test("a job that cannot be left complete is quarantined, with no awaiting row", async () => {
+    const db = freshDb();
+    seed(db, {
+      stage: "finalize",
+      lastError: "stuck > 6h (scheduled sweep)",
+      requestedAt: "2026-12-03 03:09:30",
+    });
+    const failing = interceptingD1(realD1(db), (sql) => {
+      if (sql.includes("SET status = 'complete', stage = 'finalize'")) {
+        throw new Error("D1 is down");
+      }
+    });
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    let landed: Awaited<ReturnType<typeof runImportRecovery>>;
+    try {
+      // Auto-rollback on: the request is this attempt's, so it is never rolled back.
+      landed = await runImportRecovery(
+        failing,
+        { ...env(db), DB: failing } as Bindings,
+        "on000001",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(landed).toBe("quarantined");
+    expect(job(db).status).toBe("quarantined");
+    expect(db.query("SELECT COUNT(*) AS n FROM datasets").get()).toEqual({ n: 1 });
+    const actions = (
+      db.query("SELECT action FROM audit_log ORDER BY id").all() as { action: string }[]
+    ).map((r) => r.action);
+    expect(actions).not.toContain("import_awaiting_publication");
+    expect(actions).toContain("import_quarantined");
   });
 
   test("a copy-stage failure with an older open request is not changed by the rule", async () => {

@@ -87,7 +87,9 @@ export type ImportRecoveryDecision =
         | "made_public"
         | "has_version"
         | "upstream_inaccessible"
-        | "mirror_lag";
+        | "mirror_lag"
+        /** Awaiting publication, but the job could not be left `complete` (ADR 0152). */
+        | "awaiting_publication_unrecorded";
     };
 
 /**
@@ -375,7 +377,7 @@ export async function runImportRecovery(
       openRequestAt: job.open_request_at,
     };
   }
-  const decision = classifyRecovery(job?.last_error ?? null, state);
+  let decision = classifyRecovery(job?.last_error ?? null, state);
 
   if (decision.action === "awaiting_publication") {
     // Left `complete` at `finalize` for the server's release (ADR 0152). `last_error` is KEPT, with
@@ -394,12 +396,17 @@ export async function runImportRecovery(
         )
         .bind(AWAITING_PUBLICATION_NOTE, AWAITING_PUBLICATION_NOTE, datasetId)
         .run();
+      await writeAudit(db, "import_awaiting_publication", datasetId, { decision });
+      console.log(`[import-recovery] ${datasetId}: awaiting publication (left complete)`);
+      return "awaiting_publication";
     } catch (err) {
+      // The job could not be left `complete`: it is still `failed`, so it is QUARANTINED for a
+      // person, never rolled back (its publication request is this attempt's), with a reason of
+      // its own, and the caller files the failure issue as for any quarantine. No awaiting row is
+      // written for a state that was not reached.
       console.error(`[import-recovery] could not mark ${datasetId} awaiting publication:`, err);
+      decision = { action: "quarantine", reason: "awaiting_publication_unrecorded" };
     }
-    await writeAudit(db, "import_awaiting_publication", datasetId, { decision });
-    console.log(`[import-recovery] ${datasetId}: awaiting publication (left complete)`);
-    return "awaiting_publication";
   }
 
   if (decision.action === "rollback" && isAutoRollbackEnabled(env)) {
