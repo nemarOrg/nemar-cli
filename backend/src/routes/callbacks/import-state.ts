@@ -31,7 +31,17 @@ export interface ImportStateBody {
   error_message?: string;
   workflow_run_url?: string;
   shards_total?: number;
+  /**
+   * Finalize's size-checked tree check (ADR 0152): the commit whose tree it read and how many
+   * annexed keys it proved present in the bucket. Sent together or not at all. A Worker that
+   * predates them ignores both, so the workflow and the CLI may ship before this Worker does.
+   */
+  data_verified_commit?: string;
+  data_verified_keys?: number;
 }
+
+/** A full commit id, lower-case hex, as git and GitHub name it. */
+const COMMIT_RE = /^[0-9a-f]{40}$/;
 
 /** Validate the onboard-openneuro.yml import-state callback body. */
 export function validateImportStateBody(body: unknown): string | null {
@@ -58,6 +68,25 @@ export function validateImportStateBody(body: unknown): string | null {
     (typeof b.shards_total !== "number" || !Number.isInteger(b.shards_total))
   ) {
     return "shards_total must be an integer";
+  }
+  const hasCommit = b.data_verified_commit !== undefined;
+  const hasKeys = b.data_verified_keys !== undefined;
+  if (hasCommit !== hasKeys) {
+    return "data_verified_commit and data_verified_keys are sent together";
+  }
+  if (
+    hasCommit &&
+    (typeof b.data_verified_commit !== "string" || !COMMIT_RE.test(b.data_verified_commit))
+  ) {
+    return "data_verified_commit must be a full commit id (40 lower-case hex digits)";
+  }
+  if (
+    hasKeys &&
+    (typeof b.data_verified_keys !== "number" ||
+      !Number.isSafeInteger(b.data_verified_keys) ||
+      b.data_verified_keys < 0)
+  ) {
+    return "data_verified_keys must be a non-negative integer";
   }
   return null;
 }
@@ -110,17 +139,24 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       if (status === "preparing") {
         // A fresh import attempt: unconditionally (re)seed the row, clearing any
         // prior terminal state so a re-import after rollback/quarantine heals.
+        // The attempt is stamped (ADR 0152): recovery reads it to tell this attempt's
+        // publication request from an older one, and the approval's data gate applies to
+        // the jobs that carry it. The previous attempt's data check is cleared with it: it
+        // proved another run's copy.
         await c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
-              last_error, completed_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'preparing', ?, ?, NULL, NULL, datetime('now'), datetime('now'))
+              last_error, completed_at, created_at, updated_at, attempt_started_at)
+           VALUES (?, ?, ?, ?, 'preparing', ?, ?, NULL, NULL, datetime('now'), datetime('now'),
+                   datetime('now'))
            ON CONFLICT(dataset_id) DO UPDATE SET
              source = excluded.source, source_id = excluded.source_id,
              stage = excluded.stage, status = 'preparing',
              shards_total = COALESCE(excluded.shards_total, import_jobs.shards_total),
              workflow_run_url = COALESCE(excluded.workflow_run_url, import_jobs.workflow_run_url),
-             last_error = NULL, completed_at = NULL, updated_at = datetime('now')`,
+             last_error = NULL, completed_at = NULL, updated_at = datetime('now'),
+             attempt_started_at = datetime('now'), data_verified_at = NULL,
+             data_verified_commit = NULL, data_verified_keys = NULL`,
         )
           .bind(body.dataset_id, body.source, body.source_id, stage, shardsTotal, runUrl)
           .run();
@@ -174,6 +210,25 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
           )
           .run();
       }
+      // Finalize's tree check (ADR 0152), recorded whatever the status did: it is a fact about
+      // the bucket at a commit, and the monotonic guard above may have refused a status that
+      // regresses (a re-run of finalize on a job already complete). Only a rolled-back job,
+      // whose data is gone, is not given one, and a `preparing` post, which starts an attempt
+      // that has copied nothing yet, records none.
+      if (
+        status !== "preparing" &&
+        body.data_verified_commit !== undefined &&
+        body.data_verified_keys !== undefined
+      ) {
+        await c.env.DB.prepare(
+          `UPDATE import_jobs
+              SET data_verified_at = datetime('now'), data_verified_commit = ?,
+                  data_verified_keys = ?, updated_at = datetime('now')
+            WHERE dataset_id = ? AND status != 'rolled_back'`,
+        )
+          .bind(body.data_verified_commit, body.data_verified_keys, body.dataset_id)
+          .run();
+      }
     } catch (err) {
       console.error(`[import-state] upsert failed for ${body.dataset_id}:`, err);
       return c.json({ error: "Failed to record import state" }, 500);
@@ -187,28 +242,33 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         .bind(body.dataset_id)
         .first<{ status: string }>();
       if (cur?.status === "failed") {
+        // Recovery first, then the triage issue (epic #967 follow-up), in one task: a job recovery
+        // leaves `complete` awaiting publication (ADR 0152) did not fail, and must not open a public
+        // failure issue. fileImportFailureIssueIfNeeded re-checks its own gate (genuine failure /
+        // prod / non-sandbox / non-exemplar) against the status it is given. Best-effort: never
+        // fails the webhook, which onboard-openneuro.yml needs to succeed.
         c.executionCtx.waitUntil(
-          runImportRecovery(c.env.DB, c.env, body.dataset_id).catch((err) =>
-            console.error(`[import-state] recovery failed for ${body.dataset_id}:`, err),
-          ),
-        );
-        // Auto-file a triage issue on nemarDatasets/.github (epic #967
-        // follow-up). fileImportFailureIssueIfNeeded re-checks its own gate
-        // (genuine failure / prod / non-sandbox / non-exemplar) against
-        // cur.status, so this call is safe even though the outer `if` above
-        // already narrows to the same condition. Best-effort: never fails
-        // the webhook, which onboard-openneuro.yml needs to succeed.
-        c.executionCtx.waitUntil(
-          fileImportFailureIssueIfNeeded(c.env.DB, c.env, {
-            datasetId: body.dataset_id,
-            sourceId: body.source_id,
-            stage,
-            errorMessage: errorMsg,
-            workflowRunUrl: runUrl,
-            resultingStatus: cur.status,
-          }).catch((err) =>
-            console.error(`[import-state] issue-filing failed for ${body.dataset_id}:`, err),
-          ),
+          (async () => {
+            let landed: Awaited<ReturnType<typeof runImportRecovery>> | null = null;
+            try {
+              landed = await runImportRecovery(c.env.DB, c.env, body.dataset_id);
+            } catch (err) {
+              console.error(`[import-state] recovery failed for ${body.dataset_id}:`, err);
+            }
+            if (landed === "awaiting_publication") return;
+            try {
+              await fileImportFailureIssueIfNeeded(c.env.DB, c.env, {
+                datasetId: body.dataset_id,
+                sourceId: body.source_id,
+                stage,
+                errorMessage: errorMsg,
+                workflowRunUrl: runUrl,
+                resultingStatus: cur.status,
+              });
+            } catch (err) {
+              console.error(`[import-state] issue-filing failed for ${body.dataset_id}:`, err);
+            }
+          })(),
         );
       }
     }

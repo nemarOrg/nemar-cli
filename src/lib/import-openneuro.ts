@@ -2166,6 +2166,27 @@ async function headCommit(datasetPath: string): Promise<string> {
 }
 
 /**
+ * The import-state body that carries the tree check: the callback's ordinary fields, which every
+ * Worker validates, and the two data fields, which a Worker that predates them ignores. `finalizing`
+ * at `finalize` is the status the workflow posted before this step, so it moves nothing.
+ */
+export function dataVerifiedPayload(
+  openneuroId: string,
+  nemarId: string,
+  verified: { commit: string; keys: number },
+): Record<string, string | number> {
+  return {
+    dataset_id: nemarId,
+    source: "openneuro",
+    source_id: openneuroId,
+    stage: "finalize",
+    status: "finalizing",
+    data_verified_commit: verified.commit,
+    data_verified_keys: verified.keys,
+  };
+}
+
+/**
  * Report finalize's size-checked tree check to the server (ADR 0152) through the import-state
  * callback, which takes the onboard workflow's webhook token. Without the token, or when the
  * callback cannot be reached, the check is not recorded: the import still completes and its
@@ -2189,15 +2210,7 @@ export async function reportDataVerified(
     const res = await fetch(`${getApiUrl()}/webhooks/import-state`, {
       method: "POST",
       headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        dataset_id: nemarId,
-        source: "openneuro",
-        source_id: openneuroId,
-        stage: "finalize",
-        status: "finalizing",
-        data_verified_commit: verified.commit,
-        data_verified_keys: verified.keys,
-      }),
+      body: JSON.stringify(dataVerifiedPayload(openneuroId, nemarId, verified)),
       signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {

@@ -58,10 +58,25 @@ export interface ImportGuardState {
   ownerUserId: number | null;
   /** Did the import ever reach `complete`? Belt-and-suspenders; see runner. */
   importReachedComplete: boolean;
+  /**
+   * What the awaiting-publication rule reads (ADR 0152). Left out, the rule cannot hold, and the
+   * decision is the leftover-state one alone.
+   */
+  awaiting?: {
+    /** The job's last observed stage. */
+    stage: string | null;
+    /** The job's `last_error`. */
+    lastError: string | null;
+    /** When this attempt's `preparing` callback stamped the row (migration 0177). */
+    attemptStartedAt: string | null;
+    /** When the dataset's newest open publication request was filed, if it has one. */
+    openRequestAt: string | null;
+  };
 }
 
 export type ImportRecoveryDecision =
   | { action: "rollback"; reason: "unambiguous_orphan" }
+  | { action: "awaiting_publication"; reason: "awaiting_publication" }
   | {
       action: "quarantine";
       reason:
@@ -96,6 +111,9 @@ export const OPENNEURO_UPSTREAM_MARKER = "[openneuro-upstream-inaccessible]";
  */
 export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecision {
   if (!s.exists) return { action: "quarantine", reason: "not_found_dataset" };
+  if (isAwaitingPublication(s)) {
+    return { action: "awaiting_publication", reason: "awaiting_publication" };
+  }
   if (s.ownerUserId === SYSTEM_USER_ID) return { action: "quarantine", reason: "system_owned" };
   if (s.importReachedComplete) return { action: "quarantine", reason: "reached_complete" };
   if (s.conceptDoi !== null || s.latestVersionDoi !== null) {
@@ -104,6 +122,35 @@ export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecisio
   if (s.visibility !== "private") return { action: "quarantine", reason: "made_public" };
   if (s.versionCount > 0) return { action: "quarantine", reason: "has_version" };
   return { action: "rollback", reason: "unambiguous_orphan" };
+}
+
+/**
+ * The words the onboard workflow's finalize reporter posts when the run's log has no failure
+ * line (`.github/dataset-workflows/onboard-openneuro.yml`): a finalize killed or cancelled
+ * after it requested publication says nothing more specific.
+ */
+export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure line captured";
+
+/** What recovery appends to a job it leaves `complete` for the server's release. */
+export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
+
+/**
+ * A job that failed only AFTER it requested publication (ADR 0152): the stage is `finalize`, the
+ * error says nothing specific (a generic orphan: the report job's roll-up, the stuck sweep's
+ * words, none; or the reporter's "no failure line"), and the dataset's open request was filed
+ * in THIS attempt, at or after its `attempt_started_at`. Such a job's data was copied and its
+ * request is the server's to release; quarantining it is what stranded four mirrors. A failure in
+ * prepare or copy, a specific error, or an open request older than the attempt is not this.
+ */
+export function isAwaitingPublication(s: ImportGuardState): boolean {
+  const a = s.awaiting;
+  if (!a) return false;
+  if (a.stage !== "finalize") return false;
+  if (a.attemptStartedAt === null || a.openRequestAt === null) return false;
+  if (a.openRequestAt < a.attemptStartedAt) return false;
+  return (
+    isGenericImportError(a.lastError) || (a.lastError ?? "").includes(FINALIZE_NO_FAILURE_LINE)
+  );
 }
 
 /**
@@ -250,10 +297,14 @@ export async function runImportRecovery(
   db: D1Database,
   env: Bindings,
   datasetId: string,
-): Promise<"rolled_back" | "quarantined"> {
+): Promise<"rolled_back" | "quarantined" | "awaiting_publication"> {
   const job = await db
     .prepare(
-      "SELECT source_id, stage, workflow_run_url, last_error FROM import_jobs WHERE dataset_id = ?",
+      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at,
+              (SELECT MAX(pr.requested_at) FROM publication_requests pr
+                WHERE pr.dataset_id = import_jobs.dataset_id
+                  AND pr.status IN ('requested', 'approving', 'blocked')) AS open_request_at
+         FROM import_jobs WHERE dataset_id = ?`,
     )
     .bind(datasetId)
     .first<{
@@ -261,6 +312,8 @@ export async function runImportRecovery(
       stage: string | null;
       workflow_run_url: string | null;
       last_error: string | null;
+      attempt_started_at: string | null;
+      open_request_at: string | null;
     }>();
 
   const row = await db
@@ -303,7 +356,40 @@ export async function runImportRecovery(
         importReachedComplete: false,
       };
 
+  if (job) {
+    state.awaiting = {
+      stage: job.stage,
+      lastError: job.last_error,
+      attemptStartedAt: job.attempt_started_at,
+      openRequestAt: job.open_request_at,
+    };
+  }
   const decision = classifyRecovery(job?.last_error ?? null, state);
+
+  if (decision.action === "awaiting_publication") {
+    // Left `complete` at `finalize` for the server's release (ADR 0152). `last_error` is KEPT, with
+    // the note appended, so what happened to the run stays readable; `integrity_checked_at` is
+    // cleared so the integrity check reads the bucket again for this attempt.
+    try {
+      await db
+        .prepare(
+          `UPDATE import_jobs
+              SET status = 'complete', stage = 'finalize',
+                  last_error = CASE WHEN last_error IS NULL OR TRIM(last_error) = '' THEN ?
+                                    ELSE last_error || '; ' || ? END,
+                  integrity_checked_at = NULL,
+                  completed_at = datetime('now'), updated_at = datetime('now')
+            WHERE dataset_id = ? AND status = 'failed'`,
+        )
+        .bind(AWAITING_PUBLICATION_NOTE, AWAITING_PUBLICATION_NOTE, datasetId)
+        .run();
+    } catch (err) {
+      console.error(`[import-recovery] could not mark ${datasetId} awaiting publication:`, err);
+    }
+    await writeAudit(db, "import_awaiting_publication", datasetId, { decision });
+    console.log(`[import-recovery] ${datasetId}: awaiting publication (left complete)`);
+    return "awaiting_publication";
+  }
 
   if (decision.action === "rollback" && isAutoRollbackEnabled(env)) {
     try {
