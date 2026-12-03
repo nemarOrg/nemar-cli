@@ -5,9 +5,10 @@
  *
  * What is pinned, each by a test of its own:
  *  - for each value of the owner's compute switch (unset, `"0"`, `"true"`, `"1"`) in exactly `production`,
- *    the two reads answer the same `submissions_open`, and it is true exactly when `POST /compute/jobs`
- *    takes a job in the same environment (and false exactly when it refuses `compute_disabled`);
- *    `requests_open` is the same on both reads;
+ *    and with the switch on but the records bucket unbound, Tapis unconfigured or the environment not a
+ *    compute one, the two reads answer the same `submissions_open`, and it is true exactly when
+ *    `POST /compute/jobs` takes a job in the same environment (`compute_disabled` or `tapis_unconfigured`
+ *    otherwise); `requests_open` is the same on both reads;
  *  - `GET /compute/open` answers without a credential, with `Cache-Control: public, max-age=60`, no cookie
  *    set, exactly the two booleans, and the same body whatever credential (good, bad or none) is sent, so
  *    it reads none and says nothing about anyone.
@@ -19,6 +20,7 @@ import {
   ComputeMeResponseSchema,
   ComputeOpenResponseSchema,
 } from "../../shared/contract/compute-user";
+import type { Bindings } from "../src/types/bindings";
 import {
   type World,
   allowRegistry,
@@ -44,13 +46,32 @@ afterAll(async () => {
   await w?.fx.dispose();
 }, 30_000);
 
-describe("the two reads and the submission agree, for every value of the switch", () => {
-  test("unset, 0 and true are closed, 1 is open, in production; requests_open is the same on both reads", async () => {
+/** A Worker that cannot submit to Tapis: no service identity (the submit suite's own case). */
+const NO_TAPIS = {
+  TAPIS_USERNAME: undefined,
+  TAPIS_PASSWORD: undefined,
+  TAPIS_SERVICE_TOKEN: undefined,
+} satisfies Partial<Bindings>;
+
+describe("the two reads and the submission agree, for every global refusal", () => {
+  test("the switch unset, 0 and true, no records bucket, no Tapis and a non-compute environment are closed; only all met is open; requests_open is the same on both reads", async () => {
     await allowRegistry(w);
     const p = await newPerson(w);
+    const cases: Array<[string, Partial<Bindings>]> = [
+      ["switch unset", { ENVIRONMENT: "production", COMPUTE_ENABLED: undefined }],
+      ["switch 0", { ENVIRONMENT: "production", COMPUTE_ENABLED: "0" }],
+      ["switch true", { ENVIRONMENT: "production", COMPUTE_ENABLED: "true" }],
+      ["switch 1", { ENVIRONMENT: "production", COMPUTE_ENABLED: "1" }],
+      [
+        "switch 1, records unbound",
+        { ENVIRONMENT: "production", COMPUTE_ENABLED: "1", COMPUTE_RECORDS: undefined },
+      ],
+      ["switch 1, Tapis unset", { ENVIRONMENT: "production", COMPUTE_ENABLED: "1", ...NO_TAPIS }],
+      ["switch 1, staging", { ENVIRONMENT: "staging", COMPUTE_ENABLED: "1" }],
+    ];
     const seen: unknown[] = [];
-    for (const COMPUTE_ENABLED of [undefined, "0", "true", "1"]) {
-      const env = w.env({ ENVIRONMENT: "production", COMPUTE_ENABLED });
+    for (const [label, over] of cases) {
+      const env = w.env(over);
       const open = await call(w, "GET", "/compute/open", { env });
       const me = await call(w, "GET", "/compute/me", { key: p.key, env });
       const submit = await call(w, "POST", "/compute/jobs", {
@@ -58,34 +79,32 @@ describe("the two reads and the submission agree, for every value of the switch"
         json: imageRequest(),
         env,
       });
-      expect([open.status, me.status]).toEqual([200, 200]);
+      expect([label, open.status, me.status]).toEqual([label, 200, 200]);
       expect(ComputeOpenResponseSchema.safeParse(open.body).success).toBe(true);
       expect(ComputeMeResponseSchema.safeParse(me.body).success).toBe(true);
-      const accepted = submit.status === 201;
-      // A submission is either taken or refused for the switch, nothing else, so "accepted" is exactly
-      // what the switch decides.
-      if (!accepted) expect([submit.status, submit.body.code]).toEqual([503, "compute_disabled"]);
-      expect(open.body.requests_open).toBe(me.body.access.requests_open);
+      expect([label, open.body.requests_open]).toEqual([label, me.body.access.requests_open]);
       seen.push([
-        COMPUTE_ENABLED,
+        label,
         open.body.submissions_open,
         me.body.access.submissions_open,
-        accepted,
+        submit.status === 201 ? "accepted" : `${submit.status} ${submit.body.code}`,
       ]);
     }
     expect(seen).toEqual([
-      [undefined, false, false, false],
-      ["0", false, false, false],
-      ["true", false, false, false],
-      ["1", true, true, true],
+      ["switch unset", false, false, "503 compute_disabled"],
+      ["switch 0", false, false, "503 compute_disabled"],
+      ["switch true", false, false, "503 compute_disabled"],
+      ["switch 1", true, true, "accepted"],
+      ["switch 1, records unbound", false, false, "503 compute_disabled"],
+      ["switch 1, Tapis unset", false, false, "503 tapis_unconfigured"],
+      ["switch 1, staging", false, false, "503 compute_disabled"],
     ]);
   });
 
-  test("requests_open is the access request's own rule: false in production while the terms are unpublished, true in development", async () => {
-    expect(COMPUTE_TERMS_PUBLISHED).toBe(false);
+  test("requests_open is the access request's own rule: in production it follows the published terms, in development it is true", async () => {
     const p = await newPerson(w);
     for (const [ENVIRONMENT, expected] of [
-      ["production", false],
+      ["production", COMPUTE_TERMS_PUBLISHED],
       ["development", true],
     ] as const) {
       const env = w.env({ ENVIRONMENT });

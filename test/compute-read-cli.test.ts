@@ -257,7 +257,7 @@ describe("nemar compute balance", () => {
 
   test("with compute switched off it says new jobs are paused, and with it on it does not (#2080)", async () => {
     await fundedLedger(me);
-    // The Worker's own answer, in production: unset is off, exactly "1" is on.
+    // The Worker's own answer, in production: the switch unset is off.
     workerEnv = { ENVIRONMENT: "production" };
     const off = await compute(me, "balance");
     expect(off.exitCode).toBe(0);
@@ -265,7 +265,17 @@ describe("nemar compute balance", () => {
     expect(off.stdout).toMatch(/cpu\s+100\.000\s+20\.000\s+12\.500\s+67\.500/);
     const offJson = jsonOf(await compute(me, "balance", "--json"));
     expect(offJson.access.submissions_open).toBe(false);
-    workerEnv = { ENVIRONMENT: "production", COMPUTE_ENABLED: "1" };
+    // On: the switch, a bound records bucket (presence only) and a Tapis configuration (no request is made).
+    workerEnv = {
+      ENVIRONMENT: "production",
+      COMPUTE_ENABLED: "1",
+      COMPUTE_RECORDS: {},
+      TAPIS_AUTH_STRATEGY: "password",
+      TAPIS_BASE_URL: "https://tapis.invalid",
+      TAPIS_TENANT_ID: "tenant",
+      TAPIS_USERNAME: "nemar",
+      TAPIS_PASSWORD: "unused",
+    };
     const on = await compute(me, "balance");
     expect(on.exitCode).toBe(0);
     expect(on.stdout).toContain("Compute access: Active");

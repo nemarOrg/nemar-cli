@@ -45,6 +45,7 @@ import { COMPUTE_POOLS, PARTITIONS, type PartitionName } from "../../../shared/c
 import type { Bindings } from "../types/bindings.js";
 import { termsUnpublished } from "./compute-access.js";
 import { accountPools, availableMilli } from "./compute-ledger.js";
+import { tapisSubmitConfigured } from "./compute-lifecycle.js";
 import { getPolicy } from "./compute-policy.js";
 import { computeQueueEstimates } from "./compute-queue-estimates.js";
 import { resultsExpireMs } from "./compute-results.js";
@@ -442,17 +443,29 @@ export { COMPUTE_JOBS_PAGE_DEFAULT };
  *
  *  - `requests_open` is `!termsUnpublished(env)`, the very test that refuses an access request with
  *    `terms_unpublished`.
- *  - `submissions_open` is `computeEnabled(env)`, the very test with which `createJob` refuses a new job
- *    `compute_disabled`. This REPORTS the switch and gates nothing; it is named as a non-gating reader in
- *    `backend/test/compute-source-scan.test.ts`.
+ *  - `submissions_open` is true only when no GLOBAL refusal of a new job applies, each by the very test
+ *    the submission makes: `computeEnabled(env)` and a bound `COMPUTE_RECORDS` (`createJob` refuses
+ *    `compute_disabled` without either), and `tapisSubmitConfigured(env)` (`submitPersonJob` refuses
+ *    `tapis_unconfigured` without it; configuration only, no request). This REPORTS the switch and gates
+ *    nothing; it is named as a non-gating reader in `backend/test/compute-source-scan.test.ts`, and
+ *    `createJob` keeps its own read of the switch.
+ *
+ * Deliberately NOT reported, because each is about one request, one account or one moment, and would
+ * turn a cacheable public answer into a per-caller or per-load one (or need a database read):
+ * `policy_unavailable` (an unreadable owner policy, a fault rather than a state), `platform_busy` (the
+ * platform ceiling at this instant), `over_concurrency` (one person's live jobs), `runtime_unavailable`
+ * (one runtime or image), `pool_not_found` (one account without a pool, answered `compute_disabled` to
+ * that person only), and the read-only maintenance mode (announced by its own notice, and short).
  *
  * Nothing else: no account, dataset, capacity or queue, and no database read, so the public route can
  * answer the same thing to every caller and let a cache keep it.
  */
-export function computeOpenState(
-  env: Pick<Bindings, "ENVIRONMENT" | "COMPUTE_ENABLED">,
-): ComputeOpenResponse {
-  return { requests_open: !termsUnpublished(env), submissions_open: computeEnabled(env) };
+export function computeOpenState(env: Bindings): ComputeOpenResponse {
+  return {
+    requests_open: !termsUnpublished(env),
+    submissions_open:
+      computeEnabled(env) && Boolean(env.COMPUTE_RECORDS) && tapisSubmitConfigured(env),
+  };
 }
 
 // --- Me ------------------------------------------------------------------------------------------

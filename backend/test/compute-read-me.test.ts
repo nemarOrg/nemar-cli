@@ -29,6 +29,20 @@ import { freshDb, realD1 } from "./helpers/d1";
 
 let db: Database;
 
+/**
+ * Every global condition of a new job met: the switch on, the records bucket bound (presence is what is
+ * read; nothing is written here) and Tapis configured (read as configuration; `/me` makes no request).
+ */
+const OPEN_ENV = {
+  COMPUTE_ENABLED: "1",
+  COMPUTE_RECORDS: {} as R2Bucket,
+  TAPIS_AUTH_STRATEGY: "password",
+  TAPIS_BASE_URL: "https://tapis.invalid",
+  TAPIS_TENANT_ID: "tenant",
+  TAPIS_USERNAME: "nemar",
+  TAPIS_PASSWORD: "unused",
+};
+
 beforeEach(() => {
   db = freshDb();
 });
@@ -176,7 +190,7 @@ describe("the access object, in every state", () => {
         terms_published: COMPUTE_TERMS_PUBLISHED,
         submissions_open: false,
       });
-      const on = await readApp(db, { COMPUTE_ENABLED: "1" }).call("/me", { key: person.key });
+      const on = await readApp(db, OPEN_ENV).call("/me", { key: person.key });
       expect([on.status, on.body.access.state, on.body.access.submissions_open]).toEqual([
         200,
         state,
@@ -331,7 +345,7 @@ describe("what it does not say, and when it works", () => {
     const person = await personWithKey(db);
     await fundAccount(realD1(db), person.id, 4_000);
     const off = await readApp(db).call("/me", { key: person.key });
-    const on = await readApp(db, { COMPUTE_ENABLED: "1" }).call("/me", { key: person.key });
+    const on = await readApp(db, OPEN_ENV).call("/me", { key: person.key });
     expect(off.status).toBe(200);
     expect([off.body.access.submissions_open, on.body.access.submissions_open]).toEqual([
       false,
