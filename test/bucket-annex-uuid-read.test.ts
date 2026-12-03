@@ -6,9 +6,10 @@
  * (`verifyExpectedRemotes` from push, upload finalize, update, release, sandbox, normalize, fleet
  * and the admin revert) and the #1320 preflight (`preflightBucketAnnexUuid`) ask, so this pins its
  * contract: `{ uuid }` when the marker is there, `{ uuid: null }` when the listing shows it is not,
- * and `{ error }` whenever it cannot tell. The entry points themselves are driven against the same
- * stand-in by test/git-annex-unverified-remote.test.ts, test/import-annex-uuid-preflight.test.ts and
- * test/push-upload-unverified-remote.test.ts, unedited.
+ * and `{ error }` whenever it cannot tell, and `bucketMarkerUrls`, the key and URLs it asks. The
+ * entry points themselves are driven against the same stand-in by
+ * test/git-annex-unverified-remote.test.ts, test/import-annex-uuid-preflight.test.ts and
+ * test/push-upload-unverified-remote.test.ts.
  *
  * Real throughout: the local S3 stand-in (test/scrub/helpers/s3-standin.ts) answers real signed
  * HTTP requests on loopback, and every read below runs with a PATH that holds no `aws`, so a read
@@ -23,7 +24,7 @@ import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readBucketAnnexUuid } from "../src/lib/git-annex/s3-remote";
+import { bucketMarkerUrls, readBucketAnnexUuid } from "../src/lib/git-annex/s3-remote";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
 const BUCKET = "nemar";
@@ -150,6 +151,62 @@ function verifySigV4(req: Seen, secret: string): { valid: boolean; scope: string
   return { valid: createHmac("sha256", key).update(toSign).digest("hex") === m[3], scope };
 }
 
+// --- Where the marker is asked for ------------------------------------------------------------------
+
+describe("bucketMarkerUrls: the key and the two URLs", () => {
+  test("NEMAR's buckets are virtual hosts in their region", () => {
+    for (const bucket of ["nemar", "nemar-dev"]) {
+      expect(bucketMarkerUrls({ bucket, prefix: "nm000103/objects", region: "us-east-2" })).toEqual(
+        {
+          key: "nm000103/objects/annex-uuid",
+          list: `https://${bucket}.s3.us-east-2.amazonaws.com/?list-type=2&prefix=nm000103%2Fobjects%2Fannex-uuid&max-keys=1`,
+          object: `https://${bucket}.s3.us-east-2.amazonaws.com/nm000103/objects/annex-uuid`,
+        },
+      );
+    }
+  });
+
+  test("a trailing slash on the prefix names the same key", () => {
+    expect(
+      bucketMarkerUrls({ bucket: "nemar", prefix: "nm000103/objects/", region: "us-east-2" }),
+    ).toEqual(
+      bucketMarkerUrls({ bucket: "nemar", prefix: "nm000103/objects", region: "us-east-2" }),
+    );
+  });
+
+  test("a bucket name with a dot is path-style, since a virtual host's certificate does not cover it", () => {
+    expect(
+      bucketMarkerUrls({ bucket: "openneuro.org", prefix: "ds004745", region: "us-east-1" }),
+    ).toEqual({
+      key: "ds004745/annex-uuid",
+      list: "https://s3.us-east-1.amazonaws.com/openneuro.org/?list-type=2&prefix=ds004745%2Fannex-uuid&max-keys=1",
+      object: "https://s3.us-east-1.amazonaws.com/openneuro.org/ds004745/annex-uuid",
+    });
+  });
+
+  test("the test endpoint is path-style, with its trailing slashes dropped", () => {
+    const expected = {
+      key: "nm099999/objects/annex-uuid",
+      list: "http://127.0.0.1:4566/nemar/?list-type=2&prefix=nm099999%2Fobjects%2Fannex-uuid&max-keys=1",
+      object: "http://127.0.0.1:4566/nemar/nm099999/objects/annex-uuid",
+    };
+    for (const testEndpoint of [
+      "http://127.0.0.1:4566",
+      "http://127.0.0.1:4566/",
+      "http://127.0.0.1:4566//",
+    ]) {
+      expect(
+        bucketMarkerUrls({
+          bucket: "nemar",
+          prefix: "nm099999/objects/",
+          region: "us-east-2",
+          testEndpoint,
+        }),
+      ).toEqual(expected);
+    }
+  });
+});
+
 // --- The contract ----------------------------------------------------------------------------------
 
 describe("readBucketAnnexUuid reads the marker itself, with no aws CLI on PATH", () => {
@@ -261,18 +318,61 @@ describe("readBucketAnnexUuid reads the marker itself, with no aws CLI on PATH",
     }
   });
 
-  test("AWS_ENDPOINT_URL and AWS_ENDPOINT_URL_S3 are never followed", async () => {
+  test("AWS_ENDPOINT_URL and AWS_ENDPOINT_URL_S3 are never followed, in `env` or the process", async () => {
     const prefix = freshPrefix();
     putMarker(prefix, UUID);
     // A port nothing listens on: a read that followed either variable would fail.
-    expect(
-      await read(prefix, {
-        AWS_ENDPOINT_URL: "http://127.0.0.1:9",
-        AWS_ENDPOINT_URL_S3: "http://127.0.0.1:9",
-      }),
-    ).toEqual({
-      uuid: UUID,
-    });
+    const nowhere = "http://127.0.0.1:9";
+    const saved = {
+      url: process.env.AWS_ENDPOINT_URL,
+      s3: process.env.AWS_ENDPOINT_URL_S3,
+    };
+    process.env.AWS_ENDPOINT_URL = nowhere;
+    process.env.AWS_ENDPOINT_URL_S3 = nowhere;
+    try {
+      expect(
+        await read(prefix, { AWS_ENDPOINT_URL: nowhere, AWS_ENDPOINT_URL_S3: nowhere }),
+      ).toEqual({ uuid: UUID });
+    } finally {
+      restore("AWS_ENDPOINT_URL", saved.url);
+      restore("AWS_ENDPOINT_URL_S3", saved.s3);
+    }
+  });
+
+  test("credentials come whole from one source: `env`'s key without a token sends no token", async () => {
+    const prefix = freshPrefix();
+    putMarker(prefix, UUID);
+    const savedToken = process.env.AWS_SESSION_TOKEN;
+    // A token the process holds belongs to the process's own key, never to `env`'s.
+    process.env.AWS_SESSION_TOKEN = "process-env-token-that-must-not-be-sent";
+    try {
+      seen = [];
+      const before = standin.log.length;
+      const result = await withoutAws(() =>
+        readBucketAnnexUuid({
+          bucket: BUCKET,
+          prefix,
+          region: REGION,
+          env: {
+            AWS_ACCESS_KEY_ID: CREDS.AWS_ACCESS_KEY_ID,
+            AWS_SECRET_ACCESS_KEY: CREDS.AWS_SECRET_ACCESS_KEY,
+            NEMAR_TEST_S3_ENDPOINT: standin.url,
+          },
+        }),
+      );
+      expect(result).toEqual({ uuid: UUID });
+      expect(seen).toHaveLength(2);
+      for (const req of seen) {
+        expect(req.headers.has("x-amz-security-token")).toBe(false);
+        expect(verifySigV4(req, CREDS.AWS_SECRET_ACCESS_KEY).valid).toBe(true);
+      }
+      expect(standin.log.slice(before).map((e) => e.sessionTokenFingerprint)).toEqual([
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      restore("AWS_SESSION_TOKEN", savedToken);
+    }
   });
 });
 
@@ -326,6 +426,95 @@ describe("readBucketAnnexUuid says it cannot tell, and never guesses", () => {
     expect(await read(large)).toEqual({
       error: `reading s3://${BUCKET}/${large}/annex-uuid failed: the answer is larger than 1024 bytes`,
     });
+  });
+
+  test("a listing larger than its cap is an error, not a listing", async () => {
+    const prefix = freshPrefix();
+    // A 200 whose error document carries a 70,000-character code: past the 64 KiB cap.
+    standin.inject("ListObjectsV2", { code: "x".repeat(70_000), status: 200, times: 1 });
+    expect(await read(prefix)).toEqual({
+      error: `listing s3://${BUCKET}/${prefix}/annex-uuid failed: the answer is larger than 65536 bytes`,
+    });
+    standin.clearFaults();
+  });
+
+  test("a redirect is not followed: the signed request goes nowhere else", async () => {
+    const prefix = freshPrefix();
+    putMarker(prefix, UUID);
+    // In front of the stand-in, a server that sends every request on to it, as a redirect
+    // would; S3 answers a request for a bucket in another region 301 with its region.
+    const redirector = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const to = new URL(req.url);
+        const status = to.pathname.endsWith("/annex-uuid") ? 301 : 307;
+        return new Response(null, {
+          status,
+          headers: {
+            Location: `${standin.url}${to.pathname}${to.search}`,
+            ...(status === 301 ? { "x-amz-bucket-region": "eu-west-1" } : {}),
+          },
+        });
+      },
+    });
+    try {
+      const endpoint = `http://127.0.0.1:${redirector.port}`;
+      seen = [];
+      expect(await read(prefix, { NEMAR_TEST_S3_ENDPOINT: endpoint })).toEqual({
+        error: `listing s3://${BUCKET}/${prefix}/annex-uuid failed: HTTP 307, a redirect, not followed`,
+      });
+      expect(seen).toHaveLength(0);
+    } finally {
+      redirector.stop(true);
+    }
+  });
+
+  test("a redirect of the marker itself is not followed, and names the bucket's region", async () => {
+    const prefix = freshPrefix();
+    putMarker(prefix, UUID);
+    // The listing is answered by the stand-in; only the object request is redirected.
+    const redirector = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const to = new URL(req.url);
+        if (!to.pathname.endsWith("/annex-uuid")) {
+          const answer = await fetch(`${standin.url}${to.pathname}${to.search}`, {
+            headers: req.headers,
+          });
+          return new Response(await answer.arrayBuffer(), { status: answer.status });
+        }
+        return new Response(null, {
+          status: 301,
+          headers: { Location: `${standin.url}${to.pathname}`, "x-amz-bucket-region": "eu-west-1" },
+        });
+      },
+    });
+    try {
+      seen = [];
+      const result = await read(prefix, {
+        NEMAR_TEST_S3_ENDPOINT: `http://127.0.0.1:${redirector.port}`,
+      });
+      expect(result).toEqual({
+        error: `reading s3://${BUCKET}/${prefix}/annex-uuid failed: HTTP 301, a redirect, not followed (the bucket is in eu-west-1)`,
+      });
+      // The stand-in saw the listing the redirector forwarded, and never the object request.
+      expect(seen.map((r) => new URL(r.url).searchParams.get("list-type"))).toEqual(["2"]);
+    } finally {
+      redirector.stop(true);
+    }
+  });
+
+  test("a marker whose body stops half way is an error, within the bound", async () => {
+    const prefix = freshPrefix();
+    putMarker(prefix, `${UUID}\n`);
+    standin.stallBodyNext({ keyPrefix: `${prefix}/annex-uuid`, bytes: 10, ms: 5_000 });
+    const started = performance.now();
+    expect(await read(prefix, {}, 300)).toEqual({
+      error: `reading s3://${BUCKET}/${prefix}/annex-uuid failed: no answer within 300 ms`,
+    });
+    expect(performance.now() - started).toBeLessThan(2_500);
   });
 
   test("a bucket that does not answer in time is an error, within the bound", async () => {

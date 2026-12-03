@@ -755,15 +755,33 @@ function markerCredentials(
 }
 
 /**
- * The URL of `bucket`, without a trailing slash: the test stand-in path-style, else AWS's
- * virtual host (`<bucket>.s3.<region>.amazonaws.com`, where the aws CLI sent these requests), or
- * path-style for a name with a dot, which a virtual host's certificate does not cover.
+ * Where the annex-uuid marker of `prefix` in `bucket` is read: its key, the listing that tells
+ * whether it is there, and the object itself. The bucket is the test stand-in path-style when
+ * `testEndpoint` is set (a trailing slash dropped), else AWS's virtual host
+ * (`<bucket>.s3.<region>.amazonaws.com`, where the aws CLI sent these requests), or path-style for
+ * a name with a dot, which a virtual host's certificate does not cover. The listing asks for one
+ * key: a key sorts before every longer key it is a prefix of, so when the marker exists it is the
+ * first key listed under its own name. Pure, exported for its unit test.
  */
-function markerBucketUrl(bucket: string, region: string, testEndpoint: string | undefined): string {
-  if (testEndpoint) return `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`;
-  if (bucket.includes("."))
-    return `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`;
-  return `https://${bucket}.s3.${region}.amazonaws.com`;
+export function bucketMarkerUrls(args: {
+  bucket: string;
+  prefix: string;
+  region: string;
+  testEndpoint?: string;
+}): { key: string; list: string; object: string } {
+  const { bucket, region, testEndpoint } = args;
+  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  const bucketUrl = testEndpoint
+    ? `${testEndpoint.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`
+    : bucket.includes(".")
+      ? `https://s3.${region}.amazonaws.com/${encodeURIComponent(bucket)}`
+      : `https://${bucket}.s3.${region}.amazonaws.com`;
+  const query = new URLSearchParams({ "list-type": "2", prefix: key, "max-keys": "1" });
+  return {
+    key,
+    list: `${bucketUrl}/?${query.toString()}`,
+    object: `${bucketUrl}/${key.split("/").map(encodeURIComponent).join("/")}`,
+  };
 }
 
 /** XML text as S3 escapes it, back to the characters. */
@@ -778,8 +796,10 @@ function xmlText(s: string): string {
 
 /**
  * One signed GET, its body read up to `maxBytes`: the text of a 2xx answer, or why there is none
- * (no answer within `timeoutMs`, a network failure, a status other than 2xx with S3's error code
- * when it sent one, or a body over the cap). Never retried and never throws.
+ * (no answer within `timeoutMs`, a network failure, a redirect, a status other than 2xx with S3's
+ * error code when it sent one, or a body over the cap). A redirect is never followed, so the signed
+ * headers go to no other host; it is answered at once, naming its status and, when S3 says so, the
+ * bucket's region. Never retried and never throws.
  */
 async function signedGet(
   client: AwsClient,
@@ -789,7 +809,14 @@ async function signedGet(
 ): Promise<{ status: number; body: string } | { error: string }> {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const res = await fetch(await client.sign(url, { method: "GET", signal }));
+    const res = await fetch(await client.sign(url, { method: "GET", signal, redirect: "manual" }));
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      await res.body?.cancel();
+      const region = res.headers.get("x-amz-bucket-region");
+      return {
+        error: `HTTP ${res.status}, a redirect, not followed${region ? ` (the bucket is in ${region})` : ""}`,
+      };
+    }
     const reader = res.body?.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -828,7 +855,7 @@ async function signedGet(
  * The CLI makes both requests itself, signed with Signature Version 4 (`aws4fetch`), so no `aws`
  * CLI is needed (owner, 2026-12-03). `env` carries the credentials (see `markerCredentials`) and,
  * for a test, `NEMAR_TEST_S3_ENDPOINT`. Each request is bounded by `timeoutMs` (default 30
- * seconds) and a body cap, and is never retried.
+ * seconds) and a body cap, and is never retried or redirected.
  */
 export async function readBucketAnnexUuid(args: {
   bucket: string;
@@ -838,28 +865,20 @@ export async function readBucketAnnexUuid(args: {
   /** Per request; a test shortens it. */
   timeoutMs?: number;
 }): Promise<{ uuid: string | null } | { error: string }> {
-  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
+  // named in NEMAR_TEST_S3_ENDPOINT (#2675).
+  const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
+  const urls = bucketMarkerUrls({ ...args, testEndpoint });
+  const key = urls.key;
   const uuidObject = `s3://${args.bucket}/${key}`;
   const credentials = markerCredentials(args.env);
   if (!credentials) {
     return { error: `listing ${uuidObject} failed: no AWS credentials to sign with` };
   }
-  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
-  // named in NEMAR_TEST_S3_ENDPOINT (#2675).
-  const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
-  const bucketUrl = markerBucketUrl(args.bucket, args.region, testEndpoint);
   const client = new AwsClient({ ...credentials, region: args.region, service: "s3" });
   const timeoutMs = args.timeoutMs ?? MARKER_TIMEOUT_MS;
 
-  // One key is enough: a key sorts before every longer key it is a prefix of, so when the marker
-  // exists it is the first key listed under its own name.
-  const query = new URLSearchParams({ "list-type": "2", prefix: key, "max-keys": "1" });
-  const listed = await signedGet(
-    client,
-    `${bucketUrl}/?${query.toString()}`,
-    MARKER_LIST_MAX_BYTES,
-    timeoutMs,
-  );
+  const listed = await signedGet(client, urls.list, MARKER_LIST_MAX_BYTES, timeoutMs);
   if ("error" in listed) return { error: `listing ${uuidObject} failed: ${listed.error}` };
   if (!listed.body.includes("<ListBucketResult")) {
     return { error: `listing ${uuidObject} was unreadable: the answer is not a bucket listing` };
@@ -869,8 +888,7 @@ export async function readBucketAnnexUuid(args: {
   );
   if (!keys.includes(key)) return { uuid: null };
 
-  const objectUrl = `${bucketUrl}/${key.split("/").map(encodeURIComponent).join("/")}`;
-  const got = await signedGet(client, objectUrl, MARKER_MAX_BYTES, timeoutMs);
+  const got = await signedGet(client, urls.object, MARKER_MAX_BYTES, timeoutMs);
   if ("error" in got) return { error: `reading ${uuidObject} failed: ${got.error}` };
   const uuid = got.body.trim();
   if (uuid === "") return { error: `reading ${uuidObject} failed: the marker is empty` };
