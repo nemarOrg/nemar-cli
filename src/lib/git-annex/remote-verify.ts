@@ -20,6 +20,7 @@
  * remote and the mismatch, and nothing is verified.
  */
 
+import { getDatasetIdFromRemote } from "./repo-state.js";
 import { runCommand } from "./run-command.js";
 import {
   type S3RemoteConfig,
@@ -88,13 +89,15 @@ const S3_LOCATION_NEUTRAL_DEFAULTS: Readonly<Record<string, readonly string[]>> 
  * configuration is `expect` (every field of `expect` with the same value and no other
  * configuration field, a `chunk=` or a different `host` making it another remote, save git-annex's
  * own S3 defaults at their default values, {@link S3_LOCATION_NEUTRAL_DEFAULTS}), and otherwise a
- * `problem` naming the difference, two uuids of the name included. The problem reads after "the
- * git-annex branch". Pure.
+ * `problem` naming the difference, two uuids of the name included. A field in `optional` may be
+ * absent or one of the values it lists, and nothing else. The problem reads after "the git-annex
+ * branch". Pure.
  */
 export function checkRecordedRemote(
   remoteLog: string,
   name: string,
   expect: Record<string, string>,
+  optional: Readonly<Record<string, readonly string[]>> = {},
 ): { uuid: string | null } | { problem: string } {
   const uuids = uuidsNamedInRemoteLog(remoteLog, name);
   if (uuids.length === 0) return { uuid: null };
@@ -111,6 +114,13 @@ export function checkRecordedRemote(
   }
   for (const [key, value] of fields) {
     if (key in expect || REMOTE_LOG_BOOKKEEPING.has(key)) continue;
+    const allowed = optional[key];
+    if (allowed) {
+      if (!allowed.includes(value)) {
+        differences.push(`${key} is ${value}, expected ${allowed.join(" or ")} or unset`);
+      }
+      continue;
+    }
     const neutral = expect.type === "S3" ? S3_LOCATION_NEUTRAL_DEFAULTS[key] : undefined;
     if (!neutral?.includes(value)) differences.push(`${key}=${value} is not expected`);
   }
@@ -124,6 +134,8 @@ export function checkRecordedRemote(
 export interface ExpectedRemote {
   /** Every configuration field the remote's `remote.log` line must record, exactly. */
   fields: Record<string, string>;
+  /** Fields the line may leave out, or record at one of these values only. */
+  optional?: Readonly<Record<string, readonly string[]>>;
   /** The uuid the remote must be, when the caller checked one before enabling it. */
   uuid?: string;
   /**
@@ -149,6 +161,123 @@ export function expectedS3Remote(
       region: config.region,
       ...(env ? { env } : {}),
     },
+  };
+}
+
+/** NEMAR's bucket and region, where every `nm`/`on` dataset's `nemar-s3` remote points. */
+const NEMAR_BUCKET = "nemar";
+const NEMAR_REGION = "us-east-2";
+/** OpenNeuro's public bucket, where an `on` dataset's inherited `s3-PUBLIC` remote points. */
+const OPENNEURO_BUCKET = "openneuro.org";
+
+/**
+ * Where git-annex's S3 remotes are expected to point. Absent `AWS_ENDPOINT_URL_S3` (production),
+ * AWS itself: no endpoint fields, git-annex's own defaults ({@link S3_LOCATION_NEUTRAL_DEFAULTS}).
+ * With it set, as NEMAR's own `aws` calls then honor it, that endpoint: a remote recording it is
+ * the expected one, and one recording AWS is not. A test's S3 stand-in is reached this way.
+ */
+function s3Endpoint(): {
+  fields: Record<string, string>;
+  /** The URL form a public URL in a bucket takes at this endpoint, for `bucket`. */
+  publicUrl: (bucket: string, awsForm: string) => string;
+  protocol: string;
+} {
+  const raw = process.env.AWS_ENDPOINT_URL_S3?.trim();
+  if (!raw) return { fields: {}, publicUrl: (_b, aws) => aws, protocol: "https" };
+  const url = new URL(raw);
+  const protocol = url.protocol.replace(/:$/, "");
+  const port = url.port || (protocol === "https" ? "443" : "80");
+  const base = `${url.origin}`;
+  return {
+    fields: { host: url.hostname, port, requeststyle: "path" },
+    publicUrl: (bucket) => `${base}/${bucket}`,
+    protocol,
+  };
+}
+
+/**
+ * What NEMAR expects of the `nemar-s3` remote of dataset `datasetId` (`nm` or `on`), as any of
+ * the paths that write it records it: `configureS3Remote`'s parameters (`buildS3RemoteArgs`), with
+ * `partsize` absent on a remote set up before #886, and `publicurl` absent (the import) or the
+ * bucket URL the backend hands an upload (`https://<bucket>.s3.<region>.amazonaws.com`,
+ * backend/src/routes/datasets/upload.ts). No bucket marker: a user's clone has no credentials to
+ * read it with.
+ */
+export function expectedNemarS3Remote(datasetId: string): ExpectedRemote {
+  const endpoint = s3Endpoint();
+  const fields = s3RemoteFields({
+    name: "nemar-s3",
+    bucket: NEMAR_BUCKET,
+    prefix: `${datasetId}/objects`,
+    region: NEMAR_REGION,
+  });
+  const { partsize, autoenable, protocol: _protocol, ...required } = fields;
+  return {
+    fields: { ...required, protocol: endpoint.protocol, ...endpoint.fields },
+    optional: {
+      autoenable: [autoenable as string],
+      partsize: [partsize as string],
+      publicurl: [
+        endpoint.publicUrl(
+          NEMAR_BUCKET,
+          `https://${NEMAR_BUCKET}.s3.${NEMAR_REGION}.amazonaws.com`,
+        ),
+      ],
+    },
+  };
+}
+
+/**
+ * What NEMAR expects of the `s3-PUBLIC` remote an `on` dataset inherits from OpenNeuro's mirror of
+ * `openneuroId`: OpenNeuro's public export of that dataset. Measured on an imported dataset's
+ * branch (git-annex 10.20261113 reading on004745's `remote.log`): `type=S3 bucket=openneuro.org
+ * fileprefix=ds004745/ exporttree=yes versioning=yes encryption=none autoenable=true
+ * datacenter=US partsize=1GiB public=no publicurl=https://s3.amazonaws.com/openneuro.org`, with
+ * `host`, `port` and `storageclass` at git-annex's defaults. The public URL is the one NEMAR reads
+ * OpenNeuro's objects from (`OPENNEURO_S3_BASE_URL`, src/lib/openneuro.ts): the same for every
+ * dataset, the dataset being in `fileprefix`. Fields older mirrors may lack are optional, at those
+ * values only. No bucket marker: an export remote keeps none, and the bucket is OpenNeuro's.
+ */
+export function expectedOpenNeuroPublicRemote(openneuroId: string): ExpectedRemote {
+  const endpoint = s3Endpoint();
+  return {
+    fields: {
+      type: "S3",
+      bucket: OPENNEURO_BUCKET,
+      fileprefix: `${openneuroId}/`,
+      exporttree: "yes",
+      encryption: "none",
+      ...endpoint.fields,
+      ...(endpoint.protocol === "https" ? {} : { protocol: endpoint.protocol }),
+    },
+    optional: {
+      autoenable: ["true"],
+      datacenter: ["US"],
+      partsize: ["1GiB"],
+      public: ["no"],
+      versioning: ["yes"],
+      ...(endpoint.protocol === "https" ? { protocol: ["https"] } : {}),
+      publicurl: [
+        endpoint.publicUrl(OPENNEURO_BUCKET, `https://s3.amazonaws.com/${OPENNEURO_BUCKET}`),
+      ],
+    },
+  };
+}
+
+/**
+ * The remotes NEMAR expects in a clone of a NEMAR dataset, from the dataset its `origin` names
+ * (`getDatasetIdFromRemote`): `nemar-s3` for an `nm` or `on` dataset, and for an `on` dataset the
+ * `s3-PUBLIC` it inherits from OpenNeuro (`on` and `ds` share the number). Empty for any other
+ * origin, so nothing is vouched for by default there.
+ */
+export async function defaultExpectedRemotes(path: string): Promise<ExpectedRemotes> {
+  const id = await getDatasetIdFromRemote(path);
+  if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
+  return {
+    "nemar-s3": expectedNemarS3Remote(id),
+    ...(id.startsWith("on")
+      ? { "s3-PUBLIC": expectedOpenNeuroPublicRemote(`ds${id.slice(2)}`) }
+      : {}),
   };
 }
 
@@ -243,7 +372,12 @@ async function mismatch(
   }
   let recordedHere = false;
   for (const ref of await annexBranchRefs(path)) {
-    const checked = checkRecordedRemote(await remoteLogAt(path, ref), name, expect.fields);
+    const checked = checkRecordedRemote(
+      await remoteLogAt(path, ref),
+      name,
+      expect.fields,
+      expect.optional,
+    );
     if ("problem" in checked) return `${refLabel(ref)} ${checked.problem}`;
     if (checked.uuid === null) continue;
     if (checked.uuid !== enabled) {
@@ -285,18 +419,26 @@ async function vouchFor(path: string, name: string): Promise<void> {
 /**
  * Before a push or a transfer: vouch for each special remote git-annex has not verified when it is
  * the remote `expected` names (the rule in this module's comment), and otherwise refuse, naming the
- * remote and the mismatch, with nothing verified. A no-op when no remote is unverified, which is
+ * remote and the mismatch, with nothing verified. Unless `defaults` is false, `expected` is laid
+ * over {@link defaultExpectedRemotes}, so a user's clone of a NEMAR dataset, which autoenables
+ * `nemar-s3` and an `on` dataset's `s3-PUBLIC`, can download and push. A no-op when no remote is unverified, which is
  * always the case on a git-annex without the gate. Every remote is checked before any is vouched
  * for, so a refusal verifies none.
  */
 export async function verifyExpectedRemotes(
   path: string,
   expected: ExpectedRemotes = {},
+  options: { defaults?: boolean } = {},
 ): Promise<{ ok: true; verified: string[] } | { ok: false; error: string }> {
   try {
     const unverified = await unverifiedSpecialRemotes(path);
+    if (unverified.length === 0) return { ok: true, verified: [] };
+    const all =
+      options.defaults === false
+        ? expected
+        : { ...(await defaultExpectedRemotes(path)), ...expected };
     for (const { name, state } of unverified) {
-      const problem = await mismatch(path, name, expected[name]);
+      const problem = await mismatch(path, name, all[name]);
       if (problem) {
         return {
           ok: false,
@@ -312,6 +454,42 @@ export async function verifyExpectedRemotes(
       error: `Could not check the special remotes git-annex has not verified (${err instanceof Error ? err.message : String(err)}); nothing was pushed.`,
     };
   }
+}
+
+/**
+ * Before a download: vouch for each unverified special remote that is one NEMAR expects of this
+ * dataset (the rule of {@link verifyExpectedRemotes}), and leave any other as it is, so the get
+ * behaves exactly as it would have without this call for every remote NEMAR cannot vouch for. It
+ * never refuses and never throws: a download is never stopped here (#2675). Returns the remotes
+ * vouched for and, by name, why each other one was not.
+ */
+export async function vouchForExpectedRemotes(
+  path: string,
+  expected: ExpectedRemotes = {},
+): Promise<{ verified: string[]; skipped: Record<string, string> }> {
+  const verified: string[] = [];
+  const skipped: Record<string, string> = {};
+  try {
+    const unverified = await unverifiedSpecialRemotes(path);
+    if (unverified.length === 0) return { verified, skipped };
+    const all = { ...(await defaultExpectedRemotes(path)), ...expected };
+    for (const { name } of unverified) {
+      try {
+        const problem = await mismatch(path, name, all[name]);
+        if (problem) {
+          skipped[name] = problem;
+          continue;
+        }
+        await vouchFor(path, name);
+        verified.push(name);
+      } catch (err) {
+        skipped[name] = err instanceof Error ? err.message : String(err);
+      }
+    }
+  } catch (err) {
+    skipped["*"] = err instanceof Error ? err.message : String(err);
+  }
+  return { verified, skipped };
 }
 
 /**

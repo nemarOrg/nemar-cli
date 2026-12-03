@@ -1379,9 +1379,9 @@ export function describeIntegrationFailure(result: {
  *
  * First, each special remote git-annex has not verified (git-annex 10.20261113 and later refuses
  * every push while one is enabled, #2675) is vouched for when it is one `options.expectedRemotes`
- * names and matches, and otherwise the push is refused before anything is sent, naming the remote
- * and the mismatch (`verifyExpectedRemotes`). A caller that enabled a remote another repository
- * set up passes what it expects of it; with no expectations, an unverified remote refuses the push.
+ * names and matches, or one NEMAR expects of the dataset `origin` names (`defaultExpectedRemotes`:
+ * nemar-s3, and an on dataset's s3-PUBLIC), and otherwise the push is refused before anything is
+ * sent, naming the remote and the mismatch (`verifyExpectedRemotes`).
  */
 export async function pushToGitHub(
   path: string,
@@ -1606,6 +1606,12 @@ export async function cloneDataset(
      * moves, with `git reset --hard` to the tag's commit.
      */
     tag?: string;
+    /**
+     * Whether `git annex init` enables the remotes the source's branch marks autoenable. Default
+     * true, a user's clone. A pipeline clone (import, exemplar) passes false and enables what it
+     * needs itself, so no remote another repository set up is left unverified beside it (#2675).
+     */
+    autoenable?: boolean;
   } = {},
 ): Promise<{ success: boolean; error?: string; missingTag?: boolean; commit?: string }> {
   try {
@@ -1709,12 +1715,19 @@ export async function cloneDataset(
     // Initialize git-annex in the cloned repo
     // A fixed description, never git-annex's default user@host:/path: the
     // clone's uuid.log entry is pushed by any later sync (#1399).
-    // --no-autoenable: a remote the source's branch marks autoenable (its S3
-    // remotes) would otherwise be enabled here, and git-annex 10.20261113 and
-    // later leaves such a remote unverified and refuses every push while it is
-    // (#2675). A caller enables the remotes it needs, explicitly.
+    // A user's clone autoenables the source's remotes (nemar-s3, and an on
+    // dataset's s3-PUBLIC), which downloads rely on; git-annex 10.20261113 and
+    // later leaves them unverified, and getDatasetData and pushToGitHub vouch
+    // for the ones NEMAR expects (#2675). A NEMAR pipeline clone that enables
+    // what it needs itself passes autoenable: false.
     const { stderr: initStderr, exitCode: initExitCode } = await runCommand(
-      ["git", "annex", "init", "--no-autoenable", ANNEX_CLONE_DESCRIPTION],
+      [
+        "git",
+        "annex",
+        "init",
+        ...(options.autoenable === false ? ["--no-autoenable"] : []),
+        ANNEX_CLONE_DESCRIPTION,
+      ],
       { cwd: outputPath },
     );
 

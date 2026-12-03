@@ -713,7 +713,7 @@ export async function prepareExemplar(
   // Step 1: Clone the public source dataset (anonymous HTTPS, no auth needed).
   const cloneSpinner = ora(`Cloning ${sourceId}...`).start();
   const sourceUrl = `https://github.com/${NEMAR_DATASETS_ORG}/${sourceId}.git`;
-  const cloneResult = await cloneDataset(sourceUrl, datasetPath);
+  const cloneResult = await cloneDataset(sourceUrl, datasetPath, { autoenable: false });
   if (!cloneResult.success) {
     const msg = `Failed to clone: ${cloneResult.error}`;
     cloneSpinner.fail(msg);

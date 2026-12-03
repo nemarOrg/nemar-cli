@@ -5,8 +5,8 @@
  * unverified when this repository enables it, and its pre-push hook then refuses every `git push`
  * ("Push prevented due to an unverified special remote") until `git annex verifyremote` vouches
  * for it. `pushToGitHub` vouches only for a remote that is exactly the one its caller expects
- * (`verifyExpectedRemotes`), and refuses otherwise without vouching; `cloneDataset` enables no
- * remote of the source's by itself.
+ * (`verifyExpectedRemotes`), and refuses otherwise without vouching; `cloneDataset` autoenables
+ * the source's remotes for a user's clone and none for a pipeline's (`autoenable: false`).
  *
  * Real throughout: real git and git-annex, bare repositories standing in for GitHub, `directory`
  * and `rsync` special remotes on local paths, and for the S3 marker the local S3 stand-in reached by
@@ -93,10 +93,10 @@ async function publishedWithRemote(
   return { bare, uuid: await must(["git", "config", `remote.${name}.annex-uuid`], source), root };
 }
 
-/** A clone of `bare` with one new commit, ready to push back. */
+/** A pipeline clone of `bare` (nothing autoenabled) with one new commit, ready to push back. */
 async function cloneWithChange(bare: string, root: string): Promise<string> {
   const clone = join(root, "clone");
-  const cloned = await cloneDataset(bare, clone);
+  const cloned = await cloneDataset(bare, clone, { autoenable: false });
   if (!cloned.success) throw new Error(`clone: ${cloned.error}`);
   writeFileSync(join(clone, "CHANGES"), "1.0.1\n");
   await must(["git", "add", "CHANGES"], clone);
@@ -138,31 +138,32 @@ test.if(process.env.CI === "true")("git-annex is present in CI", () => {
 });
 
 describe("cloneDataset", () => {
-  test("a fresh clone does not autoenable the source's remotes", async () => {
+  test("a user's clone autoenables the source's remotes; a pipeline clone does not", async () => {
     const { bare, root } = await publishedWithRemote("s3-PUBLIC", [
       "type=rsync",
       `rsyncurl=${join(scratch.root, "rsync-store")}`,
       "encryption=none",
       "autoenable=true",
     ]);
-    // The control: git-annex autoenables this remote in a clone that does not refuse it.
-    const plain = join(root, "plain");
-    await must(["git", "clone", "-q", bare, plain], root);
-    await must(["git", "annex", "init", "plain"], plain);
-    expect(await run(["git", "config", "remote.s3-PUBLIC.annex-uuid"], plain)).toMatchObject({
+    // A user's clone (the default): s3-PUBLIC is enabled, as downloads rely on.
+    const user = join(root, "user-clone");
+    const cloned = await cloneDataset(bare, user);
+    expect(cloned.success, cloned.error).toBe(true);
+    expect(await run(["git", "config", "remote.s3-PUBLIC.annex-uuid"], user)).toMatchObject({
       exitCode: 0,
     });
 
-    const clone = join(root, "nemar-clone");
-    const cloned = await cloneDataset(bare, clone);
-    expect(cloned.success, cloned.error).toBe(true);
+    // A pipeline clone (import, exemplar): nothing enabled by itself.
+    const pipeline = join(root, "pipeline-clone");
+    const piped = await cloneDataset(bare, pipeline, { autoenable: false });
+    expect(piped.success, piped.error).toBe(true);
     const enabled = await run(
       ["git", "config", "--get-regexp", "^remote\\..*\\.annex-uuid$"],
-      clone,
+      pipeline,
     );
     expect(enabled.stdout.trim()).toBe("");
     // Still recorded in the git-annex branch, for a caller that enables it explicitly.
-    const log = await must(["git", "cat-file", "blob", "git-annex:remote.log"], clone);
+    const log = await must(["git", "cat-file", "blob", "git-annex:remote.log"], pipeline);
     expect(uuidsNamedInRemoteLog(log, "s3-PUBLIC")).toHaveLength(1);
   }, 60_000);
 });

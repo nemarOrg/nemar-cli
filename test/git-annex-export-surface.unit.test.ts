@@ -102,12 +102,16 @@ const MODULE_EXPORTS: Record<string, string[]> = {
   ],
   "remote-verify": [
     "checkRecordedRemote",
+    "defaultExpectedRemotes",
     "disableSpecialRemote",
+    "expectedNemarS3Remote",
+    "expectedOpenNeuroPublicRemote",
     "expectedS3Remote",
     "remoteLogFields",
     "s3RemoteFields",
     "unverifiedSpecialRemotes",
     "verifyExpectedRemotes",
+    "vouchForExpectedRemotes",
   ],
   github: [
     "acceptGitHubInvitation",
@@ -303,6 +307,10 @@ const INTERNAL_WIRING = [
   "s3RemoteFields",
   "unverifiedSpecialRemotes",
   "verifyExpectedRemotes",
+  "vouchForExpectedRemotes",
+  "defaultExpectedRemotes",
+  "expectedNemarS3Remote",
+  "expectedOpenNeuroPublicRemote",
   "readBucketAnnexUuid",
 ];
 

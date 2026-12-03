@@ -1340,7 +1340,7 @@ export async function cloneOpenNeuroAtTag(
       `${openneuroId}: the upstream tag to import could not be resolved (${lookup.reason}). Nothing was created; the retry engine retries it.`,
     );
   }
-  const cloned = await cloneDataset(repoUrl, datasetPath, { tag });
+  const cloned = await cloneDataset(repoUrl, datasetPath, { tag, autoenable: false });
   if (cloned.missingTag) {
     throw new ImportRefused(
       OPENNEURO_MIRROR_LAG_MARKER,
@@ -2191,7 +2191,7 @@ export async function finalizeImport(
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       guardSpinner.fail(
@@ -2230,7 +2230,7 @@ export async function finalizeImport(
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       cloneSpinner.fail(`Failed to clone ${nemarId}: ${cloneResult.error}`);

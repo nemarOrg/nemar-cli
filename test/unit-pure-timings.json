@@ -823,6 +823,7 @@
     "test/doi-metadata.test.ts": 11,
     "test/doi-orcid-discovery.test.ts": 4,
     "test/doi-provider.test.ts": 12,
+    "test/download-unverified-remote.test.ts": 25920,
     "test/email-staleness.test.ts": 5,
     "test/enrich-skip-guard.test.ts": 14,
     "test/env-undefined-guard.unit.test.ts": 1106,

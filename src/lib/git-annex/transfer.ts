@@ -13,6 +13,7 @@ import { displayName } from "../display-name.js";
 import { annexKeyDeclaredSize } from "../s3-server-copy.js";
 import { chunkAddTargets } from "./init.js";
 import { shouldAnnex } from "./policy.js";
+import { vouchForExpectedRemotes } from "./remote-verify.js";
 import { credentialValues, redactCredentials, runCommand } from "./run-command.js";
 import { type S3Credentials, awsCredentialEnv } from "./s3-remote.js";
 
@@ -370,6 +371,12 @@ export async function getDatasetData(
   const jobs = options.jobs || 4;
   const paths = options.paths && options.paths.length > 0 ? options.paths : ["."];
   const extraArgs = options.extraArgs ?? [];
+
+  // git-annex 10.20261113 and later refuses some gets from a remote another repository set up
+  // (nemar-s3, an on dataset's s3-PUBLIC) until it is verified (#2675). The ones NEMAR expects of
+  // this dataset are vouched for here; any other is left as it is, so this never stops a download
+  // that would have run without it. A no-op on a git-annex without the gate.
+  await vouchForExpectedRemotes(datasetPath);
 
   const env = awsCredentialEnv(options.credentials) ?? {};
 
