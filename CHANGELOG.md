@@ -30,7 +30,7 @@ Pull request CI is stricter from now on: a contributor's PR can now fail on lint
   `scripts/ci/test-import-check.ts` fails CI when a file in `test/` or `backend/test/` imports a module or a name that does not exist, including literal `import()`, `require()` and `mock.module()` specifiers; a dangling import such as the `LIVE_TARGET_BLOCKED` one that once killed five live suites no longer survives every gate.
   `tsconfig.test.json` (417 root test files) and `backend/tsconfig.test.json` (144 backend test files) list the test files that compile clean today, under a count floor in `test/test-typecheck-ratchet.unit.test.ts`; the others still carry about 1,580 unrelated type errors, and `backend/src` about 81 conflicts between `bun-types` and `@cloudflare/workers-types` when checked with Bun's types.
   The PR lint job and the deploy's static gate now run the whole `bun run typecheck` (root, `backend/src`, both test lists and the import check; #2712 for the deploy gate), so a `backend/src` type error fails the pull request instead of the backend deploy after merge.
-  The husky pre-commit hook runs that check once (it used to compile `backend/` twice), about 8 seconds longer than before this release.
+  The husky pre-commit hook runs that check once (it used to compile `backend/` twice), about 10 seconds longer than before this release.
 - **ADR 0150 accepted with the index gate reading (#2706).**
   The 2026-12-02 reading was 25.9%, under the 30% bar, so no path index is built; the 206 CPU follow-up is #2707.
 
