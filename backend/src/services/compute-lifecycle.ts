@@ -228,6 +228,17 @@ export const TERMINAL_TRANSITION_SQL = `UPDATE compute_jobs SET
 export const RUNNER_TERMINAL_TRANSITION_SQL = `${TERMINAL_TRANSITION_SQL} AND lease_id IS ?18`;
 
 /**
+ * The entry's exit code of a failed job (migration 0175, #2065): `?1` the job, `?2` the number. Run in the
+ * terminal batch right after the transition and BEFORE the settlement, and only for a plan that carries a
+ * number (`TerminalPlan.entryExitCode`, set only from a trusted `result.json`). It writes only while the row
+ * has just taken `failed` and is not yet settled, which in that order is true for the writer that won the
+ * transition and false for one whose transition changed nothing because another writer's batch had already
+ * ended and settled the row; and never over a number already written.
+ */
+export const ENTRY_EXIT_CODE_SQL = `UPDATE compute_jobs SET entry_exit_code = ?2
+  WHERE id = ?1 AND state = 'failed' AND settled_provisional_at IS NULL AND entry_exit_code IS NULL`;
+
+/**
  * The gate of the settlement statement: this job row has taken the terminal state `?` and has not been
  * settled. The settlement runs after the transition in one batch, so for the writer that won the
  * transition this is true, and for any other it is false (and the ledger's own "the hold is open"
@@ -689,6 +700,13 @@ export interface TerminalPlan {
    * partner's reservation that went unreported past the owner's wait is released with `expired`.
    */
   releaseReason?: "released" | "expired";
+  /**
+   * The entry's own exit code, from a `result.json` that was TRUSTED (ADR 0118 decision 7: this job's id, an
+   * exit number that agrees with the one Tapis or the runner reports, and the stored launch specification
+   * digest) and that named a failure code; absent or null otherwise. Written to `entry_exit_code` for a failed
+   * job only ({@link ENTRY_EXIT_CODE_SQL}).
+   */
+  entryExitCode?: number | null;
 }
 
 /**
@@ -793,6 +811,10 @@ export async function commitTerminal(
         plan.recordsUnwrittenOnly ? 1 : 0,
         ...(runnerRow ? [job.lease_id ?? null] : []),
       ),
+    // Before the settlement: its gate is that the row is not settled yet (see the statement).
+    ...(plan.to === "failed" && plan.entryExitCode !== undefined && plan.entryExitCode !== null
+      ? [db.prepare(ENTRY_EXIT_CODE_SQL).bind(job.id, plan.entryExitCode)]
+      : []),
     ...settlement,
     // The report ACCESS is owed for a job whose record first shows its Slurm id at its END (phase A8,
     // #2013): the same batch as the write that gave the row the id, `OR IGNORE`, and no network call.
@@ -862,11 +884,14 @@ async function resolveFailure(
   detail: ComputeFailureDetail | null;
   mismatch: boolean;
   cancelledByUs: boolean;
+  /** The entry's exit code, only when the code came from the trusted `result.json`; else null. */
+  entryExitCode: number | null;
 }> {
   const refusal = resultRefusalOf(job.failure_detail);
   let mismatch = false;
   let code: ComputeFailureCode | null = null;
   let detail: ComputeFailureDetail | null = null;
+  let entryExitCode: number | null = null;
   if (refusal === null && env.COMPUTE_RESULTS) {
     const docs = await readLauncherDocs(
       env.COMPUTE_RESULTS,
@@ -888,6 +913,7 @@ async function resolveFailure(
         // The launcher's own fixed word: declared for its code or not, kept as said (a transport word,
         // say), and the one place such a word is accepted as a detail.
         detail = result.detail as ComputeFailureDetail | null;
+        entryExitCode = result.entry_exit_code;
       }
     }
   }
@@ -896,12 +922,19 @@ async function resolveFailure(
   const cancelledByUs =
     job.cancel_requested_at !== null && code === "runtime_error" && detail === "terminated";
   if (refusal !== null)
-    return { code: "result_upload_failed", detail: refusal, mismatch, cancelledByUs };
+    return {
+      code: "result_upload_failed",
+      detail: refusal,
+      mismatch,
+      cancelledByUs,
+      entryExitCode: null,
+    };
   return {
     code: code ?? failureCodeFromTapisCondition(rec.condition),
     detail: code === null ? null : detail,
     mismatch,
     cancelledByUs,
+    entryExitCode: code === null ? null : entryExitCode,
   };
 }
 
@@ -946,6 +979,7 @@ async function planFromTapis(
       failureDetail: failure.detail,
       platformFailure: isPlatformFailure(failure.code, failure.detail),
       mismatch: base.mismatch || failure.mismatch,
+      entryExitCode: failure.entryExitCode,
     };
   }
   // A PARTNER'S job (phase D4, #2025) is the partner's own application, run under a reservation NEMAR
