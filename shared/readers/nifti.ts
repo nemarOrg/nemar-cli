@@ -49,7 +49,7 @@
  * the start of the file. Extensions that run past what may be read are `partial` (`limit`); an
  * extension or DICOM element that runs past its bounds, or a `vox_offset` that is not a finite
  * number with the extension flag set, is `partial` (`corrupt`); a DICOM extension in a transfer
- * syntax the walk does not read (deflated) is `partial` (`unsupported-filter`); a
+ * syntax whose dataset is deflated is `partial` (`unsupported-filter`); a
  * 348-byte header without the NIfTI magic (ANALYZE 7.5, whose `data_history` holds more fields than
  * these) is screened by the five text fields above and is `partial` (`unsupported-version`), as is
  * a 540-byte header without NIfTI-2's magic. A file whose `sizeof_hdr` is neither 348 nor 540 in
@@ -538,12 +538,18 @@ const UNDEFINED = 0xffffffff;
 /** The most elements one extension is walked for. */
 const DICOM_MAX_ELEMENTS = 100_000;
 
-/** The transfer syntaxes whose dataset the walk reads, by UID; anything else is unsupported. */
-const TRANSFER_SYNTAX: Readonly<Record<string, "little" | "big">> = {
-  "1.2.840.10008.1.2": "little",
-  "1.2.840.10008.1.2.1": "little",
-  "1.2.840.10008.1.2.2": "big",
-};
+/**
+ * The transfer syntaxes whose dataset is deflated (PS3.5 A.5, and its JPIP form): the walk cannot
+ * read it. Explicit VR Big Endian (1.2.840.10008.1.2.2) is read big-endian; every other UID,
+ * the compressed pixel encodings (JPEG, JPEG 2000, JPEG-LS, RLE, ...) included, is little-endian
+ * with the pixel data encapsulated (PS3.5 A.4), and the walk stops at pixel data.
+ */
+const DEFLATED_SYNTAXES: ReadonlySet<string> = new Set([
+  "1.2.840.10008.1.2.1.99",
+  "1.2.840.10008.1.2.4.95",
+  "1.2.840.10008.1.2.8.1",
+]);
+const BIG_ENDIAN_SYNTAX = "1.2.840.10008.1.2.2";
 
 /** A walk of a DICOM extension: its elements, and whether it read to the end. */
 export interface DicomWalk {
@@ -551,6 +557,11 @@ export interface DicomWalk {
   complete: boolean;
   /** The transfer syntax names a dataset encoding the walk does not read (deflated). */
   unsupported?: true;
+  /**
+   * With no transfer syntax, the elements of the walk in the other byte order: the rules read
+   * both, so a dataset whose little-endian walk happens to read cleanly is still read big-endian.
+   */
+  alternate?: DicomElement[];
 }
 
 /**
@@ -617,10 +628,11 @@ function walkDicom(data: Uint8Array, start: number, order: "little" | "big"): Di
 
 /**
  * The data elements of a DICOM extension. A Part 10 preamble (`DICM` at byte 128) is stepped over.
- * The dataset's byte order is the one its Transfer Syntax UID (0002,0010) names; with none, the
- * walk is tried little-endian and then big-endian, and the first that reads to the end is taken
- * (little-endian when neither does). A transfer syntax the walk does not read (deflated) gives
- * the file meta elements only, and `unsupported`.
+ * The dataset's byte order is the one its Transfer Syntax UID (0002,0010) names: big-endian for
+ * Explicit VR Big Endian, little-endian for every other syntax, and the file meta elements only,
+ * `unsupported`, for a deflated one. With no transfer syntax the dataset is walked in both byte
+ * orders: `elements` is the walk that reads to the end (little-endian first, and little-endian
+ * when neither does), `alternate` the other, and the walk is complete when either is.
  */
 export function dicomElements(data: Uint8Array): DicomWalk {
   const start = data.length >= 132 && latin1(data.subarray(128, 132)) === "DICM" ? 132 : 0;
@@ -629,19 +641,22 @@ export function dicomElements(data: Uint8Array): DicomWalk {
   if (syntax) {
     // A UID is padded to even length with a NUL (or, by some writers, a space).
     const uid = latin1(syntax.value.filter((b) => b !== 0)).trim();
-    const order = TRANSFER_SYNTAX[uid];
-    if (order === undefined) {
+    if (DEFLATED_SYNTAXES.has(uid)) {
       return {
         elements: little.elements.filter((e) => e.group === 0x0002),
         complete: true,
         unsupported: true,
       };
     }
-    return order === "little" ? little : walkDicom(data, start, "big");
+    return uid === BIG_ENDIAN_SYNTAX ? walkDicom(data, start, "big") : little;
   }
-  if (little.complete) return little;
   const big = walkDicom(data, start, "big");
-  return big.complete ? big : little;
+  const [first, second] = little.complete || !big.complete ? [little, big] : [big, little];
+  return {
+    elements: first.elements,
+    complete: little.complete || big.complete,
+    alternate: second.elements,
+  };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -723,7 +738,7 @@ type DicomRule = "name" | "id" | "contact" | "birth" | "date" | "text";
 const tag = (group: number, element: number) => group * 0x10000 + element;
 
 /** The elements with a rule, by tag, with the field word their findings carry. Nothing else is read. */
-const DICOM_RULES: ReadonlyMap<number, { rule: DicomRule; field: string }> = new Map(
+export const DICOM_RULES: ReadonlyMap<number, { rule: DicomRule; field: string }> = new Map(
   (
     [
       [0x0010, 0x0010, "name", "PatientName"],
@@ -812,7 +827,7 @@ export function scanNiftiHeader(header: NiftiHeader, path: string): ReaderResult
   for (const { code, data } of header.texts) {
     if (code === ECODE_DICOM) {
       const walk = dicomElements(data);
-      findings.push(...scanDicomElements(walk.elements, path));
+      findings.push(...scanDicomElements([...walk.elements, ...(walk.alternate ?? [])], path));
       if (walk.unsupported) incomplete ??= "unsupported-filter";
       else if (!walk.complete) incomplete ??= "corrupt";
     } else {
