@@ -261,7 +261,7 @@ describe("the refusals, in the order the rulebook gives them", () => {
     const ok = await withFakeResend(() =>
       request({
         ...GOOD,
-        purpose: `Run ICA on public EEG data.\n\tFirst: nm000104\n\tThen: nm000105`,
+        purpose: "Run ICA on public EEG data.\n\tFirst: nm000104\n\tThen: nm000105",
       }),
     );
     expect(ok.status).toBe(201);

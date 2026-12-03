@@ -491,7 +491,9 @@ describe("computeProfileGaps over every field combination", () => {
     // The same exemption, the same way, on the sign-in row.
     const unsigned = { ...fullAccount(), orcid_signed_in: false };
     for (const account_kind of ["service", "test"] as const) {
-      expect(profileGapFields({ ...unsigned, account_kind }, undefined, PUBLISHED_TERMS)).toEqual([]);
+      expect(profileGapFields({ ...unsigned, account_kind }, undefined, PUBLISHED_TERMS)).toEqual(
+        [],
+      );
     }
     for (const account_kind of ["person", "member" as AccountKind, null, undefined] as const) {
       expect(profileGapFields({ ...unsigned, account_kind }, undefined, PUBLISHED_TERMS)).toEqual([
