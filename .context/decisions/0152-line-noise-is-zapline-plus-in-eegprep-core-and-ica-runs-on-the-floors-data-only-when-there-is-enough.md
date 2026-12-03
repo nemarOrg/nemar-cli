@@ -1,4 +1,4 @@
-# ADR 0152: Line noise is ZapLine-plus in eegprep's core, and ICA runs only on enough ZapLine-cleaned data
+# ADR 0152: Line noise is ZapLine-plus in eegprep's core, and ICA runs on the floor's data only when there is enough of it
 
 **Status:** proposed
 **Date:** 2026-12-01
@@ -29,25 +29,14 @@ Short recordings also reached the decomposition with too little data for the com
 3. **Replay never refits and is bit-identical.**
    `nemar-ica` given the stored floor (`--floor-decisions`) applies the stored filters with `zapline_plus_apply`, in the stored order, and never fits; without it, it runs the floor's own fit-then-apply.
    A replay on one machine and one image gives the same bytes as the floor's run; any difference refuses the recording (`floor_refused`, detail `replay_mismatch`).
-4. **ICA runs on ZapLine-cleaned data, never notch-filtered, and only when there is enough of it.**
-   A recording is decomposed only when `K = frames / rank^2` is at least 20, after Onton and Makeig (30 would be better), where `frames` is every sample of the recording and `rank` the decomposition's.
-   Below that it is skipped as `ica_ineligible` with the detail `insufficient_data`.
-   A recording with enough data whose line the floor left in (the floor skips ZapLine-plus under 8 s, `too_short`) is skipped with the detail `line_noise_not_removed` (changed by the amendment of 2026-12-02 below: decomposed, with a warning).
-   Both are checked at the pre-check `ica_eligibility`, before ASR, and the row records the numbers the gate read.
+4. **ICA runs on the floor's data (ZapLine-cleaned where the floor ran it), never notch-filtered, and only when there is enough of it.**
+   The gate is the pre-check `ica_eligibility`, before ASR, on the decomposition's `rank` (`min(N_good - 1, 64)`, `N_good` the channels the floor kept) and `frames` (every sample of the recording; the floor annotates bad windows and cuts nothing, and ASR repairs).
+   A recording is skipped as `ica_ineligible` with the detail `rank_too_low` when its rank is under 2 (fewer than two components could be fitted), and with the detail `insufficient_data` when `K = frames / rank^2` is under 20, after Onton and Makeig (30 would be better).
+   Both details are checked in that order, and the row records the numbers the gate read.
+   A recording that passes both but whose line the floor left in (the floor skips ZapLine-plus under 8 s, `too_short`) is decomposed on the floor's data as it is, never notch-filtered, and its record carries the warning `line_noise_beyond_floor` with the excess at 50 and 60 Hz the floor measured and left.
+   A dataset where no recording succeeded and the gate ruled out every recording not skipped for its format ends with the entry's exit 17, `ica_data_gated`, terminal in nemar-cli (ADR 0118, amendment of 2026-12-02 for #2584); a mix with genuinely failed recordings stays exit 4.
 
-## Amendment 2026-12-02: a line the floor left in is a warning, and a dataset the gate rules out whole is terminal
-
-The owner's ruling of 2026-12-02 (#2584, nemarOrg/nemar-process#150) changes two parts of decision 4 while this ADR is still proposed; the rest stands.
-
-- **`line_noise_not_removed` is no longer a skip.**
-  A recording that passes the gate's rank and `K` but whose line the floor left in (ZapLine-plus does not run under 8 s, `too_short`) is decomposed.
-  Its line noise is beyond what the floor can clean, so the decomposition reads the floor's data as it is: ZapLine-plus did not run on it, and no notch or band-stop is ever applied (decision 1 holds).
-  Decision 4's "ICA runs on ZapLine-cleaned data" therefore reads, for such a recording, "on the floor's data, never notch-filtered".
-  Its record carries the warning `line_noise_beyond_floor` (in `extensions.nemar.ica.warnings`, with the floor's skip and the excess at 50 and 60 Hz the floor measured and left), read from the same floor skip the gate is judged on, and the dataset's gate document and record count it.
-- **The gate's two details are `insufficient_data` and `rank_too_low`.**
-  A dataset where no recording succeeded and the gate ruled out every recording not skipped for its format ends with the entry's exit 17, `ica_data_gated`, which nemar-cli lists in nemar-ica's `terminalEntryExits`, so it is recorded once and never retried (ADR 0118, amendment of 2026-12-02 for #2584).
-  Only `insufficient_data` may be helped by concatenating floor-cleaned recordings (nemarOrg/nemar-process#145); nemar-ica's gate document `desc-nemarica_datagate.json` marks each recording `concatenation_helps` and the dataset `concatenation_candidate`.
-  A mix of gated and genuinely failed recordings still exits 4 and is retried, and a time budget's exit 9 outranks 17.
+Change note, 2026-12-02 (#2584, nemarOrg/nemar-process#150), while proposed: decision 4 replaced the skip `line_noise_not_removed` with the warning `line_noise_beyond_floor` and made a dataset the gate rules out whole terminal at exit 17.
 
 ## Consequences
 
@@ -55,6 +44,9 @@ The owner's ruling of 2026-12-02 (#2584, nemarOrg/nemar-process#150) changes two
 - The engine moves to an eegprep commit that carries the port (`172b4d48` at this writing); the image, the registry and the recipes must move together, as for every engine change.
 - `_filters.json` grows with the stored factors, and the quality record cap rises to hold them.
 - Recordings shorter than the gate allows get no decomposition and say why, rather than a decomposition that cannot be trusted.
+- Recordings under 8 s that pass the gate are decomposed with their line noise left in, so some of their components may capture it; the warning `line_noise_beyond_floor` says so.
+- A dataset the gate rules out whole is terminal at exit 17: it costs one charged attempt and is never retried at that recipe version and engine.
+- nemar-ica writes a new dataset file on every run, `desc-nemarica_datagate.json`, listing the gated recordings and the warnings; it lasts as long as the job's results (see ADR 0118's amendment of 2026-12-02 for #2584 on what lasts).
 - The extra pass makes NEMAR's output differ from the MATLAB plugin's on recordings where it fires; the record names the pass so the difference is visible.
 - Docs that describe band-stop filters (the portable-processing page, its `lineNoiseBeforeDb`/`lineNoiseAfterDb` wording) must describe ZapLine-plus at release.
 

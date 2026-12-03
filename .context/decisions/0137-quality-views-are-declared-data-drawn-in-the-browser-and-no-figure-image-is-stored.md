@@ -7,7 +7,7 @@
 
 Completed by nemarOrg/nemar-cli#2412 on `dev`, nemarOrg/nemar-process#98 on nemar-process `dev`, nemarOrg/website#608 on website `staging` and nemarOrg/nemar-cli#2439 on `dev`.
 
-Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-only-on-enough-cleaned-data.md) (proposed, 2026-12-01; nemar-floor and nemar-ica 1.0.0-b3):
+Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) (proposed, 2026-12-01; nemar-floor and nemar-ica 1.0.0-b3):
 decision 5's line-noise method (a conditional band-stop, with ZapLine-plus to come as a GPL-3.0 extension package) is replaced by ZapLine-plus in eegprep's core, fitted by the floor and replayed by nemar-ica, and the decomposition gains a data gate.
 **The rest of decision 5 is NOT superseded and still governs:** the views it names, the spectrum's method, the Zarr input, ASR, the channel types and `decomposition_input`.
 
@@ -300,7 +300,7 @@ because no value may be drawn at another sensor's place.
 
 ## Amendment 2026-12-01: decision 5's line-noise method and the data gate are ADR 0152's
 
-Decision 5's sentences on line-noise removal (a conditional band-stop at 50 or 60 Hz, then ZapLine-plus as the GPL-3.0 extension `eegprep-ext-zapline-plus`) are superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-only-on-enough-cleaned-data.md) from the `1.0.0-b3` recipes on:
+Decision 5's sentences on line-noise removal (a conditional band-stop at 50 or 60 Hz, then ZapLine-plus as the GPL-3.0 extension `eegprep-ext-zapline-plus`) are superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) from the `1.0.0-b3` recipes on:
 line noise is ZapLine-plus in eegprep's core, with no notch and no GPL package, and `nemar-ica` decomposes a recording only when it has enough ZapLine-cleaned data.
 Decision 5 is left as it was written; the `1.0.0-b2` runs it describes keep its band-stops.
 
