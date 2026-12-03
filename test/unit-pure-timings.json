@@ -839,6 +839,7 @@
     "test/git-annex-prereq.test.ts": 14,
     "test/git-annex-remote-nemar.test.ts": 9457,
     "test/git-annex-remote.test.ts": 18811,
+    "test/git-annex-unverified-remote.test.ts": 23930,
     "test/git-credential.test.ts": 5738,
     "test/git-helpers.test.ts": 223,
     "test/git-init-branch-fallback.unit.test.ts": 3028,
