@@ -22,10 +22,15 @@ import { which } from "bun";
 import { cloneDataset, pushToGitHub } from "../src/lib/git-annex/clone-push";
 import {
   type ExpectedRemotes,
+  checkRecordedRemote,
+  expectedNemarS3Remote,
+  expectedOpenNeuroPublicRemote,
   remoteLogFields,
   unverifiedSpecialRemotes,
 } from "../src/lib/git-annex/remote-verify";
+import { configureS3Remote } from "../src/lib/git-annex/s3-remote";
 import { uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
+import { copyToAnnexRemote } from "../src/lib/git-annex/transfer";
 import { makeScratch, run } from "./helpers/annex-repo";
 import { useTestGitIdentity } from "./helpers/git-identity";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
@@ -135,6 +140,135 @@ async function withGitAnnexLog<T>(root: string, body: (log: () => string[]) => P
 
 test.if(process.env.CI === "true")("git-annex is present in CI", () => {
   expect(which("git-annex")).not.toBeNull();
+});
+
+describe("the closed list NEMAR vouches against", () => {
+  /** Without the test seam, as in production. */
+  function aws<T>(body: () => T): T {
+    const saved = process.env.AWS_ENDPOINT_URL_S3;
+    Reflect.deleteProperty(process.env, "AWS_ENDPOINT_URL_S3");
+    try {
+      return body();
+    } finally {
+      if (saved !== undefined) process.env.AWS_ENDPOINT_URL_S3 = saved;
+    }
+  }
+  const U = "0d1c2b3a-4f5e-4d6c-8b7a-9e8f7a6b5c4d";
+  const T = "timestamp=1780505941s";
+  const check = (
+    line: string,
+    name: string,
+    e: { fields: Record<string, string>; optional?: Record<string, readonly string[] | RegExp> },
+  ) => checkRecordedRemote(`${U} ${line} name=${name} ${T}`, name, e.fields, e.optional);
+
+  // The field sets measured across 94 nemar-s3 and 62 s3-PUBLIC lines of nemarDatasets
+  // repositories' remote.log (2026-12-02), with their values.
+  const NEMAR_BASE =
+    "autoenable=true bucket=nemar datacenter=us-east-2 encryption=none fileprefix=nm000133/objects/ host=s3.amazonaws.com port=80 protocol=https signature=v4 storageclass=STANDARD type=S3";
+  const NEMAR_SETS = [
+    NEMAR_BASE,
+    `${NEMAR_BASE} partsize=1GiB publicurl=https://nemar.s3.us-east-2.amazonaws.com`,
+    `${NEMAR_BASE} partsize=1GiB`,
+    `${NEMAR_BASE} publicurl=https://nemar.s3.us-east-2.amazonaws.com`,
+  ];
+  const PUBLIC_BASE =
+    "autoenable=true bucket=openneuro.org datacenter=US encryption=none exporttree=yes fileprefix=ds004745/ host=s3.amazonaws.com partsize=1GiB port=80 public=no publicurl=https://s3.amazonaws.com/openneuro.org storageclass=STANDARD type=S3 versioning=yes";
+  const PUBLIC_SETS = [
+    PUBLIC_BASE,
+    PUBLIC_BASE.replace("public=no", "public=yes"),
+    `${PUBLIC_BASE} x-amz-tagging=access=public`,
+    `${PUBLIC_BASE} x-amz-tagging=access=private`,
+  ];
+
+  test("every field set the fleet sample records is accepted", () => {
+    aws(() => {
+      for (const line of NEMAR_SETS) {
+        expect(check(line, "nemar-s3", expectedNemarS3Remote("nm000133"))).toEqual({ uuid: U });
+      }
+      for (const line of PUBLIC_SETS) {
+        expect(check(line, "s3-PUBLIC", expectedOpenNeuroPublicRemote("ds004745"))).toEqual({
+          uuid: U,
+        });
+      }
+    });
+  });
+
+  test("legitimate variants of the same place are accepted", () => {
+    aws(() => {
+      const e = expectedNemarS3Remote("nm099999");
+      for (const extra of [
+        // e2e-test.ts records the bucket URL followed by the prefix.
+        "publicurl=https://nemar.s3.us-east-2.amazonaws.com/nm099999/objects",
+        "publicurl=http://s3.us-east-2.amazonaws.com/nemar/",
+        "publicurl=https://s3.amazonaws.com/nemar",
+        "partsize=500MiB",
+        "versioning=yes",
+        "public=yes",
+        "protocol=http",
+      ]) {
+        const line = `${NEMAR_BASE.replace("nm000133", "nm099999").replace("protocol=https", "")} ${extra}`;
+        expect(check(line, "nemar-s3", e), extra).toEqual({ uuid: U });
+      }
+    });
+  });
+
+  test("anything else is another remote", () => {
+    aws(() => {
+      const nemar = expectedNemarS3Remote("nm000133");
+      const refused: Array<[string, string]> = [
+        [`${NEMAR_BASE} chunk=1MiB`, "chunk=1MiB is not expected"],
+        [`${NEMAR_BASE} embedcreds=yes`, "embedcreds=yes is not expected"],
+        [`${NEMAR_BASE} cipher=abc`, "cipher=abc is not expected"],
+        [`${NEMAR_BASE} x-amz-meta-a=b`, "x-amz-meta-a=b is not expected"],
+        [
+          `${NEMAR_BASE} publicurl=https://evil.example/nemar`,
+          "publicurl=https://evil.example/nemar is not an accepted value",
+        ],
+        [
+          `${NEMAR_BASE} publicurl=https://other.s3.amazonaws.com`,
+          "publicurl=https://other.s3.amazonaws.com is not an accepted value",
+        ],
+        [NEMAR_BASE.replace("bucket=nemar", "bucket=other"), "bucket is other, expected nemar"],
+        [
+          NEMAR_BASE.replace("nm000133/objects/", "nm000134/objects/"),
+          "fileprefix is nm000134/objects/",
+        ],
+        [NEMAR_BASE.replace("signature=v4", "signature=v2"), "signature is v2, expected v4"],
+        [
+          NEMAR_BASE.replace("host=s3.amazonaws.com", "host=evil.example"),
+          "host=evil.example is not expected",
+        ],
+        [`${NEMAR_BASE} partsize=lots`, "partsize=lots is not an accepted value"],
+      ];
+      for (const [line, why] of refused) {
+        const r = check(line, "nemar-s3", nemar);
+        expect("problem" in r ? r.problem : "accepted", line).toContain(why);
+      }
+      const pub = expectedOpenNeuroPublicRemote("ds004745");
+      for (const [line, why] of [
+        [
+          `${PUBLIC_BASE} x-amz-tagging=access=everyone`,
+          "x-amz-tagging=access=everyone is not an accepted value",
+        ],
+        [`${PUBLIC_BASE} x-amz-acl=public-read`, "x-amz-acl=public-read is not expected"],
+        [PUBLIC_BASE.replace("exporttree=yes", "exporttree=no"), "exporttree is no, expected yes"],
+        [
+          PUBLIC_BASE.replace("datacenter=US", "datacenter=EU"),
+          "datacenter=EU is not an accepted value",
+        ],
+        [
+          PUBLIC_BASE.replace(
+            "https://s3.amazonaws.com/openneuro.org",
+            "https://s3.amazonaws.com/elsewhere",
+          ),
+          "is not an accepted value",
+        ],
+      ] as Array<[string, string]>) {
+        const r = check(line, "s3-PUBLIC", pub);
+        expect("problem" in r ? r.problem : "accepted", line).toContain(why);
+      }
+    });
+  });
 });
 
 describe("cloneDataset", () => {
@@ -413,6 +547,112 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
       expect(pushed.success).toBe(false);
       expect(pushed.error).toContain(`s3://nemar/${prefix}/annex-uuid names ${other}, not ${uuid}`);
       expect(await verifiedState(clone, "nemar-s3")).toBe("manual");
+    }, 120_000);
+
+    /** Run `body` with the stand-in's AWS settings and loopback allowed for git-annex, in-process. */
+    async function withS3Env<T>(body: () => Promise<T>): Promise<T> {
+      const extra: Record<string, string> = {
+        ...awsEnv,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "annex.security.allowed-ip-addresses",
+        GIT_CONFIG_VALUE_0: "127.0.0.1",
+      };
+      const saved = Object.fromEntries(Object.keys(extra).map((k) => [k, process.env[k]]));
+      Object.assign(process.env, extra);
+      try {
+        return await body();
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) Reflect.deleteProperty(process.env, k);
+          else process.env[k] = v;
+        }
+      }
+    }
+
+    const CREDS = {
+      accessKeyId: "ASIATESTDUMMY000001",
+      secretAccessKey: "dummySecretAccessKeyForUnverifiedRemote",
+    };
+
+    /**
+     * A dataset uploaded through the real configure and copy path (configureS3Remote initializes
+     * nemar-s3 at the stand-in, copyToAnnexRemote sends one file), pushed to a bare repository
+     * named for the dataset; then a user's clone of it (nemar-s3 autoenabled) with a new annexed
+     * file to upload.
+     */
+    async function uploadedThenCloned(id: string) {
+      n += 1;
+      const root = join(scratch.root, `upload-${n}`);
+      const first = join(root, "first");
+      mkdirSync(first, { recursive: true });
+      const config = {
+        name: "nemar-s3",
+        bucket: "nemar",
+        prefix: `${id}/objects`,
+        region: "us-east-2",
+      };
+      const bare = join(root, `${id}.git`);
+      await must(["git", "init", "-q", "--bare", "-b", "main", bare], root);
+      await must(["git", "init", "-q", "-b", "main"], first);
+      await must(["git", "annex", "init", "-q", "first"], first);
+      await must(["git", "remote", "add", "origin", bare], first);
+      const made = await configureS3Remote(first, config, CREDS);
+      expect(made.success, made.error).toBe(true);
+      writeFileSync(join(first, "one.edf"), "first upload bytes\n");
+      await must(["git", "annex", "add", "one.edf"], first);
+      await must(["git", "commit", "-q", "-m", "first"], first);
+      const sent = await copyToAnnexRemote(first, "nemar-s3", 1, CREDS);
+      expect(sent.success, sent.error).toBe(true);
+      const pushed = await pushToGitHub(first, "origin");
+      expect(pushed.success, pushed.error).toBe(true);
+
+      const clone = join(root, "user-clone");
+      const cloned = await cloneDataset(bare, clone);
+      expect(cloned.success, cloned.error).toBe(true);
+      expect(await verifiedState(clone, "nemar-s3")).toBe("automatic");
+      writeFileSync(join(clone, "two.edf"), "second upload bytes\n");
+      await must(["git", "annex", "add", "two.edf"], clone);
+      await must(["git", "commit", "-q", "-m", "second"], clone);
+      const key = await must(["git", "annex", "lookupkey", "two.edf"], clone);
+      return { clone, config, key };
+    }
+
+    test("an upload into an existing dataset: configure vouches for nemar-s3, and the copy goes through", async () => {
+      await withS3Env(async () => {
+        const { clone, config, key } = await uploadedThenCloned("nm099904");
+        const configured = await configureS3Remote(clone, config, CREDS);
+        expect(configured.success, configured.error).toBe(true);
+        // Vouched for by configure itself, before any copy or push.
+        expect(await verifiedState(clone, "nemar-s3")).toBe("verified");
+        const sent = await copyToAnnexRemote(clone, "nemar-s3", 1, CREDS);
+        expect(sent.success, sent.error).toBe(true);
+        expect(standin.current("nemar", `nm099904/objects/${key}`)).toBeDefined();
+      });
+    }, 120_000);
+
+    test("a copy from a clone that never ran configure (dataset push) vouches for nemar-s3 first", async () => {
+      await withS3Env(async () => {
+        const { clone, key } = await uploadedThenCloned("nm099905");
+        const sent = await copyToAnnexRemote(clone, "nemar-s3", 1, CREDS);
+        expect(sent.success, sent.error).toBe(true);
+        expect(await verifiedState(clone, "nemar-s3")).toBe("verified");
+        expect(standin.current("nemar", `nm099905/objects/${key}`)).toBeDefined();
+      });
+    }, 120_000);
+
+    test("configure refuses, by name and with a way forward, a nemar-s3 whose marker is another remote's", async () => {
+      await withS3Env(async () => {
+        const { clone, config } = await uploadedThenCloned("nm099906");
+        const other = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+        standin.putObject("nemar", "nm099906/objects/annex-uuid", new TextEncoder().encode(other));
+        const configured = await configureS3Remote(clone, config, CREDS);
+        expect(configured.success).toBe(false);
+        expect(configured.error).toContain("nm099906/objects/annex-uuid names " + other);
+        expect(configured.error).toContain(
+          "If you do not need nemar-s3 here, run `git remote remove nemar-s3`; downloads still work. If you trust it, run `git annex verifyremote nemar-s3`. Then re-run.",
+        );
+        expect(await verifiedState(clone, "nemar-s3")).not.toBe("verified");
+      });
     }, 120_000);
   });
 

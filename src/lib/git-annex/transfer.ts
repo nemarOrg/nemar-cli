@@ -1148,6 +1148,9 @@ export async function copyToAnnexRemote(
   credentials?: S3Credentials,
 ): Promise<CopyOutcome> {
   try {
+    // As in getDatasetData: a remote NEMAR expects of this dataset is vouched for before git-annex
+    // is asked to send to it (#2675); any other is left as it is.
+    await vouchForExpectedRemotes(datasetPath);
     return await runJsonCopy(datasetPath, remoteName, jobs, ["."], awsCredentialEnv(credentials));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1778,6 +1781,8 @@ export async function copyPathsToAnnexRemote(
   if (paths.length === 0) {
     return { success: true, filesCopied: 0, filesSent: 0, sentPaths: [], output: "understood" };
   }
+  // As in copyToAnnexRemote (#2675).
+  await vouchForExpectedRemotes(datasetPath);
 
   const env = awsCredentialEnv(credentials);
   let filesCopied = 0;

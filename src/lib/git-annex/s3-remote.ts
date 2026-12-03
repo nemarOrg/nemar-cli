@@ -257,7 +257,26 @@ export async function configureS3Remote(
   }
 
   try {
-    return await initOrEnableSpecialRemote(path, config.name, buildS3RemoteArgs(config), env);
+    const { expectedS3Remote, s3Endpoint, verifyExpectedRemotes } = await import(
+      "./remote-verify.js"
+    );
+    // The test seam (see s3Endpoint): with AWS_ENDPOINT_URL_S3 set, the remote points there too.
+    const endpoint = s3Endpoint().fields;
+    const args = buildS3RemoteArgs(config)
+      .filter((a) => !(endpoint.protocol && a.startsWith("protocol=")))
+      .concat(Object.entries(endpoint).map(([k, v]) => `${k}=${v}`));
+    const configured = await initOrEnableSpecialRemote(path, config.name, args, env);
+    if (!configured.success) return configured;
+    // An existing remote was enabled (an upload resumed, a push from a clone): git-annex
+    // 10.20261113 and later leaves it unverified and refuses `git annex copy --to` it (#2675).
+    // Vouched for only as the remote configured here, its bucket marker read with these
+    // credentials; a remote just initialized is already verified, and this is a no-op.
+    const vouched = await verifyExpectedRemotes(
+      path,
+      { [config.name]: expectedS3Remote(config, env) },
+      { only: [config.name] },
+    );
+    return vouched.ok ? { success: true } : { success: false, error: vouched.error };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { success: false, error: `S3 remote configuration failed: ${message}` };
