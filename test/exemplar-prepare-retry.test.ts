@@ -391,6 +391,7 @@ describe("exemplar prepare after a partial failure (#955)", () => {
       AWS_EC2_METADATA_DISABLED: "true",
       AWS_MAX_ATTEMPTS: "1",
       AWS_ENDPOINT_URL_S3: standin.url,
+      NEMAR_TEST_S3_ENDPOINT: standin.url,
     };
   }
 

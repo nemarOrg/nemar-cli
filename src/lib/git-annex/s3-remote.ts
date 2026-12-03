@@ -22,6 +22,13 @@ export interface S3RemoteConfig {
    *  5 GB (common for raw iEEG/EEG) fails with 400 EntityTooLarge (#886).
    *  Defaults to DEFAULT_S3_PARTSIZE when unset. */
   partsize?: string;
+  /**
+   * TEST ONLY: the URL of a local S3 stand-in the remote is pointed at (`host`, `port`,
+   * `protocol`, `requeststyle=path`). Never read from the environment, and never set by a
+   * production caller: where dataset content goes is decided by the code, not by a variable a
+   * user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675).
+   */
+  testEndpoint?: string;
 }
 
 /**
@@ -106,6 +113,24 @@ export function buildS3RemoteArgs(config: S3RemoteConfig): string[] {
     params.push(`publicurl=${config.publicUrl}`);
   }
   return params;
+}
+
+/**
+ * The parameters `configureS3Remote` passes: `buildS3RemoteArgs`, unchanged, unless a test names a
+ * stand-in in `config.testEndpoint`. Nothing here reads the environment. Pure.
+ */
+export function configureS3RemoteArgs(config: S3RemoteConfig): string[] {
+  const args = buildS3RemoteArgs(config);
+  if (!config.testEndpoint) return args;
+  const url = new URL(config.testEndpoint);
+  const protocol = url.protocol.replace(/:$/, "");
+  return [
+    ...args.filter((a) => !a.startsWith("protocol=")),
+    `protocol=${protocol}`,
+    `host=${url.hostname}`,
+    `port=${url.port || (protocol === "https" ? "443" : "80")}`,
+    "requeststyle=path",
+  ];
 }
 
 /**
@@ -257,15 +282,13 @@ export async function configureS3Remote(
   }
 
   try {
-    const { expectedS3Remote, s3Endpoint, verifyExpectedRemotes } = await import(
-      "./remote-verify.js"
+    const { expectedS3Remote, verifyExpectedRemotes } = await import("./remote-verify.js");
+    const configured = await initOrEnableSpecialRemote(
+      path,
+      config.name,
+      configureS3RemoteArgs(config),
+      env,
     );
-    // The test seam (see s3Endpoint): with AWS_ENDPOINT_URL_S3 set, the remote points there too.
-    const endpoint = s3Endpoint().fields;
-    const args = buildS3RemoteArgs(config)
-      .filter((a) => !(endpoint.protocol && a.startsWith("protocol=")))
-      .concat(Object.entries(endpoint).map(([k, v]) => `${k}=${v}`));
-    const configured = await initOrEnableSpecialRemote(path, config.name, args, env);
     if (!configured.success) return configured;
     // An existing remote was enabled (an upload resumed, a push from a clone): git-annex
     // 10.20261113 and later leaves it unverified and refuses `git annex copy --to` it (#2675).
@@ -709,7 +732,7 @@ async function branchNemarS3Uuids(
 /** Run one command, an exception (no `aws` on PATH, say) answered as a failure. */
 async function runOrFail(
   cmd: string[],
-  options: { env?: Record<string, string> },
+  options: { env?: Record<string, string>; unsetEnv?: string[] },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
     return await runCommand(cmd, options);
@@ -731,6 +754,14 @@ export async function readBucketAnnexUuid(args: {
   env?: Record<string, string>;
 }): Promise<{ uuid: string | null } | { error: string }> {
   const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
+  // named in NEMAR_TEST_S3_ENDPOINT (#2675).
+  const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
+  const endpointArgs = testEndpoint ? ["--endpoint-url", testEndpoint] : [];
+  const awsOptions = {
+    env: args.env,
+    unsetEnv: ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"],
+  };
   const uuidObject = `s3://${args.bucket}/${key}`;
   const listed = await runOrFail(
     [
@@ -745,8 +776,9 @@ export async function readBucketAnnexUuid(args: {
       args.region,
       "--output",
       "json",
+      ...endpointArgs,
     ],
-    { env: args.env },
+    awsOptions,
   );
   if (listed.exitCode !== 0) {
     return { error: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
@@ -763,9 +795,10 @@ export async function readBucketAnnexUuid(args: {
     };
   }
   if (!present) return { uuid: null };
-  const got = await runOrFail(["aws", "s3", "cp", uuidObject, "-", "--region", args.region], {
-    env: args.env,
-  });
+  const got = await runOrFail(
+    ["aws", "s3", "cp", uuidObject, "-", "--region", args.region, ...endpointArgs],
+    awsOptions,
+  );
   const uuid = got.stdout.trim();
   if (got.exitCode !== 0 || uuid === "") {
     return { error: `reading ${uuidObject} failed: ${got.stderr.trim()}` };

@@ -12,7 +12,7 @@
  * NEMAR_CONFIG_DIR), GitHub's
  * `nemarDatasets` URLs are rewritten to a local bare repository and git may use the file protocol
  * only, `gh` is a stub that answers its version, and both S3 remotes point at the local S3
- * stand-in, named to git-annex and to NEMAR through `AWS_ENDPOINT_URL_S3` (never a real bucket).
+ * stand-in: git-annex reads it from the remotes' own recorded host, and NEMAR's verification from `NEMAR_TEST_S3_ENDPOINT` (never a real bucket).
  * The dataset is shaped like production: `s3-PUBLIC` is OpenNeuro's export of `ds099900` with the
  * fields its real remote records (see `expectedOpenNeuroPublicRemote`), `autoenable=true`, and
  * `nemar-s3` is the import's remote at `on099900/objects/`, holding a copy of every key. The ids
@@ -150,6 +150,7 @@ beforeAll(async () => {
     GIT_CONFIG_KEY_1: "annex.security.allowed-ip-addresses",
     GIT_CONFIG_VALUE_1: "127.0.0.1",
     AWS_ENDPOINT_URL_S3: standin.url,
+    NEMAR_TEST_S3_ENDPOINT: standin.url,
     AWS_EC2_METADATA_DISABLED: "true",
     [API_URL_OVERRIDE_ENV]: apiUrl,
   };

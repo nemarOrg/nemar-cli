@@ -166,15 +166,14 @@ const PARTSIZE = /^\d+[KMG]iB$/;
 /**
  * Where git-annex's S3 remotes are expected to point.
  *
- * TEST SEAM. Absent `AWS_ENDPOINT_URL_S3`, as in every production run, AWS itself: no endpoint
- * fields are pinned, and git-annex's own defaults are accepted ({@link S3_LOCATION_NEUTRAL_DEFAULTS}).
- * With it set (the variable the `aws` CLI already honors, which tests point at the local S3
- * stand-in), that endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the
- * stand-in's bucket URLs are accepted as public URLs, and a remote recording AWS's own host is
- * then refused. `configureS3Remote` points the remotes it sets up at the same endpoint, so a test
- * runs the real configure, verify, copy and push against the stand-in. Setting it outside a test
- * moves where NEMAR expects its remotes to be, which only someone already redirecting NEMAR's S3
- * traffic would do.
+ * TEST SEAM, keyed on `NEMAR_TEST_S3_ENDPOINT` only. Absent it, as in every production run, AWS
+ * itself: no endpoint fields are pinned, and git-annex's own defaults are accepted
+ * ({@link S3_LOCATION_NEUTRAL_DEFAULTS}). `AWS_ENDPOINT_URL_S3`, which a user's or CI's shell may
+ * carry, changes nothing here. With the test variable set (a local S3 stand-in's URL), that
+ * endpoint: `host`, `port`, `requeststyle=path` and its protocol are pinned, the stand-in's bucket
+ * URLs are accepted as public URLs, and a remote recording AWS's own host is refused. It decides
+ * only what NEMAR vouches for, never where content goes: `configureS3Remote` points a remote at a
+ * stand-in only when its caller passes `testEndpoint` explicitly.
  */
 export function s3Endpoint(): {
   /** Fields pinned for the endpoint; empty for AWS. */
@@ -182,7 +181,7 @@ export function s3Endpoint(): {
   /** The stand-in's URL of a bucket, or null for AWS. */
   bucketUrl: (bucket: string) => string | null;
 } {
-  const raw = process.env.AWS_ENDPOINT_URL_S3?.trim();
+  const raw = process.env.NEMAR_TEST_S3_ENDPOINT?.trim();
   if (!raw) return { fields: {}, bucketUrl: () => null };
   const url = new URL(raw);
   const protocol = url.protocol.replace(/:$/, "");

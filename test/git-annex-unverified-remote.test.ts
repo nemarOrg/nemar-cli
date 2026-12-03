@@ -28,7 +28,11 @@ import {
   remoteLogFields,
   unverifiedSpecialRemotes,
 } from "../src/lib/git-annex/remote-verify";
-import { configureS3Remote } from "../src/lib/git-annex/s3-remote";
+import {
+  buildS3RemoteArgs,
+  configureS3Remote,
+  configureS3RemoteArgs,
+} from "../src/lib/git-annex/s3-remote";
 import { uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
 import { copyToAnnexRemote } from "../src/lib/git-annex/transfer";
 import { makeScratch, run } from "./helpers/annex-repo";
@@ -145,14 +149,49 @@ test.if(process.env.CI === "true")("git-annex is present in CI", () => {
 describe("the closed list NEMAR vouches against", () => {
   /** Without the test seam, as in production. */
   function aws<T>(body: () => T): T {
-    const saved = process.env.AWS_ENDPOINT_URL_S3;
-    Reflect.deleteProperty(process.env, "AWS_ENDPOINT_URL_S3");
+    const saved = process.env.NEMAR_TEST_S3_ENDPOINT;
+    Reflect.deleteProperty(process.env, "NEMAR_TEST_S3_ENDPOINT");
     try {
       return body();
     } finally {
-      if (saved !== undefined) process.env.AWS_ENDPOINT_URL_S3 = saved;
+      if (saved !== undefined) process.env.NEMAR_TEST_S3_ENDPOINT = saved;
     }
   }
+
+  test("AWS_ENDPOINT_URL_S3 moves neither where configure points nemar-s3 nor what is vouched for", () => {
+    aws(() => {
+      const saved = process.env.AWS_ENDPOINT_URL_S3;
+      process.env.AWS_ENDPOINT_URL_S3 = "http://127.0.0.1:9/";
+      try {
+        const config = {
+          name: "nemar-s3",
+          bucket: "nemar",
+          prefix: "nm000133/objects",
+          region: "us-east-2",
+        };
+        const args = configureS3RemoteArgs(config);
+        expect(args).toEqual(buildS3RemoteArgs(config));
+        expect(args.filter((a) => /^(host|port|requeststyle)=/.test(a))).toEqual([]);
+        expect(args.filter((a) => a.startsWith("protocol="))).toEqual(["protocol=https"]);
+        // A real-AWS-shaped nemar-s3 still verifies, and one at that endpoint does not.
+        expect(
+          check(NEMAR_SETS[0] as string, "nemar-s3", expectedNemarS3Remote("nm000133")),
+        ).toEqual({
+          uuid: U,
+        });
+        const atEndpoint = (NEMAR_SETS[0] as string).replace(
+          "host=s3.amazonaws.com",
+          "host=127.0.0.1",
+        );
+        expect(check(atEndpoint, "nemar-s3", expectedNemarS3Remote("nm000133"))).toHaveProperty(
+          "problem",
+        );
+      } finally {
+        if (saved === undefined) Reflect.deleteProperty(process.env, "AWS_ENDPOINT_URL_S3");
+        else process.env.AWS_ENDPOINT_URL_S3 = saved;
+      }
+    });
+  });
   const U = "0d1c2b3a-4f5e-4d6c-8b7a-9e8f7a6b5c4d";
   const T = "timestamp=1780505941s";
   const check = (
@@ -447,6 +486,7 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
         AWS_EC2_METADATA_DISABLED: "true",
         AWS_MAX_ATTEMPTS: "1",
         AWS_ENDPOINT_URL_S3: standin.url,
+        NEMAR_TEST_S3_ENDPOINT: standin.url,
       };
     });
 
@@ -590,6 +630,7 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
         bucket: "nemar",
         prefix: `${id}/objects`,
         region: "us-east-2",
+        testEndpoint: standin.url,
       };
       const bare = join(root, `${id}.git`);
       await must(["git", "init", "-q", "--bare", "-b", "main", bare], root);
@@ -647,7 +688,7 @@ describe.skipIf(!GATED)(`pushToGitHub past the unverified-remote gate (${GATE_RE
         standin.putObject("nemar", "nm099906/objects/annex-uuid", new TextEncoder().encode(other));
         const configured = await configureS3Remote(clone, config, CREDS);
         expect(configured.success).toBe(false);
-        expect(configured.error).toContain("nm099906/objects/annex-uuid names " + other);
+        expect(configured.error).toContain(`nm099906/objects/annex-uuid names ${other}`);
         expect(configured.error).toContain(
           "If you do not need nemar-s3 here, run `git remote remove nemar-s3`; downloads still work. If you trust it, run `git annex verifyremote nemar-s3`. Then re-run.",
         );
