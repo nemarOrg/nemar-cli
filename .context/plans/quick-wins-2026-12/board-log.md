@@ -143,3 +143,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T18:23-08:00 | OWNER 2026-12-02: best user experience: user clones keep s3-PUBLIC autoenabled; NEMAR vouches for it only when its recorded config matches (reverses the earlier (b)). New high-priority card E12 for push/upload/sandbox/normalize/fleet expectations (owner). |
 | 2026-12-02T18:23-08:00 | OWNER CONTRACT 2026-12-02: nemar download must keep working; E11 and E12 must test it through the real command on both git-annex versions. |
 | 2026-12-02T18:28-08:00 | Merged website #637 into staging (94510014; no production change) so #2685's copy parity can pass. |
+| 2026-12-02T18:48-08:00 | Merged #2685 (F7b) and #2683 (F4); issues closed only on a confirmed hash. |
+| 2026-12-02T18:49-08:00 | OWNER: hotfix #2652 closed; the #2642 fix ships with the next dev-to-main release (release PR gets its own full review first). #2685 merged 3780344d, closes #2098. #2683 conflicts with dev; worker merging dev in. Filed #2688 (CI never runs the gated git-annex tests). |
