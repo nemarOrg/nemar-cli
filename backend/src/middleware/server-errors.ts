@@ -1,5 +1,5 @@
 /**
- * Unsampled failure records (#2634, part of #2633; step S1E of the cf-cost plan, section 2.1).
+ * Unsampled failure records (#2634, part of #2633; ADR 0151 records the decision and this contract).
  *
  * Production samples Workers Logs at 0.2, and head sampling keeps or drops a whole invocation, so four
  * failures in five leave no log line at all. This module writes one Analytics Engine data point, to the

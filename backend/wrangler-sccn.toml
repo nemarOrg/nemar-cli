@@ -177,8 +177,9 @@ dataset = "nemar_mcp_metrics"
 
 # Unsampled failure records (#2634): one data point per response at or above 500 on every
 # host (api, data, zarr, mcp) and per failed queue, email or scheduled handler, with the ray
-# id and a bounded reason. Written whether or not Workers Logs keeps the request, under a cap
-# of 120 points a minute per isolate that counts what it suppresses; the layout is in
+# id and a bounded reason. Written whether or not Workers Logs keeps the request, under caps
+# per isolate and per kind (120 points a minute for responses, 5 for maintenance refusals, 20
+# for each handler) that count what they suppress; the layout and the caps are in ADR 0151 and
 # backend/src/middleware/server-errors.ts. A dataset of its own so nemar_access_metrics' blob
 # layout is untouched. nemar-observability does not read it yet.
 [[analytics_engine_datasets]]
@@ -273,10 +274,10 @@ bucket_name = "nemar-mail"
 # (53.5M on 2026-11-24), November wrote 155.6M log events ($81.60), and since
 # 2026-12-01 logs bill by volume (50 GB a cycle included, then $0.25 per GB, plus
 # storage). The old premise here, low QPS under the 200k events/day cap, no longer holds.
-# Production samples at 0.2, chosen by the owner on 2026-12-02 (#2633, #2634).
+# Production samples at 0.2, chosen by the owner on 2026-12-02 (#2633, #2634; ADR 0151).
 # Sampling is per invocation: a kept request keeps all its lines, a dropped one keeps none.
 # Sampling keeps only 20% of failure logs, so failures are also recorded unsampled in the
-# Analytics Engine dataset nemar_api_errors (step S1E of #2634; the ANALYTICS_ERRORS binding
+# Analytics Engine dataset nemar_api_errors (ADR 0151, #2634; the ANALYTICS_ERRORS binding
 # above and backend/src/middleware/server-errors.ts), each with its ray id.
 # `wrangler deploy` overwrites a dashboard setting with this value, so the rate lives
 # here. Staging ([env.dev.observability]) keeps 1, so a deliberate test there is
@@ -674,8 +675,8 @@ binding = "ANALYTICS_MCP"
 dataset = "nemar_mcp_metrics_dev"
 
 # Unsampled failure records for staging (see the top-level ANALYTICS_ERRORS block): every
-# 5xx and every failed queue, email or scheduled handler, under the same cap of 120 points a
-# minute per isolate. Its own dataset, so staging failures never count as production's.
+# 5xx and every failed queue, email or scheduled handler, under the same caps (ADR 0151).
+# Its own dataset, so staging failures never count as production's.
 # nemar-observability does not read it yet.
 [[env.dev.analytics_engine_datasets]]
 binding = "ANALYTICS_ERRORS"

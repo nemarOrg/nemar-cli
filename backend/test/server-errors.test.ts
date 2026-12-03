@@ -1,5 +1,5 @@
 /**
- * Unsampled failure records (#2634, part of #2633; step S1E): `recordServerErrors`, the first middleware
+ * Unsampled failure records (#2634, part of #2633; ADR 0151): `recordServerErrors`, the first middleware
  * on the entry point's `app`, writes one Analytics Engine point for every response at or above 500 on
  * every host, with the ray id and a bounded reason, and removes the internal reason header from every
  * response; `recordHandlerFailures` writes one for a throw from the queue, email or scheduled handler and
