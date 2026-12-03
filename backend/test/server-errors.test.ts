@@ -19,7 +19,7 @@
  *
  * MUTATIONS (each fails a test below): delete `app.use("*", recordServerErrors)` in `index.ts` (case a);
  * change `>= 500` to `> 503` in the middleware (case a); stop removing the reason header (case a);
- * remove the cap (case f).
+ * remove the cap (case f); record `url.pathname` instead of `c.req.path` (the escaped route name case).
  *
  * CI TIER: unit-pure. A D1 in memory and loopback HTTP stand-ins; no process is spawned.
  */
@@ -841,6 +841,37 @@ describe("recordServerErrors on an app mounted as index.ts mounts it", () => {
     expect(JSON.stringify(rec.points[0])).not.toContain("secret");
     expect(rec.points[1]?.blobs?.[2]).toHaveLength(ERROR_PATH_MAX);
     expect(rec.points[1]?.blobs?.[3]).toBe("r".repeat(ERROR_RAY_MAX));
+  });
+
+  test("a route name with an escaped letter is redacted as the route Hono served, a malformed escape too", async () => {
+    // Hono routes on `c.req.path`, decoded by `decodeURI` (run by run when the whole path will not decode),
+    // so these three requests reach the Tapis and unsubscribe handlers; the raw `url.pathname` keeps `%74`
+    // and `%75`, which `redactSecretPaths` does not match. The `%E0%A4%A` tail makes the whole-path
+    // `decodeURI` throw, so a `try { decodeURI }` fallback to the raw path would keep the token there.
+    const job = `job_${"a1".repeat(12)}`;
+    const token = "0123456789abcdef".repeat(4);
+    const mailToken = `v1.7.news.42.${"A".repeat(43)}`;
+    const a = app((h) => {
+      h.post("/webhooks/tapis/:job/:token", (c) => c.text("x", 500));
+      h.get("/mail/unsubscribe/:token", (c) => c.text("x", 500));
+    });
+    const requested = [
+      [`https://api.nemar.org/webhooks/%74apis/${job}/${token}`, "POST"],
+      [`https://api.nemar.org/webhooks/%74apis/${job}/${token}%E0%A4%A`, "POST"],
+      [`https://api.nemar.org/mail/%75nsubscribe/${mailToken}`, "GET"],
+    ] as const;
+    for (const [url, method] of requested) {
+      const res = await a.fetch(platformRequest(url, { method }), env(), ctx);
+      expect(res.status).toBe(500);
+    }
+    expect(rec.points.map((p) => [p.blobs?.[1], p.blobs?.[2], p.doubles?.[0]])).toEqual([
+      ["POST", `/webhooks/tapis/${job}/[redacted]`, 500],
+      ["POST", `/webhooks/tapis/${job}/[redacted]`, 500],
+      ["GET", "/mail/unsubscribe/[redacted]", 500],
+    ]);
+    const recorded = JSON.stringify(rec.points);
+    expect(recorded).not.toContain(token);
+    expect(recorded).not.toContain(mailToken);
   });
 });
 
