@@ -130,3 +130,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T16:47-08:00 | E10 advisor: CRITICAL in #2674 (verifyremote guard checks its own enableremote write); fix round sent. Filed #2675: git-annex >=10.20261113 blocks pushes after enabling another repo's special remote; affects import-openneuro and fresh clones; this laptop runs 10.20261113, CI 10.20251029. |
 | 2026-12-02T16:54-08:00 | OWNER: #2675 becomes card E11 (worker-hard, depends on E10). F5b advisor MERGE after two suggestions; filed #2677 (views count nothing_to_process as failed). F1 -> PR #2676, advisor running. |
 | 2026-12-02T16:56-08:00 | B13 CI log: cached install verified ('each matching apt's SHA256'). Merging six green PRs. #2663 whole-row users read (real); #2660 #2671 flakes rerun. |
+| 2026-12-02T16:58-08:00 | E10 r2: round-1 critical confirmed fixed; new: S3 defaults recorded by git-annex break the exact match (fails closed). Final fix round; no third review. |
