@@ -26,8 +26,13 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:08-08:00 | D14 ADR written at finalization; cite decisions by content | mesh-mirror-manager | ADR 0152 already taken by #2723; numbers race |
 | 2026-12-03T15:08-08:00 | D16 migration number picked at push (0180 today: 0177, 0179 claimed by #2723, #2722) | mesh-mirror-manager | owner constraint |
 | 2026-12-03T15:08-08:00 | Pack review: one fresh Opus-high reviewer for design and executability; P1 dispatched alongside it | mesh-mirror-manager | P1 is a self-contained bug fix; fleet cap 3 |
+| 2026-12-03T15:13-08:00 | Migrations above 0179; ADR number checked against origin/dev, open PRs and feature/issue-2713-epic-openneuro-24h before taking one | owner | coordinator relay of the lead's note: #2713 holds 0177-0179 and ADR numbers |
+| 2026-12-03T15:23-08:00 | Pack review: all 16 findings accepted; P2 to P6 cards and plan amended (state-guarded writes, AUTOINCREMENT ids, id-list purge, refused fingerprint, W/ ETag, Y=max, clock injection, 4 chunk steps per cron run, check_failing and load_refused alerts, PR-comment review record, lint gate) | mesh-mirror-manager | each finding verified against code or cards; none contradicts a settled decision |
 
 ## Log
 
 | Time | Event |
 |---|---|
+| 2026-12-03T15:11-08:00 | dispatched impl-P1 and the pack reviewer; P2 waits for the pack review |
+| 2026-12-03T15:21-08:00 | P1 report verified: PR 2750 head c64efcb7, 7 files in scope, acceptance tests 30 pass on head; deviations accepted; r1 panel started |
+| 2026-12-03T15:21-08:00 | pack review: 16 findings (8 Important, 8 Suggestion), all accepted; cards P2-P6 and plan amended before P2 dispatch |

@@ -6,7 +6,7 @@ Cards: `cards/`; shared worker preamble: `cards/README.md`.
 
 ## 0. How the manager uses this plan
 
-Manager id: `mesh-mirror-manager` (one manager, also the lead for this epic by the owner's grant of 2026-12-03: it decides open design questions inside the settled decisions and records each with `decide`).
+Manager id: `mesh-mirror-manager` (one manager, also the lead for this epic by the owner's grant of 2026-12-03: it decides open design questions inside the settled decisions and records each with `decide`). The owner's brief of 2026-12-03 named both `/project:manager-loop` (plan pack, board, cards, ticks) and `/project:epic-dev` (epic branch, phase issues and PRs, `.claude/epic.local.md`), which is how this epic satisfies AGENTS.md's epic-dev rule.
 
 Start prompt:
 
@@ -22,7 +22,7 @@ Pacing: event-driven. A worker's or reviewer's completion wakes the manager; CI 
 
 Precedence: the owner's later instructions override this plan (logged with `decide --by owner`); `AGENTS.md` and `.rules/` override this plan everywhere.
 
-Merge authority: the manager squash-merges a phase PR into the epic branch once the merge gate passes (its own `project:pr-review-toolkit` review recorded in the step's Review cell, every finding fixed or rejected with a reason, at most two rounds, and standalone `gh pr checks <n>` green on the final head).
+Merge authority: the manager squash-merges a phase PR into the epic branch once the merge gate passes (its own `project:pr-review-toolkit` review recorded in the step's Review cell AND posted as a PR comment with every finding's outcome, per `.rules/git.md`; every finding fixed or rejected with a reason; at most two rounds; and standalone `gh pr checks <n>` green on the final head).
 It never merges the epic branch into `dev`, never touches `dev` or `main` directly, and never touches the 0.10.69 release PRs (#2711, #2712, #2729 and the dev-to-main PR).
 The epic-to-dev PR is opened and reviewed (lens `seam`), then the manager stops and reports.
 
@@ -36,7 +36,7 @@ Fleet: at most 3 agents running at once, implementers and reviewers counted toge
 2. Handle, in order: owner answers; worker reports (verify by observation, then start the review); review reports (outcome per finding; fixes go back to the same worker by SendMessage, or to a fresh worker with the continuation line); CI results; conflicts (the branch's worker merges the epic branch in, never rebases); silent workers (nudge at 45 minutes, then redispatch with an inventory).
 3. Merge a phase PR when the merge gate passes; then `set` the step `done`, update `.claude/epic.local.md`, remove the phase worktree (annex repair first, see `.memory`-style note in the epic state file), close the agents.
 4. Dispatch ready steps into free slots: create the phase worktree from `origin/feature/issue-2731-epic-mesh-mirror`, run `bun install` at the root and in `backend/`, `spend "Agents today"`, send `cards/README.md` + the card verbatim + live facts (epic tip SHA, open PRs that touch the same files, the migration number rule result).
-5. Log, commit the board locally (`docs: board, <what>` with `[skip ci]`), push the board only at milestones.
+5. Log, commit the board locally (`docs: board, <what>` with `[skip ci]`), push the board only at milestones, and never while the epic-to-dev PR is open or about to open: that PR's head must be a commit CI runs on.
 
 ## 1. Goal
 
@@ -72,12 +72,12 @@ An NLM outage never again strips a valid MeSH tag (#2730).
 - D4. Validator ladder: mirror exact label (`confirmed`), mirror unambiguous entry term (`corrected`), mirror label containing the term, at least 3 characters, shortest label first then normalized label then UI (`corrected`). A current mirror's miss is the verdict (`scheme_removed`, source `mirror`). NLM is asked only when the mirror is empty, failing or stale; OLS4 only when NLM is unavailable; OLS4 may confirm or correct but never strips. Nothing decisive: `unchecked`, keyword kept exactly as given. Reason: a current mirror holds the same yearly descriptor set NLM's API serves, so asking NLM after a current mirror's miss adds latency and outage exposure without changing the answer.
 - D5. Tri-state vocabulary `found | not_found | unavailable`; the log action for "no source could decide" is `unchecked` (ADR 0067's word for a check that could not run). Live requests time out after 10 s; a network error, timeout, 5xx, 429 or unreadable body trips a per-call breaker so one outage costs at most one timeout per source per enrichment.
 - D6. Output shapes unchanged: `value_uri` is NLM's resource form `http://id.nlm.nih.gov/mesh/<UI>`; `confirmed` keeps `{...kw, term: label, value_uri}` and `corrected` writes `{term: label, subject_scheme: "MeSH", scheme_uri: "https://id.nlm.nih.gov/mesh/", value_uri}` as today.
-- D7. Sync is a resumable step machine (load a chunk of at most 4,000 descriptors, or purge, or check), each step one bounded unit, so the admin route can run one step per request and the cron loops steps; gzip is sniffed; a stream that ends before `</DescriptorRecordSet>` is truncated; activation needs at least 25,000 descriptors, 200,000 terms and 90% of the active release's descriptors; an ETag or Last-Modified change mid-load abandons the generation.
-- D8. A dedicated production-only daily cron `20 5 * * *` runs the steps in its own invocation (not the shared daily or 30-minute ticks, whose subrequest budgets other jobs depend on); a check is due when the last successful one is 30 or more days old; a load or purge in progress continues; a failed check retries the next day. The check probes year Y (the active release's year, or the UTC year when empty) and Y+1 with `HEAD` and `redirect: "manual"`: 200 present, 3xx or 404 absent, anything else unknown (the check fails).
+- D7. Sync is a resumable step machine (load a chunk of at most 4,000 descriptors, or purge, or check), each step one bounded unit, so the admin route can run one step per request and the cron loops steps; gzip is sniffed; a stream that ends before `</DescriptorRecordSet>` is truncated and never activates; activation needs at least 25,000 descriptors, 200,000 terms and 90% of the active release's descriptors; an ETag (weak prefix stripped) or Last-Modified change mid-load abandons the generation; a refused file's fingerprint is recorded and not reloaded until it changes or `force` is given; every store write is guarded on the release still `loading`; descriptor ids never repeat (AUTOINCREMENT).
+- D8. A dedicated production-only daily cron `20 5 * * *` runs the steps in its own invocation (not the shared daily or 30-minute ticks, whose subrequest budgets other jobs depend on); a check is due when the last successful one is 30 or more days old; a load or purge in progress continues; a failed check retries the next day. The cron passes the event's scheduled time as `now` and runs at most 4 chunk steps per invocation. The check probes year Y (the larger of the active release's year and the UTC year) and Y+1 with `HEAD` and `redirect: "manual"`: 200 present, 3xx or 404 absent, anything else unknown (the check fails).
 - D9. One freshness function: `empty` (no active release), `stale` (active year below the UTC year, or a newer file seen and not active), else `current`. The validator, the status route, the public route and the alert all read it.
 - D10. Public route: `GET /mesh/lookup/descriptor` answers NLM's bare array from preferred labels (`match` exact, contains or startswith, default exact; `limit` default 10, 1 to 50; `year` absent, `current` or the loaded year, otherwise 400); the acknowledgment and version travel in headers on every response (errors included), and `GET /mesh` carries them in its body; no key, the global unauthenticated rate-limit bucket, `Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600`; an empty mirror answers 503 with `Retry-After`; the route never proxies NLM.
 - D11. Admin: `GET /admin/mesh` (state and freshness) and `POST /admin/mesh/sync` (one step, optional `force`, audit-logged); CLI `nemar admin mesh status` and `nemar admin mesh sync [--force]`, which loops steps until idle or failed.
-- D12. Alerting: a new admin alert category `mesh_alerts`, opted in by default; evaluated after each cron run's steps; conditions `empty`, `behind_year` (from 4 January UTC) and `newer_release_unloaded` (once the newer file has been seen for 3 days); each mailed at most once per 7 days; a log line on every cron run.
+- D12. Alerting: a new admin alert category `mesh_alerts`, opted in by default; evaluated after each cron run's steps; conditions `empty`, `behind_year` (from 4 January UTC), `newer_release_unloaded` (once the newer file has been seen for 3 days), `check_failing` (no successful check for 35 days) and `load_refused`; each mailed at most once per 7 days; a log line on every cron run.
 - D13. The mirror is derived data: the hourly backup must skip its rows and its FTS shadow tables. That change is in `nemarOrg/nemar-db-backup`, outside this epic, and must land before the migration reaches production (owner item Q1).
 - D14. The ADR is written at finalization, numbered then (ADR numbers race: 0152 is taken by #2723); code cites the decisions by content, never by plan number.
 - D15. OpenAPI entries ship with the public route; the docs.nemar.org page lives in `nemarOrg/docs`, outside this workspace (owner item Q2).
@@ -95,22 +95,23 @@ An NLM outage never again strips a valid MeSH tag (#2730).
 | P6 | #2736 | Production-only daily cron and the staleness alert | worker | P3 | `scheduled()` branch, `wrangler-sccn.toml` prod crons, `backend/src/services/mesh/alert.ts`, `mesh_alerts` category and its CLI lists |
 
 Acceptance gates are literal in each card.
-Collisions: P3, P5 and P6 each touch `backend/src/index.ts` or the admin router; P1 and P4 both edit `validateMeshTerms` (P4 after P1 merges, encoded as a dependency); P5 and P6 may run together and the second to merge merges the epic branch in and reruns its gates.
+Collisions: P3, P5 and P6 each touch `backend/src/index.ts` or the admin router; P1 and P4 both edit `validateMeshTerms` (P4 after P1 merges, encoded as a dependency); P5 and P6 may run together and the second to merge merges the epic branch in and reruns its gates; P1 and P3 both add bindings to `backend/src/types/bindings.ts` (P3 starts after P1 merges).
 
 ## 6. Risks
 
 - R1 (backup): the migration breaks the hourly production backup and bloats `data.sql` unless `nemarOrg/nemar-db-backup` excludes the mirror first. Read: before the epic-to-dev PR is opened. If unresolved, the epic PR says so in its first line and the owner decides the release order. Owner decides.
-- R2 (remote trigram): remote D1 may refuse `tokenize='trigram'`. Read: at the first dev deploy after the epic merges (the owner's). If refused: fall back to `unicode61` with prefix queries in one follow-up migration. Lead decides.
-- R3 (Worker limits): a sync step exceeds CPU or memory on the Worker. Read: the owner's first production sync. Mitigation built in: steps are bounded (4,000 descriptors) and the stream is never held whole.
-- R4 (stale comment): #2729's comment in `test/datacite.integration.test.ts` says every NLM failure reads as "no match", which P1 makes false. Read: at finalization after `dev` is merged into the epic branch; fixed in the finalization phase or the epic PR's fix round.
+- R2 (remote trigram): remote D1 may refuse `tokenize='trigram'`, and then the migration itself fails at the first dev deploy. Read: before the epic merges into `dev`, by the owner on a scratch remote D1 (owner item Q3). If refused: edit the still-unapplied migration to drop the FTS table and answer contains with an `instr` scan over the 31,110 labels (unicode61 prefix queries cannot match inside a word). Lead decides.
+- R3 (Worker limits): a sync step or a cron invocation exceeds CPU or memory on the Worker. Read: the owner's first production sync. Mitigation built in: steps are bounded (4,000 descriptors), the stream is never held whole, the cron runs at most 4 chunk steps per invocation and logs a start line.
+- R4 (live NLM test): #2729's `test/datacite.integration.test.ts` says every NLM failure reads as "no match", which P1 makes false, and allows 120 s per test because NLM once took 25 s, while P1's lookups stop after 10 s, so a slow NLM now yields `unchecked` and fails its `confirmed` and `scheme_removed` assertions (that tier is required on `main`). Read: at finalization after `dev` is merged into the epic branch; fixed there (pass `{ timeoutMs: 60_000 }` and correct the comment).
 
 ## 7. Checkpoints
 
 - After P2 merges: the lead re-reads P3 to P5 against the merged store API and amends the cards if the API moved.
-- Before the epic-to-dev PR: merge `origin/dev` into the epic branch, write the ADR, run the seam review.
+- Before the epic-to-dev PR: merge `origin/dev` into the epic branch, re-check the migration and ADR numbers against `origin/dev`, open PRs and every `origin/feature/issue-*-epic-*` branch (renumber if taken), fix #2729's live-test assumptions (R4), write the ADR, run the seam review.
 
 ## 8. Owner items
 
 - Q1: the backup exclusion (D13, R1), with the drafted change.
 - Q2: the docs.nemar.org page for the public lookup (D15).
+- Q3: verify the trigram tokenizer on a scratch remote D1 before the epic merges into `dev` (R2).
 - After release: the first production sync runs by itself at the first 05:20 UTC cron; `nemar admin mesh sync` runs it at once; `nemar admin mesh status` shows the release, counts and freshness.
