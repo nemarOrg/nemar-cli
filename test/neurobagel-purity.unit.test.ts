@@ -8,9 +8,9 @@
  *   1. `backend/tsconfig.json` includes `../shared/neurobagel/**`, so `tsc --noEmit` in
  *      `backend/` compiles it against the Worker's types, where `node:` modules,
  *      `process`, `Buffer` and `Bun` do not exist.
- *      That compile runs in the `deploy-backend.yml` type-check steps and in the husky
- *      pre-commit hook (`bun run typecheck`); the pull request gate (`test.yml`) runs
- *      only the root `tsc --noEmit`, against Bun's types;
+ *      That compile runs in `bun run typecheck`, which the pull request gate (`test.yml`
+ *      lint job), the `deploy-backend.yml` type-check steps and the husky pre-commit hook
+ *      all run;
  *   2. this test reads every source file with the TypeScript parser and rejects what the
  *      type check cannot see: `eval`, `new Function`, dynamic `import()`, `Date`,
  *      `Math.random`, network and timer calls, and any import outside this directory,
