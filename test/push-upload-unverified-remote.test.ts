@@ -29,10 +29,8 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
 import { saveAndPush } from "../src/commands/sandbox";
@@ -182,6 +180,7 @@ beforeAll(() => {
   const bin = join(scratch.root, "bin");
   mkdirSync(home, { recursive: true });
   mkdirSync(bin, { recursive: true });
+  mkdirSync(join(scratch.root, "tmp"), { recursive: true });
   mkdirSync(join(scratch.root, "gh"), { recursive: true });
   writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 'gh version 2.80.0 (stand-in)'\n");
   chmodSync(join(bin, "gh"), 0o755);
@@ -191,7 +190,8 @@ beforeAll(() => {
   env = {
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     HOME: home,
-    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    // Inside the scratch root, so a command's own temporary clone (a release's) goes with it.
+    TMPDIR: join(scratch.root, "tmp"),
     GIT_AUTHOR_NAME: "NEMAR Test",
     GIT_AUTHOR_EMAIL: "test@nemar.test",
     GIT_COMMITTER_NAME: "NEMAR Test",
@@ -461,17 +461,10 @@ describe(`nemar dataset release, a NEMAR working clone, on git-annex ${VERSION}`
     mkdirSync(cwd, { recursive: true });
     const r = await nemar(cwd, ["dataset", "release", id, "--type", "patch", "--yes"]);
     const workDir = /Working directory: (\S+)/.exec(r.log)?.[1];
-    try {
-      expect(r.log).toContain("Pushed branch");
-      expect(await sh(bare, ["git", "branch", "--list", "release/v1.0.1"])).not.toBe("");
-      expect(workDir).toBeDefined();
-      expect(await config(workDir as string, "remote.nemar-s3.annex-uuid")).toBe("");
-    } finally {
-      if (workDir?.includes("nemar-release-")) {
-        Bun.spawnSync(["chmod", "-R", "u+w", workDir]);
-        rmSync(workDir, { recursive: true, force: true });
-      }
-    }
+    expect(r.log).toContain("Pushed branch");
+    expect(await sh(bare, ["git", "branch", "--list", "release/v1.0.1"])).not.toBe("");
+    expect(workDir).toStartWith(join(scratch.root, "tmp"));
+    expect(await config(workDir as string, "remote.nemar-s3.annex-uuid")).toBe("");
   }, 240_000);
 });
 
