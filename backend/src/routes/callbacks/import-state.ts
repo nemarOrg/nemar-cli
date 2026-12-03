@@ -164,14 +164,18 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         // Monotonic: `failed` may upgrade an in-flight row; complete/rolled_back/
         // quarantined are sticky (the WHERE refuses a regressing update). The
         // 9th bind feeds the completed_at CASE on a fresh insert.
+        //
+        // A row this callback CREATES is an attempt nothing stamped yet (the workflow never posts
+        // `preparing`), so the insert stamps `attempt_started_at` (ADR 0152). Only the insert: an
+        // existing row's attempt began where it was stamped, and a later stage does not restart it.
         await c.env.DB.prepare(
           `INSERT INTO import_jobs
              (dataset_id, source, source_id, stage, status, shards_total, workflow_run_url,
-              last_error, completed_at, created_at, updated_at)
+              last_error, completed_at, created_at, updated_at, attempt_started_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?,
                    CASE WHEN ? IN ('complete','failed','quarantined','rolled_back')
                         THEN datetime('now') ELSE NULL END,
-                   datetime('now'), datetime('now'))
+                   datetime('now'), datetime('now'), datetime('now'))
            ON CONFLICT(dataset_id) DO UPDATE SET
              stage = excluded.stage, status = excluded.status,
              shards_total = COALESCE(excluded.shards_total, import_jobs.shards_total),

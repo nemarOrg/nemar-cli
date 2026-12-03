@@ -15,6 +15,7 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
+import webhooks from "../src/routes/webhooks";
 import { autoImportTick } from "../src/services/auto-import";
 import { applyRetryPlan } from "../src/services/import-retry";
 import { hashApiKey } from "../src/services/token";
@@ -207,6 +208,58 @@ describe("an import attempt is stamped where it starts", () => {
     } as unknown as Bindings);
     expect(dispatches).toEqual(["onboard-openneuro"]);
     expectFreshAttempt("on000777");
+  });
+
+  test("a first auto-import dispatch creates the job stamped", async () => {
+    // No job row: OpenNeuro's discovery names a dataset NEMAR never imported.
+    await autoImportTick({
+      DB: realD1(db),
+      ENVIRONMENT: "production",
+      AUTO_IMPORT_ENABLED: "true",
+      GITHUB_ADMIN_PAT: "test-pat",
+    } as unknown as Bindings);
+    expect(dispatches).toEqual(["onboard-openneuro"]);
+    expectFreshAttempt("on000777");
+    const row = db
+      .query("SELECT source_id, status, stage FROM import_jobs WHERE dataset_id = 'on000777'")
+      .get();
+    expect(row).toEqual({ source_id: "ds000777", status: "preparing", stage: "prepare" });
+  });
+
+  test("a row first created by a copying callback is stamped; a later callback does not restamp", async () => {
+    const callback = async (body: Record<string, unknown>) => {
+      const app = new Hono();
+      app.route("/webhooks", webhooks);
+      return app.request(
+        "/webhooks/import-state",
+        {
+          method: "POST",
+          headers: { "X-Webhook-Token": "wh", "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        { DB: realD1(db), NEMAR_WEBHOOK_TOKEN: "wh", ENVIRONMENT: "test" } as never,
+        { waitUntil() {}, passThroughOnException() {} } as never,
+      );
+    };
+    const res = await callback({
+      dataset_id: "on000781",
+      source: "openneuro",
+      source_id: "ds000781",
+      stage: "copy",
+      status: "copying",
+    });
+    expect(res.status).toBe(200);
+    expectFreshAttempt("on000781");
+    // A row that already carries an attempt keeps it through the stages that follow.
+    earlierAttempt("on000782", "copying");
+    await callback({
+      dataset_id: "on000782",
+      source: "openneuro",
+      source_id: "ds000782",
+      stage: "finalize",
+      status: "finalizing",
+    });
+    expect(job("on000782").attempt_started_at).toBe(OLD);
   });
 
   test("the retry engine's dispatch starts a new attempt", async () => {

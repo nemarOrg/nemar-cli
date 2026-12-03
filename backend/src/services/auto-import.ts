@@ -233,9 +233,7 @@ export async function autoImportTick(env: Bindings): Promise<void> {
   // no-op means the cap wouldn't advance -- surface it.
   if (jobInfo.has(picked.id)) {
     const upd = await env.DB.prepare(
-      // The re-dispatch starts a new attempt (ADR 0152): stamped, the old data check cleared.
-      `UPDATE import_jobs SET auto_attempts = auto_attempts + 1, updated_at = datetime('now'),
-              ${ATTEMPT_START_SET_SQL} WHERE dataset_id = ?`,
+      "UPDATE import_jobs SET auto_attempts = auto_attempts + 1, updated_at = datetime('now') WHERE dataset_id = ?",
     )
       .bind(datasetId)
       .run();
@@ -250,6 +248,28 @@ export async function autoImportTick(env: Bindings): Promise<void> {
   // Pinned to the tag discovery found, never the mirror's default HEAD (ADR 0111 decision 10). A
   // workflow older than the pin ignores the key; the CLI resolves the latest tag itself then.
   await triggerOpenNeuroOnboard(picked.id, token, { tag: picked.latestTag });
+  // The dispatch starts an attempt (ADR 0152), the first one included: the job row is upserted
+  // with the attempt stamped and any earlier attempt's data check cleared. After the dispatch, so
+  // a dispatch GitHub refused leaves no row behind for the stuck sweep to quarantine; a new row is
+  // `preparing` at `prepare`, which the workflow's own callbacks move on. An existing row keeps its
+  // status: only the attempt columns change.
+  // A failed write is logged, not thrown: the dispatch has already gone, and a job without the stamp
+  // only keeps today's manual approval.
+  try {
+    await env.DB.prepare(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
+                                attempt_started_at)
+       VALUES (?, 'openneuro', ?, 'prepare', 'preparing', datetime('now'), datetime('now'),
+               datetime('now'))
+       ON CONFLICT(dataset_id) DO UPDATE SET updated_at = datetime('now'), ${ATTEMPT_START_SET_SQL}`,
+    )
+      .bind(datasetId, picked.id)
+      .run();
+  } catch (err) {
+    console.error(
+      `[auto-import] could not stamp the attempt of ${datasetId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   console.log(
     `[auto-import] dispatched ${picked.id} -> ${datasetId} at ${picked.latestTag ?? "the latest tag"} (attempt ${priorAttempts + 1}, ${candidates.length} candidates)`,
   );
