@@ -731,25 +731,47 @@ describe("rules, field by field", () => {
     expect(run(header({ subjects: [{}] }))).toEqual([]);
   });
 
-  test("MNE-Python's anonymize marks silence the birthday, each mark on its own; nothing else does", () => {
+  test("MNE-Python's anonymize marks silence the birthday only both together; one alone does not", () => {
     const birthday = 2446961; // 1987-06-14
     const fires = ["fif-birthday/identifier/fif.subject.birthday"];
+    const marks = { experimenter: "mne_anonymize", description: MNE_ANONYMIZED_DESCRIPTION };
     expect(run(header({ subjects: [{ birthday }] }))).toEqual(fires);
-    expect(run(header({ experimenter: "mne_anonymize", subjects: [{ birthday }] }))).toEqual([]);
+    expect(run(header({ ...marks, subjects: [{ birthday }] }))).toEqual([]);
+    // Each mark alone, and a name alone, is not the anonymizer's work.
+    expect(run(header({ experimenter: "mne_anonymize", subjects: [{ birthday }] }))).toEqual(fires);
     expect(
       run(header({ description: MNE_ANONYMIZED_DESCRIPTION, subjects: [{ birthday }] })),
-    ).toEqual([]);
+    ).toEqual(fires);
     for (const key of ["firstName", "middleName", "lastName"] as const) {
-      expect(run(header({ subjects: [{ birthday, [key]: "mne_anonymize" }] })), key).toEqual([]);
+      expect(run(header({ subjects: [{ birthday, [key]: "mne_anonymize" }] })), key).toEqual(fires);
     }
-    // Twins that are not the marks: another experimenter, his_id 0, a project name alone.
-    expect(run(header({ experimenter: "mne_anonymized", subjects: [{ birthday }] }))).toEqual(
-      fires,
-    );
+    // Twins: another experimenter beside the description, his_id 0, a project name.
+    expect(
+      run(
+        header({
+          experimenter: "mne_anonymized",
+          description: MNE_ANONYMIZED_DESCRIPTION,
+          subjects: [{ birthday }],
+        }),
+      ),
+    ).toEqual(fires);
     expect(run(header({ subjects: [{ birthday, hisId: "0" }] }))).toEqual(fires);
     expect(run(header({ projName: "mne_anonymize", subjects: [{ birthday }] }))).toEqual(fires);
-    expect(hasMneAnonymizeMarks(header({ experimenter: "mne_anonymize" }))).toBe(true);
+    expect(hasMneAnonymizeMarks(header({ experimenter: "mne_anonymize" }))).toBe(false);
+    expect(hasMneAnonymizeMarks(header(marks))).toBe(true);
   });
+
+  test("the marks count only from the measurement info inside the measurement block", async () => {
+    const marks = [name(212, "mne_anonymize"), name(206, MNE_ANONYMIZED_DESCRIPTION)];
+    const bday = subjectBlock(tag(404, T.JULIAN, int32(2446961)));
+    const inside = await scanBuilt(fifFile(...meas(...marks, ...bday)));
+    expect(inside.findings.filter((f) => f.kind === "fif-birthday")).toEqual([]);
+    // The same marks in a measurement info outside any measurement block are not read.
+    const outside = await scanBuilt(fifFile(start(101), ...marks, end(101), ...meas(...bday)));
+    expect(kinds(outside.findings)).toContain("fif-birthday/identifier/fif.subject.birthday");
+  });
+
+
 
   test("measurement dates: day-precise fires as a date kind; 1 January and no-date do not", () => {
     const june = Date.UTC(2023, 5, 7) / 1000;

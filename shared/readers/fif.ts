@@ -672,8 +672,11 @@ async function walkTags(
         break;
       }
       default:
-        if (top === FIFFB.MEAS_INFO) await measInfoTag(tag, header, ints, text);
-        else if (top === FIFFB.SUBJECT && subject !== null) {
+        // The measurement info's own tags are read from the one inside the measurement block,
+        // as MNE-Python reads them: a copy elsewhere neither sets them nor carries the marks.
+        if (top === FIFFB.MEAS_INFO) {
+          if (stack[stack.length - 2] === FIFFB.MEAS) await measInfoTag(tag, header, ints, text);
+        } else if (top === FIFFB.SUBJECT && subject !== null) {
           await subjectTag(tag, subject, ints, text, () => dataAt(pos as number, tag.size));
         } else if (FIFF_DATA_KINDS.has(tag.kind) && !stack.includes(FIFFB.MEAS_INFO)) {
           // Recorded data outside the measurement info (not an HPI epoch inside it) before the
@@ -804,25 +807,20 @@ export const MNE_ANONYMIZED_DESCRIPTION =
 
 /**
  * Whether a file carries MNE-Python's anonymize marks (owner's ruling of 2026-12-03: a birthday in
- * such a file does not fire). `anonymize_info` (MNE-Python 1.13.2, `mne/_fiff/meas_info.py`)
- * always sets the experimenter to `mne_anonymize` and the description to
- * {@link MNE_ANONYMIZED_DESCRIPTION}; it sets every first, middle and last name the file has to
- * `mne_anonymize`, `his_id` to `0`, the project name to `mne_anonymize` and the project id to 0,
- * zeroes the machine id of the file id and the measurement id, and shifts the measurement date
- * (to 2000-01-01 unless a `daysback` is given) and the birthday by the same amount, which keeps
- * the age at acquisition and hides the real dates. A file carries the marks when its experimenter
- * or one of its subject names is exactly `mne_anonymize`, or its description is exactly
- * {@link MNE_ANONYMIZED_DESCRIPTION}: the marks `anonymize` writes as text. The zeroed machine id,
- * `his_id` `0` and the shifted dates are not marks on their own, since other writers leave the
- * same values.
+ * such a file does not fire). Since MNE-Python commit e07cc5059 (2019-10-06), the change that
+ * began shifting the birthday rather than deleting the subject block, `anonymize_info`
+ * (`mne/_fiff/meas_info.py`, 1.13.2) always writes BOTH marks: the experimenter `mne_anonymize`
+ * and the description {@link MNE_ANONYMIZED_DESCRIPTION}. A file carries the marks only when its
+ * measurement info, the one inside the measurement block (where the walk reads both), holds both.
+ * One alone is not the anonymizer's work, and neither are the other values it writes (names
+ * `mne_anonymize`, `his_id` `0`, a project name, zeroed machine ids, shifted dates), which a
+ * person or another writer can leave too.
  */
-export function hasMneAnonymizeMarks(header: FifHeader): boolean {
+export function hasMneAnonymizeMarks(
+  header: Pick<FifHeader, "experimenter" | "description">,
+): boolean {
   return (
-    header.experimenter === MNE_ANONYMIZED ||
-    header.description === MNE_ANONYMIZED_DESCRIPTION ||
-    header.subjects.some((s) =>
-      [s.firstName, s.middleName, s.lastName].some((v) => v === MNE_ANONYMIZED),
-    )
+    header.experimenter === MNE_ANONYMIZED && header.description === MNE_ANONYMIZED_DESCRIPTION
   );
 }
 
@@ -943,11 +941,15 @@ export const EARLIEST_BIRTHDAY = "1850-01-01";
 
 /**
  * How a birthday tag reads: `none` when it is no birthday (a Julian day before
- * {@link EARLIEST_BIRTHDAY} or outside the calendar's range), `year` on 1 January (year-only),
+ * {@link EARLIEST_BIRTHDAY}, after `latest` (the measurement date, else today), or outside the
+ * calendar's range), `year` on 1 January (year-only),
  * `day` for a finer date, and `day` too for a tag that is not a Julian day (`null`): a birthday
  * the rule cannot place in a year is reported as one that is finer.
  */
-export function readBirthday(julian: number | null): "none" | "year" | "day" {
+export function readBirthday(
+  julian: number | null,
+  latest: string = new Date().toISOString().slice(0, 10),
+): "none" | "year" | "day" {
   if (julian === null) return "day";
   const iso = julianToIso(julian);
   if (iso === null || iso.startsWith("-") || iso < EARLIEST_BIRTHDAY) return "none";
@@ -988,6 +990,8 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
   if (header.gzip?.comment) out.push(...freeText(header.gzip.comment, "gzip.fcomment", cut));
 
   const anonymized = hasMneAnonymizeMarks(header);
+  const measured = header.measDate && stampToIso(header.measDate[0], header.measDate[1]);
+  const latest = measured ?? new Date().toISOString().slice(0, 10);
   for (const s of header.subjects) {
     for (const key of ["firstName", "middleName", "lastName"] as const) {
       const field = SUBJECT_FIELD[key] as string;
@@ -1016,7 +1020,7 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
     }
     // A birthday in a file MNE-Python anonymized was shifted with the measurement date: the
     // owner's ruling of 2026-12-03 is that it does not fire ({@link hasMneAnonymizeMarks}).
-    if (s.birthday !== undefined && !anonymized && readBirthday(s.birthday) === "day") {
+    if (s.birthday !== undefined && !anonymized && readBirthday(s.birthday, latest) === "day") {
       const iso = s.birthday === null ? null : julianToIso(s.birthday);
       add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
     }
