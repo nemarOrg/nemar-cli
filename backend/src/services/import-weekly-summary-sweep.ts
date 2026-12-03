@@ -71,6 +71,7 @@ import {
 } from "./import-weekly-summary.js";
 import { readLedger } from "./neurobagel-plan.js";
 import { VERIFY_ACTIONS, parseHeartbeat } from "./neurobagel-verify.js";
+import { computePublishMetrics } from "./publish-metrics.js";
 import { gatherRfcFacts } from "./rfc-weekly.js";
 import { gatherRepullFacts } from "./upstream-repull-weekly.js";
 import { runUpstreamFleetSummary } from "./upstream-status.js";
@@ -339,6 +340,7 @@ export async function runWeeklyImportSummary(
     upstream: null,
     repulls: null,
     rfcs: null,
+    publishMetrics: null,
     errors: [],
   };
 
@@ -387,6 +389,7 @@ export async function runWeeklyImportSummary(
   await gatherUpstream(env, facts);
   await gatherRepulls(env, facts, now);
   await gatherRfcs(env, facts, now, deps);
+  await gatherPublishMetrics(env, facts, now);
 
   // Rendered before posting, and returned whether or not the post happens: a dry
   // run's whole value is seeing this.
@@ -505,6 +508,24 @@ async function gatherRfcs(
   } catch (err) {
     facts.rfcs = null;
     facts.errors.push({ stage: "rfcs", error: errText(err) });
+  }
+}
+
+/**
+ * Time to publish and availability (epic #2713, #2717), from the one service the admin route and
+ * the public stats route read. D1 only: the weekly run never asks OpenNeuro for it. A failure leaves
+ * `publishMetrics` null (unknown, never zero) and lists a failed part.
+ */
+async function gatherPublishMetrics(
+  env: Bindings,
+  facts: WeeklySummaryFacts,
+  now: Date,
+): Promise<void> {
+  try {
+    facts.publishMetrics = await computePublishMetrics(env.DB, { now });
+  } catch (err) {
+    facts.publishMetrics = null;
+    facts.errors.push({ stage: "publish-metrics", error: errText(err) });
   }
 }
 

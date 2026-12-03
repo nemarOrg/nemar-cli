@@ -49,6 +49,8 @@ import {
   type UpstreamState,
 } from "../../../shared/upstream-staleness.js";
 
+import { MISS_CAUSES, type PublishMetrics } from "./publish-metrics.js";
+
 export type { NeurobagelWeekly };
 
 /**
@@ -261,6 +263,14 @@ export interface WeeklySummaryFacts {
    */
   rfcs: RfcWeekFacts | null;
 
+  /**
+   * Time to publish and availability of the OpenNeuro mirrors (epic #2713, #2717), from
+   * `services/publish-metrics.ts`. The section prints counts and causes only, no dataset named: the
+   * report is filed on a public-facing repository. `null` when it could not be computed: unknown,
+   * not zero, and a failed part is listed.
+   */
+  publishMetrics: PublishMetrics | null;
+
   /** Anything that went wrong producing this report. Listed, never swallowed. */
   errors: { stage: string; error: string }[];
 }
@@ -341,6 +351,10 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
     "",
     `Datasets outstanding (nothing is working on them): ${count(f.outstanding)}`,
     "",
+    "## Time to publish",
+    "",
+    ...publishSection(f.publishMetrics),
+    "",
     "## Upstream freshness",
     "",
     ...upstreamSection(f.upstream),
@@ -419,6 +433,61 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
     "",
     "Posted weekly by the import summary job whether or not anything is wrong (nemarOrg/nemar-cli#1312), because a report that only appears when something breaks cannot tell a healthy week from a broken reporter. Last week's summary is closed automatically when this one is filed; its content stays readable.",
   ].join("\n");
+}
+
+/** Hours as the section prints them, or unknown. */
+function hoursText(h: number | null): string {
+  return h === null ? "unknown" : `${h} h`;
+}
+
+/**
+ * The time-to-publish section: the first imports of the last 30 days in buckets, the median and the
+ * 90th percentile, the open misses of the 24-hour target by cause, and availability. Counts and
+ * fixed words only, no dataset named (the report is filed on a public-facing repository); the names
+ * are one command away. `null` is unknown, never zero.
+ */
+function publishSection(m: PublishMetrics | null): string[] {
+  if (m === null) {
+    return [
+      "Time to publish could not be computed for this report. This is **unknown**, not zero.",
+    ];
+  }
+  const b = m.first_imports.buckets;
+  const a = m.availability;
+  const open = m.open;
+  const lines = [
+    `First imports published over the past ${m.window_days}-day window, timed from the OpenNeuro snapshot (or from when NEMAR first saw it, if later). The target is ${m.target_hours} hours.${m.measured_since === null ? " **No discovery scan has recorded a snapshot time yet**, so every first import is backlog." : ""}`,
+    "",
+    "| | |",
+    "|---|---|",
+    `| Under 6 hours | ${count(b.under_6h)} |`,
+    `| 6 to 24 hours | ${count(b["6h_to_24h"])} |`,
+    `| **Over 24 hours** | **${count(b.over_24h)}** |`,
+    `| Time unknown | ${count(b.unknown)} |`,
+    `| Median | ${hoursText(m.first_imports.median_hours)} |`,
+    `| 90th percentile | ${hoursText(m.first_imports.p90_hours)} |`,
+    `| Backlog (snapshot older than the measurement), not timed | ${count(m.first_imports.backlog_published)} |`,
+    `| Re-pulled versions, not timed | ${count(m.repull_versions)} |`,
+    "",
+  ];
+  if (open === null) {
+    lines.push("Open misses could not be read: **unknown**, not zero.");
+  } else {
+    lines.push(
+      `Not public ${m.target_hours} hours after the snapshot: **${count(open.misses.length)}** (of which ${count(open.misses.filter((x) => x.backlog).length)} backlog). Not public yet, inside the ${m.target_hours} hours: ${count(open.within_target)}. Not public, start unknown: ${count(open.unknown_start)}.`,
+      "",
+      "| cause | open misses |",
+      "|---|---|",
+      ...MISS_CAUSES.map((c) => `| \`${c}\` | ${count(open.misses_by_cause[c])} |`),
+    );
+  }
+  lines.push(
+    "",
+    `Availability over ${count(a.mirrors)} mirrors: complete ${count(a.complete)}, under 90 percent of bytes ${count(a.under_90_pct)}, 90 percent or more but incomplete ${count(a.incomplete_90_pct_or_more)}, unknown ${count(a.unknown)}. The figures are ${hoursText(a.generated_at_age_hours.median)} old at the median and ${hoursText(a.generated_at_age_hours.oldest)} at the oldest.`,
+    "",
+    "Names and causes: `nemar admin import metrics`.",
+  );
+  return lines;
 }
 
 /** The plain label of each upstream state, in the order the section lists them. */

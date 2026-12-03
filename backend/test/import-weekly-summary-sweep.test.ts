@@ -569,9 +569,16 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.facts?.parked).toBeNull();
     // ...and the sections that could be read are intact.
     expect(r.facts?.importedThisWeek).toBe(1);
-    // ...and the upstream pass, which joins import_jobs, is unknown too, listed under its own stage.
-    expect(r.facts?.errors?.map((e) => e.stage).sort()).toEqual(["failures", "parked", "upstream"]);
+    // ...and the upstream pass and the publish metrics, which both read import_jobs, are unknown
+    // too, each listed under its own stage.
+    expect(r.facts?.errors?.map((e) => e.stage).sort()).toEqual([
+      "failures",
+      "parked",
+      "publish-metrics",
+      "upstream",
+    ]);
     expect(r.facts?.upstream).toBeNull();
+    expect(r.facts?.publishMetrics).toBeNull();
   });
 
   test("an unknown anywhere marks the week as needing attention", async () => {
