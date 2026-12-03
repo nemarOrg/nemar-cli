@@ -6,8 +6,9 @@
  * through the REAL Worker entry point with an access token the real flow minted. No mocks.
  *
  * What is pinned, each with a test of its own:
- *  - who may read: every new or changed read refuses no key, a member and an OIDC access token (even one
- *    minted for an administrator) exactly as the existing listing refuses them;
+ *  - who may read: every new or changed read refuses no key, a member, an OIDC access token (even one
+ *    minted for an administrator), and an administrator's docs or private session, exactly as the
+ *    existing listing refuses them;
  *  - the count is the number of rows the listing pages through, for every state and for all of them;
  *  - `order=requested` answers the oldest open request first, ties by id, across pages with nothing lost
  *    or repeated; a wrong combination or a cursor this Worker did not make is a 400 that never echoes it;
@@ -18,10 +19,13 @@
  *  - the single read answers in the listing's shape, and a malformed id, the system account, no such
  *    account, a deleted one and one at `none` are the same 404;
  *  - a full page of 200 binds at most D1's 100 parameters in any statement.
+ *  - the newest decision is read through `idx_audit_resource` (migration 0174), never a scan of the audit
+ *    log, and the request order picks its page before it reads any decision.
  *
  * MUTATIONS, each run alone: order the request page by id; drop `LISTED_WHERE` from the count; make
  * `lastDecision` ignore the reason; order the decision subquery ascending; drop `inGoodStanding` from the
- * view (always true); read the single account without the listed filter.
+ * view (always true); read the single account without the listed filter; leave migration 0174 out;
+ * read the request order flat instead of through its derived table.
  */
 
 import type { Database } from "bun:sqlite";
@@ -33,7 +37,13 @@ import {
 } from "../../shared/contract/compute-access";
 import { COMPUTE_TERMS_VERSION } from "../../shared/contract/compute-terms";
 import { SYSTEM_USER_ID } from "../src/lib/constants";
+import {
+  ACCESS_LISTED_BY_ID_SQL,
+  ACCESS_LIST_BY_REQUEST_SQL,
+  ACCESS_LIST_SQL,
+} from "../src/routes/admin/compute-access";
 import { MAX_BOUND_PARAMS } from "../src/services/dataset-filters";
+import { hashCookieId } from "../src/services/web-session";
 import type { Bindings } from "../src/types/bindings";
 import {
   COMPUTE_KEYS,
@@ -352,6 +362,12 @@ describe("the account's standing and newest decision on every row (#2086)", () =
       reason: RECORDED_REASON,
     });
     expect(rowOf(list, untouched)?.last_decision).toBeNull();
+    computeAccessListResponseSchema.parse(list.body);
+    expect(() =>
+      computeAccessListResponseSchema.parse({
+        accounts: [{ ...row, last_decision: { ...row?.last_decision, decision: "approve" } }],
+      }),
+    ).toThrow();
     expect((await get("admin", `/by-id/${decided}`)).body.account.last_decision).toEqual(
       row?.last_decision,
     );
@@ -476,6 +492,40 @@ describe("a full page stays within D1's bound-parameter limit", () => {
   });
 });
 
+describe("the newest decision is read through an index, for the page's rows only", () => {
+  // Migration 0174. Without `idx_audit_resource` the planner, given real statistics, scans the whole audit
+  // log once per row (measured on a scratch database in #2663: about a second for a 200-row page).
+  const plan = (sql: string, binds: unknown[]): string[] =>
+    (
+      db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(binds as never[])) as Array<{ detail: string }>
+    ).map((r) => r.detail);
+
+  test("every account read searches the audit log by resource, never scans it", () => {
+    for (const [name, sql, binds] of [
+      ["request order", ACCESS_LIST_BY_REQUEST_SQL, ["requested", "", 0, 201]],
+      ["id order", ACCESS_LIST_SQL, [null, 0, 201]],
+      ["single read", ACCESS_LISTED_BY_ID_SQL, [null, 5]],
+    ] as const) {
+      const steps = plan(sql, [...binds]);
+      expect([name, steps.some((d) => d.includes("USING INDEX idx_audit_resource"))]).toEqual([
+        name,
+        true,
+      ]);
+      expect([name, steps.some((d) => /^SCAN a\b/.test(d))]).toEqual([name, false]);
+    }
+  });
+
+  test("the request order picks its page before it reads any decision", () => {
+    const steps = plan(ACCESS_LIST_BY_REQUEST_SQL, ["requested", "", 0, 201]);
+    const page = steps.findIndex((d) => d.startsWith("CO-ROUTINE"));
+    const decision = steps.findIndex((d) => d.startsWith("CORRELATED SCALAR SUBQUERY"));
+    expect(page).toBe(0);
+    expect(decision).toBeGreaterThan(page);
+    // The subquery belongs to the outer read of the page, not to the scan that picks it.
+    expect(steps.slice(page, decision).some((d) => d === "SCAN users")).toBe(true);
+  });
+});
+
 describe("an OpenID Connect access token reads nothing here", () => {
   let h: OidcHarness;
   let token: string;
@@ -510,5 +560,53 @@ describe("an OpenID Connect access token reads nothing here", () => {
       key: ADMIN_KEY,
     });
     expect(ok.status).toBe(200);
+  });
+
+  test("a docs session and a private session are refused as the listing refuses them", async () => {
+    // The administrator's app session, then a docs session minted from it by the real grant and exchange.
+    const app = await sessionCookie(h, h.ids.admin);
+    const granted = await h.call("POST", "/auth/docs/grant", {
+      headers: { Cookie: app, Origin: "https://app.nemar.org" },
+    });
+    expect(granted.status).toBe(200);
+    const exchanged = await h.call("POST", "/auth/docs/exchange", {
+      body: { code: (granted.json as { code: string }).code },
+    });
+    expect(exchanged.status).toBe(200);
+    const docs = (exchanged.json as { session: string }).session;
+    // A private session: a live session row of scope `private` (its mint is an RPC method, so the row is
+    // seeded as that mint writes it, from a session issued by the real service).
+    const priv = await sessionCookie(h, h.ids.admin);
+    const privRaw = priv.slice(priv.indexOf("=") + 1);
+    const changed = h.db
+      .query("UPDATE web_sessions SET scope = 'private' WHERE cookie_id_hash = ?")
+      .run(await hashCookieId(privRaw));
+    expect(changed.changes).toBe(1);
+
+    // The app session itself reads, so a refusal below is the session's scope and nothing else.
+    const control = await h.call("GET", `/admin/compute/access/by-id/${target}`, {
+      headers: { Cookie: app },
+    });
+    expect(control.status).toBe(200);
+
+    for (const [kind, cookie] of [
+      ["docs", `__Host-nemar_session=${docs}`],
+      ["private", priv],
+    ] as const) {
+      const listing = await h.call("GET", "/admin/compute/access", { headers: { Cookie: cookie } });
+      expect([kind, listing.status]).toEqual([kind, 401]);
+      for (const path of newReads(target)) {
+        const res = await h.call("GET", `/admin/compute/access${path}`, {
+          headers: { Cookie: cookie },
+        });
+        expect([kind, path, res.status, res.json]).toEqual([
+          kind,
+          path,
+          listing.status,
+          listing.json,
+        ]);
+        expect(res.text).not.toContain("oidcmember");
+      }
+    }
   });
 });

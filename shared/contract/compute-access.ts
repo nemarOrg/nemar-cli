@@ -21,7 +21,7 @@
  */
 
 import { z } from "zod";
-import type { ComputeAccessDecision } from "../compute-access-state.js";
+import { COMPUTE_ACCESS_DECISIONS, type ComputeAccessDecision } from "../compute-access-state.js";
 // --- The person's request ----------------------------------------------------------------------
 
 /** The bounds of the purpose text, in characters (code points). The migration's CHECK says the same. */
@@ -275,7 +275,7 @@ export const COMPUTE_ACCESS_ADMIN_ERROR_STATUS = {
  */
 export const computeAccessLastDecisionSchema = z
   .object({
-    decision: z.string(),
+    decision: z.enum(COMPUTE_ACCESS_DECISIONS),
     at: z.string(),
     by: z.number().int().nullable(),
     reason: z.string().nullable(),

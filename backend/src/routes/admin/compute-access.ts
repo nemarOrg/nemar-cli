@@ -156,7 +156,9 @@ const DECISION_OF_ACTION: ReadonlyMap<string, ComputeAccessDecision> = new Map(
  * of `DECISION_AUDIT_ACTION`, inlined; the row is the one `decisionAuditStatement` writes (`resource_type`
  * `user`, `resource_id` the account id as text, `user_id` the administrator, `details` JSON with the
  * reason). `json_valid` first, so one malformed `details` reads as no reason instead of failing the page.
- * Newest is the highest row id: the timestamp has whole seconds and two decisions can share one.
+ * Newest is the highest row id: the timestamp has whole seconds and two decisions can share one. The
+ * search is `idx_audit_resource` (migration 0174, `resource_type, resource_id, id`); without it the
+ * planner scans the whole audit log once per row.
  */
 const LAST_DECISION_SQL = `(SELECT json_object('action', a.action, 'at', a.timestamp, 'by', a.user_id,
       'reason', CASE WHEN json_valid(a.details) THEN json_extract(a.details, '$.reason') END)
@@ -334,11 +336,19 @@ export const ACCESS_LIST_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM users
  * pair. `?1` the state (always `requested`; the query refuses this order for any other), `?2` and `?3` the
  * cursor's request time and id (`''` and 0 for the first page, which every key follows), `?4` one more
  * than the page.
+ *
+ * THE PAGE IS PICKED FIRST, in a derived table, and only its rows are read in full: this order needs a
+ * sort, and a flat query would run the newest-decision subquery for every open request before sorting
+ * them. The derived table is named `users` so {@link ACCOUNT_COLUMNS} (whose subquery says `users.id`)
+ * reads it unchanged; the outer ORDER BY restates the order, which a derived table does not promise.
  */
-export const ACCESS_LIST_BY_REQUEST_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM users
-  WHERE ${LISTED_WHERE}
-    AND (COALESCE(compute_access_requested_at, ''), id) > (?2, ?3)
-  ORDER BY COALESCE(compute_access_requested_at, ''), id LIMIT ?4`;
+export const ACCESS_LIST_BY_REQUEST_SQL = `SELECT ${ACCOUNT_COLUMNS} FROM (
+    SELECT * FROM users
+     WHERE ${LISTED_WHERE}
+       AND (COALESCE(compute_access_requested_at, ''), id) > (?2, ?3)
+     ORDER BY COALESCE(compute_access_requested_at, ''), id LIMIT ?4
+  ) AS users
+  ORDER BY COALESCE(compute_access_requested_at, ''), id`;
 
 /** How many accounts the listing pages through: `?1` as {@link LISTED_WHERE}. */
 export const ACCESS_COUNT_SQL = `SELECT COUNT(*) AS n FROM users WHERE ${LISTED_WHERE}`;
