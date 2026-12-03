@@ -22,6 +22,7 @@ import {
   keepByModality,
   parseDatasetsPage,
 } from "../src/services/openneuro-discovery";
+import { computePublishMetrics } from "../src/services/publish-metrics";
 import { freshDb, realD1 } from "./helpers/d1";
 
 describe("keepByModality", () => {
@@ -478,6 +479,80 @@ describe("discovery records snapshot times", () => {
     });
     expect(again).toHaveLength(found.length);
     expect(scans()).toHaveLength(1);
+  });
+
+  test("only an exact scan records a scan row; an inexact one leaves the clock at created", async () => {
+    const db = freshDb();
+    const DAY = 86_400_000;
+    const T0 = Math.floor(Date.now() / 1000) * 1000;
+    const at = (ago: number) => new Date(T0 - ago);
+    const node = (id: string, created: string) => ({
+      node: { id, latestSnapshot: { tag: "1.0.0", created, summary: { modalities: ["eeg"] } } },
+    });
+    const page = (edges: unknown[], count: number, errors?: unknown[]) => async () =>
+      new Response(
+        JSON.stringify({
+          ...(errors ? { errors } : {}),
+          data: { datasets: { pageInfo: { count, hasNextPage: false, endCursor: null }, edges } },
+        }),
+      );
+    const others = Array.from({ length: 19 }, (_, i) =>
+      node(`ds9000${String(i).padStart(2, "0")}`, at(30 * DAY).toISOString()),
+    );
+    const scans = () =>
+      (
+        db.query("SELECT scanned_at FROM openneuro_discovery_scans ORDER BY scanned_at").all() as {
+          scanned_at: string;
+        }[]
+      ).map((r) => r.scanned_at);
+
+    // Ten days ago, an exact scan: the start of the measurement.
+    await discoverOpenNeuroDatasets({
+      fetchImpl: page(others, 19),
+      db: realD1(db),
+      now: at(10 * DAY),
+    });
+    // Six days ago, a scan that saw 19 of 20 (95 percent, inside the truncation guard) and did not
+    // return ds000301, created seven days ago: its snapshot rows are written, no scan row.
+    await discoverOpenNeuroDatasets({
+      fetchImpl: page(others, 20),
+      db: realD1(db),
+      now: at(6 * DAY),
+    });
+    // Five and a half days ago, an exact count but a page with a per-dataset field error: no scan row.
+    await discoverOpenNeuroDatasets({
+      fetchImpl: page(others, 19, [{ message: "Not Found", path: ["datasets", "edges", 0] }]),
+      db: realD1(db),
+      now: at(5.5 * DAY),
+    });
+    // Five days ago, an exact scan that returns it.
+    const withIt = [...others, node("ds000301", at(7 * DAY).toISOString())];
+    await discoverOpenNeuroDatasets({
+      fetchImpl: page(withIt, 20),
+      db: realD1(db),
+      now: at(5 * DAY),
+    });
+    expect(scans()).toEqual([at(10 * DAY).toISOString(), at(5 * DAY).toISOString()]);
+    expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 20 });
+
+    // Published an hour after the scan that saw it. No recorded scan lies between its creation and
+    // that scan, so its clock starts at created: 49 hours, not one.
+    db.run(
+      "INSERT INTO datasets (dataset_id, name, owner_user_id, source, source_id, visibility) VALUES ('on000301', 'x', 1, 'openneuro', 'ds000301', 'public')",
+    );
+    db.run(
+      "INSERT INTO dataset_versions (dataset_id, version, doi, source_version, source_version_basis) VALUES ('on000301', '1.0.0', 'd', '1.0.0', 'doi')",
+    );
+    db.prepare(
+      "INSERT INTO publication_requests (dataset_id, status, requested_by, approved_at) VALUES ('on000301', 'published', 1, ?)",
+    ).run(
+      at(5 * DAY - 3_600_000)
+        .toISOString()
+        .slice(0, 19)
+        .replace("T", " "),
+    );
+    const m = await computePublishMetrics(realD1(db));
+    expect(m.first_imports.median_hours).toBe(49);
   });
 
   test("a later scan keeps first_seen_at and fills a created that was missing", async () => {

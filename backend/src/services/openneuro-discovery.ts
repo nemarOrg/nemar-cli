@@ -169,6 +169,8 @@ export async function discoverOpenNeuroDatasets(opts?: {
   // we sum the edges we actually see and cross-check at the end (see MIN_COVERAGE).
   let expectedTotal: number | null = null;
   let scannedTotal = 0;
+  // Any page that answered with per-dataset field errors: the scan may have missed a dataset.
+  let partialErrors = false;
 
   let page = 0;
   for (; page < maxPages; page++) {
@@ -206,6 +208,7 @@ export async function discoverOpenNeuroDatasets(opts?: {
       );
     }
     if (errors) {
+      partialErrors = true;
       const msg = errors
         .map((e) => (isRecord(e) && typeof e.message === "string" ? e.message : "unknown"))
         .join("; ");
@@ -250,7 +253,10 @@ export async function discoverOpenNeuroDatasets(opts?: {
     // row, so the metrics see a gap with no recorded scan and start such a snapshot's clock at its
     // `created`, not at the late `first_seen_at` a later scan writes.
     try {
-      await recordSnapshotTimes(opts.db, out, (opts.now ?? new Date()).toISOString());
+      // Only an EXACT scan may say what was not in scope: every dataset OpenNeuro counted was
+      // seen, and no page lost a dataset's fields to an error.
+      const exact = expectedTotal !== null && scannedTotal === expectedTotal && !partialErrors;
+      await recordSnapshotTimes(opts.db, out, (opts.now ?? new Date()).toISOString(), { exact });
     } catch (err) {
       console.error("[openneuro-discovery] recording snapshot times failed:", err);
     }
@@ -284,14 +290,18 @@ export const RECORD_DISCOVERY_SCAN_SQL =
   "INSERT INTO openneuro_discovery_scans (scanned_at, in_scope) VALUES (?, ?) ON CONFLICT (scanned_at) DO NOTHING";
 
 /**
- * Write the snapshot rows, then the scan's row (`openneuro_discovery_scans`). The scan row comes
- * last, so it exists only for a scan whose every snapshot row was written: a scan row is proof
- * that a dataset absent from the snapshot rows at that instant was not in scope then.
+ * Write the snapshot rows, then, for an `exact` scan only, the scan's row
+ * (`openneuro_discovery_scans`). The scan row is proof that a dataset absent from the snapshot rows
+ * at that instant was not in scope then, so it is written only when that is true: the scan saw
+ * exactly as many datasets as OpenNeuro counted, no page carried a per-dataset field error, and
+ * every snapshot row was written (the scan row comes last). A scan within the truncation guard's
+ * tolerance but short of exact records its snapshot rows and no scan row.
  */
 export async function recordSnapshotTimes(
   db: D1Database,
   datasets: readonly DiscoveredDataset[],
   firstSeenAt: string,
+  opts: { exact: boolean } = { exact: false },
 ): Promise<number> {
   const rows = datasets
     .filter((d) => d.latestTag !== null)
@@ -302,7 +312,9 @@ export async function recordSnapshotTimes(
       .bind(JSON.stringify(rows.slice(at, at + SNAPSHOT_TIMES_CHUNK)), firstSeenAt)
       .run();
   }
-  await db.prepare(RECORD_DISCOVERY_SCAN_SQL).bind(firstSeenAt, datasets.length).run();
+  if (opts.exact) {
+    await db.prepare(RECORD_DISCOVERY_SCAN_SQL).bind(firstSeenAt, datasets.length).run();
+  }
   return rows.length;
 }
 
