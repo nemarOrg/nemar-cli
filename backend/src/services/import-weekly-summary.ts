@@ -353,7 +353,7 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
     "",
     "## Time to publish",
     "",
-    ...publishSection(f.publishMetrics),
+    ...publishMetricsSection(f.publishMetrics),
     "",
     "## Upstream freshness",
     "",
@@ -444,9 +444,10 @@ function hoursText(h: number | null): string {
  * The time-to-publish section: the first imports of the last 30 days in buckets, the median and the
  * 90th percentile, the open misses of the 24-hour target by cause, and availability. Counts and
  * fixed words only, no dataset named (the report is filed on a public-facing repository); the names
- * are one command away. `null` is unknown, never zero.
+ * are one command away. `null` is unknown, never zero. The coverage issue prints the same section
+ * (`import-coverage.ts`), so the two cannot describe the same figures differently.
  */
-function publishSection(m: PublishMetrics | null): string[] {
+export function publishMetricsSection(m: PublishMetrics | null): string[] {
   if (m === null) {
     return [
       "Time to publish could not be computed for this report. This is **unknown**, not zero.",

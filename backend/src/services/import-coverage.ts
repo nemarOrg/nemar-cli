@@ -49,6 +49,9 @@
  * repeating literals.
  */
 
+import { publishMetricsSection } from "./import-weekly-summary.js";
+import type { PublishMetrics } from "./publish-metrics.js";
+
 /**
  * Hours without a dispatch, WITH work outstanding, before that reads as stalled.
  *
@@ -364,6 +367,12 @@ export interface CoverageReportFacts {
   /** Of `discovered`, excluding the above: quarantined or rolled back. */
   terminal: number;
   backlog: ImportCoverageBacklog;
+  /**
+   * Time to publish and availability (epic #2713, #2717), from `services/publish-metrics.ts`,
+   * printed by the same section the weekly report prints. `null` when it could not be computed:
+   * the section says unknown, never zero.
+   */
+  publishMetrics: PublishMetrics | null;
 }
 
 /**
@@ -451,6 +460,10 @@ export function buildCoverageIssueBody(args: {
     ...(b.untracked.length > 0
       ? ["", "### Has a stale row nothing owns", "", idList(b.untracked)]
       : []),
+    "",
+    "## Time to publish",
+    "",
+    ...publishMetricsSection(f.publishMetrics),
     "",
     "## What to check",
     "",
