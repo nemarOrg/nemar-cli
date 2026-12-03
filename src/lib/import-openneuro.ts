@@ -136,12 +136,6 @@ interface ImportOptions {
    */
   persistStaging?: boolean;
   /**
-   * Ignored since ADR 0152: finalize no longer waits for the identifier screen, the server
-   * publishes the import when its verdict arrives. Kept so `--screen-wait-minutes` still parses.
-   */
-  screenWaitMs?: number;
-  screenPollMs?: number;
-  /**
    * The upstream snapshot tag to import (ADR 0111 decision 10). The auto-import passes the tag
    * discovery found; with none, prepare asks OpenNeuro for its latest at run time. Never the
    * mirror's default HEAD.
