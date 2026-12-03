@@ -28,9 +28,8 @@
  *
  * Each recipe's `terminalEntryExits` (#2065; ADR 0118, amendment of 2026-12-02) copies the "nothing to process"
  * exits of `recipes/nemar_process/cli.py`, which both recipes share: `EXIT_NO_RECORDINGS` and `EXIT_NO_COMPATIBLE`,
- * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure. `nemar-ica` adds its data gate's two
- * (`EXIT_ICA_NEEDS_CONCATENATION` and `EXIT_ICA_LINE_NOISE_NOT_REMOVED`, cli.py's `GATED_EXITS`), whose words
- * `NEMAR_ICA_GATED_EXITS` copies.
+ * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure. `nemar-ica` adds its data gate's
+ * (`EXIT_ICA_DATA_GATED`, cli.py's `GATED_EXITS`), whose word `NEMAR_ICA_GATED_EXITS` copies.
  *
  * The parsing helpers are pinned on literal text by the first cases below.
  */

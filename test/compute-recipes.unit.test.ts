@@ -954,25 +954,22 @@ describe("checkpoint maps (ADR 0134)", () => {
   });
 });
 
-describe("nemar-ica's data-gate exits are terminal (nemar-process#150, #2584)", () => {
+describe("nemar-ica's data-gate exit is terminal (nemar-process#150, #2584)", () => {
   const ica = findRecipe("nemar-ica");
   const floor = findRecipe("nemar-floor");
   if (ica === null || floor === null) throw new Error("the recipes are in the registry");
   const ended = (recipe: NonNullable<typeof ica>, exit: number) =>
     isNothingToProcess(recipe, "runtime_error", "entry_failed", exit);
 
-  test("17 needs concatenation and 18 had its line left in: both end nemar-ica's stamp, and 4 stays a failure", () => {
-    expect(NEMAR_ICA_GATED_EXITS).toEqual({
-      17: "ica_needs_concatenation",
-      18: "ica_line_noise_not_removed",
-    });
-    expect([...ica.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7, 17, 18]);
-    expect([3, 7, 17, 18].map((exit) => ended(ica, exit))).toEqual([true, true, true, true]);
-    expect(ended(ica, 4)).toBe(false);
+  test("17, the dataset the gate ruled out whole, ends nemar-ica's stamp, and 4 stays a failure", () => {
+    expect(NEMAR_ICA_GATED_EXITS).toEqual({ 17: "ica_data_gated" });
+    expect([...ica.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7, 17]);
+    expect([3, 7, 17].map((exit) => ended(ica, exit))).toEqual([true, true, true]);
+    expect([4, 18].map((exit) => ended(ica, exit))).toEqual([false, false]);
   });
 
-  test("the floor has no data gate: 17 and 18 are not terminal for it", () => {
+  test("the floor has no data gate: 17 is not terminal for it", () => {
     expect([...floor.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7]);
-    expect([17, 18].map((exit) => ended(floor, exit))).toEqual([false, false]);
+    expect(ended(floor, 17)).toBe(false);
   });
 });

@@ -208,18 +208,17 @@ export function isNothingToProcess(
 const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
 
 /**
- * nemar-ica's data-gate exits (nemar-process `recipes/nemar_process/cli.py`, `GATED_EXITS`; the owner's ruling of
- * 2026-12-02): no recording succeeded, and the gate ruled out every one the recipe could try. Running the dataset
- * again gives the same answer, so both are terminal (the stamp ends {@link NOTHING_TO_PROCESS_WORD}). The word says
- * which: `ica_needs_concatenation` (17, at least one recording has too few frames for its rank, K = frames / rank^2
- * under 20; for the concatenation agent of nemarOrg/nemar-process#145, which reads the job's
- * `desc-nemarica_datagate.json`) or `ica_line_noise_not_removed` (18, every gated recording had its line left in,
- * which concatenation does not fix). The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later
- * dispatch selects the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+ * nemar-ica's data-gate exit (nemar-process `recipes/nemar_process/cli.py`, `GATED_EXITS`; the owner's rulings of
+ * 2026-12-02): no recording succeeded, and the gate ruled out every one the recipe could try, each for too few
+ * frames for its rank (`insufficient_data`, K = frames / rank^2 under 20) or too low a rank (`rank_too_low`).
+ * Running the dataset again gives the same answer, so it is terminal (the stamp ends
+ * {@link NOTHING_TO_PROCESS_WORD}). Only `insufficient_data` recordings may be helped by concatenation
+ * (nemarOrg/nemar-process#145): the job's `desc-nemarica_datagate.json` says whether the dataset is a
+ * `concatenation_candidate`. The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later dispatch
+ * selects the `nothing_to_process` stamps whose job exited 17 and reads that document; nothing dispatches on it yet.
  */
 export const NEMAR_ICA_GATED_EXITS: Readonly<Record<number, string>> = Object.freeze({
-  17: "ica_needs_concatenation",
-  18: "ica_line_noise_not_removed",
+  17: "ica_data_gated",
 });
 
 /** nemar-ica's terminal exits: the shared "nothing to process" ones and its data gate's. */
