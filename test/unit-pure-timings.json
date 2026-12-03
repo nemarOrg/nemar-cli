@@ -1101,6 +1101,8 @@
     "test/standard-edits-participants.test.ts": 36,
     "test/standard-edits-readme.test.ts": 140,
     "test/terminal-safe-text.unit.test.ts": 2,
+    "test/test-import-check.unit.test.ts": 1294,
+    "test/test-typecheck-ratchet.unit.test.ts": 39,
     "test/tree-batched-commit.test.ts": 5058,
     "test/trigger-archive.test.ts": 9,
     "test/trigger-enrichment.test.ts": 9,
