@@ -128,6 +128,7 @@ import {
   startLifecycleFixture,
 } from "./helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   fundPipelines,
   seedEegDataset,
   seedPipelinesAccount,
@@ -880,7 +881,7 @@ describe("a runner job through the admin route", () => {
       state: "dispatched",
       job_id: job.id,
       recipe: "nemar-floor",
-      engine: "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
+      engine: FLOOR_TUPLE.engine,
       input: "zarr",
     });
     expect(fx.tapis.log).toEqual([]);
