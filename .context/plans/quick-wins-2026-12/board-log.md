@@ -35,6 +35,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T13:50-08:00 | Owner: the fork mirror uses a dedicated fine-grained MIRROR_PR_TOKEN in a fork-mirror environment, not the nemarAdmin GH_TOKEN | owner |  |
 | 2026-12-02T13:51-08:00 | Owner 2026-12-02: the manager may drive the fine-grained token setup; complete the Infisical migration (epic #885 phases 2-5) as part of this round | owner |  |
 | 2026-12-02T13:59-08:00 | Owner: Infisical finish plan approved; read-only steps (S0, S1, G0, H1) start next; Q-A: restore live callback values into prod/shared first; G4: the manager drives the browser to create the nemar-ci-mirror App, the owner generates and stores its private key | owner |  |
+| 2026-12-03T00:21-08:00 | Release B11 and B12 from outline to todo with their existing cards; H, D and B8 holds stay | owner | owner 'go for it' on the manager's suggestion, 2026-12-03 |
 
 ## Log
 
@@ -153,3 +154,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T20:22-08:00 | Merged #2686 (E11, 67408e1a); #2675 commented, open for E12. |
 | 2026-12-02T21:55-08:00 | Merged #2694 (E12, 4cc42829); closed #2675. |
 | 2026-12-02T21:56-08:00 | All runnable steps done; remaining steps are owner-held. Loop stopped 2026-12-02 22:00 pending owner: release dev->main (with full release review), held steps. |
+| 2026-12-03T00:21-08:00 | budget reset (daily): Agents today was 173 |
+| 2026-12-03T00:21-08:00 | v0.10.68 released; dev merges resumed; B11 then B12 released by owner |
+| 2026-12-03T00:22-08:00 | B11 dispatched (impl-B11, Opus medium) on origin/dev 0a9d9e11; B12 waits on B11 (runs alone) |

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T21:55-08:00 |
-| Next tick | 2026-12-02T22:25-08:00 |
+| Last tick | 2026-12-03T00:21-08:00 |
+| Next tick | 2026-12-03T00:51-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 173 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 1 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 17 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -76,8 +76,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B8 | Tests and CI for the shared archive builder (#1045) | - | worker-hard | - | - | owner | - | - |  | - | - | - |
 | B9 | Migration check replays against seeded dirty data (#1275) | - | worker | - | - | done | - | 2611 | r1 panel: 1 Important + 2 medium + 3 low + 1 minor fixed; no r2 | 2026-12-02 12:41 | 2h | merged 00e410f0 |
 | B10 | Branch base in .rules/git.md is dev (#1756) | - | worker | - | - | done | - | 2604 | r1 single: 1 low fixed (structural test); no r2 | 2026-12-02 12:41 | 1h | merged 6dedd1cf |
-| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | - | outline | B7 | - |  | - | 4h | - |
-| B12 | Type-check test files (#1444) | - | worker | - | - | outline | B11 | - |  | - | 1d | - |
+| B11 | Biome covers backend/src, shared, scripts/ci and tests in CI (#1890, #936) | - | worker | - | claude-worker | active | B7 | - |  | 2026-12-03 00:25 | 4h | - |
+| B12 | Type-check test files (#1444) | - | worker | - | - | todo | B11 | - |  | - | 1d | - |
 | C1 | Corrupted config.json names the file and the fix (#2143) | - | worker | - | - | done | - | 2601 | r1 panel: 1 Important + 1 low + 1 nit fixed; no r2 | 2026-12-02 12:16 | 2h | merged a18a3a2e; #2143 closed |
 | C2 | Show the first validation issue instead of [object Object] (#1840) | - | worker | - | - | done | - | 2603 | r1 panel: 1 Important + 2 low/minor + nit fixed; timings row added for tier routing; no r2 | 2026-12-02 12:41 | 2h | merged 3056325d |
 | C3 | Auth messages: expiry, logout, refresh after sign-in (#1299, #1300, #1322) | - | worker | - | - | done | C2 | 2628 | r1 single: clean (nits below filter) | 2026-12-02 12:25 | 2h | merged |
@@ -295,3 +295,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-F3 | advisor | - | Opus xhigh | F3 | 2026-12-02 19:45 | done |
 | impl-E12 | implementer | claude-worker | Opus xhigh | E12 | 2026-12-02 20:25 | done |
 | adv-E12 | advisor | - | Opus xhigh | E12 | 2026-12-02 21:00 | done |
+| impl-B11 | implementer | claude-worker | Opus medium | B11 | 2026-12-03 00:25 | running |
