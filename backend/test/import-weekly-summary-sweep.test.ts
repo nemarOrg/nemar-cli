@@ -557,6 +557,30 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.renderedBody).toContain("**unknown**, not zero");
   });
 
+  test("the time-to-publish section is computed from D1 at the run's clock", async () => {
+    const db = freshDb();
+    seedImported(db, "ds000201", { daysAgo: 3 });
+    db.query(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, source_version, source_version_basis)
+       VALUES ('on000201', '1.0.0', '10.82901/nemar.on000201.v1.0.0', '1.0.0', 'doi')`,
+    ).run();
+    const at = (hoursBeforeNow: number) => new Date(NOW.getTime() - hoursBeforeNow * 3_600_000);
+    db.query(
+      "INSERT INTO openneuro_snapshot_times (source_id, tag, created_at, first_seen_at) VALUES ('ds000201', '1.0.0', ?, ?)",
+    ).run(at(50).toISOString(), at(50).toISOString());
+    db.query(
+      "INSERT INTO publication_requests (dataset_id, status, requested_by, approved_at) VALUES ('on000201', 'published', 1, ?)",
+    ).run(at(47).toISOString().slice(0, 19).replace("T", " "));
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+
+    expect(r.facts?.publishMetrics?.first_imports.buckets.under_6h).toBe(1);
+    expect(r.facts?.publishMetrics?.first_imports.median_hours).toBe(3);
+    expect(r.renderedBody).toContain("| Under 6 hours | 1 |");
+    expect(r.renderedBody).toContain("| Median | 3 h |");
+    expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+  });
+
   test("a dropped table makes that section unknown, not zero", async () => {
     const db = freshDb();
     seedImported(db, "ds000001", { daysAgo: 1 });
