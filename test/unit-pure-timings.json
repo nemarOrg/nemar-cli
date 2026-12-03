@@ -367,6 +367,8 @@
     "backend/test/mcp-search-datasets-filters.test.ts": 742,
     "backend/test/mcp-search-datasets.unit.test.ts": 29,
     "backend/test/mcp-sharding.test.ts": 9,
+    "backend/test/mesh-descriptor-xml.test.ts": 116,
+    "backend/test/mesh-store-d1.test.ts": 13870,
     "backend/test/metadata-json-data-papers-route.test.ts": 254,
     "backend/test/metadata-json-pipeline-route.test.ts": 386,
     "backend/test/metadata-json-quality.test.ts": 415,
