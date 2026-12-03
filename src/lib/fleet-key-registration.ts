@@ -66,8 +66,10 @@ function annexBranchPushFailure(pushed: {
   warning?: string;
   error?: string;
 }): string | null {
-  if (!pushed.success) return pushed.error ?? "push failed";
-  return pushed.warning ?? null;
+  // Without its closing period: each caller ends the sentence itself (no "re-run.." in the
+  // message, #2675's refusal ends with one).
+  if (!pushed.success) return (pushed.error ?? "push failed").replace(/\.\s*$/, "");
+  return pushed.warning?.replace(/\.\s*$/, "") ?? null;
 }
 
 /**

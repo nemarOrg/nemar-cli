@@ -419,6 +419,33 @@ describe("repairDatasetKeyRegistration", () => {
     expect(outcome.pushed).toBe(true);
   }, 240_000);
 
+  test("a refused push reads as one sentence, without a doubled period (#2675)", async () => {
+    // An unverified special remote NEMAR expects nothing of, named only in git's config from the
+    // environment, so the push is refused by NEMAR's check on any git-annex version.
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "remote.ghost.annex-verified",
+      GIT_CONFIG_VALUE_0: "manual",
+    });
+    try {
+      const outcome = await repairDatasetKeyRegistration("on999999", directoryObjectSource(store), {
+        workRoot,
+        apply: true,
+        originUrl: origin,
+      });
+      expect(outcome.action).toBe("failed");
+      expect(outcome.error).toContain("special remote ghost (manual)");
+      expect(outcome.error).toContain("Then re-run. The registration is local only");
+      expect(outcome.error).not.toContain("..");
+    } finally {
+      for (const key of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) {
+        if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
+        else process.env[key] = saved[key];
+      }
+    }
+  }, 240_000);
+
   test("changes nothing without --apply", async () => {
     const outcome = await repairDatasetKeyRegistration("on999999", directoryObjectSource(store), {
       workRoot,

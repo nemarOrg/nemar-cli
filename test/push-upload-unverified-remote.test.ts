@@ -631,4 +631,38 @@ describe(`normalize, a pipeline clone, on git-annex ${VERSION}`, () => {
     expect(await sh(bare, ["git", "rev-parse", "git-annex"])).not.toBe(before);
     expect(existsSync(join(plan.datasetPath, ".git"))).toBe(true);
   }, 240_000);
+
+  test("a refused push reads as one sentence, without a doubled period", async () => {
+    const id = "on099930";
+    await publishDataset(id);
+    const workDir = join(scratch.root, `normalize-${id}`);
+    mkdirSync(workDir, { recursive: true });
+    const plan = await inEnv(() =>
+      planDatasetNormalization(id, {
+        workDir,
+        originUrl: `https://github.com/nemarDatasets/${id}.git`,
+      }),
+    );
+    // An unverified special remote NEMAR expects nothing of, named only in git's config from the
+    // environment, so the push is refused by NEMAR's check on any git-annex version.
+    const ghost = {
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_2: "remote.ghost.annex-verified",
+      GIT_CONFIG_VALUE_2: "manual",
+    };
+    const saved = { ...env };
+    Object.assign(env, ghost);
+    let message = "";
+    try {
+      await inEnv(() => normalizeDatasetRepo(plan, { push: true }));
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    } finally {
+      for (const key of Object.keys(ghost)) Reflect.deleteProperty(env, key);
+      Object.assign(env, saved);
+    }
+    expect(message).toContain("special remote ghost (manual)");
+    expect(message).toContain("Then re-run. Any content is already in S3");
+    expect(message).not.toContain("..");
+  }, 240_000);
 });

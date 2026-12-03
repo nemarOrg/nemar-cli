@@ -501,7 +501,7 @@ export async function normalizeDatasetRepo(
     const push = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
     if (!push.success) {
       throw new Error(
-        `Normalized ${datasetId} (${unpushed.join(", ")} ahead of origin), but the push failed: ${push.error}. Any content is already in S3 and the work is local; re-run the push from ${datasetPath} rather than redoing the upload.`,
+        `Normalized ${datasetId} (${unpushed.join(", ")} ahead of origin), but the push failed: ${(push.error ?? "unknown error").replace(/\.\s*$/, "")}. Any content is already in S3 and the work is local; re-run the push from ${datasetPath} rather than redoing the upload.`,
       );
     }
     if (push.warning) {
