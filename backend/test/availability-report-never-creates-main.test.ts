@@ -91,7 +91,7 @@ let events: Event[];
 const refState = new Map<string, RefState>();
 /** What the raw host serves as each repository's committed `.nemar/availability-report.json`. */
 const rawReports = new Map<string, string>();
-/** A raw answer streamed past the summary read's byte cap, with no Content-Length. */
+/** Prefix of a raw answer streamed past the summary read's byte cap, with no Content-Length. */
 const OVERSIZED = "\u0000oversized";
 const repoVisible = new Map<string, boolean>();
 let previousGithubUrl: string | undefined;
@@ -136,16 +136,20 @@ beforeAll(() => {
       );
       if (raw && req.method === "GET") {
         const text = rawReports.get(raw[1] ?? "");
-        if (text === OVERSIZED) {
-          // Streamed with no Content-Length, one byte past the cap.
-          const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+        if (text?.startsWith(OVERSIZED)) {
+          // A VALID report, then whitespace (still valid JSON) to one byte past the cap, streamed
+          // with no Content-Length: only the byte cap can refuse it.
+          const head = new TextEncoder().encode(text.slice(OVERSIZED.length));
+          const pad = new Uint8Array(1024 * 1024).fill(0x20);
+          const total = SUMMARY_READ_MAX_BYTES + 1;
           let sent = 0;
           return new Response(
             new ReadableStream({
               pull(controller) {
-                if (sent >= SUMMARY_READ_MAX_BYTES + 1) return controller.close();
-                const n = Math.min(chunk.byteLength, SUMMARY_READ_MAX_BYTES + 1 - sent);
-                controller.enqueue(chunk.subarray(0, n));
+                if (sent >= total) return controller.close();
+                const source = sent === 0 ? head : pad;
+                const n = Math.min(source.byteLength, total - sent);
+                controller.enqueue(source.subarray(0, n));
                 sent += n;
               },
             }),
@@ -966,7 +970,7 @@ describe("the dataset_availability summary", () => {
   test("an answer past the byte cap with no Content-Length is not read whole and not stored", async () => {
     seedDataset("nm000375");
     markStamped("nm000375");
-    rawReports.set("nm000375", OVERSIZED);
+    rawReports.set("nm000375", OVERSIZED + committed("nm000375"));
 
     const body = (await sweep()) as SweepBody & { summaries: unknown };
 
