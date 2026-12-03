@@ -223,6 +223,11 @@ export interface ComputeJobRow {
   result_records_at: string | null;
   /** 1 when `isPlatformFailure` says NEMAR caused the failure: an information flag, never a ledger write. */
   platform_failure: number;
+  /**
+   * Migration 0175 (#2065): the entry's own exit code from a TRUSTED `result.json` of a failed job (ADR 0118
+   * decision 7 and its amendment of 2026-12-02), -255..255; NULL otherwise. The pipeline stamp sync reads it.
+   */
+  entry_exit_code: number | null;
   /** The last time the 30-minute tick examined the row, successfully or not: the rotation's key. */
   examined_at: string | null;
   /** The submitter's lease: a submitter that holds it is the only one that may reach Tapis. */
@@ -449,7 +454,7 @@ const JOB_COLUMNS = `id, account_id, tapis_owner, gateway_user, idempotency_key,
   runner_claimed_at, lease_id, lease_expires_at, claim_attempts, runner_remote_id,
   runner_wall_seconds, runner_cpu_seconds, runner_max_rss_mb, partner_state, partner_flag,
   partner_verified_at, partner_expires_at, partner_read_failures, partner_first_failed_at,
-  partner_refused_at, partner_cancel_sent_at, partner_files_digest`;
+  partner_refused_at, partner_cancel_sent_at, partner_files_digest, entry_exit_code`;
 
 export const JOB_BY_ID_SQL = `SELECT ${JOB_COLUMNS} FROM compute_jobs WHERE id = ?1`;
 
