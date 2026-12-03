@@ -51,9 +51,9 @@ describe("__firstForwardedIp", () => {
   test.each([
     ["203.0.113.7", "203.0.113.7"],
     ["  203.0.113.7  ", "203.0.113.7"],
-    ["255.255.255.255", "255.255.255.255"],
-    // Only the exact unspecified address is refused, not its neighbors.
-    ["0.0.0.1", "0.0.0.1"],
+    ["223.255.255.255", "223.255.255.255"],
+    // Only 0.0.0.0/8 and loopback are refused, not their neighbors.
+    ["1.0.0.0", "1.0.0.0"],
     ["126.255.255.255", "126.255.255.255"],
     ["128.0.0.1", "128.0.0.1"],
     ["2001:db8::1", "2001:db8::1"],
@@ -73,10 +73,10 @@ describe("__firstForwardedIp", () => {
     ["2001:db9::ffff:1:2", "2001:db9::ffff:1:2"],
     ["::ffff:1:2:3", "::ffff:1:2:3"],
     ["1::ffff:1:2", "1::ffff:1:2"],
-    ["ffff::ffff:1:2", "ffff::ffff:1:2"],
+    ["abcd::ffff:1:2", "abcd::ffff:1:2"],
     ["::abcd:102:304", "::abcd:102:304"],
     // The longest legitimate literal is 45 characters, and is accepted (as the IPv4 it wraps).
-    ["0000:0000:0000:0000:0000:ffff:255.255.255.255", "255.255.255.255"],
+    ["0000:0000:0000:0000:0000:ffff:223.255.255.255", "223.255.255.255"],
   ])("%j reads as %j", (header, expected) => {
     expect(__firstForwardedIp(header)).toBe(expected);
   });
@@ -212,6 +212,11 @@ describe("a forwarded non-public address names a place, not a visitor (#1717)", 
     ["192.168.0.0", "192.168.255.255", "192.167.255.255", "192.169.0.0"],
     // CGNAT, 100.64.0.0/10
     ["100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0"],
+    // "This network", 0.0.0.0/8 (0.0.0.0 itself is the unspecified placeholder, and
+    // nothing lies below it, so both outside cases sit above it)
+    ["0.0.0.1", "0.255.255.255", "1.0.0.0", "9.255.255.255"],
+    // Multicast, reserved and broadcast, 224.0.0.0/3 (nothing lies above it)
+    ["224.0.0.0", "255.255.255.255", "223.255.255.255", "223.0.0.0"],
     // IPv4 link-local, 169.254.0.0/16
     ["169.254.0.0", "169.254.255.255", "169.253.255.255", "169.255.0.0"],
     // IPv6 link-local, fe80::/10
@@ -219,6 +224,13 @@ describe("a forwarded non-public address names a place, not a visitor (#1717)", 
       "fe80::",
       "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fec0::",
+    ],
+    // IPv6 multicast, ff00::/8 (nothing lies above it; fec0:: is site-local, a visitor)
+    [
+      "ff00::",
+      "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
       "fec0::",
     ],
     // IPv6 unique local, fc00::/7
@@ -249,6 +261,11 @@ describe("a forwarded non-public address names a place, not a visitor (#1717)", 
     ["FD12:3456::1"],
     ["fe80:0:0:0:0:0:0:1"],
     ["192.168.1.1, 203.0.113.7"],
+    ["0.1.2.3"],
+    ["224.0.0.1"],
+    ["240.0.0.1"],
+    ["255.255.255.255"],
+    ["ff02::1"],
   ])("%j is non-public", (header) => {
     expect(__parseForwardedFor(header)).toMatchObject({ ok: false, reason: "non-public-address" });
   });
@@ -263,7 +280,11 @@ describe("a forwarded non-public address names a place, not a visitor (#1717)", 
     ["203.0.113.255"],
     ["2001:db8::"],
     ["2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"],
-  ])("the documentation address %j is a visitor", (header) => {
+    // Not unwrapped (6to4, NAT64), and the deprecated site-local range stays a visitor.
+    ["2002:a00:1::"],
+    ["64:ff9b::a00:1"],
+    ["fec0::"],
+  ])("%j is a visitor", (header) => {
     expect(__parseForwardedFor(header)).toEqual({ ok: true, ip: header });
   });
 

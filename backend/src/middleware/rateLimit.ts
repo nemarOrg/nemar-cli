@@ -1297,13 +1297,16 @@ function isUnspecifiedOrLoopback(ip: string): boolean {
 }
 
 /** The IPv4 ranges that name a network rather than a visitor, as [first address, prefix length]:
- *  RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10) and link-local (169.254/16). */
+ *  "this network" (0/8), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
+ *  link-local (169.254/16), and multicast, reserved and broadcast together (224/3). */
 const NON_PUBLIC_IPV4_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ["0.0.0.0", 8],
   ["10.0.0.0", 8],
   ["172.16.0.0", 12],
   ["192.168.0.0", 16],
   ["100.64.0.0", 10],
   ["169.254.0.0", 16],
+  ["224.0.0.0", 3],
 ];
 
 /** A dotted address already matched by `IPV4_LITERAL_RE`, as an unsigned 32-bit number. */
@@ -1318,14 +1321,18 @@ function inIpv4Range(ip: number, first: string, prefixLength: number): boolean {
 }
 
 /**
- * A forwarded address that names a place rather than a visitor (#1717, ADR 0098):
- * RFC 1918, CGNAT and link-local IPv4, and link-local (fe80::/10) and unique local
- * (fc00::/7) IPv6. Thousands of visitors can sit behind one, so it is treated as no
- * address at all, in every environment, as loopback is. The documentation ranges
- * (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) are deliberately
- * NOT here: they stay public. `ip` is canonical (see `canonicalIpLiteral`), so an
- * IPv4-mapped address has already become the IPv4 one it wraps, and an IPv6 one is
- * lowercased and compressed, its first group empty only when it starts with `::`.
+ * A forwarded address that names a place, or nothing, rather than a visitor (#1717,
+ * ADR 0098): the IPv4 ranges above, and link-local (fe80::/10), unique local
+ * (fc00::/7) and multicast (ff00::/8) IPv6. Thousands of visitors can sit behind one,
+ * so it is treated as no address at all, in every environment, as loopback is.
+ * The documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
+ * 2001:db8::/32) are deliberately NOT here: they stay public. Nor is the deprecated
+ * site-local fec0::/10, which stays a visitor. 6to4 (2002::/16), Teredo (2001::/32)
+ * and NAT64 (64:ff9b::/96) addresses are not unwrapped to the IPv4 address they
+ * carry, so one wrapping a private address is still a visitor. `ip` is canonical
+ * (see `canonicalIpLiteral`), so an IPv4-mapped address has already become the IPv4
+ * one it wraps, and an IPv6 one is lowercased and compressed, its first group empty
+ * only when it starts with `::`.
  */
 function isNonPublicAddress(ip: string): boolean {
   if (!ip.includes(":")) {
@@ -1333,8 +1340,13 @@ function isNonPublicAddress(ip: string): boolean {
     return NON_PUBLIC_IPV4_RANGES.some(([first, length]) => inIpv4Range(value, first, length));
   }
   const firstGroup = Number.parseInt(ip.slice(0, ip.indexOf(":")) || "0", 16);
-  // fe80::/10 is 0xfe80 to 0xfebf in the first group; fc00::/7 is 0xfc00 to 0xfdff.
-  return (firstGroup & 0xffc0) === 0xfe80 || (firstGroup & 0xfe00) === 0xfc00;
+  // fe80::/10 is 0xfe80 to 0xfebf in the first group, fc00::/7 is 0xfc00 to 0xfdff,
+  // and ff00::/8 is 0xff00 to 0xffff.
+  return (
+    (firstGroup & 0xffc0) === 0xfe80 ||
+    (firstGroup & 0xfe00) === 0xfc00 ||
+    (firstGroup & 0xff00) === 0xff00
+  );
 }
 
 /** A coarse class of an entry that is not an address, never the entry. */
