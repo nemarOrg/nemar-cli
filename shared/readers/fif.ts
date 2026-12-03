@@ -24,7 +24,10 @@
  *   ({@link readFifName}) is `fif-subject-name` (identifier). `his_id` that is neither a
  *   placeholder, the BIDS subject label nor a short code (`readSubjectId`, SNIRF's `SubjectID`
  *   rule) is `fif-subject-id` (review). A birthday that is present is `fif-birthday`
- *   (identifier) unless it is year-only (1 January). The comment gets the free-text rules. Sex,
+ *   (identifier) unless it is year-only (1 January), before 1850, or in a file that carries
+ *   MNE-Python's anonymize marks ({@link hasMneAnonymizeMarks}; the owner's ruling of
+ *   2026-12-03: `anonymize` shifts the birthday with the measurement date rather than removing
+ *   it). The comment gets the free-text rules. Sex,
  *   hand, weight, height and the numeric id are not scanned.
  * - Measurement info: `meas_date`, and the timestamps of the file id and the measurement id, at
  *   day precision (not 1 January) are `fif-meas-date`, a date kind (the same class as
@@ -755,6 +758,34 @@ async function subjectTag(
 /** What MNE-Python's `anonymize` writes into the name, experimenter and project fields. */
 export const MNE_ANONYMIZED = "mne_anonymize";
 
+/** The description MNE-Python's `anonymize` writes. */
+export const MNE_ANONYMIZED_DESCRIPTION =
+  "Anonymized using a time shift to preserve age at acquisition";
+
+/**
+ * Whether a file carries MNE-Python's anonymize marks (owner's ruling of 2026-12-03: a birthday in
+ * such a file does not fire). `anonymize_info` (MNE-Python 1.13.2, `mne/_fiff/meas_info.py`)
+ * always sets the experimenter to `mne_anonymize` and the description to
+ * {@link MNE_ANONYMIZED_DESCRIPTION}; it sets every first, middle and last name the file has to
+ * `mne_anonymize`, `his_id` to `0`, the project name to `mne_anonymize` and the project id to 0,
+ * zeroes the machine id of the file id and the measurement id, and shifts the measurement date
+ * (to 2000-01-01 unless a `daysback` is given) and the birthday by the same amount, which keeps
+ * the age at acquisition and hides the real dates. A file carries the marks when its experimenter
+ * or one of its subject names is exactly `mne_anonymize`, or its description is exactly
+ * {@link MNE_ANONYMIZED_DESCRIPTION}: the marks `anonymize` writes as text. The zeroed machine id,
+ * `his_id` `0` and the shifted dates are not marks on their own, since other writers leave the
+ * same values.
+ */
+export function hasMneAnonymizeMarks(header: FifHeader): boolean {
+  return (
+    header.experimenter === MNE_ANONYMIZED ||
+    header.description === MNE_ANONYMIZED_DESCRIPTION ||
+    header.subjects.some((s) =>
+      [s.firstName, s.middleName, s.lastName].some((v) => v === MNE_ANONYMIZED),
+    )
+  );
+}
+
 /**
  * Words that stand in a FIF name field for "no name": the field's own name typed in
  * (`Firstname`), a role (`subj`), or a redaction (`xxx`); each seen in public OpenNeuro FIF files
@@ -848,6 +879,22 @@ export function julianToIso(julian: number): string | null {
   return isoDay((julian - JULIAN_1970) * 86_400_000);
 }
 
+/** The earliest birthday the rule reads as one: an earlier date is a filler, not a birth. */
+export const EARLIEST_BIRTHDAY = "1850-01-01";
+
+/**
+ * How a birthday tag reads: `none` when it is no birthday (a Julian day before
+ * {@link EARLIEST_BIRTHDAY} or outside the calendar's range), `year` on 1 January (year-only),
+ * `day` for a finer date, and `day` too for a tag that is not a Julian day (`null`): a birthday
+ * the rule cannot place in a year is reported as one that is finer.
+ */
+export function readBirthday(julian: number | null): "none" | "year" | "day" {
+  if (julian === null) return "day";
+  const iso = julianToIso(julian);
+  if (iso === null || iso.startsWith("-") || iso < EARLIEST_BIRTHDAY) return "none";
+  return iso.endsWith("-01-01") ? "year" : "day";
+}
+
 /**
  * A timestamp (seconds, microseconds) as the date it falls on (UTC), or null when it is MNE's
  * "no date" stamp.
@@ -881,6 +928,7 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
   if (header.gzip?.name) out.push(...freeText(header.gzip.name, "gzip.fname", cut));
   if (header.gzip?.comment) out.push(...freeText(header.gzip.comment, "gzip.fcomment", cut));
 
+  const anonymized = hasMneAnonymizeMarks(header);
   for (const s of header.subjects) {
     for (const key of ["firstName", "middleName", "lastName"] as const) {
       const field = SUBJECT_FIELD[key] as string;
@@ -899,12 +947,11 @@ export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>)
         add("fif-subject-id", "review", SUBJECT_FIELD.hisId as string, capped.text.trim());
       }
     }
-    if (s.birthday !== undefined) {
+    // A birthday in a file MNE-Python anonymized was shifted with the measurement date: the
+    // owner's ruling of 2026-12-03 is that it does not fire ({@link hasMneAnonymizeMarks}).
+    if (s.birthday !== undefined && !anonymized && readBirthday(s.birthday) === "day") {
       const iso = s.birthday === null ? null : julianToIso(s.birthday);
-      // A birthday the rule cannot place in a year is reported as one that is finer.
-      if (iso === null || dayPrecise(iso)) {
-        add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
-      }
+      add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
     }
     if (s.comment !== undefined) {
       out.push(...freeText(s.comment, SUBJECT_FIELD.comment as string, cut));

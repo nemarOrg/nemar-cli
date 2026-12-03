@@ -31,7 +31,9 @@ import {
   FIF_READER,
   type FifHeader,
   type FifSubject,
+  MNE_ANONYMIZED_DESCRIPTION,
   fifString,
+  hasMneAnonymizeMarks,
   julianToIso,
   readFif,
   readFifName,
@@ -233,11 +235,14 @@ describe("real files", () => {
     ]);
   });
 
-  test("MNE-Python's anonymizer: names, his_id and the 2000-01-01 date are quiet; its shifted birthday fires", async () => {
-    // The owner's open question on this rule (card R1): `anonymize` shifts the birthday with the
-    // measurement date rather than removing it, so an anonymized file still holds a full date.
+  test("MNE-Python's anonymizer: names, his_id, the 2000-01-01 date and its shifted birthday are quiet", async () => {
+    // The owner's ruling of 2026-12-03: `anonymize` shifts the birthday with the measurement date
+    // rather than removing it, and a birthday in a file with its marks does not fire.
     const { result } = await scan(ANONYMIZED);
-    expect(kinds(result.findings)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+    expect(result.coverage).toBe("complete");
+    expect(result.findings).toEqual([]);
+    const read = await readFif(bufferSource(load(ANONYMIZED)), FIF_READER.limits);
+    expect(read.header.subjects[0]?.birthday).toBe(2438403); // still there: 1964-01-08
   });
 
   test("the gzip header's FNAME and FCOMMENT get the free-text rules", async () => {
@@ -430,16 +435,46 @@ describe("rules, field by field", () => {
     expect(his("Marlow")).toEqual(["fif-subject-id/review/fif.subject.his_id"]);
   });
 
-  test("a birthday fires unless it is 1 January; one that is no Julian day fires too", () => {
+  test("a birthday fires unless it is 1 January, before 1850 or out of range; one that is no Julian day fires", () => {
     const julian1987 = 2446961; // 1987-06-14
     const julianNewYear = 2446797; // 1987-01-01
+    const julian1849 = 2396758; // 1849-12-31
+    const julian1850 = 2396760; // 1850-01-02
     expect(julianToIso(julian1987)).toBe("1987-06-14");
     expect(julianToIso(julianNewYear)).toBe("1987-01-01");
+    expect(julianToIso(julian1849)).toBe("1849-12-31");
+    expect(julianToIso(julian1850)).toBe("1850-01-02");
     const bday = (birthday: number | null) => run(header({ subjects: [{ birthday }] }));
-    expect(bday(julian1987)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+    const fires = ["fif-birthday/identifier/fif.subject.birthday"];
+    expect(bday(julian1987)).toEqual(fires);
     expect(bday(julianNewYear)).toEqual([]);
-    expect(bday(null)).toEqual(["fif-birthday/identifier/fif.subject.birthday"]);
+    expect(bday(julian1850)).toEqual(fires);
+    expect(bday(julian1849)).toEqual([]);
+    expect(bday(0)).toEqual([]);
+    expect(bday(2 ** 31 - 1)).toEqual([]);
+    expect(bday(-(2 ** 31))).toEqual([]);
+    expect(bday(null)).toEqual(fires);
     expect(run(header({ subjects: [{}] }))).toEqual([]);
+  });
+
+  test("MNE-Python's anonymize marks silence the birthday, each mark on its own; nothing else does", () => {
+    const birthday = 2446961; // 1987-06-14
+    const fires = ["fif-birthday/identifier/fif.subject.birthday"];
+    expect(run(header({ subjects: [{ birthday }] }))).toEqual(fires);
+    expect(run(header({ experimenter: "mne_anonymize", subjects: [{ birthday }] }))).toEqual([]);
+    expect(
+      run(header({ description: MNE_ANONYMIZED_DESCRIPTION, subjects: [{ birthday }] })),
+    ).toEqual([]);
+    for (const key of ["firstName", "middleName", "lastName"] as const) {
+      expect(run(header({ subjects: [{ birthday, [key]: "mne_anonymize" }] })), key).toEqual([]);
+    }
+    // Twins that are not the marks: another experimenter, his_id 0, a project name alone.
+    expect(run(header({ experimenter: "mne_anonymized", subjects: [{ birthday }] }))).toEqual(
+      fires,
+    );
+    expect(run(header({ subjects: [{ birthday, hisId: "0" }] }))).toEqual(fires);
+    expect(run(header({ projName: "mne_anonymize", subjects: [{ birthday }] }))).toEqual(fires);
+    expect(hasMneAnonymizeMarks(header({ experimenter: "mne_anonymize" }))).toBe(true);
   });
 
   test("measurement dates: day-precise fires as a date kind; 1 January and no-date do not", () => {
