@@ -864,6 +864,25 @@ describe("one issue, updated in place", () => {
     expect(deps.created[0]?.labels).toContain(IMPORT_COVERAGE_KIND_LABELS.silence);
   });
 
+  test("the body carries the time-to-publish section, computed from D1", async () => {
+    const db = alarmingDb();
+    // One snapshot seen three days ago and never imported: an open miss of the 24-hour target.
+    const seen = new Date(Date.now() - 72 * 3_600_000).toISOString();
+    db.query(
+      "INSERT INTO openneuro_snapshot_times (source_id, tag, created_at, first_seen_at) VALUES ('ds000777', '1.0.0', ?, ?)",
+    ).run(seen, seen);
+    const deps = recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []);
+
+    await runImportCoverageSweep(envFor(db), { apply: true }, deps);
+
+    const body = deps.created[0]?.body ?? "";
+    expect(body).toContain("## Time to publish");
+    expect(body).toContain("Not public 24 hours after the snapshot: **1**");
+    expect(body).toContain("| `not-yet-dispatched` | 1 |");
+    // Counts only: the miss is not named in the section.
+    expect(body).not.toContain("ds000777");
+  });
+
   /**
    * The accrual rule, carried over from phase 2. Coverage numbers change every day,
    * so a comment per run would be a notification per day forever -- the exact

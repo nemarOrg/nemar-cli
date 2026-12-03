@@ -83,6 +83,7 @@ import {
   getActiveImportSourceIds,
   getImportedSourceIds,
 } from "./openneuro-discovery.js";
+import { type PublishMetrics, computePublishMetrics } from "./publish-metrics.js";
 
 /** `import_jobs` rows keyed by upstream source id, for the partition. Exported so
  *  a test binds the real SQL rather than a copy (`.rules/testing.md`), like
@@ -511,6 +512,19 @@ function labelsForKind(issue: GitHubIssue | null, kind: ImportCoverageKind | nul
  *      caller returning early, and asserted again here so a future caller cannot
  *      lose it.
  */
+/**
+ * Time to publish and availability for the issue body (epic #2713, #2717). D1 only. A failure is
+ * logged and the section says unknown: it must not stop the coverage issue it rides on.
+ */
+async function gatherPublishMetrics(env: Bindings, now: Date): Promise<PublishMetrics | null> {
+  try {
+    return await computePublishMetrics(env.DB, { now });
+  } catch (err) {
+    console.error("[import-coverage] publish metrics could not be computed:", err);
+    return null;
+  }
+}
+
 async function reportCoverage(
   env: Bindings,
   result: ImportCoverageSweepResult,
@@ -548,6 +562,7 @@ async function reportCoverage(
     inFlight: result.inFlight,
     terminal: result.terminal,
     backlog: result.backlog,
+    publishMetrics: await gatherPublishMetrics(env, ctx.now),
   };
   const body = buildCoverageIssueBody({ verdict, facts, nowIso });
 
