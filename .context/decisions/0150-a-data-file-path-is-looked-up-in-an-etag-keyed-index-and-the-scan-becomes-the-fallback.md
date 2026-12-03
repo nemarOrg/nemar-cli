@@ -119,11 +119,17 @@ So the index is justified by the tail alone, and is built only if the index gate
   A full day after the sampling switch is used so the traffic mix, and every ratio over it, is one day's own.
   The query: nemar-api Workers Observability, query builder, that UTC day, filter `$workers.event.request.url` starts with `https://data.nemar.org/`, grouped by `$workers.event.response.status`, with the Count, Sum, Avg, Median, P90 and P99 of `$workers.cpuTimeMs`; then status 302 alone, grouped by request URL, top 50 by Sum; then the 302 medians of the five datasets with the largest Sum, set beside the bench's scan time for their manifests.
 - **The index gate's reading, and the outcome (2026-12-03).**
-  The owner moved the read day to the full UTC day of 2026-12-02, and the query above was read in the owner's Cloudflare dashboard (measured, the owner's reading; logs were sampled at 100% until about 23:00 UTC and at 20% after, which a ratio cancels).
+  The owner chose the full UTC day of 2026-12-02 instead of 2026-12-03, and the query above was read by the lead in the owner's Cloudflare dashboard at the owner's request (measured).
+  That day straddles the sampling switch, so the rationale of a full day after it is not met; the owner chose the day knowing this.
+  Logs were sampled at 100% until about 23:00 UTC and at a fifth after, so the absolute sums below are sampled counts rather than totals, and the ratio underweights that last hour.
+  This cannot plausibly close the 4.1-point margin: even the raw 302 share, without the 6 ms floor, is 29.2% (computed).
   All data.nemar.org CPU was 71,951,497 ms over 929,584 invocations; 302 responses were 393,933 with 21,032,209 ms of CPU (median 12 ms).
-  The gate is (21,032,209 - 6 x 393,933) / 71,951,497 = 25.9% (computed), below the 30% threshold.
-  The 302 medians do rise with manifest size (nm000229 6 ms, nm000254 70 ms, on003825 123 ms, on006110 693 ms), but both conditions are required, so the gate failed.
+  The gate is (21,032,209 - 6 x 393,933) / 71,951,497 = 25.9% (computed), below the 30% threshold, so the gate failed on the CPU condition alone.
+  The medians were read on four datasets chosen across manifest sizes, not the five largest by Sum, and with no bench comparison; they appear to rise with manifest size (nm000229 6 ms, nm000254 70 ms, on003825 123 ms, on006110 693 ms), and the medians condition is moot because the CPU condition failed.
   No index is built; the scan stays the fallback for every manifest under 256 KiB and on a per-path cache miss.
+  The status classes carrying the CPU are 200 (22,939,197 ms, 31.9%), 206 (17,485,703 ms, 24.3%, median 278 ms) and 503 (9,337,534 ms, 13.0%), computed against the same total.
+  Revisiting them is a new decision, not this ADR's: the 206 range answers are #2707, the 503s #2656, the per-request floor #2687, and the per-request CPU target is the epic's post-release gate (#2633).
+  The reading postdated #2684's merge (2026-12-03 02:33 UTC), so this ADR is accepted by the pull request that records it rather than by #2684 itself.
   The decision is complete with the per-path answer cache (#2684, released in 0.10.68).
 - **What operators see in `Server-Timing`.**
   The `manifest` stage's `desc` gains `"index"` (the index answered) and `"answer"` (the per-path cache answered) beside `"memo"`, `"fresh"`, `"revalidated"` and `"rewrite"`.
