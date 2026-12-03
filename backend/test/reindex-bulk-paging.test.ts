@@ -35,6 +35,7 @@ interface BulkPage {
   datasets?: string[];
   last_id?: string;
   has_more?: boolean;
+  error?: string;
 }
 
 async function bulk(body: Record<string, unknown>): Promise<{ status: number; page: BulkPage }> {
@@ -77,8 +78,8 @@ beforeEach(async () => {
 });
 
 describe("POST /admin/datasets/reindex/bulk paging (#1555)", () => {
-  test("a request without limit takes on the first 5 datasets and says there is more", async () => {
-    const { status, page } = await bulk({});
+  test("a paged request without limit takes on the first 5 datasets and says there is more", async () => {
+    const { status, page } = await bulk({ after: "" });
     expect(status).toBe(200);
     expect(taken(page)).toEqual(ids.slice(0, 5));
     expect(page.total).toBe(5);
@@ -90,6 +91,11 @@ describe("POST /admin/datasets/reindex/bulk paging (#1555)", () => {
     const { page } = await bulk({ limit: 50 });
     expect(taken(page)).toEqual(ids.slice(0, 10));
     expect(page.has_more).toBe(true);
+  });
+
+  test("a fractional limit is truncated, and 0 becomes 1", async () => {
+    expect(taken((await bulk({ limit: 2.5 })).page)).toEqual(["nm000001", "nm000002"]);
+    expect(taken((await bulk({ limit: 0 })).page)).toEqual(["nm000001"]);
   });
 
   test("a limit below 1 is clamped to 1", async () => {
@@ -126,6 +132,24 @@ describe("POST /admin/datasets/reindex/bulk paging (#1555)", () => {
   test("a non-string after is refused rather than restarting the sweep", async () => {
     const { status } = await bulk({ after: 7 });
     expect(status).toBe(400);
+  });
+
+  test("a pre-paging request (neither limit nor after) matching 6 or more is refused, not truncated", async () => {
+    const keep = (n: number) =>
+      db.prepare("DELETE FROM datasets WHERE dataset_id > ?").run(ids[n - 1] as string);
+    const twelve = await bulk({});
+    expect(twelve.status).toBe(409);
+    expect(twelve.page.error).toContain("update the CLI (bun update -g nemar-cli) and rerun");
+    keep(6);
+    expect((await bulk({})).status).toBe(409);
+  });
+
+  test("a pre-paging request matching 5 or fewer runs them all, as before", async () => {
+    db.prepare("DELETE FROM datasets WHERE dataset_id > ?").run("nm000005");
+    const { status, page } = await bulk({});
+    expect(status).toBe(200);
+    expect(taken(page)).toEqual(ids.slice(0, 5));
+    expect(page.has_more).toBe(false);
   });
 
   test("a dry run stays unpaged and lists every match", async () => {

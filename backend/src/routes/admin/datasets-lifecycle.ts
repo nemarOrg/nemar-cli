@@ -1883,9 +1883,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    *   skip_enrichment?: boolean,
    *   skip_sync?: boolean,
    *   dry_run?: boolean,
-   *   limit?: number (1..10, default 5),
+   *   limit?: number (truncated, clamped to 1..10, default 5),
    *   after?: string,
    * }
+   *
+   * A non-dry-run body with neither `limit` nor `after` comes from a CLI that
+   * predates paging: it is served when at most 5 datasets match and refused
+   * with 409 otherwise, never run unbounded.
    */
   admin.post("/datasets/reindex/bulk", async (c) => {
     let body: {
@@ -1934,17 +1938,26 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     let datasetIds: string[];
     const startedAt = Date.now();
     const dryRun = body.dry_run === true;
-    const limit = Math.min(
-      Math.max(Number(body.limit) || REINDEX_BULK_DEFAULT_LIMIT, 1),
-      REINDEX_BULK_MAX_LIMIT,
-    );
+    // `limit` is the paging opt-in: a CLI from before paging sends neither
+    // `limit` nor `after` and reads one response as the whole sweep. Such a
+    // request is served only when the whole match fits in one default page;
+    // otherwise it is refused (409) below rather than silently truncated.
+    const legacy = !dryRun && body.limit === undefined && body.after === undefined;
+    const requested = Math.trunc(Number(body.limit));
+    const limit = Number.isFinite(requested)
+      ? Math.min(Math.max(requested, 1), REINDEX_BULK_MAX_LIMIT)
+      : REINDEX_BULK_DEFAULT_LIMIT;
     const after = body.after ?? "";
     // The filter query is wrapped rather than edited so the keyset clause
-    // applies to every filter alike; the dry run lists the whole match.
+    // applies to every filter alike; the dry run lists the whole match. The
+    // legacy probe reads one row past the default page to see whether the
+    // match fits.
     const pageSql = dryRun
       ? query.sql
       : `SELECT dataset_id FROM (${query.sql}) WHERE dataset_id > ? ORDER BY dataset_id LIMIT ?`;
-    const pageParams = dryRun ? query.params : [...query.params, after, limit];
+    const pageParams = dryRun
+      ? query.params
+      : [...query.params, after, legacy ? REINDEX_BULK_DEFAULT_LIMIT + 1 : limit];
     try {
       const rows = await c.env.DB.prepare(pageSql)
         .bind(...pageParams)
@@ -1968,6 +1981,15 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       }
       console.error("[admin/reindex/bulk] D1 query failed unexpectedly:", err);
       return c.json({ error: msg }, 500);
+    }
+
+    if (legacy && datasetIds.length > REINDEX_BULK_DEFAULT_LIMIT) {
+      return c.json(
+        {
+          error: `This server reindexes at most ${REINDEX_BULK_MAX_LIMIT} datasets per request; update the CLI (bun update -g nemar-cli) and rerun`,
+        },
+        409,
+      );
     }
 
     if (dryRun) {
@@ -2069,7 +2091,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       results,
       llm_usage_total: usageTotal,
       last_id: datasetIds.at(-1) ?? after,
-      has_more: datasetIds.length === limit,
+      has_more: !legacy && datasetIds.length === limit,
       elapsed_ms: Date.now() - startedAt,
     });
   });

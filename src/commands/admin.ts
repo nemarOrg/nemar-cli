@@ -70,6 +70,7 @@ import {
   failMessage,
   failWith,
   handleCommandError,
+  isBoundedDatasetId,
   requireSignedIn,
   say,
 } from "../lib/admin-command.js";
@@ -6787,6 +6788,9 @@ const fleetSweepCommand = new Command("sweep").description(
 fleetCommand.addCommand(fleetSweepCommand);
 fleetCommand.addCommand(e2eTestCommand);
 
+/** Datasets per bulk reindex request; the server's default page (#1555). */
+const REINDEX_BULK_PAGE_SIZE = 5;
+
 const reindexCommand = new Command("reindex").description(
   "Refresh dataset metadata: enrichment + first-class D1 columns",
 );
@@ -6856,6 +6860,14 @@ reindexCommand
         console.error(chalk.red("--after resumes a bulk reindex; it does not apply here"));
         process.exit(1);
       }
+      if (options.after !== undefined && !isBoundedDatasetId(options.after)) {
+        console.error(
+          chalk.red(
+            `"${options.after}" is not a dataset id (like nm000312). --after takes the id the stopped sweep named.`,
+          ),
+        );
+        process.exit(1);
+      }
 
       // Single-dataset path
       if (datasetIdArg) {
@@ -6900,6 +6912,9 @@ reindexCommand
         skip_enrichment: options.skipEnrichment === true,
         skip_sync: options.skipSync === true,
         dry_run: options.dryRun === true,
+        // Always explicit: the server treats `limit` as the paging opt-in and
+        // refuses an unpaged request that matches more than one page.
+        limit: REINDEX_BULK_PAGE_SIZE,
       };
       // --older-than default depends on the filter chosen.  Without an
       // explicit value, --stale uses 30 days (the historical default)
@@ -6956,21 +6971,16 @@ reindexCommand
       };
       const startedAt = Date.now();
       let after = options.after;
+      /** Set when the walk stops early; `resumeAfter` is the cursor of the page not done. */
+      let stopped: { error: string; resumeAfter: string | null } | null = null;
       const spinner = options.json ? null : ora(`Reindexing ${filter} datasets...`).start();
       for (;;) {
         let page: ReindexBulkResponse;
         try {
           page = await reindexBulk(filter, { ...bulkOpts, ...(after !== undefined && { after }) });
         } catch (err) {
-          const resume =
-            after === undefined
-              ? "Rerun the same command to start over."
-              : `Resume with --after ${after}`;
-          if (spinner) spinner.fail("Bulk reindex failed");
-          else console.error("Bulk reindex failed");
-          console.error(chalk.red(errorDetail(err)));
-          console.error(`${results.length} datasets were reindexed before the failure. ${resume}`);
-          process.exit(1);
+          stopped = { error: errorDetail(err), resumeAfter: after ?? null };
+          break;
         }
         const pageResults = page.results ?? [];
         results.push(...pageResults);
@@ -6987,8 +6997,17 @@ reindexCommand
           for (const r of pageResults) printReindexLine(r);
         }
         // A server without paging sends neither field and answers in one
-        // response; a cursor that does not move would loop forever.
-        if (page.has_more !== true || page.last_id === undefined || page.last_id === after) break;
+        // response.
+        if (page.has_more !== true || page.last_id === undefined) break;
+        // Keyset ids only ascend; a cursor that does not move past the last
+        // one would ask for the same page forever.
+        if (after !== undefined && page.last_id <= after) {
+          stopped = {
+            error: `The server returned cursor ${page.last_id}, which does not advance past ${after}`,
+            resumeAfter: after,
+          };
+          break;
+        }
         after = page.last_id;
         if (spinner) spinner.start(`Reindexing ${filter} datasets after ${after}...`);
       }
@@ -7008,13 +7027,25 @@ reindexCommand
               results,
               llm_usage_total: usageTotal,
               elapsed_ms: elapsedMs,
+              ...(stopped && { error: stopped.error, resume_after: stopped.resumeAfter }),
             },
             null,
             2,
           ),
         );
-        if (failed > 0) process.exit(1);
+        if (stopped || failed > 0) process.exit(1);
         return;
+      }
+
+      if (stopped) {
+        if (spinner) spinner.fail("Bulk reindex stopped");
+        console.error(chalk.red(stopped.error));
+        const resume =
+          stopped.resumeAfter === null
+            ? "Rerun the same command to start over."
+            : `Resume with --after ${stopped.resumeAfter}`;
+        console.error(`${results.length} datasets were reindexed before the stop. ${resume}`);
+        process.exit(1);
       }
 
       console.log();

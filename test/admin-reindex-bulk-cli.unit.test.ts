@@ -31,6 +31,8 @@ const USAGE = { calls: 2, input_tokens: 100, output_tokens: 10, est_cost_usd: 0.
 let failAfter: string | null = null;
 /** When true, the stand-in answers like a server without paging: everything, no cursor fields. */
 let unpaged = false;
+/** When true, every page says there is more but its cursor never moves past nm000005. */
+let stuck = false;
 
 function answer(req: RecordedRequest): Response {
   if (req.path !== "/admin/datasets/reindex/bulk") {
@@ -47,10 +49,17 @@ function answer(req: RecordedRequest): Response {
       elapsed_ms: 1,
     });
   }
+  // Like the route: a paged request names its limit; one without it is refused when the
+  // match is larger than a page.
+  if (!unpaged && typeof body.limit !== "number") {
+    return Response.json({ error: "update the CLI" }, { status: 409 });
+  }
   if (failAfter !== null && after === failAfter) {
     return Response.json({ error: "Worker exceeded its subrequest limit" }, { status: 500 });
   }
-  const ids = unpaged ? IDS : IDS.filter((id) => id > after).slice(0, PAGE);
+  const ids = unpaged
+    ? IDS
+    : IDS.filter((id) => id > after).slice(0, stuck ? PAGE : (body.limit as number));
   const results = ids.map((dataset_id) => ({
     dataset_id,
     enrichment: { status: "ok", llm_usage: USAGE },
@@ -66,7 +75,10 @@ function answer(req: RecordedRequest): Response {
       output_tokens: USAGE.output_tokens * ids.length,
       est_cost_usd: USAGE.est_cost_usd * ids.length,
     },
-    ...(!unpaged && { last_id: ids.at(-1) ?? after, has_more: ids.length === PAGE }),
+    ...(!unpaged && {
+      last_id: stuck ? "nm000005" : (ids.at(-1) ?? after),
+      has_more: stuck || ids.length === body.limit,
+    }),
     elapsed_ms: 1,
   });
 }
@@ -90,6 +102,9 @@ function standInUrl(): string {
   return config.accounts.root.apiUrl;
 }
 
+const bulkRequests = (): RecordedRequest[] =>
+  cli.requests.filter((r) => r.path === "/admin/datasets/reindex/bulk");
+
 const bulkCursors = (): (string | undefined)[] =>
   cli.requests
     .filter((r) => r.path === "/admin/datasets/reindex/bulk")
@@ -99,6 +114,7 @@ beforeEach(() => {
   cli.reset();
   failAfter = null;
   unpaged = false;
+  stuck = false;
 });
 
 afterAll(() => cli.stop());
@@ -110,6 +126,8 @@ describe("admin dataset reindex bulk paging (#1555)", () => {
     expect(bulkCursors()).toEqual([undefined, "nm000005", "nm000010"]);
     for (const id of IDS) expect(r.stdout.split(id).length - 1).toBe(1);
     expect(r.stdout).toContain("12/12 datasets reindexed");
+    // The server reads `limit` as the paging opt-in, so every request names it.
+    expect(bulkRequests().map((q) => q.body?.limit)).toEqual([PAGE, PAGE, PAGE]);
   });
 
   test("--json totals results and Claude spend across every page", async () => {
@@ -133,8 +151,42 @@ describe("admin dataset reindex bulk paging (#1555)", () => {
     expect(r.exitCode).toBe(1);
     expect(bulkCursors().at(-1)).toBe("nm000005");
     expect(bulkCursors()).not.toContain("nm000010");
-    expect(r.stderr).toContain("5 datasets were reindexed before the failure");
+    expect(r.stderr).toContain("5 datasets were reindexed before the stop");
     expect(r.stderr).toContain("Resume with --after nm000005");
+  });
+
+  test("--json on a failed page prints the partial aggregate and the cursor to resume from", async () => {
+    failAfter = "nm000010";
+    const r = await reindex("--all", "--json");
+    expect(r.exitCode).toBe(1);
+    const out = JSON.parse(r.stdout) as {
+      total: number;
+      results: { dataset_id: string }[];
+      llm_usage_total: typeof USAGE;
+      error: string;
+      resume_after: string | null;
+    };
+    expect(out.results.map((x) => x.dataset_id)).toEqual(IDS.slice(0, 10));
+    expect(out.total).toBe(10);
+    expect(out.llm_usage_total.calls).toBe(20);
+    expect(out.resume_after).toBe("nm000010");
+    expect(out.error).toContain("subrequest limit");
+  });
+
+  test("a cursor that does not advance stops the walk after a bounded number of requests", async () => {
+    stuck = true;
+    const r = await reindex("--all");
+    expect(r.exitCode).toBe(1);
+    expect(bulkCursors()).toEqual([undefined, "nm000005"]);
+    expect(r.stderr).toContain("does not advance past nm000005");
+    expect(r.stderr).toContain("Resume with --after nm000005");
+  });
+
+  test("--after must be a dataset id", async () => {
+    const r = await reindex("--all", "--after", "nm5; drop");
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain("is not a dataset id");
+    expect(bulkRequests()).toEqual([]);
   });
 
   test("--after starts the walk past the given dataset", async () => {
