@@ -2292,7 +2292,10 @@ export interface ImportCoverageResponse {
     commentError?: string;
     labelError?: string;
   } | null;
-  errors: { stage: "discovery" | "d1" | "report" | "anomaly"; error: string }[];
+  errors: {
+    stage: "discovery" | "d1" | "report" | "anomaly" | "publish-metrics";
+    error: string;
+  }[];
   ok: boolean;
   audit_failed?: string;
 }
