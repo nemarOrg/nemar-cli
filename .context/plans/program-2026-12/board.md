@@ -20,7 +20,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | --- | --- | --- | --- | --- | --- |
 | 0.10.69 release | lead | release PR #2748 | dev -> main | CI | 2026-12-03 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
-| G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | (manager creates) | starting | |
+| G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | feature/issue-2755-epic-g1a-ci-guards (epic #2755) | running | 2026-12-03 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | (manager creates) | starting | |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | (manager creates) | starting | |
 | MeSH mirror #2731 | mesh-mirror-manager | (own epic) | (manager creates) | running | |
@@ -37,6 +37,8 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 
 | File | Holder | Since | Expires |
 | --- | --- | --- | --- |
+| `.github/workflows/test.yml` | g1-ci-foundation (G1a, epic #2755) | 2026-12-03 | G1a epic-to-dev merge |
+| `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
 
 ## Counters
 
@@ -60,3 +62,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 ## Log
 
 - 2026-12-03: program set up; milestones 0.10.70 to 0.10.80 created; G1, G2, G8 wave 1 managers started.
+- 2026-12-03: G1 started epic #2755; dev D1 read for #1057 run by the lead (nemarAdmin unused; test-user is id 3).
