@@ -207,6 +207,27 @@ export function isNothingToProcess(
  */
 const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
 
+/**
+ * nemar-ica's data-gate exits (nemar-process `recipes/nemar_process/cli.py`, `GATED_EXITS`; the owner's ruling of
+ * 2026-12-02): no recording succeeded, and the gate ruled out every one the recipe could try. Running the dataset
+ * again gives the same answer, so both are terminal (the stamp ends {@link NOTHING_TO_PROCESS_WORD}). The word says
+ * which: `ica_needs_concatenation` (17, at least one recording has too few frames for its rank, K = frames / rank^2
+ * under 20; for the concatenation agent of nemarOrg/nemar-process#145, which reads the job's
+ * `desc-nemarica_datagate.json`) or `ica_line_noise_not_removed` (18, every gated recording had its line left in,
+ * which concatenation does not fix). The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later
+ * dispatch selects the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+ */
+export const NEMAR_ICA_GATED_EXITS: Readonly<Record<number, string>> = Object.freeze({
+  17: "ica_needs_concatenation",
+  18: "ica_line_noise_not_removed",
+});
+
+/** nemar-ica's terminal exits: the shared "nothing to process" ones and its data gate's. */
+const NEMAR_ICA_TERMINAL_EXITS = Object.freeze([
+  ...NEMAR_PROCESS_TERMINAL_EXITS,
+  ...Object.keys(NEMAR_ICA_GATED_EXITS).map(Number),
+]);
+
 /** A recipe's own result limits (see {@link ComputeRecipe.resultLimits}). */
 export interface RecipeResultLimits {
   /** The most outputs one job of the recipe lists, launcher files apart. */
@@ -408,7 +429,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // plus the dataset's three: the policy's 5,000 stops at about 294 recordings; 25,000 admits about
     // 1,470, headroom over a 1,000-recording dataset.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
-    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
+    terminalEntryExits: NEMAR_ICA_TERMINAL_EXITS,
   }),
 ]) as readonly ComputeRecipe[];
 

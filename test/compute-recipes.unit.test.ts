@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPUTE_RECIPES,
+  NEMAR_ICA_GATED_EXITS,
   PIPELINE_LIVE_STAMP_STATES,
   PIPELINE_STAMP_STATES,
   RECIPE_DATASET_ROOT,
@@ -35,6 +36,7 @@ import {
   declaredCheckpoints,
   defaultInput,
   findRecipe,
+  isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
@@ -949,5 +951,28 @@ describe("checkpoint maps (ADR 0134)", () => {
     expect(recipeCheckpointMap("nemar-floor", `${floor?.version}-other`)).toBeNull();
     expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
     expect(recipeCheckpointMap(undefined, undefined)).toBeNull();
+  });
+});
+
+describe("nemar-ica's data-gate exits are terminal (nemar-process#150, #2584)", () => {
+  const ica = findRecipe("nemar-ica");
+  const floor = findRecipe("nemar-floor");
+  if (ica === null || floor === null) throw new Error("the recipes are in the registry");
+  const ended = (recipe: NonNullable<typeof ica>, exit: number) =>
+    isNothingToProcess(recipe, "runtime_error", "entry_failed", exit);
+
+  test("17 needs concatenation and 18 had its line left in: both end nemar-ica's stamp, and 4 stays a failure", () => {
+    expect(NEMAR_ICA_GATED_EXITS).toEqual({
+      17: "ica_needs_concatenation",
+      18: "ica_line_noise_not_removed",
+    });
+    expect([...ica.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7, 17, 18]);
+    expect([3, 7, 17, 18].map((exit) => ended(ica, exit))).toEqual([true, true, true, true]);
+    expect(ended(ica, 4)).toBe(false);
+  });
+
+  test("the floor has no data gate: 17 and 18 are not terminal for it", () => {
+    expect([...floor.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7]);
+    expect([17, 18].map((exit) => ended(floor, exit))).toEqual([false, false]);
   });
 });
