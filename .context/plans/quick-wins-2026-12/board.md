@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 152 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 153 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 12 | 7 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | done | D2 | 2626 | r1 single: clean (self-only, no other route widened) | 2026-12-02 12:25 | 2h | merged d6a63bf6 |
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
-| D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | review | C4 | 2670 | r1 | 2026-12-02T16:19-08:00 | 2h | fix round r1 (old-CLI 409 opt-in, trunc limit, stuck-cursor test, partial --json, --after shape); website docs note pending |
+| D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | review | C4 | 2670 | r1 | 2026-12-02T16:19-08:00 | 2h | r1 fixed at d79ec6bd (old CLI 409 with update command, limit opt-in, tests); merge on green; website docs note after merge |
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | done | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | merged e230b18a on dev; hotfix #2652 into main is the owner's to merge and promote |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
@@ -102,7 +102,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D9c | Downgrade the limiter site-caller log (#1712) | - | worker | - | - | done | D9 | 2644 | r1 | 2026-12-02T15:21-08:00 | 2h | merged 8a54c1b8 |
 | D10 | Exemplar source value inside the declared enum (#1441) | - | worker-hard | - | - | done | D3 | 2649 | r1 | 2026-12-02T15:23-08:00 | 2h | merged 500fc245 |
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | done | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | merged 4d2e168f |
-| D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | review | D11 | 2671 |  | 2026-12-02T16:19-08:00 | 2h | pre-review commit (stale 12.8 MB in docs and comments); then review r1 |
+| D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | - | review | D11 | 2671 | r1 | 2026-12-02T16:19-08:00 | 2h | final 4c441b2d (client text from the cap; numbers only in the constant); merge on green |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
 | D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | review | C4 | 2667 | r1 | 2026-12-02T16:19-08:00 | 2h | final 3d6a91eb (all-absent exits 1, 500 test); merge on green |
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
@@ -125,7 +125,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
-| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | r1 suggestions only (survivor list on #1973, wrap headers, await close); then merge on green |
+| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | final 83241969 (survivors on #1973); merge on green |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | done | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | merged 3906be8e |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | claude-worker | active | D10 | - |  | 2026-12-02T16:19-08:00 | 1d | implementer running |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
@@ -265,9 +265,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev2-E2 | advisor | - | Opus medium | E2 | 2026-12-02 19:20 | done |
 | rev-E8 | reviewer | - | Opus medium | E8 | 2026-12-02 19:40 | done |
 | impl-D6 | implementer | claude-worker | Opus medium | D6 | 2026-12-02 16:25 | done |
-| impl-D12 | implementer | claude-worker | Opus medium | D12 | 2026-12-02 16:25 | running |
+| impl-D12 | implementer | claude-worker | Opus medium | D12 | 2026-12-02 16:25 | done |
 | impl-D14 | implementer | claude-worker | Opus medium | D14 | 2026-12-02 16:25 | done |
 | impl-E10 | implementer | claude-worker | Opus xhigh | E10 | 2026-12-02 16:25 | running |
 | impl-F5b | implementer | claude-worker | Opus xhigh | F5b | 2026-12-02 16:25 | running |
 | rev-D14 | reviewer | - | Opus medium | D14 | 2026-12-02 16:50 | done |
 | rev-D6 | reviewer | - | Opus medium | D6 | 2026-12-02 17:00 | done |
+| rev-D12 | reviewer | - | Opus medium | D12 | 2026-12-02 17:10 | done |
