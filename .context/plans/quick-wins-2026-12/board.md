@@ -154,6 +154,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | review | E10 | 2686 |  | 2026-12-02T17:52-08:00 | 1d | owner: best user experience: keep s3-PUBLIC autoenabled and vouch for it when it matches; change in E11; then advisor |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | review | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | d5e14751 (shared column list, own set_on copy); website #637 adds both keys; then merge order |
+| E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | todo | E11 | - |  | - | 1d | high priority (owner); nemar download must keep working (contract) |
 
 ## Questions
 
