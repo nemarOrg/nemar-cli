@@ -337,10 +337,16 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nifti-freetext",
   ),
   "nifti-dicom-patient-name": kind(
-    "The DICOM extension of a NIfTI file holds a patient's name.",
+    "The DICOM extension of a NIfTI file holds a patient's name, other name or birth name, or the patient's mother's birth name.",
     NIFTI,
     "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
     "nifti-dicom-patient-name",
+  ),
+  "nifti-dicom-patient-contact": kind(
+    "The DICOM extension of a NIfTI file holds a patient's address or telephone number.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-patient-contact",
   ),
   "nifti-dicom-birthdate": kind(
     "The DICOM extension of a NIfTI file holds a patient's birth date finer than the year.",

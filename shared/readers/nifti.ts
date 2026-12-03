@@ -23,23 +23,33 @@
  *   (code 6) extensions, and a gzip member's `FNAME` and `FCOMMENT`: the free-text rules of the
  *   text-header readers (`freeTextFindings`): a home-directory path is `local-user-path` and an
  *   email address or phone number `nifti-freetext`, both review.
- * - A DICOM extension (code 2), read element by element (`dicomElements`):
- *   - PatientName (0010,0010) and OtherPatientNames (0010,1001): `nifti-dicom-patient-name`
- *     (identifier), unless empty, a placeholder or the file's BIDS subject label;
+ * - A DICOM extension (code 2), read element by element (`dicomElements`) in the byte order its
+ *   transfer syntax names (`DICOM_RULES` lists every element read):
+ *   - PatientName (0010,0010), OtherPatientNames (0010,1001), PatientBirthName (0010,1005) and
+ *     PatientMotherBirthName (0010,1060): `nifti-dicom-patient-name` (identifier), unless empty,
+ *     a placeholder or the file's BIDS subject label;
+ *   - PatientAddress (0010,1040) and PatientTelephoneNumbers (0010,2154):
+ *     `nifti-dicom-patient-contact` (identifier), unless empty or a placeholder;
  *   - PatientBirthDate (0010,0030) finer than the year: `nifti-dicom-birthdate` (identifier); a
  *     year-only date (1 January) names no day, as the scanner's birth-date rule says;
  *   - PatientID (0010,0020) and OtherPatientIDs (0010,1000) that are not the BIDS subject label (or
  *     empty, or a placeholder): `nifti-dicom-patient-id` (review);
  *   - StudyDate, SeriesDate, AcquisitionDate, ContentDate (0008,0020 to 0008,0023) and
- *     AcquisitionDateTime (0008,002A) finer than the year: `nifti-dicom-date`, a date kind like
- *     `edf-startdate` (review);
+ *     AcquisitionDateTime (0008,002A) finer than the year, in `YYYYMMDD` or the ACR-NEMA
+ *     `YYYY.MM.DD`: `nifti-dicom-date`, a date kind like `edf-startdate` (review);
+ *   - ImageComments (0020,4000), PatientComments (0010,4000) and the study, series, procedure and
+ *     diagnosis descriptions: the free-text rules;
  *   - nothing else: an operator, a physician or an institution names no participant and is not
  *     scanned, as EEGLAB's `filepath` is not.
  * - Any other extension code is skipped unread, and counted in the header's `skipped`.
  *
- * Coverage: `complete` when the header and every extension before `vox_offset` were read. A
- * `vox_offset` past {@link NIFTI_MAX_HEADER_BYTES} whose extensions run past it is `partial`
- * (`limit`); an extension or DICOM element that runs past its bounds is `partial` (`corrupt`); a
+ * Coverage: `complete` when the header and every extension before `vox_offset` were read. The
+ * header region is read up to {@link NIFTI_MAX_HEADER_BYTES} (1 MiB); an AFNI or comment extension
+ * that runs past it is read to its end, up to {@link NIFTI_MAX_TEXT_EXTENSION_BYTES} (16 MiB) from
+ * the start of the file. Extensions that run past what may be read are `partial` (`limit`); an
+ * extension or DICOM element that runs past its bounds, or a `vox_offset` that is not a finite
+ * number with the extension flag set, is `partial` (`corrupt`); a DICOM extension in a transfer
+ * syntax the walk does not read (deflated) is `partial` (`unsupported-filter`); a
  * 348-byte header without the NIfTI magic (ANALYZE 7.5, whose `data_history` holds more fields than
  * these) is screened by the five text fields above and is `partial` (`unsupported-version`), as is
  * a 540-byte header without NIfTI-2's magic. A file whose `sizeof_hdr` is neither 348 nor 540 in
@@ -65,6 +75,12 @@ import { FREE_TEXT_MAX_CHARS, freeTextFindings } from "./text-header";
 /** The most of a file's prefix (header and extensions) the reader reads; past it, `limit`. */
 export const NIFTI_MAX_HEADER_BYTES = 1024 * 1024;
 
+/**
+ * The furthest a text extension (AFNI or comment) is read, from the start of the file: past
+ * {@link NIFTI_MAX_HEADER_BYTES}, only to the end of such an extension.
+ */
+export const NIFTI_MAX_TEXT_EXTENSION_BYTES = 16 * 1024 * 1024;
+
 /** The longest gzip member header (`FEXTRA`, `FNAME`, `FCOMMENT`) the reader reads. */
 const GZIP_HEADER_MAX_BYTES = 64 * 1024;
 
@@ -72,14 +88,14 @@ const GZIP_HEADER_MAX_BYTES = 64 * 1024;
 const GZIP_STEP = 4 * 1024;
 
 /**
- * The reader's limits. Bytes: the prefix, and as much again for a `.nii.gz` whose prefix does not
- * compress. Inflated bytes: the prefix and the last 4 KiB step's overshoot (deflate expands at
- * most about 1032:1).
+ * The reader's limits. Bytes: the longest prefix (a text extension's), and as much again for a
+ * `.nii.gz` whose prefix does not compress. Reads: 64 KiB pages of that. Inflated bytes: the
+ * prefix and the last 4 KiB step's overshoot (deflate expands at most about 1032:1).
  */
 export const NIFTI_READER_LIMITS: ReaderLimits = {
-  maxBytes: 2 * NIFTI_MAX_HEADER_BYTES + GZIP_HEADER_MAX_BYTES,
-  maxReads: 64,
-  maxInflatedBytes: NIFTI_MAX_HEADER_BYTES + 1032 * GZIP_STEP,
+  maxBytes: 2 * NIFTI_MAX_TEXT_EXTENSION_BYTES + GZIP_HEADER_MAX_BYTES,
+  maxReads: 1024,
+  maxInflatedBytes: NIFTI_MAX_TEXT_EXTENSION_BYTES + 1032 * GZIP_STEP,
   timeMs: 60_000,
 };
 
@@ -404,47 +420,65 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
 /**
  * The extensions between the header's flag and `vox_offset`. Nothing is read when `vox_offset`
  * leaves no room for the flag (a pair's `.hdr`, or a writer that set none), or when the flag's
- * first byte is 0.
+ * first byte is 0. A `vox_offset` that is not a finite number is `corrupt` when the flag says
+ * extensions follow: where they end is unknown.
+ *
+ * The region read is {@link NIFTI_MAX_HEADER_BYTES}, except that a text extension (AFNI or
+ * comment) that runs past it is read to its end, up to {@link NIFTI_MAX_TEXT_EXTENSION_BYTES}
+ * from the start of the file (lead ruling on #2727: a Philips PAR header kept in a 7.5 MB comment
+ * extension is read under the free-text rules). Nothing else is read past the larger of the two.
  */
 async function readExtensions(prefix: Prefix, header: NiftiHeader, size: number): Promise<void> {
   const vox = header.voxOffset;
-  if (!Number.isFinite(vox) || vox < size + 4) return;
-  const stop = Math.min(Math.floor(vox), NIFTI_MAX_HEADER_BYTES);
-  const bytes = await prefix.get(stop);
-  const shortBy = () =>
-    bytes.length >= NIFTI_MAX_HEADER_BYTES || prefix.limited ? "limit" : "corrupt";
+  if (!Number.isFinite(vox)) {
+    const flag = await prefix.get(size + 4);
+    if (flag.length >= size + 4 && flag[size] !== 0) header.incomplete = "corrupt";
+    return;
+  }
+  if (vox < size + 4) return;
+  const end = Math.floor(vox);
+  // The furthest byte the read may reach: the header region, or the end of a text extension.
+  let allowed = NIFTI_MAX_HEADER_BYTES;
+  let bytes = await prefix.get(Math.min(end, allowed));
+  const shortBy = () => (bytes.length >= allowed || prefix.limited ? "limit" : "corrupt");
   if (bytes.length < size + 4) {
     header.incomplete = shortBy();
     return;
   }
   if (bytes[size] === 0) return;
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const little = header.endian === "little";
   let at = size + 4;
   // An extension's 8-byte head must fit before vox_offset; the spec's `esize` is a multiple of
   // 16, but readers (nibabel) take any `esize` of at least 8, and so does this one.
-  while (at + 8 <= Math.floor(vox)) {
+  while (at + 8 <= end) {
     if (at + 8 > bytes.length) {
       header.incomplete = shortBy();
       return;
     }
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const esize = dv.getInt32(at, little);
     const code = dv.getInt32(at + 4, little);
-    if (esize < 8 || at + esize > Math.floor(vox)) {
+    if (esize < 8 || at + esize > end) {
       header.incomplete = "corrupt";
       return;
     }
     header.extensions.push({ code, size: esize });
-    if (at + esize > bytes.length) {
+    const stop = at + esize;
+    const text = code === ECODE_AFNI || code === ECODE_COMMENT;
+    if (stop > bytes.length && text && stop <= NIFTI_MAX_TEXT_EXTENSION_BYTES && stop > allowed) {
+      allowed = stop;
+      bytes = await prefix.get(stop);
+    }
+    if (stop > bytes.length) {
       header.incomplete = shortBy();
       return;
     }
-    if (code === ECODE_DICOM || code === ECODE_AFNI || code === ECODE_COMMENT) {
-      header.texts.push({ code, data: bytes.subarray(at + 8, at + esize) });
+    if (code === ECODE_DICOM || text) {
+      header.texts.push({ code, data: bytes.subarray(at + 8, stop) });
     } else {
       header.skipped++;
     }
-    at += esize;
+    at = stop;
   }
 }
 
@@ -504,25 +538,43 @@ const UNDEFINED = 0xffffffff;
 /** The most elements one extension is walked for. */
 const DICOM_MAX_ELEMENTS = 100_000;
 
+/** The transfer syntaxes whose dataset the walk reads, by UID; anything else is unsupported. */
+const TRANSFER_SYNTAX: Readonly<Record<string, "little" | "big">> = {
+  "1.2.840.10008.1.2": "little",
+  "1.2.840.10008.1.2.1": "little",
+  "1.2.840.10008.1.2.2": "big",
+};
+
+/** A walk of a DICOM extension: its elements, and whether it read to the end. */
+export interface DicomWalk {
+  elements: DicomElement[];
+  complete: boolean;
+  /** The transfer syntax names a dataset encoding the walk does not read (deflated). */
+  unsupported?: true;
+}
+
 /**
- * The data elements of a DICOM extension, little-endian, explicit or implicit VR decided per
- * element (two letters naming a VR mean explicit). A Part 10 preamble (`DICM` at byte 128) is
- * stepped over. Sequences and items are stepped into, so nested elements are listed too; an
- * implicit-VR sequence of defined length is stepped over as a value. The walk stops at pixel data
- * (7FE0,0010). `complete` is false when an element runs past the data.
+ * Walk the elements from `start` with the dataset in `order`. File meta elements (group 0002) are
+ * always explicit-VR little-endian; VR is explicit or implicit per element (two letters naming a VR
+ * mean explicit). Sequences and items are stepped into, so nested elements are listed too,
+ * including an implicit-VR sequence of defined length, whose value starts with an item tag. The
+ * walk stops at pixel data (7FE0,0010) and at trailing NUL padding.
  */
-export function dicomElements(data: Uint8Array): { elements: DicomElement[]; complete: boolean } {
+function walkDicom(data: Uint8Array, start: number, order: "little" | "big"): DicomWalk {
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const elements: DicomElement[] = [];
-  let at = data.length >= 132 && latin1(data.subarray(128, 132)) === "DICM" ? 132 : 0;
-  while (at < data.length) {
-    // Trailing padding (an extension is padded to 16 bytes with NULs).
-    if (data.subarray(at).every((b) => b === 0)) return { elements, complete: true };
+  // Where the trailing NULs start (an extension is padded to 16 bytes): found once, not per element.
+  let zeros = data.length;
+  while (zeros > start && data[zeros - 1] === 0) zeros--;
+  let at = start;
+  while (at < zeros) {
     if (at + 8 > data.length || elements.length >= DICOM_MAX_ELEMENTS) {
       return { elements, complete: false };
     }
-    const group = dv.getUint16(at, true);
-    const element = dv.getUint16(at + 2, true);
+    const meta = dv.getUint16(at, true) === 0x0002;
+    const little = meta || order === "little";
+    const group = dv.getUint16(at, little);
+    const element = dv.getUint16(at + 2, little);
     if (group === 0x7fe0 && element === 0x0010) return { elements, complete: true };
     if (group === 0xfffe) {
       // An item (E000): step into it. A delimiter (E00D, E0DD): step over it.
@@ -536,16 +588,23 @@ export function dicomElements(data: Uint8Array): { elements: DicomElement[]; com
     if (VRS.has(vr)) {
       if (LONG_VR.has(vr)) {
         if (at + 12 > data.length) return { elements, complete: false };
-        length = dv.getUint32(at + 8, true);
+        length = dv.getUint32(at + 8, little);
         head = 12;
       } else {
-        length = dv.getUint16(at + 6, true);
+        length = dv.getUint16(at + 6, little);
         head = 8;
       }
       sequence = vr === "SQ";
     } else {
-      length = dv.getUint32(at + 4, true);
+      length = dv.getUint32(at + 4, little);
       head = 8;
+      // An implicit-VR sequence of defined length: its value starts with an item tag.
+      sequence =
+        length !== UNDEFINED &&
+        length >= 8 &&
+        at + 12 <= data.length &&
+        dv.getUint16(at + 8, little) === 0xfffe &&
+        dv.getUint16(at + 10, little) === 0xe000;
     }
     at += head;
     if (sequence || length === UNDEFINED) continue;
@@ -554,6 +613,35 @@ export function dicomElements(data: Uint8Array): { elements: DicomElement[]; com
     at += length;
   }
   return { elements, complete: true };
+}
+
+/**
+ * The data elements of a DICOM extension. A Part 10 preamble (`DICM` at byte 128) is stepped over.
+ * The dataset's byte order is the one its Transfer Syntax UID (0002,0010) names; with none, the
+ * walk is tried little-endian and then big-endian, and the first that reads to the end is taken
+ * (little-endian when neither does). A transfer syntax the walk does not read (deflated) gives
+ * the file meta elements only, and `unsupported`.
+ */
+export function dicomElements(data: Uint8Array): DicomWalk {
+  const start = data.length >= 132 && latin1(data.subarray(128, 132)) === "DICM" ? 132 : 0;
+  const little = walkDicom(data, start, "little");
+  const syntax = little.elements.find((e) => e.group === 0x0002 && e.element === 0x0010);
+  if (syntax) {
+    // A UID is padded to even length with a NUL (or, by some writers, a space).
+    const uid = latin1(syntax.value.filter((b) => b !== 0)).trim();
+    const order = TRANSFER_SYNTAX[uid];
+    if (order === undefined) {
+      return {
+        elements: little.elements.filter((e) => e.group === 0x0002),
+        complete: true,
+        unsupported: true,
+      };
+    }
+    return order === "little" ? little : walkDicom(data, start, "big");
+  }
+  if (little.complete) return little;
+  const big = walkDicom(data, start, "big");
+  return big.complete ? big : little;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -620,53 +708,91 @@ function namesNobody(value: string, path: string): boolean {
   return label !== undefined && (v === label || v === `sub-${label}`);
 }
 
-/** `YYYYMMDD...` as `YYYY-MM-DD`, the layout the scanner's date rule reads; else null. */
+/**
+ * `YYYYMMDD...`, or the ACR-NEMA `YYYY.MM.DD`, as `YYYY-MM-DD`, the layout the scanner's date rule
+ * reads; else null.
+ */
 function dicomDate(text: string): string | null {
-  const m = /^(\d{4})(\d{2})(\d{2})/.exec(text.trim());
+  const m = /^(\d{4})\.?(\d{2})\.?(\d{2})/.exec(text.trim());
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
-const tag = (group: number, element: number) => group * 0x10000 + element;
-const PATIENT_NAME = new Set([tag(0x0010, 0x0010), tag(0x0010, 0x1001)]);
-const PATIENT_ID = new Set([tag(0x0010, 0x0020), tag(0x0010, 0x1000)]);
-const BIRTH_DATE = tag(0x0010, 0x0030);
-const ACQUISITION_DATES = new Set([
-  tag(0x0008, 0x0020),
-  tag(0x0008, 0x0021),
-  tag(0x0008, 0x0022),
-  tag(0x0008, 0x0023),
-  tag(0x0008, 0x002a),
-]);
+/** What a DICOM element is read for. */
+type DicomRule = "name" | "id" | "contact" | "birth" | "date" | "text";
 
-/** The DICOM extension's rules over its elements. */
+const tag = (group: number, element: number) => group * 0x10000 + element;
+
+/** The elements with a rule, by tag, with the field word their findings carry. Nothing else is read. */
+const DICOM_RULES: ReadonlyMap<number, { rule: DicomRule; field: string }> = new Map(
+  (
+    [
+      [0x0010, 0x0010, "name", "PatientName"],
+      [0x0010, 0x1001, "name", "OtherPatientNames"],
+      [0x0010, 0x1005, "name", "PatientBirthName"],
+      [0x0010, 0x1060, "name", "PatientMotherBirthName"],
+      [0x0010, 0x0020, "id", "PatientID"],
+      [0x0010, 0x1000, "id", "OtherPatientIDs"],
+      [0x0010, 0x1040, "contact", "PatientAddress"],
+      [0x0010, 0x2154, "contact", "PatientTelephoneNumbers"],
+      [0x0010, 0x0030, "birth", "PatientBirthDate"],
+      [0x0008, 0x0020, "date", "StudyDate"],
+      [0x0008, 0x0021, "date", "SeriesDate"],
+      [0x0008, 0x0022, "date", "AcquisitionDate"],
+      [0x0008, 0x0023, "date", "ContentDate"],
+      [0x0008, 0x002a, "date", "AcquisitionDateTime"],
+      [0x0020, 0x4000, "text", "ImageComments"],
+      [0x0010, 0x4000, "text", "PatientComments"],
+      [0x0008, 0x1030, "text", "StudyDescription"],
+      [0x0008, 0x103e, "text", "SeriesDescription"],
+      [0x0008, 0x1080, "text", "AdmittingDiagnosesDescription"],
+      [0x0032, 0x1060, "text", "RequestedProcedureDescription"],
+      [0x0040, 0x0007, "text", "ScheduledProcedureStepDescription"],
+      [0x0040, 0x0254, "text", "PerformedProcedureStepDescription"],
+    ] as const
+  ).map(([g, e, rule, name]) => [tag(g, e), { rule, field: `dicom.${name}` }]),
+);
+
+/** The DICOM extension's rules over its elements: one finding per kind and field. */
 export function scanDicomElements(elements: readonly DicomElement[], path: string): Finding[] {
   const out: Finding[] = [];
   const add = (f: Finding) => {
-    if (!out.some((o) => o.kind === f.kind)) out.push(f);
+    if (!out.some((o) => o.kind === f.kind && o.field === f.field)) out.push(f);
   };
   for (const e of elements) {
-    const t = tag(e.group, e.element);
-    if (PATIENT_NAME.has(t) || PATIENT_ID.has(t)) {
-      const value = dicomText(e.value);
-      if (namesNobody(value, path)) continue;
-      const name = PATIENT_NAME.has(t);
-      add({
-        kind: name ? "nifti-dicom-patient-name" : "nifti-dicom-patient-id",
-        severity: name ? "identifier" : "review",
-        field: name ? "dicom.PatientName" : "dicom.PatientID",
-        shape: shapeOf(value),
-      });
-    } else if (t === BIRTH_DATE || ACQUISITION_DATES.has(t)) {
-      const value = dicomText(e.value);
-      const date = dicomDate(value);
-      if (date === null || !hasDateFinerThanYear(date)) continue;
-      const birth = t === BIRTH_DATE;
-      add({
-        kind: birth ? "nifti-dicom-birthdate" : "nifti-dicom-date",
-        severity: birth ? "identifier" : "review",
-        field: birth ? "dicom.PatientBirthDate" : "dicom.date",
-        shape: shapeOf(value),
-      });
+    const found = DICOM_RULES.get(tag(e.group, e.element));
+    if (!found) continue;
+    const { rule, field } = found;
+    const value = dicomText(e.value);
+    switch (rule) {
+      case "name":
+      case "id":
+      case "contact": {
+        if (namesNobody(value, path)) continue;
+        const [kind, severity] =
+          rule === "name"
+            ? (["nifti-dicom-patient-name", "identifier"] as const)
+            : rule === "contact"
+              ? (["nifti-dicom-patient-contact", "identifier"] as const)
+              : (["nifti-dicom-patient-id", "review"] as const);
+        add({ kind, severity, field, shape: shapeOf(value) });
+        break;
+      }
+      case "birth":
+      case "date": {
+        const date = dicomDate(value);
+        if (date === null || !hasDateFinerThanYear(date)) continue;
+        const birth = rule === "birth";
+        add({
+          kind: birth ? "nifti-dicom-birthdate" : "nifti-dicom-date",
+          severity: birth ? "identifier" : "review",
+          field,
+          shape: shapeOf(value),
+        });
+        break;
+      }
+      case "text":
+        for (const f of freeText(value, field)) add(f);
+        break;
     }
   }
   return out;
@@ -687,7 +813,8 @@ export function scanNiftiHeader(header: NiftiHeader, path: string): ReaderResult
     if (code === ECODE_DICOM) {
       const walk = dicomElements(data);
       findings.push(...scanDicomElements(walk.elements, path));
-      if (!walk.complete) incomplete ??= "corrupt";
+      if (walk.unsupported) incomplete ??= "unsupported-filter";
+      else if (!walk.complete) incomplete ??= "corrupt";
     } else {
       findings.push(
         ...freeText(decodeText(data), code === ECODE_AFNI ? "nifti.ext.afni" : "nifti.ext.comment"),

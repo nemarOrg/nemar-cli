@@ -90,6 +90,7 @@ const KIND_TABLE: Record<FindingKind, true> = {
   "mat-identifier-field": true,
   "nifti-freetext": true,
   "nifti-dicom-patient-name": true,
+  "nifti-dicom-patient-contact": true,
   "nifti-dicom-birthdate": true,
   "nifti-dicom-patient-id": true,
   "nifti-dicom-date": true,

@@ -79,6 +79,7 @@ export type FindingKind =
   | "mat-identifier-field"
   | "nifti-freetext"
   | "nifti-dicom-patient-name"
+  | "nifti-dicom-patient-contact"
   | "nifti-dicom-birthdate"
   | "nifti-dicom-patient-id"
   | "nifti-dicom-date";
@@ -107,6 +108,7 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "mat-freetext-name",
   "mat-identifier-field",
   "nifti-dicom-patient-name",
+  "nifti-dicom-patient-contact",
   "nifti-dicom-birthdate",
 ]);
 
