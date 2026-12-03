@@ -8283,21 +8283,29 @@ adminUsersCommand
       }
       spinner.stop();
 
-      if (mismatches.length === 0 && absent.length === 0) {
-        console.log(
-          chalk.green(`All ${entries.length} operational account(s) carry their expected kind.`),
-        );
-        return;
-      }
+      // An absent account is informational, not a finding (#1298): some operational
+      // accounts exist only in production, so their absence elsewhere is expected and
+      // `admin users kind` cannot fix it. Only a kind mismatch is counted.
       for (const m of mismatches) {
         console.log(`  ${chalk.yellow("kind mismatch")}  ${m}`);
       }
       for (const u of absent) {
-        console.log(`  ${chalk.yellow("account absent")} ${u}`);
+        console.log(chalk.dim(`  account absent ${u} (informational, not a finding)`));
+      }
+      if (mismatches.length === 0) {
+        const present = entries.length - absent.length;
+        console.log(
+          chalk.green(
+            absent.length === 0
+              ? `All ${entries.length} operational account(s) carry their expected kind.`
+              : `\nAll ${present} present operational account(s) carry their expected kind.`,
+          ),
+        );
+        return;
       }
       console.log(
         chalk.yellow(
-          `\n${mismatches.length + absent.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
+          `\n${mismatches.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
         ),
       );
     } catch (err) {
