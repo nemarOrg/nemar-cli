@@ -178,7 +178,9 @@ export async function autoImportTick(env: Bindings): Promise<void> {
     console.error(`[auto-import] ${gate.reason} (last="${last?.timestamp}"); proceeding`);
   }
 
-  const discovered = await discoverOpenNeuroDatasets();
+  // `db`: the scan also records each in-scope snapshot's time, from which the time to publish is
+  // measured (epic #2713). It writes only `openneuro_snapshot_times`; the set-diff stays id-only.
+  const discovered = await discoverOpenNeuroDatasets({ db: env.DB });
   const imported = await getImportedSourceIds(env.DB);
   const { inFlight, terminal } = await getActiveImportSourceIds(env.DB);
   const candidates = diffNewDatasets(discovered, imported, inFlight, terminal);

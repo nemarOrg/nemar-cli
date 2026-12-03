@@ -1050,6 +1050,12 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * this handler and its test share one source of truth instead of a
    * hand-copied duplicate that can drift.
    *
+   * After its candidates, every call also runs the summary backfill
+   * (`backfillAvailabilitySummaries`, epic #2713): up to 50 authenticated raw
+   * reads of committed reports, for stamped datasets with no
+   * `dataset_availability` row. Raw reads spend no REST quota; the result is
+   * under `summaries`.
+   *
    * Unlike data-integrity-sweep this WRITES to GitHub (writeAvailabilityReport
    * -> createOrUpdateFile), so it is a separate, GitHub-writing sweep on
    * purpose: data-integrity-sweep's "no GitHub side-effects" property (safe to

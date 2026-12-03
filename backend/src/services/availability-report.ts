@@ -16,6 +16,7 @@ import { isNonProductionEnv } from "./environment.js";
 import { exemplarOrFragment } from "./exemplar.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { branchExists, createOrUpdateFile } from "./github/contents.js";
+import { GITHUB_RAW_ORIGIN, rawContentUrl } from "./github/shared.js";
 import {
   type DatasetVersionIntegrityResult,
   type ExpectedManifestFile,
@@ -25,6 +26,7 @@ import {
 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
 import { getManifest } from "./s3.js";
+import { AVAILABILITY_REPORT_AT_PATH, AVAILABILITY_SUMMARY_TRIED_AT_PATH } from "./sweep-stamps.js";
 
 /** One manifest PATH whose declared annex key is not present in S3 at its
  *  declared size. Entries are built by walking manifest PATHS (not annex
@@ -256,6 +258,21 @@ export async function writeAvailabilityReport(
   datasetId: string,
   opts?: WriteAvailabilityReportOptions,
 ): Promise<AvailabilityReport> {
+  return (await writeAvailabilityReportDetailed(env, datasetId, opts)).report;
+}
+
+/**
+ * {@link writeAvailabilityReport}, also saying whether the fleet summary (`dataset_availability`)
+ * could be stored. The report is the product and the summary its copy: a summary that fails is
+ * logged and returned as `summaryError`, never thrown, so it cannot undo a committed report or
+ * leave the row unstamped. The sweep lists it, and its summary backfill restores the copy from
+ * the committed report later.
+ */
+export async function writeAvailabilityReportDetailed(
+  env: Bindings,
+  datasetId: string,
+  opts?: WriteAvailabilityReportOptions,
+): Promise<{ report: AvailabilityReport; summaryError: string | null }> {
   const db = env.DB;
 
   const dataset = await db
@@ -312,9 +329,49 @@ export async function writeAvailabilityReport(
       target.pat,
       REPORT_BRANCH,
     );
+    // After the commit, so the summary never describes a report that was not written.
+    try {
+      await db
+        .prepare(DATASET_AVAILABILITY_UPSERT_SQL)
+        .bind(...datasetAvailabilityParams(report))
+        .run();
+    } catch (err) {
+      console.error(`[availability-report] summary for ${datasetId} not stored:`, err);
+      return { report, summaryError: errorMessage(err) };
+    }
   }
 
-  return report;
+  return { report, summaryError: null };
+}
+
+/**
+ * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0179), read
+ * by `services/publish-metrics.ts`. One row per dataset, replaced on every commit.
+ */
+export const DATASET_AVAILABILITY_UPSERT_SQL = `INSERT INTO dataset_availability
+    (dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (dataset_id) DO UPDATE SET
+    version = excluded.version,
+    complete = excluded.complete,
+    pct_bytes = excluded.pct_bytes,
+    files_present = excluded.files_present,
+    files_declared = excluded.files_declared,
+    generated_at = excluded.generated_at`;
+
+/** The upsert's parameters, in its column order. `pct_bytes` stays null when it is unknown. */
+export function datasetAvailabilityParams(
+  report: AvailabilityReport,
+): [string, string | null, number, number | null, number, number, string] {
+  return [
+    report.dataset_id,
+    report.version,
+    report.complete ? 1 : 0,
+    report.completeness.pct_bytes,
+    report.completeness.files_present,
+    report.completeness.files_declared,
+    report.generated_at,
+  ];
 }
 
 // ============================================================================
@@ -429,11 +486,15 @@ export interface AvailabilityReportSweepError {
 export interface AvailabilityReportSweepResult {
   processed: number;
   written: number;
+  /** Per-dataset failures. A report that was committed and stamped but whose summary could not
+   *  be stored is listed too (its `error` says so), and is still counted in `written`. */
   errors: AvailabilityReportSweepError[];
   /** Candidates still unstamped after this run, refused and failed rows
    *  included (see AVAILABILITY_REPORT_SWEEP_BASE_WHERE); 0 means nothing is left
    *  to try. Null if the count query failed. */
   remaining: number | null;
+  /** The summary backfill this pass ran after its candidates ({@link backfillAvailabilitySummaries}). */
+  summaries: AvailabilitySummaryBackfillResult;
 }
 
 /**
@@ -468,9 +529,16 @@ export async function runAvailabilityReportSweep(
   const errors: AvailabilityReportSweepError[] = [];
   for (const { dataset_id } of candidates) {
     try {
-      await writeAvailabilityReport(env, dataset_id);
+      const { summaryError } = await writeAvailabilityReportDetailed(env, dataset_id);
       await env.DB.prepare(AVAILABILITY_REPORT_STAMP_SQL).bind(dataset_id).run();
       written++;
+      if (summaryError !== null) {
+        errors.push({
+          dataset_id,
+          error: `report committed and stamped; its summary was not stored: ${summaryError}`,
+          status: 500,
+        });
+      }
     } catch (err) {
       errors.push({
         dataset_id,
@@ -484,7 +552,227 @@ export async function runAvailabilityReportSweep(
     .first<{ n: number }>()
     .catch(() => null);
 
-  return { processed: candidates.length, written, errors, remaining: remainingRow?.n ?? null };
+  const summaries = await backfillAvailabilitySummaries(env);
+
+  return {
+    processed: candidates.length,
+    written,
+    errors,
+    remaining: remainingRow?.n ?? null,
+    summaries,
+  };
+}
+
+// ============================================================================
+// Summary backfill (epic #2713, #2717)
+// ============================================================================
+
+/** Datasets whose committed report is read back per sweep pass, at most. */
+export const AVAILABILITY_SUMMARY_BACKFILL_MAX = 50;
+
+/**
+ * Datasets that already have a committed report (stamped) and no summary row: every dataset the
+ * sweep reported on before `dataset_availability` existed, and any whose summary write failed.
+ * Never tried first, then the least recently tried (`$.availability_summary_tried_at`), so a block
+ * of repositories that keep failing cannot hold every pass.
+ */
+export const AVAILABILITY_SUMMARY_BACKFILL_SQL = `SELECT d.dataset_id, d.github_repo,
+       json_extract(d.sweep_stamps, '${AVAILABILITY_REPORT_AT_PATH}') AS report_at
+  FROM datasets d
+ WHERE d.github_repo IS NOT NULL
+   AND json_extract(d.sweep_stamps, '${AVAILABILITY_REPORT_AT_PATH}') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM dataset_availability a WHERE a.dataset_id = d.dataset_id)
+ ORDER BY json_extract(d.sweep_stamps, '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}') IS NOT NULL,
+          json_extract(d.sweep_stamps, '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}') ASC,
+          d.dataset_id
+ LIMIT ?`;
+
+/** A read that gave no summary: tried last next time. The COALESCE is load-bearing (#1183). */
+export const AVAILABILITY_SUMMARY_TRIED_SQL = `UPDATE datasets SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${AVAILABILITY_SUMMARY_TRIED_AT_PATH}', ?) WHERE dataset_id = ?`;
+
+/** A committed report is a few KB per missing file; anything larger is not read whole. Enforced
+ *  on the bytes as they arrive, not on `Content-Length`, which a chunked answer does not send. */
+export const SUMMARY_READ_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How much older than the dataset's `availability_report_at` stamp a committed report may be and
+ * still be the one that stamp records. The stamp is written seconds after the commit, so a report
+ * older than this is an earlier one, which GitHub's raw cache (300 s) can still serve after a new
+ * commit; storing it would put an old figure under a new stamp.
+ */
+export const SUMMARY_STAMP_TOLERANCE_MS = 15 * 60_000;
+
+/** Epoch ms of an ISO time or of SQLite's zone-less `datetime()` shape (UTC), or null. */
+function parseUtc(ts: string | null): number | null {
+  if (!ts) return null;
+  const ms = Date.parse(ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** The text of `response`, or null once it passes `max` bytes (the read is cancelled there). */
+export async function readCappedText(response: Response, max: number): Promise<string | null> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+const SUMMARY_READ_TIMEOUT_MS = 10_000;
+
+export interface AvailabilitySummaryBackfillResult {
+  examined: number;
+  written: number;
+  /** No answer, or an answer that is not this dataset's report: nothing written, tried again later. */
+  failed: number;
+}
+
+/** The summary fields of a committed report, or null when the text is not one for `datasetId`. */
+export function summaryFromCommittedReport(
+  datasetId: string,
+  text: string,
+): AvailabilityReport | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof json !== "object" || json === null) return null;
+  const r = json as Record<string, unknown>;
+  const c = r.completeness as Record<string, unknown> | undefined;
+  const isCount = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+  if (
+    r.dataset_id !== datasetId ||
+    (r.version !== null && typeof r.version !== "string") ||
+    typeof r.complete !== "boolean" ||
+    typeof r.generated_at !== "string" ||
+    typeof c !== "object" ||
+    c === null ||
+    !isCount(c.files_present) ||
+    !isCount(c.files_declared) ||
+    (c.pct_bytes !== null && typeof c.pct_bytes !== "number")
+  ) {
+    return null;
+  }
+  return json as AvailabilityReport;
+}
+
+/**
+ * Read back the committed `.nemar/availability-report.json` of up to
+ * {@link AVAILABILITY_SUMMARY_BACKFILL_MAX} stamped datasets with no summary row, and store its
+ * summary. Read from `main` through GitHub's raw host with the datasets token, which serves a
+ * private repository and spends no REST quota. Never throws: a token that cannot be had, or a read
+ * that fails, writes no summary (a failed read is never a verdict, ADR 0053's sweep rule) and only
+ * marks the attempt.
+ */
+export async function backfillAvailabilitySummaries(
+  env: Bindings,
+  opts: { limit?: number; now?: Date } = {},
+): Promise<AvailabilitySummaryBackfillResult> {
+  const limit = Math.min(
+    Math.max(opts.limit ?? AVAILABILITY_SUMMARY_BACKFILL_MAX, 1),
+    AVAILABILITY_SUMMARY_BACKFILL_MAX,
+  );
+  const result: AvailabilitySummaryBackfillResult = { examined: 0, written: 0, failed: 0 };
+  let rows: { dataset_id: string; github_repo: string; report_at: string | null }[];
+  try {
+    const res = await env.DB.prepare(AVAILABILITY_SUMMARY_BACKFILL_SQL)
+      .bind(limit)
+      .all<{ dataset_id: string; github_repo: string; report_at: string | null }>();
+    rows = res.results ?? [];
+  } catch (err) {
+    console.error("[availability-report] summary backfill candidate query failed:", err);
+    return result;
+  }
+  if (rows.length === 0) return result;
+  result.examined = rows.length;
+
+  const triedAt = (opts.now ?? new Date()).toISOString();
+  const markTried = async (datasetId: string) => {
+    result.failed++;
+    await env.DB.prepare(AVAILABILITY_SUMMARY_TRIED_SQL)
+      .bind(triedAt, datasetId)
+      .run()
+      .catch((err: unknown) => {
+        console.error(`[availability-report] summary attempt for ${datasetId} not marked:`, err);
+      });
+  };
+
+  let pat: string;
+  try {
+    pat = await getDatasetsToken(env);
+  } catch (err) {
+    console.error("[availability-report] summary backfill has no GitHub token:", err);
+    for (const r of rows) await markTried(r.dataset_id);
+    return result;
+  }
+  for (const { dataset_id, github_repo, report_at } of rows) {
+    const repo = github_repo.split("/")[1];
+    if (!repo) {
+      await markTried(dataset_id);
+      continue;
+    }
+    const url = rawContentUrl(
+      env.GITHUB_RAW_BASE ?? GITHUB_RAW_ORIGIN,
+      repo,
+      REPORT_BRANCH,
+      ".nemar/availability-report.json",
+    );
+    let report: AvailabilityReport | null = null;
+    try {
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${pat}`, "User-Agent": "NEMAR-API" },
+        signal: AbortSignal.timeout(SUMMARY_READ_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        const text = await readCappedText(response, SUMMARY_READ_MAX_BYTES);
+        report = text === null ? null : summaryFromCommittedReport(dataset_id, text);
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
+    } catch (err) {
+      console.error(`[availability-report] reading the report of ${dataset_id} failed:`, err);
+    }
+    // An older report than the stamp records is a stale copy: tried again later, not stored.
+    const generated = report === null ? null : parseUtc(report.generated_at);
+    const stamped = parseUtc(report_at);
+    if (
+      report !== null &&
+      (generated === null || (stamped !== null && generated < stamped - SUMMARY_STAMP_TOLERANCE_MS))
+    ) {
+      report = null;
+    }
+    if (report === null) {
+      await markTried(dataset_id);
+      continue;
+    }
+    try {
+      await env.DB.prepare(DATASET_AVAILABILITY_UPSERT_SQL)
+        .bind(...datasetAvailabilityParams(report))
+        .run();
+      result.written++;
+    } catch (err) {
+      console.error(`[availability-report] summary for ${dataset_id} not stored:`, err);
+      await markTried(dataset_id);
+    }
+  }
+  return result;
 }
 
 /**
