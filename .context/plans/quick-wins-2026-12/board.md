@@ -128,7 +128,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | done | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | merged d381a221 |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | done | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | merged 3906be8e |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | - | review | D10 | 2674 | r2 | 2026-12-02T16:19-08:00 | 1d | CI: retry tests fail on git-annex 10.20251029; worker reproducing in ubuntu:26.04 |
-| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | done | C6 | 2676 | r1 | 2026-12-02T16:42-08:00 | 4h | merged {"message":"Base |
+| F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | done | C6 | 2676 | r1 | 2026-12-02T16:42-08:00 | 4h | merged 809bf450 (first merge attempt refused: base moved; issues briefly closed in error and reopened) |
 | F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | done | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | merged 8320deae |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
