@@ -277,8 +277,19 @@ export async function cloneForFleetWork(
   // An identity per clone, BEFORE git-annex init, because that commits.
   await runCommand(["git", "config", "user.email", "nemar-bot@nemar.org"], { cwd: datasetPath });
   await runCommand(["git", "config", "user.name", "NEMAR"], { cwd: datasetPath });
+  // `--no-autoenable`: fleet work reads the git-annex branch and records keys by uuid, and never
+  // transfers, so it enables no special remote. One autoenabled here (nemar-s3, an on dataset's
+  // s3-PUBLIC) would be left unverified by git-annex 10.20261113 and later, whose pre-push hook
+  // then refuses the registration's push (#2675).
   const init = await runCommand(
-    ["git", "annex", "init", "--quiet", options.description ?? "fleet-key-registration"],
+    [
+      "git",
+      "annex",
+      "init",
+      "--quiet",
+      "--no-autoenable",
+      options.description ?? "fleet-key-registration",
+    ],
     { cwd: datasetPath },
   );
   if (init.exitCode !== 0) {
