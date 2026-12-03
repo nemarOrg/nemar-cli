@@ -8,7 +8,7 @@
  *
  *   - the identifier screen's callback stores a result (`routes/callbacks/identifier-screen.ts`);
  *   - an administrator acknowledges the screen without approving (the batch acknowledgment's
- *     route may call it with `acknowledgment`; until it does, the tick finds the acknowledgment);
+ *     route calls it with `acknowledgment` for every mirror it acknowledged);
  *   - the 30-minute tick (`sweepHeldImports`), which also re-checks a request blocked while BIDS
  *     validation was pending and re-dispatches a server-started run whose lease lapsed on an error.
  *
@@ -23,11 +23,17 @@
  * screen gate honors an acknowledgment only for its recorder. Either is re-checked as an active
  * administrator here, and again by the orchestrator at every call of the run.
  *
+ * A screen that needs an acknowledgment nobody gave is offered to the server's own acknowledgment
+ * first (ADR 0153, `import-auto-ack.ts`): a mirror held only for unread formats or image and
+ * document files on a public upstream is acknowledged under `requested_by` and released at once.
+ * Every outcome that holds a request stamps its cause (`held_cause`, migration 0178).
+ *
  * Every trigger is PRODUCTION ONLY: the dev Worker shares the `nemarDatasets` organization, and its
  * dispatch id pattern accepts `on` ids (`APPROVAL_DISPATCH_ID_RE.dev`).
  */
 
 import { CI_PENDING_BLOCK_REASONS } from "../../../shared/contract/publication.js";
+import type { HeldCause } from "../../../shared/contract/publish-metrics.js";
 import { type ScreenState, screenGate } from "../../../shared/identifier-screen-report.js";
 import { publishingStanding } from "../../../shared/publication-steps.js";
 import { LEDGER_REPO_PATH } from "../../../shared/repull-merge-acceptance.js";
@@ -54,6 +60,12 @@ import {
   verifyScreenHead,
 } from "./identifier-screen";
 import { readStoredReport, readStoredState } from "./identifier-screen-stored";
+import {
+  ACKNOWLEDGE_STATES_SQL,
+  MIRROR_ID_RE,
+  autoAcknowledgeMirror,
+  stampHeldCause,
+} from "./import-auto-ack";
 import { type ReviewGateResult, evaluateApprovalReviewGate } from "./publication-review-gate";
 import { evaluateBlockedBidsValidation } from "./publication-sweep";
 import { errorMessage } from "./repo-metadata";
@@ -61,13 +73,18 @@ import { checkSubmissionGate } from "./submission-gate";
 import { githubRead, isObject } from "./upstream-repull-github";
 
 /** An OpenNeuro mirror's id. Only these are ever released by the server. */
-export const MIRROR_ID_RE = /^on\d{6}$/;
+export { MIRROR_ID_RE };
 
 /** What started a release attempt; recorded on its audit row. */
 export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "redispatch";
 
 /** Held requests the tick tries, at most. */
 export const RELEASE_SWEEP_LIMIT = 20;
+/**
+ * A mirror whose automatic acknowledgment was refused on a read that may answer differently later
+ * (`license-unknown`, `screen-missing`) is evaluated again at most this often by the tick.
+ */
+export const AUTO_ACK_RETRY_HOURS = 6;
 /** Lapsed, errored server runs the tick re-dispatches, at most. */
 export const REDISPATCH_SWEEP_LIMIT = 10;
 /** CI-pending mirror requests the tick re-checks, at most. */
@@ -433,7 +450,50 @@ export async function releaseHeldImport(
 ): Promise<ReleaseOutcome> {
   const outcome = await decideRelease(env, datasetId, trigger);
   logHeld(datasetId, trigger, outcome);
+  await stampOutcomeCause(env, datasetId, outcome);
   return outcome;
+}
+
+/**
+ * The held cause each holding outcome names (ADR 0153). `acknowledgment-needed` is absent: the
+ * automatic acknowledgment stamps the screen's own cause. An outcome absent here, and not a
+ * dispatch refusal, holds nothing or says nothing new (in flight, not yet, not here, an error).
+ */
+const OUTCOME_CAUSES: Partial<Record<ReleaseOutcome, HeldCause>> = {
+  "screen-blocks": "direct-identifier",
+  "importer-held": "scrub-needed",
+  rescreened: "screen-missing",
+  "rescreen-spent": "screen-missing",
+  "rescreen-failed": "screen-missing",
+  "head-unverified": "screen-missing",
+  "data-unverified": "no-rule",
+  "data-moved": "no-rule",
+  "clicker-not-admin": "no-rule",
+  "gate-refused": "no-rule",
+};
+
+/** The cause of a holding outcome, or null for one that holds nothing new. */
+export function causeOfOutcome(outcome: ReleaseOutcome): HeldCause | null {
+  if (outcome.startsWith("dispatch-")) return "no-rule";
+  return OUTCOME_CAUSES[outcome] ?? null;
+}
+
+/** Stamp the cause of a holding outcome on the request in force. Never throws. */
+async function stampOutcomeCause(
+  env: Bindings,
+  datasetId: string,
+  outcome: ReleaseOutcome,
+): Promise<void> {
+  const cause = causeOfOutcome(outcome);
+  if (cause === null || !MIRROR_ID_RE.test(datasetId) || isNonProductionEnv(env)) return;
+  try {
+    const row = await env.DB.prepare(`SELECT id ${ACTIVE_REQUEST_TAIL_SQL}`)
+      .bind(datasetId)
+      .first<{ id: number }>();
+    if (row) await stampHeldCause(env.DB, row.id, cause);
+  } catch (err) {
+    console.error(`[import-release] held cause of ${datasetId}: ${errorMessage(err)}`);
+  }
 }
 
 /**
@@ -465,7 +525,7 @@ async function decideRelease(
   if (isNonProductionEnv(env)) return "non-production";
   if (!MIRROR_ID_RE.test(datasetId)) return "not-mirror";
   try {
-    const request = await readRequestInForce(env.DB, datasetId);
+    let request = await readRequestInForce(env.DB, datasetId);
     if (!request) return "no-request";
     if (request.status !== "requested") return "not-requested";
     if (request.in_flight === 1) return "in-flight";
@@ -494,15 +554,30 @@ async function decideRelease(
         if (job.data_verified_commit === null) return "data-unverified";
         return rescreenOnce(env, datasetId, request.id, trigger, "no-verdict");
       }
-      case "acknowledge":
+      case "acknowledge": {
         if (
-          request.identifier_screen_ack_at === null ||
-          request.identifier_screen_ack_by === null
+          request.identifier_screen_ack_at !== null &&
+          request.identifier_screen_ack_by !== null
         ) {
+          attributed = request.identifier_screen_ack_by;
+          break;
+        }
+        // Nobody acknowledged it: the server's own acknowledgment, for what the batch rule covers
+        // on a public upstream (ADR 0153). Recorded under `requested_by`; anything else is held,
+        // its cause stamped.
+        const auto = await autoAcknowledgeMirror(env, datasetId, request);
+        if (auto.kind === "stale")
+          return rescreenOnce(env, datasetId, request.id, trigger, "stale");
+        if (auto.kind !== "acknowledged") return "acknowledgment-needed";
+        // The gates below read the acknowledgment from the row, as the orchestrator will.
+        const acked = await readRequestInForce(env.DB, datasetId);
+        if (!acked || acked.id !== request.id || acked.identifier_screen_ack_by !== auto.clicker) {
           return "acknowledgment-needed";
         }
-        attributed = request.identifier_screen_ack_by;
+        request = acked;
+        attributed = auto.clicker;
         break;
+      }
       case "clear":
         attributed = request.requested_by;
         break;
@@ -716,7 +791,8 @@ export async function recheckCiPendingMirrors(
       if (action.kind === "reblock") {
         const res = await db
           .prepare(
-            `UPDATE publication_requests SET block_reason = ?, updated_at = datetime('now')
+            `UPDATE publication_requests SET block_reason = ?, updated_at = datetime('now'),
+                    held_cause = 'bids-failed', held_since = COALESCE(held_since, datetime('now'))
               WHERE ${AS_READ_SQL}`,
           )
           .bind(action.blockReason, ...asRead)
@@ -724,7 +800,11 @@ export async function recheckCiPendingMirrors(
         if ((res.meta.changes ?? 0) > 0) tally.failed++;
         continue;
       }
-      if (action.kind !== "unblock") continue;
+      if (action.kind !== "unblock") {
+        // Still pending or running: held for BIDS validation (ADR 0153). `updated_at` untouched.
+        await stampHeldCause(db, row.id, "bids-pending");
+        continue;
+      }
       // The minimums, as the daily sweep asks them; an OpenNeuro mirror is exempt, so this reads
       // nothing, and it is asked so a mirror is never released past a rule that applies.
       const gate = await checkSubmissionGate({
@@ -743,6 +823,7 @@ export async function recheckCiPendingMirrors(
                   prescreen_status = NULL, prescreen_nonce = NULL,
                   prescreen_issue_url = NULL, prescreen_reasons = NULL,
                   ${RESET_SCREEN_COLUMNS_SQL},
+                  held_cause = NULL,
                   updated_at = datetime('now')
             WHERE ${AS_READ_SQL}`,
         )
@@ -819,6 +900,14 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
                AND j.attempt_started_at IS NOT NULL AND h.requested_at >= j.attempt_started_at)
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
+               -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, or
+               -- decided on a read that may answer differently later (a license or a verdict),
+               -- at most every six hours.
+               OR (pr.identifier_screen_status IN (${ACKNOWLEDGE_STATES_SQL})
+                   AND (pr.held_cause IS NULL
+                        OR (pr.held_cause IN ('license-unknown', 'screen-missing')
+                            AND (pr.auto_release_tried_at IS NULL
+                                 OR pr.auto_release_tried_at < datetime('now', '-${AUTO_ACK_RETRY_HOURS} hours')))))
                OR ((pr.identifier_screen_status IS NULL
                     OR pr.identifier_screen_status IN ('error', 'unreported'))
                    AND NOT EXISTS (

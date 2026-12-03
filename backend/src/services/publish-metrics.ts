@@ -69,6 +69,7 @@ import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
 import { SYSTEM_USER_ID } from "../lib/constants";
 import type { Bindings } from "../types/bindings.js";
 import { parseSqliteUtc } from "./auto-import.js";
+import { type HeldCause, heldCauseOf } from "./import-auto-ack.js";
 import { OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
 import { readUpstreamSnapshots } from "./openneuro-snapshots.js";
 
@@ -137,7 +138,8 @@ export const PUBLISH_METRICS_SOURCE_ROWS_SQL = `SELECT d.dataset_id, d.source_id
    AND d.owner_user_id != ${SYSTEM_USER_ID}`;
 
 /** Open publication requests of mirrors, newest first. */
-export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status
+export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status,
+       pr.identifier_screen_report, pr.block_reason, pr.held_cause
   FROM publication_requests pr
   JOIN datasets d ON d.dataset_id = pr.dataset_id
  WHERE ${MIRROR_WHERE}
@@ -234,16 +236,26 @@ export function clockStartMs(
   return scanBetween(scans, created, seen) ? seen : created;
 }
 
+/** Held causes that are not about the screen: BIDS validation, and a gate or finding no rule covers. */
+const NOT_SCREEN_HOLDS: ReadonlySet<HeldCause> = new Set<HeldCause>([
+  "bids-pending",
+  "bids-failed",
+  "no-rule",
+]);
+
 /**
  * Why a snapshot is still not public 24 hours after its clock started. The order is the order a
  * person would look: a request held by the identifier screen first, then what the import's last
- * error says, then whether anything was dispatched at all.
+ * error says, then whether anything was dispatched at all. The request's own held cause (ADR 0153)
+ * is carried on the miss beside this (`held_cause`), and one about the screen's verdict or what it
+ * covers is a screen hold here too; BIDS validation and `no-rule` (which may be a release gate
+ * such as unverified data) are not the screen's, so they leave the order above to decide.
  */
 export function missCause(args: {
   hasMirror: boolean;
   importStatus: string | null;
   lastError: string | null;
-  openRequest: { identifierScreenStatus: string | null } | null;
+  openRequest: { identifierScreenStatus: string | null; heldCause?: HeldCause | null } | null;
 }): MissCause {
   // Held only by a screen state that does not clear the request: a clean, dates-only or
   // no-recordings verdict is not a hold, and a stored value that is not a state is not trusted.
@@ -251,6 +263,8 @@ export function missCause(args: {
   if (screen !== null && (!isScreenState(screen) || screenGate(screen) !== "clear")) {
     return "held-for-screen";
   }
+  const held = args.openRequest?.heldCause ?? null;
+  if (held !== null && !NOT_SCREEN_HOLDS.has(held)) return "held-for-screen";
   if (args.lastError?.includes(OPENNEURO_UPSTREAM_MARKER)) return "upstream-inaccessible";
   if (args.lastError?.includes(OPENNEURO_MIRROR_LAG_MARKER)) return "mirror-lag";
   if (args.importStatus === "quarantined") return "quarantined";
@@ -378,7 +392,11 @@ export async function computePublishMetrics(
       db.prepare(PUBLISH_METRICS_JOBS_SQL).all<JobRow>(),
       db.prepare(PUBLISH_METRICS_OPEN_REQUESTS_SQL).all<{
         dataset_id: string;
+        status: string;
         identifier_screen_status: string | null;
+        identifier_screen_report: string | null;
+        block_reason: string | null;
+        held_cause: string | null;
       }>(),
       db.prepare(PUBLISH_METRICS_SOURCE_ROWS_SQL).all<SourceRow>(),
     ]);
@@ -392,11 +410,18 @@ export async function computePublishMetrics(
       jobsBySource.set(j.source_id, [...(jobsBySource.get(j.source_id) ?? []), j]);
       jobByDataset.set(j.dataset_id, j);
     }
-    const openRequests = new Map<string, { identifierScreenStatus: string | null }>();
+    const openRequests = new Map<
+      string,
+      { identifierScreenStatus: string | null; heldCause: HeldCause | null }
+    >();
     for (const r of reqRes.results) {
-      // Newest first, so the first seen is the one that counts.
+      // Newest first, so the first seen is the one that counts. A request in flight
+      // (`approving`) is not held, so it names no cause.
       if (!openRequests.has(r.dataset_id)) {
-        openRequests.set(r.dataset_id, { identifierScreenStatus: r.identifier_screen_status });
+        openRequests.set(r.dataset_id, {
+          identifierScreenStatus: r.identifier_screen_status,
+          heldCause: r.status === "approving" ? null : heldCauseOf(r),
+        });
       }
     }
     const rowsBySource = new Map<string, SourceRow[]>();
@@ -434,11 +459,12 @@ export async function computePublishMetrics(
       }
       // The live mirror's own job when it has one, else the newest job of the source.
       const job = (mirror ? jobByDataset.get(mirror.dataset_id) : undefined) ?? jobs.at(-1) ?? null;
+      const openRequest = mirror ? (openRequests.get(mirror.dataset_id) ?? null) : null;
       const cause = missCause({
         hasMirror: mirror !== null,
         importStatus: job?.status ?? null,
         lastError: job?.last_error ?? null,
-        openRequest: mirror ? (openRequests.get(mirror.dataset_id) ?? null) : null,
+        openRequest,
       });
       byCause[cause]++;
       misses.push({
@@ -449,6 +475,7 @@ export async function computePublishMetrics(
         clock_started_at: new Date(earliest.start).toISOString(),
         hours_waiting: round2(waited) as number,
         cause,
+        held_cause: openRequest?.heldCause ?? null,
         backlog: isBacklog(earliest.row),
       });
     }
