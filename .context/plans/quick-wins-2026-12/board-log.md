@@ -138,3 +138,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T17:44-08:00 | OWNER: compute requires an ORCID sign-in (attestation not enough); card F7b with ADR 0106 amendment. E10 6c404b99; F7 d92b085b; F4 -> #2683. |
 | 2026-12-02T17:44-08:00 | E10 6c404b99: real bug on git-annex 10.20251029 (re-merged source history restored a machine-specific description the push refused); fixed by adopting the exemplar's own annex branch. |
 | 2026-12-02T17:52-08:00 | Merged #2673 (f7976f33, closes #2065) and #2674 (92ec0c0d, closes #955). |
+| 2026-12-02T18:00-08:00 | Merged #2680 (95e9304f); #2098 commented (F7b remains). Hotfix #2652 CI: one re-pull live test failed (unrelated to the change); failed job rerun. |

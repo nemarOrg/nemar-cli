@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T17:28-08:00 |
-| Next tick | 2026-12-02T17:58-08:00 |
+| Last tick | 2026-12-02T17:59-08:00 |
+| Next tick | 2026-12-02T18:29-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 163 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 164 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 32 | 12 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -134,7 +134,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | review | F1 | 2683 | r1 | 2026-12-02T17:32-08:00 | 4h | final 415fd8a2; merge on green |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
 | F6 | Compute: job environment docs and include-glob flag (#2092, #2093) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | verified: #2092 partly fixed (#2113), kept open for the post-first-run revision; #2093 closed |
-| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | review | F2 | 2680 | r1 | 2026-12-02T17:32-08:00 | 4h | final d92b085b (comments only); merge on green |
+| F7 | Profile gaps list compute access under ORCID proof (#2098) | - | worker-hard | - | - | done | F2 | 2680 | r1 | 2026-12-02T17:32-08:00 | 4h | merged 95e9304f |
 | H1 | Metadata-summary endpoint for the website (#520) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H2 | Duplicate detection for publish requests and uploads (#427) | - | worker | - | - | owner | - | - |  | - | - | - |
 | H3 | Dataset CHANGELOG check in dataset Actions (#1075) | - | worker | - | - | owner | - | - |  | - | - | - |
@@ -153,7 +153,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | done | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | merged 32953486 |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | claude-worker | active | E10 | - |  | 2026-12-02T17:52-08:00 | 1d | implementer running |
-| F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | todo | F7 | - |  | - | 4h | - |
+| F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | claude-worker | active | F7 | - |  | 2026-12-02T18:00-08:00 | 4h | implementer running |
 
 ## Questions
 
@@ -284,3 +284,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-F7 | advisor | - | Opus xhigh | F7 | 2026-12-02 17:55 | done |
 | rev-F4 | reviewer | - | Opus medium | F4 | 2026-12-02 18:15 | done |
 | impl-E11 | implementer | claude-worker | Opus xhigh | E11 | 2026-12-02 18:30 | running |
+| impl-F7b | implementer | claude-worker | Opus xhigh | F7b | 2026-12-02 18:02 | running |
