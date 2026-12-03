@@ -32,8 +32,22 @@ Short recordings also reached the decomposition with too little data for the com
 4. **ICA runs on ZapLine-cleaned data, never notch-filtered, and only when there is enough of it.**
    A recording is decomposed only when `K = frames / rank^2` is at least 20, after Onton and Makeig (30 would be better), where `frames` is every sample of the recording and `rank` the decomposition's.
    Below that it is skipped as `ica_ineligible` with the detail `insufficient_data`.
-   A recording with enough data whose line the floor left in (the floor skips ZapLine-plus under 8 s, `too_short`) is skipped with the detail `line_noise_not_removed`.
+   A recording with enough data whose line the floor left in (the floor skips ZapLine-plus under 8 s, `too_short`) is skipped with the detail `line_noise_not_removed` (changed by the amendment of 2026-12-02 below: decomposed, with a warning).
    Both are checked at the pre-check `ica_eligibility`, before ASR, and the row records the numbers the gate read.
+
+## Amendment 2026-12-02: a line the floor left in is a warning, and a dataset the gate rules out whole is terminal
+
+The owner's ruling of 2026-12-02 (#2584, nemarOrg/nemar-process#150) changes two parts of decision 4 while this ADR is still proposed; the rest stands.
+
+- **`line_noise_not_removed` is no longer a skip.**
+  A recording that passes the gate's rank and `K` but whose line the floor left in (ZapLine-plus does not run under 8 s, `too_short`) is decomposed.
+  Its line noise is beyond what the floor can clean, so the decomposition reads the floor's data as it is: ZapLine-plus did not run on it, and no notch or band-stop is ever applied (decision 1 holds).
+  Decision 4's "ICA runs on ZapLine-cleaned data" therefore reads, for such a recording, "on the floor's data, never notch-filtered".
+  Its record carries the warning `line_noise_beyond_floor` (in `extensions.nemar.ica.warnings`, with the floor's skip and the excess at 50 and 60 Hz the floor measured and left), read from the same floor skip the gate is judged on, and the dataset's gate document and record count it.
+- **The gate's two details are `insufficient_data` and `rank_too_low`.**
+  A dataset where no recording succeeded and the gate ruled out every recording not skipped for its format ends with the entry's exit 17, `ica_data_gated`, which nemar-cli lists in nemar-ica's `terminalEntryExits`, so it is recorded once and never retried (ADR 0118, amendment of 2026-12-02 for #2584).
+  Only `insufficient_data` may be helped by concatenating floor-cleaned recordings (nemarOrg/nemar-process#145); nemar-ica's gate document `desc-nemarica_datagate.json` marks each recording `concatenation_helps` and the dataset `concatenation_candidate`.
+  A mix of gated and genuinely failed recordings still exits 4 and is retried, and a time budget's exit 9 outranks 17.
 
 ## Consequences
 
