@@ -386,6 +386,39 @@ describe("repairDatasetKeyRegistration", () => {
     expect(recorded.split("\n").filter(Boolean)).toHaveLength(4);
   }, 240_000);
 
+  test("a remote the dataset marks autoenable is not enabled, so it cannot stop the push (#2675)", async () => {
+    // git-annex 10.20261113 and later leaves a special remote another repository set up
+    // unverified when a clone autoenables it, and then refuses every push. The fleet clone
+    // enables none, so the push is not stopped on either git-annex version.
+    // Declared from a clone of origin, not from the seed, whose branch records the copies.
+    const declarer = await cloneForScan("declarer");
+    const backup = join(root, "backup-store");
+    mkdirSync(backup, { recursive: true });
+    await run(
+      [
+        "git",
+        "annex",
+        "initremote",
+        "backup",
+        "type=rsync",
+        `rsyncurl=${backup}`,
+        "encryption=none",
+        "autoenable=true",
+      ],
+      declarer,
+    );
+    await run(["git", "push", "-q", "origin", "git-annex"], declarer);
+
+    const outcome = await repairDatasetKeyRegistration("on999999", directoryObjectSource(store), {
+      workRoot,
+      apply: true,
+      originUrl: origin,
+    });
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.action).toBe("repaired");
+    expect(outcome.pushed).toBe(true);
+  }, 240_000);
+
   test("changes nothing without --apply", async () => {
     const outcome = await repairDatasetKeyRegistration("on999999", directoryObjectSource(store), {
       workRoot,
