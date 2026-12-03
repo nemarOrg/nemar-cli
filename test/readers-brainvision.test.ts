@@ -21,9 +21,15 @@ import {
   coverageFields,
   readRecordings,
 } from "../shared/identifier-report-builder";
-import { DATE_KINDS, DIRECT_KINDS, OTHER_RECORDING_EXTENSIONS } from "../shared/identifier-scan";
+import {
+  DATE_KINDS,
+  DIRECT_KINDS,
+  OTHER_RECORDING_EXTENSIONS,
+  shapeOf,
+} from "../shared/identifier-scan";
 import { KIND_COPY, NOTE_COPY } from "../shared/identifier-screen-copy";
 import { BRAINVISION_READER } from "../shared/readers/brainvision";
+import { REDACTION_MARKERS } from "../shared/readers/person-fields";
 import {
   FREE_TEXT_MAX_CHARS,
   MARKER_FILE_MAX_BYTES,
@@ -109,6 +115,32 @@ describe("brainvision-comment-name", () => {
     );
     const r = await scan(encode(edited), "sub-01/eeg/test.vhdr");
     expect(kinds(r)).toEqual([]);
+  });
+});
+
+describe("a redaction marker in [Comment] is no name", () => {
+  /** test.vhdr with one line added at the top of `[Comment]`. */
+  const withLine = (line: string) =>
+    encode(text("test.vhdr").replace("[Comment]\n", `[Comment]\n${line}\n`));
+
+  test("Recorder's MY-Button Workspace = removed gives no finding", async () => {
+    const r = await scan(withLine("MY-Button Workspace = removed"), "sub-01/eeg/test.vhdr");
+    expect(r).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("a name beside the marker still fires, on the name", async () => {
+    const r = await scan(withLine("Workspace = removed John Smith"), "sub-01/eeg/test.vhdr");
+    expect(kinds(r)).toEqual(["brainvision-comment-name"]);
+    expect(r.findings[0]?.shape).toBe(shapeOf("John"));
+  });
+
+  test("each marker alone, in any letter case, gives no finding", async () => {
+    for (const marker of REDACTION_MARKERS) {
+      for (const v of [marker, marker.toUpperCase()]) {
+        const r = await scan(withLine(`Workspace = ${v}`), "sub-01/eeg/test.vhdr");
+        expect(kinds(r), v).toEqual([]);
+      }
+    }
   });
 });
 
