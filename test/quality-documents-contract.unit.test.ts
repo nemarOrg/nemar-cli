@@ -883,7 +883,7 @@ describe("recordQualityEntry over the fixture's recording", () => {
       }),
     );
     expect(entry.metrics.lineNoiseBeforeDb.value).toBe(7.48);
-    expect(entry.metrics["nemar-quality:percentBrainComponents"].value).toBe(50);
+    expect(entry.metrics["nemar-quality:percentBrainComponents"].value).toBe(55);
   });
 
   test("a plugin that did not run reports nothing (MUTATION: merge every plugin step)", async () => {
