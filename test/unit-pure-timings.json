@@ -1006,6 +1006,7 @@
     "test/rate-limit-retry.test.ts": 18,
     "test/readers-brainvision.test.ts": 359,
     "test/readers-eeglab.test.ts": 1293,
+    "test/readers-fif.test.ts": 760,
     "test/readers-hdf5-generic.test.ts": 92,
     "test/readers-homer-nirs.test.ts": 82,
     "test/readers-mat-generic.test.ts": 154,
