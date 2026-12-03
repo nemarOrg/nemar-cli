@@ -23,7 +23,10 @@
  *    with no policy attached;
  *  - `PUT /?policy` replaces that document (204), or answers the status set
  *    by `setPolicyPutStatus` without storing anything, so a test can drive
- *    the carve-out write to success or to failure (#2497).
+ *    the carve-out write to success or to failure (#2497);
+ *  - `setFixedStatus` makes one object path answer a fixed status to every
+ *    request, signed or not (the plain annex HEAD that S3 refuses with 403,
+ *    #2634 and #2656).
  *
  * Every request is logged with the headers that matter, so a test asserts
  * on what was actually sent and answered rather than on what the code under
@@ -92,6 +95,10 @@ export interface S3ManifestStandin {
   /** Make `PUT /?policy` answer this status and store nothing; `null` (the
    *  default) accepts the write. */
   setPolicyPutStatus(status: number | null): void;
+  /** Make every request for the object at `path`, signed or not and whatever the method, answer
+   *  `status` with an S3-style error body, whether or not an object is stored there; `null` (the
+   *  default) clears it. Other paths are unaffected. */
+  setFixedStatus(path: string, status: number | null): void;
   stop(): void;
 }
 
@@ -106,6 +113,7 @@ export function startS3ManifestStandin(): S3ManifestStandin {
   const log: StandinRequest[] = [];
   let bucketPolicy: string | null = null;
   let policyPutStatus: number | null = null;
+  const fixedStatuses = new Map<string, number>();
 
   const server: Server = Bun.serve({
     port: 0,
@@ -148,6 +156,12 @@ export function startS3ManifestStandin(): S3ManifestStandin {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+
+      const fixed = fixedStatuses.get(path);
+      if (fixed !== undefined) {
+        entry.status = fixed;
+        return new Response("<Error><Code>FixedStatus</Code></Error>", { status: fixed });
       }
 
       const obj = objects.get(path);
@@ -238,6 +252,10 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     },
     setPolicyPutStatus(status) {
       policyPutStatus = status;
+    },
+    setFixedStatus(path, status) {
+      if (status === null) fixedStatuses.delete(path);
+      else fixedStatuses.set(path, status);
     },
     put(path, body, opts) {
       const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
