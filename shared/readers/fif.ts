@@ -1,0 +1,941 @@
+/**
+ * The FIF reader (`.fif`, `.fif.gz`; OpenNeuro 24-hour plan, card R1): Neuromag, Elekta, MEGIN
+ * and MNE-Python recordings and their derivatives.
+ *
+ * FIF is a list of tags. Each tag is a 16-byte header (kind, type, size and next, 32-bit
+ * big-endian) and `size` bytes of data; blocks open and close with `FIFF_BLOCK_START` and
+ * `FIFF_BLOCK_END` tags whose data is the block's kind. The reader walks the tags from the start
+ * of the file (`next` 0 means the next tag follows; a file's tag directory usually sits at its end,
+ * so it is never used) and stops when the measurement info block (`FIFFB_MEAS_INFO`) closes. It
+ * reads the data of the few tags below and skips every other tag by its size without reading it,
+ * so the signal (`FIFF_DATA_BUFFER` and the other data kinds) is never read. MNE-Python's
+ * `mne/_fiff/constants.py` and `tag.py` are the specification read for the numbers; nothing is
+ * ported.
+ *
+ * A `.fif.gz` file is inflated as a stream (`DecompressionStream`, gzip), only as far as the walk
+ * needs, and the bytes it skips are inflated and dropped; its gzip header's `FNAME` and `FCOMMENT`
+ * fields are read too. A file split by its writer (`_split-01_meg.fif`, with `FIFF_REF_FILE_NAME`)
+ * carries its own measurement info in each part, so each part is read on its own and a missing
+ * part is not a finding.
+ *
+ * The rules, by field (card R1, and the owner's decision of 2026-12-03 on dates and persons):
+ *
+ * - Subject block (`FIFFB_SUBJECT`): a first, middle or last name that is not a placeholder
+ *   ({@link readFifName}) is `fif-subject-name` (identifier). `his_id` that is neither a
+ *   placeholder, the BIDS subject label nor a short code (`readSubjectId`, SNIRF's `SubjectID`
+ *   rule) is `fif-subject-id` (review). A birthday that is present is `fif-birthday`
+ *   (identifier) unless it is year-only (1 January). The comment gets the free-text rules. Sex,
+ *   hand, weight, height and the numeric id are not scanned.
+ * - Measurement info: `meas_date`, and the timestamps of the file id and the measurement id, at
+ *   day precision (not 1 January) are `fif-meas-date`, a date kind (the same class as
+ *   `edf-startdate`). The description gets the free-text rules. The experimenter, project name
+ *   and project id name no participant and are not scanned (as EEGLAB's `filepath`).
+ * - The gzip header's `FNAME` and `FCOMMENT`: the free-text rules.
+ * - Digitized head points are coordinates, not identity, and are not read.
+ *
+ * The free-text rules are the text-header readers': a path into someone's home directory or
+ * contact details (an email address or a phone number) is `fif-freetext` (review). A finding
+ * carries a fixed field word and a shape, never a value.
+ *
+ * Bounds: 20,000 tags, blocks nested 32 deep, the registry's byte budget (8 MiB fetched) and its
+ * inflation cap (256 MiB per file); past any of them the read is `partial` (`limit`) with what it
+ * found. A file that does not start with a FIF file id, a tag that runs past the end of the file,
+ * or a gzip stream that does not inflate is `partial` (`corrupt`).
+ */
+
+import type {
+  FormatReader,
+  RangeSource,
+  ReaderIncompleteReason,
+  ReaderLimits,
+  ReaderResult,
+} from "../identifier-readers";
+import { type Finding, type FindingKind, scanTextForLocalPaths, shapeOf } from "../identifier-scan";
+import { EMPTY_VALUES } from "./hdf5-generic";
+import { foldFindings } from "./mat-generic";
+import { bidsSubjectLabel, readSubjectId } from "./snirf";
+import { capText, contactIn } from "./text-header";
+
+// ---------------------------------------------------------------------------------------
+// The format's numbers (MNE-Python `mne/_fiff/constants.py`)
+// ---------------------------------------------------------------------------------------
+
+/** Tag kinds the reader acts on. */
+export const FIFF = {
+  FILE_ID: 100,
+  DIR_POINTER: 101,
+  BLOCK_ID: 103,
+  BLOCK_START: 104,
+  BLOCK_END: 105,
+  PARENT_BLOCK_ID: 110,
+  MEAS_DATE: 204,
+  DESCRIPTION: 206,
+  EXPERIMENTER: 212,
+  PROJ_ID: 500,
+  PROJ_NAME: 501,
+  SUBJ_ID: 400,
+  SUBJ_FIRST_NAME: 401,
+  SUBJ_MIDDLE_NAME: 402,
+  SUBJ_LAST_NAME: 403,
+  SUBJ_BIRTH_DAY: 404,
+  SUBJ_SEX: 405,
+  SUBJ_HAND: 406,
+  SUBJ_WEIGHT: 407,
+  SUBJ_HEIGHT: 408,
+  SUBJ_COMMENT: 409,
+  SUBJ_HIS_ID: 410,
+} as const;
+
+/** Block kinds the reader acts on. */
+export const FIFFB = { MEAS: 100, MEAS_INFO: 101, SUBJECT: 106 } as const;
+
+/** Data types the reader decodes. */
+const FIFFT = { INT: 3, FLOAT: 4, JULIAN: 6, STRING: 10, ID_STRUCT: 31 } as const;
+
+/**
+ * The tag kinds that hold recorded data: raw data buffers, skips and epochs. Never read; one seen
+ * before the measurement info closes is counted ({@link FifRead.dataBeforeMeasInfo}).
+ */
+export const FIFF_DATA_KINDS: ReadonlySet<number> = new Set([300, 301, 302, 303]);
+
+/** A tag header: kind, type, size and next, each a 32-bit big-endian integer. */
+export const TAG_HEADER_BYTES = 16;
+
+/** The size of an id struct: version, machine id (two integers), seconds and microseconds. */
+const ID_STRUCT_BYTES = 20;
+
+/** MNE's "no date" stamp: zero seconds and the largest 32-bit microsecond count. */
+const DATE_NONE_USECS = 2 ** 31 - 1;
+
+/** Julian day number of 1970-01-01 (MNE `_julian_to_date`). */
+const JULIAN_1970 = 2440588;
+
+// ---------------------------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------------------------
+
+/** The most tags one file's walk reads (card R1). */
+export const FIF_MAX_TAGS = 20_000;
+/** The deepest nesting of blocks the walk follows (card R1). */
+export const FIF_MAX_DEPTH = 32;
+/**
+ * The longest string tag whose data is read. A longer one in a field the rules read is skipped
+ * unread and the read is `partial` (`limit`); the rules then read at most `FREE_TEXT_MAX_CHARS`
+ * of any value (`capText`).
+ */
+export const FIF_STRING_MAX_BYTES = 64 * 1024;
+/** The longest gzip `FNAME` or `FCOMMENT` read; a longer one makes the read `partial` (`limit`). */
+export const GZIP_TEXT_MAX_BYTES = 64 * 1024;
+
+/** The walk's own bounds; the registry's limits bound the bytes fetched and inflated. */
+export interface FifBounds {
+  maxTags: number;
+  maxDepth: number;
+  maxStringBytes: number;
+}
+
+export const FIF_BOUNDS: Readonly<FifBounds> = {
+  maxTags: FIF_MAX_TAGS,
+  maxDepth: FIF_MAX_DEPTH,
+  maxStringBytes: FIF_STRING_MAX_BYTES,
+};
+
+/** The FIF reader's limits: 8 MiB fetched, 256 MiB inflated (card R1). */
+export const FIF_READER_LIMITS: ReaderLimits = {
+  maxBytes: 8 * 1024 * 1024,
+  maxReads: 2000,
+  maxInflatedBytes: 256 * 1024 * 1024,
+  timeMs: 60_000,
+};
+
+// ---------------------------------------------------------------------------------------
+// What the walk returns
+// ---------------------------------------------------------------------------------------
+
+/** An id struct (`FIFFT_ID_STRUCT`). */
+export interface FifId {
+  version: number;
+  machid: [number, number];
+  secs: number;
+  usecs: number;
+}
+
+/** One subject block's fields, as the file holds them (the birthday as a Julian day number). */
+export interface FifSubject {
+  id?: number;
+  hisId?: string;
+  lastName?: string;
+  firstName?: string;
+  middleName?: string;
+  /** Julian day number, or null when the tag holds something that is not one. */
+  birthday?: number | null;
+  sex?: number;
+  hand?: number;
+  weight?: number;
+  height?: number;
+  comment?: string;
+}
+
+/** The identity and measurement fields of a FIF file. Held in memory only; never reported. */
+export interface FifHeader {
+  /** The gzip header's text fields, for a `.fif.gz`; null for a plain file. */
+  gzip: { name: string | null; comment: string | null } | null;
+  fileId: FifId | null;
+  /**
+   * The measurement id, chosen as MNE-Python chooses it: the measurement info block's parent id,
+   * else its own id, else the measurement block's id, else that block's parent id, else the file
+   * id.
+   */
+  measId: FifId | null;
+  /** `FIFF_MEAS_DATE` of the measurement info block: seconds and microseconds. */
+  measDate: [number, number] | null;
+  description: string | null;
+  experimenter: string | null;
+  projId: number | null;
+  projName: string | null;
+  /** Every subject block, in file order (MNE-Python reads one, inside the measurement info). */
+  subjects: FifSubject[];
+}
+
+export interface FifRead {
+  header: FifHeader;
+  incomplete?: ReaderIncompleteReason;
+  /** Tags walked. */
+  tags: number;
+  /** Whether the measurement info block closed (the walk stopped there). */
+  measInfoClosed: boolean;
+  /** Whether a data tag came before the measurement info closed. */
+  dataBeforeMeasInfo: boolean;
+  /**
+   * Whether the walk followed a tag's positive `next` before the measurement info closed: a writer
+   * that put the measurement info after the data and pointed to it (Neuromag acquisition files).
+   */
+  jumped: boolean;
+  /** Fields the rules read whose text was longer than the walk reads (each makes `limit`). */
+  cut: Set<string>;
+}
+
+/** Why the walk stopped short; `limit` and `corrupt` are reader incomplete reasons. */
+class FifProblem extends Error {
+  constructor(readonly reason: "limit" | "corrupt" | "unsupported-datatype") {
+    super(reason);
+    this.name = "FifProblem";
+  }
+}
+
+/** The registry's refusal past a reader's limits, told by name (a runtime import would cycle). */
+const isLimitError = (e: unknown) => e instanceof Error && e.name === "LimitExceeded";
+
+// ---------------------------------------------------------------------------------------
+// Byte streams: the file's bytes directly, or inflated from gzip
+// ---------------------------------------------------------------------------------------
+
+/** A forward view of the FIF bytes, by position. */
+interface FifBytes {
+  /** Up to `n` bytes at `pos`; fewer only at the end of the stream. */
+  read(pos: number, n: number): Promise<Uint8Array>;
+}
+
+/** The file's own bytes. A jump anywhere is a read anywhere. */
+function directBytes(src: RangeSource): FifBytes {
+  return { read: (pos, n) => src.read(pos, n) };
+}
+
+/** Compressed bytes are fetched 4 KiB first, doubling up to 64 KiB (as the MAT walker does). */
+const COMPRESSED_FIRST = 4 * 1024;
+const COMPRESSED_CHUNK = 64 * 1024;
+/** A skip inflates and drops at most this much at once. */
+const SKIP_SLICE = 1024 * 1024;
+
+/**
+ * A gzip file inflated as the walk pulls on it. Compressed bytes are fetched only as the
+ * inflater asks for them, and inflated bytes count against `maxInflated` as they are produced
+ * (past it, `limit`). Positions only move forward: a read behind the stream is `corrupt`.
+ */
+class InflatedBytes implements FifBytes {
+  private pos = 0;
+  private readonly reader: {
+    read(): Promise<{ done: boolean; value?: Uint8Array }>;
+    cancel(): Promise<void>;
+  };
+  private buffered: Uint8Array[] = [];
+  private bufferedBytes = 0;
+  private done = false;
+  private inflated = 0;
+  private sourceError: { error: unknown } | undefined;
+
+  constructor(
+    src: RangeSource,
+    private readonly maxInflated: number,
+  ) {
+    let at = 0;
+    let chunk = COMPRESSED_FIRST;
+    const failed = (error: unknown) => {
+      this.sourceError ??= { error };
+    };
+    const compressed = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const want = chunk;
+        chunk = Math.min(COMPRESSED_CHUNK, chunk * 2);
+        let got: Uint8Array;
+        try {
+          got = await src.read(at, want);
+        } catch (e) {
+          failed(e);
+          throw e;
+        }
+        at += got.length;
+        if (got.length > 0) controller.enqueue(got);
+        if (got.length < want) controller.close();
+      },
+    });
+    this.reader = compressed
+      .pipeThrough(
+        new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>,
+      )
+      .getReader();
+  }
+
+  /** Buffer `n` bytes, or as many as the stream has. */
+  private async fill(n: number): Promise<void> {
+    while (this.bufferedBytes < n && !this.done) {
+      let chunk: { done: boolean; value?: Uint8Array };
+      try {
+        chunk = await this.reader.read();
+      } catch {
+        // A source failure surfaces through the stream; anything else is a corrupt stream.
+        if (this.sourceError !== undefined) throw this.sourceError.error;
+        throw new FifProblem("corrupt");
+      }
+      if (chunk.done || chunk.value === undefined) {
+        this.done = true;
+        break;
+      }
+      this.inflated += chunk.value.length;
+      if (this.inflated > this.maxInflated) throw new FifProblem("limit");
+      this.buffered.push(chunk.value);
+      this.bufferedBytes += chunk.value.length;
+    }
+  }
+
+  /** Drop or take `n` buffered bytes (at most what is buffered). */
+  private consume(n: number, keep: boolean): Uint8Array {
+    const count = Math.min(n, this.bufferedBytes);
+    const out = new Uint8Array(keep ? count : 0);
+    let filled = 0;
+    while (filled < count) {
+      const head = this.buffered[0] as Uint8Array;
+      const piece = Math.min(head.length, count - filled);
+      if (keep) out.set(head.subarray(0, piece), filled);
+      filled += piece;
+      if (piece === head.length) this.buffered.shift();
+      else this.buffered[0] = head.subarray(piece);
+    }
+    this.bufferedBytes -= count;
+    this.pos += count;
+    return out;
+  }
+
+  async read(pos: number, n: number): Promise<Uint8Array> {
+    if (pos < this.pos) throw new FifProblem("corrupt");
+    // Skip to `pos` in slices, so a long skip never buffers more than one slice.
+    while (this.pos < pos) {
+      const step = Math.min(pos - this.pos, SKIP_SLICE);
+      await this.fill(step);
+      if (this.bufferedBytes === 0) return new Uint8Array(0);
+      this.consume(step, false);
+    }
+    await this.fill(n);
+    return this.consume(n, true);
+  }
+
+  async close(): Promise<void> {
+    try {
+      await this.reader.cancel();
+    } catch {
+      // The stream already failed; nothing is left to release.
+    }
+  }
+}
+
+/** The gzip magic number and compression method (deflate). */
+const isGzip = (head: Uint8Array) => head[0] === 0x1f && head[1] === 0x8b && head[2] === 8;
+
+/** gzip header flags (RFC 1952). */
+const FEXTRA = 4;
+const FNAME = 8;
+const FCOMMENT = 16;
+
+/** Text one character per byte (ISO 8859-1), as the gzip header and FIF strings are written. */
+function latin1(bytes: Uint8Array): string {
+  let out = "";
+  for (let at = 0; at < bytes.length; at += 8192) {
+    out += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  }
+  return out;
+}
+
+/**
+ * The `FNAME` and `FCOMMENT` fields of a gzip header (RFC 1952), each read up to
+ * {@link GZIP_TEXT_MAX_BYTES}; `cut` names a field that ran longer.
+ */
+async function readGzipText(
+  src: RangeSource,
+): Promise<{ name: string | null; comment: string | null; cut: string[] }> {
+  const head = await src.read(0, 10);
+  if (head.length < 10) throw new FifProblem("corrupt");
+  const flags = head[3] as number;
+  let at = 10;
+  if (flags & FEXTRA) {
+    const xlen = await src.read(at, 2);
+    if (xlen.length < 2) throw new FifProblem("corrupt");
+    at += 2 + ((xlen[0] as number) | ((xlen[1] as number) << 8));
+  }
+  const cut: string[] = [];
+  /** A zero-terminated field at `at`; moves `at` past it. */
+  const zeroTerminated = async (field: string): Promise<string> => {
+    const bytes = await src.read(at, GZIP_TEXT_MAX_BYTES + 1);
+    const end = bytes.indexOf(0);
+    if (end < 0) {
+      if (bytes.length <= GZIP_TEXT_MAX_BYTES) throw new FifProblem("corrupt");
+      cut.push(field);
+      // The field runs past what is read: the inflater finds its end; the text is cut.
+      at = Number.POSITIVE_INFINITY;
+      return latin1(bytes.subarray(0, GZIP_TEXT_MAX_BYTES));
+    }
+    at += end + 1;
+    return latin1(bytes.subarray(0, end));
+  };
+  const name = flags & FNAME ? await zeroTerminated("gzip.fname") : null;
+  const comment =
+    flags & FCOMMENT && Number.isFinite(at) ? await zeroTerminated("gzip.fcomment") : null;
+  return { name, comment, cut };
+}
+
+// ---------------------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------------------
+
+interface TagHeader {
+  kind: number;
+  type: number;
+  size: number;
+  next: number;
+}
+
+const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+
+function idOf(bytes: Uint8Array): FifId {
+  const v = view(bytes);
+  return {
+    version: v.getInt32(0),
+    machid: [v.getInt32(4), v.getInt32(8)],
+    secs: v.getInt32(12),
+    usecs: v.getInt32(16),
+  };
+}
+
+/** A FIF string: ISO 8859-1, with MNE-Python's character references decoded as it decodes them. */
+export function fifString(bytes: Uint8Array): string {
+  const text = latin1(bytes);
+  // MNE-Python writes characters outside ISO 8859-1 as `&#NNNN;` and decodes them back when the
+  // text holds a six-digit one (`_read_string`); the screen reads what MNE-Python reads.
+  if (!/&#[0-9a-fA-F]{6};/.test(text)) return text;
+  return text
+    .replace(/&#[xX]([0-9a-fA-F]+);/g, (m, hex: string) => fromCode(Number.parseInt(hex, 16), m))
+    .replace(/&#(\d+);/g, (m, dec: string) => fromCode(Number.parseInt(dec, 10), m));
+}
+
+function fromCode(code: number, original: string): string {
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+    ? String.fromCodePoint(code)
+    : original;
+}
+
+/** The empty header a walk starts from. */
+const emptyHeader = (gzip: FifHeader["gzip"]): FifHeader => ({
+  gzip,
+  fileId: null,
+  measId: null,
+  measDate: null,
+  description: null,
+  experimenter: null,
+  projId: null,
+  projName: null,
+  subjects: [],
+});
+
+/** The string fields of a subject block, by tag kind. */
+const SUBJECT_STRINGS: Readonly<Record<number, keyof FifSubject>> = {
+  [FIFF.SUBJ_HIS_ID]: "hisId",
+  [FIFF.SUBJ_LAST_NAME]: "lastName",
+  [FIFF.SUBJ_FIRST_NAME]: "firstName",
+  [FIFF.SUBJ_MIDDLE_NAME]: "middleName",
+  [FIFF.SUBJ_COMMENT]: "comment",
+};
+
+/** The field word of each subject string the rules read; the others are read for the oracle. */
+const SUBJECT_FIELD: Readonly<Partial<Record<keyof FifSubject, string>>> = {
+  hisId: "fif.subject.his_id",
+  lastName: "fif.subject.last_name",
+  firstName: "fif.subject.first_name",
+  middleName: "fif.subject.middle_name",
+  comment: "fif.subject.comment",
+};
+
+/**
+ * Walk a FIF file's tags up to the end of its measurement info, under the reader contract: the
+ * registry's refusal past its limits ends the walk with what it found (`limit`), and so do the
+ * walk's own bounds; a malformed file ends it as `corrupt`; any other source failure is
+ * rethrown, a failed read.
+ */
+export async function readFif(
+  src: RangeSource & { readonly limited?: boolean },
+  limits: ReaderLimits,
+  bounds: Readonly<FifBounds> = FIF_BOUNDS,
+): Promise<FifRead> {
+  const cut = new Set<string>();
+  const state = {
+    tags: 0,
+    measInfoClosed: false,
+    dataBeforeMeasInfo: false,
+    jumped: false,
+  };
+  let header = emptyHeader(null);
+  let inflated: InflatedBytes | null = null;
+  const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
+    const reason = incomplete ?? (cut.size > 0 ? "limit" : undefined);
+    const base = { header, cut, ...state };
+    return reason === undefined ? base : { ...base, incomplete: reason };
+  };
+  try {
+    const head = await src.read(0, TAG_HEADER_BYTES);
+    let bytes: FifBytes;
+    if (isGzip(head)) {
+      const text = await readGzipText(src);
+      for (const field of text.cut) cut.add(field);
+      header = emptyHeader({ name: text.name, comment: text.comment });
+      inflated = new InflatedBytes(src, limits.maxInflatedBytes);
+      bytes = inflated;
+    } else {
+      bytes = directBytes(src);
+    }
+    await walkTags(bytes, header, cut, state, bounds);
+    return finish();
+  } catch (e) {
+    if (e instanceof FifProblem) return finish(e.reason);
+    if (isLimitError(e) && src.limited === true) return finish("limit");
+    throw e;
+  } finally {
+    await inflated?.close();
+  }
+}
+
+/** The tag walk itself, filling `header`; throws {@link FifProblem} when it stops short. */
+async function walkTags(
+  bytes: FifBytes,
+  header: FifHeader,
+  cut: Set<string>,
+  state: { tags: number; measInfoClosed: boolean; dataBeforeMeasInfo: boolean; jumped: boolean },
+  bounds: Readonly<FifBounds>,
+): Promise<void> {
+  const tagAt = async (pos: number): Promise<TagHeader | null> => {
+    const b = await bytes.read(pos, TAG_HEADER_BYTES);
+    if (b.length === 0) return null;
+    if (b.length < TAG_HEADER_BYTES) throw new FifProblem("corrupt");
+    const v = view(b);
+    return { kind: v.getInt32(0), type: v.getUint32(4), size: v.getInt32(8), next: v.getInt32(12) };
+  };
+  const dataAt = async (pos: number, size: number): Promise<Uint8Array> => {
+    const b = await bytes.read(pos + TAG_HEADER_BYTES, size);
+    if (b.length < size) throw new FifProblem("corrupt");
+    return b;
+  };
+
+  // A FIF file starts with its file id (MNE-Python `_fiff_open`).
+  const first = await tagAt(0);
+  if (
+    first === null ||
+    first.kind !== FIFF.FILE_ID ||
+    first.type !== FIFFT.ID_STRUCT ||
+    first.size !== ID_STRUCT_BYTES
+  ) {
+    throw new FifProblem("corrupt");
+  }
+  header.fileId = idOf(await dataAt(0, ID_STRUCT_BYTES));
+  state.tags = 1;
+
+  const stack: number[] = [];
+  const ids = {
+    meas: { id: null as FifId | null, parent: null as FifId | null },
+    measInfo: { id: null as FifId | null, parent: null as FifId | null },
+  };
+  let subject: FifSubject | null = null;
+  let pos = nextPosition(0, first);
+
+  while (pos !== null) {
+    const tag = await tagAt(pos);
+    if (tag === null) break;
+    if (++state.tags > bounds.maxTags) throw new FifProblem("limit");
+    if (tag.size < 0) throw new FifProblem("corrupt");
+    const top = stack[stack.length - 1];
+    const ints = async () => {
+      if (tag.size % 4 !== 0) throw new FifProblem("corrupt");
+      const v = view(await dataAt(pos as number, tag.size));
+      return Array.from({ length: tag.size / 4 }, (_, i) => v.getInt32(4 * i));
+    };
+    /** A string tag's text, or undefined (and `cut` noted) when it is longer than is read. */
+    const text = async (field: string | null): Promise<string | undefined> => {
+      if (tag.type !== FIFFT.STRING) {
+        if (field !== null) throw new FifProblem("unsupported-datatype");
+        return undefined;
+      }
+      if (tag.size > bounds.maxStringBytes) {
+        if (field !== null) cut.add(field);
+        return undefined;
+      }
+      return fifString(await dataAt(pos as number, tag.size));
+    };
+
+    switch (tag.kind) {
+      case FIFF.BLOCK_START: {
+        const [kind] = await ints();
+        if (kind === undefined) throw new FifProblem("corrupt");
+        stack.push(kind);
+        if (stack.length > bounds.maxDepth) throw new FifProblem("limit");
+        if (kind === FIFFB.SUBJECT) {
+          subject = {};
+          header.subjects.push(subject);
+        }
+        break;
+      }
+      case FIFF.BLOCK_END: {
+        const closed = stack.pop();
+        if (closed === undefined) throw new FifProblem("corrupt");
+        if (closed === FIFFB.SUBJECT) subject = null;
+        if (closed === FIFFB.MEAS_INFO) {
+          state.measInfoClosed = true;
+          header.measId = chooseMeasId(ids, header.fileId);
+          return;
+        }
+        break;
+      }
+      case FIFF.BLOCK_ID:
+      case FIFF.PARENT_BLOCK_ID: {
+        const owner =
+          top === FIFFB.MEAS ? ids.meas : top === FIFFB.MEAS_INFO ? ids.measInfo : undefined;
+        if (owner && tag.type === FIFFT.ID_STRUCT && tag.size === ID_STRUCT_BYTES) {
+          const id = idOf(await dataAt(pos, ID_STRUCT_BYTES));
+          if (tag.kind === FIFF.BLOCK_ID) owner.id = id;
+          else owner.parent = id;
+        }
+        break;
+      }
+      default:
+        if (top === FIFFB.MEAS_INFO) await measInfoTag(tag, header, ints, text);
+        else if (top === FIFFB.SUBJECT && subject !== null) {
+          await subjectTag(tag, subject, ints, text, () => dataAt(pos as number, tag.size));
+        } else if (FIFF_DATA_KINDS.has(tag.kind) && !stack.includes(FIFFB.MEAS_INFO)) {
+          // Recorded data outside the measurement info (not an HPI epoch inside it) before the
+          // measurement info has closed: the walk reads past signal to reach it.
+          state.dataBeforeMeasInfo = true;
+        }
+    }
+    if (tag.next > 0) state.jumped = true;
+    pos = nextPosition(pos, tag);
+  }
+  // The tags ended. Inside an open block, the file was cut short.
+  if (stack.length > 0) throw new FifProblem("corrupt");
+  header.measId = chooseMeasId(ids, header.fileId);
+}
+
+/** The next tag's position: `next` 0 follows on, a positive `next` jumps, -1 ends the list. */
+function nextPosition(pos: number, tag: TagHeader): number | null {
+  if (tag.next === 0) return pos + TAG_HEADER_BYTES + tag.size;
+  if (tag.next > 0) return tag.next;
+  return null;
+}
+
+/** MNE-Python's choice of the measurement id (`read_meas_info`). */
+function chooseMeasId(
+  ids: {
+    meas: { id: FifId | null; parent: FifId | null };
+    measInfo: { id: FifId | null; parent: FifId | null };
+  },
+  fileId: FifId | null,
+): FifId | null {
+  return ids.measInfo.parent ?? ids.measInfo.id ?? ids.meas.id ?? ids.meas.parent ?? fileId;
+}
+
+/** A tag directly inside the measurement info block. MNE-Python keeps the last of each. */
+async function measInfoTag(
+  tag: TagHeader,
+  header: FifHeader,
+  ints: () => Promise<number[]>,
+  text: (field: string | null) => Promise<string | undefined>,
+): Promise<void> {
+  switch (tag.kind) {
+    case FIFF.MEAS_DATE: {
+      const v = await ints();
+      if (v.length >= 1) header.measDate = [v[0] as number, v.length >= 2 ? (v[1] as number) : 0];
+      return;
+    }
+    case FIFF.DESCRIPTION: {
+      const t = await text("fif.description");
+      if (t !== undefined) header.description = t;
+      return;
+    }
+    case FIFF.EXPERIMENTER: {
+      // Read for the oracle comparison only: the rules do not scan it.
+      const t = await text(null);
+      if (t !== undefined) header.experimenter = t;
+      return;
+    }
+    case FIFF.PROJ_NAME: {
+      const t = await text(null);
+      if (t !== undefined) header.projName = t;
+      return;
+    }
+    case FIFF.PROJ_ID: {
+      const v = await ints();
+      if (v.length >= 1) header.projId = v[0] as number;
+      return;
+    }
+  }
+}
+
+/** A tag directly inside a subject block. */
+async function subjectTag(
+  tag: TagHeader,
+  subject: FifSubject,
+  ints: () => Promise<number[]>,
+  text: (field: string | null) => Promise<string | undefined>,
+  raw: () => Promise<Uint8Array>,
+): Promise<void> {
+  const key = SUBJECT_STRINGS[tag.kind];
+  if (key !== undefined) {
+    const t = await text(SUBJECT_FIELD[key] ?? null);
+    if (t !== undefined) (subject as Record<string, unknown>)[key] = t;
+    return;
+  }
+  switch (tag.kind) {
+    case FIFF.SUBJ_BIRTH_DAY: {
+      // A Julian day number (`FIFFT_JULIAN`, or a plain integer). Anything else is still a
+      // birthday the file holds, which the rule cannot place in a year: null.
+      const julian =
+        (tag.type === FIFFT.JULIAN || tag.type === FIFFT.INT) && tag.size === 4
+          ? view(await raw()).getInt32(0)
+          : null;
+      subject.birthday = julian;
+      return;
+    }
+    case FIFF.SUBJ_ID:
+    case FIFF.SUBJ_SEX:
+    case FIFF.SUBJ_HAND: {
+      if (tag.size !== 4) return;
+      const [v] = await ints();
+      const field = tag.kind === FIFF.SUBJ_ID ? "id" : tag.kind === FIFF.SUBJ_SEX ? "sex" : "hand";
+      subject[field] = v as number;
+      return;
+    }
+    case FIFF.SUBJ_WEIGHT:
+    case FIFF.SUBJ_HEIGHT: {
+      if (tag.type !== FIFFT.FLOAT || tag.size !== 4) return;
+      const v = view(await raw()).getFloat32(0);
+      subject[tag.kind === FIFF.SUBJ_WEIGHT ? "weight" : "height"] = v;
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// The rules
+// ---------------------------------------------------------------------------------------
+
+/** What MNE-Python's `anonymize` writes into the name, experimenter and project fields. */
+export const MNE_ANONYMIZED = "mne_anonymize";
+
+/**
+ * Words that stand in a FIF name field for "no name": the field's own name typed in
+ * (`Firstname`), a role (`subj`), or a redaction (`xxx`); each seen in public OpenNeuro FIF files
+ * (card R1's false-positive run), or MNE-Python's own placeholder. Compared whole, ignoring case.
+ */
+export const FIF_NAME_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  MNE_ANONYMIZED,
+  "anonymous",
+  "anon",
+  "firstname",
+  "lastname",
+  "middlename",
+  "first",
+  "last",
+  "name",
+  "noname",
+  "subj",
+  "subject",
+  "participant",
+  "patient",
+  "test",
+  "xx",
+  "xxx",
+]);
+
+/**
+ * A code: one token of letters, digits, `_` and `-` that holds a digit (`S01`, `Color01_sess01`).
+ * A person's name holds no digit, so in a field meant for a name such a token is a code; a name
+ * fused to digits (`john3`) is a known miss, as it is for the scanner's word test.
+ */
+const CODE_WITH_DIGIT = /^(?=.*\p{N})[\p{L}\p{N}_-]+$/u;
+
+/** Letters and digits only, lowercase: `empty-room` and `emptyroom` compare equal. */
+const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** Whether a value is the BIDS subject label of the path, with or without `sub-` or punctuation. */
+function isOwnLabel(value: string, path: string): boolean {
+  const label = bidsSubjectLabel(path);
+  if (label === null) return false;
+  const v = bare(value);
+  return v === bare(label) || v === `sub${bare(label)}`;
+}
+
+/**
+ * Whether a value is part of the BIDS subject label of the path (`Mb` in `sub-Mb160304`): it tells
+ * nothing the file's own path does not, and a label that holds a name is the path rule's
+ * (`path-subject-label`).
+ */
+function isInLabel(value: string, path: string): boolean {
+  const label = bidsSubjectLabel(path);
+  const v = bare(value);
+  return label !== null && v !== "" && bare(label).includes(v);
+}
+
+/**
+ * Whether a subject's first, middle or last name holds a name. It does unless it is a placeholder
+ * (an empty value, `n/a` and the like, or one of {@link FIF_NAME_PLACEHOLDERS}), the BIDS subject
+ * label of the file's path or a part of it, a single character, text with no letter, a code
+ * that holds a digit ({@link CODE_WITH_DIGIT}), or the file's own experimenter field
+ * (`experimenter`): an operator who typed their own name into the subject's names, and the
+ * owner's decision of 2026-12-03 is that an experimenter names no participant. A name field holding a word of two letters or more is a
+ * name, however short (`Li`).
+ */
+export function readFifName(value: string, path: string, experimenter?: string | null): boolean {
+  const v = value.trim();
+  const lower = v.toLowerCase();
+  if (EMPTY_VALUES.has(lower) || FIF_NAME_PLACEHOLDERS.has(lower)) return false;
+  if (isOwnLabel(v, path) || isInLabel(v, path)) return false;
+  if ([...v].length < 2 || !/\p{L}/u.test(v)) return false;
+  if (experimenter && lower === experimenter.trim().toLowerCase()) return false;
+  return !CODE_WITH_DIGIT.test(v);
+}
+
+/**
+ * The `his_id` rule: SNIRF's `SubjectID` rule (`readSubjectId`), after the subject label compared
+ * without punctuation (`empty-room` beside `sub-emptyroom`).
+ */
+export function readFifHisId(value: string, path: string): boolean {
+  if (isOwnLabel(value.trim(), path)) return false;
+  return readSubjectId(value, path) !== "none";
+}
+
+/** A UTC calendar date from seconds since 1970, as `YYYY-MM-DD`, or null when out of range. */
+function isoDay(ms: number): string | null {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+/** A birthday's Julian day number as a calendar date (MNE `_julian_to_date`), or null. */
+export function julianToIso(julian: number): string | null {
+  return isoDay((julian - JULIAN_1970) * 86_400_000);
+}
+
+/**
+ * A timestamp (seconds, microseconds) as the date it falls on (UTC), or null when it is MNE's
+ * "no date" stamp.
+ */
+export function stampToIso(secs: number, usecs: number): string | null {
+  if (secs === 0 && usecs === DATE_NONE_USECS) return null;
+  return isoDay(secs * 1000);
+}
+
+/** A date finer than the year: not null and not 1 January (the year-only form). */
+const dayPrecise = (iso: string | null): iso is string => iso !== null && !iso.endsWith("-01-01");
+
+/** The free-text rules on one value: a home-directory path or contact details. */
+function freeText(value: string, field: string, cut: Set<string>): Finding[] {
+  const capped = capText(value);
+  if (capped.cut) cut.add(field);
+  const text = capped.text;
+  if (scanTextForLocalPaths(text).length === 0 && contactIn(text) === null) return [];
+  return [{ kind: "fif-freetext", severity: "review", field, shape: shapeOf(text) }];
+}
+
+/**
+ * The FIF rules over a walked header, for the file at `path`. Fields named in `cut` were read
+ * only in part; one this adds (a value past the text rules' bound) makes the read `limit` too.
+ */
+export function scanFifHeader(header: FifHeader, path: string, cut: Set<string>): Finding[] {
+  const out: Finding[] = [];
+  const add = (kind: FindingKind, severity: "identifier" | "review", field: string, text: string) =>
+    out.push({ kind, severity, field, shape: shapeOf(text) });
+
+  if (header.gzip?.name) out.push(...freeText(header.gzip.name, "gzip.fname", cut));
+  if (header.gzip?.comment) out.push(...freeText(header.gzip.comment, "gzip.fcomment", cut));
+
+  for (const s of header.subjects) {
+    for (const key of ["firstName", "middleName", "lastName"] as const) {
+      const field = SUBJECT_FIELD[key] as string;
+      const value = s[key];
+      if (value === undefined) continue;
+      const capped = capText(value);
+      if (capped.cut) cut.add(field);
+      if (readFifName(capped.text, path, header.experimenter)) {
+        add("fif-subject-name", "identifier", field, capped.text);
+      }
+    }
+    if (s.hisId !== undefined) {
+      const capped = capText(s.hisId);
+      if (capped.cut) cut.add(SUBJECT_FIELD.hisId as string);
+      if (readFifHisId(capped.text, path)) {
+        add("fif-subject-id", "review", SUBJECT_FIELD.hisId as string, capped.text.trim());
+      }
+    }
+    if (s.birthday !== undefined) {
+      const iso = s.birthday === null ? null : julianToIso(s.birthday);
+      // A birthday the rule cannot place in a year is reported as one that is finer.
+      if (iso === null || dayPrecise(iso)) {
+        add("fif-birthday", "identifier", "fif.subject.birthday", iso ?? "?");
+      }
+    }
+    if (s.comment !== undefined) {
+      out.push(...freeText(s.comment, SUBJECT_FIELD.comment as string, cut));
+    }
+  }
+
+  if (header.description !== null) {
+    out.push(...freeText(header.description, "fif.description", cut));
+  }
+  const dated: Array<[string, string | null]> = [
+    ["fif.meas_date", header.measDate && stampToIso(header.measDate[0], header.measDate[1])],
+    ["fif.file_id", header.fileId && stampToIso(header.fileId.secs, header.fileId.usecs)],
+    ["fif.meas_id", header.measId && stampToIso(header.measId.secs, header.measId.usecs)],
+  ];
+  for (const [field, iso] of dated) {
+    if (dayPrecise(iso)) add("fif-meas-date", "review", field, iso);
+  }
+  return foldFindings(out);
+}
+
+export const FIF_READER: FormatReader = {
+  id: "fif",
+  extensions: [".fif", ".fif.gz"],
+  limits: FIF_READER_LIMITS,
+  version: "1",
+  async scan(src, path, limits): Promise<ReaderResult> {
+    const read = await readFif(src, limits);
+    const findings = scanFifHeader(read.header, path, read.cut);
+    const incomplete = read.incomplete ?? (read.cut.size > 0 ? "limit" : undefined);
+    return incomplete === undefined
+      ? { findings, coverage: "complete" }
+      : { findings, coverage: "partial", incomplete };
+  },
+};
