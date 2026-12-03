@@ -3100,6 +3100,8 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     }).toEqual({ stamps: 2, rows: 3, objects: 50, ceiling: 300 });
   });
 
+  // Six jobs and up to 20 measured ticks: 120 s, like this file's other multi-job cases, because the
+  // unit-pure shard runs Bun's 5 s default and this case once took 5,011 ms there (b604823a).
   test(`a tick keys at most ${DERIVATIVE_TICK_STAMPS} stamps, works on ${DERIVATIVE_TICK_ROWS} rows and copies at most ${DERIVATIVE_TICK_MAX_OBJECTS} objects, and every tick, measured with a copy that fails among them, stays inside its counts (MUTATION: run the tick at the daily bounds)`, async () => {
     for (let n = 0; n < 6; n++) await zarrJob({ extra: 30 });
     const first = await runComputeDerivativesTickCron(prod());
@@ -3135,7 +3137,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(most).toBeGreaterThan(DERIVATIVE_TICK_MAX_OBJECTS * 4);
     expect(most).toBeLessThanOrEqual(derivativeTickWorstCase());
     expect(mostD1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
-  });
+  }, 120_000);
 
   test("a tick leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the tick)", async () => {
     const env = envOf();
