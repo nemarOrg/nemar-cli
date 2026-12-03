@@ -580,7 +580,7 @@ describe("(e) an orphaned platform job holds a slot", () => {
 
 describe("(f) the counting statement's plan", () => {
   for (const which of [0, 1]) {
-    test(`reads the live rows through a partial index and the orphans by one scan [${which === 0 ? "bun:sqlite" : "Miniflare D1"}]`, async () => {
+    test(`reads the live rows and the orphans through partial indexes, never a scan of the table [${which === 0 ? "bun:sqlite" : "Miniflare D1"}]`, async () => {
       const d1 = (worlds()[which] as World).d1;
       const plan = async (sql: string) =>
         (
@@ -598,11 +598,15 @@ describe("(f) the counting statement's plan", () => {
           name,
           detail.some((d) => /USING (COVERING )?INDEX compute_jobs_(live|examined)\b/.test(d)),
         ]).toEqual([name, true]);
-        // The orphan leg has no index (a partial one needs a migration): it is the ONE scan of the table.
+        // The orphan leg: the partial index of the rows with an orphan (migration 0176, #2131).
+        expect([
+          name,
+          detail.some((d) => /USING (COVERING )?INDEX compute_jobs_orphan\b/.test(d)),
+        ]).toEqual([name, true]);
         const scans = detail.filter(
           (d) => /\bSCAN\b/.test(d) && /compute_jobs\b/.test(d) && !/INDEX/.test(d),
         );
-        expect([name, scans.length]).toEqual([name, 1]);
+        expect([name, scans.length]).toEqual([name, 0]);
       }
     });
   }

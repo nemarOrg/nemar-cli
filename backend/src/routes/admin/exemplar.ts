@@ -11,6 +11,7 @@
 
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import type { DatasetSource } from "../../../../shared/contract/dataset.js";
 import { auditLogStatement } from "../../db/audit-log";
 import { isAnonymous } from "../../services/anonymity";
 import type { DataCiteEnrichment } from "../../services/datacite";
@@ -34,9 +35,11 @@ const SOURCE_ID_RE = /^(nm|on)\d{6}$/;
 const MIRROR_RE = /^ds\d{6}$/;
 
 /**
- * What an exemplar's row records as its source. An ordinary exemplar records the NEMAR dataset it
- * was cloned from (`nemar-exemplar`, `source_id` the nm/on id). A mirror rehearsal fixture
- * (`mirror`, ADR 0111's Phase 6 amendment) records what a re-pull reads: `openneuro`, and the `ds`
+ * What an exemplar's row records as its source, always a member of `datasetSourceSchema` so the
+ * `source` facet can match it (#1441). An ordinary exemplar records the NEMAR dataset it was cloned
+ * from (`nemar`, `source_id` the nm/on id); `is_exemplar = 1` is what marks the row as a copy.
+ * Rows written before that carried `nemar-exemplar`, outside the enum; migration 0173 rewrote them.
+ * A mirror rehearsal fixture (`mirror`, ADR 0111's Phase 6 amendment) records what a re-pull reads: `openneuro`, and the `ds`
  * it mirrors, which must be the one its `on` source mirrors (`on004362` mirrors `ds004362`); the id
  * it was cloned from then lives in the audit row. Null when the pair is not one: an `nm` source
  * mirrors nothing.
@@ -44,10 +47,33 @@ const MIRROR_RE = /^ds\d{6}$/;
 export function exemplarSource(args: {
   source_id: string;
   mirror?: string;
-}): { source: "nemar-exemplar" | "openneuro"; source_id: string } | null {
-  if (args.mirror === undefined) return { source: "nemar-exemplar", source_id: args.source_id };
+}): { source: Extract<DatasetSource, "nemar" | "openneuro">; source_id: string } | null {
+  if (args.mirror === undefined) return { source: "nemar", source_id: args.source_id };
   if (!MIRROR_RE.test(args.mirror) || args.source_id !== `on${args.mirror.slice(2)}`) return null;
   return { source: "openneuro", source_id: args.mirror };
+}
+
+/**
+ * The 409 code for an id that already holds a row which is not an exemplar of the requested source
+ * (#955). The CLI resumes an earlier attempt on a plain "already exists" 409, so this one has to be
+ * told apart: resuming on it would mix two datasets in one exemplar. The CLI declares the same
+ * string (`src/lib/exemplar-clone.ts`), and a test keeps the two equal.
+ */
+export const EXEMPLAR_SOURCE_MISMATCH = "exemplar_source_mismatch";
+
+/**
+ * Whether an existing row is the exemplar this request would create: `is_exemplar = 1` and the
+ * source the request records. A NULL source or source_id is not counted against it, so a row
+ * written before those columns were filled is still resumable. Pure, for the test.
+ */
+export function isSameExemplar(
+  row: { is_exemplar: number | null; source: string | null; source_id: string | null },
+  recorded: { source: string; source_id: string },
+): boolean {
+  if (row.is_exemplar !== 1) return false;
+  if (row.source !== null && row.source !== recorded.source) return false;
+  if (row.source_id !== null && row.source_id !== recorded.source_id) return false;
+  return true;
 }
 
 export function registerExemplarRoutes(admin: AdminRouter): void {
@@ -58,7 +84,7 @@ export function registerExemplarRoutes(admin: AdminRouter): void {
     source_id: z
       .string()
       .regex(SOURCE_ID_RE, "source_id must be an nm/on dataset id (e.g. nm000132)"),
-    name: z.string().min(1).max(200).optional(),
+    name: z.string().trim().min(1).max(200).optional(),
     description: z.string().optional(),
     /**
      * RETIRED (#1434, ADR 0068). Still declared, and REFUSED when present.
@@ -154,10 +180,21 @@ export function registerExemplarRoutes(admin: AdminRouter): void {
     const displayName = name || `[TEST COPY] ${source_id}`;
 
     const existing = await db
-      .prepare("SELECT dataset_id FROM datasets WHERE dataset_id = ?")
+      .prepare("SELECT is_exemplar, source, source_id FROM datasets WHERE dataset_id = ?")
       .bind(dataset_id)
-      .first<{ dataset_id: string }>();
+      .first<{ is_exemplar: number | null; source: string | null; source_id: string | null }>();
     if (existing) {
+      // An earlier attempt's row of this same exemplar: the CLI resumes it (#955). Anything else
+      // must not be resumed, so it gets its own code.
+      if (!isSameExemplar(existing, recorded)) {
+        return c.json(
+          {
+            error: EXEMPLAR_SOURCE_MISMATCH,
+            message: `Dataset ${dataset_id} already exists and is not an exemplar of ${source_id}${mirror !== undefined ? ` mirroring ${mirror}` : ""}: it is ${existing.is_exemplar === 1 ? "an exemplar" : "not an exemplar"}, source ${existing.source ?? "unrecorded"} ${existing.source_id ?? "unrecorded"}.`,
+          },
+          409,
+        );
+      }
       return c.json({ error: `Dataset ${dataset_id} already exists` }, 409);
     }
 

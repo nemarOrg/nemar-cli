@@ -19,10 +19,15 @@ import { secureHeaders } from "hono/secure-headers";
 // the two manifests fails the bump rather than silently shipping.
 import pkg from "../../package.json" with { type: "json" };
 import { notFoundResponse } from "./lib/not-found";
-import { accessLogger } from "./middleware/access-log";
 import { optionalAuthMiddleware } from "./middleware/auth";
 import { maintenanceMode } from "./middleware/maintenance";
 import { rateLimiter } from "./middleware/rateLimit";
+import {
+  exceptionReason,
+  recordHandlerFailures,
+  recordServerErrors,
+  withErrorReason,
+} from "./middleware/server-errors";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { authDeviceRoutes } from "./routes/auth-device";
@@ -53,7 +58,6 @@ import { runAnonymitySweepCron } from "./services/anonymity-sweep";
 import { archiveRetrySweep } from "./services/archive-retry";
 import { AUTO_IMPORT_CRON, autoImportTick } from "./services/auto-import";
 import { runAvailabilityReportSweepCron } from "./services/availability-report";
-import type { BroadcastOutboxMessage } from "./services/broadcast";
 import { fetchAndSyncCitationCounts } from "./services/citation-counts-sync";
 import {
   cancellationsLogLine,
@@ -61,7 +65,11 @@ import {
   runComputeAdvanceCron,
   sweepComputeCancellations,
 } from "./services/compute-advance";
-import { derivativesLogLine, runComputeDerivativesCron } from "./services/compute-derivatives";
+import {
+  derivativesLogLine,
+  runComputeDerivativesCron,
+  runComputeDerivativesTickCron,
+} from "./services/compute-derivatives";
 import { holdReaperLogLine, reapExpiredHolds } from "./services/compute-hold-reaper";
 import {
   pipelineDispatchLogLine,
@@ -72,6 +80,7 @@ import { runnerLeaseLogLine, sweepRunnerLeases } from "./services/compute-runner
 import { sweepTenantJobs, tenantLogLine } from "./services/compute-tenant-sweep";
 import { runUploadExpiryCron, uploadExpiryLogLine } from "./services/compute-uploads";
 import { isNemarWebOrigin, isOscOrigin } from "./services/cors-origins";
+import { NON_PROD_SANDBOX_CLEANUP_QUERY, PROD_SANDBOX_CLEANUP_QUERY } from "./services/cron-safety";
 import { sweepLogLines } from "./services/cron-sweep-log";
 import { fetchAndSyncDataPapers } from "./services/data-papers-sync";
 import { drainEmbeddingDirty, embedsNonPublic } from "./services/dataset-search";
@@ -85,12 +94,7 @@ import {
   sendStalenessAdminReviewEmail,
   sendStalenessWarningEmail,
 } from "./services/email";
-import {
-  handleEmailEventBatch,
-  isEmailEventMessage,
-  pruneEmailDeliveryEvents,
-} from "./services/email-events";
-import { handleOutboxBatch, isBroadcastOutboxMessage } from "./services/email-outbox";
+import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
 import { resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
@@ -124,6 +128,7 @@ import { sweepStalePrReviews } from "./services/pr-review";
 import { resumeCappedDenials, sendAutoDenyDigest } from "./services/publication-auto-deny";
 import { sweepPublicationReviews } from "./services/publication-review";
 import { sweepBlockedBidsValidationRequests } from "./services/publication-sweep";
+import { dispatchQueueBatch } from "./services/queue-dispatch";
 import { runRecordingStatsSweepCron } from "./services/recording-stats-sweep";
 import { runSignalDefaultsSweepCron } from "./services/signal-defaults-sweep";
 import {
@@ -145,6 +150,7 @@ import {
   repullSchedulerLogLine,
   runRepullSchedulerCron,
 } from "./services/upstream-repull-scheduler";
+import { setWorkerRouteSource } from "./services/worker-route-table";
 import { publishZarrCatalog } from "./services/zarr-catalog";
 import { runZarrFidelitySweep } from "./services/zarr-fidelity-sweep";
 import type { Bindings, Variables } from "./types/bindings";
@@ -153,7 +159,6 @@ import type { Bindings, Variables } from "./types/bindings";
 const api = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // Global middleware
-api.use("*", accessLogger());
 api.use("*", secureHeaders());
 api.use(
   "*",
@@ -191,6 +196,9 @@ api.use(
       // The job page reads these (phase D3, #2024): a log that was cut, and a submission that was a repeat.
       "X-Nemar-Truncated",
       "Idempotent-Replayed",
+      // Which end of a log was served, and whether its stored copy was cut (#2094).
+      "X-Nemar-Log-Window",
+      "X-Nemar-Log-Copy-Cut",
     ],
     credentials: true,
     maxAge: 86400,
@@ -366,13 +374,15 @@ api.onError((err, c) => {
   // an unset/unexpected ENVIRONMENT hides details, matching prod. No-op for prod.
   const isDev = isNonProductionEnv(c.env);
 
-  return c.json(
+  const response = c.json(
     {
       error: "Internal Server Error",
       message: isDev ? err.message : "An unexpected error occurred",
     },
     500,
   );
+  // `recordServerErrors` (first on `app`) records `exception:<name>` and removes the header.
+  return withErrorReason(response, exceptionReason(err));
 });
 
 // Mount the API at both / and /nemar so the same worker answers
@@ -380,10 +390,15 @@ api.onError((err, c) => {
 // api.osc.earth/nemar/* prefix.
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+// FIRST on `app`, before the host fork below, so it sees every host's response (api, data, zarr,
+// mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
+// (#2634). See middleware/server-errors.ts for the layout and the per-kind caps.
+app.use("*", recordServerErrors);
+
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
 // We rewrite the URL to /data/<rest> and re-enter `api.fetch` so the
-// request inherits the full middleware stack (logger, secureHeaders, cors,
+// request inherits the full middleware stack (secureHeaders, cors,
 // rateLimiter, maintenanceMode) and the global `api.onError` sanitizer.
 // Reading the hostname from c.req.url -- not the Host header -- prevents
 // a forged Host: from steering an api.nemar.org request into this branch.
@@ -447,20 +462,7 @@ app.route("/", api);
 // 404 that does not look like the others is a 404 that identifies itself.
 app.notFound(notFoundResponse);
 
-/**
- * The Worker's whole route table, for the test that calls every route with an OpenID Connect access
- * token and requires the answer an unknown API key gets (epic #2014 phase #2018; ADR 0119 rule 4):
- * built from this table, a route added later is in that test without anyone listing it. A function
- * and not the app itself, because a named export that is an object with a `fetch` method could be
- * read by the runtime as an entrypoint.
- */
-export function __workerRouteTable(): ReadonlyArray<{
-  method: string;
-  path: string;
-  handler: unknown;
-}> {
-  return app.routes;
-}
+setWorkerRouteSource(() => app.routes);
 
 /**
  * Scheduled cleanup handler (Cloudflare Workers cron trigger).
@@ -473,58 +475,6 @@ export function __workerRouteTable(): ReadonlyArray<{
  *   delete manually via `nemar admin dataset delete`. Real archive data is only
  *   ever removed by a deliberate human action.
  */
-/**
- * Sandbox-cleanup candidate queries, exported so the tests assert against the
- * REAL SQL instead of a hand-copied duplicate that can silently drift (the
- * pattern ARCHIVE_RETRY_SWEEP_QUERY already uses).
- *
- * The non-production form pins the candidate set to the dev ephemeral band via
- * bound parameters; the production form keeps the original whole-xx sweep.
- */
-export const NON_PROD_SANDBOX_CLEANUP_QUERY = `SELECT dataset_id FROM datasets
-   WHERE dataset_id >= ? AND dataset_id < ?
-     AND is_exemplar = 0 AND created_at < datetime('now', '-14 days')
-     AND status = 'active' LIMIT ?`;
-
-export const PROD_SANDBOX_CLEANUP_QUERY =
-  "SELECT dataset_id FROM datasets WHERE dataset_id LIKE 'xx%' AND is_exemplar = 0 AND created_at < datetime('now', '-14 days') AND status = 'active' LIMIT ?";
-
-/**
- * Daily-cron jobs INTENTIONALLY driven from OUTSIDE the `if (prodOnlyJobs)`
- * block below, i.e. also on the dev/staging worker's tick, not just
- * production's (PR #1201 review, item 6). This exists so that decision is a
- * greppable, named declaration -- not only inferable from where a call site
- * happens to sit in the file -- mirroring AGENTS.md's "a new daily job is
- * production-only BY DEFAULT" default: a name only belongs in this list
- * after confirming it cannot email a real user, dispatch GitHub work
- * against the shared `nemarDatasets` org, or mutate a real DOI or the PROD
- * bucket -- `publishZarrCatalog` (services/zarr-catalog.ts) qualifies
- * because it only ever reads/writes the CALLING env's own D1 and S3 bucket.
- * `runZarrFidelitySweep` (services/zarr-fidelity-sweep.ts, issue #1068,
- * epic #1181 phase 8) qualifies for the same reason PLUS one more: its
- * dataset-repo reads go through the public, credential-free
- * `raw.githubusercontent.com` content host, never the GitHub API/App/PAT --
- * see that module's doc comment for why that is a materially different,
- * dev-safe exposure from `signal-defaults-sweep.ts`'s GitHub-API-based
- * `getBidsTreeStats` (which IS prod-only, in the guarded block below).
- * `fetchAndSyncDataPapers` (services/data-papers-sync.ts, ADR 0077) qualifies
- * because it only GETs a public manifest from the citations dashboard and
- * UPDATEs the CALLING env's own D1: no email, no GitHub, no DOI, no bucket.
- * (`fetchAndSyncCitationCounts`, which it mirrors, is also driven outside the
- * guarded block but was never named here; it is not in this list.)
- * `purgeExpiredTickets` (services/ticket-retention.ts, epic #1893 phase 6a) qualifies because it
- * only reads and writes the CALLING env's own D1 mail tables: no email, no GitHub, no DOI, no
- * bucket (it never touches R2), and it deletes nothing without a valid MAIL_RETENTION_DAYS.
- * `backend/test/cron-sweep-wiring.test.ts` pins that every name here is
- * both actually called and called outside the guarded block.
- */
-export const DEV_CRON_ALLOWLIST = [
-  "publishZarrCatalog",
-  "runZarrFidelitySweep",
-  "fetchAndSyncDataPapers",
-  "purgeExpiredTickets",
-] as const;
-
 async function scheduledCleanup(env: Bindings): Promise<void> {
   const db = env.DB;
   const now = new Date();
@@ -1002,31 +952,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
   );
 }
 
-/**
- * Queue consumer entry (epic #1893). One Worker consumes several queues, and a batch holds
- * messages of one queue, so dispatch is per message on its body. A branch is added here for
- * each kind of message; anything unrecognised is acked and logged, never retried, because a
- * retry of a message nobody handles only delays its dead-lettering.
- */
-export async function dispatchQueueBatch(batch: MessageBatch<unknown>, env: Bindings) {
-  const broadcasts: Message<BroadcastOutboxMessage>[] = [];
-  const emailEvents: Message<unknown>[] = [];
-  for (const message of batch.messages) {
-    if (isBroadcastOutboxMessage(message.body)) {
-      broadcasts.push(message as Message<BroadcastOutboxMessage>);
-    } else if (isEmailEventMessage(message.body)) {
-      emailEvents.push(message);
-    } else {
-      // Stable tag: alert on "[queue] unrecognised message".
-      console.warn(`[queue] unrecognised message queue=${batch.queue}; acking`);
-      message.ack();
-    }
-  }
-  if (broadcasts.length > 0) await handleOutboxBatch(broadcasts, env);
-  if (emailEvents.length > 0) await handleEmailEventBatch(emailEvents, env);
-}
-
-export default {
+// The queue, email and scheduled handlers go through `recordHandlerFailures`: a throw from any of them
+// writes one unsampled Analytics Engine point (#2634) and is rethrown. A job a handler hands to
+// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts).
+export default recordHandlerFailures({
   fetch: app.fetch,
   async queue(batch: MessageBatch<unknown>, env: Bindings, _ctx: ExecutionContext) {
     await dispatchQueueBatch(batch, env);
@@ -1324,6 +1253,29 @@ export default {
             .catch((err) =>
               console.error(
                 "[compute-runner-queue] tick failed:",
+                err instanceof Error ? err.name : typeof err,
+              ),
+            ),
+        );
+        // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing
+        // tick. A child recipe waits for its parent to be `stored`, and the daily pass copies 100 objects a
+        // day. This pass keys at most 2 stamps, works on at most 3 copying rows and copies at most 50 objects
+        // every 30 minutes, at most 300 subrequests (`derivativeTickWorstCase`, which also counts this whole
+        // tick's worst against the allowance); expiry and the cleanup of ended rows stay the daily pass's.
+        // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST, for the daily pass's reason: it writes to
+        // and deletes from a private bucket. It also refuses outside exact production on its own, is dark
+        // wherever the derivatives bucket is not bound, reads no compute switch, makes no DOI and sends no mail.
+        // One line, only when it did something.
+        ctx.waitUntil(
+          runComputeDerivativesTickCron(env)
+            .then((r) => {
+              const log = r ? derivativesLogLine(r, "tick") : null;
+              if (log?.level === "error") console.error(log.line);
+              else if (log) console.log(log.line);
+            })
+            .catch((err) =>
+              console.error(
+                "[compute-derivatives] tick failed:",
                 err instanceof Error ? err.name : typeof err,
               ),
             ),
@@ -1630,7 +1582,7 @@ export default {
       ctx.waitUntil(
         runComputeDerivativesCron(env)
           .then((r) => {
-            const log = r ? derivativesLogLine(r) : null;
+            const log = r ? derivativesLogLine(r, "daily") : null;
             if (log?.level === "error") console.error(log.line);
             else if (log) console.log(log.line);
           })
@@ -2075,7 +2027,7 @@ export default {
     );
     // #1062 (epic #1181 phase 2): republish the top-level Zarr discovery
     // catalog (zarr-catalog.json), after the sweeps above. ALLOWED ON THE
-    // NON-PROD CRON -- listed in DEV_CRON_ALLOWLIST above: it only reads
+    // NON-PROD CRON -- listed in DEV_CRON_ALLOWLIST in services/cron-safety.ts: it only reads
     // this env's own D1 and writes this env's own S3 bucket (env.S3_BUCKET)
     // -- no email, no GitHub dispatch against the shared nemarDatasets org,
     // no DOI mutation -- so a dev-worker run can never touch the production
@@ -2092,7 +2044,7 @@ export default {
     );
     // Issue #1068 (epic #1181 phase 8): the standing Zarr fidelity
     // verification sweep. ALLOWED ON THE NON-PROD CRON -- listed in
-    // DEV_CRON_ALLOWLIST above: it only reads this env's own S3 bucket plus
+    // DEV_CRON_ALLOWLIST in services/cron-safety.ts: it only reads this env's own S3 bucket plus
     // the public, credential-free raw.githubusercontent.com content host,
     // and writes only this env's own D1 -- no email, no GitHub App/PAT
     // dispatch against the shared nemarDatasets org, no DOI mutation.
@@ -2117,4 +2069,4 @@ export default {
         ),
     );
   },
-};
+});

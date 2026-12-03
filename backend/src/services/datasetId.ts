@@ -11,6 +11,8 @@
  * in that band and are assigned by name, never by this service.
  */
 
+import { DEV_OWNED_FIXTURE_IDS } from "../../../shared/dev-owned-fixtures.js";
+
 // First allocatable number for each prefix
 const START_NUMBER: Record<string, number> = { nm: 108, xx: 1, on: 1 };
 
@@ -145,9 +147,10 @@ export const DEV_EPHEMERAL_BAND_END = formatDatasetId("xx", RESERVED_FIXTURE_FLO
 // `POST /admin/datasets/nm099999/reset` rather than a delete-and-recreate
 // cycle. Adding it here would let a non-production worker cascade-delete a
 // GitHub repository production also uses.
-export const DEV_OWNED_FIXTURE_IDS: ReadonlySet<string> = Object.freeze(
-  new Set(["nm099998", "nm099997", "nm099996"]),
-) as ReadonlySet<string>;
+//
+// The set itself is declared in `shared/dev-owned-fixtures.ts`, so the CLI's approval warning
+// (#1474) reads the same declaration instead of a copy; add a fixture THERE.
+export { DEV_OWNED_FIXTURE_IDS };
 
 /**
  * Ids the non-production worker must NEVER own, however the set is edited.

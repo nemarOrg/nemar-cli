@@ -103,7 +103,8 @@ export const CREATED_ROWS_SQL = `SELECT id FROM compute_jobs
  * Rows with a Tapis job NEMAR made that no row owns, whose cancel is still owed, in rotation. A row that
  * has ended is never stamped by the live lists, so its `examined_at` would never move and ten orphans that
  * cannot be cancelled would sit at the head for ever: the sweep stamps each row it takes BEFORE its retry
- * (phase A7, #2012), so the order is by the last time this list took the row.
+ * (phase A7, #2012), so the order is by the last time this list took the row. The partial index
+ * `compute_jobs_orphan` (migration 0176, #2131) serves it in that order, with no scan and no sort.
  */
 export const ORPHAN_ROWS_SQL = `SELECT id FROM compute_jobs
   WHERE orphan_tapis_uuid IS NOT NULL ORDER BY examined_at ASC, created_at ASC LIMIT ?1`;

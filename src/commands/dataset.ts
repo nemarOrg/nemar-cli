@@ -58,7 +58,10 @@ import {
   licenseEvidenceRefusalHeadline,
 } from "../../shared/license-permission.js";
 import { LICENSE_TIERS } from "../../shared/license-tiers.js";
-import { MODALITY_FILTER_CLI_HELP } from "../../shared/modality-filter.js";
+import {
+  MODALITY_FILTER_CLI_HELP,
+  MODALITY_VOCABULARY_NOTE,
+} from "../../shared/modality-filter.js";
 import { stepsForRelease } from "../../shared/publication-steps.js";
 import { RangeParseError } from "../../shared/range.js";
 import { README_CANDIDATES } from "../../shared/readme-candidates.js";
@@ -194,6 +197,11 @@ import {
 } from "../lib/git-annex/init.js";
 import { checkDownloadPrerequisites, checkPrerequisites } from "../lib/git-annex/prereq.js";
 import {
+  type ExpectedRemotes,
+  expectedFromS3Config,
+  verifyExpectedRemotes,
+} from "../lib/git-annex/remote-verify.js";
+import {
   detectImportMarker,
   ensureLocalMainBranch,
   getCurrentBranch,
@@ -207,6 +215,7 @@ import {
   resolveUpstreamRef,
 } from "../lib/git-annex/repo-state.js";
 import {
+  awsCredentialEnv,
   clearAnnexCredentials,
   configureS3Remote,
   enableS3Remote,
@@ -315,6 +324,7 @@ import {
   identifierPreflightStep,
   recheckIdentifierPreflight,
 } from "../lib/upload/identifier-preflight.js";
+import { integrateRemoteBeforeValidationStep } from "../lib/upload/integrate-remote.js";
 import {
   computeFilesToUpload,
   prepareUploadProgress,
@@ -327,10 +337,12 @@ import {
   validateBidsStep,
   verifyGhCli,
 } from "../lib/upload/preflight.js";
+import { leaseFromResponse, renewRetryLine } from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
   acceptRepoInvitation,
   configureRemotes,
+  copyAnnexedForPush,
   createOrResumeDataset,
   initializeAnnexDataset,
 } from "../lib/upload/transfer.js";
@@ -428,7 +440,7 @@ datasetCommand
     $ nemar dataset validate ./ds --ignoreNiftiHeaders  # Pass-through flag
     $ nemar dataset validate ./ds --max-rows 0           # Headers only`,
   )
-  .action(async (datasetPath, options) => {
+  .action(async (datasetPath, options, command: Command) => {
     // Handle --update: force-refresh the validator cache
     if (options.update) {
       const deno = await checkDenoInstalled();
@@ -550,7 +562,8 @@ datasetCommand
         ignoreWarnings: options.ignoreWarnings,
         recursive: options.recursive,
         prune: options.prune,
-        verbose: options.verbose,
+        // Either `validate -v` (its own) or `nemar --verbose dataset validate` (the root's, #1220).
+        verbose: command.optsWithGlobals().verbose === true,
         json: options.json,
         extraArgs,
         forceReload,
@@ -822,6 +835,13 @@ Examples:
         process.exit(1);
       }
 
+      // #2140: a dataset that already exists has its remote main integrated
+      // first (git annex merge, clean stop on conflict), so the identifier preflight and the
+      // validation below read the tree that will be pushed. Every gate still runs after it.
+      if ((await integrateRemoteBeforeValidationStep(absolutePath, options)).status === "fail") {
+        process.exit(1);
+      }
+
       // Identifier preflight, between steps 1c and 1d (epic #1610 phase 3, ADR 0087). Local,
       // and BEFORE every step that sends dataset content: the co-author ORCID step (4b) reads
       // names out of dataset_description.json, and the create call (6) carries every data
@@ -966,10 +986,15 @@ Examples:
         author,
       });
       if (dataSteps.status === "fail") process.exit(1);
-      uploadProgress = dataSteps.value;
+      uploadProgress = dataSteps.value.progress;
 
-      // Step 12: Push metadata to GitHub
-      if ((await pushMetadata(absolutePath, uploadProgress)).status === "fail") process.exit(1);
+      // Step 12: Push metadata to GitHub, vouching only for what step 9 configured here
+      const pushed = await pushMetadata(
+        absolutePath,
+        uploadProgress,
+        dataSteps.value.expectedRemotes,
+      );
+      if (pushed.status === "fail") process.exit(1);
 
       // Step 12b: Deploy BIDS validation CI
       const ciOutcome = await deployCiStep(absolutePath, datasetInfo.dataset_id, uploadProgress);
@@ -2813,6 +2838,9 @@ Examples:
       } else {
         console.log(chalk.yellow("No datasets found."));
       }
+      // #1744: a whole-token filter returns nothing for a partial name, which
+      // looks the same as an empty catalog; say what the values are.
+      if (options.modality) console.log(chalk.dim(MODALITY_VOCABULARY_NOTE));
       triggerOpportunisticRefresh();
       return;
     }
@@ -2845,44 +2873,20 @@ const searchCommand = datasetCommand
     "--include-unknown",
     "Include datasets with an unknown value for the active facet filter(s)",
   )
-  // No `-v` alias (#1174-class review finding, discovered implementing this
-  // flag): the root program binds `-v` to `--version` (`src/index.ts`,
-  // `.version(version, "-v, --version", ...)`, a deliberate deviation from
-  // Commander's own `-V` default), so `-v` ANYWHERE in argv unconditionally
-  // prints the version and exits before this subcommand ever runs -- proven
-  // by running `nemar dataset search foo -v`. That already silently breaks
-  // every OTHER `-v, --verbose` in this file (`validate` above, `sandbox`,
-  // `admin`); this flag does not repeat it. See `searchVerboseRequested`
-  // below for why `--verbose` (long form only) also can't be read the normal
-  // way here.
+  // No `-v` alias: the root program binds `-v` to `--version` (`src/index.ts`), and a root flag
+  // typed after a subcommand that does not declare it still reaches the root (#1220,
+  // hoistRootOptions in lib/argv-shadowing.ts), so `nemar dataset search foo -v` prints the version.
   .option("--verbose", "Show a README snippet under each result (off by default)")
   .option("--json", "Output as JSON for scripting")
   .option("--limit <n>", "Limit results (default: 20)", "20");
 
 /**
- * Whether `--verbose` was passed to `nemar dataset search`, read the ONLY way
- * that actually works for this command.
+ * Whether `--verbose` was passed to `nemar dataset search`, in either place it can be typed.
  *
- * `searchCommand`'s own `--verbose` above exists purely so `dataset search
- * --help` documents it -- the resulting value is never usable as
- * `options.verbose` inside the action below. Commander's root command
- * (`src/index.ts`) already declares a program-wide `--verbose` (one of its
- * four documented global options), and `Command.parseOptions` resolves EVERY
- * token in the full argv against the CURRENTLY-PARSING command's own options
- * top-down, before any subcommand dispatch happens at all -- so root's
- * `_findOption("--verbose")` always matches and consumes the token first,
- * regardless of where in argv it appears (before or after `search`).
- * `searchCommand`'s local option therefore never receives a value through
- * the normal per-command `options` object; it stays `undefined` even when
- * `--verbose` was typed (confirmed by tracing `options` inside this action
- * with `--verbose` passed: `Object.keys(options)` never contains `verbose`).
- * The value IS captured correctly, just one level up, on the root command.
- * `optsWithGlobals()` walks `searchCommand -> datasetCommand -> program` and
- * merges with ancestor (root) values winning on a key collision, which is
- * exactly root's own documented behaviour for `optsWithGlobals()` ("globals
- * overwrite locals") -- so this is the supported Commander mechanism for
- * reading a value an ancestor command captured, not a workaround bolted on
- * top of it.
+ * After `search` it is this command's own option (the root reads its options only before the
+ * subcommand name, #1220). Before `search` (`nemar --verbose dataset search foo`) it is the root's
+ * global `--verbose`, which `options.verbose` never sees. `optsWithGlobals()` merges
+ * `searchCommand -> datasetCommand -> program`, so it reads both.
  */
 function searchVerboseRequested(): boolean {
   return !!searchCommand.optsWithGlobals().verbose;
@@ -2993,6 +2997,7 @@ Examples:
         console.log(
           theme.muted("Try different search terms or use 'nemar dataset list' for browsing."),
         );
+        if (options.modality) console.log(theme.muted(MODALITY_VOCABULARY_NOTE));
         triggerOpportunisticRefresh();
         return;
       }
@@ -3260,7 +3265,10 @@ Examples:
       if (needsClone) {
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
         const cloneSpinner = ora("Cloning dataset...").start();
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: it edits and pushes metadata and never transfers, so it enables
+        // no special remote (one autoenabled here would be left unverified by git-annex
+        // 10.20261113 and later, #2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           process.exit(1);
@@ -4024,6 +4032,11 @@ Examples:
       }
       commitSpinner.succeed("Committed changes");
 
+      // What the copy and the push vouch for when git-annex 10.20261113 or later has left a special
+      // remote unverified (#2675): nemar-s3 as the backend's S3 configuration names it, once
+      // upload credentials came with one, over the remotes NEMAR expects of any clone.
+      let updateExpected: ExpectedRemotes = {};
+
       // If data files exist and git-annex is available, copy to S3
       if (dataFiles.length > 0) {
         const annexCheck = spawn({
@@ -4045,6 +4058,10 @@ Examples:
           }
 
           if (updateCreds) {
+            updateExpected = expectedFromS3Config(
+              updateCreds.s3,
+              awsCredentialEnv(toS3Credentials(updateCreds.credentials)),
+            );
             // Ensure S3 remote is configured (may not exist for pre-fix datasets)
             const s3Remotes = await getAnnexS3Remotes(workDir);
             if (s3Remotes.length === 0) {
@@ -4073,6 +4090,13 @@ Examples:
             // Only attempt upload if S3 remote is configured
             const s3RemotesAfterConfig = await getAnnexS3Remotes(workDir);
             if (s3RemotesAfterConfig.includes("nemar-s3")) {
+              // Before the copy: a remote NEMAR will not vouch for would refuse the copy and the
+              // push alike, so the update stops here with nothing sent.
+              const vouched = await verifyExpectedRemotes(workDir, updateExpected);
+              if (!vouched.ok) {
+                console.log(chalk.red(`Error: ${vouched.error}`));
+                process.exit(1);
+              }
               s3Spinner = ora("Uploading data files to S3...").start();
               const copyResult = await copyToAnnexRemote(
                 workDir,
@@ -4098,7 +4122,9 @@ Examples:
 
       // Push branch (and git-annex branch if it exists)
       const pushSpinner = ora("Pushing branch...").start();
-      const pushResult = await pushBranch(workDir, branchName);
+      const pushResult = await pushBranch(workDir, branchName, "origin", {
+        expectedRemotes: updateExpected,
+      });
       if (!pushResult.success) {
         pushSpinner.fail(`Push failed: ${pushResult.error}`);
         process.exit(1);
@@ -5957,37 +5983,16 @@ Examples:
       }
     }
 
-    // Push git to GitHub
-    let spinner = ora("Pushing to GitHub...").start();
-    const gitResult = await pushToGitHub(cwd);
-
-    if (!gitResult.success) {
-      const err = gitResult.error || "";
-      if (err.includes("protected branch") || err.includes("GH006")) {
-        spinner.fail("Push rejected: branch protection is enabled");
-        console.log();
-        console.log("  Public datasets require changes via pull request.");
-        printBranchProtectionSuggestions();
-      } else if (err.includes("terminal prompts disabled")) {
-        spinner.fail("Git push failed: authentication required");
-        console.log();
-        console.log("  Run 'nemar auth setup-ssh' to configure SSH authentication.");
-      } else {
-        spinner.fail("Git push failed");
-        console.log(chalk.red(`  ${err}`));
-      }
-      process.exit(1);
-    }
-
-    if (gitResult.warning) {
-      spinner.warn("Git pushed with warning");
-      console.log(chalk.yellow(`  ${gitResult.warning}`));
-    } else {
-      spinner.succeed("Pushed to GitHub");
-    }
-
-    // Push annex content to S3 (if enabled and remote exists)
+    // #2141: copy annex content to S3 FIRST (if enabled and a remote exists),
+    // with the upload's renewing, location-log-driven copy; git is pushed only after it
+    // succeeds, so the pushed git-annex branch already records the copies.
+    let spinner: ReturnType<typeof ora>;
     let s3PushFailed = false;
+    // What this push vouches for when git-annex 10.20261113 or later has left a special remote
+    // unverified (#2675): nemar-s3 as the backend's S3 configuration for this dataset names it,
+    // once upload credentials came with one, laid over the remotes NEMAR expects of any clone of
+    // the dataset. Empty leaves only those defaults.
+    let pushExpected: ExpectedRemotes = {};
     if (options.s3 !== false) {
       const s3Remotes = await getAnnexS3Remotes(cwd);
       const remoteName = await selectAnnexS3Remote(cwd, s3Remotes);
@@ -6075,46 +6080,71 @@ Examples:
             }
           }
 
-          spinner = ora(`Copying data to S3 (${remoteName})...`).start();
-          let s3Result: Awaited<ReturnType<typeof copyToAnnexRemote>>;
-          try {
-            s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds);
-          } finally {
-            // Always clear STS creds from .git/annex/creds/ once the copy
-            // subprocess exits, regardless of outcome. Otherwise an interrupted
-            // upload leaves expired credentials on disk that fail later reads.
-            if (pushCreds) await clearAnnexCredentials(cwd);
+          if (pushCreds) {
+            pushExpected = expectedFromS3Config(pushCreds.s3, awsCredentialEnv(s3Creds));
           }
-          if (!s3Result.success) {
-            spinner.fail("S3 push failed");
-            console.log(chalk.red(`  ${s3Result.error}`));
-            console.log(
-              chalk.yellow(
-                "  Git changes were pushed successfully; data upload can be retried later with 'nemar dataset push --no-pr'.",
-              ),
-            );
-            s3PushFailed = true;
-          } else {
-            spinner.succeed(`Copied ${s3Result.filesCopied} file(s) to S3`);
+          // Before the first transfer, so a remote NEMAR will not vouch for stops the push
+          // here rather than after hours of copying; a no-op on a git-annex without the gate.
+          const vouched = await verifyExpectedRemotes(cwd, pushExpected);
+          if (!vouched.ok) {
+            console.log(chalk.red(`Error: ${vouched.error}`));
+            process.exit(1);
+          }
 
-            // git annex copy writes new location records to the local git-annex
-            // branch. The pushToGitHub at the start of this action pushed the
-            // branch as it stood then; those new commits have to be pushed
-            // separately or fresh clones won't know the S3 copies exist.
-            const annexPushSpinner = ora("Pushing git-annex branch...").start();
-            const annexPush = await pushAnnexBranchToGitHub(cwd, "origin");
-            if (!annexPush.success) {
-              annexPushSpinner.warn(
-                `Could not push git-annex branch: ${annexPush.error || "unknown error"}`,
-              );
-              console.log(
-                chalk.yellow(
-                  "  The checked annex push was refused. Resolve the reported issue before retrying; do not push the branch manually.",
-                ),
-              );
+          spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+          if (pushCreds && pushDatasetId) {
+            const datasetIdForRenewal = pushDatasetId;
+            const copied = await copyAnnexedForPush({
+              absolutePath: cwd,
+              remote: remoteName,
+              jobs,
+              lease: leaseFromResponse(
+                toS3Credentials(pushCreds.credentials),
+                pushCreds.credentials.expiration,
+              ),
+              renewLease: async () => {
+                const fresh = await requestUploadCredentials(datasetIdForRenewal);
+                return leaseFromResponse(
+                  toS3Credentials(fresh.credentials),
+                  fresh.credentials.expiration,
+                );
+              },
+              onCredentialsRenewed: (count, reason) => {
+                spinner.info(`Renewed upload credentials (${reason}; renewal ${count})`);
+                spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+              },
+              onRenewRetry: (attempt, delayMs, error) => {
+                spinner.info(renewRetryLine(attempt, delayMs, error));
+                spinner = ora(`Copying data to S3 (${remoteName})...`).start();
+              },
+              onPlan: (plan) => {
+                spinner.text = `Copying ${plan.pending} pending of ${plan.total} annexed file(s) to S3 (${remoteName}) in ${plan.copyBatchCount} batch(es)${plan.recorded > 0 ? `, then checking ${plan.recorded} already recorded` : ""}...`;
+              },
+            });
+            if (!copied.success) {
+              spinner.fail("S3 push failed");
+              console.log(chalk.red(`  ${copied.error}`));
+              if (copied.hint) console.log(chalk.yellow(`  ${copied.hint}`));
               s3PushFailed = true;
             } else {
-              annexPushSpinner.succeed("Pushed git-annex branch");
+              spinner.succeed(
+                `Copied ${copied.filesCopied} file(s) to S3; all ${copied.total} annexed file(s) recorded at ${remoteName}${copied.renewals > 0 ? ` (${copied.renewals} credential renewal(s))` : ""}`,
+              );
+            }
+          } else {
+            // No NEMAR credentials (environment AWS credentials): the original one-shot copy.
+            let s3Result: Awaited<ReturnType<typeof copyToAnnexRemote>>;
+            try {
+              s3Result = await copyToAnnexRemote(cwd, remoteName, jobs, s3Creds);
+            } finally {
+              if (pushCreds) await clearAnnexCredentials(cwd);
+            }
+            if (!s3Result.success) {
+              spinner.fail("S3 push failed");
+              console.log(chalk.red(`  ${s3Result.error}`));
+              s3PushFailed = true;
+            } else {
+              spinner.succeed(`Copied ${s3Result.filesCopied} file(s) to S3`);
             }
           }
         }
@@ -6122,6 +6152,54 @@ Examples:
         console.log(chalk.dim("  No usable S3 remote configured; skipping data push."));
       }
     }
+
+    if (s3PushFailed) {
+      console.log(
+        chalk.yellow(
+          "  Nothing was pushed to GitHub. Re-run 'nemar dataset push' (it copies only what the remote lacks), or push git alone with 'nemar dataset push --no-s3'.",
+        ),
+      );
+      process.exit(1);
+    }
+
+    // Push git to GitHub (main + git-annex, which now records the S3 copies)
+    spinner = ora("Pushing to GitHub...").start();
+    const gitResult = await pushToGitHub(cwd, "origin", undefined, {
+      expectedRemotes: pushExpected,
+    });
+
+    if (!gitResult.success) {
+      const err = gitResult.error || "";
+      if (err.includes("protected branch") || err.includes("GH006")) {
+        spinner.fail("Push rejected: branch protection is enabled");
+        console.log();
+        console.log("  Public datasets require changes via pull request.");
+        printBranchProtectionSuggestions();
+      } else if (err.includes("terminal prompts disabled")) {
+        spinner.fail("Git push failed: authentication required");
+        console.log();
+        console.log("  Run 'nemar auth setup-ssh' to configure SSH authentication.");
+      } else {
+        spinner.fail("Git push failed");
+        console.log(chalk.red(`  ${err}`));
+      }
+      process.exit(1);
+    }
+
+    // Main moved but the git-annex branch did not: the S3 copies are not recorded on GitHub, so
+    // a clone of main cannot get this data. That is a failure whatever this run copied (and with
+    // --no-s3), and it stops before any pull request is opened.
+    if (gitResult.warning) {
+      spinner.fail("Main branch pushed, but the git-annex branch was not");
+      console.log(chalk.yellow(`  ${gitResult.warning}`));
+      console.log(
+        chalk.yellow(
+          "  The S3 copies are not recorded on GitHub yet, so clones cannot get this data. Re-run 'nemar dataset push' (nothing is copied again; it pushes the git-annex branch). Do not push the git-annex branch by hand.",
+        ),
+      );
+      process.exit(1);
+    }
+    spinner.succeed("Pushed to GitHub");
 
     // Create PR if --pr flag is set
     if (options.pr) {
@@ -6179,12 +6257,6 @@ Examples:
         }
       }
     }
-
-    // Surface the partial-failure exit code so callers and CI scripts can tell
-    // that data didn't ship even when git push (and optionally PR creation)
-    // succeeded. With --pr the PR is already open at this point, so users see
-    // both the URL and the nonzero exit.
-    if (s3PushFailed) process.exit(1);
   });
 
 // Drop command

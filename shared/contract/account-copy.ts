@@ -426,6 +426,10 @@ export const ACCOUNT_COPY = {
   // website added the row in website#312, and the matrix half is Phase 9
   // (#1271). Parity is string-for-string, so the sentences arrive first.
   "gap.field.orcid_verified.label": "Verified ORCID iD",
+  // Compute access asks for an ORCID sign-in, which an attested iD lacks (#2098; ADR 0106,
+  // amendment of 2026-12-02). Its web half says to sign in (below); the CLI half is the
+  // `orcid_verified` row's link command, because linking signs in.
+  "gap.field.orcid_signed_in.label": "An ORCID sign-in",
   "gap.field.github_username.label": "GitHub handle",
   "gap.field.city.label": "City",
   "gap.field.country.label": "Country",
@@ -451,6 +455,9 @@ export const ACCOUNT_COPY = {
   "gap.field.family_name.set_on.web.orcid": "your ORCID record at orcid.org, then sign in again",
   "gap.field.orcid_verified.set_on.web": "Settings",
   "gap.field.orcid_verified.set_on.cli": "nemar auth profile orcid link",
+  // Fits "Set it in ___": an attested account already shows a verified iD in Settings, so the web
+  // half has to say the act, not only the place.
+  "gap.field.orcid_signed_in.set_on.web": "Settings (sign in with ORCID there)",
   "gap.field.github_username.set_on.web": "Settings",
   "gap.field.github_username.set_on.cli": "nemar auth profile set-github",
   "gap.field.city.set_on.web": "Settings",

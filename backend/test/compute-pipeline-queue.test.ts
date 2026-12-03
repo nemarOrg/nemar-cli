@@ -19,6 +19,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { findRecipe } from "../../shared/compute-recipes";
 import { runComputeAdvanceCron } from "../src/services/compute-advance";
 import {
+  type TerminalPlan,
+  advanceComputeJob,
+  commitTerminal,
+} from "../src/services/compute-lifecycle";
+import {
+  COUNTS_AS_FAILURE_SQL,
   MAX_FAILED_ATTEMPTS,
   PIPELINE_RUN_EXTRA_TRIES,
   RETRY_COOLDOWN_DAYS,
@@ -31,13 +37,22 @@ import {
   syncPipelineStamps,
 } from "../src/services/compute-pipeline";
 import type { Bindings } from "../src/types/bindings";
-import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
+  type LifecycleFixture,
+  MINUTE,
+  playLauncher,
+  reread,
+  setTapisTimes,
+  startLifecycleFixture,
+} from "./helpers/compute-lifecycle-fixture";
+import {
+  drive,
   finishAtTapis,
   floorOutputs,
   fundPipelines,
   seedEegDataset,
   seedPipelinesAccount,
+  setTapisExit,
 } from "./helpers/compute-pipeline-fixture";
 
 let fx: LifecycleFixture;
@@ -384,6 +399,204 @@ describe("a dataset that keeps failing", () => {
       .bind(floor.engine, floor.version)
       .run();
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
+});
+
+/**
+ * A recipe's "nothing to process" exits (#2065; ADR 0118, amendment of 2026-12-02). Each case dispatches for real,
+ * plays the launcher's end of a job whose entry exited non-zero (`runtime_error` / `entry_failed`, the entry's own
+ * number in `result.json`), takes the job to Tapis `FAILED` through the lifecycle, and runs the real sync.
+ */
+describe("a dataset with nothing to process (#2065)", () => {
+  const counted = async (env: Bindings) =>
+    (
+      await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM compute_pipeline_stamps f
+          WHERE f.state = 'failed' AND ${COUNTS_AS_FAILURE_SQL("f")}`,
+      ).first<{ n: number }>()
+    )?.n ?? 0;
+
+  /** One dispatch of nm000104 whose entry exits `entryExit`, ended by Tapis and the sync. */
+  async function entryFailed(
+    env: Bindings,
+    entryExit: number,
+    o: { untrusted?: boolean; detail?: string } = {},
+  ): Promise<{ jobId: string; stampId: number }> {
+    const dispatched = await dispatchPipelineJob(env, {
+      recipe: "nemar-floor",
+      datasetId: "nm000104",
+      actor: ADMIN,
+    });
+    if (!dispatched.ok) throw new Error(`not dispatched: ${JSON.stringify(dispatched)}`);
+    const uuid = (await reread(env, dispatched.jobId)).tapis_uuid as string;
+    await drive(fx, env, dispatched.jobId, uuid, "RUNNING");
+    await playLauncher(fx, env, await reread(env, dispatched.jobId), uuid, {
+      failureCode: "runtime_error",
+      detail: o.detail ?? "entry_failed",
+      entryExitCode: entryExit,
+      outputs: floorOutputs(),
+      // Another job's result.json: the Worker does not trust it (ADR 0118 decision 7).
+      ...(o.untrusted ? { jobIdInDocs: `job_${"9".repeat(24)}` } : {}),
+    });
+    fx.tapis.advance(uuid, "FAILED");
+    setTapisTimes(fx, uuid, 10 * MINUTE, 0);
+    setTapisExit(fx, uuid, 13);
+    await advanceComputeJob(env, dispatched.jobId);
+    await syncPipelineStamps(env);
+    return { jobId: dispatched.jobId, stampId: dispatched.stampId };
+  }
+
+  const stamp = (env: Bindings, id: number) =>
+    env.DB.prepare("SELECT state, refusal_code FROM compute_pipeline_stamps WHERE id = ?1")
+      .bind(id)
+      .first();
+  const backdate = (env: Bindings, days: number) =>
+    env.DB.prepare("UPDATE compute_pipeline_stamps SET updated_at = datetime('now', ?1)")
+      .bind(`-${days} days`)
+      .run();
+
+  for (const exit of [3, 7]) {
+    test(`exit ${exit} ends the stamp nothing_to_process: charged once, never a candidate again for that version, and never counted`, async () => {
+      const env = await world(["nm000104"]);
+      const run = await entryFailed(env, exit);
+      const job = await reread(env, run.jobId);
+      expect([job.state, job.failure_code, job.failure_detail, job.entry_exit_code]).toEqual([
+        "failed",
+        "runtime_error",
+        "entry_failed",
+        exit,
+      ]);
+      // The attempt that ran is charged as any started job is.
+      expect(job.charged_milli).toBeGreaterThan(0);
+      expect(await stamp(env, run.stampId)).toEqual({
+        state: "failed",
+        refusal_code: "nothing_to_process",
+      });
+      expect(await counted(env)).toBe(0);
+      expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+      // Past the cooldown, and long past it: still not a candidate.
+      await backdate(env, RETRY_COOLDOWN_DAYS + 1);
+      expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+      await backdate(env, 400);
+      expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+      expect(await counted(env)).toBe(0);
+    });
+  }
+
+  test("exit 4 (no recording succeeded) stays a counted failure, and is retried after the cooldown", async () => {
+    const env = await world(["nm000104"]);
+    const run = await entryFailed(env, 4);
+    expect((await reread(env, run.jobId)).entry_exit_code).toBe(4);
+    expect(await stamp(env, run.stampId)).toEqual({
+      state: "failed",
+      refusal_code: "runtime_error",
+    });
+    expect(await counted(env)).toBe(1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    await backdate(env, RETRY_COOLDOWN_DAYS + 1);
+    expect((await pipelineCandidates(env, floor, 10)).map((c) => c.dataset_id)).toEqual([
+      "nm000104",
+    ]);
+  });
+
+  test("an exit 3 under another detail (the entry was terminated) is not nothing to process", async () => {
+    const env = await world(["nm000104"]);
+    const run = await entryFailed(env, 3, { detail: "terminated" });
+    expect(await stamp(env, run.stampId)).toEqual({
+      state: "failed",
+      refusal_code: "runtime_error",
+    });
+    expect(await counted(env)).toBe(1);
+  });
+
+  test("an untrusted result.json stores no exit code: the stamp is a counted failure, retried after the cooldown", async () => {
+    const env = await world(["nm000104"]);
+    const run = await entryFailed(env, 3, { untrusted: true });
+    const job = await reread(env, run.jobId);
+    expect(job.entry_exit_code).toBeNull();
+    expect(job.flag_mismatch).toBe(1);
+    const s = (await stamp(env, run.stampId)) as { state: string; refusal_code: string };
+    expect(s.state).toBe("failed");
+    expect(s.refusal_code).not.toBe("nothing_to_process");
+    expect(await counted(env)).toBe(1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    await backdate(env, RETRY_COOLDOWN_DAYS + 1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
+
+  test("the exit code is written only by the transition that wins: a losing commit carrying 3 leaves NULL, and the stamp is not nothing_to_process", async () => {
+    const env = await world(["nm000104"]);
+    const dispatched = await dispatchPipelineJob(env, {
+      recipe: "nemar-floor",
+      datasetId: "nm000104",
+      actor: ADMIN,
+    });
+    if (!dispatched.ok) throw new Error("not dispatched");
+    // Both writers read the row before either ended it.
+    const stale = await reread(env, dispatched.jobId);
+    const plan = (entryExitCode: number | null): TerminalPlan => ({
+      to: "failed",
+      failureCode: "runtime_error",
+      failureDetail: "entry_failed",
+      cancelReason: null,
+      platformFailure: false,
+      verified: false,
+      mismatch: false,
+      tapisStatus: "FAILED",
+      remoteSubmittedAt: null,
+      startedAt: null,
+      endedAt: null,
+      slurmJobId: null,
+      settlement: { kind: "release" },
+      unsubmittedOnly: false,
+      entryExitCode,
+    });
+    expect(await commitTerminal(env, stale, plan(null), 7)).toBe(true);
+    // The state a first batch leaves when its settlement could not be stamped (the repair path's): the row is
+    // failed and unsettled, so only the transition itself can tell the winner from the loser.
+    await env.DB.prepare("UPDATE compute_jobs SET settled_provisional_at = NULL WHERE id = ?1")
+      .bind(dispatched.jobId)
+      .run();
+    expect(await commitTerminal(env, stale, plan(3), 7)).toBe(false);
+    expect((await reread(env, dispatched.jobId)).entry_exit_code).toBeNull();
+    await syncPipelineStamps(env);
+    expect(await stamp(env, dispatched.stampId)).toEqual({
+      state: "failed",
+      refusal_code: "runtime_error",
+    });
+  });
+
+  test("a recipe-version bump, or another engine, makes the tuple a candidate again", async () => {
+    const env = await world(["nm000104"]);
+    await entryFailed(env, 3);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    expect(
+      await pipelineCandidates(env, { ...floor, version: `${floor.version}.next` }, 10),
+    ).toHaveLength(1);
+    expect(
+      await pipelineCandidates(env, { ...floor, engine: `${floor.engine}.next` }, 10),
+    ).toHaveLength(1);
+  });
+
+  test("a nothing_to_process stamp of an older dataset version does not hide the newest", async () => {
+    const env = fx.env();
+    await seedPipelinesAccount(env);
+    await fundPipelines(env);
+    await seedEegDataset(env, "nm000104", {
+      versions: [
+        ["1.0.0", "2026-01-01 00:00:00"],
+        ["1.1.0", "2026-02-01 00:00:00"],
+      ],
+    });
+    await env.DB.prepare(
+      `INSERT INTO compute_pipeline_stamps (dataset_id, version, recipe, recipe_version, engine, attempt, state, refusal_code)
+       VALUES ('nm000104', 'v1.0.0', 'nemar-floor', ?1, ?2, 1, 'failed', 'nothing_to_process')`,
+    )
+      .bind(floor.version, floor.engine)
+      .run();
+    expect(await pipelineCandidates(env, floor, 10)).toEqual([
+      { dataset_id: "nm000104", version: "1.1.0", tag: "v1.1.0" },
+    ]);
   });
 });
 

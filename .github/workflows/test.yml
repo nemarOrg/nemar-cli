@@ -54,7 +54,6 @@ jobs:
       cli: ${{ steps.filter.outputs.cli }}
       backend: ${{ steps.filter.outputs.backend }}
       tests: ${{ steps.filter.outputs.tests }}
-      email: ${{ steps.filter.outputs.email }}
       zarr: ${{ steps.filter.outputs.zarr }}
       shared: ${{ steps.filter.outputs.shared }}
       decisions: ${{ steps.filter.outputs.decisions }}
@@ -169,7 +168,7 @@ jobs:
               # member it does not know (KNOWN_BENIGN in scripts/scrub/s3/zarr-json.ts), so a
               # converter change surfaces when an operator runs the stage, never as a silent
               # pass, and the Hallu converter changes often.
-              # Self-reference, mirroring the `email` filter below: the sharded job and its
+              # Self-reference: the sharded job and its
               # aggregator are defined in this file, and editing only them left `scrub` false,
               # so the one change that could break the scrub CI never ran the scrub CI.
               - '.github/workflows/test.yml'
@@ -181,28 +180,8 @@ jobs:
             # backend-facing jobs below.
             shared:
               - 'shared/**'
-            # Email + passwordless auth surface (#569 / #572 / #595).
-            # Gates the passwordless-auth-test job below — that suite
-            # triggers real Resend API calls and burns the daily quota,
-            # so it must not run on unrelated PRs. Keep this list in
-            # lockstep with the modules that produce or consume the
-            # passwordless cookie / email send paths.
-            email:
-              - 'backend/src/services/email.ts'
-              - 'backend/src/services/auth-code.ts'
-              - 'backend/src/services/web-session.ts'
-              - 'backend/src/middleware/webSession.ts'
-              - 'backend/src/middleware/auth.ts'
-              - 'backend/src/routes/auth-web.ts'
-              # admin/users.ts hosts the /admin/test-fixtures/seed-web-user
-              # endpoint the passwordless suite depends on; if the
-              # fixture changes alone, the suite must still run.
-              - 'backend/src/routes/admin/users.ts'
-              - 'backend/src/db/migrations/0026_passwordless_auth.sql'
-              - 'backend/src/db/migrations/0015_email_preferences.sql'
-              - 'backend/src/db/migrations/0017_broadcast_emails.sql'
-              - 'test/auth-passwordless.test.ts'
-              - '.github/workflows/test.yml'
+            # The passwordless suite's `email` filter moved to passwordless-auth.yml, which
+            # runs the suite after the dev deploy (#1318).
             # ADRs and the index that lists them. `test/adr-index.unit.test.ts`
             # exists to validate exactly these files -- gapless numbering, every
             # file present in README.md and vice versa, a superseded ADR naming a
@@ -271,7 +250,7 @@ jobs:
               # generate_zarr.write_store (#1626), so a new script anywhere
               # under scripts/ must run that scan on the pull request adding it.
               - 'scripts/**/*.py'
-              # Self-reference, mirroring the `email` filter above: without it,
+              # Self-reference: without it,
               # editing only these jobs (a python bump, a new step, a typo in the
               # install line) leaves zarr == 'false' and skips them silently.
               - '.github/workflows/test.yml'
@@ -409,6 +388,13 @@ jobs:
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
+
+      # test_generate_zarr.py::TestRealGitAnnexLayout builds throwaway repositories with real
+      # `git annex add` and `git annex drop`, and skips without git-annex, which the "Fail on any
+      # unexpected skip" step below rightly refuses. The mirror can stall on this package (see
+      # scrub-tools-shard); the composite action bounds that.
+      - name: Install git-annex
+        uses: ./.github/actions/install-git-annex
 
       - name: Install biosigIO + pyedflib + the schema/parquet validators
         run: |
@@ -1010,6 +996,7 @@ jobs:
             deploy/tapis/systems/exec.json.tmpl
             recipes/nemar_process/nemar_floor/steps.py
             recipes/nemar_process/nemar_ica/steps.py
+            recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
           # DRAFT (card C5 preview): nemar-floor 1.0.0-b3 lives on nemar-process's epic branch until the
@@ -1026,11 +1013,14 @@ jobs:
       # pre-release branch: that repo has no release train, so what is on main is
       # what runs.
       #
-      # nemarDatasets/.github is PUBLIC, so no token is needed. Sparse, non-cone, five
+      # nemarDatasets/.github is PUBLIC, so no token is needed. Sparse, non-cone, six
       # files (non-cone mode takes file paths, one per line). They land in
       # dataset-workflows-live/ at the repo root, which the unit-pure file glob does
-      # not reach, so they cannot be mistaken for test files. A workflow added to
-      # this list needs its own NEMAR_*_LIVE variable in the test step below, except
+      # not reach, so they cannot be mistaken for test files. The sixth is not a workflow:
+      # scripts/fixtures/annex_key_vectors.json, the central manifest generator's copy of the
+      # annex key vectors, which test/dataset-workflow-parity.test.ts compares byte for byte with
+      # backend/test/fixtures/annex-key-vectors.json (#2125, NEMAR_ANNEX_KEY_VECTORS_LIVE below).
+      # A workflow added to this list needs its own NEMAR_*_LIVE variable in the test step below, except
       # approve-publication.yml: it is not authored here, and
       # test/approve-publication-path.unit.test.ts reads it from the directory of
       # NEMAR_DATASET_WORKFLOW_LIVE (#2348), so it skips exactly when the onboarding
@@ -1046,6 +1036,7 @@ jobs:
             .github/workflows/run-publication-review.yml
             .github/workflows/run-upstream-repull.yml
             .github/workflows/approve-publication.yml
+            scripts/fixtures/annex_key_vectors.json
           sparse-checkout-cone-mode: false
           ref: main
 
@@ -1122,6 +1113,9 @@ jobs:
           NEMAR_PR_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-pr-review.yml
           NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-publication-review.yml
           NEMAR_REPULL_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-upstream-repull.yml
+          # The central generator's annex key vectors, from the same checkout (#2125). Set, a missing
+          # file FAILS: a broken checkout step must not quietly disable the comparison.
+          NEMAR_ANNEX_KEY_VECTORS_LIVE: dataset-workflows-live/scripts/fixtures/annex_key_vectors.json
           # Empty on a fork, where the checkout above is skipped, so the guard
           # skips VISIBLY instead of failing on a checkout that could never have
           # worked. On any run from this repository it is set, and a missing
@@ -1432,6 +1426,11 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true'
     env:
+      # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
+      # prints one notice and succeeds instead of failing at authentication; every other step
+      # skips on it. Pushes and same-repository pull requests evaluate it to false and run
+      # unchanged. test/fork-pr-mirror.unit.test.ts pins the guard and the notice.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
       TEST_ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
       TEST_OWNER_API_KEY: ${{ secrets.TEST_OWNER_API_KEY }}
@@ -1442,15 +1441,23 @@ jobs:
       # "Tool versions" names; none of them needs uv or the German locale.
       NEMAR_REQUIRE_SCRUB_TOOLS: "1"
     steps:
+      - name: Fork pull request notice
+        if: env.FORK_PR == 'true'
+        run: |
+          echo "::notice::Fork pull request: this job needs repository secrets, so it does not run here. A maintainer runs it after review with the Mirror fork pull request workflow (ADR 0149)."
+
       - name: Checkout code
+        if: env.FORK_PR != 'true'
         uses: actions/checkout@v4
 
       - name: Setup Bun
+        if: env.FORK_PR != 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
 
       - name: Setup Deno
+        if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
@@ -1458,12 +1465,14 @@ jobs:
       # Under 30 s at p95, but the Ubuntu mirror can stall on this one package for minutes
       # (see scrub-tools-shard), and #1667 saw it hang for an hour.
       - name: Install git-annex
+        if: env.FORK_PR != 'true'
         uses: ./.github/actions/install-git-annex
 
       # Under this job's NEMAR_REQUIRE_SCRUB_TOOLS=1 the live suites that drive the real aws CLI
       # against a loopback S3 stand-in fail instead of skipping. The aws CLI comes with the runner
       # image and no step installs it, so name it here and fail by name when it is missing.
       - name: Tool versions
+        if: env.FORK_PR != 'true'
         shell: bash
         run: |
           git --version
@@ -1471,12 +1480,15 @@ jobs:
           aws --version
 
       - name: Install dependencies
+        if: env.FORK_PR != 'true'
         run: bun install
 
       - name: Install backend dependencies
+        if: env.FORK_PR != 'true'
         run: cd backend && bun install
 
       - name: Run live-backend integration tests (shard ${{ matrix.shard }}/${{ strategy.job-total }}, --retry for transient flakes)
+        if: env.FORK_PR != 'true'
         env:
           SHARD_INDEX: ${{ strategy.job-index }}
           SHARD_TOTAL: ${{ strategy.job-total }}
@@ -1540,6 +1552,7 @@ jobs:
           echo "shard $shard/$SHARD_TOTAL: $tests tests across $ran of $discovered files" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload how long each file took
+        if: env.FORK_PR != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: integration-dev-shard-${{ matrix.shard }}
@@ -1556,8 +1569,20 @@ jobs:
     timeout-minutes: 5
     needs: [changes, integration-dev-shard]
     if: always() && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true')
+    env:
+      # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
+      # prints one notice and succeeds instead of failing at authentication; every other step
+      # skips on it. Pushes and same-repository pull requests evaluate it to false and run
+      # unchanged. test/fork-pr-mirror.unit.test.ts pins the guard and the notice.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
+      - name: Fork pull request notice
+        if: env.FORK_PR == 'true'
+        run: |
+          echo "::notice::Fork pull request: this job needs repository secrets, so it does not run here. A maintainer runs it after review with the Mirror fork pull request workflow (ADR 0149)."
+
       - name: Every shard must have succeeded
+        if: env.FORK_PR != 'true'
         env:
           SHARDS_RESULT: ${{ needs.integration-dev-shard.result }}
         run: |
@@ -1579,24 +1604,40 @@ jobs:
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    env:
+      # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
+      # prints one notice and succeeds instead of failing at authentication; every other step
+      # skips on it. Pushes and same-repository pull requests evaluate it to false and run
+      # unchanged. test/fork-pr-mirror.unit.test.ts pins the guard and the notice.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
+      - name: Fork pull request notice
+        if: env.FORK_PR == 'true'
+        run: |
+          echo "::notice::Fork pull request: this job needs repository secrets, so it does not run here. A maintainer runs it after review with the Mirror fork pull request workflow (ADR 0149)."
+
       - name: Checkout code
+        if: env.FORK_PR != 'true'
         uses: actions/checkout@v4
 
       - name: Setup Bun
+        if: env.FORK_PR != 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
 
       - name: Setup Deno
+        if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Install dependencies
+        if: env.FORK_PR != 'true'
         run: bun install
 
       - name: Run API tests against dev environment
+        if: env.FORK_PR != 'true'
         env:
           # Use dev API - no rate limiting
           TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
@@ -1622,21 +1663,36 @@ jobs:
     if: |
       github.event_name == 'pull_request' &&
       (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true')
+    env:
+      # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
+      # prints one notice and succeeds instead of failing at authentication; every other step
+      # skips on it. Pushes and same-repository pull requests evaluate it to false and run
+      # unchanged. test/fork-pr-mirror.unit.test.ts pins the guard and the notice.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
+      - name: Fork pull request notice
+        if: env.FORK_PR == 'true'
+        run: |
+          echo "::notice::Fork pull request: this job needs repository secrets, so it does not run here. A maintainer runs it after review with the Mirror fork pull request workflow (ADR 0149)."
+
       - name: Checkout code
+        if: env.FORK_PR != 'true'
         uses: actions/checkout@v4
 
       - name: Setup Bun
+        if: env.FORK_PR != 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
 
       - name: Setup Deno
+        if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Determine npm tag and wait for publish
+        if: env.FORK_PR != 'true'
         id: npm-tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1652,8 +1708,8 @@ jobs:
             VERSION=$(timeout 10 npm view nemar-cli@PR${PR_NUMBER} version 2>/dev/null || echo "")
             if [[ "$VERSION" == *"$SHORT_SHA"* ]]; then
               echo "Found matching version: $VERSION"
-              echo "tag=PR${PR_NUMBER}" >> $GITHUB_OUTPUT
-              echo "version=$VERSION" >> $GITHUB_OUTPUT
+              echo "tag=PR${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Attempt $i: version=$VERSION (waiting for $SHORT_SHA)..."
@@ -1662,7 +1718,7 @@ jobs:
 
           # Fallback to dev if PR version not found after 5 minutes
           echo "::warning::PR-specific package PR${PR_NUMBER} with commit ${SHORT_SHA} not found after 5 minutes. Falling back to 'dev' tag. E2E tests may not be testing actual PR changes!"
-          echo "tag=dev" >> $GITHUB_OUTPUT
+          echo "tag=dev" >> "$GITHUB_OUTPUT"
 
       # `npm view` above found the PR's version, but bun resolves a tag through its own request
       # to the registry, which can still be served the package document from before the publish:
@@ -1671,6 +1727,7 @@ jobs:
       # wait found (none when it fell back to `dev`, which installs the tag), without bun's cache,
       # and retry for two minutes before failing.
       - name: Install CLI from npm
+        if: env.FORK_PR != 'true'
         env:
           TAG: ${{ steps.npm-tag.outputs.tag }}
           VERSION: ${{ steps.npm-tag.outputs.version }}
@@ -1685,9 +1742,11 @@ jobs:
           echo "Installed version: $(nemar --version)"
 
       - name: Install test dependencies
+        if: env.FORK_PR != 'true'
         run: bun install
 
       - name: Run E2E sandbox tests
+        if: env.FORK_PR != 'true'
         timeout-minutes: 10
         env:
           TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
@@ -1783,24 +1842,40 @@ jobs:
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    env:
+      # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
+      # prints one notice and succeeds instead of failing at authentication; every other step
+      # skips on it. Pushes and same-repository pull requests evaluate it to false and run
+      # unchanged. test/fork-pr-mirror.unit.test.ts pins the guard and the notice.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
+      - name: Fork pull request notice
+        if: env.FORK_PR == 'true'
+        run: |
+          echo "::notice::Fork pull request: this job needs repository secrets, so it does not run here. A maintainer runs it after review with the Mirror fork pull request workflow (ADR 0149)."
+
       - name: Checkout code
+        if: env.FORK_PR != 'true'
         uses: actions/checkout@v4
 
       - name: Setup Bun
+        if: env.FORK_PR != 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
 
       - name: Setup Deno
+        if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Install dependencies
+        if: env.FORK_PR != 'true'
         run: bun install
 
       - name: Run Zenodo sandbox tests
+        if: env.FORK_PR != 'true'
         env:
           TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
           TEST_ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
@@ -1809,49 +1884,3 @@ jobs:
           ZENODO_SANDBOX_API_KEY: ${{ secrets.ZENODO_SANDBOX_API_KEY }}
         run: bun test test/zenodo-sandbox.test.ts
 
-  # Passwordless email-code auth tests - only on PRs/pushes to main.
-  # Each run triggers real Resend API calls (even to .test addresses),
-  # so running on every dev PR exhausts the daily email quota quickly.
-  #
-  # Path-gated on the `email` filter so PRs that don't touch the
-  # passwordless or email surface (the vast majority of nemar-cli
-  # changes) skip the suite entirely. Without the filter, a backend
-  # change in any unrelated file would re-trigger this job on the dev
-  # branch and burn the daily Resend quota even though no email code
-  # was touched. The main-branch / PR-base-main gate stays in place as
-  # a second backstop.
-  passwordless-auth-test:
-    runs-on: ubuntu-latest
-    # p95 0.5 min (2 green runs to 2026-10-13); 10 is the floor.
-    timeout-minutes: 10
-    needs: changes
-    if: |
-      needs.changes.outputs.email == 'true' &&
-      (github.ref == 'refs/heads/main' || github.base_ref == 'main')
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
-
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Install dependencies
-        run: bun install
-
-      - name: Run passwordless auth tests
-        env:
-          TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
-          TEST_BYPASS_TOKEN: ${{ secrets.TEST_BYPASS_TOKEN }}
-          # Required by the #595 / #572 cases: `seedWebUser` and the
-          # no-row-created admin /users lookup both authenticate as
-          # admin via TEST_ADMIN_API_KEY. Without it the helper 401s
-          # before the test body runs.
-          TEST_ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
-        run: bun test test/auth-passwordless.test.ts

@@ -22,6 +22,13 @@ export interface S3RemoteConfig {
    *  5 GB (common for raw iEEG/EEG) fails with 400 EntityTooLarge (#886).
    *  Defaults to DEFAULT_S3_PARTSIZE when unset. */
   partsize?: string;
+  /**
+   * TEST ONLY: the URL of a local S3 stand-in the remote is pointed at (`host`, `port`,
+   * `protocol`, `requeststyle=path`). Never read from the environment, and never set by a
+   * production caller: where dataset content goes is decided by the code, not by a variable a
+   * user's or CI's shell may carry (`AWS_ENDPOINT_URL_S3` is ignored here, #2675).
+   */
+  testEndpoint?: string;
 }
 
 /**
@@ -106,6 +113,24 @@ export function buildS3RemoteArgs(config: S3RemoteConfig): string[] {
     params.push(`publicurl=${config.publicUrl}`);
   }
   return params;
+}
+
+/**
+ * The parameters `configureS3Remote` passes: `buildS3RemoteArgs`, unchanged, unless a test names a
+ * stand-in in `config.testEndpoint`. Nothing here reads the environment. Pure.
+ */
+export function configureS3RemoteArgs(config: S3RemoteConfig): string[] {
+  const args = buildS3RemoteArgs(config);
+  if (!config.testEndpoint) return args;
+  const url = new URL(config.testEndpoint);
+  const protocol = url.protocol.replace(/:$/, "");
+  return [
+    ...args.filter((a) => !a.startsWith("protocol=")),
+    `protocol=${protocol}`,
+    `host=${url.hostname}`,
+    `port=${url.port || (protocol === "https" ? "443" : "80")}`,
+    "requeststyle=path",
+  ];
 }
 
 /**
@@ -257,7 +282,24 @@ export async function configureS3Remote(
   }
 
   try {
-    return await initOrEnableSpecialRemote(path, config.name, buildS3RemoteArgs(config), env);
+    const { expectedS3Remote, verifyExpectedRemotes } = await import("./remote-verify.js");
+    const configured = await initOrEnableSpecialRemote(
+      path,
+      config.name,
+      configureS3RemoteArgs(config),
+      env,
+    );
+    if (!configured.success) return configured;
+    // An existing remote was enabled (an upload resumed, a push from a clone): git-annex
+    // 10.20261113 and later leaves it unverified and refuses `git annex copy --to` it (#2675).
+    // Vouched for only as the remote configured here, its bucket marker read with these
+    // credentials; a remote just initialized is already verified, and this is a no-op.
+    const vouched = await verifyExpectedRemotes(
+      path,
+      { [config.name]: expectedS3Remote(config, env) },
+      { only: [config.name] },
+    );
+    return vouched.ok ? { success: true } : { success: false, error: vouched.error };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { success: false, error: `S3 remote configuration failed: ${message}` };
@@ -665,6 +707,7 @@ function decideAnnexUuidPreflight(args: {
  */
 async function branchNemarS3Uuids(
   datasetPath: string,
+  remoteName: string = NEMAR_S3_REMOTE_NAME,
 ): Promise<{ uuids: string[] } | { error: string }> {
   const branch = await runCommand(
     ["git", "rev-parse", "--verify", "--quiet", "refs/heads/git-annex^{commit}"],
@@ -683,19 +726,84 @@ async function branchNemarS3Uuids(
   if (listed.stdout.trim() === "") return { uuids: [] };
   const shown = await runCommand(["git", "show", "git-annex:remote.log"], { cwd: datasetPath });
   if (shown.exitCode !== 0) return { error: `reading remote.log failed: ${shown.stderr.trim()}` };
-  return { uuids: uuidsNamedInRemoteLog(shown.stdout, NEMAR_S3_REMOTE_NAME) };
+  return { uuids: uuidsNamedInRemoteLog(shown.stdout, remoteName) };
 }
 
 /** Run one command, an exception (no `aws` on PATH, say) answered as a failure. */
 async function runOrFail(
   cmd: string[],
-  options: { env?: Record<string, string> },
+  options: { env?: Record<string, string>; unsetEnv?: string[] },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
     return await runCommand(cmd, options);
   } catch (err) {
     return { stdout: "", stderr: err instanceof Error ? err.message : String(err), exitCode: -1 };
   }
+}
+
+/**
+ * The annex-uuid git-annex keeps at an S3 prefix: the uuid of the special remote that bucket prefix
+ * belongs to, null when there is none, or why it could not be told. Listed first and read second,
+ * so an absent marker is told apart from one this run cannot read. `env` is added to the aws CLI's
+ * environment: the credentials, and for a test the stand-in's endpoint.
+ */
+export async function readBucketAnnexUuid(args: {
+  bucket: string;
+  prefix: string;
+  region: string;
+  env?: Record<string, string>;
+}): Promise<{ uuid: string | null } | { error: string }> {
+  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  // Never an endpoint a user's or CI's shell carries (AWS_ENDPOINT_URL*): only a test's stand-in,
+  // named in NEMAR_TEST_S3_ENDPOINT (#2675).
+  const testEndpoint = args.env?.NEMAR_TEST_S3_ENDPOINT ?? process.env.NEMAR_TEST_S3_ENDPOINT;
+  const endpointArgs = testEndpoint ? ["--endpoint-url", testEndpoint] : [];
+  const awsOptions = {
+    env: args.env,
+    unsetEnv: ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"],
+  };
+  const uuidObject = `s3://${args.bucket}/${key}`;
+  const listed = await runOrFail(
+    [
+      "aws",
+      "s3api",
+      "list-objects-v2",
+      "--bucket",
+      args.bucket,
+      "--prefix",
+      key,
+      "--region",
+      args.region,
+      "--output",
+      "json",
+      ...endpointArgs,
+    ],
+    awsOptions,
+  );
+  if (listed.exitCode !== 0) {
+    return { error: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
+  }
+  let present = false;
+  try {
+    const parsed = listed.stdout.trim()
+      ? (JSON.parse(listed.stdout) as { Contents?: Array<{ Key?: string }> })
+      : {};
+    present = (parsed.Contents ?? []).some((o) => o.Key === key);
+  } catch (err) {
+    return {
+      error: `listing ${uuidObject} was unreadable: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!present) return { uuid: null };
+  const got = await runOrFail(
+    ["aws", "s3", "cp", uuidObject, "-", "--region", args.region, ...endpointArgs],
+    awsOptions,
+  );
+  const uuid = got.stdout.trim();
+  if (got.exitCode !== 0 || uuid === "") {
+    return { error: `reading ${uuidObject} failed: ${got.stderr.trim()}` };
+  }
+  return { uuid };
 }
 
 /**
@@ -717,6 +825,8 @@ export async function preflightBucketAnnexUuid(
     prefix: string;
     region: string;
     originAnnex: OriginAnnexState;
+    /** The remote the branch is asked about; absent is `nemar-s3`. */
+    remoteName?: string;
     env?: Record<string, string>;
   },
 ): Promise<AnnexUuidPreflight> {
@@ -726,52 +836,12 @@ export async function preflightBucketAnnexUuid(
       reason: "origin's git-annex branch could not be fetched or merged",
     };
   }
-  const key = `${args.prefix.replace(/\/$/, "")}/annex-uuid`;
-  const uuidObject = `s3://${args.bucket}/${key}`;
-  const listed = await runOrFail(
-    [
-      "aws",
-      "s3api",
-      "list-objects-v2",
-      "--bucket",
-      args.bucket,
-      "--prefix",
-      key,
-      "--region",
-      args.region,
-      "--output",
-      "json",
-    ],
-    { env: args.env },
-  );
-  if (listed.exitCode !== 0) {
-    return { kind: "unchecked", reason: `listing ${uuidObject} failed: ${listed.stderr.trim()}` };
-  }
-  let present = false;
-  try {
-    const parsed = listed.stdout.trim()
-      ? (JSON.parse(listed.stdout) as { Contents?: Array<{ Key?: string }> })
-      : {};
-    present = (parsed.Contents ?? []).some((o) => o.Key === key);
-  } catch (err) {
-    return {
-      kind: "unchecked",
-      reason: `listing ${uuidObject} was unreadable: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
+  const uuidObject = `s3://${args.bucket}/${args.prefix.replace(/\/$/, "")}/annex-uuid`;
+  const read = await readBucketAnnexUuid(args);
+  if ("error" in read) return { kind: "unchecked", reason: read.error };
+  const bucketUuid = read.uuid;
 
-  let bucketUuid: string | null = null;
-  if (present) {
-    const got = await runOrFail(["aws", "s3", "cp", uuidObject, "-", "--region", args.region], {
-      env: args.env,
-    });
-    bucketUuid = got.stdout.trim();
-    if (got.exitCode !== 0 || bucketUuid === "") {
-      return { kind: "unchecked", reason: `reading ${uuidObject} failed: ${got.stderr.trim()}` };
-    }
-  }
-
-  const branch = await branchNemarS3Uuids(datasetPath);
+  const branch = await branchNemarS3Uuids(datasetPath, args.remoteName);
   if ("error" in branch) return { kind: "unchecked", reason: branch.error };
   const originBranch = await runCommand(
     ["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/git-annex"],

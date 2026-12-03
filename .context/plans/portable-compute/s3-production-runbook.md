@@ -248,15 +248,16 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    mkdir -p -m 0700 "$SCRATCH_X/prod-cpu" "$SCRATCH_X/prod-gpu"
    ```
 
-5. The four registrations, with the owner's production key, from the owner's machine (card H0's table with SZ's memory for the GPU pool: claims are bound by capacity and every registration is one job's size):
+5. The four registrations, with the owner's production key, from the owner's machine (card H0's table with SZ's memory and R0's cores for the GPU pool: claims are bound by capacity and every registration is one job's size):
 
    | Name | Workstation | Pool | Cores | Memory MB | GPUs | Scratch GB | Site |
    |---|---|---|---|---|---|---|---|
    | `prod_a_cpu` | A | cpu | 4 | 16384 | 0 | `$S_A` | `lab_a` |
-   | `prod_a_gpu` | A | gpu | 10 | 13312 | 1 | `$S_A` | `lab_a` |
+   | `prod_a_gpu` | A | gpu | 6 | 13312 | 1 | `$S_A` | `lab_a` |
    | `prod_b_cpu` | B | cpu | 4 | 16384 | 0 | `$S_B` | `lab_b` |
-   | `prod_b_gpu` | B | gpu | 10 | 13312 | 1 | `$S_B` | `lab_b` |
+   | `prod_b_gpu` | B | gpu | 6 | 13312 | 1 | `$S_B` | `lab_b` |
 
+   The four were registered on 2026-12-01 with the GPU pair at 10 cores; `prod_a_gpu` and `prod_b_gpu` are registered again at 6 after the release that carries R0's cores (meanwhile a 10-core registration still claims the 6-core job).
    `register --json` answers `{ runner_id, secret }`.
    Each secret is shown once, and goes straight from the answer to its file on the workstation over standard input: never echoed, never on a command line, never saved elsewhere.
    The target directory must exist first (item 4 created it).
@@ -402,7 +403,7 @@ After the canary, in either case: remove `gpu0` from workstation B's reservation
 For the people who share the two workstations, in plain words:
 
 - Each workstation runs two NEMAR runners, one for CPU work and one for GPU work.
-  A CPU job takes at most 4 cores and 16 GiB of memory; a GPU job takes at most 10 cores, 13 GiB of memory and the one GPU.
+  A CPU job takes at most 4 cores and 16 GiB of memory; a GPU job takes at most 6 cores, 13 GiB of memory and the one GPU.
   Each runner runs one job at a time.
 - They run at the lowest CPU and disk priority, and they start a job only when the machine is idle:
   enough free memory, and on workstation A a low load.

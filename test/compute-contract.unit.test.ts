@@ -2523,9 +2523,10 @@ describe("the launcher's job-token header is a wire contract", () => {
 });
 
 describe("the launch specification", () => {
-  test("the version is nemar.launch-spec.v2 and the runtimes are python and image", () => {
-    // Version 2 adds the optional serving_index and nothing else (ADR 0141).
-    expect(LAUNCH_SPEC_VERSION).toBe("nemar.launch-spec.v2");
+  test("the version is nemar.launch-spec.v3 and the runtimes are python and image", () => {
+    // Version 2 adds the optional serving_index and nothing else (ADR 0141); version 3 the optional
+    // derivative_inputs and nothing else (ADR 0148).
+    expect(LAUNCH_SPEC_VERSION).toBe("nemar.launch-spec.v3");
     expect([...LAUNCH_RUNTIMES]).toEqual(["python", "image"]);
     expect(LAUNCH_SPEC_MAX_BYTES).toBe(64 * 1024);
     // The value on the wire is the text in base64url: 87,382 characters for 65,536 bytes (A1c).
@@ -3990,6 +3991,7 @@ describe("the launch specification on the wire: base64url in the shell-inert alp
       // to a sentence does not. A structural change is nemar-process's to copy too: update this with it.
       // Moved with version 2 (ADR 0141): the optional serving_index and the serving_index_response.
       // Moved again for the provenance's optional `device`, a runner's GPU decision (nemar-process L3).
+      // Moved with version 3 (ADR 0148): the optional derivative_inputs and its route's request and response.
       const strip = (node: unknown): unknown =>
         Array.isArray(node)
           ? node.map(strip)
@@ -4004,7 +4006,7 @@ describe("the launch specification on the wire: base64url in the shell-inert alp
         createHash("sha256")
           .update(JSON.stringify(strip(launchSchema)))
           .digest("hex"),
-      ).toBe("b1ccbe96185d4b8657a811d66a8f2a6ecb14c6f38d0583fdc6b55a0d770875d1");
+      ).toBe("e022b7c9add1534bc616578d3fa0b45007146ecb88c10e6e9630d38e5c6cc25d");
     });
   });
 });
@@ -5554,6 +5556,7 @@ describe("the JSON Schema file read back against the constants it mirrors", () =
       "args",
       "bundle",
       "serving_index",
+      "derivative_inputs",
       "datasets",
       "api_base",
       "image",
@@ -5565,7 +5568,11 @@ describe("the JSON Schema file read back against the constants it mirrors", () =
     expect(Object.keys(schema.properties).sort()).toEqual([...keys].sort());
     expect(schema.additionalProperties).toBe(false);
     expect([...schema.required].sort()).toEqual(
-      keys.filter((k) => !["entry", "command", "bundle", "serving_index"].includes(k)).sort(),
+      keys
+        .filter(
+          (k) => !["entry", "command", "bundle", "serving_index", "derivative_inputs"].includes(k),
+        )
+        .sort(),
     );
     expect(Object.keys(LaunchSpecSchema.innerType().shape).sort()).toEqual([...keys].sort());
   });
@@ -5584,6 +5591,8 @@ describe("the JSON Schema file read back against the constants it mirrors", () =
       [
         "bundle_response",
         "serving_index_response",
+        "derivative_input_request",
+        "derivative_input_response",
         "manifest",
         "outputs_request",
         "outputs_response",
@@ -5614,15 +5623,16 @@ describe("the JSON Schema file read back against the constants it mirrors", () =
     expect(JSON.stringify(schema).split('"pattern"').length).toBeGreaterThan(30);
   });
 
-  // The four objects a launcher only ever READS: the three responses and each upload in the outputs one.
+  // The five objects a launcher only ever READS: the four responses and each upload in the outputs one.
   const OPEN_BY_DESIGN = [
     "$.$defs.bundle_response",
     "$.$defs.serving_index_response",
+    "$.$defs.derivative_input_response",
     "$.$defs.outputs_response",
     "$.$defs.outputs_response.properties.uploads.items",
   ];
 
-  test("every object in it is closed, except the four a launcher only reads", () => {
+  test("every object in it is closed, except the five a launcher only reads", () => {
     const open: string[] = [];
     const walk = (node: unknown, where: string) => {
       if (Array.isArray(node)) return node.forEach((n, i) => walk(n, `${where}[${i}]`));
@@ -5654,7 +5664,13 @@ describe("the JSON Schema file read back against the constants it mirrors", () =
       expect(String(node.description), path).toMatch(/ignores unknown keys/);
     }
     // And no closed definition is among them: the requests and documents stay strict.
-    for (const name of ["outputs_request", "result", "manifest", "provenance"]) {
+    for (const name of [
+      "outputs_request",
+      "derivative_input_request",
+      "result",
+      "manifest",
+      "provenance",
+    ]) {
       expect(schema.$defs[name].additionalProperties, name).toBe(false);
     }
   });

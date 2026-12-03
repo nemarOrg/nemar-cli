@@ -1862,9 +1862,20 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     return c.json(result);
   });
 
+  /** Datasets one bulk reindex request takes on by default, and at most (#1555). */
+  const REINDEX_BULK_DEFAULT_LIMIT = 5;
+  const REINDEX_BULK_MAX_LIMIT = 10;
+
   /**
    * POST /admin/datasets/reindex/bulk - Run reindex across a filtered set of
    * datasets. Sequential to respect upstream rate limits (epic #417 phase 3).
+   *
+   * Keyset-paginated like /admin/vectorize/reindex-all (#1555): one request
+   * takes on at most `limit` datasets, because each enriched dataset spends
+   * roughly 60 to 100 subrequests (GitHub, S3, Claude, MeSH, EZID, DataCite,
+   * Crossref) against the Worker's 1000-subrequest ceiling. Pass `after` = the
+   * previous response's `last_id` and repeat until `has_more` is false. A dry
+   * run stays unpaged: it only runs the D1 query.
    *
    * Body: {
    *   filter: "all" | "missing-metadata" | "stale",
@@ -1872,7 +1883,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    *   skip_enrichment?: boolean,
    *   skip_sync?: boolean,
    *   dry_run?: boolean,
+   *   limit?: number (truncated, clamped to 1..10, default 5),
+   *   after?: string,
    * }
+   *
+   * A non-dry-run body with neither `limit` nor `after` comes from a CLI that
+   * predates paging: it is served when at most 5 datasets match and refused
+   * with 409 otherwise, never run unbounded.
    */
   admin.post("/datasets/reindex/bulk", async (c) => {
     let body: {
@@ -1881,11 +1898,18 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       skip_enrichment?: boolean;
       skip_sync?: boolean;
       dry_run?: boolean;
+      limit?: number;
+      after?: string;
     } = {};
     try {
       body = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON in request body" }, 400);
+    }
+    // A malformed cursor must not silently restart the sweep from the first
+    // dataset, so it is refused rather than defaulted.
+    if (body.after !== undefined && typeof body.after !== "string") {
+      return c.json({ error: "after must be a dataset id string" }, 400);
     }
 
     const validFilters: ReindexFilter[] = ["all", "missing-metadata", "stale"];
@@ -1913,9 +1937,30 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     // message instead of a generic 500 so operators know what to do.
     let datasetIds: string[];
     const startedAt = Date.now();
+    const dryRun = body.dry_run === true;
+    // `limit` is the paging opt-in: a CLI from before paging sends neither
+    // `limit` nor `after` and reads one response as the whole sweep. Such a
+    // request is served only when the whole match fits in one default page;
+    // otherwise it is refused (409) below rather than silently truncated.
+    const legacy = !dryRun && body.limit === undefined && body.after === undefined;
+    const requested = Math.trunc(Number(body.limit));
+    const limit = Number.isFinite(requested)
+      ? Math.min(Math.max(requested, 1), REINDEX_BULK_MAX_LIMIT)
+      : REINDEX_BULK_DEFAULT_LIMIT;
+    const after = body.after ?? "";
+    // The filter query is wrapped rather than edited so the keyset clause
+    // applies to every filter alike; the dry run lists the whole match. The
+    // legacy probe reads one row past the default page to see whether the
+    // match fits.
+    const pageSql = dryRun
+      ? query.sql
+      : `SELECT dataset_id FROM (${query.sql}) WHERE dataset_id > ? ORDER BY dataset_id LIMIT ?`;
+    const pageParams = dryRun
+      ? query.params
+      : [...query.params, after, legacy ? REINDEX_BULK_DEFAULT_LIMIT + 1 : limit];
     try {
-      const rows = await c.env.DB.prepare(query.sql)
-        .bind(...query.params)
+      const rows = await c.env.DB.prepare(pageSql)
+        .bind(...pageParams)
         .all<{ dataset_id: string }>();
       datasetIds = (rows.results ?? []).map((r) => r.dataset_id);
     } catch (err) {
@@ -1938,7 +1983,16 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       return c.json({ error: msg }, 500);
     }
 
-    if (body.dry_run === true) {
+    if (legacy && datasetIds.length > REINDEX_BULK_DEFAULT_LIMIT) {
+      return c.json(
+        {
+          error: `This server reindexes at most ${REINDEX_BULK_MAX_LIMIT} datasets per request; update the CLI (bun update -g nemar-cli) and rerun`,
+        },
+        409,
+      );
+    }
+
+    if (dryRun) {
       return c.json({
         filter,
         dry_run: true,
@@ -1975,9 +2029,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     };
 
     // Sequential to keep per-dataset failures isolated and respect upstream
-    // rate limits (Claude API, GitHub). The runtime budget for a
-    // Cloudflare Worker request is the limiting factor for very large batches;
-    // operators should narrow the filter or split into multiple runs.
+    // rate limits (Claude API, GitHub). The page limit above keeps one request
+    // inside the Worker's subrequest budget.
     for (const datasetId of datasetIds) {
       const entry: PerDataset = {
         dataset_id: datasetId,
@@ -2037,6 +2090,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       total: results.length,
       results,
       llm_usage_total: usageTotal,
+      last_id: datasetIds.at(-1) ?? after,
+      has_more: !legacy && datasetIds.length === limit,
       elapsed_ms: Date.now() - startedAt,
     });
   });

@@ -1282,3 +1282,39 @@ That rule stays the default, because it is what keeps the daily dispatcher and t
    The holder is recorded with the skip (`compute_derivative_skips.held_by`, migration 0169), never matched from the stamp: two derivatives of one tuple and input digest can differ in the serving index a run of the archive was handed, so the tuple can name more than one.
    A skip written before migration 0169 has no recorded holder (its key was not stored, so the holder cannot be derived exactly) and reads as not keyed.
    The drill-down of a stamp still describes that stamp.
+
+## Amendment 2026-12-02 (#2634): the per-request access logger is removed
+
+Decision 12's verdict stands: the webhook token stays out of every line this Worker prints.
+What changed is that the Worker no longer prints a line per request.
+The per-request logger (`accessLogger()`, Hono's `logger()` behind `redactSecretPaths`) is gone from `backend/src/index.ts` and from `backend/src/middleware/access-log.ts`, because the platform's invocation log already records each kept request's method, URL, status, wall and CPU time, and the two extra lines repeated it at a cost in log volume.
+That invocation log records the full URL, token included, before any of this code runs; this is the residual decision 12 already names, and removing the logger does not widen it.
+`redactSecretPaths` stays, and it still redacts the path in the maintenance middleware's refusal line and in the rate limiter's logged path, so the token is still absent from every line the Worker itself prints.
+`backend/test/access-log.test.ts` now pins that no per-request logger is mounted, in place of pinning that the Worker's own logger is.
+No switch, no wrangler file and no route changes.
+
+## Amendment 2026-12-02 (#2639, #2668): #2634 did change the wrangler file
+
+"No wrangler file" above is true of the logger's removal (#2640) alone.
+#2634's other two steps changed `backend/wrangler-sccn.toml`: production log sampling at 0.2 (#2639), and the `ANALYTICS_ERRORS` binding (#2668), whose failure records pass the path through `redactSecretPaths` as the printed lines do.
+Both are recorded in [ADR 0151](0151-production-logs-are-sampled-and-every-server-failure-is-recorded-unsampled.md), and decision 12's verdict stands.
+
+## Amendment, 2026-12-02 (#2065): a recipe's "nothing to process" exit ends a pipeline stamp
+
+Decision 7's trust rule is unchanged: a failed job's code comes from the Worker's own recorded refusal first, then from `result.json` only when it is trusted (this job's id, an exit number that agrees with the one Tapis or the runner reports, and the stored launch specification digest), and `tapisjob.out` is never parsed.
+What is added is one more field taken from that same trusted `result.json`: the entry's own exit code, `entry_exit_code`, which the launcher already writes and the shared schema already requires.
+Both terminal paths (Tapis and runner) store it in `compute_jobs.entry_exit_code` (migration 0175, nullable, -255..255) only when the failure code itself came from the trusted file; an absent, unreadable or untrusted `result.json` stores nothing.
+Each recipe in `shared/compute-recipes.ts` declares its terminal entry exits (`terminalEntryExits`); `nemar-floor` and `nemar-ica`, which share nemar-process `recipes/nemar_process/cli.py`, declare 3 (`EXIT_NO_RECORDINGS`) and 7 (`EXIT_NO_COMPATIBLE`), and `test/compute-recipes-process-drift.unit.test.ts` compares them with that file.
+Exit 4 (`EXIT_NONE_SUCCEEDED`) is not terminal: recordings were tried and none succeeded, which stays a counted failure.
+The pipeline stamp sync ends a stamp with the word `nothing_to_process` (state still `failed`, so no stamp-table migration) only when the job's code is `runtime_error`, its detail `entry_failed`, and its stored exit is in the recipe's set.
+The queue treats such a stamp like a succeeded one for its dataset version, recipe version, engine and input: the tuple is not a candidate again, and the word never counts toward the cooldown or the cap, charged or not; a recipe-version or engine change is a new tuple and reopens it.
+The trust basis is that the entry of a pipeline job is NEMAR's own digest-pinned recipe image, the same trust NEMAR already places in the recipe record that rewrites a succeeded stamp; tenant jobs have no stamp, so for them the number is stored and nothing else changes.
+The charge of the attempt that ran is unchanged (it ran, and no failure is refunded); only the retries go.
+
+## Amendment, 2026-12-02 (#2078): usage is also grouped by pool
+
+The D2 amendment's point 5 stands, with one addition.
+`pool` is the fifth `group` word of `GET /compute/me/usage`, listed last in the fixed order (`COMPUTE_USAGE_GROUPS`).
+It is the ledger entry's own pool (`e.pool_id`, a row of `compute_pools`, `cpu` or `gpu`), never the job's, so it is never `null`: an administrator's correction that names no job has `null` for app, partition and source but its pool all the same.
+A row carries `pool` only when it was asked for, and a request without it answers as before.
+The partner's aggregate (`/compute/stats`) is unchanged.

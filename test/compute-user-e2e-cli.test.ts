@@ -37,6 +37,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Subprocess, spawn } from "bun";
+import { logKey } from "../backend/src/services/compute-records";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { makeComputeApp } from "../backend/test/helpers/compute-app";
@@ -719,7 +720,75 @@ describe("logs and cancel of a job that ended", () => {
     const tail = await cli(p, "logs", id, "--tail", "2");
     expect(tail.stdout).toBe("[31mred[0m\nline four\n");
     const asJson = await cli(p, "logs", id, "--json");
-    expect(Object.keys(jsonOf(asJson)).sort()).toEqual(["job_id", "text", "truncated"]);
+    expect(Object.keys(jsonOf(asJson)).sort()).toEqual([
+      "copy_cut",
+      "job_id",
+      "text",
+      "truncated",
+      "window",
+    ]);
+    expect(jsonOf(asJson)).toMatchObject({ window: "head", copy_cut: false, truncated: false });
+  }, 90_000);
+
+  test("--tail reads the END of a long stored log (#2094); a live log's end cannot be read and it says so", async () => {
+    const p = await grantedPerson();
+    script("analysis.py", HEADER);
+    await finish(start(p, ["submit", "analysis.py"]));
+    const { id, uuid } = await submittedJob(p.id);
+    const count = 200_000;
+    const lines: string[] = [];
+    for (let i = 0; i < count; i++) lines.push(`log line ${i}`);
+    const text = `${lines.join("\n")}\n`;
+    expect(text.length).toBeGreaterThan(2 * 1024 * 1024);
+    // Live: Tapis gives only the beginning, so --tail is of the first 1 MiB, and a note says so.
+    w.fx.tapis.advance(uuid, "RUNNING");
+    await w.fx.tapis.fireWebhook(uuid);
+    w.fx.tapis.setOutput(uuid, "tapisjob.out", text);
+    const live = await cli(p, "logs", id, "--tail", "1");
+    expect(live.exitCode).toBe(0);
+    expect(live.stdout).not.toContain(`log line ${count - 1}\n`);
+    expect(live.stderr).toContain("The end of this log cannot be read yet");
+    // Ended, its log stored (and cut at its limit when it was copied): --tail is the log's real end.
+    w.fx.harness.db
+      .query(
+        "UPDATE compute_jobs SET state = 'failed', failure_code = 'runtime_error', ended_at = datetime('now'), result_records_at = datetime('now') WHERE id = ?",
+      )
+      .run(id);
+    await w.fx.harness.records.put(logKey(id, "tapisjob.out"), text, {
+      customMetadata: { truncated: "1" },
+    });
+    const tail = await cli(p, "logs", id, "--tail", "3");
+    expect(tail.exitCode).toBe(0);
+    expect(tail.stdout).toBe(
+      `log line ${count - 3}\nlog line ${count - 2}\nlog line ${count - 1}\n`,
+    );
+    expect(tail.stderr).toContain("The stored copy of this log was cut");
+    // More lines than the last 1 MiB holds: whole lines only, the partial first one dropped.
+    const all = await cli(p, "logs", id, "--tail", String(count));
+    const shown = all.stdout.trimEnd().split("\n");
+    expect(shown.length).toBeLessThan(count);
+    expect(shown.every((l) => /^log line \d+$/.test(l))).toBe(true);
+    expect(shown[shown.length - 1]).toBe(`log line ${count - 1}`);
+    // Without --tail: the beginning, as before.
+    const head = await cli(p, "logs", id);
+    expect(head.stdout.startsWith("log line 0\nlog line 1\n")).toBe(true);
+    expect(head.stderr).toContain("The log was cut at 1 MiB");
+    // The copy-cut note is about an end; the beginning has its own note.
+    expect(head.stderr).not.toContain("The stored copy of this log was cut");
+    expect(jsonOf(await cli(p, "logs", id, "--json"))).toMatchObject({
+      window: "head",
+      copy_cut: true,
+    });
+    // --json: standard output is the one document; the notes stay on standard error.
+    const asJson = await cli(p, "logs", id, "--tail", "1", "--json");
+    expect(jsonOf(asJson)).toEqual({
+      job_id: id,
+      truncated: true,
+      window: "tail",
+      copy_cut: true,
+      text: `log line ${count - 1}\n`,
+    });
+    expect(asJson.stderr).toContain("The stored copy of this log was cut");
   }, 90_000);
 
   test("cancel of a job that already ended says so and changes nothing", async () => {

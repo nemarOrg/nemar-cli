@@ -319,3 +319,35 @@ The construction is the convention for any further purpose-specific key taken fr
 
 Receipts: `backend/test/rate-limit-log-pseudonym.test.ts` checks the logged value against values computed independently in Python's `hmac` and `hashlib`,
 and fails when the value is an unkeyed SHA-256, an HMAC under the bare secret, derived without the label, the raw key, present without a secret, or when a failed derivation is kept for the isolate's life.
+
+## Amendment, 2026-12-02 (#1712): the gate passed, and the healthy site-caller line is a debug line
+
+The verification gate in "How to verify after the first deploy" was run on production and passed, as recorded on #1709: the `site-ip` bucket, a first remaining of 1999 for each visitor, the count falling on repeated calls, and no `request with neither` warning.
+The hypothesis the decision rests on holds: a service-binding call carries no `CF-Connecting-IP`, and the counter persists for one.
+The sentence above under "Open follow-ups, and where the verification gate stands (2026-10-12)", "The verification gate has not been run", is therefore out of date and is left as written, as the record of that day.
+
+The line `counting a request without CF-Connecting-IP by its forwarded visitor` has waited for that confirmation, and #1712 closes it:
+it is now written with `console.debug` instead of `console.log`, still once per isolate per window for each bucket, with the same text and fields.
+Nothing else about it changed, and the warning `request with neither CF-Connecting-IP nor a usable X-Forwarded-For` is still a warning, because it signals a broken forward.
+
+To find the line: in Workers Logs, filter on the debug log level (check the exact field name in the Cloudflare Workers Logs documentation; it was not confirmed offline when this was written), and search for the text above.
+`wrangler tail --search "forwarded visitor"` still matches it.
+The Miniflare canary in `backend/test/site-binding-identity.test.ts` reads the line from the runtime's stdout and so shows that workerd forwards debug-level output there.
+Local workerd is not the Cloudflare edge: that Workers Logs keeps a debug line was not checked.
+
+## Amendment, 2026-12-02 (#1717): a forwarded non-public address is no visitor
+
+The owner decided this on 2026-12-02 (decision Q2 on #1717), for every environment.
+Decision 2 now also treats as no address a first entry that falls, after canonicalization (an IPv4-mapped address included, as the IPv4 address it wraps), in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 0.0.0.0/8, 224.0.0.0/3, fe80::/10, fc00::/7 or ff00::/8.
+Such an address names a network, or nothing, rather than a visitor, and thousands of visitors can sit behind one.
+The documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32) stay public, because the tests and the verification gate use them.
+6to4, Teredo and NAT64 addresses are not unwrapped to the IPv4 address they carry, and the deprecated site-local fec0::/10 stays a visitor.
+
+Decision 4 gains the reason `non-public-address`, logged with the header's length and never its value.
+Such a request is counted in `site-unattributed` (20,000 a window) and in the shared strict, data and Neurobagel buckets, with the warning,
+instead of in a silent `site:` key capped at 2000.
+`CF-Connecting-IP` is untouched: an edge caller with a non-public address is keyed by it as before.
+A marked internal request that carries such an address has no usable address, so the data plane's exemption applies to it as it did to a loopback forward.
+Development needs no exception, because the development Worker bypasses the limiter.
+The text of decisions 2 and 4 above is left as written; this amendment extends them.
+The follow-up "#1717: send forwarded non-public addresses to the unattributed bucket" under "Open follow-ups" is settled by it.

@@ -286,6 +286,15 @@ export interface PresignPutOptions extends PresignOptions {
   contentLength?: number;
 }
 
+export interface PresignGetOptions extends PresignOptions {
+  /**
+   * A `Content-Disposition` the store answers the download with (`response-content-disposition`), placed in
+   * the URL BEFORE signing so it is part of the signature and cannot be changed by whoever holds the link.
+   * The caller builds a safe value (`buildContentDisposition`).
+   */
+  contentDisposition?: string;
+}
+
 function hexToBase64(hex: string): string {
   let binary = "";
   for (let i = 0; i < hex.length; i += 2)
@@ -306,6 +315,8 @@ async function presign(
    * `content-length` out of the signature unless every header is asked for (`allHeaders`).
    */
   signedOnly: Record<string, string> = {},
+  /** Query parameters signed with the URL, already encoded (`name=value&...`), or empty. */
+  signedQuery = "",
 ): Promise<Presigned> {
   // The type already refuses it; a caller that gets round the type is refused here, before anything is
   // signed: nobody is ever given an address into the derivatives bucket (ADR 0123 decision 1).
@@ -318,7 +329,7 @@ async function presign(
   assertKey(key);
   assertExpiry(options.expiresIn);
   // The expiry is in the URL BEFORE signing, so that it is part of the signature.
-  const url = `${objectUrl(s3, bucket, key)}?X-Amz-Expires=${options.expiresIn}`;
+  const url = `${objectUrl(s3, bucket, key)}?X-Amz-Expires=${options.expiresIn}${signedQuery === "" ? "" : `&${signedQuery}`}`;
   const bound = Object.keys(signedOnly).length > 0;
   const signed = await s3.client.sign(url, {
     method,
@@ -361,14 +372,23 @@ export async function presignPut(
   return presign(s3, bucket, key, "PUT", options, headers, signedOnly);
 }
 
-/** A presigned GET of one object, valid `expiresIn` seconds. */
+/**
+ * A presigned GET of one object, valid `expiresIn` seconds; with `contentDisposition`, the download is
+ * answered with that `Content-Disposition` (signed with the URL).
+ */
 export async function presignGet(
   s3: ComputeS3,
   bucket: PresignBucket,
   key: string,
-  options: PresignOptions,
+  options: PresignGetOptions,
 ): Promise<Presigned> {
-  return presign(s3, bucket, key, "GET", options, {});
+  // Encoded here: the raw value holds `;`, `=`, `"` and perhaps `&`, which would break the query before the
+  // signer reads it; the signer decodes one layer and canonicalizes it again, so URL and signature agree.
+  const query =
+    options.contentDisposition === undefined
+      ? ""
+      : `response-content-disposition=${encodeURIComponent(options.contentDisposition)}`;
+  return presign(s3, bucket, key, "GET", options, {}, {}, query);
 }
 
 /**

@@ -953,6 +953,35 @@ describe("settlement", () => {
     expect(job.charged_milli).toBe(1000);
   });
 
+  test("a person's job whose entry exited 3 keeps the number and is otherwise unchanged: failed, charged, no stamp (#2065)", async () => {
+    const s = await submittedJob();
+    const id = s.made.job.id;
+    await drive(s.env, id, s.uuid, "RUNNING");
+    await playLauncher(fx, s.env, await reread(s.env, id), s.uuid, {
+      failureCode: "runtime_error",
+      detail: "entry_failed",
+      entryExitCode: 3,
+      outputs: [],
+    });
+    fx.tapis.advance(s.uuid, "FAILED");
+    setTapisTimes(fx, s.uuid, 10 * MINUTE, 0);
+    setTapisExit(s.uuid, 13);
+    await advanceComputeJob(s.env, id);
+    const job = await reread(s.env, id);
+    expect([
+      job.state,
+      job.failure_code,
+      job.failure_detail,
+      job.platform_failure,
+      job.entry_exit_code,
+      job.charged_milli,
+    ]).toEqual(["failed", "runtime_error", "entry_failed", 0, 3, 1000]);
+    const stamps = await s.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM compute_pipeline_stamps",
+    ).first<{ n: number }>();
+    expect(stamps?.n).toBe(0);
+  });
+
   test("a `result_upload_failed` carries a refusal detail: the submitter's, so NOT a platform failure (MUTATION: ignore the detail)", async () => {
     for (const detail of RESULT_REFUSAL_DETAILS) {
       const s = await submittedJob();

@@ -13,7 +13,7 @@
  *    of that guard; `account-copy-parity.test.ts` is the half that reads the
  *    other checkout when it is present.
  *
- * 2. THE DERIVATION, over every one of the 2^9 combinations of the nine
+ * 2. THE DERIVATION, over every one of the 2^10 combinations of the ten
  *    derivable fields. The oracle is built by FILTERING the fixture table
  *    rather than by re-running the production rules, so the test can disagree
  *    with the implementation: it says "these fields are blank, therefore these
@@ -99,6 +99,18 @@ const WEBSITE_TABLE: Record<string, TableRow> = {
     label: "Verified ORCID iD",
     derivable: true,
   },
+  // #2098 (ADR 0106, amendment of 2026-12-02): compute access asks for an ORCID sign-in, which an
+  // attested iD lacks. The website's transcription follows in the same release.
+  // `derivable: true` here means computable from the BACKEND row (`computeProfileGaps` over the
+  // `oauth_identities` lookup), not the website's meaning, computable from `/auth/me`: that payload
+  // does not carry the sign-in, so the website marks this row `derivable: false` and both are right.
+  orcid_signed_in: {
+    blocks: ["compute_access"],
+    web: "Settings (sign in with ORCID there)",
+    cli: "nemar auth profile orcid link",
+    label: "An ORCID sign-in",
+    derivable: true,
+  },
   github_username: {
     blocks: ["upload_access", "publication"],
     web: "Settings",
@@ -139,11 +151,11 @@ const WEBSITE_TABLE: Record<string, TableRow> = {
 };
 
 const TABLE_FIELDS = Object.keys(WEBSITE_TABLE);
-/** The nine the derivation can raise from a row; `why` needs a submitted form. */
+/** The ten the derivation can raise from a row; `why` needs a submitted form. */
 const DERIVABLE = TABLE_FIELDS.filter((f) => WEBSITE_TABLE[f].derivable) as GapField[];
-/** The two account columns that are flags rather than text, so "blank" is
- *  `false` and not `null`. */
-const FLAG_FIELDS = new Set(["email_verified", "orcid_verified"]);
+/** The account facts that are flags rather than text, so "blank" is `false`
+ *  and not `null`. */
+const FLAG_FIELDS = new Set(["email_verified", "orcid_verified", "orcid_signed_in"]);
 
 /** A complete account: nothing missing, nothing to report. A `person`, because
  *  that is the kind the gap rules treat as ordinary — a `service`/`test`
@@ -161,6 +173,7 @@ function fullAccount(): Required<Omit<ProfileGapAccount, "status">> & { status: 
     country: "GB",
     affiliation: "Swartz Center for Computational Neuroscience",
     orcid_verified: true,
+    orcid_signed_in: true,
   };
 }
 
@@ -248,18 +261,58 @@ describe("the block filter (epic #2021 phase D1)", () => {
     );
   });
 
-  test("the compute list is the five fields of the brief plus the inbox, and nothing else", () => {
-    // given name, family name, affiliation, city and country block compute access; so does the
-    // inbox. The username, the GitHub handle and the ORCID flag do not (ORCID is proven by a
-    // sign-in row, not by the flag, ADR 0106).
+  test("the compute list is the five fields of the brief plus the inbox and the ORCID sign-in, and nothing else", () => {
+    // given name, family name, affiliation, city and country block compute access; so do the inbox
+    // and the ORCID sign-in (#2098; ADR 0106, amendment of 2026-12-02). The username, the GitHub
+    // handle and the `orcid_verified` flag do not.
     expect(profileGapFields(accountMissing(DERIVABLE), "compute_access")).toEqual([
       "email_verified",
       "given_name",
       "family_name",
+      "orcid_signed_in",
       "city",
       "country",
       "affiliation",
     ]);
+  });
+
+  test("the ORCID sign-in blocks compute access unless the kind is exempt (#2098)", () => {
+    for (const account_kind of ["person", "service", "test", undefined] as const) {
+      const exempt = account_kind === "service" || account_kind === "test";
+      const account = { ...fullAccount(), orcid_signed_in: false, account_kind };
+      expect(profileGapFields(account, "compute_access")).toEqual(
+        exempt ? [] : ["orcid_signed_in"],
+      );
+      expect(profileGapFields({ ...account, orcid_signed_in: true }, "compute_access")).toEqual([]);
+    }
+  });
+
+  test("an attestation satisfies upload access and not compute access (ADR 0106, 2026-12-02)", () => {
+    // The flag without a sign-in row: no upload gap, one compute gap, in both the filtered lists and
+    // the published status. MUTATION: give the `orcid_verified` row `compute_access` back and drop
+    // the `orcid_signed_in` row, and the status shows nothing for compute.
+    const attested = { ...fullAccount(), orcid_verified: true, orcid_signed_in: false };
+    expect(profileGapFields(attested, "upload_access")).toEqual([]);
+    expect(profileGapFields(attested, "compute_access")).toEqual(["orcid_signed_in"]);
+    expect(computeProfileGaps(attested, undefined, PUBLISHED_TERMS)).toEqual([
+      { field: "orcid_signed_in", blocks: ["compute_access"], set_on: ["web", "cli"] },
+    ]);
+    // The other way round: a sign-in with the flag at 0 is a compute proof and not an upload one.
+    const signedIn = { ...fullAccount(), orcid_verified: false, orcid_signed_in: true };
+    expect(profileGapFields(signedIn, "upload_access")).toEqual(["orcid_verified"]);
+    expect(profileGapFields(signedIn, "compute_access")).toEqual([]);
+  });
+
+  test("an absent orcid_signed_in is not signed in: a SELECT that forgot it raises the gap", () => {
+    // Fails closed like `orcid_verified`, for the same reason: reading `undefined` as signed in would
+    // exempt exactly the accounts the row exists for.
+    const { orcid_signed_in: _omitted, ...withoutIt } = fullAccount();
+    expect(profileGapFields(withoutIt as ProfileGapAccount, "compute_access")).toEqual([
+      "orcid_signed_in",
+    ]);
+    expect(profileGapFields({ ...fullAccount(), orcid_signed_in: null }, "compute_access")).toEqual(
+      ["orcid_signed_in"],
+    );
   });
 
   test("an absent affiliation reads as blank: a SELECT that forgot it raises the gap", () => {
@@ -315,7 +368,10 @@ describe("compute nudges wait for the terms to be published (epic #2021 phase D1
   test("unpublished, no entry names compute_access as a block, and nothing else about one changes", () => {
     const account = accountMissing(DERIVABLE);
     const before = computeProfileGaps(account, undefined, UNPUBLISHED);
-    expect(before.map((g) => g.field)).toEqual(DERIVABLE.filter((f) => f !== "affiliation"));
+    // The two compute-only rows are withheld whole.
+    expect(before.map((g) => g.field)).toEqual(
+      DERIVABLE.filter((f) => f !== "affiliation" && f !== "orcid_signed_in"),
+    );
     for (const gap of before) expect([...gap.blocks]).not.toContain("compute_access");
     // Exactly what the matrix said before epic D: same fields, same order, same blocks.
     expect(before.map((g) => [g.field, [...g.blocks]])).toEqual([
@@ -361,14 +417,14 @@ describe("compute nudges wait for the terms to be published (epic #2021 phase D1
 });
 
 describe("computeProfileGaps over every field combination", () => {
-  // 2^9 = 512 subsets of the derivable fields.
+  // 2^10 = 1024 subsets of the derivable fields.
   const subsets: string[][] = [];
   for (let mask = 0; mask < 1 << DERIVABLE.length; mask++) {
     subsets.push(DERIVABLE.filter((_, i) => (mask & (1 << i)) !== 0));
   }
 
-  test("raises exactly the blank fields, in table order, for all 512", () => {
-    expect(subsets).toHaveLength(512);
+  test("raises exactly the blank fields, in table order, for all 1024", () => {
+    expect(subsets).toHaveLength(1024);
     for (const missing of subsets) {
       // The oracle: the fixture's own order, filtered to what was blanked.
       const expected = TABLE_FIELDS.filter((f) => missing.includes(f));
@@ -418,7 +474,7 @@ describe("computeProfileGaps over every field combination", () => {
     ]);
   });
 
-  test("service and test kinds are exempt from the ORCID row; nobody else is", () => {
+  test("service and test kinds are exempt from the ORCID rows; nobody else is", () => {
     // Epic #1272 phase 4 (ADR 0048): a service account has no human signing
     // in to it, and a test persona is a human's secondary account -- neither
     // is the identity a DOI would need to cite. An unrecognized or absent
@@ -435,16 +491,29 @@ describe("computeProfileGaps over every field combination", () => {
     for (const account_kind of ["person", "member" as AccountKind, null, undefined] as const) {
       expect(profileGapFields({ ...unverified, account_kind })).toEqual(["orcid_verified"]);
     }
+    // The same exemption, the same way, on the sign-in row.
+    const unsigned = { ...fullAccount(), orcid_signed_in: false };
+    for (const account_kind of ["service", "test"] as const) {
+      expect(profileGapFields({ ...unsigned, account_kind }, undefined, PUBLISHED_TERMS)).toEqual(
+        [],
+      );
+    }
+    for (const account_kind of ["person", "member" as AccountKind, null, undefined] as const) {
+      expect(profileGapFields({ ...unsigned, account_kind }, undefined, PUBLISHED_TERMS)).toEqual([
+        "orcid_signed_in",
+      ]);
+    }
   });
 
   test("the exemption is that one row and nothing else", () => {
     // A service account with a blank city is still missing a city: the kind
     // answers one question, and answering the others with it would hide
     // real gaps from the people most likely to be asked about them.
-    const gaps = profileGapFields({
-      ...accountMissing(["orcid_verified", "city"]),
-      account_kind: "service",
-    });
+    const gaps = profileGapFields(
+      { ...accountMissing(["orcid_verified", "orcid_signed_in", "city"]), account_kind: "service" },
+      undefined,
+      PUBLISHED_TERMS,
+    );
     expect(gaps).toEqual(["city"]);
   });
 
@@ -507,6 +576,14 @@ describe("the sentences", () => {
     // is missing is the browser handoff that proves it (ADR 0044).
     expect(describeProfileGap(resolveProfileGap("orcid_verified"))).toBe(
       "Verified ORCID iD is missing: needed to request upload access. Set it in Settings or run `nemar auth profile orcid link`.",
+    );
+  });
+
+  test("the sign-in row tells the person to sign in with ORCID, for compute access", () => {
+    // The web half names the act; the CLI half is the `orcid_verified` row's command: linking IS a
+    // sign-in, and it writes the `oauth_identities` row the compute request reads (#2098).
+    expect(describeProfileGap(resolveProfileGap("orcid_signed_in"))).toBe(
+      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings (sign in with ORCID there) or run `nemar auth profile orcid link`.",
     );
   });
 

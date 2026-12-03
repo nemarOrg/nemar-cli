@@ -4,7 +4,8 @@
  * carrying every migration, the real auth and admin middleware with seeded tokens, the real route
  * and service. The raw content host is a local `Bun.serve` that logs every request.
  *
- * The properties that matter, each with a test that fails when its line is changed:
+ * The properties that matter, each one mutated at the line that carries it and failed by a test
+ * below (the audit of #1973):
  *  - a fetch ERROR writes nothing (the row stays "never examined"), a 404 is `unknown`;
  *  - nothing is overwritten, even when another writer fills a row between the read and the write;
  *  - paging is a keyset, so a row that always errors does not starve the rows behind it;
@@ -18,6 +19,7 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { type AddressInfo, createServer } from "node:net";
 import type { Server } from "bun";
 import { Hono } from "hono";
 import { adminMiddleware, authMiddleware } from "../src/middleware/auth";
@@ -232,6 +234,19 @@ describe("upstream-backfill: who may call it", () => {
     }
   });
 
+  test("execute=0 and execute=false are dry runs, execute=true writes", async () => {
+    seed("on000001");
+    raw.serve("on000001", "1.0.0", describing("on000001", "1.0.0"));
+    for (const dry of ["0", "false"]) {
+      const body = await json(await call(`?execute=${dry}`));
+      expect([dry, body.execute, body.recorded]).toEqual([dry, false, { doi: 1, unknown: 0 }]);
+      expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
+    }
+    const written = await json(await call("?execute=true"));
+    expect(written.execute).toBe(true);
+    expect(snapshotOf("on000001")?.source_version_basis).toBe("doi");
+  });
+
   test("a malformed `after` is 400, and a version in either spelling is taken", async () => {
     for (const bad of [
       "on000001",
@@ -241,6 +256,9 @@ describe("upstream-backfill: who may call it", () => {
       "on000001@vv1.0.0",
       "on000001@V1.0.0",
       "on000001@v1.0",
+      // Anchored at both ends: neither a prefix nor a trailing character is tolerated.
+      "on000001@1.0.0x",
+      "xon000001@1.0.0",
     ]) {
       expect((await call(`?after=${bad}`)).status).toBe(400);
     }
@@ -422,9 +440,54 @@ describe("upstream-backfill: errors are not verdicts", () => {
     expect(res.status).toBe(502);
     const body = await json(res);
     expect(body.ok).toBe(false);
+    // Failed reads are not a suspect credential: that word is for unconfirmed 404s only.
+    expect(body.suspect_credential).toBe(false);
     expect(body.errors).toHaveLength(2);
     expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
     expect(snapshotOf("on000002")).toEqual(NOT_EXAMINED);
+  });
+
+  test("a connection lost on the tag alone is an error, never unknown, though the control read would succeed", async () => {
+    // A raw host that drops the connection for the tag and answers `main`: a lost connection says
+    // nothing about the content, so the row stays never examined (the control read is not reached
+    // for an error, only for an absence).
+    const server = createServer((socket) => {
+      socket.once("data", (chunk) => {
+        if (chunk.toString().split("\r\n")[0]?.includes("/v1.0.0/")) {
+          socket.destroy();
+          return;
+        }
+        const body = JSON.stringify({ Name: "visible" });
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      seed("on000001");
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await call("?execute=1", ADMIN_KEY, env({ GITHUB_RAW_BASE: base }));
+      expect(res.status).toBe(502);
+      const body = await json(res);
+      expect(body).toMatchObject({ ok: false, suspect_credential: false, not_examined: 1 });
+      expect(body.errors[0]?.error).toContain("fetch failed");
+      expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("a description over the size cap is an error, never recorded as unknown", async () => {
+    seed("on000001");
+    seed("on000002");
+    raw.serve("on000001", "1.0.0", "x".repeat(1024 * 1024 + 1));
+    raw.serve("on000002", "1.0.0", describing("on000002", "1.0.0"));
+    const body = await json(await call("?execute=1"));
+    expect(body.errors.map((e) => [e.dataset_id, e.kind])).toEqual([["on000001", "transient"]]);
+    expect(body.errors[0]?.error).toContain("body over");
+    expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
+    expect(snapshotOf("on000002")?.source_version_basis).toBe("doi");
   });
 
   test("a raw host that cannot be reached is an error, never unknown", async () => {
@@ -553,6 +616,18 @@ describe("upstream-backfill: who is a candidate", () => {
       expect(snapshotOf(id)).toEqual(NOT_EXAMINED);
     }
     expect(raw.log).toHaveLength(1);
+  });
+
+  test("the hour is the edge: 59 minutes old is skipped, 61 minutes old is read", async () => {
+    seed("on000001", ["1.0.0"], { age: "datetime('now', '-59 minutes')" });
+    seed("on000002", ["1.0.0"], { age: "datetime('now', '-61 minutes')" });
+    for (const id of ["on000001", "on000002"]) {
+      raw.serve(id, "1.0.0", describing(id, "1.0.0"));
+    }
+    const body = await json(await call("?execute=1"));
+    expect(body.scanned).toBe(1);
+    expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
+    expect(snapshotOf("on000002")?.source_version_basis).toBe("doi");
   });
 
   test("a row that has been examined is not examined again, whatever the file now says", async () => {

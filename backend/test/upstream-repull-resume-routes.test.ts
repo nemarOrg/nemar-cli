@@ -7,7 +7,8 @@
  * middleware, the real routes and services, and the shared `Bun.serve()` stand-in for
  * api.github.com (`helpers/repull-github-standin.ts`). Nothing here mails anyone.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - a pull request found merged while the row is `pr_open` is recorded by the verified route, as
  *    a merge outside the tools at an unscreened head, from GitHub's own answer;
  *  - `merged` repeats to record why the release could not be recorded yet, and only that;
@@ -134,17 +135,19 @@ interface MirrorSeed {
   withdrawn?: boolean;
   importStatus?: string;
   source?: string;
+  sourceId?: string;
 }
 
 function seedMirror(o: MirrorSeed = {}): void {
   db.run(
     `INSERT INTO datasets (dataset_id, name, owner_user_id, source, source_id, anonymous, withdrawn_at)
-     VALUES (?, ?, ?, ?, 'ds099999', ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [
       DATASET,
       DATASET,
       adminId,
       o.source ?? "openneuro",
+      o.sourceId ?? "ds099999",
       o.anonymous ? 1 : 0,
       o.withdrawn ? "2026-01-01 00:00:00" : null,
     ],
@@ -289,8 +292,11 @@ describe("every step past prepared re-reads the dataset fences", () => {
   const fences: Array<[string, MirrorSeed, string]> = [
     ["anonymous", { anonymous: true }, "anonymous-dataset"],
     ["withdrawn", { withdrawn: true }, "withdrawn"],
+    ["an import preparing", { importStatus: "preparing" }, "import-in-flight"],
     ["an import in flight", { importStatus: "copying" }, "import-in-flight"],
+    ["an import finalizing", { importStatus: "finalizing" }, "import-in-flight"],
     ["no longer a mirror", { source: "nemar" }, "not-a-mirror"],
+    ["a mirror of another dataset", { sourceId: "ds000001" }, "not-a-mirror"],
   ];
 
   for (const [what, seed, code] of fences) {
@@ -324,6 +330,21 @@ describe("every step past prepared re-reads the dataset fences", () => {
         error: "[lock:lock-incomplete] 1 object(s) were not locked",
       });
       expect([counted.status, counted.body.code]).toEqual([409, code]);
+      // Nor does an error: a step forward that carries one and no new field is still a step forward.
+      db.run("DELETE FROM upstream_repulls");
+      const forward = seedRepull("copied");
+      const withError = await move(forward, {
+        from: "copied",
+        to: "registered",
+        error: "[register:held-key-absent] 1 key has no object",
+      });
+      expect([withError.status, withError.body.code]).toEqual([409, code]);
+      // Only an error that records why a step failed is let through: restating the stage's own
+      // facts with no error is a step that re-reads the fences.
+      db.run("DELETE FROM upstream_repulls");
+      const restated = seedRepull("pr_open");
+      const same = await move(restated, { from: "pr_open", to: "pr_open", fields: PR });
+      expect([same.status, same.body.code]).toEqual([409, code]);
     });
   }
 
@@ -438,6 +459,14 @@ describe("a released N.0.0 locks its objects before it goes on", () => {
     expect(failed.status).toBe(200);
   });
 
+  test("the lock is N.0.0's: a record already past N.0.1's release completes without a count", async () => {
+    seedMirror();
+    const id = seedRepull("patch_released");
+    expect(JSON.parse(rowOf(id).counts as string).locked).toBeUndefined();
+    const done = await move(id, { from: "patch_released", to: "complete" });
+    expect([done.status, done.body.repull?.status]).toEqual([200, "complete"]);
+  });
+
   test("a count below what the copy and uploads wrote is refused, a zero one included", async () => {
     seedMirror();
     const id = seedRepull("released", { counts: WROTE(2, 1, 1) });
@@ -514,7 +543,8 @@ describe("a stuck claim expires", () => {
 
   test("only once it is thirty minutes old, and GitHub is not read before then", async () => {
     expect(CLAIM_EXPIRE_MIN_AGE_MINUTES).toBeGreaterThan(CLAIM_RELEASE_MIN_AGE_MINUTES);
-    const id = heldClaim(CLAIM_EXPIRE_MIN_AGE_MINUTES - 1);
+    expect(CLAIM_EXPIRE_MIN_AGE_MINUTES).toBe(30);
+    const id = heldClaim(29);
     gh.requests = [];
     const young = await release(id, "expired");
     expect([young.status, young.body.code]).toEqual([409, "claim-too-recent"]);
@@ -532,6 +562,47 @@ describe("a stuck claim expires", () => {
       .query("SELECT details FROM audit_log WHERE action = 'repull_merge_claim_released'")
       .get() as Row;
     expect(JSON.parse(audit.details as string)).toMatchObject({ outcome: "expired" });
+  });
+
+  test("a claim exactly thirty minutes old expires", async () => {
+    const id = heldClaim(30);
+    gh.pulls[`${DATASET}#7`] = { merged: false };
+    expect((await release(id, "expired")).status).toBe(200);
+    expect(rowOf(id).merge_claim_sha).toBeNull();
+  });
+
+  test("a claim stamped again between the age check and the expiry is not expired", async () => {
+    const id = heldClaim(40);
+    gh.pulls[`${DATASET}#7`] = { merged: false };
+    const real = realD1(db);
+    let raced = false;
+    const racing = {
+      ...real,
+      prepare(sql: string) {
+        if (
+          !raced &&
+          sql.startsWith("UPDATE upstream_repulls\n            SET merge_claimed_at = NULL")
+        ) {
+          raced = true;
+          db.run("UPDATE upstream_repulls SET merge_claimed_at = datetime('now') WHERE id = ?", [
+            id,
+          ]);
+        }
+        return real.prepare(sql);
+      },
+      batch: real.batch.bind(real),
+    } as unknown as D1Database;
+    const res = await app.request(
+      `/repulls/${id}/merge-claim/release`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ pr: "n0", sha: HEAD, outcome: "expired" }),
+      },
+      { ...env(), DB: racing },
+    );
+    expect([res.status, ((await res.json()) as Json).code]).toEqual([409, "stale-status"]);
+    expect(rowOf(id).merge_claim_sha).toBe(HEAD);
   });
 
   test("a claim whose pull request merged does not expire, and the merge is then recorded", async () => {

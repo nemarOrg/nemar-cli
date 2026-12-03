@@ -25,6 +25,7 @@ import { ACCOUNT_COPY } from "../../shared/contract/account-copy.js";
 import {
   COMPUTE_JOBS_PAGE_DEFAULT,
   COMPUTE_JOBS_PAGE_MAX,
+  COMPUTE_SUBMISSIONS_PAUSED_SENTENCE,
   type ComputeUserJob,
 } from "../../shared/contract/compute-user.js";
 import { COMPUTE_JOB_ID_RE } from "../../shared/contract/compute.js";
@@ -131,7 +132,8 @@ Description:
   for jobs that have not finished, charged so far, and still available. ${ACCOUNT_COPY["compute_page.available_note"]}
   Amounts are SU with three decimals.
 
-  It works in every access state: without a grant it says so and how to ask for one.
+  It works in every access state: without a grant it says so and how to ask for one. While compute is not
+  accepting new jobs it says that new jobs are paused (with --json, access.submissions_open is false).
 
 Exit codes:
   0  the balance was read.
@@ -160,6 +162,10 @@ export const balanceCommand = new Command("balance")
       // the wrong thing to tell a person whose access ended.
       if (me.frozen && me.access.state === "active") {
         console.log(chalk.yellow(`  ${ACCOUNT_COPY["compute_page.frozen.body"]}`));
+      }
+      // Only an explicit false: a Worker that predates `submissions_open` (#2080) says nothing either way.
+      if (me.access.submissions_open === false) {
+        console.log(chalk.yellow(`  ${COMPUTE_SUBMISSIONS_PAUSED_SENTENCE}`));
       }
       console.log("");
       console.log(

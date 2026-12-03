@@ -192,6 +192,9 @@ export async function cloneFromDataHost(
     return { success: false, error: plain(clone.stderr).trim() || "Failed to clone dataset" };
   }
 
+  // A user's clone, so it autoenables the repository's `nemar` remote, which downloads need (the
+  // clone policy of #2675). git-annex 10.20261113 and later leaves it `automatic`, which still
+  // lets `git annex get` read from it; only a write or a push waits on `verifyremote`.
   const init = await runCommand(["git", "annex", "init", ANNEX_CLONE_DESCRIPTION], {
     cwd: outputPath,
   });

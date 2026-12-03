@@ -533,13 +533,19 @@ function declaredTogether(code: LauncherFailureCode, detail: string | null): boo
  * Worker's own recorded refusal first; then the launcher's `result.json` when it is TRUSTED (this job's id,
  * a provenance whose launch specification digest is the one NEMAR stored, and an exit number that agrees with
  * the runner's); then the runner's own code and detail only if they are declared together; then the code the
- * exit number names; and else `runner_lost` `lease_expired` (nothing to say what happened).
+ * exit number names; and else `runner_lost` `lease_expired` (nothing to say what happened). The entry's own exit
+ * code is answered only with a code taken from the trusted `result.json` (#2065); every other answer has none.
  */
 async function resolveRunnerFailure(
   env: Bindings,
   job: ComputeJobRow,
   report: { exit: number; code: LauncherFailureCode | null; detail: string | null },
-): Promise<{ code: ComputeFailureCode; detail: ComputeFailureDetail | null; mismatch: boolean }> {
+): Promise<{
+  code: ComputeFailureCode;
+  detail: ComputeFailureDetail | null;
+  mismatch: boolean;
+  entryExitCode?: number | null;
+}> {
   const refusal = resultRefusalOf(job.failure_detail);
   if (refusal !== null) return { code: "result_upload_failed", detail: refusal, mismatch: false };
   let mismatch = false;
@@ -563,6 +569,7 @@ async function resolveRunnerFailure(
           code: result.failure_code,
           detail: result.detail as ComputeFailureDetail | null,
           mismatch,
+          entryExitCode: result.entry_exit_code,
         };
       }
     }
@@ -642,7 +649,10 @@ async function planOf(env: Bindings, job: ComputeJobRow, end: RunnerEnd): Promis
       }
       if (succeeded) return verifiedPlan(env, job, end.exit);
       const failure = await resolveRunnerFailure(env, job, end);
-      return TERMINAL_FAILED(failure.code, failure.detail, { mismatch: failure.mismatch });
+      return TERMINAL_FAILED(failure.code, failure.detail, {
+        mismatch: failure.mismatch,
+        entryExitCode: failure.entryExitCode ?? null,
+      });
     }
   }
 }

@@ -26,6 +26,9 @@ import {
   describeDatasetOutputSchema,
   searchDatasetsOutputSchema,
 } from "../../shared/contract/mcp";
+import { FACETS } from "../../shared/facets";
+import { MODALITY_VOCABULARY_NOTE } from "../../shared/modality-filter";
+import { indexReadLimitNote } from "../src/mcp/index-reader";
 import { __limits } from "../src/middleware/rateLimit";
 import { createMcpRoutes } from "../src/routes/mcp";
 import type { Bindings } from "../src/types/bindings";
@@ -237,6 +240,71 @@ describe("MCP sub-app: full protocol + tool surface (epic #1065 phase 2)", () =>
     ]);
     expect(body.result?.ttlMs).toBe(86_400_000);
     expect(body.result?.cacheScope).toBe("public");
+  });
+
+  // #1662: describe_dataset's advertised text carried a 12.8 MB figure that
+  // stopped being true; it now states the enforced limit and what a caller
+  // gets past it, with no measured figure that can go stale.
+  test("describe_dataset advertises the index.json limit, not 12.8 MB", async () => {
+    const { body } = await postModern(app, env(db), 2, "tools/list");
+    const tools = body.result?.tools as Array<{ name: string; description: string }>;
+    const description = tools.find((t) => t.name === "describe_dataset")?.description ?? "";
+    expect(description).not.toContain("12.8 MB");
+    expect(description).toContain(indexReadLimitNote());
+    expect(description).toContain("over 24 MiB with status too_large");
+    expect(description).toContain("public URL to read directly");
+  });
+
+  // #1744: the advertised tool text names the modality values itself and no
+  // longer sends a caller to describe_dataset on a hit that a zero-result
+  // modality filter never produced.
+  test("search_datasets text carries the modality vocabulary, not circular advice", async () => {
+    const { body } = await postModern(app, env(db), 2, "tools/list");
+    const tools = body.result?.tools as Array<{ name: string; description: string }>;
+    const description = tools.find((t) => t.name === "search_datasets")?.description ?? "";
+    expect(description).toContain(MODALITY_VOCABULARY_NOTE);
+    expect(description).not.toContain("call describe_dataset on a hit");
+  });
+
+  // #1436: `tools/list` is the model's actual view of the tool, and the suite
+  // asserted tool names only. The zod 4 mirror is what is advertised, and the
+  // input schema is `.passthrough()`, so an argument the advertised schema
+  // does not declare is accepted and silently dropped: the declared property
+  // set has to be pinned here, with a description on each, not inferred.
+  test("search_datasets advertises every filter, each with a description", async () => {
+    const { body } = await postModern(app, env(db), 2, "tools/list");
+    const tools = body.result?.tools as Array<{
+      name: string;
+      inputSchema: { properties: Record<string, { description?: string; type?: string }> };
+    }>;
+    const properties =
+      tools.find((t) => t.name === "search_datasets")?.inputSchema.properties ?? {};
+    const facets = FACETS.map((f) => f.queryParam);
+    expect(Object.keys(properties).sort()).toEqual(
+      [
+        "query",
+        "modality",
+        "task",
+        "has_hed",
+        "has_zarr",
+        "author",
+        "has_doi",
+        "has_zarr_verified",
+        "data_complete",
+        "recent",
+        "license",
+        "include_unknown",
+        ...facets,
+        "limit",
+      ].sort(),
+    );
+    for (const [name, property] of Object.entries(properties)) {
+      expect(property.description?.length ?? 0, `${name} has no description`).toBeGreaterThan(0);
+    }
+    // The type the model is shown for the two non-string kinds.
+    expect(properties.has_hed.type).toBe("boolean");
+    expect(properties.recent.type).toBe("integer");
+    expect(properties.subjects.type).toBe("string");
   });
 
   describe("search_datasets", () => {

@@ -40,10 +40,17 @@ import { LEDGER_REPO_PATH } from "../../scripts/scrub/ledger.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
 import { isNeverAnnexedMetadata, shouldAnnex } from "./git-annex/policy.js";
+import {
+  type ExpectedRemotes,
+  disableSpecialRemote,
+  expectedS3Remote,
+  verifyExpectedRemotes,
+} from "./git-annex/remote-verify.js";
 import { ensureLocalMainBranch } from "./git-annex/repo-state.js";
 import { runCommand } from "./git-annex/run-command.js";
 import {
   type S3Credentials,
+  type S3RemoteConfig,
   annexUuidPreflightAction,
   awsCredentialEnv,
   configureS3Remote,
@@ -94,6 +101,11 @@ import { listAnnexedPaths, listTrackedPaths } from "./upload/transfer.js";
 const OPENNEURO_ORG = "OpenNeuroDatasets";
 const S3_BUCKET = "nemar";
 const S3_REGION = "us-east-2";
+
+/** The dataset's `nemar-s3` remote, as prepare and finalize configure it. */
+function nemarS3RemoteConfig(nemarId: string): S3RemoteConfig {
+  return { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION };
+}
 /** Default parallel server-side copies per shard. Higher than the old 8 because
  *  the runner is no longer the byte bottleneck (copies stay on AWS's backbone). */
 const COPY_CONCURRENCY = 16;
@@ -875,7 +887,7 @@ function extractOpenNeuroDoi(bidsDesc: Record<string, unknown>): string | null {
  * `.nemar/metadata.json` should agree on modality without one needing to
  * import the other.
  */
-const BIDS_DATATYPES = [
+export const BIDS_DATATYPES = [
   "anat",
   "beh",
   "dwi",
@@ -1328,7 +1340,7 @@ export async function cloneOpenNeuroAtTag(
       `${openneuroId}: the upstream tag to import could not be resolved (${lookup.reason}). Nothing was created; the retry engine retries it.`,
     );
   }
-  const cloned = await cloneDataset(repoUrl, datasetPath, { tag });
+  const cloned = await cloneDataset(repoUrl, datasetPath, { tag, autoenable: false });
   if (cloned.missingTag) {
     throw new ImportRefused(
       OPENNEURO_MIRROR_LAG_MARKER,
@@ -1605,6 +1617,16 @@ async function prepareImportSteps(
 
     const whereis = await getAnnexWhereisAll(datasetPath);
     keyUrlMap = whereis.urlMap;
+    // Read from, never written to, and not needed again: disabled before anything is pushed.
+    // git-annex 10.20261113 and later leaves a remote enabled from another repository's branch
+    // unverified and refuses every push while it is (#2675); NEMAR does not vouch for OpenNeuro's
+    // configuration, so the remote goes. Its record in the git-annex branch stays.
+    try {
+      await disableSpecialRemote(datasetPath, "s3-PUBLIC");
+    } catch (err) {
+      whereisSpinner.fail(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
 
     if (keyUrlMap.size === 0) {
       // Empty-manifest publish guard (#828): if the dataset HAS annexed files
@@ -1767,6 +1789,8 @@ async function prepareImportSteps(
   let nemarUuid = "";
   let items: ImportManifestItem[] = [];
   let s3Creds: S3Credentials | null = null;
+  // What the push may vouch for: the nemar-s3 configured below, when it is.
+  let expectedRemotes: ExpectedRemotes = {};
   // The remote is needed whenever bytes have to reach S3, which is no longer only
   // when upstream keys exist: a dataset whose only data is un-annexed (every
   // `_motion.tsv` under upstream's 1 MB bar) has an empty keyUrlMap and still
@@ -1791,13 +1815,18 @@ async function prepareImportSteps(
       throw new ImportRefused(NEMAR_ANNEX_UUID_CONFLICT_MARKER, preflight.refuse);
     }
     if ("warn" in preflight) console.log(chalk.yellow(`  ${preflight.warn}`));
-    const s3Result = await configureS3Remote(
-      datasetPath,
-      { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION },
-      s3Creds,
-    );
+    const nemarS3 = nemarS3RemoteConfig(nemarId);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       s3Spinner.fail(`Failed to configure S3 remote: ${s3Result.error}`);
+      process.exit(1);
+    }
+    // A retry enabled the nemar-s3 an earlier attempt recorded: vouched for (#2675) only as the
+    // remote NEMAR configures, before the upload below and the push need it.
+    expectedRemotes = { [nemarS3.name]: expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)) };
+    const vouched = await verifyExpectedRemotes(datasetPath, expectedRemotes);
+    if (!vouched.ok) {
+      s3Spinner.fail(vouched.error);
       process.exit(1);
     }
     const uuid = await getRemoteUuid(datasetPath, "nemar-s3");
@@ -2023,7 +2052,7 @@ async function prepareImportSteps(
   // git-annex branch once keys are registered. A `warning` (main landed but the
   // git-annex branch did not) is a hard fail — the dataset would be uncloneable.
   const pushSpinner = ora("Pushing to nemarDatasets...").start();
-  const pushResult = await pushToGitHub(datasetPath, "origin");
+  const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
   if (!pushResult.success) {
     pushSpinner.fail(`Failed to push: ${pushResult.error}`);
     process.exit(1);
@@ -2162,7 +2191,7 @@ export async function finalizeImport(
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       guardSpinner.fail(
@@ -2201,7 +2230,7 @@ export async function finalizeImport(
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       cloneSpinner.fail(`Failed to clone ${nemarId}: ${cloneResult.error}`);
@@ -2210,13 +2239,23 @@ export async function finalizeImport(
     cloneSpinner.succeed(`Cloned ${nemarId}`);
 
     const s3Creds = resolveS3Credentials();
-    const s3Result = await configureS3Remote(
-      datasetPath,
-      { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION },
-      s3Creds,
-    );
+    const nemarS3 = nemarS3RemoteConfig(nemarId);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));
+      process.exit(1);
+    }
+    // Enabled from the branch prepare pushed: vouched for (#2675) only as the remote NEMAR
+    // configures, under the uuid prepare recorded, before the push below.
+    const expectedRemotes: ExpectedRemotes = {
+      [nemarS3.name]: {
+        ...expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)),
+        ...(manifest.nemarUuid ? { uuid: manifest.nemarUuid } : {}),
+      },
+    };
+    const vouched = await verifyExpectedRemotes(datasetPath, expectedRemotes);
+    if (!vouched.ok) {
+      console.error(chalk.red(vouched.error));
       process.exit(1);
     }
     const nemarUuid = await getRemoteUuid(datasetPath, "nemar-s3");
@@ -2265,7 +2304,7 @@ export async function finalizeImport(
     registerSpinner.succeed(registered.message);
 
     const pushSpinner = ora("Pushing git-annex branch...").start();
-    const pushResult = await pushToGitHub(datasetPath, "origin");
+    const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
     if (!pushResult.success) {
       pushSpinner.fail(`Failed to push git-annex branch: ${pushResult.error}`);
       process.exit(1);

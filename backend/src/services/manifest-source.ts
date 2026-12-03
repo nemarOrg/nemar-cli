@@ -62,11 +62,29 @@
  * document; a body that fails to scan, or that breaks off mid-read, is never
  * stored. In a Worker the tail of the write goes to `waitUntil`, so the cache
  * never delays an answer that is already known.
+ *
+ * THE PER-PATH ANSWER CACHE (ADR 0150, item 5). The memo above is per
+ * isolate; a file requested again in the same data center, from another
+ * isolate, still paid a full scan. So a file answer a scan produced is also
+ * stored in the Cache API, one entry per path, under
+ * {@link pathAnswerCacheKey}: dataset, version tag, the manifest's S3 ETag and
+ * the path `ResolvePathQuery` normalized. It is read at exactly the two points
+ * the memo is (inside the trust window, or after a 304), so only with an ETag
+ * that was just vouched for, and never on a read whose body came from S3. It
+ * holds only `{ header, entry }` for a `file` answer, so directories, absent
+ * and invalid paths always scan, and anything it cannot read back falls
+ * through to the scan, never to a 404. Only manifests whose scan read at
+ * least {@link PATH_ANSWER_MIN_MANIFEST_BYTES} get entries; an isolate that
+ * scanned a smaller one remembers that in the memo and skips the layer for
+ * that ETag without a `match`. A read without a lookup key (the tombstone
+ * walk, `metadata.json`, `manifest.json`) never touches this layer.
  */
 
 import { toVersionTag } from "../../../shared/contract/version.js";
+import type { ResolvedFile } from "./data-router";
+import type { ManifestFile } from "./manifest";
 import { ManifestAnswerMemo } from "./manifest-answer-memo";
-import type { ManifestQuery } from "./manifest-queries";
+import { type ManifestQuery, ResolvePathQuery } from "./manifest-queries";
 import { type ManifestHeader, type ScanResult, scanManifestStream } from "./manifest-scan";
 import { type ManifestObjectFetch, type PresignedUrlOptions, fetchManifestObject } from "./s3";
 
@@ -100,9 +118,12 @@ export interface ManifestSource {
  * `"memo"` skipped both S3 and the scan (the per-isolate answer memo already
  * held this exact query); `"fresh"` skipped S3 (the copy was within the trust
  * window) but still scanned; `"revalidated"` asked S3 and got a 304;
- * `"rewrite"` asked S3 (or had no usable copy at all) and got a fresh 200.
+ * `"rewrite"` asked S3 (or had no usable copy at all) and got a fresh 200;
+ * `"answer"` skipped the scan because the per-path answer cache (ADR 0150,
+ * item 5) held this file's entry under the ETag just vouched for (inside the
+ * window, or after a 304).
  */
-export type ManifestReadSource = "memo" | "fresh" | "revalidated" | "rewrite";
+export type ManifestReadSource = "memo" | "answer" | "fresh" | "revalidated" | "rewrite";
 
 /**
  * `ok` carries the query that ran rather than its answer: the caller calls
@@ -141,6 +162,17 @@ export type ManifestReadSource = "memo" | "fresh" | "revalidated" | "rewrite";
  * specifically: narrowing on `kind === "ok"` alone only picks the `ok`
  * variant as a whole, which is still the union of both branches above, so
  * `etag` stays widened back to `string | null` there.
+ *
+ * `"answer"` (the per-path answer cache) carries a non-null `etag` too, and a
+ * `memoKey`: its answer is memoized like a scan's, so the next request for it
+ * on this isolate is a memo hit (ADR 0150, item 3).
+ *
+ * `pathAnswerKey` is set only on a scan's read (`fresh`, `revalidated`,
+ * `rewrite`) that had a lookup key and a usable ETag, and whose scan read at
+ * least {@link PATH_ANSWER_MIN_MANIFEST_BYTES}: the caller hands it to
+ * {@link rememberPathAnswer} after `finish()`, which stores the answer only if
+ * it is a file. Never set on a `memo` or `answer` read, so an entry is only
+ * ever written from a scan's own answer.
  */
 export type ManifestRead<T> =
   | {
@@ -150,6 +182,16 @@ export type ManifestRead<T> =
       source: "memo";
       etag: string;
       memoKey: null;
+      pathAnswerKey: null;
+    }
+  | {
+      kind: "ok";
+      header: ManifestHeader;
+      query: ManifestQuery<T>;
+      source: "answer";
+      etag: string;
+      memoKey: string | null;
+      pathAnswerKey: null;
     }
   | {
       kind: "ok";
@@ -158,6 +200,7 @@ export type ManifestRead<T> =
       source: "fresh" | "revalidated" | "rewrite";
       etag: string | null;
       memoKey: string | null;
+      pathAnswerKey: string | null;
     }
   /** 404, or a 403 the signed fallback could not get past (both logged by s3.ts). */
   | { kind: "absent" }
@@ -195,6 +238,90 @@ export const MANIFEST_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
 export function manifestCacheKey(origin: string, datasetId: string, version: string): string {
   const tag = toVersionTag(version);
   return `${origin}/__nemar-internal/manifest-cache/v1/${encodeURIComponent(datasetId)}/${encodeURIComponent(tag)}.json`;
+}
+
+/**
+ * The key one per-path answer lives under (ADR 0150, item 5, I2, I13, I15):
+ * the dataset, the resolved version tag (never `latest`), the manifest's S3
+ * ETag with its quotes, and the path `ResolvePathQuery` normalized, each
+ * `encodeURIComponent`-escaped, so a path's slashes stay inside its own
+ * component and no component can be a dot segment the URL parser would
+ * collapse (`normalizeBidsPath` refuses `.` and `..`, and the ETag is quoted).
+ * `v1` names the entry format, `{ header, entry }`.
+ */
+export function pathAnswerCacheKey(
+  origin: string,
+  datasetId: string,
+  version: string,
+  etag: string,
+  path: string,
+): string {
+  const parts = [datasetId, toVersionTag(version), etag, path].map(encodeURIComponent);
+  return `${origin}/__nemar-internal/manifest-answer/v1/${parts.join("/")}`;
+}
+
+/**
+ * The floor under which a manifest's file answers get no per-path entries:
+ * 256 KiB, counted from the bytes the scan read, because the edge copy is
+ * stored with a chunked body and no `Content-Length` (the owner's answer of
+ * 2026-12-02; ADR 0150, item 4's floor). Below it a scan costs little more
+ * than reading an entry back.
+ */
+export const PATH_ANSWER_MIN_MANIFEST_BYTES = 256 * 1024;
+
+/**
+ * The memo descriptor under which an isolate records that the manifest behind
+ * an ETag is under {@link PATH_ANSWER_MIN_MANIFEST_BYTES}. No caller asks it:
+ * theirs are `resolve:`, `contains:` and fixed words (`digest`, `count`,
+ * `entries:<n>`).
+ */
+const UNDER_FLOOR_DESCRIPTOR = "path-answer:under-floor";
+
+/**
+ * What the per-path answer cache needs from a read that asks for one path
+ * (ADR 0150, items 2 and 5): the path the query normalized, the answer a scan
+ * builds for a file found there, and the entry of a scan's answer when that
+ * answer is a file. Built by {@link resolvePathRead}.
+ */
+export interface PathAnswerLookup<T> {
+  /** The normalized path: never null (invalid) or empty (the root). */
+  readonly path: string;
+  /** The answer a scan returns for a file at `path` with this entry. */
+  answerFor(entry: Record<string, unknown>): T;
+  /** The entry of a `file` answer; `undefined` for any other answer. */
+  fileEntryOf(answer: T): unknown;
+}
+
+/**
+ * The query factory and the lookup for a `ResolvePathQuery` read. The lookup
+ * key is the path this very query normalized, handed over rather than
+ * computed again (ADR 0150, I12); the factory's first query is that one, and
+ * a retry from S3 after a damaged copy gets a fresh one. A null path (an
+ * invalid one) or an empty one (the root) has no lookup, so the read skips
+ * the per-path cache and behaves as it did before it.
+ */
+export function resolvePathRead(rawPath: string): {
+  makeQuery: () => ResolvePathQuery;
+  lookup: PathAnswerLookup<ResolvedFile> | undefined;
+} {
+  let first: ResolvePathQuery | null = new ResolvePathQuery(rawPath);
+  const path = first.normalizedPath;
+  const makeQuery = (): ResolvePathQuery => {
+    const query = first ?? new ResolvePathQuery(rawPath);
+    first = null;
+    return query;
+  };
+  if (path === null || path === "") return { makeQuery, lookup: undefined };
+  return {
+    makeQuery,
+    lookup: {
+      path,
+      // The literal `ResolvePathQuery.finish` returns for a file: same kind,
+      // same path, the entry exactly as stored (I10).
+      answerFor: (entry) => ({ kind: "file", path, file: entry as unknown as ManifestFile }),
+      fileEntryOf: (answer) => (answer.kind === "file" ? answer.file : undefined),
+    },
+  };
 }
 
 /**
@@ -325,6 +452,262 @@ function memoizedQuery<T>(value: T): ManifestQuery<T> {
   };
 }
 
+/** Where one read's per-path layer lives: present only with a cache and a lookup. */
+interface PathLayer<T> {
+  cache: ManifestCache;
+  origin: string;
+  datasetId: string;
+  version: string;
+  lookup: PathAnswerLookup<T>;
+}
+
+/** Bytes a scan read, counted from the chunks fed to `scanManifestStream`. */
+interface ByteCounter {
+  bytes: number;
+}
+
+function underFloorKey<T>(layer: PathLayer<T>, etag: string): string {
+  return manifestAnswerKey(layer.datasetId, layer.version, etag, UNDER_FLOOR_DESCRIPTOR);
+}
+
+/**
+ * The tap a scan is given: `write` (the edge-copy writer, when there is one),
+ * plus a byte count when the per-path layer needs one. With no counter it is
+ * `write` itself, so a read without a lookup key scans exactly as before.
+ */
+function countingTap(
+  counter: ByteCounter | null,
+  write?: (chunk: Uint8Array) => Promise<void>,
+): ((chunk: Uint8Array) => void | Promise<void>) | undefined {
+  if (counter === null) return write;
+  return (chunk) => {
+    counter.bytes += chunk.byteLength;
+    return write?.(chunk);
+  };
+}
+
+/**
+ * What a scan that returned `ok` means for the per-path layer: the key a
+ * `file` answer may be stored under when the scan read at least the floor;
+ * otherwise `null`, and this isolate remembers that the manifest under this
+ * ETag is below the floor, so its later reads skip the layer without a
+ * `match` (ADR 0150, item 4's floor). The same ETag names the same bytes, so
+ * one scan's count holds for every later read under it.
+ */
+function pathAnswerKeyAfterScan<T>(
+  layer: PathLayer<T> | null,
+  etag: string | null,
+  counter: ByteCounter | null,
+): string | null {
+  // An empty ETag keys nothing, as it keys no memo entry.
+  if (layer === null || !etag || counter === null) return null;
+  try {
+    if (counter.bytes < PATH_ANSWER_MIN_MANIFEST_BYTES) {
+      manifestAnswerMemo.set(underFloorKey(layer, etag), true);
+      return null;
+    }
+    return pathAnswerCacheKey(
+      layer.origin,
+      layer.datasetId,
+      layer.version,
+      etag,
+      layer.lookup.path,
+    );
+  } catch (err) {
+    // A key that cannot be built (`encodeURIComponent` throws on a lone
+    // surrogate) only means this answer is not stored: the scan has already
+    // answered, and that answer stands.
+    console.warn(
+      `[manifest-answer] no key for this path; not storing dataset=${layer.datasetId} version=${layer.version}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
+}
+
+/**
+ * Answer from the per-path cache, or `null` to scan. Called only with an ETag
+ * `readManifest` has just vouched for, after the memo missed (ADR 0150,
+ * items 2 and 3). The answer is the one a scan of the same bytes builds, so
+ * it reaches the same delivery code (I9, I10), and it carries `memoKey` so
+ * the caller memoizes it like a scan's.
+ */
+async function answerFromPathCache<T>(
+  layer: PathLayer<T>,
+  etag: string,
+  memoKey: string | null,
+): Promise<ManifestRead<T> | null> {
+  // Every step is inside the try, so a throw anywhere (a key that cannot be
+  // built, an answer that cannot be rebuilt) is a miss by construction: the
+  // caller still holds the copy's body, unread, and scans it, which also
+  // feeds the edge-copy writer after a 304 (ADR 0150, I5 and I11).
+  try {
+    if (manifestAnswerMemo.get(underFloorKey(layer, etag)) !== undefined) return null;
+    const key = pathAnswerCacheKey(
+      layer.origin,
+      layer.datasetId,
+      layer.version,
+      etag,
+      layer.lookup.path,
+    );
+    const stored = await matchPathAnswer(layer.cache, key);
+    if (stored === null) return null;
+    return {
+      kind: "ok",
+      header: stored.header,
+      query: memoizedQuery(layer.lookup.answerFor(stored.entry)),
+      source: "answer",
+      etag,
+      memoKey,
+      pathAnswerKey: null,
+    };
+  } catch (err) {
+    console.warn(
+      `[manifest-answer] lookup failed; scanning instead dataset=${layer.datasetId} version=${layer.version}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * A stored per-path answer, or `null` for a miss: no entry, a `match` that
+ * threw, a body that does not read or parse, or one without an object
+ * `header` and `entry` (ADR 0150, I5, I11). A miss scans; it never answers a
+ * 404, and the scan's file answer then replaces the entry.
+ */
+async function matchPathAnswer(
+  cache: ManifestCache,
+  key: string,
+): Promise<{ header: ManifestHeader; entry: Record<string, unknown> } | null> {
+  let hit: Response | undefined;
+  try {
+    hit = await cache.match(new Request(key, { method: "GET" }));
+  } catch (err) {
+    console.error(
+      `[manifest-answer] match failed key=${key}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
+  if (!hit) return null;
+  if (!hit.ok) {
+    await hit.body?.cancel().catch(() => {});
+    return null;
+  }
+  let stored: unknown;
+  try {
+    stored = JSON.parse(await hit.text());
+  } catch {
+    console.warn(`[manifest-answer] stored entry did not parse; scanning instead key=${key}`);
+    return null;
+  }
+  if (
+    !isPlainObject(stored) ||
+    !Object.hasOwn(stored, "header") ||
+    !Object.hasOwn(stored, "entry")
+  ) {
+    console.warn(
+      `[manifest-answer] stored entry lacks header or entry; scanning instead key=${key}`,
+    );
+    return null;
+  }
+  const { header, entry } = stored;
+  if (!isPlainObject(header) || !isPlainObject(entry)) {
+    console.warn(`[manifest-answer] stored entry is not two objects; scanning instead key=${key}`);
+    return null;
+  }
+  return { header: header as unknown as ManifestHeader, entry };
+}
+
+/**
+ * Whether `JSON.parse(JSON.stringify(value))` gives back a value equal to
+ * `value`, for a value `JSON.parse` built (ADR 0150, I10). The only JSON
+ * values that do not are numbers: an infinity (`1e999` parses to one, and is
+ * written back as `null`) and negative zero (written back as `0`). A property
+ * whose value is `undefined` is dropped and reads back as `undefined`, so it
+ * is allowed; inside an array it would become `null`, so it is not.
+ */
+function writesBackAsItself(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value === "string" || typeof value === "boolean" || value === null) return true;
+  if (Array.isArray(value)) return value.every(writesBackAsItself);
+  if (typeof value === "object") {
+    return Object.values(value).every((v) => v === undefined || writesBackAsItself(v));
+  }
+  return false;
+}
+
+/**
+ * Store a scan's file answer under `key` (a `pathAnswerKey` from a
+ * `ManifestRead.ok`), for every isolate in this data center (ADR 0150,
+ * item 5). Called by the caller AFTER `finish()` produced the answer, the
+ * same rule as {@link rememberManifestAnswer}. Stores nothing for any answer
+ * that is not a file, for an entry or header `JSON.stringify` would not write
+ * back as itself, or for an entry that is not an object. Never throws and
+ * never changes the answer: with `waitUntil` the put runs after the response;
+ * without it the caller waits at most the stall bound.
+ */
+export async function rememberPathAnswer<T>(
+  source: ManifestSource,
+  key: string,
+  header: ManifestHeader,
+  lookup: PathAnswerLookup<T>,
+  answer: T,
+): Promise<void> {
+  const cache = source.cache;
+  if (!cache) return;
+  let body: string;
+  try {
+    const entry = lookup.fileEntryOf(answer);
+    if (!isPlainObject(entry) || !writesBackAsItself(entry) || !writesBackAsItself(header)) return;
+    body = JSON.stringify({ header, entry });
+  } catch (err) {
+    // Only a pathological entry (nesting deep enough to overflow the stack)
+    // gets here; it is simply not stored.
+    console.warn(
+      `[manifest-answer] entry not stored key=${key}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return;
+  }
+  const put = (async () => {
+    try {
+      await cache.put(
+        new Request(key, { method: "GET" }),
+        new Response(body, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": `max-age=${MANIFEST_CACHE_TTL_SECONDS}`,
+          },
+        }),
+      );
+    } catch (err) {
+      console.error(
+        `[manifest-answer] put FAILED: cache fault key=${key}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  })();
+  if (source.waitUntil) {
+    source.waitUntil(put);
+    return;
+  }
+  // `put` never rejects; a stalled one is left to settle on its own.
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, source.cacheStallMs ?? CACHE_STALL_MS);
+    put.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 let warnedIgnoredCondition = false;
 
 /**
@@ -359,6 +742,12 @@ export function resetEdgeCopyNotices(): void {
  * to memoize by. Omitted, this read still gets the trust window below, just
  * never the memo (`manifest-source.test.ts`'s existing suite omits it
  * throughout, deliberately unaffected by this parameter's addition).
+ *
+ * `lookup`, when given (only by the route's `ResolvePathQuery` reads, through
+ * {@link resolvePathRead}), opts this read into the per-path answer cache
+ * (see the module comment): consulted after the memo, at the same two points,
+ * and written by the caller through {@link rememberPathAnswer}. Omitted, the
+ * read neither reads nor counts anything for it.
  */
 export async function readManifest<T>(
   source: ManifestSource,
@@ -366,10 +755,15 @@ export async function readManifest<T>(
   version: string,
   makeQuery: () => ManifestQuery<T>,
   queryDescriptor?: string,
+  lookup?: PathAnswerLookup<T>,
 ): Promise<ManifestRead<T>> {
   const key = manifestCacheKey(source.cacheOrigin, datasetId, version);
   const cached = source.cache ? await matchEdgeCopy(source.cache, key) : null;
   const now = source.now ? source.now() : Date.now();
+  const pathLayer: PathLayer<T> | null =
+    source.cache && lookup
+      ? { cache: source.cache, origin: source.cacheOrigin, datasetId, version, lookup }
+      : null;
 
   if (cached !== null) {
     // The memo is checked ONLY once `cached.etag` is known to be current --
@@ -398,17 +792,41 @@ export async function readManifest<T>(
           etag: memoized.etag,
           source: "memo",
           memoKey: null,
+          pathAnswerKey: null,
         };
       }
 
+      // The ETag is vouched for by the window, so the per-path cache may
+      // answer next (ADR 0150, items 2 and 3); the copy is not needed then.
+      const answered = pathLayer
+        ? await answerFromPathCache(pathLayer, cached.etag, memoKey)
+        : null;
+      if (answered !== null) {
+        await cached.body.cancel().catch(() => {});
+        return answered;
+      }
+
       const query = makeQuery();
-      const fromCopy = await scanEdgeCopy(cached.body, query, { datasetId, version, key });
+      const counter: ByteCounter | null = pathLayer ? { bytes: 0 } : null;
+      const fromCopy = await scanEdgeCopy(
+        cached.body,
+        query,
+        { datasetId, version, key },
+        countingTap(counter),
+      );
       if (fromCopy !== null) {
         announceOnce(
           "answered",
           `[manifest-cache] edge copy answered within the trust window (first in this isolate) dataset=${datasetId} version=${version}`,
         );
-        return settle(fromCopy, query, cached.etag, "fresh", memoKey);
+        return settle(
+          fromCopy,
+          query,
+          cached.etag,
+          "fresh",
+          memoKey,
+          pathAnswerKeyAfterScan(pathLayer, cached.etag, counter),
+        );
       }
       // A damaged copy inside the window is treated exactly like one found
       // outside it: read S3 fresh, unconditionally, and let that replace it.
@@ -417,7 +835,7 @@ export async function readManifest<T>(
         key,
         await fetchManifestObject(source.s3, datasetId, version),
         makeQuery,
-        { datasetId, version, queryDescriptor },
+        { datasetId, version, queryDescriptor, pathLayer },
         now,
       );
     }
@@ -458,15 +876,20 @@ export async function readManifest<T>(
       // defeated the memo for exactly the query it should have helped most:
       // one asked again right as its window boundary passed).
       const memoKey = memoKeyFor(cached.etag);
-      const memoized = memoKey ? recallManifestAnswer<T>(memoKey) : undefined;
-      if (memoized !== undefined) {
+      // A memo or per-path hit still restamps the copy: its bytes are piped
+      // to the sink without being tokenized.
+      const restampWithoutScan = async (hit: string): Promise<void> => {
         if (sink) {
           const piped = await pipeToSink(cached.body, sink);
           if (piped) await sink.commit();
-          else await sink.discard("the cached body failed mid-read while restamping a memo hit");
+          else await sink.discard(`the cached body failed mid-read while restamping a ${hit} hit`);
         } else {
           await cached.body.cancel().catch(() => {});
         }
+      };
+      const memoized = memoKey ? recallManifestAnswer<T>(memoKey) : undefined;
+      if (memoized !== undefined) {
+        await restampWithoutScan("memo");
         return {
           kind: "ok",
           header: memoized.header,
@@ -474,15 +897,27 @@ export async function readManifest<T>(
           etag: memoized.etag,
           source: "memo",
           memoKey: null,
+          pathAnswerKey: null,
         };
       }
 
+      // The 304 vouched for the ETag, so the per-path cache may answer here
+      // as it may inside the window (ADR 0150, item 2).
+      const answered = pathLayer
+        ? await answerFromPathCache(pathLayer, cached.etag, memoKey)
+        : null;
+      if (answered !== null) {
+        await restampWithoutScan("per-path answer");
+        return answered;
+      }
+
       const query = makeQuery();
+      const counter: ByteCounter | null = pathLayer ? { bytes: 0 } : null;
       const fromCopy = await scanEdgeCopy(
         cached.body,
         query,
         { datasetId, version, key },
-        sink ? (chunk) => sink.write(chunk) : undefined,
+        countingTap(counter, sink ? (chunk) => sink.write(chunk) : undefined),
       );
       if (fromCopy !== null) {
         await sink?.commit();
@@ -490,7 +925,14 @@ export async function readManifest<T>(
           "answered",
           `[manifest-cache] edge copy answered after a 304 (first in this isolate) dataset=${datasetId} version=${version}`,
         );
-        return settle(fromCopy, query, cached.etag, "revalidated", memoKey);
+        return settle(
+          fromCopy,
+          query,
+          cached.etag,
+          "revalidated",
+          memoKey,
+          pathAnswerKeyAfterScan(pathLayer, cached.etag, counter),
+        );
       }
       await sink?.discard("the edge copy did not scan cleanly while restamping after a 304");
       // The copy could not be read back whole, so S3 answers instead, exactly
@@ -500,7 +942,7 @@ export async function readManifest<T>(
         key,
         await fetchManifestObject(source.s3, datasetId, version),
         makeQuery,
-        { datasetId, version, queryDescriptor },
+        { datasetId, version, queryDescriptor, pathLayer },
         now,
       );
     }
@@ -517,7 +959,14 @@ export async function readManifest<T>(
         `[manifest-cache] S3 answered 200 to If-None-Match for an unchanged ETag; the condition may not be reaching S3 dataset=${datasetId} version=${version}`,
       );
     }
-    return fromS3(source, key, fetched, makeQuery, { datasetId, version, queryDescriptor }, now);
+    return fromS3(
+      source,
+      key,
+      fetched,
+      makeQuery,
+      { datasetId, version, queryDescriptor, pathLayer },
+      now,
+    );
   }
 
   return fromS3(
@@ -525,7 +974,7 @@ export async function readManifest<T>(
     key,
     await fetchManifestObject(source.s3, datasetId, version),
     makeQuery,
-    { datasetId, version, queryDescriptor },
+    { datasetId, version, queryDescriptor, pathLayer },
     now,
   );
 }
@@ -534,11 +983,20 @@ function settle<T>(
   result: ScanResult,
   query: ManifestQuery<T>,
   etag: string | null,
-  readSource: Exclude<ManifestReadSource, "memo">,
+  readSource: Exclude<ManifestReadSource, "memo" | "answer">,
   memoKey: string | null,
+  pathAnswerKey: string | null,
 ): ManifestRead<T> {
   if (result.kind !== "ok") return result;
-  return { kind: "ok", header: result.header, query, etag, source: readSource, memoKey };
+  return {
+    kind: "ok",
+    header: result.header,
+    query,
+    etag,
+    source: readSource,
+    memoKey,
+    pathAnswerKey,
+  };
 }
 
 async function matchEdgeCopy(
@@ -646,7 +1104,13 @@ async function fromS3<T>(
   key: string,
   fetched: ManifestObjectFetch,
   makeQuery: () => ManifestQuery<T>,
-  where: { datasetId: string; version: string; queryDescriptor: string | undefined },
+  where: {
+    datasetId: string;
+    version: string;
+    queryDescriptor: string | undefined;
+    /** Never read here (a body from S3 is not vouched for by the copy), only fed the byte count. */
+    pathLayer: PathLayer<T> | null;
+  },
   now: number,
 ): Promise<ManifestRead<T>> {
   if (fetched.kind !== "found") return { kind: "absent" };
@@ -670,9 +1134,14 @@ async function fromS3<T>(
           now,
         )
       : null;
+  const counter: ByteCounter | null = where.pathLayer ? { bytes: 0 } : null;
   let result: ScanResult;
   try {
-    result = await scanManifestStream(body, query, sink ? (chunk) => sink.write(chunk) : undefined);
+    result = await scanManifestStream(
+      body,
+      query,
+      countingTap(counter, sink ? (chunk) => sink.write(chunk) : undefined),
+    );
   } catch (err) {
     await sink?.discard(
       `the body failed mid-read: ${err instanceof Error ? err.message : String(err)}`,
@@ -685,7 +1154,9 @@ async function fromS3<T>(
     etag && where.queryDescriptor !== undefined
       ? manifestAnswerKey(where.datasetId, where.version, etag, where.queryDescriptor)
       : null;
-  return settle(result, query, etag, "rewrite", memoKey);
+  const pathAnswerKey =
+    result.kind === "ok" ? pathAnswerKeyAfterScan(where.pathLayer, etag, counter) : null;
+  return settle(result, query, etag, "rewrite", memoKey, pathAnswerKey);
 }
 
 /**

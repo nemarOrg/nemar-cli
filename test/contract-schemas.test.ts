@@ -786,6 +786,17 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
       side: "lenient",
       valid: () => ({ url: "https://r2.example.test/s", expires_at: "2026-11-03T12:00:00Z" }),
     },
+    // Launch specification version 3 (ADR 0148): one staged derivative file, the route's request (closed)
+    // and its answer (open).
+    DerivativeInputSchema: {
+      side: "strict",
+      valid: () => ({ recipe: "nemar-floor", key: HEX, path: "a.json", sha256: HEX, size: 1 }),
+    },
+    DerivativeInputRequestSchema: { side: "strict", valid: () => ({ sha256: HEX }) },
+    DerivativeInputResponseSchema: {
+      side: "lenient",
+      valid: () => ({ url: "https://r2.example.test/d", expires_at: "2026-11-03T12:00:00Z" }),
+    },
     OutputsResponseSchema: {
       side: "lenient",
       valid: () => ({
@@ -1502,7 +1513,7 @@ describe("old-CLI compatibility: no schema in the contract is strict", () => {
   ];
 
   test("the import guard flags every shape of taking a strict compute schema, and only those", () => {
-    expect(STRICT_NAMES).toHaveLength(36);
+    expect(STRICT_NAMES).toHaveLength(38);
     expect(IMPORT_PROBES.length).toBeGreaterThan(55);
     for (const [label, file, text, offends] of IMPORT_PROBES) {
       const found = strictComputeTakes(CONTRACT_DIR, file, text, STRICT_NAMES);

@@ -447,10 +447,11 @@ export function __cacheBreakerForTests(): { open: boolean; stallsRemembered: num
 }
 
 /** Where in a counter's work a fault happened: `match` the lookup, `read` the
- *  record's body, `decide` the limiter's own logic, `put` the write. A `TypeError`
- *  in `decide` is a limiter bug; the same in `match` or `put` is the runtime
- *  refusing a call, and the two want different people. */
-type FaultPhase = "match" | "read" | "decide" | "put";
+ *  record's body, `decide` the limiter's own logic, `put` the write, `verify` the
+ *  persistence canary's read-back (#1716). A `TypeError` in `decide` is a limiter
+ *  bug; the same in `match` or `put` is the runtime refusing a call, and the two
+ *  want different people. */
+type FaultPhase = "match" | "read" | "decide" | "put" | "verify";
 
 /**
  * Log a fault in the enforcement path (which fails open) once per window per
@@ -487,10 +488,71 @@ function logCacheFault(
   });
 }
 
+/**
+ * The persistence canary's read-back (#1716): read the record a counted `put` has
+ * just written and log `[rate-limit] counter did not persist` if nothing is there.
+ * The caller decides when it runs (`persistenceCheckDue`), so this costs one
+ * `match` per isolate per window. The line goes through `logOncePerWindow` like
+ * every other, without milestones: the read-back already runs once per window.
+ * A read-back that fails is a fault in the `verify` phase and nothing more: the
+ * request was counted and keeps its answer. A record that is present is not
+ * compared with the count just written, since a concurrent request in another
+ * isolate may have written over it.
+ */
+async function verifyPersisted(
+  cache: Cache,
+  cacheKey: Request,
+  keyKind: string,
+  route: string,
+): Promise<void> {
+  try {
+    const readBack = await cacheCall("match", () => cache.match(cacheKey));
+    if (readBack) {
+      await readBack.body?.cancel();
+      return;
+    }
+    logOncePerWindow(
+      `persist:${keyKind}`,
+      (suppressed, sinceMs) => {
+        console.error("[rate-limit] counter did not persist", {
+          keyKind,
+          caller: "site",
+          route,
+          suppressed,
+          sinceMs,
+        });
+      },
+      { milestones: false },
+    );
+  } catch (err) {
+    logCacheFault(keyKind, route, err, "verify");
+  }
+}
+
 /** Test-only: let a test see the very next log lines again rather than waiting
  *  out a real window. Clears every once-per-window slot. */
 export function __resetRateLimitLogsForTests(): void {
   logSlots.clear();
+  persistenceCheckedAt = null;
+}
+
+/**
+ * When this isolate last read a site caller's counter back (#1716), or null.
+ * Module-level so it persists across requests in a warm isolate.
+ */
+let persistenceCheckedAt: number | null = null;
+
+/**
+ * Whether this counted request is the one that reads its record back: the first
+ * site-sourced counted request in each window, per isolate, whatever its bucket or
+ * visitor. Claims the slot when it answers yes. A clock that went backwards opens
+ * a new window, as in `logOncePerWindow`.
+ */
+function persistenceCheckDue(now: number): boolean {
+  const last = persistenceCheckedAt;
+  if (last !== null && now >= last && now - last < WINDOW_MS) return false;
+  persistenceCheckedAt = now;
+  return true;
 }
 
 /**
@@ -1133,7 +1195,8 @@ export interface __BucketSelection {
  *    replace it, so it is the caller's address and `X-Forwarded-For` is never
  *    looked at. This is the only source a public caller can have.
  *  - `site`: no `CF-Connecting-IP`, and `X-Forwarded-For` starts with a valid IP
- *    literal. A request through a service binding does not arrive from the
+ *    literal that is not a placeholder, loopback or non-public address (see
+ *    `isNonPublicAddress`). A request through a service binding does not arrive from the
  *    public network, so it carries no `CF-Connecting-IP` unless its caller sets
  *    one; the Cloudflare account is the trust boundary (ADR 0078), and the
  *    caller names the visitor it acts for. The caller must SET the header from
@@ -1168,7 +1231,8 @@ export type __UnattributedReason =
   | "absent"
   | "too-long"
   | "first-entry-not-an-ip"
-  | "unspecified-or-loopback";
+  | "unspecified-or-loopback"
+  | "non-public-address";
 
 export interface __UnattributedDetail {
   reason: __UnattributedReason;
@@ -1232,6 +1296,59 @@ function isUnspecifiedOrLoopback(ip: string): boolean {
   return ip === "0.0.0.0" || ip === "::" || ip === "::1" || ip.startsWith("127.");
 }
 
+/** The IPv4 ranges that name a network rather than a visitor, as [first address, prefix length]:
+ *  "this network" (0/8), RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
+ *  link-local (169.254/16), and multicast, reserved and broadcast together (224/3). */
+const NON_PUBLIC_IPV4_RANGES: ReadonlyArray<readonly [string, number]> = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+  ["100.64.0.0", 10],
+  ["169.254.0.0", 16],
+  ["224.0.0.0", 3],
+];
+
+/** A dotted address already matched by `IPV4_LITERAL_RE`, as an unsigned 32-bit number. */
+function ipv4ToNumber(ip: string): number {
+  return ip.split(".").reduce((value, octet) => value * 256 + Number(octet), 0);
+}
+
+function inIpv4Range(ip: number, first: string, prefixLength: number): boolean {
+  const size = 2 ** (32 - prefixLength);
+  const start = ipv4ToNumber(first);
+  return ip >= start && ip < start + size;
+}
+
+/**
+ * A forwarded address that names a place, or nothing, rather than a visitor (#1717,
+ * ADR 0098): the IPv4 ranges above, and link-local (fe80::/10), unique local
+ * (fc00::/7) and multicast (ff00::/8) IPv6. Thousands of visitors can sit behind one,
+ * so it is treated as no address at all, in every environment, as loopback is.
+ * The documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
+ * 2001:db8::/32) are deliberately NOT here: they stay public. Nor is the deprecated
+ * site-local fec0::/10, which stays a visitor. 6to4 (2002::/16), Teredo (2001::/32)
+ * and NAT64 (64:ff9b::/96) addresses are not unwrapped to the IPv4 address they
+ * carry, so one wrapping a private address is still a visitor. `ip` is canonical
+ * (see `canonicalIpLiteral`), so an IPv4-mapped address has already become the IPv4
+ * one it wraps, and an IPv6 one is lowercased and compressed, its first group empty
+ * only when it starts with `::`.
+ */
+function isNonPublicAddress(ip: string): boolean {
+  if (!ip.includes(":")) {
+    const value = ipv4ToNumber(ip);
+    return NON_PUBLIC_IPV4_RANGES.some(([first, length]) => inIpv4Range(value, first, length));
+  }
+  const firstGroup = Number.parseInt(ip.slice(0, ip.indexOf(":")) || "0", 16);
+  // fe80::/10 is 0xfe80 to 0xfebf in the first group, fc00::/7 is 0xfc00 to 0xfdff,
+  // and ff00::/8 is 0xff00 to 0xffff.
+  return (
+    (firstGroup & 0xffc0) === 0xfe80 ||
+    (firstGroup & 0xfe00) === 0xfc00 ||
+    (firstGroup & 0xff00) === 0xff00
+  );
+}
+
 /** A coarse class of an entry that is not an address, never the entry. */
 function shapeOf(entry: string): string {
   if (entry === "") return "empty";
@@ -1263,6 +1380,9 @@ export function __parseForwardedFor(header: string | null | undefined): __Forwar
   }
   if (isUnspecifiedOrLoopback(ip)) {
     return { ok: false, reason: "unspecified-or-loopback", forwardedLength };
+  }
+  if (isNonPublicAddress(ip)) {
+    return { ok: false, reason: "non-public-address", forwardedLength };
   }
   return { ok: true, ip };
 }
@@ -1321,7 +1441,7 @@ function logIdentityOnce(
     `identity:${caller.source}:${keyKind}:${caller.detail?.reason ?? ""}`,
     (suppressed, sinceMs) => {
       if (caller.source === "site") {
-        console.log(
+        console.debug(
           "[rate-limit] counting a request without CF-Connecting-IP by its forwarded visitor",
           { keyKind, maxRequests, path, suppressed, sinceMs },
         );
@@ -1335,6 +1455,10 @@ function logIdentityOnce(
     // The `site` line is the healthy case, the evidence that the website's calls
     // arrive as expected, and it would otherwise repeat on the 11th, 101st and 1001st
     // call at the website's rate. An unattributed line is a symptom and keeps them.
+    // It is logged at debug level, not log level (#1712): production keying was
+    // confirmed on 2026-10 (#1709), so it is no longer a line an operator needs in
+    // the default view, yet it stays one filter away to re-check after a change to
+    // how the website calls the API. The unattributed warning stays a warning.
     { milestones: caller.source !== "site" },
   );
 }
@@ -1835,6 +1959,15 @@ export async function rateLimiter(
         "X-RateLimit-Bucket": keyKind,
         "X-RateLimit-Caller": caller.source,
       };
+      // The persistence canary (#1716). The Cache API's `put` resolves whether or
+      // not it stored anything, and nothing documents it for a call that arrived
+      // over a service binding: if a site caller's record never persists, every
+      // answer reads one request spent, for ever, and nothing else says so. Once
+      // per isolate per window, the first counted site request reads its record
+      // back. Not the data plane, whose write is deferred and may not have landed.
+      if (caller.source === "site" && keyKind !== "data-ip" && persistenceCheckDue(Date.now())) {
+        await verifyPersisted(cache, cacheKey, keyKind, loggedPath);
+      }
     }
   } catch (error) {
     // Fail open so a cache outage doesn't block all traffic, but emit a

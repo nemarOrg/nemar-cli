@@ -162,7 +162,50 @@ export interface ComputeRecipe {
    * `maxFiles` is never above `COMPUTE_MAX_OUTPUT_FILES` (100,000, the launcher's own `MAX_OUTPUT_FILES`).
    */
   resultLimits?: RecipeResultLimits;
+  /**
+   * The entry's own exit codes that mean "nothing to process" for this recipe (#2065; ADR 0118, amendment of
+   * 2026-12-02): a pipeline job that fails `runtime_error` / `entry_failed` with one of these as the
+   * `entry_exit_code` of a TRUSTED `result.json` ends its stamp {@link NOTHING_TO_PROCESS_WORD}, which is never
+   * retried at that recipe version and never counts toward the cooldown or the cap. Any other exit stays a
+   * counted failure. Empty: no exit is terminal. The numbers are copies of the recipe's own constants in
+   * nemar-process, which `test/compute-recipes-process-drift.unit.test.ts` compares.
+   */
+  terminalEntryExits: readonly number[];
 }
+
+/**
+ * The word a pipeline stamp ends with when its job's entry exited with one of its recipe's
+ * {@link ComputeRecipe.terminalEntryExits}: the stamp's state stays `failed`, and the queue treats it like a
+ * succeeded stamp of the same tuple (the attempt that ran is charged as any started job is; only the retries go).
+ */
+export const NOTHING_TO_PROCESS_WORD = "nothing_to_process";
+
+/**
+ * Whether a failed job's entry exit ends its recipe's stamp {@link NOTHING_TO_PROCESS_WORD}: only for the
+ * launcher's `runtime_error` / `entry_failed` (the entry ran and exited non-zero) and a number the recipe
+ * declares terminal. A null number (no trusted `result.json`) is never terminal.
+ */
+export function isNothingToProcess(
+  recipe: Pick<ComputeRecipe, "terminalEntryExits">,
+  failureCode: string | null,
+  failureDetail: string | null,
+  entryExitCode: number | null,
+): boolean {
+  return (
+    failureCode === "runtime_error" &&
+    failureDetail === "entry_failed" &&
+    entryExitCode !== null &&
+    recipe.terminalEntryExits.includes(entryExitCode)
+  );
+}
+
+/**
+ * The "nothing to process" exits of nemar-process `recipes/nemar_process/cli.py`, which `nemar-floor` and
+ * `nemar-ica` share: `EXIT_NO_RECORDINGS = 3` (the dataset has no recording) and `EXIT_NO_COMPATIBLE = 7` (no
+ * recording in a format the recipe can load). `EXIT_NONE_SUCCEEDED = 4` (recordings were tried and none
+ * succeeded) is NOT here: it stays a counted failure and is retried after the cooldown.
+ */
+const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
 
 /** A recipe's own result limits (see {@link ComputeRecipe.resultLimits}). */
 export interface RecipeResultLimits {
@@ -297,6 +340,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
+    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
   }),
   Object.freeze({
     name: "nemar-ica",
@@ -308,9 +352,15 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     engine: RECIPE_ENGINE,
     partition: "gpu-shared",
     nodes: 1,
-    // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147): five workers
-    // and the command's own process fit in 10 cores.
-    cores: 10,
+    // One job fits up to K = 5 recordings at once on its GPU, each in a worker process (ADR 0147). Sized by card R0
+    // (2026-12) from a staging job of six recordings at width 5, at C = 4, 6, 8 and 10 cores: the smallest C with
+    // throughput at least 0.95 of C = 10's and under 5% of periods throttled. C = 6 gave 37.35 recordings an hour
+    // (0.996 of C = 10's 37.50) with 1.96% throttled, and C = 4 was throttled in 74% of periods; the job kept about
+    // 4.1 cores busy at C >= 6 and its GPU about 94% busy. The recordings table was the same bytes, and every
+    // recording had the same iterations, stop reason and log-likelihood, in every valid run (one 8-core run voided
+    // for a transient read failure and rerun). It is recipe-wide, so it is also what a BIDS job on Tapis asks
+    // `gpu-shared` for, unmeasured there; Tapis is parked (card S3c).
+    cores: 6,
     // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
     // and what a claim checks against the registration. Sized by card SZ (2026-11) from P, the larger of a staging
     // job's largest sampled memory.current (7680 MiB, five fits at once) and the summed resident peak of five fits
@@ -358,6 +408,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // plus the dataset's three: the policy's 5,000 stops at about 294 recordings; 25,000 admits about
     // 1,470, headroom over a 1,000-recording dataset.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
+    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
   }),
 ]) as readonly ComputeRecipe[];
 
@@ -465,6 +516,14 @@ export const RECIPES_KEYING_SERVING_INDEX: readonly string[] = Object.freeze(["n
 
 /** The flag a run of the archive is handed the serving index with (nemar-process `nemar_ica/options.py`). */
 export const RECIPE_SERVING_INDEX_FLAG = "--serving-index";
+
+/**
+ * The flag a recipe that starts from the stored `nemar-floor` product is handed that product's decisions file
+ * with (ADR 0148; nemar-process `nemar_ica`, card P2 of nemarOrg/nemar-process#137): followed by the file's
+ * container path, `/data/derived/nemar-floor/desc-nemarfloor_decisions.json`. Declared ahead of its use:
+ * nothing hands it yet.
+ */
+export const RECIPE_FLOOR_DECISIONS_FLAG = "--floor-decisions";
 
 /** Whether a recipe's derivative key on this input carries `serving_index` (a version 2 key, ADR 0140). */
 export function recipeKeysServingIndex(

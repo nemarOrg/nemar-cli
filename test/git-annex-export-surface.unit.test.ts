@@ -43,7 +43,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "runCommand",
   ],
   prereq: [
-    "checkAWSCredentials",
     "checkDownloadPrerequisites",
     "checkGitAnnexInstalled",
     "checkGitHubSSH",
@@ -90,15 +89,35 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "buildS3RemoteArgs",
     "clearAnnexCredentials",
     "configureS3Remote",
+    "configureS3RemoteArgs",
     "enableS3Remote",
     "fetchOriginAnnexBranch",
     "getAnnexS3Remotes",
     "initOrEnableSpecialRemote",
     "markInheritedOpenNeuroRemotesIgnored",
     "preflightBucketAnnexUuid",
+    "readBucketAnnexUuid",
     "selectAnnexS3Remote",
     "toS3Credentials",
     "uuidsNamedInRemoteLog",
+  ],
+  "remote-verify": [
+    "bucketPublicUrls",
+    "checkRecordedRemote",
+    "defaultExpectedRemotes",
+    "disableSpecialRemote",
+    "expectedForCopy",
+    "expectedFromS3Config",
+    "expectedNemarS3Remote",
+    "expectedOpenNeuroPublicRemote",
+    "expectedS3Remote",
+    "remoteLogFields",
+    "s3Endpoint",
+    "s3RemoteFields",
+    "unverifiedSpecialRemotes",
+    "verifyExpectedRemotes",
+    "vouchForExpectedRemotes",
+    "wayForward",
   ],
   github: [
     "acceptGitHubInvitation",
@@ -117,7 +136,9 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "compareRecordedStat",
     "createRevertBranch",
     "describeChangedSinceTracked",
+    "describeIntegrationFailure",
     "describeStaleFlagFailure",
+    "integrateRemoteIntoAdjustedBranch",
     "isNonFastForwardPush",
     "pushAnnexBranchToGitHub",
     "pushBranch",
@@ -166,7 +187,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "ensureLocalMainBranch",
     "getCurrentBranch",
     "getDatasetIdFromRemote",
-    "getDatasetStats",
     "getLocalDatasetInfo",
     "getVersionCommit",
     "gitFetchOrigin",
@@ -223,6 +243,10 @@ const INTERNAL_WIRING = [
   "replaceDefaultAnnexDescription",
   // Annex-only guarded push used after S3 copy has advanced git-annex.
   "pushAnnexBranchToGitHub",
+  // #2140: the adjusted-branch integration used by pushToGitHub's
+  // retry and by the upload before validation (upload/integrate-remote.ts), and its message.
+  "integrateRemoteIntoAdjustedBranch",
+  "describeIntegrationFailure",
   // policy.ts postdates the split (#1158). Its surface is consumed by sibling
   // git-annex modules and by import-openneuro, never by the CLI directly, so
   // none of it belongs to the pre-split monolith surface below.
@@ -278,12 +302,35 @@ const INTERNAL_WIRING = [
   "PRIME_MIN_FILE_BYTES",
   "primeIndexStat",
   "restoreSuspendedFilterProcess",
+  // remote-verify.ts postdates the split (#2675): vouching for the special remotes git-annex
+  // 10.20261113 and later leaves unverified, run by pushToGitHub and by the import and exemplar
+  // paths that enable a remote, and the S3 marker read it shares with the #1320 preflight.
+  // Consumed by those modules and the tests, never by the CLI directly.
+  "checkRecordedRemote",
+  "disableSpecialRemote",
+  "expectedS3Remote",
+  "remoteLogFields",
+  "s3RemoteFields",
+  "unverifiedSpecialRemotes",
+  "verifyExpectedRemotes",
+  "vouchForExpectedRemotes",
+  "expectedForCopy",
+  "expectedFromS3Config",
+  "wayForward",
+  "configureS3RemoteArgs",
+  "bucketPublicUrls",
+  "s3Endpoint",
+  "defaultExpectedRemotes",
+  "expectedNemarS3Remote",
+  "expectedOpenNeuroPublicRemote",
+  "readBucketAnnexUuid",
 ];
 
 /**
  * The git-annex.ts monolith's runtime surface: captured at #908 commit 1,
  * minus the declared removals from commits 2-3 (formatBytes pass-through,
- * createDataladDataset/isDataladDataset aliases).
+ * createDataladDataset/isDataladDataset aliases) and the dead exports removed
+ * in #921 (checkAWSCredentials, getDatasetStats).
  */
 const MONOLITH_EXPORTS = [
   "ANNEX_REMOTE_EXISTS_RE",
@@ -294,7 +341,6 @@ const MONOLITH_EXPORTS = [
   "awsCredentialEnv",
   "batchSetKeysAbsent",
   "batchSetKeysPresent",
-  "checkAWSCredentials",
   "checkDownloadPrerequisites",
   "checkGitAnnexInstalled",
   "checkGitHubSSH",
@@ -322,7 +368,6 @@ const MONOLITH_EXPORTS = [
   "getCurrentBranch",
   "getDatasetData",
   "getDatasetIdFromRemote",
-  "getDatasetStats",
   "getKeyHashDir",
   "getKeyHashDirs",
   "getLocalDatasetInfo",

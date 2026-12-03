@@ -77,9 +77,13 @@ import type {
 } from "../../../shared/contract/compute-submit-request.js";
 import {
   COMPUTE_IDEMPOTENCY_HEADER,
+  COMPUTE_LOG_COPY_CUT_HEADER,
+  COMPUTE_LOG_TAIL_QUERY,
+  COMPUTE_LOG_WINDOW_HEADER,
   COMPUTE_TRUNCATED_HEADER,
   type ComputeFinalizeResponse,
   ComputeFinalizeResponseSchema,
+  type ComputeLogWindow,
   type ComputeResultsResponse,
   ComputeResultsResponseSchema,
   type ComputeSubmitResponse,
@@ -625,7 +629,7 @@ export async function getComputeMe(): Promise<ComputeMeResponse> {
   return request("/compute/me", {}, true, ComputeMeResponseSchema);
 }
 
-/** `GET /compute/me/usage`: the net charge by `group` (day, app, partition, source) over `from` to `to` (UTC days). */
+/** `GET /compute/me/usage`: the net charge by `group` (day, app, partition, source, pool) over `from` to `to` (UTC days). */
 export async function getComputeUsage(
   q: { from?: string; to?: string; group?: string[] } = {},
 ): Promise<ComputeUsageResponse> {
@@ -705,16 +709,28 @@ export async function finalizeComputeJob(
   );
 }
 
-/** The log of a job: at most its first 1 MiB, and whether the Worker cut it (`X-Nemar-Truncated: true`). */
+/** The log of a job: at most 1 MiB of it, and which end, as the Worker's headers say. */
 export interface ComputeLogAnswer {
   text: string;
+  /** Bytes were left out (`X-Nemar-Truncated: true`): after the text for a head, before it for a tail. */
   truncated: boolean;
+  /** `tail` when the text is the log's end; `head` (also from a Worker that predates #2094) its beginning. */
+  window: ComputeLogWindow;
+  /** The stored copy of the log was itself cut when the job ended: the end shown is not its last line. */
+  copyCut: boolean;
 }
 
-/** `GET /compute/jobs/:id/logs`: plain text, not JSON. `404 logs_not_available` before the job started. */
-export async function getComputeLogs(jobId: string): Promise<ComputeLogAnswer> {
+/**
+ * `GET /compute/jobs/:id/logs[?tail_bytes=]`: plain text, not JSON. `404 logs_not_available` before the job
+ * started. With `tailBytes` the Worker serves the log's end when it can (`window` says whether it did).
+ */
+export async function getComputeLogs(jobId: string, tailBytes?: number): Promise<ComputeLogAnswer> {
+  const query =
+    tailBytes === undefined
+      ? ""
+      : `?${new URLSearchParams({ [COMPUTE_LOG_TAIL_QUERY]: String(tailBytes) }).toString()}`;
   const answer = await request<{ text: string; headers: Headers }>(
-    `/compute/jobs/${encodeURIComponent(jobId)}/logs`,
+    `/compute/jobs/${encodeURIComponent(jobId)}/logs${query}`,
     {},
     true,
     undefined,
@@ -723,6 +739,9 @@ export async function getComputeLogs(jobId: string): Promise<ComputeLogAnswer> {
   return {
     text: answer.text,
     truncated: answer.headers.get(COMPUTE_TRUNCATED_HEADER)?.toLowerCase() === "true",
+    window:
+      answer.headers.get(COMPUTE_LOG_WINDOW_HEADER)?.toLowerCase() === "tail" ? "tail" : "head",
+    copyCut: answer.headers.get(COMPUTE_LOG_COPY_CUT_HEADER)?.toLowerCase() === "true",
   };
 }
 

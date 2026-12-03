@@ -40,10 +40,9 @@
  * row has one orphan slot): that is what the ceiling's headroom is for. It is NEMAR's view.
  *
  * COST. The live count is answered from a partial index of the live rows, as the person's and the
- * pipelines' counts are. The orphan term is a scan of `compute_jobs`: no index serves it, so every hold pays
- * one scan of the table (one row per job, small). It is written as a plain `orphan_tapis_uuid IS NOT NULL`
- * so that a partial index on exactly that predicate will serve it; the index needs a migration, which P2 does
- * not have, and is filed for the queue phase's (#2131).
+ * pipelines' counts are. The orphan term is answered from `compute_jobs_orphan`, the partial index of the
+ * rows that record an orphan (migration 0176, #2131), so a hold reads no row without one. It is written as a
+ * plain `orphan_tapis_uuid IS NOT NULL`, exactly the index's predicate, so the planner can use it: keep it so.
  */
 
 import type { ComputeSource } from "../../../shared/compute-state.js";

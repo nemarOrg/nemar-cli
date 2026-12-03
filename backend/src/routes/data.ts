@@ -14,6 +14,7 @@
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { PUBLISHED_FILE_MISSING_ERROR } from "../../../shared/contract/data-plane";
 import { checkDataMissBudget } from "../middleware/rateLimit";
+import { withErrorReason } from "../middleware/server-errors";
 import { recordAccess } from "../services/access-metrics";
 import { CONCEPT_DOI_SQL } from "../services/anonymity";
 import { shouldSkipArchive } from "../services/archive-policy";
@@ -80,50 +81,41 @@ import {
   EntriesQuery,
   EntryCountQuery,
   type ManifestQuery,
-  ResolvePathQuery,
 } from "../services/manifest-queries";
 import type { ManifestHeader } from "../services/manifest-scan";
 import {
   type ManifestCache,
   type ManifestRead,
   type ManifestReadSource,
+  type ManifestSource,
+  type PathAnswerLookup,
   readManifest,
   rememberManifestAnswer,
+  rememberPathAnswer,
+  resolvePathRead,
 } from "../services/manifest-source";
 import { buildPageBundle } from "../services/page-bundle";
 import {
-  type PresignedUrlOptions,
   generatePresignedGetUrl,
   loadRecords,
   loadSummary,
   resolveArchiveKey,
+  s3OptionsFromEnv,
 } from "../services/s3";
 import type { Bindings, Variables } from "../types/bindings";
 import { qualityHandler } from "./quality";
 
 export const dataRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-function s3OptionsFromEnv(env: Bindings): PresignedUrlOptions {
-  return {
-    bucket: env.S3_BUCKET,
-    region: env.AWS_REGION,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-    endpointUrl: env.S3_ENDPOINT_URL,
-  };
-}
-
 /**
  * Resolve a dataset id to its public-readable D1 row. Collapses every
  * reject reason into the same `null` return so the route cannot leak
- * whether a private dataset exists, but emits one structured log line
- * per branch so operators can tell scraping from honest 404s.
+ * whether a private dataset exists. The invocation log records each kept
+ * 404 (logs are sampled); the reason is deliberately not logged per request
+ * (#2634).
  */
 async function loadPublishedDataset(env: Bindings, datasetId: string) {
-  if (!isValidDatasetId(datasetId)) {
-    console.log(`[data] reject: invalid id format datasetId=${datasetId}`);
-    return null;
-  }
+  if (!isValidDatasetId(datasetId)) return null;
   const row = await env.DB.prepare(
     // archive_checked_at (#1514) is when the archive was last confirmed
     // ready/skipped (sweep_stamps.archive_checked_at); buildLandingPayload
@@ -142,14 +134,7 @@ async function loadPublishedDataset(env: Bindings, datasetId: string) {
       archive_skip_reason: string | null;
       archive_checked_at: string | null;
     }>();
-  if (!row) {
-    console.log(`[data] reject: not in catalog datasetId=${datasetId}`);
-    return null;
-  }
-  if (row.visibility !== "public") {
-    console.log(`[data] reject: visibility=${row.visibility ?? "null"} datasetId=${datasetId}`);
-    return null;
-  }
+  if (!row || row.visibility !== "public") return null;
   return row;
 }
 
@@ -203,7 +188,9 @@ interface FileTiming {
   /**
    * Which tier answered the manifest read (#1494 amendment): `"memo"` and
    * `"fresh"` never asked S3, `"revalidated"` got a 304, `"rewrite"` got a
-   * fresh 200 (or there was no usable copy at all). Only set alongside
+   * fresh 200 (or there was no usable copy at all), and `"answer"` is the
+   * per-path answer cache (ADR 0150, item 5), which skipped the scan after
+   * the window or a 304 vouched for the ETag. Only set alongside
    * `manifest`, and only reported when there is one -- this is what makes the
    * trust window's effect visible from outside without a deploy that adds
    * logging first, the same reason `Server-Timing` exists here at all.
@@ -255,6 +242,11 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
  * manifest's own ETag and this string). Every call site below passes one;
  * there is no call site in this file that deliberately opts out, so a new one
  * added later should pass one too rather than silently missing the memo.
+ *
+ * `lookup` opts the read into the per-path answer cache (ADR 0150, item 5).
+ * Only `fileOrIndexHandler`'s two `ResolvePathQuery` reads pass one, built by
+ * `resolvePathRead` from the path that query normalized; every other call site
+ * passes none and reads exactly as before.
  */
 async function queryManifest<T>(
   env: Bindings,
@@ -264,26 +256,22 @@ async function queryManifest<T>(
   makeQuery: () => ManifestQuery<T>,
   queryDescriptor: string,
   defer: Defer | undefined,
+  lookup?: PathAnswerLookup<T>,
 ): Promise<{
   header: ManifestHeader;
   answer: T;
   etag: string | null;
   source: ManifestReadSource;
 } | null> {
+  const source: ManifestSource = {
+    s3: s3OptionsFromEnv(env),
+    cache: edgeCache(),
+    cacheOrigin: new URL(request.url).origin,
+    waitUntil: defer,
+  };
   let read: ManifestRead<T>;
   try {
-    read = await readManifest(
-      {
-        s3: s3OptionsFromEnv(env),
-        cache: edgeCache(),
-        cacheOrigin: new URL(request.url).origin,
-        waitUntil: defer,
-      },
-      datasetId,
-      version,
-      makeQuery,
-      queryDescriptor,
-    );
+    read = await readManifest(source, datasetId, version, makeQuery, queryDescriptor, lookup);
   } catch (err) {
     console.error(
       `[data] manifest fetch failed dataset=${datasetId} version=${version}:`,
@@ -316,6 +304,12 @@ async function queryManifest<T>(
   // answered without one, which `rememberManifestAnswer` cannot key by).
   if (read.memoKey !== null && read.etag !== null) {
     rememberManifestAnswer(read.memoKey, read.header, read.etag, answer);
+  }
+  // Likewise after `finish()`: a scan's answer, stored for the data center
+  // only if it is a file (ADR 0150, item 5). The put goes to `waitUntil`, or
+  // is waited for at most the stall bound, and never changes the answer.
+  if (read.pathAnswerKey !== null && lookup) {
+    await rememberPathAnswer(source, read.pathAnswerKey, read.header, lookup, answer);
   }
   return { header: read.header, answer, etag: read.etag, source: read.source };
 }
@@ -1339,16 +1333,21 @@ async function fileOrIndexHandler(
   if (!resolved.ok) return notFound("Version not found");
 
   // One scan answers the file-or-directory question; it keeps the entry, or
-  // this directory's immediate children, and nothing else (#1502).
+  // this directory's immediate children, and nothing else (#1502). A file it
+  // answered before, in this data center and under the same manifest ETag,
+  // can come from the per-path answer cache instead (ADR 0150, item 5),
+  // keyed on the path this query normalized.
   const manifestStart = performance.now();
+  const resolveRead = resolvePathRead(rawPath);
   const read = await queryManifest(
     env,
     request,
     datasetId,
     resolved.version,
-    () => new ResolvePathQuery(rawPath),
+    resolveRead.makeQuery,
     `resolve:${rawPath}`,
     defer,
+    resolveRead.lookup,
   );
   timing.manifest = performance.now() - manifestStart;
   if (read) timing.manifestDesc = read.source;
@@ -1473,13 +1472,13 @@ async function fileOrIndexHandler(
       console.error(
         `[data] ANNEX OBJECT MISSING dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path} key=${result.file.key}`,
       );
-      return manifestObjectMissing(dataset.dataset_id);
+      return withErrorReason(manifestObjectMissing(dataset.dataset_id), "annex-missing");
     }
     if (delivery.kind === "unavailable") {
       console.error(
-        `[data] annex delivery unavailable dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path}: ${delivery.reason}`,
+        `[data] annex delivery unavailable dataset=${dataset.dataset_id} version=${resolved.version} path=${result.path}: ${delivery.reason}${delivery.detail ? ` ${delivery.detail}` : ""}`,
       );
-      return new Response(
+      const response = new Response(
         JSON.stringify({
           error:
             delivery.status === 502
@@ -1492,6 +1491,8 @@ async function fileOrIndexHandler(
           headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
         },
       );
+      // The entry point's `recordServerErrors` records the code and removes this header.
+      return withErrorReason(response, delivery.code);
     }
 
     if (delivery.kind === "plain") {
@@ -1594,14 +1595,19 @@ async function fileOrIndexHandler(
     let removedSinceNote: { lastSeenVersion: string; names: string[] } | null = null;
     if (currentIdx >= 0 && currentIdx < versionTags.length - 1) {
       const priorVersion = versionTags[currentIdx + 1];
+      // This asks for a directory, which the per-path cache never holds, so
+      // it misses and scans as before; it passes the lookup anyway so a path
+      // that was a file in the prior version is answered like any other.
+      const priorRead = resolvePathRead(result.path);
       const prior = await queryManifest(
         env,
         request,
         datasetId,
         priorVersion,
-        () => new ResolvePathQuery(result.path),
+        priorRead.makeQuery,
         `resolve:${result.path}`,
         defer,
+        priorRead.lookup,
       );
       if (prior) {
         const removed = diffRemovedSinceResolved(result.children, prior.answer);
@@ -2056,7 +2062,18 @@ async function qaHandler(
     // is already the BIDS name. No Content-Disposition override needed
     // here — that fix in #513 only applies to annex-keyed dataset files
     // where the S3 key is content-addressed (`SHA256E-...`).
-    const url = await generatePresignedGetUrl(s3, resolved.key, 3600);
+    let url: string;
+    try {
+      url = await generatePresignedGetUrl(s3, resolved.key, 3600);
+    } catch (err) {
+      // A mirrored object whose real key cannot be presigned (a literal `#` or `?`, or a bare `%`,
+      // #1530) is unreachable through this route: answer as the resolve branch does, not a 500.
+      console.error(
+        `[data] QA presign refused dataset=${datasetId} key=${resolved.key}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return notFound("QA path not found");
+    }
     return new Response(null, {
       status: 302,
       headers: {

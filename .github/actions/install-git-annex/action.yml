@@ -19,14 +19,99 @@ runs:
         path: ~/annex-debs
         key: git-annex-debs-${{ runner.arch }}-${{ steps.ubuntu.outputs.release }}-v1
 
+    # A cached package is installed as root in jobs that later hold credentials, and is trusted
+    # only because the cache is (#2632). Each restored .deb must be a regular file (no symlink) and
+    # name a package this action installs, once; it is copied into a fresh directory, and the copy
+    # must match a SHA256 that apt's signed package lists, already on the runner image, give for
+    # that name, version and architecture. Only the copies reach dpkg, so nothing changes between
+    # the hash and the install. That costs one copy, one sha256sum and one apt-cache call per
+    # package and no network. A mismatch or any other package fails the step. A package for
+    # another architecture, or a version the lists do not hold (they are older or newer than the
+    # cached files), is never installed either: the cache is set aside and apt installs from the
+    # mirror, checking what it downloads. Bump the -v suffix of the key above if that repeats.
     - name: Install git-annex
       shell: bash
       run: |
-        if compgen -G "$HOME/annex-debs/git-annex_*.deb" > /dev/null \
-          && sudo dpkg -i "$HOME"/annex-debs/*.deb && git annex version > /dev/null; then
-          echo "installed git-annex from the cached packages"
+        cached=()
+        unverified=""
+        seen=" "
+        if compgen -G "$HOME/annex-debs/git-annex_*.deb" > /dev/null; then
+          native="$(dpkg --print-architecture)"
+          verified_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/annex-debs.XXXXXX")"
+          for deb in "$HOME"/annex-debs/*.deb; do
+            file="${deb##*/}"
+            if [ -L "$deb" ] || [ ! -f "$deb" ]; then
+              echo "::error::the git-annex cache holds $file, which is not a regular file; refusing every cached package"
+              exit 1
+            fi
+            stem="${file%.deb}"
+            name="${stem%%_*}"
+            arch="${stem##*_}"
+            version="${stem#*_}"
+            version="${version%_*}"
+            version="${version//%3a/:}"
+            case "$name" in
+              git-annex | git-remote-gcrypt | nocache) ;;
+              *)
+                echo "::error::the git-annex cache holds $file, which this action does not install; refusing every cached package"
+                exit 1
+                ;;
+            esac
+            case "$seen" in
+              *" $name "*)
+                echo "::error::the git-annex cache holds more than one $name package ($file); refusing every cached package"
+                exit 1
+                ;;
+            esac
+            seen="$seen$name "
+            # Ubuntu names an architecture-variant build after the variant (amd64v3 on 26.04
+            # runners) while dpkg still reports the base architecture (amd64).
+            case "$arch" in
+              "$native" | all | "$native"v[0-9]*) ;;
+              *)
+                echo "::warning::cached $file is not for this machine's architecture ($native); it will not be installed"
+                unverified="$unverified $file"
+                continue
+                ;;
+            esac
+            # SHA256 of every record apt lists for this name and version on this architecture
+            # (for a variant build, records under the variant or the base architecture).
+            reference="$(apt-cache show "$name=$version" 2> /dev/null | awk -v arch="$arch" -v native="$native" '
+              BEGIN { RS = ""; FS = "\n" }
+              {
+                a = ""; s = ""
+                for (i = 1; i <= NF; i++) {
+                  if ($i ~ /^Architecture: /) a = substr($i, 15)
+                  if ($i ~ /^SHA256: /) s = substr($i, 9)
+                }
+                variant = arch ~ ("^" native "v[0-9]+$")
+                if (s != "" && (a == arch || (variant && a == native))) print s
+              }' || true)"
+            if [ -z "$reference" ]; then
+              unverified="$unverified $file"
+              continue
+            fi
+            copy="$verified_dir/$file"
+            cp -P -- "$deb" "$copy"
+            actual="$(sha256sum -- "$copy" | cut -d ' ' -f 1)" || actual=""
+            if [ -z "$actual" ]; then
+              echo "::error::could not hash cached $file; refusing every cached package"
+              exit 1
+            fi
+            if ! printf '%s\n' "$reference" | grep -qxF -- "$actual"; then
+              echo "::error::cached $file does not match the SHA256 apt lists for $name $version $arch; refusing every cached package"
+              exit 1
+            fi
+            cached+=("$copy")
+          done
+        fi
+        if [ -n "$unverified" ]; then
+          echo "::warning::apt lists no SHA256 for cached${unverified}; installing from the mirror instead"
+        elif [ "${#cached[@]}" -gt 0 ] && sudo dpkg -i "${cached[@]}" && git annex version > /dev/null; then
+          echo "installed git-annex from the cached packages, each matching apt's SHA256"
           exit 0
         fi
+        rm -rf "$HOME/annex-debs"
         echo "no usable cached packages; installing from the mirror"
         # The first four attempts are cut off after a minute, because a healthy mirror answers in
         # seconds and a stalled one does not recover by waiting; the last may take ten minutes, inside the shortest job limit.

@@ -66,8 +66,8 @@ import {
   withRangeCache,
 } from "./http.js";
 
-/** The most `index.json` the engine parses: the MCP's bound (`MAX_INDEX_BYTES`), which clears
- *  the largest index in the catalog (12.8 MB) with headroom. */
+/** The most `index.json` the engine parses: the MCP's bound (`MAX_INDEX_BYTES`). The recorded
+ *  index sizes it is judged against are `INDEX_SIZE_SURVEY` in `backend/src/mcp/index-reader.ts`. */
 export const MAX_INDEX_BYTES = 24 * 1024 * 1024;
 const MAX_LISTING_BYTES = 1024 * 1024;
 const MAX_RECORDS_BYTES = 64 * 1024 * 1024;

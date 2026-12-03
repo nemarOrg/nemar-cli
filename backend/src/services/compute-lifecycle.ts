@@ -200,8 +200,8 @@ export const LIVE_TRANSITION_SQL = `UPDATE compute_jobs SET
  * wins, and this statement then changes nothing). The settlement that
  * follows it in the batch is gated on this row having taken `?3`.
  */
-export const TERMINAL_TRANSITION_SQL = `UPDATE compute_jobs SET
-    state = ?3,
+const terminalTransitionSql = (extraSet: string): string => `UPDATE compute_jobs SET
+    state = ?3,${extraSet}
     failure_code = ?4,
     failure_detail = COALESCE(?5, failure_detail),
     cancel_reason = COALESCE(cancel_reason, ?6),
@@ -218,14 +218,27 @@ export const TERMINAL_TRANSITION_SQL = `UPDATE compute_jobs SET
   WHERE id = ?1 AND state = ?2 AND (?16 = 0 OR tapis_uuid IS NULL)
     AND (COALESCE(?17, 0) = 0 OR records_written_at IS NULL)`;
 
+export const TERMINAL_TRANSITION_SQL = terminalTransitionSql("");
+
 /**
- * A RUNNER job's terminal transition: {@link TERMINAL_TRANSITION_SQL} plus the lease the writer READ (`?18`,
+ * The terminal transition `commitTerminal` runs: {@link TERMINAL_TRANSITION_SQL} that also writes `?18`, the
+ * entry's own exit code of a failed job (migration 0175, #2065; `TerminalPlan.entryExitCode`, set only from a
+ * trusted `result.json`, else NULL), never over a number already written. Being part of the transition, it is
+ * written exactly when this writer's transition wins: a writer whose transition changes nothing writes nothing.
+ * The other callers of {@link TERMINAL_TRANSITION_SQL} (the tenant sweep, a refused partner job) write none.
+ */
+export const JOB_TERMINAL_TRANSITION_SQL = terminalTransitionSql(
+  "\n    entry_exit_code = COALESCE(entry_exit_code, ?18),",
+);
+
+/**
+ * A RUNNER job's terminal transition: {@link JOB_TERMINAL_TRANSITION_SQL} plus the lease the writer READ (`?19`,
  * compared with `IS`, so a row that had no lease must still have none). A writer that read a job under one
  * lease must not end it after the lease was released and the job claimed again (state is still `created`
  * across that), nor after a revoke cleared it: at most once acceptance (ADR 0121). Used by `commitTerminal`
  * for `executor = 'runner'` rows only; the Tapis statement is unchanged.
  */
-export const RUNNER_TERMINAL_TRANSITION_SQL = `${TERMINAL_TRANSITION_SQL} AND lease_id IS ?18`;
+export const RUNNER_TERMINAL_TRANSITION_SQL = `${JOB_TERMINAL_TRANSITION_SQL} AND lease_id IS ?19`;
 
 /**
  * The gate of the settlement statement: this job row has taken the terminal state `?` and has not been
@@ -689,6 +702,13 @@ export interface TerminalPlan {
    * partner's reservation that went unreported past the owner's wait is released with `expired`.
    */
   releaseReason?: "released" | "expired";
+  /**
+   * The entry's own exit code, from a `result.json` that was TRUSTED (ADR 0118 decision 7: this job's id, an
+   * exit number that agrees with the one Tapis or the runner reports, and the stored launch specification
+   * digest) and that named a failure code; absent or null otherwise. Written to `entry_exit_code` for a failed
+   * job only, by the transition itself ({@link JOB_TERMINAL_TRANSITION_SQL}).
+   */
+  entryExitCode?: number | null;
 }
 
 /**
@@ -772,7 +792,7 @@ export async function commitTerminal(
   const runnerRow = job.executor !== "tapis";
   const results = await db.batch([
     db
-      .prepare(runnerRow ? RUNNER_TERMINAL_TRANSITION_SQL : TERMINAL_TRANSITION_SQL)
+      .prepare(runnerRow ? RUNNER_TERMINAL_TRANSITION_SQL : JOB_TERMINAL_TRANSITION_SQL)
       .bind(
         job.id,
         job.state,
@@ -791,6 +811,7 @@ export async function commitTerminal(
         `+${recordsRetentionYears} years`,
         plan.unsubmittedOnly ? 1 : 0,
         plan.recordsUnwrittenOnly ? 1 : 0,
+        plan.to === "failed" ? (plan.entryExitCode ?? null) : null,
         ...(runnerRow ? [job.lease_id ?? null] : []),
       ),
     ...settlement,
@@ -862,11 +883,14 @@ async function resolveFailure(
   detail: ComputeFailureDetail | null;
   mismatch: boolean;
   cancelledByUs: boolean;
+  /** The entry's exit code, only when the code came from the trusted `result.json`; else null. */
+  entryExitCode: number | null;
 }> {
   const refusal = resultRefusalOf(job.failure_detail);
   let mismatch = false;
   let code: ComputeFailureCode | null = null;
   let detail: ComputeFailureDetail | null = null;
+  let entryExitCode: number | null = null;
   if (refusal === null && env.COMPUTE_RESULTS) {
     const docs = await readLauncherDocs(
       env.COMPUTE_RESULTS,
@@ -888,6 +912,7 @@ async function resolveFailure(
         // The launcher's own fixed word: declared for its code or not, kept as said (a transport word,
         // say), and the one place such a word is accepted as a detail.
         detail = result.detail as ComputeFailureDetail | null;
+        entryExitCode = result.entry_exit_code;
       }
     }
   }
@@ -896,12 +921,19 @@ async function resolveFailure(
   const cancelledByUs =
     job.cancel_requested_at !== null && code === "runtime_error" && detail === "terminated";
   if (refusal !== null)
-    return { code: "result_upload_failed", detail: refusal, mismatch, cancelledByUs };
+    return {
+      code: "result_upload_failed",
+      detail: refusal,
+      mismatch,
+      cancelledByUs,
+      entryExitCode: null,
+    };
   return {
     code: code ?? failureCodeFromTapisCondition(rec.condition),
     detail: code === null ? null : detail,
     mismatch,
     cancelledByUs,
+    entryExitCode: code === null ? null : entryExitCode,
   };
 }
 
@@ -946,6 +978,7 @@ async function planFromTapis(
       failureDetail: failure.detail,
       platformFailure: isPlatformFailure(failure.code, failure.detail),
       mismatch: base.mismatch || failure.mismatch,
+      entryExitCode: failure.entryExitCode,
     };
   }
   // A PARTNER'S job (phase D4, #2025) is the partner's own application, run under a reservation NEMAR
@@ -1307,7 +1340,8 @@ export type BuildResult =
   | { ok: false; why: "unconfigured" | "unbuildable" };
 
 /**
- * Build the launch specification for a job (`nemar.launch-spec.v2`, ADR 0141): from the job's RECORDED
+ * Build the launch specification for a job (`nemar.launch-spec.v2`, ADR 0141; never yet `derivative_inputs`,
+ * the one member version 3 adds, ADR 0148): from the job's RECORDED
  * specification (read back from the records bucket and accepted only if its bytes are the ones whose
  * digest the row holds), each dataset version as its data-plane tag (`dataTagForVersion`; a null
  * refuses the job here, never at the launcher), the image (the job's own for an `image` runtime, the

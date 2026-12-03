@@ -1,6 +1,6 @@
 /**
- * `GET /compute/me/usage` (epic #2021 phase D2, #2023): the net charge by day, app, partition and
- * source, built from the ledger's charge entries, through the REAL compute router over real migrated
+ * `GET /compute/me/usage` (epic #2021 phase D2, #2023; `pool`, #2078): the net charge by day, app,
+ * partition, source and pool, built from the ledger's charge entries, through the REAL compute router over real migrated
  * SQLite. The ledger entries carry times the test chooses (the ledger's clock is the database's, so a
  * day boundary cannot be made by waiting).
  *
@@ -10,7 +10,7 @@
  *  - the window is `[from 00:00:00, to + 1 day 00:00:00)`: the entry at midnight after `to` is out;
  *  - the default window is the last 30 days; a bad range or group is refused with its word;
  *  - a group with no charge has no row; an administrator's correction (no job) is in the totals with
- *    `null` for the job's words;
+ *    `null` for the job's words but its own pool;
  *  - another person's charges are never in a person's rows.
  */
 
@@ -76,7 +76,7 @@ async function seedMixed() {
 describe("grouping", () => {
   test("every combination of groups sums to the same total, which is the sum of the entries", async () => {
     const { a, total } = await seedMixed();
-    // All 16 subsets of the four words (the empty subset is no `group` parameter).
+    // All 32 subsets of the five words (the empty subset is no `group` parameter).
     const words = [...COMPUTE_USAGE_GROUPS];
     for (let mask = 0; mask < 1 << words.length; mask++) {
       const chosen = words.filter((_, i) => mask & (1 << i));
@@ -169,6 +169,74 @@ describe("grouping", () => {
   });
 });
 
+describe("by pool (#2078)", () => {
+  /** A CPU charge, a GPU charge and an administrator's GPU correction that names no job, on two days. */
+  async function seedPools() {
+    const a = await personWithKey(db);
+    const c = insertJob(db, { account_id: a.id, app_id: "app-cpu", partition: "shared" });
+    const g = insertJob(db, { account_id: a.id, app_id: "app-gpu", partition: "gpu", pool: "gpu" });
+    chargeAt(db, { accountId: a.id, jobId: c, milli: 4_000, at: "2026-10-01 08:00:00" });
+    chargeAt(db, {
+      accountId: a.id,
+      jobId: g,
+      milli: 9_000,
+      at: "2026-10-02 08:00:00",
+      pool: "gpu",
+    });
+    correctionAt(db, { accountId: a.id, milli: 1_500, at: "2026-10-01 09:00:00", pool: "gpu" });
+    return a;
+  }
+
+  test("one cpu row and one gpu row, the gpu sum including the correction that names no job", async () => {
+    const a = await seedPools();
+    const res = await usage(a.key, "from=2026-10-01&to=2026-10-02&group=pool");
+    expect(res.status).toBe(200);
+    expect(ComputeUsageResponseSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.group).toEqual(["pool"]);
+    expect(res.body.rows).toEqual([
+      { pool: "cpu", charged_milli: 4_000, jobs: 1 },
+      { pool: "gpu", charged_milli: 10_500, jobs: 1 },
+    ]);
+  });
+
+  test("day then pool, whatever order the words are given in", async () => {
+    const a = await seedPools();
+    for (const group of ["day,pool", "pool,day"]) {
+      const res = await usage(a.key, `from=2026-10-01&to=2026-10-02&group=${group}`);
+      expect([group, res.body.group]).toEqual([group, ["day", "pool"]]);
+      expect([group, res.body.rows]).toEqual([
+        group,
+        [
+          { day: "2026-10-01", pool: "cpu", charged_milli: 4_000, jobs: 1 },
+          { day: "2026-10-01", pool: "gpu", charged_milli: 1_500, jobs: 0 },
+          { day: "2026-10-02", pool: "gpu", charged_milli: 9_000, jobs: 1 },
+        ],
+      ]);
+    }
+  });
+
+  test("the correction's pool is its own: a partition grouping beside it still reads null", async () => {
+    const a = await seedPools();
+    const res = await usage(a.key, "from=2026-10-01&to=2026-10-02&group=partition,pool");
+    expect(res.body.rows).toEqual([
+      { partition: null, pool: "gpu", charged_milli: 1_500, jobs: 0 },
+      { partition: "gpu", pool: "gpu", charged_milli: 9_000, jobs: 1 },
+      { partition: "shared", pool: "cpu", charged_milli: 4_000, jobs: 1 },
+    ]);
+  });
+
+  test("a request without pool carries no pool key", async () => {
+    const a = await seedPools();
+    const total = await usage(a.key, "from=2026-10-01&to=2026-10-02");
+    expect(total.body.rows).toEqual([{ charged_milli: 14_500, jobs: 2 }]);
+    const byDay = await usage(a.key, "from=2026-10-01&to=2026-10-02&group=day");
+    expect(byDay.body.rows).toEqual([
+      { day: "2026-10-01", charged_milli: 5_500, jobs: 1 },
+      { day: "2026-10-02", charged_milli: 9_000, jobs: 1 },
+    ]);
+  });
+});
+
 describe("days and windows", () => {
   test("a day-boundary charge lands on the right UTC day", async () => {
     const a = await personWithKey(db);
@@ -238,7 +306,18 @@ describe("days and windows", () => {
 
   test("a bad or repeated group is invalid_group", async () => {
     const a = await personWithKey(db);
-    for (const group of ["hour", "day,day", "", ",day", "day,", "Day", "day;app", "pool"]) {
+    for (const group of [
+      "hour",
+      "day,day",
+      "",
+      ",day",
+      "day,",
+      "Day",
+      "day;app",
+      "pool,pool",
+      "pools",
+      "Pool",
+    ]) {
       const res = await usage(a.key, `group=${encodeURIComponent(group)}`);
       expect([group, res.status, res.body.code]).toEqual([group, 400, "invalid_group"]);
     }

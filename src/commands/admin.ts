@@ -70,6 +70,7 @@ import {
   failMessage,
   failWith,
   handleCommandError,
+  isBoundedDatasetId,
   requireSignedIn,
   say,
 } from "../lib/admin-command.js";
@@ -115,6 +116,7 @@ import {
   type ReindexBulkOptions,
   type ReindexBulkResponse,
   type ReindexFilter,
+  type ReindexLlmUsage,
   type ReindexOptions,
   type ReindexResponse,
   type ReviewAppIds,
@@ -3190,7 +3192,9 @@ reworkCommand
       if (needsClone) {
         const cloneSpinner = ora(`Cloning ${datasetId}...`).start();
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: the revert commits and pushes and never transfers, so it enables
+        // no special remote (#2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           return;
@@ -6786,6 +6790,9 @@ const fleetSweepCommand = new Command("sweep").description(
 fleetCommand.addCommand(fleetSweepCommand);
 fleetCommand.addCommand(e2eTestCommand);
 
+/** Datasets per bulk reindex request; the server's default page (#1555). */
+const REINDEX_BULK_PAGE_SIZE = 5;
+
 const reindexCommand = new Command("reindex").description(
   "Refresh dataset metadata: enrichment + first-class D1 columns",
 );
@@ -6803,6 +6810,10 @@ reindexCommand
   .option("--skip-sync", "Skip the D1 metadata-column refresh step")
   .option("--ref <ref>", "Ref to enrich from (single-dataset only; default: main)")
   .option("--dry-run", "List matched datasets without firing the reindex (bulk only)")
+  .option(
+    "--after <dataset-id>",
+    "Bulk only: start after this dataset id, to resume a sweep that stopped (#1555)",
+  )
   .option("--json", "Print the raw JSON response instead of the summary")
   .action(
     async (
@@ -6816,6 +6827,7 @@ reindexCommand
         skipSync?: boolean;
         ref?: string;
         dryRun?: boolean;
+        after?: string;
         json?: boolean;
       },
     ) => {
@@ -6844,6 +6856,18 @@ reindexCommand
       }
       if (options.skipEnrichment && options.skipSync) {
         console.error(chalk.red("--skip-enrichment and --skip-sync cannot both be set"));
+        process.exit(1);
+      }
+      if (options.after !== undefined && (datasetIdArg || options.dryRun)) {
+        console.error(chalk.red("--after resumes a bulk reindex; it does not apply here"));
+        process.exit(1);
+      }
+      if (options.after !== undefined && !isBoundedDatasetId(options.after)) {
+        console.error(
+          chalk.red(
+            `"${options.after}" is not a dataset id (like nm000312). --after takes the id the stopped sweep named.`,
+          ),
+        );
         process.exit(1);
       }
 
@@ -6890,6 +6914,9 @@ reindexCommand
         skip_enrichment: options.skipEnrichment === true,
         skip_sync: options.skipSync === true,
         dry_run: options.dryRun === true,
+        // Always explicit: the server treats `limit` as the paging opt-in and
+        // refuses an unpaged request that matches more than one page.
+        limit: REINDEX_BULK_PAGE_SIZE,
       };
       // --older-than default depends on the filter chosen.  Without an
       // explicit value, --stale uses 30 days (the historical default)
@@ -6911,56 +6938,135 @@ reindexCommand
         bulkOpts.older_than_days = 30;
       }
 
-      const label = options.dryRun
-        ? `Listing ${filter} datasets...`
-        : `Reindexing ${filter} datasets...`;
-      const spinner = ora(label).start();
-      let response: ReindexBulkResponse;
-      try {
-        response = await reindexBulk(filter, bulkOpts);
-      } catch (err) {
-        spinner.fail("Bulk reindex failed");
-        console.error(chalk.red(errorDetail(err)));
-        process.exit(1);
-      }
-
-      if (options.json) {
-        spinner.stop();
-        console.log(JSON.stringify(response, null, 2));
-        const anyFailed = (response.results ?? []).some(
-          (r) => r.enrichment.status === "failed" || r.sync.status === "failed",
-        );
-        if (anyFailed) process.exit(1);
-        return;
-      }
-
-      if (response.dry_run) {
+      if (options.dryRun) {
+        const spinner = ora(`Listing ${filter} datasets...`).start();
+        let response: ReindexBulkResponse;
+        try {
+          response = await reindexBulk(filter, bulkOpts);
+        } catch (err) {
+          spinner.fail("Bulk reindex failed");
+          console.error(chalk.red(errorDetail(err)));
+          process.exit(1);
+        }
+        if (options.json) {
+          spinner.stop();
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
         spinner.succeed(`${response.total} datasets match filter=${filter} (dry run, no changes)`);
-        if (response.datasets) {
-          for (const id of response.datasets) {
-            console.log(chalk.dim(`  - ${id}`));
-          }
+        for (const id of response.datasets ?? []) {
+          console.log(chalk.dim(`  - ${id}`));
         }
         return;
       }
 
-      const results = response.results ?? [];
+      // The server takes on at most 10 datasets per request (#1555), so the
+      // sweep walks its keyset cursor page by page. Each page prints as it
+      // arrives; a page that fails stops the walk and names the cursor to
+      // resume from with --after.
+      const results: ReindexResponse[] = [];
+      const usageTotal: ReindexLlmUsage = {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        est_cost_usd: 0,
+      };
+      const startedAt = Date.now();
+      let after = options.after;
+      /** Set when the walk stops early; `resumeAfter` is the cursor of the page not done. */
+      let stopped: { error: string; resumeAfter: string | null } | null = null;
+      const spinner = options.json ? null : ora(`Reindexing ${filter} datasets...`).start();
+      for (;;) {
+        let page: ReindexBulkResponse;
+        try {
+          page = await reindexBulk(filter, { ...bulkOpts, ...(after !== undefined && { after }) });
+        } catch (err) {
+          stopped = { error: errorDetail(err), resumeAfter: after ?? null };
+          break;
+        }
+        const pageResults = page.results ?? [];
+        results.push(...pageResults);
+        if (page.llm_usage_total) {
+          usageTotal.calls += page.llm_usage_total.calls;
+          usageTotal.input_tokens += page.llm_usage_total.input_tokens;
+          usageTotal.output_tokens += page.llm_usage_total.output_tokens;
+          usageTotal.est_cost_usd =
+            Math.round((usageTotal.est_cost_usd + page.llm_usage_total.est_cost_usd) * 10000) /
+            10000;
+        }
+        if (spinner) {
+          spinner.stop();
+          for (const r of pageResults) printReindexLine(r);
+        }
+        // A server without paging sends neither field and answers in one
+        // response.
+        if (page.has_more !== true || page.last_id === undefined) break;
+        // Keyset ids only ascend; a cursor that does not move past the last
+        // one would ask for the same page forever.
+        if (after !== undefined && page.last_id <= after) {
+          stopped = {
+            error: `The server returned cursor ${page.last_id}, which does not advance past ${after}`,
+            resumeAfter: after,
+          };
+          break;
+        }
+        after = page.last_id;
+        if (spinner) spinner.start(`Reindexing ${filter} datasets after ${after}...`);
+      }
+
+      const elapsedMs = Date.now() - startedAt;
       const okCount = results.filter(
         (r) => r.enrichment.status !== "failed" && r.sync.status !== "failed",
       ).length;
       const failed = results.length - okCount;
+
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              filter,
+              total: results.length,
+              results,
+              llm_usage_total: usageTotal,
+              elapsed_ms: elapsedMs,
+              ...(stopped && { error: stopped.error, resume_after: stopped.resumeAfter }),
+            },
+            null,
+            2,
+          ),
+        );
+        if (stopped || failed > 0) process.exit(1);
+        return;
+      }
+
+      if (stopped) {
+        if (spinner) spinner.fail("Bulk reindex stopped");
+        console.error(chalk.red(stopped.error));
+        const resume =
+          stopped.resumeAfter === null
+            ? "Rerun the same command to start over."
+            : `Resume with --after ${stopped.resumeAfter}`;
+        console.error(`${results.length} datasets were reindexed before the stop. ${resume}`);
+        process.exit(1);
+      }
+
+      console.log();
+      const seconds = (elapsedMs / 1000).toFixed(1);
       if (failed === 0) {
-        spinner.succeed(
-          `${results.length}/${results.length} datasets reindexed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.green(`${results.length}/${results.length} datasets reindexed in ${seconds}s`),
         );
       } else {
-        spinner.warn(
-          `${okCount}/${results.length} ok; ${failed} failed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.yellow(`${okCount}/${results.length} ok; ${failed} failed in ${seconds}s`),
         );
       }
-      console.log();
-      for (const r of results) {
-        printReindexLine(r);
+      if (usageTotal.calls > 0) {
+        console.log(
+          chalk.dim(
+            `LLM usage: ${usageTotal.calls} calls, ${usageTotal.input_tokens} input + ${usageTotal.output_tokens} output tokens, about $${usageTotal.est_cost_usd.toFixed(4)}`,
+          ),
+        );
       }
       // Non-zero exit on partial bulk failure so shell scripts can chain
       // safely (`nemar admin dataset reindex --missing-metadata && do_next_step`).
@@ -8283,23 +8389,40 @@ adminUsersCommand
       }
       spinner.stop();
 
-      if (mismatches.length === 0 && absent.length === 0) {
-        console.log(
-          chalk.green(`All ${entries.length} operational account(s) carry their expected kind.`),
-        );
-        return;
-      }
+      // An absent account is informational, not a finding (#1298): some operational
+      // accounts exist only in production, so their absence elsewhere is expected and
+      // `admin users kind` cannot fix it. Only a kind mismatch is counted.
       for (const m of mismatches) {
         console.log(`  ${chalk.yellow("kind mismatch")}  ${m}`);
       }
       for (const u of absent) {
-        console.log(`  ${chalk.yellow("account absent")} ${u}`);
+        console.log(chalk.dim(`  account absent ${u} (informational, not a finding)`));
+      }
+      const present = entries.length - absent.length;
+      if (present === 0) {
+        // Every lookup answered 404: the API is almost certainly the wrong one, not a
+        // deployment that lacks every operational account.
+        console.log(chalk.red("\nNo operational account found; check the API URL."));
+        process.exitCode = 1;
+        return;
+      }
+      if (mismatches.length === 0) {
+        console.log(
+          chalk.green(
+            absent.length === 0
+              ? `All ${entries.length} operational account(s) carry their expected kind.`
+              : `\nAll ${present} present operational account(s) carry their expected kind.`,
+          ),
+        );
+        return;
       }
       console.log(
         chalk.yellow(
-          `\n${mismatches.length + absent.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
+          `\n${mismatches.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
         ),
       );
+      // A mismatch is a real finding: exit 1, through exitCode so the output still flushes.
+      process.exitCode = 1;
     } catch (err) {
       spinner.fail("Account kind check failed");
       console.error(chalk.red(errorDetail(err)));
@@ -9103,6 +9226,20 @@ adminCommand
  */
 const DISPATCH_THROTTLE_MS = 1500;
 
+/** How much of a corrupt summary.json's first bytes one table row shows (the report keeps 200). */
+const CORRUPT_PREVIEW_COLUMNS = 60;
+
+/**
+ * A corrupt summary.json's reason and preview come from bytes an S3 object held, and a V8
+ * `JSON.parse` message quotes them: an ESC or a C1 control could reach the terminal. Replace
+ * every C0, DEL and C1 control character before printing.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+function printableText(text: string): string {
+  return text.replace(TERMINAL_CONTROLS, "\uFFFD");
+}
+
 function formatState(state: SummaryVersionCoverage["state"]): string {
   switch (state.kind) {
     case "ok":
@@ -9111,6 +9248,10 @@ function formatState(state: SummaryVersionCoverage["state"]): string {
       return chalk.yellow(`stale ${state.schema_version}`);
     case "missing":
       return chalk.red("missing");
+    case "corrupt":
+      return chalk.red.bold(
+        `corrupt ${printableText(state.reason)} (starts: ${JSON.stringify(printableText(state.preview.slice(0, CORRUPT_PREVIEW_COLUMNS)))})`,
+      );
     case "error":
       return chalk.red(`error ${state.status || "?"}: ${state.message}`);
   }
@@ -9238,8 +9379,15 @@ addApplyOption(
       console.log(
         `  Total: ${totals.versions}  ${chalk.green(`ok=${totals.ok}`)}  ` +
           `${chalk.yellow(`stale=${totals.stale}`)}  ${chalk.red(`missing=${totals.missing}`)}  ` +
-          `${chalk.red(`error=${totals.error}`)}`,
+          `${chalk.red.bold(`corrupt=${totals.corrupt ?? 0}`)}  ${chalk.red(`error=${totals.error}`)}`,
       );
+      if ((totals.corrupt ?? 0) > 0) {
+        console.log(
+          chalk.red(
+            `  ${totals.corrupt} corrupt summary.json (unparseable JSON): --apply does not dispatch these, a re-run will not clear them; investigate the writer.`,
+          ),
+        );
+      }
 
       if (!options.apply) {
         if (totals.stale + totals.missing > 0) {
@@ -9310,6 +9458,7 @@ function recomputeTotals(rows: SummaryVersionCoverage[]) {
     ok: rows.filter((r) => r.state.kind === "ok").length,
     stale: rows.filter((r) => r.state.kind === "stale").length,
     missing: rows.filter((r) => r.state.kind === "missing").length,
+    corrupt: rows.filter((r) => r.state.kind === "corrupt").length,
     error: rows.filter((r) => r.state.kind === "error").length,
   };
 }

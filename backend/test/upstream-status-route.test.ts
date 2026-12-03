@@ -8,7 +8,8 @@
  *    (`helpers/openneuro-standin.ts`), so the seed uses the recorded datasets;
  *  - the raw content host is a `Bun.serve` that logs every request.
  *
- * The properties that matter, each with a test that fails when its line is changed:
+ * The properties that matter, each one mutated at the line that carries it, and failed by a test
+ * below (audit of #1973):
  *  - one page reaches every state, and the rows that cannot be compared are never sent to OpenNeuro;
  *  - "mirror lag" is proved with a control read: a 404 at the tag alone is `stale_unverified`;
  *  - a failed OpenNeuro read is `unchecked`, never a verdict, and the route says so with a 502;
@@ -433,6 +434,16 @@ describe("upstream-status: who is in the population", () => {
     expect(page.population_total).toBe(1);
   });
 
+  test("a withdrawn row that is not a managed mirror is counted as unmanaged, not as withdrawn", async () => {
+    seed("on000013", { ...at("1.0.0"), owner: -1, withdrawn: true });
+    seed("on000014", { ...at("1.0.0"), source: "nemar.org", sourceId: null, withdrawn: true });
+    seed("on000015", { ...at("1.0.0"), withdrawn: true });
+    seed("on000016");
+    const page = await body(await call(""));
+    expect(page.rows.map((r) => r.dataset_id)).toEqual(["on000016"]);
+    expect([page.population_total, page.withdrawn, page.excluded_unmanaged]).toEqual([1, 1, 2]);
+  });
+
   test("an empty fleet is zeros, never null", async () => {
     const page = await body(await call(""));
     expect(page.rows).toEqual([]);
@@ -493,6 +504,14 @@ describe("upstream-status: keyset paging", () => {
     expect(clamped.remaining).toBe(5);
     expect((await body(await call(""))).rows).toHaveLength(100);
     expect((await body(await call("?limit=2"))).rows).toHaveLength(2);
+  });
+
+  test("a service call with no usable limit falls back to the default page", async () => {
+    seedFleet();
+    for (const limit of [0, -3, Number.NaN]) {
+      const page = await runUpstreamStatusPage(env(), { limit });
+      expect([limit, page.rows.length]).toEqual([limit, POPULATION.length]);
+    }
   });
 
   test("a limit that is not a positive integer is 400, and nothing is read", async () => {
@@ -586,6 +605,29 @@ describe("upstream-status: in-progress and unknown-tag rows", () => {
     }
     expect(rows.on000024?.state).not.toBe("in_progress");
     expect(openneuro.log.flatMap((r) => r.ids)).toEqual(["ds000024"]);
+  });
+
+  test("a blocklisted import, a quarantined one and a rolled-back one are parked, never in progress or sent", async () => {
+    // A blocklisted job can still say copying: the blocklist outranks it.
+    seed("on000051", {
+      ...at("1.0.0"),
+      job: { status: "copying", blocklisted: true, reason: "upstream_inaccessible" },
+    });
+    seed("on000052", { ...at("1.0.0"), job: { status: "quarantined" } });
+    seed("on000053", { ...at("1.0.0"), job: { status: "rolled_back" } });
+    seed("on000054", at("1.0.0"));
+    const rows = byId(await body(await call("")));
+    expect(rows.on000051?.state).toBe("parked");
+    expect(rows.on000051?.reason).toContain("blocklisted: upstream_inaccessible");
+    expect([rows.on000052?.state, rows.on000052?.reason]).toEqual([
+      "parked",
+      "parked (import quarantined); not compared",
+    ]);
+    expect([rows.on000053?.state, rows.on000053?.reason]).toEqual([
+      "parked",
+      "parked (import rolled_back); not compared",
+    ]);
+    expect(openneuro.log.flatMap((r) => r.ids)).toEqual(["ds000054"]);
   });
 
   test("an open re-pull is in_progress, whatever its status, and is never sent to OpenNeuro", async () => {
@@ -736,6 +778,31 @@ describe("upstream-status: a failed OpenNeuro read is unchecked, never a verdict
     expect(raw.log).toHaveLength(0);
   });
 
+  test("an OpenNeuro that answers 200 with a body that is not JSON is unchecked, and says so", async () => {
+    seedFleet();
+    openneuro.text("<html>maintenance</html>");
+    const res = await call("");
+    expect(res.status).toBe(502);
+    const page = await body(res);
+    expect(byId(page).on003645?.state).toBe("unchecked");
+    expect(page.errors[0]).toContain("not JSON");
+  });
+
+  test("an OpenNeuro that cannot be reached is unchecked, and says so, rather than a 500", async () => {
+    seedFleet();
+    // Nothing listens on port 1: the connection is refused at once.
+    const res = await call(
+      "",
+      ADMIN_KEY,
+      env({ OPENNEURO_GRAPHQL_URL: "http://127.0.0.1:1/crn/graphql" }),
+    );
+    expect(res.status).toBe(502);
+    const page = await body(res);
+    expect(byId(page).on003645?.state).toBe("unchecked");
+    expect(page.errors[0]).toContain("could not be reached");
+    expect(byId(page).on000003?.state).toBe("unpublished");
+  });
+
   test("one failed row among good ones is 200 with that row unchecked", async () => {
     seedFleet();
     openneuro.override("ds002893", { id: "ds000002", latestSnapshot: null, snapshots: [] });
@@ -809,6 +876,14 @@ describe("upstream-status: the probe budget", () => {
     expect(rows.on004362?.reason).toContain("HEAD");
     expect(rows.on004362?.reason).toContain("not a JSON object");
     expect(rows.on000001?.state).toBe("stale_unverified");
+  });
+
+  test("a 200 whose body is the JSON null proves nothing either", async () => {
+    seed("on003645", at("2.0.2"));
+    raw.serve("ds003645", "2.1.0", 200, "null");
+    const rows = byId(await body(await call("")));
+    expect(rows.on003645?.state).toBe("stale_unverified");
+    expect(rows.on003645?.reason).toContain("not a JSON object");
   });
 
   test("probes run at most five at a time, and more than one at a time", async () => {

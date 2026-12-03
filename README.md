@@ -41,6 +41,8 @@ bun install -g nemar-cli
 bunx nemar-cli
 ```
 
+If `nemar` then fails with "permission denied", see [Installation Issues](#installation-issues) under Troubleshooting.
+
 ### Prerequisites
 
 For dataset operations:
@@ -523,6 +525,7 @@ NEMAR_CREDENTIAL_HELPER        # Program git runs as the credential helper in a 
 NEMAR_DATA_HOST_TIMEOUT_MS     # Whole milliseconds a data host request may go without progress; it can only shorten the default 60000 (for tests)
 NEMAR_APPROVAL_DISPATCH_TOKEN  # Dispatch token of a web approval; set only by the web approval executor, never by a person
 NEMAR_APPROVE_RETRY_DELAY_MS   # Whole milliseconds to wait between retries of an approval; it can only shorten the default wait (for tests), never lengthen it
+NEMAR_RENEW_RETRY_DELAY_MS     # Whole milliseconds to wait before the first retry of an upload credential renewal (later waits double, up to 60 s); it can only shorten the default 5000 (for tests), never lengthen it
 ```
 
 ### Testing
@@ -540,6 +543,19 @@ TEST_USER_API_KEY      # User API key for tests
 ```
 
 ## Troubleshooting
+
+### Installation Issues
+
+**`nemar: permission denied` right after `bun install -g nemar-cli`**
+
+Some Bun versions link the `nemar` command without setting its executable bit.
+Set it once, then run `nemar` again:
+
+```bash
+chmod +x "$(bun pm bin -g)/nemar"
+```
+
+If your shell reports `command not found: nemar` instead, add Bun's global bin directory to your `PATH` (`bun pm bin -g` prints it, usually `~/.bun/bin`).
 
 ### Upload Issues
 

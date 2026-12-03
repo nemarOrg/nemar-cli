@@ -12,15 +12,17 @@
  * answers is checked only by the first production runs. The Resend capture is armed around every
  * test and must stay empty.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside ENVIRONMENT exactly `production` nothing is read, written or sent;
  *  - with the open switch not exactly "1" GitHub is asked nothing, and the row says `switch-off`;
  *  - a hold is the first rule that does not hold, written once per change of word with one audit
  *    row, never over a row that moved, and ended by an edge into another status;
- *  - an administrator's row is never read, and a tick reads at most five rows of each kind, in two
+ *  - an administrator's row is never read, and a tick reads at most five rows of each kind, in three
  *    rotations, every stalled row inside the resume window;
  *  - the screen of the head is started once every rule before the screen holds, at most three
- *    times a head, and no review is ever started: the record's own head is waived (ADR 0117);
+ *    times a head (no line starts a review: the record's own head is waived, ADR 0117, and the
+ *    tests assert none is);
  *  - only a clean verdict writes `pr_open -> gates_clear`, as the system user, with the head, and a
  *    refused edge holds `gates-refused`;
  *  - a stalled row is resumed inside the window, once quiet, under the open cap and within three
@@ -33,6 +35,7 @@ import { parseScreenReport } from "../../shared/identifier-screen-report";
 import { NEMAR_APP_BOT_LOGIN, NEMAR_APP_BOT_USER_ID, NEMAR_APP_ID } from "../../shared/nemar-app";
 import {
   DISPATCH_CODES,
+  DISPATCH_ID_MAX,
   type DispatchRow,
   FIXED_WORD_RE,
   REPULL_SCHEDULER_OUTCOMES,
@@ -490,6 +493,13 @@ describe("a hold is the first rule that does not hold", () => {
     expect(rowOf(id)).toEqual(first);
   });
 
+  test("a main that cannot be read is main-unreadable, a rule before main-moved", async () => {
+    const id = openRow();
+    gh.mainRefs[DS] = 500;
+    await tick();
+    expect(rowOf(id).hold_reason).toBe("main-unreadable");
+  });
+
   test("a hold is an observation: it moves neither the revision nor updated_at", async () => {
     // An old time, so a hold that stamped updated_at would show; the resume's quiet time reads it.
     const id = openRow(DS, { updated_at: "2026-01-01 00:00:00" });
@@ -659,6 +669,48 @@ describe("which rows a tick reads", () => {
     expect(ids.every((id) => rowOf(id).hold_reason === "main-moved")).toBe(true);
   });
 
+  test("a row that became an administrator's between the list and its own read is not read", async () => {
+    const id = openRow();
+    moveMain();
+    const moving = interceptingD1(realD1(db), (sql, binds) => {
+      if (sql === REPULL_BY_ID_SQL && binds[0] === id) {
+        db.run("UPDATE upstream_repulls SET origin = 'administrator' WHERE id = ?", [id]);
+      }
+    });
+    const r = await tick(env({}, moving));
+    expect(r).toMatchObject({ examined: 0, holdsChanged: 0 });
+    expect(githubRequests()).toEqual([]);
+    expect(rowOf(id).hold_reason).toBeNull();
+  });
+
+  test("the next half hour reads exactly the rows after the five, wrapping round", async () => {
+    const dss: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const ds = `on0988${String(i).padStart(2, "0")}`;
+      dss.push(ds);
+      openRow(ds);
+      moveMain(ds);
+    }
+    const readIn = () => dss.filter((ds) => githubRequests().some((q) => q.includes(`/${ds}/`)));
+    const first = instantAt(0, dss.length);
+    await tick(env(), first);
+    expect(readIn()).toEqual(dss.slice(0, 5));
+    gh.requests = [];
+    await tick(env(), new Date(first.getTime() + HALF_HOUR));
+    expect(readIn()).toEqual([dss[0], dss[1], dss[2], dss[5], dss[6]]);
+  });
+
+  test("at most five rows past their gates a tick, as at pr_open", async () => {
+    for (let i = 1; i <= 7; i++) {
+      const ds = `on0988${String(i).padStart(2, "0")}`;
+      mirror(ds);
+      seedRow(ds, "gates_clear", { gates_sha: HEAD });
+    }
+    // The merge switch is off: each row read says so, and asks GitHub nothing.
+    const r = await tick(env(), instantAt(0, 7));
+    expect(r).toMatchObject({ examined: ADVANCE_ROWS_PER_TICK, held: { "merge-switch-off": 5 } });
+  });
+
   test("a rotation covers every row of a stable set in consecutive turns, however long any waits", () => {
     const ids = [3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377];
     for (const n of [1, 5, 6, ids.length]) {
@@ -687,6 +739,14 @@ describe("which rows a tick reads", () => {
     expect(turns[6]).not.toBeNull();
     expect(turns[31]).not.toBeNull();
     expect(turns[32]).toBeNull();
+  });
+
+  test("the half hour turns at exactly :30:00, when the cron fires", () => {
+    const at = (h: number, m: number, s = 0, ms = 0) => new Date(Date.UTC(2026, 0, 5, h, m, s, ms));
+    const turn = resumeWindowTurn(at(10, 0)) as number;
+    expect(resumeWindowTurn(at(10, 29, 59, 999))).toBe(turn);
+    expect(resumeWindowTurn(at(10, 30))).toBe(turn + 1);
+    expect(resumeWindowTurn(at(11, 0))).toBe(turn + 2);
   });
 
   // The cron fires at :00 and :30; a stalled row can be resumed only inside the window, so each
@@ -972,6 +1032,21 @@ describe("the gates of an automatic pull request", () => {
     expect(dispatched("run-identifier-screen")[0]).toMatchObject({ ref: HEAD });
   });
 
+  test("the bound counts the screens of the N.0.0 pull request only", async () => {
+    const id = openRow();
+    for (let n = 0; n < 3; n++) {
+      db.run(
+        `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+         VALUES (?, 'repull_screen_dispatched', 'upstream_repull', ?, ?)`,
+        [SYSTEM_USER_ID, String(id), JSON.stringify({ dataset_id: DS, pr: "n1", sha: HEAD })],
+      );
+    }
+    markScreen(id, "error");
+    const r = await tick();
+    expect(r.screensStarted).toBe(1);
+    expect(dispatched("run-identifier-screen")[0]).toMatchObject({ ref: HEAD });
+  });
+
   test("a screen that asks for a person is not run again, and the review is not started", async () => {
     const id = openRow();
     markScreen(id, "review");
@@ -1078,6 +1153,28 @@ describe("the gates of an automatic pull request", () => {
     expect(again).toMatchObject({ holdsChanged: 0, refused: { withdrawn: 1 } });
     expect(holdAudits(id)).toHaveLength(1);
     expect(repullAdvanceLogLine(again)?.level).toBe("error");
+  });
+
+  test("two rows whose edge the record refuses for one code are counted twice", async () => {
+    const other = "on098802";
+    for (const ds of [DS, other]) {
+      const id = openRow(ds);
+      markScreen(id, "clean", ds);
+      review("pass", ds);
+    }
+    // Each dataset is withdrawn between the facts the rule read and the record's own fences.
+    const reads = new Map<string, number>();
+    const withdrawing = interceptingD1(realD1(db), (sql, binds) => {
+      if (sql !== CREATE_FACTS_SQL) return;
+      const ds = String(binds[0]);
+      const n = (reads.get(ds) ?? 0) + 1;
+      reads.set(ds, n);
+      if (n === 2)
+        db.run("UPDATE datasets SET withdrawn_at = datetime('now') WHERE dataset_id = ?", [ds]);
+    });
+    const r = await tick(env({}, withdrawing));
+    expect(r).toMatchObject({ gatesCleared: 0, refused: { withdrawn: 2 } });
+    expect(repullAdvanceLogLine(r)?.line).toContain("refused=withdrawn:2");
   });
 
   test("a screen the Worker cannot dispatch is an error the next tick dispatches again", async () => {
@@ -1742,6 +1839,101 @@ describe("a stalled automatic re-pull is resumed", () => {
     expect(dispatchesOf(id)).toHaveLength(1);
     expect(gh.dispatches).toEqual([]);
   });
+
+  test("an earlier re-pull's dispatches of the dataset do not spend this row's three", async () => {
+    const id = stalled("copied", TEN());
+    endedDispatch(id, "failed");
+    const earlier = seedRow(DS, "complete", { from_tag: "0.9.0", to_tag: "0.9.9" });
+    for (let n = 0; n < 3; n++) endedDispatch(earlier, "failed");
+    const r = await resumeTick(TEN());
+    expect(r).toMatchObject({ resumed: 1, errors: [] });
+    expect(r.held).toEqual({});
+  });
+
+  test("a last run that opened its pull request is not resumed, and the row waits unheld", async () => {
+    const id = stalled("copied", TEN());
+    db.run(
+      `INSERT INTO upstream_repull_dispatches (kind, dataset_id, upstream_ds, from_tag, to_tag,
+                                              repull_id, nonce, status, dispatched_at, reported_at)
+       VALUES ('open', ?, ?, '1.0.0', '1.0.1', ?, NULL, 'opened', datetime('now', '-1 day'),
+               datetime('now', '-1 day'))`,
+      [DS, `ds${DS.slice(2)}`, id],
+    );
+    const r = await resumeTick(TEN());
+    expect(r).toMatchObject({ resumed: 0, notDue: 1, errors: [] });
+    expect(r.held).toEqual({});
+    expect(gh.dispatches).toEqual([]);
+    expect(rowOf(id).hold_reason).toBeNull();
+  });
+
+  test("a run live for another dataset does not keep this row's resume", async () => {
+    const id = stalled("copied", TEN());
+    endedDispatch(id, "failed");
+    db.run(
+      `INSERT INTO upstream_repull_dispatches (kind, dataset_id, upstream_ds, from_tag, to_tag,
+                                              nonce, status)
+       VALUES ('open', 'on098899', 'ds098899', '1.0.0', '1.0.1', ?, 'dispatched')`,
+      ["m".repeat(36)],
+    );
+    const r = await resumeTick(TEN(), env({ REPULL_DAILY_OPEN_CAP: "5" }));
+    expect(r).toMatchObject({ resumed: 1, running: 0 });
+  });
+
+  test("a run that started for the dataset between the tick's read and its claim is working on the row", async () => {
+    const id = stalled("copied", TEN());
+    endedDispatch(id, "failed");
+    let started = false;
+    const racing = interceptingD1(realD1(db), (sql) => {
+      if (sql === CREATE_FACTS_SQL && !started) {
+        started = true;
+        db.run(
+          `INSERT INTO upstream_repull_dispatches (kind, dataset_id, upstream_ds, from_tag, to_tag,
+                                                  repull_id, nonce, status)
+           VALUES ('open', ?, ?, '1.0.0', '1.0.1', ?, ?, 'dispatched')`,
+          [DS, `ds${DS.slice(2)}`, id, "r".repeat(36)],
+        );
+      }
+    });
+    const r = await resumeTick(TEN(), env({}, racing));
+    expect(started).toBe(true);
+    expect(r).toMatchObject({ resumed: 0, running: 1, errors: [] });
+    expect(gh.dispatches).toEqual([]);
+  });
+
+  test("a dispatch id past the payload's bound ends the claim and says dispatch-failed", async () => {
+    const id = stalled("copied", TEN());
+    endedDispatch(id, "failed");
+    db.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'upstream_repull_dispatches'", [
+      DISPATCH_ID_MAX,
+    ]);
+    const r = await resumeTick(TEN());
+    expect(r).toMatchObject({ resumed: 0, errors: ["dispatch-failed"] });
+    expect(dispatchesOf(id).at(-1)).toMatchObject({
+      status: "dispatch_failed",
+      code: "dispatch-failed",
+      nonce: null,
+    });
+    expect(usedToday()).toBe(0);
+    expect(gh.dispatches).toEqual([]);
+  });
+
+  // A failure that no later row would meet differently stops the tick's sends: the word is said
+  // once, and the second row only waits.
+  for (const [name, word, over, opts] of [
+    ["a development build", "cli-unreleased", {}, { cliVersion: "0.10.21-dev0" }],
+    ["no GitHub token", "no-github-token", { GITHUB_ADMIN_PAT: undefined }, {}],
+    ["no callback secret", "dispatch-unconfigured", { PRESCREEN_CALLBACK_SECRET: undefined }, {}],
+  ] as const) {
+    test(`${name}: said once, and the tick sends no more`, async () => {
+      for (const ds of [DS, "on098802"]) {
+        const id = stalled("copied", TEN(), { ds });
+        endedDispatch(id, "failed", ds);
+      }
+      const r = await resumeTick(TEN(), env(over), opts);
+      expect(r).toMatchObject({ resumed: 0, notDue: 1, errors: [word] });
+      expect(gh.dispatches).toEqual([]);
+    });
+  }
 
   test("an administrator's stalled row is never resumed", async () => {
     const id = stalled("copied", TEN(), { over: { origin: "administrator" } });

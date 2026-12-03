@@ -25,8 +25,11 @@ import { z } from "zod";
 export const COMPUTE_JOBS_PAGE_MAX = 100;
 export const COMPUTE_JOBS_PAGE_DEFAULT = 25;
 
-/** The groups `GET /compute/me/usage` may be grouped by, in the order a row lists them. */
-export const COMPUTE_USAGE_GROUPS = ["day", "app", "partition", "source"] as const;
+/**
+ * The groups `GET /compute/me/usage` may be grouped by, in the order a row lists them. `pool` (#2078) is
+ * the ledger entry's own pool (`cpu` or `gpu`), so it is known even for a correction that names no job.
+ */
+export const COMPUTE_USAGE_GROUPS = ["day", "app", "partition", "source", "pool"] as const;
 export type ComputeUsageGroup = (typeof COMPUTE_USAGE_GROUPS)[number];
 
 /** The longest window (both ends counted) `usage` and `stats` answer for, and the default window. */
@@ -90,7 +93,8 @@ export const COMPUTE_USER_SENTENCES = {
   missing_credential: "This route needs an access token.",
   invalid_range:
     "from and to are days as YYYY-MM-DD in UTC, from is not after to, and the window is at most 366 days.",
-  invalid_group: "group is a comma list of day, app, partition and source, each at most once.",
+  invalid_group:
+    "group is a comma list of day, app, partition, source and pool, each at most once.",
   invalid_state: "state is not a job state.",
   invalid_limit: "limit is a whole number from 1 to 100.",
   invalid_cursor: "after is not a cursor this route gave.",
@@ -151,7 +155,9 @@ export type ComputeQueueEstimate = z.infer<typeof ComputeQueueEstimateSchema>;
  *  - `access.terms_version` is the version the person accepted (null if none),
  *    `access.current_terms_version` the one in force, `access.terms_published` whether the owner has
  *    published them, and `access.requests_open` whether a new request would be taken now (false in
- *    production while the terms are unpublished).
+ *    production while the terms are unpublished). `access.submissions_open` (#2080) is whether a new job
+ *    would be taken now: false while the owner's compute switch is off, when `POST /compute/jobs` refuses
+ *    with `compute_disabled`. Both come from the one helper `GET /compute/open` answers with.
  *  - `pools` holds `cpu` and `gpu`; a pool nobody granted is all zeros, which is true: nothing was granted.
  *  - `frozen` is true when any of the account's pools is frozen (an ended account, a suspension).
  *  - `limits.partitions` lists only the partitions offered to people; `limits.max_live_jobs` is the most
@@ -169,6 +175,7 @@ export const ComputeMeResponseSchema = z
         current_terms_version: z.string(),
         terms_published: z.boolean(),
         requests_open: z.boolean().optional(),
+        submissions_open: z.boolean().optional(),
       })
       .passthrough(),
     pools: z.object({ cpu: ComputePoolBalanceSchema, gpu: ComputePoolBalanceSchema }).passthrough(),
@@ -187,9 +194,30 @@ export const ComputeMeResponseSchema = z
 export type ComputeMeResponse = z.infer<typeof ComputeMeResponseSchema>;
 
 /**
+ * `GET /compute/open` (#2090): whether compute is open, for anyone, with no credential. Exactly two
+ * booleans and nothing about any account, dataset, capacity or queue, so the answer is the same for every
+ * caller and is served `Cache-Control: public, max-age=60`.
+ *
+ *  - `requests_open`: a new compute access request would be taken now (false in production while the
+ *    compute terms are unpublished), the same value as `GET /compute/me`'s `access.requests_open`.
+ *  - `submissions_open`: a new job would be taken now (false while the owner's compute switch is off),
+ *    the same value as `GET /compute/me`'s `access.submissions_open`.
+ */
+export const ComputeOpenResponseSchema = z
+  .object({ requests_open: z.boolean(), submissions_open: z.boolean() })
+  .passthrough();
+
+export type ComputeOpenResponse = z.infer<typeof ComputeOpenResponseSchema>;
+
+/** What `nemar compute balance` prints, and a page may show, while `submissions_open` is false. */
+export const COMPUTE_SUBMISSIONS_PAUSED_SENTENCE =
+  "New compute jobs are paused: none is being accepted right now. Your balance and earlier jobs are unaffected.";
+
+/**
  * One row of `GET /compute/me/usage`: the group keys asked for and the net charge. A group key is
- * `null` for an administrator's correction that names no job (it has no app, partition or source); a
- * group with no charge has no row.
+ * `null` for an administrator's correction that names no job (it has no app, partition or source); `day`
+ * and `pool` never are, because every entry has a time and names its pool. A group with no charge has no
+ * row. `pool` is a string, not an enum, like every word the Worker may grow.
  */
 export const ComputeUsageRowSchema = z
   .object({
@@ -197,6 +225,7 @@ export const ComputeUsageRowSchema = z
     app: nullableString.optional(),
     partition: nullableString.optional(),
     source: nullableString.optional(),
+    pool: z.string().optional(),
     charged_milli: z.number().int(),
     jobs: count,
   })
@@ -218,7 +247,10 @@ export type ComputeUsageResponse = z.infer<typeof ComputeUsageResponseSchema>;
 /**
  * A job as its own person sees it. No flag, no failure attribution, no Slurm or Tapis identifier, no
  * hold figure and no identity: only what the person did and what it cost. `charged_milli` is what the
- * pool was charged so far (0 until the job ends).
+ * pool was charged so far (0 until the job ends). `results_expires_at` (#2096) is when the job's results
+ * stop being kept (ISO 8601, UTC): set only for a `finished` job whose results NEMAR verified, from its end
+ * and the policy's results retention, and null otherwise or when the policy cannot be read. Optional, so an
+ * older Worker's answer still parses; the results route's `410 results_expired` stays authoritative.
  */
 export const ComputeUserJobSchema = z
   .object({
@@ -245,6 +277,7 @@ export const ComputeUserJobSchema = z
     charged_milli: z.number().int().nonnegative(),
     failure_code: nullableString,
     cancel_requested: z.boolean(),
+    results_expires_at: nullableString.optional(),
   })
   .passthrough();
 
