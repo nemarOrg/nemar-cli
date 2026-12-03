@@ -248,7 +248,7 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  * `pyproject.toml` (the suffix is added by `recipes/nemar_process/common/versions.py`). It moves with that
  * pin, and the `+<commit>` suffix goes when the images move to an eegprep release installed from an index.
  */
-const RECIPE_ENGINE = "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4";
+const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
 /**
  * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on

@@ -59,6 +59,7 @@ The map interpolates each value's deviation from the mean and adds the mean back
 eegprep's `topoplot` at commit `edf694c8` is the reference implementation; where the two differ, neuroschema's `docs/views/sensor-field.md` decides, and the amendment of 2026-11-24 lists the differences.
 Note (#2411): the reference is now eegprep `871bc7f8`, the recipes' engine; neuroschema 0.6.1 regenerated the vectors there, within the regeneration tolerance of the `edf694c8` ones.
 Note (#2547): the reference is now eegprep `4df5bbe8`, the recipes' engine since nemar-process #123; neuroschema 0.6.2 regenerated the vectors there, every number identical to the `871bc7f8` ones.
+Note (#2594): the recipes' engine moves to eegprep `172b4d48` (sccn/eegprep#1061, ZapLine-plus) for the `1.0.0-b3` recipes; `topoplot.py`, which holds `griddata_v4`, is byte-identical at `4df5bbe8` and `172b4d48`, so the reference and the vectors stay at `4df5bbe8` and are not regenerated.
 The website's renderer and a Python reference renderer in neuroschema are held to the same vectors: every cell within 10⁻⁶ of the reference map's range plus 10⁻¹² of its magnitude (a map of zeros is compared exactly), and the same masked cells.
 Montages with duplicate positions and with rank-deficient interpolation matrices are among the vectors.
 `nemar.sensor-layout.v1` (positions to layout) and `nemar.ic-activity.v1` are specified and tested the same way.
