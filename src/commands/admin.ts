@@ -8283,23 +8283,40 @@ adminUsersCommand
       }
       spinner.stop();
 
-      if (mismatches.length === 0 && absent.length === 0) {
-        console.log(
-          chalk.green(`All ${entries.length} operational account(s) carry their expected kind.`),
-        );
-        return;
-      }
+      // An absent account is informational, not a finding (#1298): some operational
+      // accounts exist only in production, so their absence elsewhere is expected and
+      // `admin users kind` cannot fix it. Only a kind mismatch is counted.
       for (const m of mismatches) {
         console.log(`  ${chalk.yellow("kind mismatch")}  ${m}`);
       }
       for (const u of absent) {
-        console.log(`  ${chalk.yellow("account absent")} ${u}`);
+        console.log(chalk.dim(`  account absent ${u} (informational, not a finding)`));
+      }
+      const present = entries.length - absent.length;
+      if (present === 0) {
+        // Every lookup answered 404: the API is almost certainly the wrong one, not a
+        // deployment that lacks every operational account.
+        console.log(chalk.red("\nNo operational account found; check the API URL."));
+        process.exitCode = 1;
+        return;
+      }
+      if (mismatches.length === 0) {
+        console.log(
+          chalk.green(
+            absent.length === 0
+              ? `All ${entries.length} operational account(s) carry their expected kind.`
+              : `\nAll ${present} present operational account(s) carry their expected kind.`,
+          ),
+        );
+        return;
       }
       console.log(
         chalk.yellow(
-          `\n${mismatches.length + absent.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
+          `\n${mismatches.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
         ),
       );
+      // A mismatch is a real finding: exit 1, through exitCode so the output still flushes.
+      process.exitCode = 1;
     } catch (err) {
       spinner.fail("Account kind check failed");
       console.error(chalk.red(errorDetail(err)));

@@ -6,7 +6,8 @@
  * suites use) that records every request and answers the status it is told to, or never answers;
  * a lost connection is a real one (a server that was stopped). Nothing reaches GitHub.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it and failed by a test below (the
+ * audit of #1973):
  *  - every field is checked and a malformed one throws before anything is sent, with a message
  *    that never carries a value (one of them is the token);
  *  - the CLI version must be a release, so a development build never dispatches;
@@ -114,7 +115,10 @@ describe("buildUpstreamRepullPayload", () => {
       { mode: "close" as "open" },
       { datasetId: "xx090001" },
       { datasetId: "on09999" },
+      // One digit too many: the pattern is anchored at both ends.
+      { datasetId: "on0999911" },
       { upstreamDs: "ds09999x" },
+      { upstreamDs: "ds0999911" },
       { fromTag: "1.0.0; rm -rf /" },
       { toTag: "../main" },
       { toTag: "1.0.0" },
@@ -166,6 +170,13 @@ describe("buildUpstreamRepullPayload", () => {
 describe("triggerUpstreamRepullRun", () => {
   const payload = () => buildUpstreamRepullPayload(fields());
 
+  test("any 2xx is sent, not only the 204 GitHub answers with", async () => {
+    for (const status of [200, 202, 204]) {
+      answer = status;
+      expect(await triggerUpstreamRepullRun(payload(), "pat")).toBe("sent");
+    }
+  });
+
   test("a 2xx is sent: one POST to the central repository's dispatches, with the payload", async () => {
     expect(await triggerUpstreamRepullRun(payload(), "pat-1")).toBe("sent");
     expect(seen).toEqual([
@@ -178,7 +189,8 @@ describe("triggerUpstreamRepullRun", () => {
   });
 
   test("a 4xx is refused with its status: GitHub created no event", async () => {
-    for (const status of [401, 403, 404, 422]) {
+    // 400 and 499 are the edges of the class; the rest are the answers GitHub gives in practice.
+    for (const status of [400, 401, 403, 404, 422, 499]) {
       answer = status;
       expect(await triggerUpstreamRepullRun(payload(), "pat")).toEqual({ refused: status });
     }

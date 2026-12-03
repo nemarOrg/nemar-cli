@@ -6,7 +6,8 @@
  * (the real `execute`, `resume` and API, the API on a loopback port named in the child's
  * environment; stand-ins for GitHub and S3 only). No mocks.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it and failed by a test below (the
+ * audit of #1973):
  *  - `approve --merge` on a re-pull pull request approves, then claims the cap and squash-merges
  *    at the screened head with the gate's message, and the merge is recorded;
  *  - a gate that refuses writes no approval;
@@ -78,6 +79,12 @@ describe.skipIf(!awsInstalled)("approve --merge", () => {
     expect(reviewPosts()).toHaveLength(1);
     expect(reviewPosts()[0]).toMatchObject({ token: ADMIN_TOKEN, body: { commit_id: head } });
     expect(merges()).toHaveLength(1);
+    // The approval is written first, and the merge follows it.
+    expect(
+      w.gh.seen
+        .filter((s) => s.path.endsWith("/reviews") || s.path.endsWith("/merge"))
+        .map((s) => s.method),
+    ).toEqual(["POST", "PUT"]);
     expect(merges()[0]?.body).toMatchObject({
       sha: head,
       merge_method: "squash",
@@ -102,11 +109,20 @@ describe.skipIf(!awsInstalled)("approve --merge", () => {
 
   test("an explicit --method other than squash is refused before anything is written", async () => {
     await toGates();
-    const run = await approve(w.row().pr_number as number, ["--method", "merge"]);
-    expect(run.exitCode, run.all).toBe(1);
-    expect(run.all).toContain("squash-merged");
-    expect(reviewPosts()).toEqual([]);
-    expect(merges()).toEqual([]);
+    for (const method of ["merge", "rebase"]) {
+      const run = await approve(w.row().pr_number as number, ["--method", method]);
+      expect([method, run.exitCode, run.all]).toEqual([method, 1, expect.any(String)]);
+      expect(run.all).toContain("squash-merged");
+      expect(reviewPosts()).toEqual([]);
+      expect(merges()).toEqual([]);
+    }
+  });
+
+  test("an explicit --method squash is the gate's own method and is accepted", async () => {
+    await toGates();
+    const run = await approve(w.row().pr_number as number, ["--method", "squash"]);
+    expect(run.exitCode, run.all).toBe(0);
+    expect(merges()[0]?.body).toMatchObject({ merge_method: "squash" });
   });
 
   test("an ordinary release pull request is merged as before", async () => {

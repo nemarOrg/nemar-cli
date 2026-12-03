@@ -12,7 +12,8 @@
  * clock. Writes that race are staged by running the competing write just before the Worker
  * prepares its own UPDATE, because the D1 stand-in runs statements one at a time.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - every claim, N.0.0's and N.0.1's alike, takes one unit of the day's cap; a refusal writes
  *    nothing; a claim landing between the read and the write takes the last unit; an unreadable
  *    cap reads 0;
@@ -300,6 +301,8 @@ describe("REPULL_DAILY_MERGE_CAP", () => {
       "2 ",
       "x",
       "1e1",
+      "001",
+      "020",
     ]) {
       expect([raw, readCap(raw, 5)]).toEqual([raw, { value: 0, source: "unreadable" }]);
     }
@@ -339,6 +342,15 @@ describe("the claim takes a unit of the day's cap", () => {
     );
     claimAt(earlier, "'now', 'start of day'");
     expect((await claim(b, capped("1"))).body.code).toBe("merge-cap");
+  });
+
+  test("a claim stamped after today's UTC day does not count, N.0.0's or N.0.1's", async () => {
+    const patch = ready("on099997", "patch_gates_clear");
+    const later = ready("on099998");
+    const mine = ready("on099999");
+    claimAt(later, "'now', 'start of day', '+1 day'");
+    claimAt(patch, "'now', 'start of day', '+1 day'", "patch_merge_claimed_at");
+    expect((await claim(mine, capped("1"))).status).toBe(200);
   });
 
   test("N.0.1's claims keep the same day", async () => {
@@ -494,6 +506,7 @@ describe("the gates and the claim read the live pull request", () => {
       ["moved", { head: { sha: OTHER, ref: "release/v2.0.0" } }],
       ["closed", { state: "closed" }],
       ["merged", { merged: true }],
+      ["merged yet reported open", { merged: true, state: "open" }],
       ["another base", { base: { ref: "dev" } }],
       ["missing", { status: 404 }],
     ];
@@ -710,6 +723,13 @@ describe("releasing a claim", () => {
     expect((await release(id, "not_sent")).status).toBe(200);
   });
 
+  test("a claim exactly five minutes old is released", async () => {
+    const id = ready("on099999");
+    await agedClaim(id, 5);
+    expect((await release(id, "not_sent")).status).toBe(200);
+    expect(rowOf(id).merge_claim_sha).toBeNull();
+  });
+
   test("a claim made again between the age check and the release is not released", async () => {
     const id = ready("on099999");
     await agedClaim(id);
@@ -815,6 +835,22 @@ describe("recording the merge", () => {
     gh.pulls["on099999#7"] = { merged: true, head: { sha: OTHER, ref: "release/v2.0.0" } };
     const res = await merged(id);
     expect(res.body.repull.counts).toEqual({ merged_outside_tool: 1, merged_unscreened_head: 1 });
+  });
+
+  test("a retried merge with no claim, at another head, reports both facts again", async () => {
+    const id = ready("on099999");
+    gh.pulls["on099999#7"] = { merged: true, head: { sha: OTHER, ref: "release/v2.0.0" } };
+    expect((await merged(id)).body).toMatchObject({
+      merged_outside_tool: true,
+      merged_unscreened_head: true,
+      replayed: false,
+    });
+    const again = await merged(id);
+    expect(again.body).toMatchObject({
+      merged_outside_tool: true,
+      merged_unscreened_head: true,
+      replayed: true,
+    });
   });
 
   test("the administrator sees the counts in the list of re-pulls", async () => {
@@ -1039,9 +1075,13 @@ describe("recording the release", () => {
     const id = seedRepull("merged", { merge_sha: MERGE });
     expect((await released(id)).body.code).toBe("not-released");
     expect(gh.requests).toEqual([]);
+    // A version row whose DOI is empty is not minted.
     db.run(
-      "INSERT INTO dataset_versions (dataset_id, version, doi) VALUES ('on099999', '2.0.0', '10.82901/x')",
+      "INSERT INTO dataset_versions (dataset_id, version, doi) VALUES ('on099999', '2.0.0', '')",
     );
+    expect((await released(id)).body.code).toBe("not-released");
+    expect(gh.requests).toEqual([]);
+    db.run("UPDATE dataset_versions SET doi = '10.82901/x'");
     expect((await released(id)).body.code).toBe("tag-missing");
     gh.tags["on099999@v2.0.0"] = OTHER;
     expect((await released(id)).body.code).toBe("tag-mismatch");

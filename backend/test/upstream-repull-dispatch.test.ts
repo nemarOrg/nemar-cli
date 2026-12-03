@@ -10,7 +10,8 @@
  * never by moving a clock. The Resend capture is armed around every test and must stay empty:
  * nothing about a dispatch mails anyone. No dataset id here is a real mirror's.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside exact production, or with the open switch off, nothing is claimed and nothing is
  *    written; the finish claim needs exact production only;
  *  - the open cap is today's `open` dispatches except those GitHub refused, counted in the
@@ -23,7 +24,7 @@
  *    only in exact production, and never reports an absent count as zero;
  *  - the callback reads no switch, and a Worker without its secret answers 503 there and refuses
  *    the finish claim;
- *  - a claim that committed and then could not be read back or signed is ended, not stranded;
+ *  - a claim that committed and then could not be read back is ended, not stranded;
  *  - the guards behind the service's own checks (the dataset of a linked re-pull, the nonce, a
  *    link made once) hold when a row or a caller disagrees with them.
  */
@@ -31,7 +32,12 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { DISPATCH_CODES, type DispatchRow } from "../../shared/repull-state";
+import {
+  DISPATCH_CODES,
+  type DispatchRow,
+  REPULL_STATUSES,
+  TERMINAL_STATUSES,
+} from "../../shared/repull-state";
 import webhooks from "../src/routes/webhooks";
 import {
   signIdentifierRepullCallbackToken,
@@ -291,6 +297,22 @@ describe("claiming an open dispatch: what it writes", () => {
   });
 });
 
+describe("which re-pulls block a first dispatch", () => {
+  test("every closed status frees the dataset, and every open one blocks it", async () => {
+    for (const status of REPULL_STATUSES) {
+      db.run("DELETE FROM upstream_repulls");
+      db.run("DELETE FROM upstream_repull_dispatches");
+      automaticRow(status);
+      const claim = await claimOpenDispatch(env(), candidate());
+      const closed = (TERMINAL_STATUSES as readonly string[]).includes(status);
+      expect([status, "id" in claim ? "claimed" : claim]).toEqual([
+        status,
+        closed ? "claimed" : { refused: "open-row" },
+      ]);
+    }
+  });
+});
+
 describe("the open cap", () => {
   test("cap 2: the third claim of the day is refused and the tables are unchanged", async () => {
     await claimed(candidate("on099991"));
@@ -342,6 +364,22 @@ describe("the open cap", () => {
     await claimed(candidate("on099991"));
     await claimed(candidate("on099992"));
     expect(await claimOpenDispatch(env(), candidate("on099993"))).toEqual({ refused: "cap" });
+  });
+
+  test("a dispatch dated after today's UTC day does not count either", async () => {
+    insert("upstream_repull_dispatches", {
+      kind: "open",
+      dataset_id: "on099995",
+      upstream_ds: "ds099991",
+      from_tag: "1.0.0",
+      to_tag: "1.0.1",
+      status: "unreported",
+      dispatched_at: db
+        .query<{ t: string }, []>("SELECT datetime('now', 'start of day', '+1 day') AS t")
+        .get()?.t as string,
+    });
+    expect(db.query(OPEN_DISPATCHES_TODAY_SQL).get()).toEqual({ used: 0 });
+    await claimed(candidate(), env({ REPULL_DAILY_OPEN_CAP: "1" }));
   });
 
   test("REPULL_DAILY_OPEN_CAP 0 claims nothing; 1 is one", async () => {
@@ -431,6 +469,23 @@ describe("resuming a stalled automatic re-pull", () => {
       refused: "row",
     });
     expect(tableState()).toEqual({ dispatches: [], audit: [] });
+  });
+});
+
+describe("a resume is for a row that stalled before its pull request opened", () => {
+  test("every status before pr_open resumes, and pr_open and every later one is refused", async () => {
+    const stalled = REPULL_STATUSES.slice(0, REPULL_STATUSES.indexOf("pr_open"));
+    expect(stalled).toEqual(["planned", "prepared", "copied", "registered"]);
+    for (const status of REPULL_STATUSES) {
+      db.run("DELETE FROM upstream_repulls");
+      db.run("DELETE FROM upstream_repull_dispatches");
+      const id = automaticRow(status);
+      const claim = await claimOpenDispatch(env(), candidate(DS, { repullId: id }));
+      expect([status, "id" in claim ? "claimed" : claim]).toEqual([
+        status,
+        stalled.includes(status) ? "claimed" : { refused: "row" },
+      ]);
+    }
   });
 });
 
@@ -568,6 +623,26 @@ describe("a claim that committed and could not be handed out", () => {
     });
     expect(db.query(OPEN_DISPATCHES_TODAY_SQL).get()).toEqual({ used: 0 });
     // Neither the day's only unit nor the dataset's live slot is held.
+    await claimed(candidate(), env({ REPULL_DAILY_OPEN_CAP: "1" }));
+  });
+
+  test("a claim whose row reads back as absent is ended too, and the error says so", async () => {
+    const real = realD1(db);
+    const absent = {
+      prepare: (sql: string) =>
+        sql.startsWith("SELECT") && sql.includes("WHERE nonce = ?")
+          ? { bind: () => ({ first: async () => null }) }
+          : real.prepare(sql),
+      batch: real.batch.bind(real),
+    } as unknown as D1Database;
+    const e = env({ REPULL_DAILY_OPEN_CAP: "1" });
+    (e as unknown as { DB: D1Database }).DB = absent;
+    await expect(claimOpenDispatch(e, candidate())).rejects.toThrow(/was not readable/);
+    expect(dispatches()[0]).toMatchObject({
+      status: "dispatch_failed",
+      code: "dispatch-failed",
+      nonce: null,
+    });
     await claimed(candidate(), env({ REPULL_DAILY_OPEN_CAP: "1" }));
   });
 
@@ -873,6 +948,22 @@ describe("the report: edges", () => {
       );
       expect([status, res.status, res.body.code]).toEqual([status, 409, "repull-not-ready"]);
       expect(dispatchRow(claim.id)).toMatchObject({ status: "dispatched" });
+    }
+  });
+
+  test("opened is stored for a row at pr_open or any later status that still holds the pull request, a finished one included", async () => {
+    const later = ["pr_open", "gates_clear", "merged", "released", "complete"] as const;
+    for (const status of later) {
+      db.run("DELETE FROM upstream_repulls");
+      db.run("DELETE FROM upstream_repull_dispatches");
+      const claim = await claimed();
+      const id = automaticRow(status);
+      db.run("UPDATE upstream_repull_dispatches SET repull_id = ? WHERE id = ?", [id, claim.id]);
+      const res = await report(
+        { dispatch_id: claim.id, dataset_id: DS, phase: "opened", repull_id: id },
+        claim.token,
+      );
+      expect([status, res.status, res.body.code]).toEqual([status, 200, "stored"]);
     }
   });
 
@@ -1269,6 +1360,11 @@ describe("the statements hold when a row or a caller disagrees with the service"
     // Already linked: a second link, even to another row, changes nothing.
     const other = automaticRow("planned", { dataset_id: OTHER });
     expect(link(other, claim.id, nonce)).toBe(0);
+    expect(dispatchRow(claim.id).repull_id).toBe(id);
+    // The same by the other statement: another row's key does not replace the link.
+    expect(db.query(DISPATCH_LINK_BY_KEY_SQL).run(OTHER, "1.0.1", 1, claim.id, nonce).changes).toBe(
+      0,
+    );
     expect(dispatchRow(claim.id).repull_id).toBe(id);
 
     // An ended dispatch is not linked, by either statement.
