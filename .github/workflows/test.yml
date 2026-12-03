@@ -991,8 +991,11 @@ jobs:
       # `nemar-floor` and `nemar-ica` `1.0.0-b3`, eegprep 172b4d48 and one `line_noise` checkpoint
       # step, while this repository's `dev` still declares `1.0.0-b2`, eegprep 4df5bbe8 and
       # `line_noise_50`/`line_noise_60`, so `ref: dev` would fail the recipe drift test the moment
-      # #148 merges. The b3 registry (#2586) sets this back to `ref: dev` when it merges with the
-      # released image (card C5 checklist on #2584).
+      # #148 merges. The b3 registry (#2586) sets this back to `ref: dev` and removes this PINNED
+      # block when it merges with the released image (the release checklist on #2584). While pinned,
+      # the schema and fixture, queue-template and `cli.py` comparisons above also check `a1c49189`:
+      # a nemar-process `dev` change to one of those before the pin returns needs either a bump of
+      # this pin to a pre-epic commit that carries it, or to wait.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
