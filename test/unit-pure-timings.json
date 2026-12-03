@@ -131,6 +131,7 @@
     "backend/test/compute-local-stack-runner.test.ts": 4180,
     "backend/test/compute-local-stack.test.ts": 24032,
     "backend/test/compute-observer.test.ts": 3054,
+    "backend/test/compute-open-state.test.ts": 413,
     "backend/test/compute-orphan-index-migration.test.ts": 1011,
     "backend/test/compute-parent-key-migration.test.ts": 950,
     "backend/test/compute-partner-allowed-args.test.ts": 759,

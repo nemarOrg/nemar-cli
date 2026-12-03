@@ -65,6 +65,7 @@ const VALID: Record<string, unknown> = {
       current_terms_version: "2026-11-draft",
       terms_published: false,
       requests_open: true,
+      submissions_open: false,
     },
     pools: { cpu: pool, gpu: { ...pool, available_milli: -4000 } },
     frozen: false,
@@ -103,6 +104,7 @@ const VALID: Record<string, unknown> = {
   ComputeUserJobSchema: job,
   ComputeUserJobsResponseSchema: { jobs: [job], next_after: "2026-11-06T10:00:00_41" },
   ComputeUserJobResponseSchema: { job, stale: true },
+  ComputeOpenResponseSchema: { requests_open: false, submissions_open: true },
   ComputeStatsResponseSchema: {
     from: "2026-10-08",
     to: "2026-11-06",
@@ -201,15 +203,33 @@ describe("compute-user: no float and no unknown guess on the wire", () => {
     expect(user.ComputeUserJobSchema.safeParse(grown).success).toBe(true);
   });
 
-  test("an addition is optional with no default: a Worker that predates `stale` and `requests_open` still parses", () => {
+  test("an addition is optional with no default: a Worker that predates `stale`, `requests_open` and `submissions_open` still parses", () => {
     const parsed = user.ComputeUserJobResponseSchema.parse({ job });
     expect(parsed.stale).toBeUndefined();
     const me = JSON.parse(JSON.stringify(VALID.ComputeMeResponseSchema)) as {
-      access: { requests_open?: boolean };
+      access: { requests_open?: boolean; submissions_open?: boolean };
     };
     me.access.requests_open = undefined;
+    me.access.submissions_open = undefined;
     const reread = user.ComputeMeResponseSchema.parse(me);
     expect(reread.access.requests_open).toBeUndefined();
+    expect(reread.access.submissions_open).toBeUndefined();
+  });
+
+  test("`submissions_open` (#2080) is a boolean when set, and `GET /compute/open` (#2090) needs both booleans", () => {
+    const me = VALID.ComputeMeResponseSchema as { access: Record<string, unknown> };
+    for (const bad of ["false", 0, null]) {
+      const doc = { ...me, access: { ...me.access, submissions_open: bad } };
+      expect([bad, user.ComputeMeResponseSchema.safeParse(doc).success]).toEqual([bad, false]);
+    }
+    expect(user.ComputeOpenResponseSchema.safeParse({ requests_open: true }).success).toBe(false);
+    expect(user.ComputeOpenResponseSchema.safeParse({ submissions_open: true }).success).toBe(
+      false,
+    );
+    expect(
+      user.ComputeOpenResponseSchema.safeParse({ requests_open: 1, submissions_open: true })
+        .success,
+    ).toBe(false);
   });
 
   test("`results_expires_at` (#2096) is optional and nullable, a string when set, and nothing else", () => {

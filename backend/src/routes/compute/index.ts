@@ -23,6 +23,8 @@
  *   GET  /compute/me/usage                    the caller's net charge by day, app, partition, source and pool
  *   GET  /compute/me/jobs                     the caller's jobs, newest first, paged
  *   GET  /compute/me/jobs/:id                 one of the caller's jobs (a live one refreshed from Tapis)
+ *   GET  /compute/open                        whether compute is open, for anyone: two booleans, no
+ *                                             credential, `Cache-Control: public, max-age=60` (#2090)
  *   GET  /compute/stats                       platform-wide aggregates, for a partner's CLIENT
  *                                             (the read routes: `./read.ts`, phase D2, #2023; their
  *                                             credential rule, a key, the cookie or an access token with

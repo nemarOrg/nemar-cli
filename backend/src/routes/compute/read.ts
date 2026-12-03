@@ -7,20 +7,26 @@
  *   GET /compute/me/jobs         the caller's jobs, newest first, paged
  *   GET /compute/me/jobs/:id     one of the caller's jobs (live ones are refreshed from Tapis when stale)
  *   GET /compute/stats           platform-wide aggregates, for a partner's CLIENT
+ *   GET /compute/open            whether compute is open, for anyone (#2090): two booleans, no credential
  *
  * THE CREDENTIAL RULE is `./auth.ts`. A `/compute/me*` route answers for the credential's OWN account
  * and for nobody else's, in EVERY access state (`none`, `requested`, `suspended`, `denied` and `revoked`
  * included, so a partner can say why a launch is refused); it is the submit route (phase D3) that asks
  * `canUseCompute`. `/compute/stats` is a client's, and carries no account, subject, name or email.
  *
- * NO COMPUTE SWITCH IS READ. These are reads of the ledger and the job index, so they work with compute
- * off. The one thing that reaches the network is the refresh of a live job on `GET /me/jobs/:id`, and it
+ * NO COMPUTE SWITCH GATES THEM. These are reads of the ledger and the job index, so they work with compute
+ * off. `/me` and `/open` REPORT the switch through `computeOpenState` (#2080, #2090), and refuse nothing
+ * on it. The one thing that reaches the network is the refresh of a live job on `GET /me/jobs/:id`, and it
  * is skipped, with `stale: true`, in the read-only maintenance mode (a GET that writes must not write
  * while the platform is frozen for a migration).
  *
  * REFUSALS are `{ error: <sentence>, code: <word> }` with the statuses of `COMPUTE_USER_ERROR_STATUS`.
  * A job that is not the caller's is `job_not_found` (404), the same as an absent one: neither route
  * is an oracle for another person's job id. The responses are `shared/contract/compute-user.ts`.
+ *
+ * `/open` IS PUBLIC. It takes no credential and reads no cookie, session, key or database row: it answers
+ * exactly `{ requests_open, submissions_open }`, the same for every caller, so it says nothing about any
+ * account or dataset, and is served `Cache-Control: public, max-age=60`.
  */
 
 import type { Context, Hono } from "hono";
@@ -47,6 +53,7 @@ import {
   type UserJobRecord,
   accountUsage,
   computeMe,
+  computeOpenState,
   getUserJob,
   listUserJobs,
   parseCursor,
@@ -192,7 +199,17 @@ async function refreshLiveJob(
   }
 }
 
+/** How long a cache may keep `GET /compute/open`: a minute, so a change of switch is seen within one. */
+export const COMPUTE_OPEN_CACHE_CONTROL = "public, max-age=60";
+
 export function registerComputeReadRoutes(routes: Hono<Env>): void {
+  // Public: no credential rule in front, nothing of the caller's is read, and the answer is the same
+  // for everyone (the two booleans of `computeOpenState`).
+  routes.get("/open", (c) => {
+    c.header("Cache-Control", COMPUTE_OPEN_CACHE_CONTROL);
+    return c.json(computeOpenState(c.env));
+  });
+
   routes.get("/me", computePersonCredential, async (c) => {
     const accountId = callerId(c);
     if (accountId === null) return refuse(c, "forbidden_credential");

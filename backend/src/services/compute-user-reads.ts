@@ -2,8 +2,10 @@
  * What a person reads about their own compute, and what the partner reads in aggregate (epic #2021
  * phase D2, #2023; ADR 0118, the addendum of this phase). Everything here is a READ of Epic A's tables:
  * the pools through `accountPools` and `availableMilli`, the owner policy through `getPolicy`, the
- * ledger entries and the job index rows as they are. No statement here moves a total, and nothing reads
- * the compute switch: these reads work when compute is off.
+ * ledger entries and the job index rows as they are. No statement here moves a total, and these reads
+ * work when compute is off. The one reader of the compute switch here is `computeOpenState`, which only
+ * REPORTS it (#2080, #2090): it gates nothing, and `createJob` stays the one place a new job is refused
+ * for it.
  *
  * THE EXPOSURE RULE. A person's views are built from NARROW column lists (`USER_JOB_COLUMNS`, the usage
  * statement's own groups), so a column that is not named cannot reach the wire by a careless spread: no
@@ -34,6 +36,7 @@ import {
   COMPUTE_WINDOW_DEFAULT_DAYS,
   COMPUTE_WINDOW_MAX_DAYS,
   type ComputeMeResponse,
+  type ComputeOpenResponse,
   type ComputeUsageGroup,
   type ComputeUsageRow,
   type ComputeUserJob,
@@ -45,6 +48,7 @@ import { accountPools, availableMilli } from "./compute-ledger.js";
 import { getPolicy } from "./compute-policy.js";
 import { computeQueueEstimates } from "./compute-queue-estimates.js";
 import { resultsExpireMs } from "./compute-results.js";
+import { computeEnabled } from "./compute-switches.js";
 
 const DAY_MS = 86_400_000;
 
@@ -430,6 +434,27 @@ export async function listUserJobs(
 
 export { COMPUTE_JOBS_PAGE_DEFAULT };
 
+// --- Open ----------------------------------------------------------------------------------------
+
+/**
+ * Whether compute is open (#2080, #2090): the ONE answer `GET /compute/me` (inside `access`) and the
+ * public `GET /compute/open` both give, so the two cannot disagree with each other or with a refusal.
+ *
+ *  - `requests_open` is `!termsUnpublished(env)`, the very test that refuses an access request with
+ *    `terms_unpublished`.
+ *  - `submissions_open` is `computeEnabled(env)`, the very test with which `createJob` refuses a new job
+ *    `compute_disabled`. This REPORTS the switch and gates nothing; it is named as a non-gating reader in
+ *    `backend/test/compute-source-scan.test.ts`.
+ *
+ * Nothing else: no account, dataset, capacity or queue, and no database read, so the public route can
+ * answer the same thing to every caller and let a cache keep it.
+ */
+export function computeOpenState(
+  env: Pick<Bindings, "ENVIRONMENT" | "COMPUTE_ENABLED">,
+): ComputeOpenResponse {
+  return { requests_open: !termsUnpublished(env), submissions_open: computeEnabled(env) };
+}
+
 // --- Me ------------------------------------------------------------------------------------------
 
 const ACCESS_ROW_SQL = `SELECT compute_access, compute_access_requested_at, compute_access_granted_at,
@@ -488,7 +513,7 @@ export async function computeMe(env: Bindings, accountId: number): Promise<Compu
       terms_version: access.compute_terms_version,
       current_terms_version: COMPUTE_TERMS_VERSION,
       terms_published: COMPUTE_TERMS_PUBLISHED,
-      requests_open: !termsUnpublished(env),
+      ...computeOpenState(env),
     },
     pools: balances,
     frozen: pools.some((p) => p.frozen === 1),

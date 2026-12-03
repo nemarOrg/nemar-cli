@@ -155,7 +155,9 @@ export type ComputeQueueEstimate = z.infer<typeof ComputeQueueEstimateSchema>;
  *  - `access.terms_version` is the version the person accepted (null if none),
  *    `access.current_terms_version` the one in force, `access.terms_published` whether the owner has
  *    published them, and `access.requests_open` whether a new request would be taken now (false in
- *    production while the terms are unpublished).
+ *    production while the terms are unpublished). `access.submissions_open` (#2080) is whether a new job
+ *    would be taken now: false while the owner's compute switch is off, when `POST /compute/jobs` refuses
+ *    with `compute_disabled`. Both come from the one helper `GET /compute/open` answers with.
  *  - `pools` holds `cpu` and `gpu`; a pool nobody granted is all zeros, which is true: nothing was granted.
  *  - `frozen` is true when any of the account's pools is frozen (an ended account, a suspension).
  *  - `limits.partitions` lists only the partitions offered to people; `limits.max_live_jobs` is the most
@@ -173,6 +175,7 @@ export const ComputeMeResponseSchema = z
         current_terms_version: z.string(),
         terms_published: z.boolean(),
         requests_open: z.boolean().optional(),
+        submissions_open: z.boolean().optional(),
       })
       .passthrough(),
     pools: z.object({ cpu: ComputePoolBalanceSchema, gpu: ComputePoolBalanceSchema }).passthrough(),
@@ -189,6 +192,26 @@ export const ComputeMeResponseSchema = z
   .passthrough();
 
 export type ComputeMeResponse = z.infer<typeof ComputeMeResponseSchema>;
+
+/**
+ * `GET /compute/open` (#2090): whether compute is open, for anyone, with no credential. Exactly two
+ * booleans and nothing about any account, dataset, capacity or queue, so the answer is the same for every
+ * caller and is served `Cache-Control: public, max-age=60`.
+ *
+ *  - `requests_open`: a new compute access request would be taken now (false in production while the
+ *    compute terms are unpublished), the same value as `GET /compute/me`'s `access.requests_open`.
+ *  - `submissions_open`: a new job would be taken now (false while the owner's compute switch is off),
+ *    the same value as `GET /compute/me`'s `access.submissions_open`.
+ */
+export const ComputeOpenResponseSchema = z
+  .object({ requests_open: z.boolean(), submissions_open: z.boolean() })
+  .passthrough();
+
+export type ComputeOpenResponse = z.infer<typeof ComputeOpenResponseSchema>;
+
+/** What `nemar compute balance` prints, and a page may show, while `submissions_open` is false. */
+export const COMPUTE_SUBMISSIONS_PAUSED_SENTENCE =
+  "New compute jobs are paused: none is being accepted right now. Your balance and earlier jobs are unaffected.";
 
 /**
  * One row of `GET /compute/me/usage`: the group keys asked for and the net charge. A group key is
