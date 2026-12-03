@@ -36,6 +36,7 @@ import { Hono } from "hono";
 import { dataRoutes } from "../src/routes/data";
 import type { VersionManifest } from "../src/services/manifest";
 import {
+  MANIFEST_CACHE_TTL_SECONDS,
   MANIFEST_TRUST_WINDOW_MS,
   PATH_ANSWER_MIN_MANIFEST_BYTES,
   manifestCacheKey,
@@ -387,8 +388,11 @@ describe("(a) every fixture path, 20 absent paths and 10 directories, as GET, HE
         expect(stored.sort()).toEqual([...FILES].sort());
         // Nothing in the sweep was a per-path cache fault.
         expect(lines.filter((l) => l.includes("[manifest-answer]"))).toEqual([]);
+        // A GET reports the manifest stage for every git-tracked file (the
+        // broker's answer) and for the annexed files the stand-in holds (the
+        // 302); the other annexed files answer 503 without `Server-Timing`.
         if (init.method === "HEAD") expect(result.answeredWithDesc).toBe(FILES.length);
-        else expect(result.answeredWithDesc).toBeGreaterThan(GIT.length);
+        else expect(result.answeredWithDesc).toBe(GIT.length + STORED_ANNEX.length);
         console.log(
           `[path-answer sweep] ${name}: ${result.compared} cached answers compared, ${result.answeredWithDesc} carried desc="answer", statuses ${JSON.stringify([...result.statuses].sort())}`,
         );
@@ -441,6 +445,54 @@ describe("(b) a rewritten manifest is never answered from the old entry", () => 
     expect(manifestDesc(again)).toBe("answer");
     expect(await snapshot(again)).toEqual(expected);
   });
+
+  test("once another request moves the copy to the new ETag, the old entry never answers", async () => {
+    const path = "stimuli/task-N170/cars scrambled/S_back_V1.bmp";
+    const url = urlOf(SMALL, "v1.1.1", path);
+    const head = { method: "HEAD" };
+    expect(manifestDesc(await send(url, head))).toBe("rewrite");
+    // The key holds S3's ETag for the fixture, quotes included, and the path
+    // as one escaped component: spelled out here, not built by the code
+    // under test.
+    expect(etagOf(SMALL_OBJECT)).toBe(
+      '"4105c66f172a8f22313479a66e97b9b2df2cec6145ed114c1a642781598d8e51"',
+    );
+    expect(cache.answerKeysStored()).toEqual([
+      "https://data.nemar.org/__nemar-internal/manifest-answer/v1/nm000132/v1.1.1/%224105c66f172a8f22313479a66e97b9b2df2cec6145ed114c1a642781598d8e51%22/stimuli%2Ftask-N170%2Fcars%20scrambled%2FS_back_V1.bmp",
+    ]);
+    resetManifestAnswerMemo();
+    expect(manifestDesc(await send(url, head))).toBe("answer");
+
+    const rewritten: VersionManifest = {
+      ...CURRENT,
+      files: {
+        ...CURRENT.files,
+        [path]: { ...CURRENT.files[path], checksum: "sha256:rewritten-in-place" },
+      },
+    };
+    s3.put(SMALL_OBJECT, JSON.stringify(rewritten, null, 2));
+
+    // Past the window, a request for ANOTHER path reads S3 and moves the
+    // edge copy to the new ETag, restamped.
+    setSystemTime(new Date(T0 + MANIFEST_TRUST_WINDOW_MS + 1_000));
+    resetManifestAnswerMemo();
+    s3.log.length = 0;
+    const moved = await send(urlOf(SMALL, "v1.1.1", "participants.tsv"), head);
+    expect(manifestDesc(moved)).toBe("rewrite");
+    expect(readsOf(SMALL)).toEqual([`GET INM 200 ${SMALL_OBJECT}`]);
+
+    // Inside the new window, the path warmed under the old ETag has no entry
+    // under the new one: it scans the new copy, whatever the old key holds.
+    resetManifestAnswerMemo();
+    const expected = await snapshot(await sendUncached(url, head));
+    resetManifestAnswerMemo();
+    s3.log.length = 0;
+    const res = await send(url, head);
+    expect(manifestDesc(res)).toBe("fresh");
+    expect(res.headers.get("ETag")).toBe('"sha256:rewritten-in-place"');
+    expect(await snapshot(res)).toEqual(expected);
+    expect(readsOf(SMALL)).toEqual([]);
+  });
 });
 
 describe("(c) the visibility gate runs before the per-path cache", () => {
@@ -480,9 +532,12 @@ describe("(d) latest is keyed by the version it resolves to", () => {
     }
     const keys = [...cache.store.keys(), ...cache.matchedKeys, ...cache.putKeys];
     expect(keys.filter((k) => k.includes("latest"))).toEqual([]);
-    expect(cache.answerKeysStored()).toEqual([
-      pathAnswerCacheKey(ORIGIN, SMALL, "v1.1.1", etagOf(SMALL_OBJECT), path),
-    ]);
+    const key = pathAnswerCacheKey(ORIGIN, SMALL, "v1.1.1", etagOf(SMALL_OBJECT), path);
+    expect(cache.answerKeysStored()).toEqual([key]);
+    // Stored for the edge copy's own lifetime.
+    expect(cache.store.get(key)?.headers.get("Cache-Control")).toBe(
+      `max-age=${MANIFEST_CACHE_TTL_SECONDS}`,
+    );
   });
 });
 
