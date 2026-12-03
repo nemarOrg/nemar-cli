@@ -18,7 +18,8 @@ earlier releases are described only by their generated notes.
 **Deploy note.**
 No migration and no binding.
 One compute change ships (#2586): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b3`, which makes every eligible dataset a floor candidate again, so a corpus-wide floor re-run starts under the existing daily caps once production runs it (owner confirmed on 2026-12-03).
-Before that, the owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.6 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88`).
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.6 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88`) right after the deploy and before the next 03:00 UTC pipeline dispatch, with no admin `queue` run or registered-runner dispatch in between: a b3 job run on the b2 image reports the b2 tuple, and its `tuple_mismatch` hold does not clear by time, so it would stop the whole b3 re-run until its stamp rows are removed by hand (repinning before the deploy does the same to b2 jobs).
+A b2 `nemar-floor` or `nemar-ica` job still running at the deploy stores no quality plugins or checkpoint map when it finishes, so the quality route shows no views for that derivative; derivatives stored before the deploy are unaffected.
 The rest is CI and test tooling, plus one behavior-identical edit in `backend/src/services/zenodo.ts` (five `else` branches after a `throw` removed for Biome's `noUselessElse`).
 The CLI changes nothing for users either; updating is optional.
 Pull request CI is stricter from now on: a contributor's PR can now fail on lint in `backend/`, `shared/`, `scripts/` or a test directory, on a type error in `backend/src`, or on a test that imports a missing name; run `bun run lint` and `bun run typecheck` before pushing.
