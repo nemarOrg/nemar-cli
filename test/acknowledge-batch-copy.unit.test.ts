@@ -11,7 +11,12 @@ import { publishCommand } from "../src/commands/admin-publish";
 
 function helpOf(cmd: Command): string {
   let out = "";
-  cmd.configureOutput({ writeOut: (s) => (out += s), writeErr: () => {} });
+  cmd.configureOutput({
+    writeOut: (s) => {
+      out += s;
+    },
+    writeErr: () => {},
+  });
   cmd.outputHelp();
   return out;
 }
