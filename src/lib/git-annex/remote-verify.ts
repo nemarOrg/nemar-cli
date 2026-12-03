@@ -270,6 +270,24 @@ export function expectedS3Remote(
 }
 
 /**
+ * What a NEMAR path expects of the `nemar-s3` it configured from the backend's S3 configuration
+ * for a dataset (the `s3` of its upload or download credentials, or `s3_config` with the dataset's
+ * `<id>/objects` prefix): {@link expectedS3Remote} at that bucket, prefix and region, so the remote
+ * of the environment the backend named (staging's `nemar-dev` bucket included) is the one vouched
+ * for, and no other. With `credentialsEnv` the bucket marker is read with those credentials;
+ * without, it is not checked, as in a user's clone ({@link expectedNemarS3Remote}).
+ */
+export function expectedFromS3Config(
+  s3: Pick<S3RemoteConfig, "bucket" | "prefix" | "region">,
+  credentialsEnv?: Record<string, string>,
+  name = "nemar-s3",
+): ExpectedRemotes {
+  return {
+    [name]: expectedS3Remote(s3, credentialsEnv, { marker: credentialsEnv !== undefined }),
+  };
+}
+
+/**
  * What NEMAR expects of the `nemar-s3` remote of dataset `datasetId` (`nm` or `on`) in a user's
  * clone: {@link expectedS3Remote} at `nemar/<id>/objects`, without the bucket marker, which a
  * user's clone has no credentials to read.
