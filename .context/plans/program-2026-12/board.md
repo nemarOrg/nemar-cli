@@ -19,7 +19,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | Stream | Manager | Milestones | Epic branch | State | Last tick |
 | --- | --- | --- | --- | --- | --- |
 | 0.10.69 release | lead | release PR #2748 | dev -> main | CI | 2026-12-03 |
-| R0 close-out sweep (34 likely fixed) | lead | 0.10.70 (part) | none | queued | |
+| R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | (manager creates) | starting | |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | (manager creates) | starting | |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | (manager creates) | starting | |
