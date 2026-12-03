@@ -723,6 +723,7 @@
     "test/bids-validator-report.unit.test.ts": 7,
     "test/broadcast.test.ts": 14,
     "test/browser-opener.unit.test.ts": 20,
+    "test/bucket-annex-uuid-read.test.ts": 239,
     "test/bump-validator-workflow.test.ts": 40,
     "test/catalog-dual-write.test.ts": 11,
     "test/catalog-sync-from-enrichment.unit.test.ts": 2,

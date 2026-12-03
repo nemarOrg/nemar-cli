@@ -145,8 +145,9 @@ export interface ExpectedRemote {
   /** The uuid the remote must be, when the caller checked one before enabling it. */
   uuid?: string;
   /**
-   * For an S3 remote: where its annex-uuid marker is, which must name the enabled uuid. `env` is
-   * added to the aws CLI's environment (the credentials; a test's stand-in endpoint).
+   * For an S3 remote: where its annex-uuid marker is, which must name the enabled uuid. `env`
+   * carries the credentials the marker is read with (no aws CLI; `readBucketAnnexUuid`) and, for a
+   * test, the stand-in's endpoint.
    */
   bucket?: { bucket: string; prefix: string; region: string; env?: Record<string, string> };
 }
