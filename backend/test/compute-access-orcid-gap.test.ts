@@ -61,7 +61,11 @@ interface Seed {
   city?: string | null;
 }
 
-async function seed({ proven, account_kind = "person", city = "San Diego" }: Seed): Promise<number> {
+async function seed({
+  proven,
+  account_kind = "person",
+  city = "San Diego",
+}: Seed): Promise<number> {
   db.query(
     `INSERT INTO users (username, email, password_hash, status, role, email_verified,
                         given_name, family_name, github_username, city, country, affiliation,
@@ -153,7 +157,9 @@ describe("an account with no ORCID sign-in (#2098)", () => {
   test("both payloads list the ORCID gap, and once published it names compute access", async () => {
     const id = await seed({ proven: false });
     // Unpublished (the production constant): the payloads carry the gap with its upload block.
-    const expected = [{ field: "orcid_verified", blocks: ["upload_access"], set_on: ["web", "cli"] }];
+    const expected = [
+      { field: "orcid_verified", blocks: ["upload_access"], set_on: ["web", "cli"] },
+    ];
     expect(await usersMeGaps()).toEqual(expected);
     expect(await authMeGaps(id)).toEqual(expected);
     expect(profileGapsForRow(rowFor())).toEqual(expected);
