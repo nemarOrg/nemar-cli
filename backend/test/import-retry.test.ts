@@ -18,9 +18,14 @@ import {
 } from "../../shared/import-markers";
 import { OPENNEURO_UPSTREAM_MARKER } from "../src/services/import-recovery";
 import {
+  AUTO_IMPORT_DISPATCH_ACTION,
+  AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
   BLOCKLIST_RECHECK_QUERY,
+  FAST_FIRST_RETRY_QUERY,
+  IMPORT_RETRY_BATCH,
   IMPORT_RETRY_CANDIDATES_QUERY,
   MAX_RECOVERY_DISPATCHES_PER_TICK,
+  QUARANTINE_RECOVERED_ACTION,
   RECLASSIFY_CANDIDATES_QUERY,
   RETRY_WINDOW_MS,
   type RetryCandidateInput,
@@ -28,6 +33,7 @@ import {
   decideRetryAction,
   planRetryTick,
   reclassifyCompleteRows,
+  recoverQuarantinedImports,
   recoverRow,
   retryBackoffMs,
   sendMaintainerReportIfDue,
@@ -230,14 +236,15 @@ describe("planRetryTick", () => {
     };
   }
 
+  test("the per-tick bound is a rate safeguard of 25, a full candidate batch (ADR 0154)", () => {
+    expect(MAX_RECOVERY_DISPATCHES_PER_TICK).toBe(25);
+    expect(MAX_RECOVERY_DISPATCHES_PER_TICK).toBe(IMPORT_RETRY_BATCH);
+  });
+
   test("respects the per-tick dispatch cap; excess dispatch candidates are omitted", () => {
-    const candidates = [
-      dispatchCandidate("on000001"),
-      dispatchCandidate("on000002"),
-      dispatchCandidate("on000003"),
-      dispatchCandidate("on000004"),
-      dispatchCandidate("on000005"),
-    ];
+    const candidates = Array.from({ length: MAX_RECOVERY_DISPATCHES_PER_TICK + 5 }, (_, i) =>
+      dispatchCandidate(`on${String(i + 1).padStart(6, "0")}`),
+    );
     const plan = planRetryTick(candidates, {
       now,
       maxDispatches: MAX_RECOVERY_DISPATCHES_PER_TICK,
@@ -245,7 +252,9 @@ describe("planRetryTick", () => {
     const dispatches = plan.filter((p) => p.decision.action === "dispatch");
     expect(dispatches.length).toBe(MAX_RECOVERY_DISPATCHES_PER_TICK);
     expect(plan.length).toBe(MAX_RECOVERY_DISPATCHES_PER_TICK); // over-cap candidates simply absent
-    expect(dispatches.map((d) => d.datasetId)).toEqual(["on000001", "on000002", "on000003"]);
+    expect(dispatches.map((d) => d.datasetId)).toEqual(
+      candidates.slice(0, MAX_RECOVERY_DISPATCHES_PER_TICK).map((c) => c.datasetId),
+    );
   });
 
   test("recover and blocklist decisions never count against the dispatch cap", () => {
@@ -704,6 +713,267 @@ describe("recoverRow (real D1)", () => {
       .prepare("SELECT action, resource_id FROM audit_log WHERE action = 'import_recovered'")
       .get() as { action: string; resource_id: string } | undefined;
     expect(audit?.resource_id).toBe("on000003");
+  });
+
+  test("leaves no stale stage, and the old error reads as recovered, once (ADR 0154)", async () => {
+    const db = freshDb();
+    insertJob(db, {
+      dataset_id: "on000004",
+      status: "quarantined",
+      last_error: "[copy 2/8] 3 of 9 files failed (see run log)",
+    });
+    db.run("UPDATE import_jobs SET stage = 'copy' WHERE dataset_id = 'on000004'");
+    insertJob(db, { dataset_id: "on000005", status: "incomplete" });
+
+    await recoverRow(realD1(db), "on000004");
+    await recoverRow(realD1(db), "on000004");
+    await recoverRow(realD1(db), "on000005");
+
+    const rows = db
+      .prepare("SELECT dataset_id, status, stage, last_error FROM import_jobs ORDER BY dataset_id")
+      .all() as { dataset_id: string; status: string; stage: string; last_error: string | null }[];
+    expect(rows).toEqual([
+      {
+        dataset_id: "on000004",
+        status: "complete",
+        stage: "finalize",
+        last_error: "[copy 2/8] 3 of 9 files failed (see run log); recovered",
+      },
+      { dataset_id: "on000005", status: "complete", stage: "finalize", last_error: null },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADR 0154: the lease, the fast first retry, and quarantine recovery by cause
+// ---------------------------------------------------------------------------
+
+function leaseRow(db: Database, sourceId: string, until: string): number {
+  db.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)").run(
+    AUTO_IMPORT_DISPATCH_ACTION,
+    sourceId,
+    JSON.stringify({ dispatched_until: until }),
+  );
+  return (db.prepare("SELECT MAX(id) AS id FROM audit_log").get() as { id: number }).id;
+}
+
+describe("the dispatch lease keeps the retry lane off a queued run", () => {
+  const candidateIds = (db: Database, now = NOW_SQL) =>
+    (db.prepare(IMPORT_RETRY_CANDIDATES_QUERY).all(now, 25) as { dataset_id: string }[]).map(
+      (r) => r.dataset_id,
+    );
+
+  test("a leased failed import is no candidate until dispatched_until", () => {
+    const db = freshDb();
+    insertJob(db, { dataset_id: "on000001", source_id: "ds000001", status: "failed" });
+    leaseRow(db, "ds000001", "2026-07-20 03:00:00");
+    expect(candidateIds(db)).toEqual([]);
+    expect(candidateIds(db, "2026-07-20 03:00:01")).toEqual(["on000001"]);
+  });
+
+  test("a dispatch GitHub refused ends its lease; a malformed reservation never breaks the read", () => {
+    const db = freshDb();
+    insertJob(db, { dataset_id: "on000001", source_id: "ds000001", status: "failed" });
+    leaseRow(db, "ds000001", "2026-07-20 03:00:00");
+    db.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)").run(
+      AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
+      "ds000001",
+      "{}",
+    );
+    db.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)").run(
+      AUTO_IMPORT_DISPATCH_ACTION,
+      "ds000002",
+      "not json",
+    );
+    expect(candidateIds(db)).toEqual(["on000001"]);
+  });
+});
+
+describe("FAST_FIRST_RETRY_QUERY (ADR 0154)", () => {
+  const due = (db: Database) =>
+    (
+      db.prepare(FAST_FIRST_RETRY_QUERY).all(NOW_SQL, 25, "2026-07-19 23:30:00") as {
+        dataset_id: string;
+      }[]
+    ).map((r) => r.dataset_id);
+
+  test("a never-retried failure 30 minutes old is due; incomplete, retried, recent and leased are not", () => {
+    const db = freshDb();
+    const failedAt = (id: string, at: string) =>
+      db.run("UPDATE import_jobs SET completed_at = ? WHERE dataset_id = ?", [at, id]);
+    insertJob(db, { dataset_id: "on000001", status: "failed" });
+    failedAt("on000001", "2026-07-19 23:20:00");
+    insertJob(db, {
+      dataset_id: "on000002",
+      status: "quarantined",
+      last_error: `${OPENNEURO_MIRROR_LAG_MARKER} ds000002: 1.0.1 is not on the mirror yet`,
+    });
+    failedAt("on000002", "2026-07-19 23:30:00");
+    insertJob(db, { dataset_id: "on000003", status: "incomplete" });
+    failedAt("on000003", "2026-07-19 20:00:00");
+    insertJob(db, { dataset_id: "on000004", status: "failed" });
+    failedAt("on000004", "2026-07-19 20:00:00");
+    db.run("UPDATE import_jobs SET recovery_attempts = 1 WHERE dataset_id = 'on000004'");
+    insertJob(db, { dataset_id: "on000005", status: "failed" });
+    failedAt("on000005", "2026-07-19 23:45:00");
+    insertJob(db, { dataset_id: "on000006", source_id: "ds000006", status: "failed" });
+    failedAt("on000006", "2026-07-19 20:00:00");
+    leaseRow(db, "ds000006", "2026-07-20 01:00:00");
+    expect(due(db)).toEqual(["on000001", "on000002"]);
+  });
+});
+
+/**
+ * The copy failure line of nemarDatasets/.github run 45103382851 (ds009133, shard 3 of 8, 2026-11-23),
+ * as the reporter posted it: 600 characters, cut inside its third object.
+ */
+const REFUSED_COPY_LINE =
+  "[copy 3/8] 228 of 228 files failed SHA256E-s468832--c5dc2ba880c7fee5f4aa10669efa7d02b91d273599965dd8d7158ee31efc0b8e.txt: server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22) SHA256E-s473467--589580c59ed8d40ab4021f80002874a1d748b77d147826715e82eb497d1c3b3e.txt: server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22) SHA256E-s468648--5fd8dca5b9a660ea55c94c93e66d9d5a3c10d93cb95a396760ac1edf7eaaf99e.txt: server-side failed (fatal ";
+
+describe("recoverQuarantinedImports: every quarantine retried, reclassified as reached, or listed", () => {
+  const NOW = Date.parse("2026-12-03T12:00:00Z");
+  function quarantined(db: Database, id: string, stage: string, lastError: string): void {
+    insertJob(db, {
+      dataset_id: id,
+      source_id: `ds${id.slice(2)}`,
+      status: "quarantined",
+      last_error: lastError,
+    });
+    db.run(
+      "UPDATE import_jobs SET stage = ?, integrity_checked_at = '2026-11-01 00:00:00' WHERE dataset_id = ?",
+      [stage, id],
+    );
+  }
+  const row = (db: Database, id: string) =>
+    db
+      .prepare(
+        "SELECT status, last_error, integrity_checked_at, next_retry_at FROM import_jobs WHERE dataset_id = ?",
+      )
+      .get(id) as {
+      status: string;
+      last_error: string | null;
+      integrity_checked_at: string | null;
+      next_retry_at: string | null;
+    };
+
+  test("reached_complete goes back through the verify path, never straight to complete", async () => {
+    const db = freshDb();
+    quarantined(db, "on000001", "prepare", "quarantined: reached_complete");
+    const r = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(r.toVerify).toBe(1);
+    expect(row(db, "on000001")).toEqual({
+      status: "incomplete",
+      last_error: "quarantined: reached_complete",
+      integrity_checked_at: null,
+      next_retry_at: "2026-12-03 12:00:00",
+    });
+    // The daily engine reads the bucket for it before anything else.
+    expect(
+      (
+        db.prepare(IMPORT_RETRY_CANDIDATES_QUERY).all("2026-12-03 12:00:00", 25) as {
+          dataset_id: string;
+        }[]
+      ).map((c) => c.dataset_id),
+    ).toEqual(["on000001"]);
+  });
+
+  test("a prepare or copy failure with no failure line enters the retry lane; a finalize one is left to ADR 0152", async () => {
+    const db = freshDb();
+    quarantined(
+      db,
+      "on000002",
+      "prepare",
+      "prepare failed with no CLI failure line captured (see run log)",
+    );
+    quarantined(
+      db,
+      "on000003",
+      "copy",
+      "copy failed with no CLI failure line captured (see run log)",
+    );
+    quarantined(db, "on000004", "copy", "quarantined: unambiguous_orphan");
+    quarantined(db, "on000005", "finalize", "quarantined: unambiguous_orphan");
+    const r = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(r.toRetry).toBe(3);
+    expect(
+      ["on000002", "on000003", "on000004", "on000005"].map((id) => row(db, id).status),
+    ).toEqual(["failed", "failed", "failed", "quarantined"]);
+  });
+
+  test("a copy OpenNeuro refused is listed with the upstream cause, in the upstream lane", async () => {
+    const db = freshDb();
+    quarantined(db, "on009133", "copy", REFUSED_COPY_LINE);
+    const r = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(r.upstreamRefused).toBe(1);
+    const after = row(db, "on009133");
+    expect(after.status).toBe("quarantined");
+    expect(
+      after.last_error?.startsWith(`${REFUSED_COPY_LINE}; ${OPENNEURO_UPSTREAM_MARKER} `),
+    ).toBe(true);
+    expect(
+      (
+        db.prepare(IMPORT_RETRY_CANDIDATES_QUERY).all("2026-12-03 12:00:00", 25) as {
+          dataset_id: string;
+        }[]
+      ).map((c) => c.dataset_id),
+    ).toEqual(["on009133"]);
+  });
+
+  test("not_found_dataset waits for discovery; then listed -> retried, absent -> noted", async () => {
+    const db = freshDb();
+    quarantined(db, "on000006", "prepare", "quarantined: not_found_dataset");
+    quarantined(db, "on000007", "prepare", "quarantined: not_found_dataset");
+    const none = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(none).toEqual({ toVerify: 0, toRetry: 0, notFoundUpstream: 0, upstreamRefused: 0 });
+    const r = await recoverQuarantinedImports(realD1(db), {
+      now: NOW,
+      discovered: new Set(["ds000006"]),
+    });
+    expect(r).toEqual({ toVerify: 0, toRetry: 1, notFoundUpstream: 1, upstreamRefused: 0 });
+    expect(row(db, "on000006").status).toBe("failed");
+    expect(row(db, "on000007")).toMatchObject({
+      status: "quarantined",
+      last_error: "quarantined: not_found_dataset (not found upstream on 2026-12-03)",
+    });
+  });
+
+  test("upstream, mirror-lag and specific quarantines stay; each decision is made once, at most `limit` a pass", async () => {
+    const db = freshDb();
+    quarantined(db, "on000008", "prepare", `${OPENNEURO_UPSTREAM_MARKER} not anonymously readable`);
+    quarantined(
+      db,
+      "on000009",
+      "prepare",
+      `${OPENNEURO_MIRROR_LAG_MARKER} ds000009: 1.0.0 not mirrored`,
+    );
+    quarantined(db, "on000010", "prepare", "[nemar-import-scrub] refused: unreadable header");
+    quarantined(db, "on000011", "prepare", "quarantined: has_doi");
+    for (const id of ["on000012", "on000013", "on000014"]) {
+      quarantined(db, id, "copy", "copy failed with no CLI failure line captured (see run log)");
+    }
+    const first = await recoverQuarantinedImports(realD1(db), {
+      now: NOW,
+      discovered: null,
+      limit: 2,
+    });
+    expect(first.toRetry).toBe(2);
+    const second = await recoverQuarantinedImports(realD1(db), {
+      now: NOW,
+      discovered: null,
+      limit: 2,
+    });
+    expect(second.toRetry).toBe(1);
+    // A recovered job that fails the same way again is not recovered a second time.
+    db.run("UPDATE import_jobs SET status = 'quarantined' WHERE dataset_id = 'on000012'");
+    const third = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(third).toEqual({ toVerify: 0, toRetry: 0, notFoundUpstream: 0, upstreamRefused: 0 });
+    expect(
+      ["on000008", "on000009", "on000010", "on000011", "on000012"].map((id) => row(db, id).status),
+    ).toEqual(["quarantined", "quarantined", "quarantined", "quarantined", "quarantined"]);
+    const decisions = db
+      .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?")
+      .get(QUARANTINE_RECOVERED_ACTION) as { n: number };
+    expect(decisions.n).toBe(3);
   });
 });
 

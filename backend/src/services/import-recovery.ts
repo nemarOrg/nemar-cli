@@ -201,6 +201,96 @@ export function classifyRecovery(
 }
 
 /**
+ * The bookkeeping text recovery writes for a quarantine whose job carried nothing more specific
+ * (`markImportStatus` below keeps a specific error instead, ADR 0051). The quarantine-recovery pass
+ * (ADR 0154) reads a quarantine's reason from it, so the two are declared here together.
+ */
+export function quarantineNote(reason: string): string {
+  return `quarantined: ${reason}`;
+}
+
+/** What the quarantine-recovery pass appends to a `not_found_dataset` row that discovery no
+ *  longer lists (ADR 0154): `" (not found upstream on YYYY-MM-DD)"`, the UTC date of the check. */
+export const NOT_FOUND_UPSTREAM_NOTE = "(not found upstream on";
+
+/**
+ * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0154): the signed
+ * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
+ * versioned whereis URL fails too (`curl -sf` exits 22 on an HTTP error). The text is what
+ * `batchServerSideCopy` (src/lib/s3-server-copy.ts) throws for such an object.
+ */
+export const UPSTREAM_OBJECT_REFUSAL =
+  "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22)";
+
+/**
+ * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0154): the
+ * message is a copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it
+ * carries {@link UPSTREAM_OBJECT_REFUSAL}, and at least one does. The reporter cuts the message at
+ * 600 characters, so a last object whose text is a prefix of the refusal counts as one; any other
+ * failure (another status, another fallback error, no S3 source) makes it false.
+ */
+export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
+  const msg = lastError ?? "";
+  if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
+  const opener = "server-side failed (";
+  let refused = 0;
+  for (let at = msg.indexOf(opener); at !== -1; at = msg.indexOf(opener, at + opener.length)) {
+    const rest = msg.slice(at);
+    if (rest.startsWith(UPSTREAM_OBJECT_REFUSAL)) {
+      refused++;
+      continue;
+    }
+    // A cut tail is a prefix of the refusal and reaches the end of the message.
+    if (!UPSTREAM_OBJECT_REFUSAL.startsWith(rest)) return false;
+  }
+  return refused > 0;
+}
+
+/**
+ * What the quarantine-recovery pass does with a quarantined job (ADR 0154), by its cause:
+ *   - `reached_complete`: back through the import verify path (status `incomplete`), never
+ *     straight to `complete`;
+ *   - `not_found_dataset`: re-checked once against discovery;
+ *   - `upstream_object_refused`: a copy OpenNeuro refused; listed with the upstream marker;
+ *   - `no_failure_line`: a prepare or copy failure with no diagnosis (the reporter's "no failure
+ *     line", or recovery's generic `unambiguous_orphan`); into the retry lane;
+ *   - `stays`: an upstream or mirror-lag quarantine, already in its own lane;
+ *   - `listed`: everything else, left for a person (a specific error, a finalize-stage job, which
+ *     ADR 0152's recovery owns, or a reason that protects real state).
+ * Pure; `stage` is the job's last observed stage.
+ */
+export type QuarantineCause =
+  | "reached_complete"
+  | "not_found_dataset"
+  | "upstream_object_refused"
+  | "no_failure_line"
+  | "stays"
+  | "listed";
+
+export function classifyQuarantineCause(job: {
+  stage: string | null;
+  lastError: string | null;
+}): QuarantineCause {
+  const msg = job.lastError ?? "";
+  if (msg.includes(OPENNEURO_UPSTREAM_MARKER) || msg.includes(OPENNEURO_MIRROR_LAG_MARKER)) {
+    return "stays";
+  }
+  if (msg.startsWith(quarantineNote("reached_complete"))) return "reached_complete";
+  if (msg.startsWith(quarantineNote("not_found_dataset"))) {
+    return msg.includes(NOT_FOUND_UPSTREAM_NOTE) ? "listed" : "not_found_dataset";
+  }
+  if (isUpstreamObjectRefusal(msg)) return "upstream_object_refused";
+  if (
+    job.stage !== "finalize" &&
+    (msg.includes("failed with no CLI failure line captured") ||
+      msg.startsWith(quarantineNote("unambiguous_orphan")))
+  ) {
+    return "no_failure_line";
+  }
+  return "listed";
+}
+
+/**
  * Quarantine reasons that send no admin mail. A mirror lag usually clears within minutes of a new
  * snapshot and is retried by the retry engine for its whole window; mailing every occurrence would
  * be mail about nothing. The one signal it gets is an issue when the engine parks it (lead ruling,
@@ -440,7 +530,7 @@ export async function runImportRecovery(
     }
   }
 
-  await markImportStatus(db, datasetId, "quarantined", `quarantined: ${decision.reason}`);
+  await markImportStatus(db, datasetId, "quarantined", quarantineNote(decision.reason));
   await writeAudit(db, "import_quarantined", datasetId, {
     decision,
     autoRollbackEnabled: isAutoRollbackEnabled(env),

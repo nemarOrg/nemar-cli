@@ -40,7 +40,12 @@ import {
 } from "./import-failure-issue.js";
 import type { DatasetVersionIntegrityResult } from "./import-integrity.js";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "./import-integrity.js";
-import { ATTEMPT_START_SET_SQL, OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
+import {
+  ATTEMPT_START_SET_SQL,
+  NOT_FOUND_UPSTREAM_NOTE,
+  OPENNEURO_UPSTREAM_MARKER,
+  classifyQuarantineCause,
+} from "./import-recovery.js";
 
 /** ~2 weeks: the window an incomplete/failed import is retried before an
  *  upstream-inaccessible row is parked on the blocklist. */
@@ -50,13 +55,12 @@ export const RETRY_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
  *  2-week window rather than falling silent. */
 const RETRY_BACKOFF_BASE_MS = 6 * 60 * 60 * 1000;
 const RETRY_BACKOFF_CAP_MS = 48 * 60 * 60 * 1000;
-/** Pace GitHub dispatches per tick. GitHub's secondary rate limit (403) fires
- *  on a burst of API calls in a short window regardless of the primary quota
- *  headroom; a large retry backlog dispatching all at once would trip it
- *  (and any red-CI fallout from that would show up as unrelated failures
- *  elsewhere), so this caps how many onboard-openneuro dispatches one sweep
- *  tick can fire, leaving the rest for the next tick. */
-export const MAX_RECOVERY_DISPATCHES_PER_TICK = 3;
+/** A rate safeguard on GitHub dispatches per sweep tick, not a pace (ADR 0154). GitHub's
+ *  secondary rate limit (403) fires on a burst of API calls in a short window regardless of the
+ *  primary quota headroom; a large retry backlog dispatching all at once would trip it, so this
+ *  bounds how many onboard-openneuro dispatches one daily sweep can fire, leaving the rest for the
+ *  next one. 25 is the candidate batch ({@link IMPORT_RETRY_BATCH}), so a full batch can go. */
+export const MAX_RECOVERY_DISPATCHES_PER_TICK = 25;
 /** Slow re-verify cadence for blocklisted rows -- cheap (S3 listing only, no
  *  GitHub dispatch), so this can be gentler than the active retry backoff. */
 export const BLOCKLIST_RECHECK_MS = 3 * 24 * 60 * 60 * 1000;
@@ -237,6 +241,64 @@ export function decideMaintainerNotification(args: {
 // a real in-memory SQLite db (mirrors ARCHIVE_RETRY_SWEEP_QUERY).
 // ---------------------------------------------------------------------------
 
+/** The audit action of an auto-import dispatch: the slot reservation, and the lease it carries. */
+export const AUTO_IMPORT_DISPATCH_ACTION = "auto_import_dispatch";
+
+/** The audit action of a dispatch GitHub answered with a refusal (an HTTP error status): it sent
+ *  no run, so it ends the lease the reservation took. */
+export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused";
+
+/** How long an auto-import dispatch leases its dataset (ADR 0154): the longest a run is expected
+ *  to wait in GitHub's queue before its first callback. */
+export const DISPATCH_LEASE_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * The source ids under a dispatch lease at `now` (ADR 0154), as a subquery. `now` is an SQL
+ * expression (a parameter, never input), compared with the `dispatched_until` the dispatch wrote
+ * into its slot-reservation row (`audit_log`, keyed by source id).
+ *
+ * A lease ends early when a callback of the dispatched run arrives: every import-state callback
+ * the workflow posts carries its run's URL, and the dispatch cleared `workflow_run_url` when it
+ * stamped the attempt, so a job written at or after the dispatch with a run URL has heard from a
+ * run. It also ends when GitHub refused the dispatch with an HTTP status (a later
+ * {@link AUTO_IMPORT_DISPATCH_REFUSED_ACTION} row): no run was queued. A dispatch that failed
+ * without an answer (a network error) keeps its lease, since GitHub may have queued the run. A
+ * dispatch whose job write failed leaves the job older than the reservation, so its lease holds.
+ * `json_valid` first: one malformed `details` must not fail the query for every row.
+ */
+export function leasedSourceIdsSql(now: string): string {
+  return `SELECT a.resource_id FROM audit_log a
+           WHERE a.action = '${AUTO_IMPORT_DISPATCH_ACTION}'
+             AND (CASE WHEN json_valid(a.details)
+                       THEN json_extract(a.details, '$.dispatched_until') END) > ${now}
+             AND NOT EXISTS (SELECT 1 FROM import_jobs lj
+                              WHERE lj.source_id = a.resource_id
+                                AND lj.workflow_run_url IS NOT NULL
+                                AND lj.updated_at >= a.timestamp)
+             AND NOT EXISTS (SELECT 1 FROM audit_log r
+                              WHERE r.action = '${AUTO_IMPORT_DISPATCH_REFUSED_ACTION}'
+                                AND r.resource_id = a.resource_id
+                                AND r.id > a.id)`;
+}
+
+/** The source ids under a dispatch lease at `?1` (now, SQLite text). ADR 0154. */
+export const LEASED_SOURCE_IDS_QUERY = leasedSourceIdsSql("?1");
+
+/**
+ * The retry lane (see {@link IMPORT_RETRY_CANDIDATES_QUERY}), at `now` (an SQL expression). A
+ * leased dataset is left out: its run is still queued, and re-sending it is what the lease exists
+ * to prevent (ADR 0154).
+ */
+function retryLaneWhere(now: string): string {
+  return `blocklisted = 0
+     AND status IN ('incomplete', 'failed', 'quarantined')
+     AND (next_retry_at IS NULL OR next_retry_at <= ${now})
+     AND (status != 'quarantined'
+          OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
+          OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
+     AND source_id NOT IN (${leasedSourceIdsSql(now)})`;
+}
+
 /**
  * Retry candidates: `incomplete` / `failed` rows always qualify; `quarantined`
  * rows qualify ONLY when last_error carries the upstream-inaccessible marker
@@ -257,14 +319,31 @@ export function decideMaintainerNotification(args: {
 export const IMPORT_RETRY_CANDIDATES_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
     FROM import_jobs
-   WHERE blocklisted = 0
-     AND status IN ('incomplete', 'failed', 'quarantined')
-     AND (next_retry_at IS NULL OR next_retry_at <= ?)
-     AND (status != 'quarantined'
-          OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
-          OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
+   WHERE ${retryLaneWhere("?1")}
    ORDER BY updated_at ASC
-   LIMIT ?`;
+   LIMIT ?2`;
+
+/** How long a failed import waits before its first retry, which the 30-minute tick dispatches
+ *  (ADR 0154): with the tick's cadence, 30 to 60 minutes after the failure. */
+export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
+
+/**
+ * The fast first retry (ADR 0154): retry-lane jobs the engine has never retried
+ * (`recovery_attempts = 0`) whose failure landed at least {@link FAST_FIRST_RETRY_DELAY_MS} ago
+ * (`?3`, as SQLite text; `completed_at` is the failure's own time, which the quarantine-recovery
+ * pass leaves alone). `incomplete` is left to the daily engine, which reads the bucket before it
+ * re-sends anything: those jobs reached `complete` once. Later retries keep the daily engine.
+ * Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
+ */
+export const FAST_FIRST_RETRY_QUERY = `
+  SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
+    FROM import_jobs
+   WHERE ${retryLaneWhere("?1")}
+     AND status != 'incomplete'
+     AND recovery_attempts = 0
+     AND COALESCE(completed_at, updated_at) <= ?3
+   ORDER BY COALESCE(completed_at, updated_at) ASC
+   LIMIT ?2`;
 
 /** Slow re-verify cadence for already-blocklisted rows. */
 export const BLOCKLIST_RECHECK_QUERY = `
@@ -349,8 +428,9 @@ export async function runRetryTick(
   inputs: RetryCandidateInput[],
   now: number,
   deps: RetryPlanDeps = {},
+  maxDispatches: number = MAX_RECOVERY_DISPATCHES_PER_TICK,
 ): Promise<Awaited<ReturnType<typeof applyRetryPlan>>> {
-  const plan = planRetryTick(inputs, { now, maxDispatches: MAX_RECOVERY_DISPATCHES_PER_TICK });
+  const plan = planRetryTick(inputs, { now, maxDispatches });
   return applyRetryPlan(env, plan, now, deps);
 }
 
@@ -487,6 +567,9 @@ export async function reclassifyCompleteRows(
   return { checked: rows.length, reclassified };
 }
 
+/** What {@link recoverRow} appends to a job's `last_error` (ADR 0154). */
+export const RECOVERED_NOTE = "recovered";
+
 /**
  * Un-park a row back to healthy: clears blocklist/incomplete state, marks
  * `complete`, audits `import_recovered`. UNCONDITIONAL -- it does not check
@@ -495,21 +578,31 @@ export async function reclassifyCompleteRows(
  * engine blocklists WITHOUT changing status; see decideRetryAction). Shared
  * by the main sweep's verify-first step, the blocklist slow re-check, and
  * the POST /admin/imports/:id/verify route's verified-complete branch.
+ *
+ * The bucket holds the whole version, so the stage that completed is the last one: `stage`
+ * becomes `finalize` rather than keeping the stage an old failure stopped at. The old error is
+ * kept, as ADR 0051 asks, with {@link RECOVERED_NOTE} appended once, so it no longer reads as the
+ * job's current state (ADR 0154).
  */
 export async function recoverRow(db: D1Database, datasetId: string): Promise<void> {
   const upd = await db
     .prepare(
       `UPDATE import_jobs
           SET status = 'complete',
+              stage = 'finalize',
+              last_error = CASE
+                WHEN last_error IS NULL OR TRIM(last_error) = '' THEN last_error
+                WHEN last_error LIKE '%; ' || ?2 THEN last_error
+                ELSE last_error || '; ' || ?2 END,
               blocklisted = 0,
               blocklist_reason = NULL,
               first_incomplete_at = NULL,
               next_retry_at = NULL,
               integrity_checked_at = datetime('now'),
               updated_at = datetime('now')
-        WHERE dataset_id = ?`,
+        WHERE dataset_id = ?1`,
     )
-    .bind(datasetId)
+    .bind(datasetId, RECOVERED_NOTE)
     .run();
   if ((upd.meta.changes ?? 0) === 0) {
     console.error(`[import-retry] recoverRow UPDATE matched 0 rows for ${datasetId}`);
@@ -526,6 +619,10 @@ export interface RetryPlanDeps {
   token?: (env: Bindings) => Promise<string>;
   dispatch?: (sourceId: string, pat: string) => Promise<void>;
   issueDeps?: ImportFailureIssueDeps;
+  /** Stop at the first dispatch that fails and return its error, instead of logging it and going
+   *  on: the 30-minute tick's rule, which backs off on a rate signal (ADR 0154). The daily sweep
+   *  leaves it unset. */
+  stopOnDispatchFailure?: boolean;
 }
 
 /**
@@ -545,6 +642,8 @@ export async function applyRetryPlan(
   blocklisted: number;
   dispatched: number;
   newlyBlocklisted: Array<{ datasetId: string; sourceId: string | null }>;
+  /** The error of the dispatch that stopped the plan, with `stopOnDispatchFailure` only. */
+  dispatchError?: unknown;
 }> {
   const token = deps.token ?? getDatasetsToken;
   const dispatch =
@@ -554,6 +653,7 @@ export async function applyRetryPlan(
   let recovered = 0;
   let blocklisted = 0;
   let dispatched = 0;
+  let dispatchError: unknown;
 
   let pat: string | null = null;
   for (const item of plan) {
@@ -627,6 +727,10 @@ export async function applyRetryPlan(
         `[import-retry] dispatch failed for ${item.datasetId}:`,
         err instanceof Error ? err.message : String(err),
       );
+      if (deps.stopOnDispatchFailure) {
+        dispatchError = err;
+        break;
+      }
     }
   }
 
@@ -658,7 +762,199 @@ export async function applyRetryPlan(
     }
   }
 
-  return { recovered, blocklisted, dispatched, newlyBlocklisted };
+  return dispatchError === undefined
+    ? { recovered, blocklisted, dispatched, newlyBlocklisted }
+    : { recovered, blocklisted, dispatched, newlyBlocklisted, dispatchError };
+}
+
+/**
+ * The first retry of a failed import is not read from the bucket first (ADR 0154): it comes 30 to
+ * 60 minutes after a failure that copied, at most, part of the data, so it is dispatched, and the
+ * daily engine reads the bucket before every later retry. This is that decision's input, not a
+ * measurement; nothing stamps it.
+ */
+const FIRST_RETRY_NOT_READ = { complete: false } as const;
+
+/**
+ * The fast first retry (ADR 0154), run by the 30-minute auto-import tick: up to `budget` retry-lane
+ * jobs from {@link FAST_FIRST_RETRY_QUERY}, decided and dispatched as the daily engine does
+ * ({@link runRetryTick}: one id per dispatch, `recovery_attempts` and `next_retry_at` advanced, the
+ * attempt stamped), but stopping at the first dispatch that fails, whose error is returned for the
+ * tick's back-off.
+ */
+export async function runFastFirstRetries(
+  env: Bindings,
+  opts: { now: number; budget: number },
+  deps: RetryPlanDeps = {},
+): Promise<Awaited<ReturnType<typeof applyRetryPlan>>> {
+  const none = { recovered: 0, blocklisted: 0, dispatched: 0, newlyBlocklisted: [] };
+  if (opts.budget <= 0) return none;
+  const res = await env.DB.prepare(FAST_FIRST_RETRY_QUERY)
+    .bind(nowSqlite(opts.now), opts.budget, nowSqlite(opts.now - FAST_FIRST_RETRY_DELAY_MS))
+    .all<CandidateRow>();
+  const rows = res.results ?? [];
+  if (rows.length === 0) return none;
+  const inputs = rows.map((row) => retryCandidateInput(row, FIRST_RETRY_NOT_READ, opts.now));
+  return runRetryTick(env, inputs, opts.now, { ...deps, stopOnDispatchFailure: true }, opts.budget);
+}
+
+/** The audit action that records a quarantine-recovery decision, and makes it once per job. */
+export const QUARANTINE_RECOVERED_ACTION = "import_quarantine_recovered";
+
+/** At most this many quarantined jobs are changed per pass. */
+export const QUARANTINE_RECOVERY_BATCH = 25;
+
+/**
+ * Quarantined jobs the recovery pass has not acted on yet (ADR 0154). A blocklisted job is the
+ * engine's; a job with a recorded decision is never decided again, so a recovered job that fails
+ * the same way is listed for a person rather than retried in a loop. The read is bounded; the
+ * cause is classified in TypeScript ({@link classifyQuarantineCause}).
+ */
+export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
+  SELECT dataset_id, source_id, stage, last_error
+    FROM import_jobs j
+   WHERE status = 'quarantined'
+     AND blocklisted = 0
+     AND NOT EXISTS (SELECT 1 FROM audit_log a
+                      WHERE a.action = '${QUARANTINE_RECOVERED_ACTION}'
+                        AND a.resource_id = j.dataset_id)
+   ORDER BY updated_at ASC
+   LIMIT 500`;
+
+/**
+ * What a copy OpenNeuro refused gets appended (ADR 0154). It carries the upstream marker, so the job
+ * is listed as `upstream_inaccessible` and kept in that marker's lane: retried within the window,
+ * then parked with the maintainer report.
+ */
+export const UPSTREAM_OBJECT_REFUSAL_NOTE = `${OPENNEURO_UPSTREAM_MARKER} OpenNeuro refuses these objects to a signed read of the current key and to an anonymous read of the versioned URL; a retry succeeds only once OpenNeuro serves them`;
+
+/** Counts of the quarantine-recovery pass, by what it did. */
+export interface QuarantineRecoveryResult {
+  /** `reached_complete` sent back through the verify path (`incomplete`). */
+  toVerify: number;
+  /** Put in the retry lane (`failed`): a `not_found_dataset` discovery lists again, or a job with
+   *  no diagnosis. */
+  toRetry: number;
+  /** `not_found_dataset` that discovery does not list: the note appended. */
+  notFoundUpstream: number;
+  /** A copy OpenNeuro refused: the upstream note appended. */
+  upstreamRefused: number;
+}
+
+/**
+ * The quarantine-recovery pass (ADR 0154): every quarantined job is retried, reclassified as
+ * reached, or listed with an upstream cause, by {@link classifyQuarantineCause}:
+ *   - `reached_complete` -> `incomplete` with `integrity_checked_at` cleared and `next_retry_at`
+ *     now, so the daily engine reads the bucket (the import verify path) and recovers it or
+ *     re-sends it; never straight to `complete`;
+ *   - `not_found_dataset` -> once, against this tick's discovery (`discovered`, the in-scope source
+ *     ids; null skips the cause): listed now -> `failed`, into the retry lane; not listed -> the
+ *     text " (not found upstream on YYYY-MM-DD)" (UTC) APPENDED to `last_error` (ADR 0051);
+ *   - `upstream_object_refused` -> {@link UPSTREAM_OBJECT_REFUSAL_NOTE} appended;
+ *   - `no_failure_line` -> `failed`, into the retry lane;
+ *   - `stays`, `listed` -> nothing.
+ * At most `limit` jobs are changed; each change is audited as {@link QUARANTINE_RECOVERED_ACTION},
+ * which also makes it once. Every write is guarded by `status = 'quarantined'`, so a job a callback
+ * moved meanwhile is left alone. A failed write is logged and the pass goes on.
+ */
+export async function recoverQuarantinedImports(
+  db: D1Database,
+  opts: { now: number; discovered: ReadonlySet<string> | null; limit?: number },
+): Promise<QuarantineRecoveryResult> {
+  const result: QuarantineRecoveryResult = {
+    toVerify: 0,
+    toRetry: 0,
+    notFoundUpstream: 0,
+    upstreamRefused: 0,
+  };
+  const limit = opts.limit ?? QUARANTINE_RECOVERY_BATCH;
+  const rows =
+    (
+      await db.prepare(QUARANTINE_RECOVERY_CANDIDATES_QUERY).all<{
+        dataset_id: string;
+        source_id: string | null;
+        stage: string | null;
+        last_error: string | null;
+      }>()
+    ).results ?? [];
+  const nowSql = nowSqlite(opts.now);
+  let changed = 0;
+  for (const row of rows) {
+    if (changed >= limit) break;
+    const cause = classifyQuarantineCause({ stage: row.stage, lastError: row.last_error });
+    let action: keyof QuarantineRecoveryResult | null = null;
+    let stmt: D1PreparedStatement | null = null;
+    if (cause === "reached_complete") {
+      action = "toVerify";
+      stmt = db
+        .prepare(
+          `UPDATE import_jobs
+              SET status = 'incomplete', integrity_checked_at = NULL,
+                  first_incomplete_at = COALESCE(first_incomplete_at, ?2),
+                  next_retry_at = ?2, updated_at = ?2
+            WHERE dataset_id = ?1 AND status = 'quarantined'`,
+        )
+        .bind(row.dataset_id, nowSql);
+    } else if (cause === "no_failure_line" || cause === "not_found_dataset") {
+      if (cause === "not_found_dataset") {
+        if (opts.discovered === null) continue;
+        if (!row.source_id || !opts.discovered.has(row.source_id)) {
+          action = "notFoundUpstream";
+          stmt = appendNote(
+            db,
+            row.dataset_id,
+            " ",
+            `${NOT_FOUND_UPSTREAM_NOTE} ${new Date(opts.now).toISOString().slice(0, 10)})`,
+          );
+        }
+      }
+      if (stmt === null) {
+        action = "toRetry";
+        stmt = db
+          .prepare(
+            `UPDATE import_jobs
+                SET status = 'failed', next_retry_at = NULL, updated_at = ?2
+              WHERE dataset_id = ?1 AND status = 'quarantined'`,
+          )
+          .bind(row.dataset_id, nowSql);
+      }
+    } else if (cause === "upstream_object_refused") {
+      action = "upstreamRefused";
+      stmt = appendNote(db, row.dataset_id, "; ", UPSTREAM_OBJECT_REFUSAL_NOTE);
+    }
+    if (action === null || stmt === null) continue;
+    try {
+      const upd = await stmt.run();
+      if ((upd.meta.changes ?? 0) === 0) continue;
+      await writeAudit(db, QUARANTINE_RECOVERED_ACTION, row.dataset_id, { cause, action });
+      result[action]++;
+      changed++;
+    } catch (err) {
+      console.error(
+        `[import-retry] quarantine recovery (${cause}) failed for ${row.dataset_id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  return result;
+}
+
+/** Append `note` to a quarantined job's `last_error` after `separator` (ADR 0051: never replace). */
+function appendNote(
+  db: D1Database,
+  datasetId: string,
+  separator: string,
+  note: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE import_jobs
+          SET last_error = CASE WHEN last_error IS NULL OR TRIM(last_error) = '' THEN ?3
+                                ELSE last_error || ?2 || ?3 END,
+              updated_at = datetime('now')
+        WHERE dataset_id = ?1 AND status = 'quarantined'`,
+    )
+    .bind(datasetId, separator, note);
 }
 
 /**
