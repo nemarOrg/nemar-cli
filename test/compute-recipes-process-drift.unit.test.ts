@@ -21,8 +21,8 @@
  *
  * A recipe's quality plugins (ADR 0134 decisions 6 and 7) are steps of the map too, all at `quality` (ADR 0137
  * removed the `figures` checkpoint), declared in nemar-process as `PLUGINS = (("name", "version"), ...)` beside
- * `STEP_ORDER`, which does not list them. Until a `steps.py` declares `PLUGINS` (nemar-process `dev` and its epic branch before phase 5
- * P4), its `CHECKPOINTS` may hold all of the registry's plugin steps (nemar-process #78 lists `quality`) or
+ * `STEP_ORDER`, which does not list them. Until a `steps.py` declares `PLUGINS` (nemar-process
+ * commits from before it added them), its `CHECKPOINTS` may hold all of the registry's plugin steps (nemar-process #78 lists `quality`) or
  * none, the comparison then leaving them out, and a checkpoint left empty by that; once it declares them, its
  * plugin names, in order, must be the map's plugin steps and its `CHECKPOINTS` the whole map.
  *
