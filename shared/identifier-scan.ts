@@ -31,6 +31,8 @@
  * links the recording to a person.
  */
 
+import { REDACTION_MARKERS } from "./readers/person-fields";
+
 export type Severity = "identifier" | "review";
 
 export type FindingKind =
@@ -139,8 +141,12 @@ export interface Finding {
 /** Size of the fixed EDF/BDF header, which holds the identification fields this module reads. */
 export const EDF_HEADER_BYTES = 256;
 
-/** Tokens that mean "nothing was entered". Compared case-insensitively. */
+/**
+ * Tokens that mean "nothing was entered", or that a value was taken out (the shared
+ * {@link REDACTION_MARKERS}). Compared case-insensitively.
+ */
 const PLACEHOLDER_WORDS = new Set([
+  ...REDACTION_MARKERS,
   "x",
   "x_x",
   "xx",
