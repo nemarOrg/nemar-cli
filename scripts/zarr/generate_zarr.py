@@ -7439,6 +7439,20 @@ def local_recording_files(primary_path: str, head_files: set[str]) -> list[str]:
     return list(dict.fromkeys(wanted))
 
 
+def refuse_if_unfetched(repo_dir: str, path: str) -> None:
+    """Raise `AnnexObjectMissing` when the tracked `path` is an annex pointer
+    without content in the working tree (`unfetched_annex_key`). The one place the
+    local-mode refusal is worded, so the recording's own files, a declared `.fdt`,
+    the MaxShield calibration pair and a header's named companions say the same."""
+    key = unfetched_annex_key(os.path.join(repo_dir, path))
+    if key:
+        raise AnnexObjectMissing(
+            key,
+            f"{path} is a git-annex pointer whose content is not in the working "
+            "tree (run `git annex get`)",
+        )
+
+
 def refuse_unfetched_annex(repo_dir: str, primary_path: str, head_files: set[str]) -> None:
     """Raise `AnnexObjectMissing` when any file this recording needs is an annex
     pointer without content in the working tree (#1812).
@@ -7451,13 +7465,7 @@ def refuse_unfetched_annex(repo_dir: str, primary_path: str, head_files: set[str
     which a reader would only trip over later or not at all. The first absent
     file in `local_recording_files` order is the one named, by its BIDS path."""
     for path in local_recording_files(primary_path, head_files):
-        key = unfetched_annex_key(os.path.join(repo_dir, path))
-        if key:
-            raise AnnexObjectMissing(
-                key,
-                f"{path} is a git-annex pointer whose content is not in the working "
-                "tree (run `git annex get`)",
-            )
+        refuse_if_unfetched(repo_dir, path)
 
 
 def materialize_local(
@@ -7781,6 +7789,10 @@ def stage_declared_fdt(
     key: str | None
     if local:
         src = os.path.join(repo, fdt)
+        # Before the existence test: an unlocked pointer file exists, and a dangling
+        # locked link does not, and both are an unfetched object (#1812), which is
+        # a storage-state code and not a refused declaration.
+        refuse_if_unfetched(repo, fdt)
         if not os.path.exists(src):
             raise FdtDeclarationRefused(f"declared .fdt {fdt!r} has no local content (run `git annex get`)")
         # The working tree, not HEAD: local mode converts what is checked out
@@ -7851,6 +7863,12 @@ def _vhdr_data_file(path: str) -> str | None:
     decides, not this rule). Decoded as UTF-8, else Latin-1, which is what an
     ANSI header written by a Windows tool is; the key is read without regard to
     case, as `NumberOfChannels` is (`_vhdr_common_infos`)."""
+    return _vhdr_file_ref(path, "DataFile")
+
+
+def _vhdr_file_ref(path: str, key: str) -> str | None:
+    """The file name a BrainVision header gives for `key` (`DataFile` or
+    `MarkerFile`) in `[Common Infos]`; see `_vhdr_data_file`."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
@@ -7862,7 +7880,7 @@ def _vhdr_data_file(path: str) -> str | None:
         text = raw.decode("latin-1")
     section = _vhdr_common_infos(text)
     m = section and re.search(
-        r"^[ \t]*DataFile[ \t]*=[ \t]*(.*?)[ \t]*\r?$", section, re.MULTILINE | re.IGNORECASE
+        rf"^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*\r?$", section, re.MULTILINE | re.IGNORECASE
     )
     return (m.group(1) or None) if m else None
 
@@ -7954,6 +7972,47 @@ def _eeglab_fdt_reference(path: str) -> str | None:
 
 
 def require_companions(
+    primary: str, primary_local: str, head_files: set[str], head: str, fdt_declared: bool,
+    local_repo: str | None = None,
+) -> None:
+    """Refuse a recording whose header names a data file the tree lacks
+    (`_require_tracked_companions`), and, in local mode (`local_repo` is the
+    working tree), one whose named companion is tracked but unfetched
+    (`_refuse_unfetched_companions`)."""
+    _require_tracked_companions(primary, primary_local, head_files, head, fdt_declared)
+    if local_repo is not None:
+        _refuse_unfetched_companions(
+            local_repo, primary, primary_local, head_files, fdt_declared
+        )
+
+
+def _refuse_unfetched_companions(
+    repo_dir: str, primary: str, primary_local: str, head_files: set[str], fdt_declared: bool
+) -> None:
+    """Local mode: `AnnexObjectMissing` for a file the header names that is
+    tracked and an unfetched annex pointer (#1812). `refuse_unfetched_annex` has
+    already covered the same-stem files; these are the ones a header can name
+    under another name: a BrainVision `DataFile=` or `MarkerFile=` (the reader
+    opens both), and the `.fdt` an EEGLAB `.set` embeds, unless a reviewed
+    declaration supplies the `.fdt` (`stage_declared_fdt` checks that one)."""
+    directory = os.path.dirname(primary)
+    ext = lower_ext(primary)
+    if ext == ".vhdr":
+        for key in ("DataFile", "MarkerFile"):
+            name = _vhdr_file_ref(primary_local, key)
+            if name:
+                named = os.path.normpath(os.path.join(directory, name))
+                if named in head_files:
+                    refuse_if_unfetched(repo_dir, named)
+    elif ext == ".set" and not fdt_declared and _eeglab_names_an_fdt(primary_local):
+        embedded = _eeglab_fdt_reference(primary_local)
+        if embedded:
+            beside = os.path.join(directory, os.path.basename(embedded))
+            if beside in head_files:
+                refuse_if_unfetched(repo_dir, beside)
+
+
+def _require_tracked_companions(
     primary: str, primary_local: str, head_files: set[str], head: str, fdt_declared: bool
 ) -> None:
     """Refuse, as `CompanionMissing`, a recording whose header says its samples
@@ -9274,7 +9333,8 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
         # reviewed declaration has already been verified, before the MaxShield
         # probe, which reads the file.
         require_companions(
-            primary, primary_local, c["head_files"], c["head"], fdt_decl is not None
+            primary, primary_local, c["head_files"], c["head"], fdt_decl is not None,
+            local_repo=c["repo"] if c["local"] else None,
         )
         # ADR 0028. Substituted HERE rather than inside convert_recording, which
         # derives modality, size and the streaming decision from the path it is given
@@ -9302,6 +9362,11 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
                 # `os.path.exists` is False for a dangling symlink -- so this catches
                 # the realistic case rather than letting apply_sss fail uncoded and
                 # retry the filter on every future run.
+                # An unfetched pointer is `annex_object_missing`, as for the
+                # recording's own files (#1812); a file absent for any other
+                # reason is still the uncalibrated refusal below.
+                refuse_if_unfetched(c["repo"], cal_rel)
+                refuse_if_unfetched(c["repo"], ctc_rel)
                 missing = [r for r, p in ((cal_rel, cal_local), (ctc_rel, ctc_local))
                            if not os.path.exists(p)]
                 if missing:

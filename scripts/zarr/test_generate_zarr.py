@@ -5288,6 +5288,31 @@ class TestMaxShieldWiringInConvertOne(unittest.TestCase):
         self.assertEqual(res["code"], self.gz.MaxShieldUncalibrated.code)
         self.assertIn("git annex get", res["error"])
 
+    def test_an_unfetched_calibration_pair_is_annex_object_missing(self):
+        # A pointer whose content was never fetched is not "uncalibrated": it is
+        # the storage-state code every other unfetched file gets in local mode
+        # (#1812). Both shapes, in either file of the pair.
+        key = "SHA256E-s9--" + "cd" * 32
+        for name, rel in (("calibration", self.CAL), ("cross-talk", self.CTC)):
+            other = self.CTC if rel == self.CAL else self.CAL
+            for shape in ("locked", "unlocked"):
+                with self.subTest(name, shape=shape):
+                    for stale in (self.CAL, self.CTC):
+                        with contextlib.suppress(OSError):
+                            os.remove(os.path.join(self.repo, stale))
+                    self._write(other)
+                    target = os.path.join(self.repo, rel)
+                    if shape == "locked":
+                        os.symlink(f"../../.git/annex/objects/Xx/Yy/{key}/{key}", target)
+                        self.assertFalse(os.path.exists(target))
+                    else:
+                        with open(target, "w") as fh:
+                            fh.write(f"/annex/objects/{key}\n")
+                    res = self._run([self.REC, self.CAL, self.CTC])
+                    self.assertEqual(res["code"], self.gz.AnnexObjectMissing.code, res["error"])
+                    self.assertEqual(res["annex_key"], key)
+                    self.assertIn(rel, res["detail"])
+
     def test_a_resolvable_pair_gets_past_the_gate(self):
         # The other direction: with both inputs really present, the decline must
         # NOT fire -- otherwise the 365 recoverable recordings ADR 0028 counted
@@ -14519,6 +14544,33 @@ class TestDeclaredFdtConvertOne(unittest.TestCase):
         head = self.commit()
         self.assert_converted(self.convert({self.SET: self.decl()}, local=False, head=head))
 
+    def unfetch_fdt(self, shape: str) -> str:
+        """Replace the declared `.fdt` with an unfetched annex pointer, locked
+        (a dangling link) or unlocked (a pointer file); the key it names."""
+        path = os.path.join(self.repo, self.FDT)
+        os.remove(path)
+        if shape == "locked":
+            os.symlink(
+                f"../../../.git/annex/objects/Xx/Yy/{self.key}/{self.key}", path
+            )
+            self.assertFalse(os.path.exists(path), "the control: the link dangles")
+        else:
+            with open(path, "w") as fh:
+                fh.write(f"/annex/objects/{self.key}\n")
+        return self.key
+
+    def test_an_unfetched_declared_fdt_is_annex_object_missing_in_local_mode(self):
+        # Not `fdt_declaration_refused`: nothing is wrong with the declaration, the
+        # content is merely not in the working tree (#1812), as in remote mode.
+        for shape in ("locked", "unlocked"):
+            with self.subTest(shape):
+                key = self.unfetch_fdt(shape)
+                result = self.convert({self.SET: self.decl()})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], "annex_object_missing", result.get("error"))
+                self.assertEqual(result["annex_key"], key)
+                self.assertIn(self.FDT, result["detail"])
+
     def test_a_size_mismatch_is_refused_before_conversion(self):
         # The declaration agrees with itself and with the header; the FILE is short.
         with open(os.path.join(self.repo, self.FDT), "r+b") as fh:
@@ -16179,6 +16231,94 @@ class TestRequireCompanionsSet(unittest.TestCase):
         )
 
 
+class TestRequireCompanionsUnfetched(unittest.TestCase):
+    """`require_companions` in local mode (`local_repo`): a file the header names
+    under another name than the recording's own stem is tracked but an unfetched
+    annex pointer, so it is `annex_object_missing` and not a reader's error
+    (#1812). The same-stem files are `refuse_unfetched_annex`'s."""
+
+    VHDR = "sub-01/eeg/sub-01_task-rest_eeg.vhdr"
+    SET = "sub-01/eeg/sub-01_task-x_eeg.set"
+    KEY = "SHA256E-s9--" + "ef" * 32
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = self._tmp.name
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+
+    def put(self, rel: str, shape: str) -> None:
+        """`rel` as content, a dangling locked link, or an unlocked pointer."""
+        path = os.path.join(self.repo, rel)
+        if shape == "content":
+            with open(path, "wb") as fh:
+                fh.write(b"\0" * 4096)
+        elif shape == "locked":
+            os.symlink(f"../../.git/annex/objects/Xx/Yy/{self.KEY}/{self.KEY}", path)
+        else:
+            with open(path, "w") as fh:
+                fh.write(f"/annex/objects/{self.KEY}\n")
+
+    def vhdr(self, data: str, marker: str) -> None:
+        with open(os.path.join(self.repo, self.VHDR), "w", encoding="utf-8") as fh:
+            fh.write(
+                "Brain Vision Data Exchange Header File Version 1.0\n"
+                f"[Common Infos]\nDataFile={data}\nMarkerFile={marker}\n"
+            )
+
+    def check(self, primary: str, tracked, *, declared: bool = False) -> None:
+        generate_zarr.require_companions(
+            primary, os.path.join(self.repo, primary), {primary, *tracked}, "0" * 40,
+            declared, local_repo=self.repo,
+        )
+
+    def test_a_named_brainvision_data_or_marker_file_that_is_unfetched_is_refused(self):
+        data, marker = "sub-01/eeg/orig_name.eeg", "sub-01/eeg/orig_name.vmrk"
+        self.vhdr("orig_name.eeg", "orig_name.vmrk")
+        for which in (data, marker):
+            for shape in ("locked", "unlocked"):
+                with self.subTest(which, shape=shape):
+                    self.put(data, "content")
+                    self.put(marker, "content")
+                    os.remove(os.path.join(self.repo, which))
+                    self.put(which, shape)
+                    with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+                        self.check(self.VHDR, {data, marker})
+                    self.assertEqual(cm.exception.key, self.KEY)
+                    self.assertIn(which, str(cm.exception))
+                    os.remove(os.path.join(self.repo, which))
+
+    def test_brainvision_files_with_content_or_outside_the_tree_are_not_refused(self):
+        data, marker = "sub-01/eeg/orig_name.eeg", "sub-01/eeg/orig_name.vmrk"
+        self.vhdr("orig_name.eeg", "orig_name.vmrk")
+        self.put(data, "content")
+        self.put(marker, "content")
+        self.check(self.VHDR, {data, marker})
+        # A stale marker name the tree does not track is biosigIO's recovery to
+        # make, not this rule's: only tracked files are judged.
+        os.remove(os.path.join(self.repo, marker))
+        self.check(self.VHDR, {data})
+
+    def test_an_unfetched_embedded_eeglab_fdt_is_refused(self):
+        fdt = "sub-01/eeg/orig_name.fdt"
+        write_eeglab_set(
+            os.path.join(self.repo, self.SET), os.path.join(self.repo, fdt),
+            embedded="orig_name.fdt",
+        )
+        self.check(self.SET, {fdt})  # the control: the content is there
+        for shape in ("locked", "unlocked"):
+            with self.subTest(shape):
+                os.remove(os.path.join(self.repo, fdt))
+                self.put(fdt, shape)
+                with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+                    self.check(self.SET, {fdt})
+                self.assertEqual(cm.exception.key, self.KEY)
+                self.assertIn(fdt, str(cm.exception))
+                # A reviewed declaration supplies the `.fdt`: the embedded name is
+                # not the file read, and `stage_declared_fdt` judges the declared one.
+                self.check(self.SET, {fdt}, declared=True)
+
+
 class TestGitTreeNamesAreNotQuoted(unittest.TestCase):
     """Everything the converter judges by a recording's name (discovery, the
     incremental worklist, `require_companions`) is read from `git ls-tree` and
@@ -17753,6 +17893,80 @@ class TestAbsentAnnexObjectThroughConvertOne(ConvertOneLocalCase):
         )
 
 
+@unittest.skipUnless(shutil.which("git-annex"), "git-annex is not installed")
+class TestRealGitAnnexLayout(unittest.TestCase):
+    """The check against what git-annex itself writes (#1812): a file added with
+    `git annex add` and dropped, locked (a symlink) and unlocked (a pointer
+    file), in a nested directory. A hand-built fixture only pins the layout its
+    author remembered. The throwaway repository lives in a fresh temporary
+    directory; nothing here changes a mode, so nothing can reach through a link
+    into the installed git-annex."""
+
+    REL = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = os.path.join(self._tmp.name, "repo")
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.org")
+        self.git("config", "user.name", "t")
+        self.git("annex", "init", "-q", "fixture")
+
+    def git(self, *args: str, config: tuple[str, ...] = ()) -> str:
+        flags = [x for pair in (("-c", c) for c in config) for x in pair]
+        return subprocess.run(
+            ["git", *flags, *args], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def annexed_then_dropped(self, *, unlocked: bool) -> str:
+        with open(os.path.join(self.repo, self.REL), "wb") as fh:
+            fh.write(os.urandom(3000))
+        self.git("annex", "add", "-q", self.REL, config=("annex.addunlocked=true",) if unlocked else ())
+        self.git("commit", "-q", "-m", "add")
+        key = self.git("annex", "lookupkey", self.REL)
+        self.git("annex", "drop", "-q", "--force", self.REL)
+        return key
+
+    def test_a_dropped_locked_file_is_refused(self):
+        key = self.annexed_then_dropped(unlocked=False)
+        path = os.path.join(self.repo, self.REL)
+        self.assertTrue(os.path.islink(path))
+        self.assertFalse(os.path.exists(path), "the control: the dropped link dangles")
+        self.assertIn(".git/annex/objects/", os.readlink(path))
+        self.assertEqual(generate_zarr.unfetched_annex_key(path), key)
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            generate_zarr.materialize_local(self.repo, self.REL, {self.REL})
+        self.assertEqual(cm.exception.key, key)
+
+    def test_a_dropped_unlocked_file_is_refused(self):
+        key = self.annexed_then_dropped(unlocked=True)
+        path = os.path.join(self.repo, self.REL)
+        self.assertFalse(os.path.islink(path))
+        with open(path) as fh:
+            self.assertEqual(fh.read().strip(), f"/annex/objects/{key}")
+        self.assertEqual(generate_zarr.unfetched_annex_key(path), key)
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            generate_zarr.materialize_local(self.repo, self.REL, {self.REL})
+        self.assertEqual(cm.exception.key, key)
+
+    def test_the_same_files_with_their_content_are_not_refused(self):
+        # The control, per shape: added and NOT dropped, so the content is in the
+        # annex (locked) or the working tree (unlocked).
+        for unlocked in (False, True):
+            with self.subTest(unlocked=unlocked):
+                rel = f"sub-01/eeg/sub-0{int(unlocked) + 2}_task-rest_eeg.edf"
+                with open(os.path.join(self.repo, rel), "wb") as fh:
+                    fh.write(os.urandom(3000))
+                self.git("annex", "add", "-q", rel,
+                         config=("annex.addunlocked=true",) if unlocked else ())
+                self.assertIsNone(
+                    generate_zarr.unfetched_annex_key(os.path.join(self.repo, rel))
+                )
+                generate_zarr.materialize_local(self.repo, rel, {rel})
+
+
 class TestLocalRunPublishesAnnexObjectMissing(unittest.TestCase):
     """`main --local` over a committed repository whose recording was never
     fetched (#1812): the failure entry the run publishes carries the code and
@@ -17761,6 +17975,16 @@ class TestLocalRunPublishesAnnexObjectMissing(unittest.TestCase):
 
     PRIMARY = "sub-01/eeg/sub-01_task-rest_eeg.edf"
     KEY = "SHA256E-s1048576--" + "ab" * 32 + ".edf"
+    REQUIRES = ("zarr", "biosigio")
+
+    @classmethod
+    def setUpClass(cls):
+        # `main` imports the conversion stack before it reads a recording.
+        for name in cls.REQUIRES:
+            try:
+                __import__(name)
+            except Exception as exc:  # noqa: BLE001
+                raise unittest.SkipTest(f"conversion deps unavailable: {exc}") from exc
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
