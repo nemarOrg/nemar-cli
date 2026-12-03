@@ -163,8 +163,13 @@ const EXCEPTION_REASON_RE = /^exception:[A-Za-z][A-Za-z0-9]{0,39}$/;
 
 /** `exception:<name>` for a thrown value: its `name` when that is a plain identifier, else `Error`. */
 export function exceptionReason(err: unknown): ErrorReason {
-  const name =
-    typeof err === "object" && err !== null ? (err as { name?: unknown }).name : undefined;
+  let name: unknown;
+  try {
+    // A thrown value's `name` can be a getter that throws; reading it must never replace the error.
+    name = typeof err === "object" && err !== null ? (err as { name?: unknown }).name : undefined;
+  } catch {
+    return "exception:Error";
+  }
   return `exception:${typeof name === "string" && EXCEPTION_NAME_RE.test(name) ? name : "Error"}`;
 }
 
