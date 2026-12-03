@@ -5,8 +5,9 @@
  * unverified when this repository enables it: `remote.<name>.annex-verified` is `manual` after
  * `git annex enableremote` and `automatic` after autoenable during `git annex init`. While any
  * remote is unverified, the pre-push hook refuses every `git push` ("Push prevented due to an
- * unverified special remote") and git-annex refuses transfers to or from that remote, until
- * `git annex verifyremote` vouches for it. A remote this repository initialized is recorded as
+ * unverified special remote") and git-annex refuses every transfer to that remote, and a get
+ * from it only while it is `manual` (an `automatic` one still allows a get; measured on
+ * 10.20261113), until `git annex verifyremote` vouches for it. A remote this repository initialized is recorded as
  * `verified`; one enabled before the gate existed has no value and is not gated. Older git-annex
  * (the CI runners' 10.20251029) sets no value at all, so everything here is a no-op there.
  *
