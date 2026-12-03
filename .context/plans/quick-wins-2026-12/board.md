@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 200 | 150 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 200 | 152 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | unused: this plan runs by slots, no waves |
 | Advisor consults | 12 | 7 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D4 | GET /users/me carries city, country, upload_access_requested_at (#1303) | - | worker | - | - | done | D2 | 2626 | r1 single: clean (self-only, no other route widened) | 2026-12-02 12:25 | 2h | merged d6a63bf6 |
 | D5 | S3 key rejects # and ? (#1530) | - | worker | - | - | done | - | 2609 | r1 panel: 1 Important + 1 Medium + 2 low fixed; no r2 | 2026-12-02 13:30 | 2h | merged 0b6d9f3a |
 | D5b | Notice expires_at year bound (#1561) | - | worker | - | - | done | - | 2610 | r1 panel: 1 observation fixed, 1 nit rejected; no r2 | 2026-12-02 13:50 | 2h | merged |
-| D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | claude-worker | active | C4 | - |  | 2026-12-02T16:19-08:00 | 2h | implementer running |
+| D6 | Bulk reindex per-request dataset cap (#1555) | - | worker | - | - | review | C4 | 2670 | r1 | 2026-12-02T16:19-08:00 | 2h | review r1 (old-CLI compatibility of paged route) |
 | D7 | validateGitHubUsername distinguishes 404 from outage (#1052) | - | worker | - | - | done | D4 | 2642 | r2 | 2026-12-02T15:21-08:00 | 2h | merged e230b18a on dev; hotfix #2652 into main is the owner's to merge and promote |
 | D8 | Route-level and helper tests: upload gate, IAM removal, webhook secret (#1018, #308, #629) | - | worker | - | - | done | - | 2615 | r1 single: 2 Important + 2 minor + 1 gap fixed; no r2 (test-only) | 2026-12-02 14:00 | 2h | merged f918b767 |
 | D9 | Limiter: persistence canary (#1716) | - | worker-hard | - | - | done | - | 2614 | r1 single: 2 low fixed; no r2 | 2026-12-02 14:00 | 4h | merged 8c3da996 |
@@ -104,7 +104,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | done | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | merged 4d2e168f |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | claude-worker | active | D11 | - |  | 2026-12-02T16:19-08:00 | 2h | implementer running |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
-| D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | review | C4 | 2667 |  | 2026-12-02T16:19-08:00 | 2h | pre-review commit: mismatch exits 1 (issue asks; manager decision); then review r1 |
+| D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | review | C4 | 2667 | r1 | 2026-12-02T16:19-08:00 | 2h | fix round r1 (all-absent exits 1, 500-error test) |
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
@@ -264,8 +264,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-F2 | advisor | - | Opus xhigh | F2 | 2026-12-02 19:20 | done |
 | rev2-E2 | advisor | - | Opus medium | E2 | 2026-12-02 19:20 | done |
 | rev-E8 | reviewer | - | Opus medium | E8 | 2026-12-02 19:40 | done |
-| impl-D6 | implementer | claude-worker | Opus medium | D6 | 2026-12-02 16:25 | running |
+| impl-D6 | implementer | claude-worker | Opus medium | D6 | 2026-12-02 16:25 | done |
 | impl-D12 | implementer | claude-worker | Opus medium | D12 | 2026-12-02 16:25 | running |
-| impl-D14 | implementer | claude-worker | Opus medium | D14 | 2026-12-02 16:25 | running |
+| impl-D14 | implementer | claude-worker | Opus medium | D14 | 2026-12-02 16:25 | done |
 | impl-E10 | implementer | claude-worker | Opus xhigh | E10 | 2026-12-02 16:25 | running |
 | impl-F5b | implementer | claude-worker | Opus xhigh | F5b | 2026-12-02 16:25 | running |
+| rev-D14 | reviewer | - | Opus medium | D14 | 2026-12-02 16:50 | done |
+| rev-D6 | reviewer | - | Opus medium | D6 | 2026-12-02 17:00 | running |
