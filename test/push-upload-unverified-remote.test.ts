@@ -23,7 +23,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
@@ -439,6 +446,32 @@ describe(`nemar dataset update from a clone, on git-annex ${VERSION}`, () => {
       await sh(out, ["git", "rev-parse", "HEAD"]),
     );
     if (GATED) expect(await config(out, "remote.nemar-s3.annex-verified")).toBe("verified");
+  }, 240_000);
+});
+
+describe(`nemar admin rework revert, a NEMAR working clone, on git-annex ${VERSION}`, () => {
+  test("a staging-shaped dataset: the clone enables no remote, and the revert branch is pushed", async () => {
+    const id = "nm099932";
+    const bare = await publishDataset(id, { recordedBucket: "nemar-dev" });
+    // A tagged version, then a later change for the revert to undo.
+    const work = join(scratch.root, `upstream-${id}`);
+    await sh(work, ["git", "tag", "v1.0.0"]);
+    writeFileSync(
+      join(work, "dataset_description.json"),
+      `${JSON.stringify({ Name: "A change to undo", BIDSVersion: "1.9.0", Version: "1.0.1" })}\n`,
+    );
+    await sh(work, ["git", "add", "dataset_description.json"]);
+    await sh(work, ["git", "commit", "-q", "-m", "1.0.1"]);
+    await sh(work, ["git", "push", "-q", bare, "main", "git-annex", "--tags"]);
+    const cwd = join(scratch.root, `revert-${id}`);
+    mkdirSync(cwd, { recursive: true });
+    const r = await nemar(cwd, ["admin", "rework", "revert", id, "1.0.0", "--yes"]);
+    expect(r.log).toContain("Pushed branch to GitHub");
+    const branches = await sh(bare, ["git", "branch", "--list", "revert*"]);
+    expect(branches).not.toBe("");
+    const [clone] = readdirSync(cwd).filter((d) => d.startsWith(`${id}-revert-`));
+    expect(clone).toBeDefined();
+    expect(await config(join(cwd, clone as string), "remote.nemar-s3.annex-uuid")).toBe("");
   }, 240_000);
 });
 
