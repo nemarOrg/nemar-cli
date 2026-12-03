@@ -101,6 +101,9 @@ const WEBSITE_TABLE: Record<string, TableRow> = {
   },
   // #2098 (ADR 0106, amendment of 2026-12-02): compute access asks for an ORCID sign-in, which an
   // attested iD lacks. The website's transcription follows in the same release.
+  // `derivable: true` here means computable from the BACKEND row (`computeProfileGaps` over the
+  // `oauth_identities` lookup), not the website's meaning, computable from `/auth/me`: that payload
+  // does not carry the sign-in, so the website marks this row `derivable: false` and both are right.
   orcid_signed_in: {
     blocks: ["compute_access"],
     web: "Settings (sign in with ORCID there)",
