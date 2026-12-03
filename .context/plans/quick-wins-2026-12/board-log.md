@@ -151,3 +151,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T19:20-08:00 | Merged website #638 into staging (8c819acc): fixture provenance, neuroschema 0.6.2 views pin, pool usage group. Website staging CI should be green against nemar-cli dev. |
 | 2026-12-02T19:51-08:00 | Merged #2689 (F3, b6a0e039; closes #2080 #2090). E11 run cancelled; rerun. |
 | 2026-12-02T20:22-08:00 | Merged #2686 (E11, 67408e1a); #2675 commented, open for E12. |
+| 2026-12-02T21:55-08:00 | Merged #2694 (E12, 4cc42829); closed #2675. |
+| 2026-12-02T21:56-08:00 | All runnable steps done; remaining steps are owner-held. Loop stopped 2026-12-02 22:00 pending owner: release dev->main (with full release review), held steps. |

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mba-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-02T21:24-08:00 |
-| Next tick | 2026-12-02T21:54-08:00 |
+| Last tick | 2026-12-02T21:55-08:00 |
+| Next tick | 2026-12-02T22:25-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-02T11:02-08:00 |
 
@@ -154,7 +154,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | - | done | D10 | 2673 | r1 | 2026-12-02T16:19-08:00 | 1d | merged f7976f33 |
 | E11 | Pushes survive git-annex's unverified-remote gate (#2675) | - | worker-hard | - | - | done | E10 | 2686 | r2 | 2026-12-02T17:52-08:00 | 1d | merged 67408e1a; #2675 stays open for E12 |
 | F7b | Compute access needs an ORCID sign-in; status says so (#2098) | - | worker-hard | - | - | done | F7 | 2685 | r1 | 2026-12-02T18:00-08:00 | 4h | merged 3780344d |
-| E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | review | E11 | 2694 | r2 | 2026-12-02T20:22-08:00 | 1d | final cfd69fae; manager verified finalize vouch reads backend creds.s3 with marker; test 14/0 locally; merge on green |
+| E12 | Push and upload work on gated git-annex (#2675 follow-up) | - | worker-hard | - | - | done | E11 | 2694 | r2 | 2026-12-02T20:22-08:00 | 1d | merged 4cc42829 |
 
 ## Questions
 
