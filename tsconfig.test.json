@@ -276,6 +276,7 @@
     "test/readers-hdf5-generic.test.ts",
     "test/readers-homer-nirs.test.ts",
     "test/readers-mat-generic.test.ts",
+    "test/readers-nifti.test.ts",
     "test/readers-nirx.test.ts",
     "test/readers-person-fields.test.ts",
     "test/readers-snirf.test.ts",
