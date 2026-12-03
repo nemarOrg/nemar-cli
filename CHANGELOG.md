@@ -16,12 +16,19 @@ earlier releases are described only by their generated notes.
 ## 0.10.69 - 2026-12-03
 
 **Deploy note.**
-No migration, no binding and no user-visible change: this release is CI and test tooling, plus one behavior-identical edit in `backend/src/services/zenodo.ts` (five `else` branches after a `throw` removed for Biome's `noUselessElse`), so the backend deploys with nothing to watch.
+No migration and no binding.
+One compute change ships (#2586): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b3`, which makes every eligible dataset a floor candidate again, so a corpus-wide floor re-run starts under the existing daily caps once production runs it (owner confirmed on 2026-12-03).
+Before that, the owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.6 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88`).
+The rest is CI and test tooling, plus one behavior-identical edit in `backend/src/services/zenodo.ts` (five `else` branches after a `throw` removed for Biome's `noUselessElse`).
 The CLI changes nothing for users either; updating is optional.
 Pull request CI is stricter from now on: a contributor's PR can now fail on lint in `backend/`, `shared/`, `scripts/` or a test directory, on a type error in `backend/src`, or on a test that imports a missing name; run `bun run lint` and `bun run typecheck` before pushing.
 
 ### Changed
 
+- **nemar-floor and nemar-ica 1.0.0-b3 in the registry (#2586; ADR 0152 accepted).**
+  `nemar-floor` writes a dataset decisions file (`desc-nemarfloor_decisions.json`) and `nemar-ica` starts from the stored floor, refusing as `floor_refused` in `preprocess` a recording the floor's decisions refuse; one `line_noise` step (ZapLine-plus, eegprep 0.5.0) replaces `line_noise_50` and `line_noise_60`.
+  nemar-ica's exit 17 (`ica_data_gated`) ends a stamp as `nothing_to_process`; the quality route's recording record cap rises from 512 KiB to 4 MiB.
+  Follow-ups: website quality-panel fixtures (nemarOrg/website#642) and docs (nemarOrg/docs#158).
 - **Biome lints the whole repository in CI (#2708; closes #1890, #936).**
   `bun run lint` (and `lint:fix`, `format`) now checks `src/`, `backend/src/`, `backend/scripts/`, `backend/test/`, `shared/`, `scripts/` and `test/`, where it used to check `src/` only; `backend/package.json` gains a `lint` script.
   `biome.json` turns `noDelete` off in the two test directories, which delete environment keys and globals on purpose, and back on under `src/`, `shared/` and `scripts/`.
