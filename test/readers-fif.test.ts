@@ -642,6 +642,9 @@ describe("rules, field by field", () => {
     // A part of the subject label (`Mb` in `sub-Mb160304`) tells nothing the path does not.
     expect(readFifName("Mb", "sub-Mb160304/meg/a_meg.fif")).toBe("none");
     expect(readFifName("Mb", PATH)).toBe("name");
+    // Only a whole run of the label: a name inside a longer word of the label is still a name.
+    expect(readFifName("Marlow", "sub-Marlowe01/meg/a_meg.fif")).toBe("name");
+    expect(readFifName("Marlowe", "sub-Marlowe01/meg/a_meg.fif")).toBe("none");
     // The experimenter's own name typed into the subject's names names no participant.
     expect(readFifName("Marlow", PATH, "marlow")).toBe("experimenter");
     expect(readFifName("Marlow", PATH, "Quill")).toBe("name");

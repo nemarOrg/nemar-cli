@@ -870,14 +870,17 @@ function isOwnLabel(value: string, path: string): boolean {
 }
 
 /**
- * Whether a value is part of the BIDS subject label of the path (`Mb` in `sub-Mb160304`): it tells
- * nothing the file's own path does not, and a label that holds a name is the path rule's
- * (`path-subject-label`).
+ * Whether a value is one of the letter or digit runs of the path's BIDS subject label (`Mb` and
+ * `160304` in `sub-Mb160304`): it tells nothing the file's own path does not, and a label that
+ * holds a name is the path rule's (`path-subject-label`). Any other part of the label is not
+ * (`Marlow` in `sub-Marlowe01`).
  */
 function isInLabel(value: string, path: string): boolean {
   const label = bidsSubjectLabel(path);
+  if (label === null) return false;
   const v = bare(value);
-  return label !== null && v !== "" && bare(label).includes(v);
+  const runs: string[] = label.toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
+  return v !== "" && runs.includes(v);
 }
 
 /** How a subject's name field reads: a name, the experimenter's own name, or no name. */
