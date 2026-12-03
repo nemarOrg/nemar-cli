@@ -104,7 +104,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D11 | search_datasets: tool-level tests and the parity table (#1473, #1436) | - | worker | - | - | done | C7 | 2648 | r1 | 2026-12-02T15:26-08:00 | 2h | merged 4d2e168f |
 | D12 | MCP index-size figures and the nm000229 inline cap (#1662) | - | worker | - | claude-worker | active | D11 | - |  | 2026-12-02T16:19-08:00 | 2h | implementer running |
 | D13 | Data-plane metadata.json passes neuroschema conformance (#1247) | - | worker | - | - | owner | - | - |  | - | - | - |
-| D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | claude-worker | active | C4 | - |  | 2026-12-02T16:19-08:00 | 2h | implementer running |
+| D14 | doctor kinds: absent operational account is informational (#1298) | - | worker | - | - | review | C4 | 2667 |  | 2026-12-02T16:19-08:00 | 2h | pre-review commit: mismatch exits 1 (issue asks; manager decision); then review r1 |
 | D15 | wrangler dev --local starts: index.ts exports only handlers (#1324) | - | worker | - | - | done | - | 2613 | r1 panel: 0 Critical/Important; 9 stale-text items fixed (docs, ADR amendments); no r2 | 2026-12-02 14:20 | 2h | merged 9409c91d |
 | D16 | Enrichment: drop unresolvable IsIdenticalTo, keep authors on corrupt O (#1569, #530) | - | worker-hard | - | - | done | - | 2619 | r1 panel; r2 advisor: 2 fixes applied and mutant-checked | 2026-12-02 14:35 | 4h | merged ff047671 |
 | D17 | Publication tail jobs record their swallowed errors (#1472) | - | worker | - | - | done | - | 2616 | r1 single: 1 suggestion fixed, 1 nit rejected; no r2 | 2026-12-02 14:50 | 2h | merged 35c323c8 |
@@ -125,11 +125,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E5 | locationLogs uses the escaped key file name (#1919) | - | worker | - | - | done | - | 2620 | r1 single: clean (escaping probed against git-annex) | 2026-12-02 15:55 | 2h | merged 2e06fd1b |
 | E6 | Validation comparison guards its annex filter copy (#1866) | - | worker | - | - | done | - | 2625 | r1 panel: 2 medium + 3 low fixed; live drift now nightly-only; no r2 | 2026-12-02 16:05 | 2h | merged 18dd11f8 |
 | E7 | Hiding tripwire: alt text across a paragraph, fence by minor edit (#1883) | - | worker | - | - | done | - | 2623 | r1 single: 1 medium + 2 low fixed; no r2 | 2026-12-02 16:20 | 2h | merged 0314dc9b |
-| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | review r1 (Opus medium, spot-checks five mutants); #2666 filed for eight more headers |
+| E8 | Re-pull test headers state only proven mutation kills (#1973) | - | worker | - | - | review | - | 2665 | r1 | 2026-12-02T15:34-08:00 | 1d | r1 suggestions only (survivor list on #1973, wrap headers, await close); then merge on green |
 | E9 | Pin the annex key parser against the central generator (#2125) | - | worker | - | - | review | D22 | 2657 | r1 | 2026-12-02T15:36-08:00 | 2h | CI flake (miniflare r2 ECONNREFUSED); rerun of failed jobs |
 | E10 | Exemplar create is retry-safe after partial failure (#955) | - | worker-hard | - | claude-worker | active | D10 | - |  | 2026-12-02T16:19-08:00 | 1d | implementer running |
 | F1 | Compute user job view: name, log tail, attachment links, deletion time (#2079, #2094, #2095, #2096) | - | worker | - | - | todo | C6 | - |  | - | 4h | card written at CP2 |
-| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | review | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor FIX FIRST: audit_log resource index migration + page-first query, enum, cookie refusal test |
+| F2 | Compute admin access: count, order, last decision, single-account read (#2085, #2086, #2088) | - | worker-hard | - | - | review | - | 2663 | r1 | 2026-12-02T16:00-08:00 | 4h | advisor fixes at 46408eae (migration 0174 index, page-first, enum, session refusals; plan tests); merge on green |
 | F3 | Compute public reads: accepting jobs, open state, dataset eligibility (#2080, #2090, #2091) | - | worker-hard | - | - | todo | F4 | - |  | - | 4h | card written at CP2 |
 | F4 | Compute usage by pool and the orphan-leg index (#2078, #2131) | - | worker | - | - | todo | F1 | - |  | - | 4h | card written at CP2 |
 | F5 | Compute: a dataset with nothing to process is not a failure (#2065) | - | worker | - | - | done | - | - |  | 2026-12-02T16:00-08:00 | 4h | evidence done; QF5 answered (store exit code; 3 and 7 terminal, 4 a failure); fix in F5b |
@@ -150,7 +150,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D16b | Enrichment: drop an unresolvable IsIdenticalTo (#1569, held from #2619) | - | worker-hard | - | - | owner | - | - |  | - | - | held: unresolved is wider than no-such-DOI; re-pull seam (ADR 0111) |
 | X1 | Fork PRs: skip secret jobs + automated maintainer mirror (#2142) | - | worker-hard | - | - | done | - | 2631 | r1 panel + Opus security fixed; r2 advisor 2 fixes verified by manager (mask, same-repo lookup) | 2026-12-02 13:20 | 1d | merged |
 | I0 | Plan: finish the Infisical migration (#885 P2-P5) + mirror token via App | - | lead | - | claude-opus | done | - | - |  | 2026-12-02 13:50 | 4h | approved; lane I steps to be carded |
-| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | runner cause: amd64v3 variant debs; fixed at 6c98b42a (variants accepted, others to mirror, still fail closed on hash); timing+body commit; then CI log check |
+| B13 | Verify cached git-annex packages before installing (#2632) | - | worker-hard | - | - | review | - | 2647 | r2 | 2026-12-02T15:26-08:00 | 4h | final c6b25ed2; merge on green after the log shows the verified cache-hit line (or the mirror warning, noted) |
 | F5b | Pipeline job with nothing to process is terminal (#2065) | - | worker-hard | - | claude-worker | active | D10 | - |  | 2026-12-02T16:19-08:00 | 1d | implementer running |
 
 ## Questions
@@ -263,7 +263,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | adv-D9b | advisor | - | Opus xhigh | D9b | 2026-12-02 19:20 | done |
 | adv-F2 | advisor | - | Opus xhigh | F2 | 2026-12-02 19:20 | done |
 | rev2-E2 | advisor | - | Opus medium | E2 | 2026-12-02 19:20 | done |
-| rev-E8 | reviewer | - | Opus medium | E8 | 2026-12-02 19:40 | running |
+| rev-E8 | reviewer | - | Opus medium | E8 | 2026-12-02 19:40 | done |
 | impl-D6 | implementer | claude-worker | Opus medium | D6 | 2026-12-02 16:25 | running |
 | impl-D12 | implementer | claude-worker | Opus medium | D12 | 2026-12-02 16:25 | running |
 | impl-D14 | implementer | claude-worker | Opus medium | D14 | 2026-12-02 16:25 | running |
