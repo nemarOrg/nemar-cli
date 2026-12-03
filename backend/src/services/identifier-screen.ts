@@ -72,6 +72,7 @@ import {
   screenView,
   workerErrorReport,
 } from "./identifier-screen-stored.js";
+import { mirrorScreenAcknowledgeable } from "./import-auto-ack.js";
 import { type ReviewGateResult, recordApprovalOverride } from "./publication-review-gate.js";
 import { reviewInFlightSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection, reviewEnabled } from "./publication-review-view.js";
@@ -163,6 +164,13 @@ function nextStep(gate: ScreenGate, datasetId: string): string | undefined {
   }
 }
 
+/**
+ * The next step for an OpenNeuro mirror whose screen the server will acknowledge itself (ADR 0153).
+ * Worker-fixed words.
+ */
+export const MIRROR_AUTO_ACK_LINE =
+  "This mirror will be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0153). If its file list holds a photo, face or questionnaire file, or its upstream license cannot be read from OpenNeuro, it stays held and is listed by nemar admin import held.";
+
 /** The email section for a row's screen. */
 export function screenEmailSection(
   datasetId: string,
@@ -177,7 +185,9 @@ export function screenEmailSection(
     headline: view.headline,
     tone: view.tone,
     lines: view.lines,
-    next: nextStep(screenGate(view.state), datasetId),
+    next: mirrorScreenAcknowledgeable(datasetId, rawStatus, rawReport)
+      ? MIRROR_AUTO_ACK_LINE
+      : nextStep(screenGate(view.state), datasetId),
   };
 }
 
