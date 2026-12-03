@@ -1,7 +1,8 @@
 # ADR 0152: Line noise is ZapLine-plus in eegprep's core, and ICA runs on the floor's data only when there is enough of it
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-01
+**Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
 
 Partially supersedes [ADR 0137](0137-quality-views-are-declared-data-drawn-in-the-browser-and-no-figure-image-is-stored.md):
@@ -42,7 +43,8 @@ Change note, 2026-12-02 (#2584, nemarOrg/nemar-process#150), while proposed: dec
 
 - The progress step ids change: `line_noise_50` and `line_noise_60` become `line_noise`, so a consumer that names the old ids must follow (registry checkpoint maps and progress vectors move with the recipe version).
 - The engine moves to an eegprep commit that carries the port (`172b4d48` at this writing); the image, the registry and the recipes must move together, as for every engine change.
-- `_filters.json` grows with the stored factors, and the quality record cap rises to hold them.
+- `_filters.json` grows with the stored factors.
+- The recording record's cap rises from 512 KiB to 4 MiB, because the floor's record now carries its decisions inline (its channel table and bad windows, nemarOrg/nemar-process#143).
 - Recordings shorter than the gate allows get no decomposition and say why, rather than a decomposition that cannot be trusted.
 - Recordings under 8 s that pass the gate are decomposed with their line noise left in, so some of their components may capture it; the warning `line_noise_beyond_floor` says so.
 - A dataset the gate rules out whole is terminal at exit 17: it costs one charged attempt and is never retried at that recipe version and engine.

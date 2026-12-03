@@ -557,7 +557,7 @@ describe("neuroschema 0.6.0: views and the vendored view files", () => {
   // - `src/eegprep/functions/miscfunc/linspace.py`, the eegprep module its interpolation imports, has
   //   blob 20b7da6c;
   // - its one other eegprep import, `src/eegprep/functions/popfunc/plot_utils.py`, is used only for
-  //   `show_figures`, which is unchanged (at 172b4d48 that file only gains `dialog_time_range`);
+  //   `show_figures`, which is unchanged (at 172b4d48 that file only gains `dialog_time_range` and one import);
   // - eegprep's core `dependencies` in pyproject.toml are unchanged.
   // 172b4d48 is sccn/eegprep#1061 (ZapLine-plus), the engine of nemar-floor and nemar-ica 1.0.0-b3.
   // A new engine commit joins this list only when all four hold; otherwise the vectors are regenerated.
