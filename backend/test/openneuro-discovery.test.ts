@@ -455,6 +455,31 @@ describe("discovery records snapshot times", () => {
     expect(written.some((r) => r.source_id === "ds000001")).toBe(false); // mri
   });
 
+  test("a complete write records the scan; a write that fails records no scan", async () => {
+    const db = freshDb();
+    const scans = () =>
+      db.query("SELECT scanned_at, in_scope FROM openneuro_discovery_scans").all();
+    const found = await discoverOpenNeuroDatasets({
+      fetchImpl: async () => recordedAsOnePage(),
+      db: realD1(db),
+      now: new Date("2026-12-03T17:00:00.000Z"),
+    });
+    expect(scans()).toEqual([{ scanned_at: "2026-12-03T17:00:00.000Z", in_scope: found.length }]);
+
+    // A real refusal from the database: the snapshot rows cannot be written, so the scan is not
+    // recorded either, and the scan's own answer still comes back.
+    db.run(`CREATE TRIGGER refuse_times BEFORE INSERT ON openneuro_snapshot_times
+            BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    db.run("DELETE FROM openneuro_snapshot_times");
+    const again = await discoverOpenNeuroDatasets({
+      fetchImpl: async () => recordedAsOnePage(),
+      db: realD1(db),
+      now: new Date("2026-12-03T17:30:00.000Z"),
+    });
+    expect(again).toHaveLength(found.length);
+    expect(scans()).toHaveLength(1);
+  });
+
   test("a later scan keeps first_seen_at and fills a created that was missing", async () => {
     const db = freshDb();
     const page = (created: string | null, tag = "1.0.0") =>

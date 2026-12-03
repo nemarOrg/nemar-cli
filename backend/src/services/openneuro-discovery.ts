@@ -246,8 +246,9 @@ export async function discoverOpenNeuroDatasets(opts?: {
   );
   if (opts?.db) {
     // The time to publish is measured from these rows, but the scan is the importer's: a failed
-    // write is logged loudly and the scan's answer still stands. The rows the write missed are
-    // written by the next scan, so their `first_seen_at` is late by one tick, never invented.
+    // write is logged loudly and the scan's answer still stands. A failed write records no scan
+    // row, so the metrics see a gap with no recorded scan and start such a snapshot's clock at its
+    // `created`, not at the late `first_seen_at` a later scan writes.
     try {
       await recordSnapshotTimes(opts.db, out, (opts.now ?? new Date()).toISOString());
     } catch (err) {
@@ -278,6 +279,15 @@ export const RECORD_SNAPSHOT_TIMES_SQL = `INSERT INTO openneuro_snapshot_times (
   ON CONFLICT (source_id, tag) DO UPDATE
     SET created_at = COALESCE(openneuro_snapshot_times.created_at, excluded.created_at)`;
 
+/** The scan's own row, written after every snapshot row of the scan was. */
+export const RECORD_DISCOVERY_SCAN_SQL =
+  "INSERT INTO openneuro_discovery_scans (scanned_at, in_scope) VALUES (?, ?) ON CONFLICT (scanned_at) DO NOTHING";
+
+/**
+ * Write the snapshot rows, then the scan's row (`openneuro_discovery_scans`). The scan row comes
+ * last, so it exists only for a scan whose every snapshot row was written: a scan row is proof
+ * that a dataset absent from the snapshot rows at that instant was not in scope then.
+ */
 export async function recordSnapshotTimes(
   db: D1Database,
   datasets: readonly DiscoveredDataset[],
@@ -292,6 +302,7 @@ export async function recordSnapshotTimes(
       .bind(JSON.stringify(rows.slice(at, at + SNAPSHOT_TIMES_CHUNK)), firstSeenAt)
       .run();
   }
+  await db.prepare(RECORD_DISCOVERY_SCAN_SQL).bind(firstSeenAt, datasets.length).run();
   return rows.length;
 }
 
