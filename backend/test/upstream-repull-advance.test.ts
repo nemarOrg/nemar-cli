@@ -12,7 +12,8 @@
  * answers is checked only by the first production runs. The Resend capture is armed around every
  * test and must stay empty.
  *
- * The properties, each one mutated at the line that carries it, and failed by a test below (audit of #1973):
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside ENVIRONMENT exactly `production` nothing is read, written or sent;
  *  - with the open switch not exactly "1" GitHub is asked nothing, and the row says `switch-off`;
  *  - a hold is the first rule that does not hold, written once per change of word with one audit

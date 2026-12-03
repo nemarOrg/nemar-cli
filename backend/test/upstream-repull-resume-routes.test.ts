@@ -7,7 +7,8 @@
  * middleware, the real routes and services, and the shared `Bun.serve()` stand-in for
  * api.github.com (`helpers/repull-github-standin.ts`). Nothing here mails anyone.
  *
- * The properties, each one mutated at the line that carries it, and failed by a test below (audit of #1973):
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - a pull request found merged while the row is `pr_open` is recorded by the verified route, as
  *    a merge outside the tools at an unscreened head, from GitHub's own answer;
  *  - `merged` repeats to record why the release could not be recorded yet, and only that;

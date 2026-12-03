@@ -10,7 +10,8 @@
  * never by moving a clock. The Resend capture is armed around every test and must stay empty:
  * nothing about a dispatch mails anyone. No dataset id here is a real mirror's.
  *
- * The properties, each one mutated at the line that carries it, and failed by a test below (audit of #1973):
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside exact production, or with the open switch off, nothing is claimed and nothing is
  *    written; the finish claim needs exact production only;
  *  - the open cap is today's `open` dispatches except those GitHub refused, counted in the

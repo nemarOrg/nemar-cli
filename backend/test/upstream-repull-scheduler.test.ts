@@ -14,7 +14,8 @@
  * "ten days ago" are seeded as past timestamps, never by moving a clock. The Resend capture is armed
  * around every test and must stay empty.
  *
- * The properties, each one mutated at the line that carries it, and failed by a test below (audit of #1973):
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside ENVIRONMENT exactly `production` nothing is read, written or sent;
  *  - with the open switch not exactly "1" the tick asks OpenNeuro nothing and dispatches nothing;
  *  - only `stale_ready` mirrors are dispatched, to the latest tag, lowest ids after the cursor, and

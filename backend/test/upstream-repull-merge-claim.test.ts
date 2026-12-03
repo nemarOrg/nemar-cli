@@ -12,7 +12,8 @@
  * clock. Writes that race are staged by running the competing write just before the Worker
  * prepares its own UPDATE, because the D1 stand-in runs statements one at a time.
  *
- * The properties, each one mutated at the line that carries it, and failed by a test below (audit of #1973):
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - every claim, N.0.0's and N.0.1's alike, takes one unit of the day's cap; a refusal writes
  *    nothing; a claim landing between the read and the write takes the last unit; an unreadable
  *    cap reads 0;

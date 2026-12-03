@@ -474,7 +474,7 @@ describe("upstream-backfill: errors are not verdicts", () => {
       expect(body.errors[0]?.error).toContain("fetch failed");
       expect(snapshotOf("on000001")).toEqual(NOT_EXAMINED);
     } finally {
-      server.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
