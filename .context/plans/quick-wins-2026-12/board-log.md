@@ -146,3 +146,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-02T18:48-08:00 | Merged #2685 (F7b) and #2683 (F4); issues closed only on a confirmed hash. |
 | 2026-12-02T18:49-08:00 | OWNER: hotfix #2652 closed; the #2642 fix ships with the next dev-to-main release (release PR gets its own full review first). #2685 merged 3780344d, closes #2098. #2683 conflicts with dev; worker merging dev in. Filed #2688 (CI never runs the gated git-annex tests). |
 | 2026-12-02T19:06-08:00 | Merged #2683 (F4, b604823a; closes #2078 #2131). Website #638 CI fails a pre-existing drift (views pin vs nemar-cli #2547, staging fails it too); worker re-syncs the pin in a separate commit. |
+| 2026-12-02T19:07-08:00 | E11 r2 caught a critical regression introduced in round-1 fixes: AWS_ENDPOINT_URL_S3 injected into initremote/enableremote (redirects content, rewrites remote.log). Also nemar-s3 closed list accepted public=yes. Being fixed; manager verifies before merge. |
+| 2026-12-02T19:14-08:00 | Website #638 now also adopts F4's pool usage group (website drift test caught it after #2683 merged). Lesson: a nemar-cli contract change needs its website mirror in the same release; F3's /compute/open will too. |
+| 2026-12-02T19:20-08:00 | Merged website #638 into staging (8c819acc): fixture provenance, neuroschema 0.6.2 views pin, pool usage group. Website staging CI should be green against nemar-cli dev. |
+| 2026-12-02T19:51-08:00 | Merged #2689 (F3, b6a0e039; closes #2080 #2090). E11 run cancelled; rerun. |
