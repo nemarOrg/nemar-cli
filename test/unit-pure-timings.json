@@ -89,6 +89,7 @@
     "backend/test/cli-version-guard.test.ts": 4,
     "backend/test/collapse-sweep-stamps-migration.test.ts": 590,
     "backend/test/compact-oversized-payloads-migration.test.ts": 400,
+    "backend/test/compute-access-admin-reads.test.ts": 944,
     "backend/test/compute-access-cascade.test.ts": 2421,
     "backend/test/compute-access-decision-routes.test.ts": 759,
     "backend/test/compute-access-migration.test.ts": 1540,
