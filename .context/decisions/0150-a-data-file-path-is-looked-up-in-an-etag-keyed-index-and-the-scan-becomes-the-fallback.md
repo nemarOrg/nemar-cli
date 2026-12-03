@@ -3,23 +3,27 @@
 **Status:** proposed
 **Date:** 2026-12-02
 **Owner:** Seyed Yahya Shirazi
+**Accepted when:** the pull request that answers file paths from the index merges into `dev`; the per-path answer cache shipping alone leaves this ADR proposed.
+**Refines:** ADR 0072 (its follow-up, "an index ... still read from the manifest the gate trusts"); supersedes nothing.
 
 ## Context
 
 A file request on data.nemar.org (`/<id>/<version>/<path>`) runs `fileOrIndexHandler`, which asks `queryManifest` for `ResolvePathQuery(rawPath)`.
 That query streams the whole version manifest through the tokenizer to answer one path, because the verdict must be `JSON.parse`'s (ADR 0072).
-The edge copy's 60-second trust window removes the S3 read but not the scan.
-The per-isolate answer memo removes the scan only for the same path on the same isolate, so a client that walks every file, or splits each file into `Range` requests across connections and isolates, pays a full scan nearly every time (#2635, part of #2633).
+The edge copy's 60-second trust window removes the S3 read but not the scan, and the per-isolate answer memo removes the scan only for the same path on the same isolate (both from ADR 0072's amendment of 2026-09-28, #1494).
+So a client that walks every file, or splits each file into `Range` requests across connections and isolates, pays a full scan nearly every time (#2635, part of epic #2633).
 
-What the scan costs depends on the manifest, and the measurements below settle where it matters.
-For the traffic that dominates today, it is a small part of a request's CPU.
-In S4's 5-minute production sample, 46% of data requests came from one client reading nm000229, whose manifest has 1,470 entries; one scan of it takes 1.1 to 2.0 ms in local workerd, against a measured mean of 17.3 ms CPU for that client's requests.
-For large manifests the scan is the request: 27.5 to 32.6 ms for on003825 (26,527 entries), 127 to 363 ms for on006110 (79,510 entries) and 188 to 226 ms for the 149,979-entry test manifest.
-Production's data-file 302 CPU is 23 to 28 ms at the median, 164 ms at P90 and 578 ms at P99.
-So an index removes tail CPU and the billed mean on days a walker reads large datasets; it does not by itself reach the 5 ms median #2635 asked for.
-The roughly 15 ms per request outside the scan is not this ADR's; step S2A of the plan attributes it, and the owner decides #2635's acceptance (question Q3').
+Billed central processing unit (CPU) time on data.nemar.org is carried by its tail.
+Over the 24 hours to 2026-12-02 (nemar-api Workers Observability), its invocations averaged 76.87 ms of CPU against a median of 24 ms and a 90th percentile (P90) of 212 ms, so the mean is about 3.2 times the median (computed).
+Datasets imported from OpenNeuro (`on` identifiers) averaged 120 ms (median 44, P90 341) and took 35.6% of the CPU for 22.7% of the invocations (computed); NEMAR's own (`nm`) averaged 64.85 ms (median 21, P90 186).
+nm000229, which dominated a 5-minute sample of the same day, took 1.0% of the CPU (mean 16.52 ms, median 6), so no single client or dataset explains the bill.
 
-S4 also measured how the requests repeat: 3.93 requests per distinct path, at most 130 on one path, and 73.9% of data-file requests repeat a dataset, version and path asked for in the previous 60 seconds (72.3% in the same data center).
+How much of a request's CPU the scan is depends on the manifest.
+One scan of nm000229's manifest (1,470 entries) costs 1.1 to 1.2 ms of CPU in local workerd; large manifests cost more: 14.0 to 15.5 ms for on003825 (26,527 entries), 55 to 72.5 ms for on006110 (79,510 entries), and 130 to 132.5 ms for the 149,979-entry test manifest.
+What an index can remove is the scan of a file request, so its case rests on the tail; that the tail is such scans is a hypothesis these receipts do not prove (Consequences).
+The rest of a request's CPU is not this ADR's: finding it is the CPU attribution that follows this ADR in epic #2633, and the owner decides #2635's acceptance in the light of it.
+
+The 5-minute sample, a `wrangler tail` posted on #2636 ([findings](https://github.com/nemarOrg/nemar-cli/issues/2636#issuecomment-7362308753)), also measured how requests repeat: 3.93 requests per distinct path, at most 130 on one path, and 73.9% of data-file requests repeat a dataset, version and path requested in the previous 60 seconds (72.3% in the same data center).
 
 Constraints: the visibility gate runs before any manifest data is read (ADR 0066, ADR 0072); manifests are rewritten in place, so nothing may outlive the S3 ETag it was built from (ADR 0072); a request never holds a whole manifest (#1502); the annex delivery rules of ADR 0095 are unchanged; no WebAssembly (ADR 0050); and no new binding, database or bucket, which would be an owner action.
 
@@ -32,100 +36,128 @@ The order is: the per-isolate answer memo (unchanged), the path index, the per-p
    `loadPublishedDataset` and `resolveVersion` run on every request; `latest` becomes a version tag before anything is keyed.
 2. **The ETag is the edge copy's, vouched for as today.**
    `readManifest` reads the copy's ETag and trusts it only inside the 60-second window or after a 304; a 304 restamps the copy whichever layer then answers.
+   The lookup key reaches `readManifest` from the query: `ResolvePathQuery` exposes the path it normalized, and `fileOrIndexHandler` passes that value on, so the route never normalizes a second time.
+   A null path (an invalid one) or an empty one (the root) skips both new layers.
 3. **The memo answers what this isolate already answered (unchanged).**
    An answer from the index or the per-path cache is memoized under `resolve:<rawPath>` like a scan's.
 4. **The path index answers a path that is a key.**
    The index lives in the Workers Cache API of each data center (no new binding), under `<origin>/__nemar-internal/manifest-index/v1/<dataset>/<version tag>/<ETag>/header.json` and `.../shard-<n>.json`, every component `encodeURIComponent`-escaped, stored with the edge copy's seven-day lifetime.
-   - *Shard shape.* The manifest's entries, in document order, cut into contiguous shards of at most 512 entries or 256 KiB of JSON, whichever comes first.
-     Each shard is a JSON array of `[path, entry]` pairs, the entry exactly as the scan built it.
+   - *Shard shape.* The manifest's entries, in document order, cut into contiguous shards of at most 512 entries or 256 KiB of UTF-8 JSON, whichever comes first.
+     Each shard is a JSON array of `[path, entry]` pairs, the entry exactly as the scan built it, stored as a string body, so every put has a known length.
    - *Header.* Stored last: format `v1`, the ETag, the entry count, the manifest header fields the scan returned (`dataset_id`, `version`, `doi`, `concept_doi`, `created`) and the first path of each shard.
-     A build refused by a rule stores a refusal header instead (`refused` and the reason), which answers nothing and only stops further builds for that ETag.
-   - *Lookup.* `normalizeBidsPath(rawPath)`; a null or empty path skips the index.
-     The header (memoized per isolate under the ETag), a binary search of the first paths in JavaScript string order, one shard, and a binary search of its pairs by string equality.
+     A refused build stores a refusal header instead (`refused` and the reason), which answers nothing and stops further builds for that ETag.
+   - *Lookup.* The header, a binary search of the first paths in JavaScript string order, one shard, and a binary search of its pairs by string equality.
      A match is a `file` answer `{ header, entry }` and reaches the same code a scan's `file` answer reaches.
      No match, no header, a refusal header, or a shard that is missing or does not parse falls through to the next layer.
-   - *Memo use.* The header goes in the answer memo; shards do not (see Alternatives).
-   - *Build.* When a request falls through to the scan having found no usable index (no header, or a header whose shard was missing or broken), and no fresh build marker exists, it stores `building.json` (stored `max-age=60`) and hands the build to `waitUntil` after it has answered.
-     The build reads the edge copy again, stops unless the copy's ETag is the one the request vouched for, scans it with the builder alone, stores each shard as it fills (at most two puts in flight, with backpressure on the scan), and stores the header only after the scan returned `ok` and every put succeeded.
+   - *Per-isolate reuse.* The header, positive or refusal, goes in the answer memo under the ETag.
+     The last shard an isolate read stays in one slot outside the memo (one parsed shard, keyed by dataset, version tag, ETag and shard number), so a walk through consecutive paths on one isolate reads each shard once.
+   - *Admission.* A build is considered only when the request's read was `fresh` or `revalidated`, that is, the edge copy under the vouched ETag answered it, and the scan answered, having found no usable index (no header, or a header whose shard was missing or broken).
+     A read from S3 (`rewrite`) never builds, because its edge-copy write is still in flight in `waitUntil`; so the first request in a cold data center never builds, and a later one does.
+     A manifest under 256 KiB is never indexed: the build counts the copy's bytes and stores a refusal header without shards, because such a scan costs little more than a shard read (about 0.6 to 0.7 ms at 256 KiB, computed from the fixture's 0.8 to 0.9 ms for 341,263 bytes in local workerd, against 0.40 ms).
+   - *Build state.* An admitted request matches `build-state.json` under the same prefix.
+     If it is absent and this isolate is not already building that ETag (a per-isolate in-flight set), the request hands to `waitUntil`, after answering: a put of `build-state.json` saying `building` (stored `max-age=60`), then the build.
+     The match and the put are not atomic, so two requests in a data center can both build; the bytes are identical and the header is stored last, so either finishing is enough.
+     A transient failure (no copy, a copy under another ETag, a failed or stalled put, a malformed copy, a `waitUntil` cut short) rewrites `build-state.json` as `failed` (stored `max-age=600`) and stores no header, so a failing build is retried at most every ten minutes.
+   - *Build.* The build first awaits the request's own edge-copy put if there is one (a 304's restamp), reads the edge copy again, stops unless the copy's ETag is the vouched one, scans it with the builder alone, stores each shard as it fills (at most two puts in flight, with backpressure on the scan), and stores the header only after the scan returned `ok` and every put succeeded.
+     Building after the answer matters because Cloudflare documents that a put with a chunked body "blocks subsequent `.put()` calls until the current one completes", and the edge-copy write is such a put.
      The scanner reports the `files` container's kind to the builder, because an array of at most ten elements has keys `"0"` to `"9"`, which ascend.
-     The builder refuses on a second `files` member, an array `files`, a key not strictly greater than the one before (UTF-16 code-unit order), an entry that is not a JSON object, or more than 600 shards.
-     A refusal stores the refusal header; a transient failure (no copy, another ETag, a failed or stalled put, a malformed copy, a `waitUntil` cut short) stores nothing, and the next scan after the marker expires tries again.
-5. **The per-path answer cache (step S2C) answers a repeated file path the index could not.**
-   S4 measured 73.9% of sampled data-file requests repeating a path within 60 seconds, so by the pre-registered rule (at least 30%) the per-path answer cache is kept and ships first, standalone into `dev`.
+     The builder refuses, with a refusal header, on a second `files` member, an array `files`, a key not strictly greater than the one before (UTF-16 code-unit order), an entry that is not a JSON object, a number `JSON.stringify` would not write back as itself (an infinity, as `1e999` parses, or negative zero), a copy under 256 KiB, or more than 600 shards.
+5. **The per-path answer cache answers a repeated file path the index could not.**
+   The sample measured 73.9% of data-file requests repeating a path within 60 seconds, so by the rule fixed in epic #2633's plan before the sample was read (kept at 30% or more) the per-path answer cache is kept, and it ships first, on its own, into `dev`.
    One Cache API entry per file path, under `<origin>/__nemar-internal/manifest-answer/v1/<dataset>/<version tag>/<ETag>/<normalized path>`, escaped the same way, holding only `{ header, entry }` for a `file` answer.
-   It is written only for a `file` answer the scan produced, and read only when the index did not answer.
+   It is read only when the index did not answer, and written only for a `file` answer the scan produced, by a put handed to `waitUntil` after the answer.
    Before the index ships it is the only layer between the memo and the scan.
 6. **The scan answers everything else (unchanged).**
    Directories, absent and invalid paths, the tombstone walk, `metadata.json` and `manifest.json` keep today's scan.
 
-The index proceeds as well as the per-path cache, because the per-path cache alone cannot bring the computed mean CPU per request under 15 ms: removing the whole scan from ASN 45102's requests leaves at least 15.3 ms of their measured 17.3 ms mean (computed), and the per-path cache does nothing for a client that reads each path once.
+Why both layers: they remove different scans.
+The per-path cache removes the scans of repeated requests (73.9% of the sample); the index removes the scan of a path's first request, which is where a client walking a large manifest pays.
+The epic's production target is billed Workers CPU milliseconds per request over every nemar-api invocation in one UTC day under 15 (about 103 in November, computed); data.nemar.org's mean of 76.87 ms against its median of 24 ms says that target is reached, if at all, by cutting the tail.
+So the index is justified by the tail alone, and is built only once the tail is shown to be file-request scans (Consequences).
 
 ## Invariants
 
 - **I1.** The gate and version resolution run before the memo, the index or the per-path cache is read, in the same order as before the manifest is read: the layers live inside `readManifest`, which `fileOrIndexHandler` calls only after `loadPublishedDataset` and `resolveVersion`.
-- **I2.** Every index and per-path key holds the dataset, the version tag and the manifest object's S3 ETag, never a content hash, under `__nemar-internal`, which fails the dataset-id check on every public route.
+- **I2.** Every index, per-path and build-state key holds the dataset, the version tag and the manifest object's S3 ETag, never a content hash, under `__nemar-internal`, which fails the dataset-id check on every public route.
 - **I3.** The index and the per-path cache are read only with the ETag `readManifest` has just vouched for (inside the trust window or after a 304), the same point at which the memo is consulted today; a rewritten manifest has a new ETag, so the old entries are unreachable.
 - **I4.** A header is stored only after the builder's scan of the copy returned `ok` and every shard was stored; a malformed, truncated or `files`-less manifest gets no header, and a refusal header answers nothing.
 - **I5.** The index and the per-path cache answer only `file` answers for a path that is an exact key; every other question, and a path not found in its shard, goes to the scan, so neither ever returns a 404 of its own.
 - **I6.** The builder refuses duplicate keys, a second `files` member, an array `files` (reported by the scanner), a non-object entry, and keys not in strictly ascending UTF-16 order; a refused manifest is never indexed and every request scans, with the per-path cache still answering repeats from the scan's own answers.
-- **I7.** Lookup compares strings in an array of pairs and never reads a property, so `__proto__` and other special names are ordinary keys, as `JSON.parse` builds them.
-- **I8.** The build streams the edge copy and holds at most the shard being filled and two in flight (at most 768 KiB of shard JSON), never the manifest.
+- **I7.** Lookup compares strings in an array of pairs and never reads a property, so special names are ordinary keys, as `JSON.parse` builds them; `normalizeBidsPath` already refuses a `__proto__`, `constructor` or `prototype` segment, so no lookup key is one.
+- **I8.** The build streams the edge copy and holds at most the shard being filled and two in flight (at most 768 KiB of shard JSON), never the manifest; an isolate holds at most one parsed shard in its slot.
 - **I9.** Every answer from any layer goes on to the same delivery: an exact-size plain-object HEAD before a 302, chunks only after a definitive 404, fail closed otherwise (ADR 0095); a `git:` entry goes to the broker (ADR 0066).
-- **I10.** A layer's answer is the entry and header a scan of the same bytes returns, so status, headers and body are identical; only `Server-Timing` differs (the `manifest` stage's `desc` and the `index` stage).
-- **I11.** A missing, evicted or unparseable shard or header falls through to the per-path cache and the scan, never to a 404, and makes the next scan rebuild.
-- **I12.** The lookup key is `normalizeBidsPath(rawPath)`, the function `ResolvePathQuery` uses.
+- **I10.** A layer's answer is the entry and header a scan of the same bytes returns, so status, headers and body are identical, and only `Server-Timing` differs (the `manifest` stage's `desc` and the `index` stage); an entry `JSON.stringify` would change (an infinity, negative zero) refuses the build instead of being stored altered.
+- **I11.** A missing, evicted or unparseable shard or header falls through to the per-path cache and the scan, never to a 404, and makes that ETag's next admitted request rebuild.
+- **I12.** The lookup key is the path `ResolvePathQuery` normalized with `normalizeBidsPath`, handed over rather than computed again.
 - **I13.** Keys use the resolved, immutable version tag (`toVersionTag` of `resolveVersion`'s answer), never `latest`.
-- **I14.** Shards and per-path entries hold manifest entries and header fields only: no presigned URL, no HEAD outcome, nothing that depends on the request or on S3's state (the intermittent signed-HEAD 403s S4 found are re-asked on every request).
+- **I14.** Shards and per-path entries hold manifest entries and header fields only: no presigned URL, no HEAD outcome, nothing that depends on the request or on S3's state (the intermittent signed-HEAD 403s found on #2636 are re-asked on every request).
 - **I15.** The dataset, version tag, ETag (quotes included) and path are each `encodeURIComponent`-escaped in every key.
 - **I16.** No edge cache holds the visibility gate's answer: the gate reads D1 on every request, and the layers hold manifest data only, so a dataset turned private is refused before any of them is read.
 
 ## Consequences
 
-- **Expected effect, on the tail.**
-  A file request on a large manifest loses its scan: on003825 27.5 to 32.6 ms, on006110 127 to 363 ms, the 150,000-entry manifest 188 to 226 ms (measured, local workerd), against a header and one shard of about 0.1 ms under Bun, roughly 0.3 ms in workerd at the measured ratio of 2.4 to 3.3 (computed), plus one or two Cache API reads.
-  On S4's sample the scan is 1.66 ms per request under Bun if every request scanned, 4.0 to 5.5 ms in workerd (computed), so the index removes at most that much from the mean of today's dominant traffic.
-  P90, P99 and the billed mean on days a walker reads large datasets fall; the median does not reach 5 ms while about 15 ms per request lies outside the scan (S2A).
+- **Expected effect, and its limit.**
+  A file request the index answers trades its scan for one shard read: 0.40 ms CPU in local workerd with the header memoized, against a scan of 14.0 to 15.5 ms for on003825, 55 to 72.5 ms for on006110 and 130 to 132.5 ms for the 150,000-entry manifest (measured).
+  Across the 5-minute sample's 30 most-read datasets, the request-weighted scan is 1.80 to 1.97 ms of CPU under Bun, 2.1 to 3.8 ms in workerd at the measured ratio of 1.18 to 1.91 (computed): what removing the scan would save per data-file request at that traffic mix, against a 24-hour data.nemar.org mean of 76.87 ms.
+  This ADR does not claim #2635's 5 ms median.
+- **The tail is a hypothesis, and it gates the index.**
+  That the tail carries the CPU is measured (mean about 3.2 times median over 24 hours); that it is file requests scanning large manifests is not.
+  The 24-hour figures are by URL prefix and include directory listings, `metadata.json`, `manifest.json` and 404s, and in the 5-minute sample on003825 (218 of 2,314 requests, 9.4%) is the only large manifest with weight, at 14.0 to 15.5 ms a scan, where the P90 is 212 ms.
+  Requests that scan several times (a directory listing with its prior-version diff, a 404 with its tombstone walk over up to ten versions) may carry the tail instead, and they stay on the scan (I5).
+  The index module is not built until the CPU attribution in epic #2633 reports production CPU per data-file request by dataset or manifest size; if large manifests' file requests do not carry the P90 and the 99th percentile (P99), this ADR is revisited before any index code is written.
+  The per-path answer cache is not gated.
 - **What operators see in `Server-Timing`.**
   The `manifest` stage's `desc` gains `"index"` (the index answered) and `"answer"` (the per-path cache answered) beside `"memo"`, `"fresh"`, `"revalidated"` and `"rewrite"`.
-  An `index` stage appears whenever a lookup ran, with its duration and `desc` naming the outcome and the Cache API reads it took (`hit reads=1`, `absent reads=2`, `none reads=1`, `refused reads=1`, `broken reads=2`), and `build;desc="scheduled"` when the request handed a build to `waitUntil`.
-- **A manifest out of order costs one build attempt per data center and ETag,** an extra scan in `waitUntil` and the shards stored before the breaking key, then a refusal header; afterward every request reads that header (one Cache API read) and scans as today, with the per-path cache answering repeats.
-  None of the 30 manifests S4's traffic reads is out of order.
+  An `index` stage appears whenever a lookup ran, with its duration and a `desc` of an outcome and the Cache API reads it took: `hit` (the index answered), `absent` (the path is not a key, so the scan answered), `none` (no header under this ETag yet), `refused` (a refusal header), or `broken` (a header or shard that was missing or did not parse), as in `desc="hit reads=1"`.
+  A request that handed a build to `waitUntil` adds `build;desc="scheduled"`.
+- **What a build costs, and when it pays.**
+  A build is measured at 1.93 to 2.20 times a scan's CPU under Bun without puts, and 3.1 to 5.9 times in local workerd with its puts (whose CPU there includes the local cache's own storage work).
+  It pays for itself after about 4 to 10 later file requests in that data center that would otherwise have scanned (computed per manifest: build CPU over scan CPU minus a shard read).
+  Builds happen about once per data center and ETag, more if concurrent requests race or entries are evicted, and only after a read the edge copy answered.
+  Manifests under 256 KiB are refused at once and never pay this: 12 of the 30 sampled manifests, 352 of 2,314 sampled requests (15.2%), computed.
+- **A manifest out of order costs one build attempt per data center and ETag:** an extra scan in `waitUntil` and the shards stored before the breaking key, then a refusal header; afterward each isolate reads that header once, memoizes it, and scans as today, with the per-path cache answering repeats.
+  None of the 30 manifests the sample reads is out of order.
 - **A rewrite becomes visible as it does today:** within the 60-second trust window, the old ETag's entries keep answering; at the next revalidation S3's 200 brings a new ETag, whose keys hold nothing until a build finishes in that data center, so requests scan (and the per-path cache fills) until then.
-- **The build costs** one extra scan plus the builder's work, measured at 1.42 to 1.77 times a plain scan, once per data center and ETag, after the answer; up to about the manifest's size again in Cache API storage per data center (at most 57 MB of shards for the 63 MB test manifest, computed), which is free and evictable.
-- **Each answer spends Cache API calls from the documented quota:** an index hit one or two beyond the edge copy's, a fall-through to the per-path cache one more, a request that schedules a build two (the marker's match and put), and the build itself up to 600 shards plus its header and copy read, inside one invocation.
-- **Directories, 404s with their tombstone walk, `metadata.json` and `manifest.json` keep their scans** (I5), so their share of the tail is unchanged; answering a directory from contiguous shards is possible later and is not decided here.
-- **S5 and S7 carry this order:** a repeat of an indexed path answers `desc="index"`, not `"answer"`, because the index sits in front of the per-path cache.
+- **Storage.** Up to about the manifest's size again in Cache API storage per data center (at most 57 MB of shards for the 63 MB test manifest, computed), free and evictable.
+- **Each request spends Cache API calls from the documented quota:** an index hit zero to two beyond the edge copy's (header and shard, each skipped when this isolate holds it), a fall-through to the per-path cache one more, an admitted request one match plus, in `waitUntil`, one put of the build state and one per-path put; a build up to 600 shards plus its copy read, header and build state, inside one invocation.
+- **Directories, 404s with their tombstone walk, `metadata.json` and `manifest.json` keep their scans** (I5); answering a directory from contiguous shards is possible later and is not decided here.
+- **The route change and the staging measurement carry this order:** a repeat of an indexed path answers `desc="index"`, not `"answer"`, because the index sits in front of the per-path cache.
 
 ## Alternatives considered
 
-- **Build in the same pass as the request's scan (plan section 2.2, step 1).** Lost to a documented Cache API rule: a `put()` whose body is chunked "blocks subsequent `.put()` calls until the current one completes".
-  The edge copy's write on an S3 read or a 304 restamp is such a put and completes only after the scan, so shard puts in the same pass would stall the scan or be held in memory (I8).
-  The `waitUntil` build also keeps building out of every answer (I10).
-- **The per-path answer cache in front of the index.** Saves a shard parse (0.078 to 0.093 ms at p50 under Bun) on a repeat, but writes one entry per distinct path per data center even where an index exists, and S7 could not tell index answers from per-path ones.
-  Behind the index it stays the relief for refused manifests and for the minutes before a build.
-- **The per-path answer cache alone.** Does nothing for a client that reads each path once, the walk #2635 describes, and leaves the large-manifest tail; the computed mean stays above 15 ms (Decision).
-- **Memoizing recent shards per isolate (plan section 2.2, step 4).** A lookup in a 512-entry shard costs 0.078 to 0.093 ms at p50 (measured), while the memo charges a 195 KB shard about 390 KB of its 4 MiB cap (it counts two bytes per character, computed), evicting several hundred small answers; the answer itself is memoized after an index hit, which covers same-isolate repeats.
-- **Smaller or larger shards.** 256 entries doubles the shard count (586 for the 150,000-entry manifest) against the 1,000-call quota for a p50 lookup of 0.043 to 0.049 ms; 1,024 cuts it only to 218, because the 256 KiB cap binds, for 0.105 to 0.122 ms.
-- **Hash-sharded shards.** A path's shard by hash needs every entry in memory to build, or shards in several parts and several reads per lookup; contiguous shards need neither, given ascending keys, which all 30 traffic-weighted manifests have.
+- **Build in the same pass as the request's scan** (the plan's first design). Lost to the documented rule that a chunked put blocks the puts after it: the edge copy's write on an S3 read or a 304 restamp is such a put and completes only after the scan, so shard puts in the same pass would stall the scan or be held in memory (I8).
+  Building after the answer also keeps building out of every answer (I10).
+- **Build from any read, including one from S3.** The edge-copy write a `rewrite` read starts is still in flight in `waitUntil`, so the build's re-read races it in a cold data center and the build state then blocks a retry; building only after a `fresh` or `revalidated` read avoids the race and doubles as the admission rule.
+- **A counted admission rule** (build after N scan-answered requests). Each count is a Cache API put, measured at 0.8 to 1.05 ms of CPU locally, about what the scan of a mid-size manifest costs; the `rewrite` exclusion, the 256 KiB floor and the break-even of 4 to 10 requests make it unnecessary.
+- **The per-path answer cache in front of the index.** With the header memoized, an index answer reads one shard (0.40 ms CPU in local workerd) and a per-path answer one small entry (0.175 to 0.225 ms), but in front the per-path cache also writes an entry for each path's first request (0.8 to 1.05 ms): at 3.93 requests per path that is at least 0.44 to 0.54 ms per request against the index's 0.40 (computed, before the miss read each first request also makes), and the staging measurement could not tell index answers from per-path ones.
+  Behind the index it stays the relief for refused manifests and for the time before a build.
+- **The per-path answer cache alone.** Removes no first request's scan, so it does nothing for a walk of a large manifest, the tail this ADR is about.
+- **Shards in the answer memo** (the plan's design). The memo counts two bytes per character, so a 195 KB shard would take about 390 KB of its 4 MiB cap and evict several hundred small answers (computed); one parsed shard per isolate in its own slot gives the walk the same saving (0.40 ms per lookup) without that eviction.
+- **Smaller or larger shards.** At 256 entries the 150,000-entry manifest needs 586 shards against the 1,000-call quota for a lookup of 0.048 ms at the median under Bun; at 1,024, 218 shards (the 256 KiB cap binds) for 0.111 to 0.116 ms; 512 gives 293 shards and 0.081 to 0.084 ms.
+- **Hash-sharded shards.** A path's shard by hash needs every entry in memory to build, or shards in several parts and several reads per lookup; contiguous shards need neither, given ascending keys, which all 30 sampled manifests have.
 - **A D1 table in a separate database, built by a queue consumer.** Global and eviction-proof, but a new database is an owner action, every request adds a D1 round trip, and storage grows with every indexed version; never `nemar-db`, whose hourly export locks reads.
-- **Workers KV or R2.** Charged per read past the included 10 million: about $33 a month for KV and $24 for R2 at November's 76 million requests (computed in plan section 2.2), where Cache API reads are free.
+- **Workers KV or R2.** Charged per read past the included 10 million: about $34 a month for KV ($0.50 per million) and $24 for R2 ($0.36 per million) at November's 77 million requests (computed), where Cache API reads are free.
 - **A sidecar index written at publication.** Every in-place manifest writer, in this and other repositories, would have to rewrite it too, and it would still need I3's ETag check, which the lazy build gets from its key.
 - **A whole-manifest memo per isolate.** Holds the manifest, breaking I8 for the large manifests that cost the most.
-- **Caching the plain-object HEAD per annex key for a short window.** Saves a subrequest, not CPU (SigV4 for the HEAD measured at 0.044 ms under Bun), would cache an S3 state that S4 found intermittently wrong, and would amend ADR 0095; not taken here (I14).
+- **Caching the plain-object HEAD per annex key for a short window.** Saves a subrequest, not CPU (signing the HEAD measured at 0.077 to 0.091 ms under Bun), would cache an S3 state found intermittently wrong on #2636, and would amend ADR 0095; not taken here (I14).
 
 ## Receipts
 
-Commands run from the worktree root on 2026-12-02 on a shared machine with a load average of 44 to 58; a range is the spread over the runs, a single figure is the quietest run.
-"Bench" is `bun run backend/scripts/bench-manifest-index.ts`; sections 3 and 5 need downloaded manifests (`--manifests=<dir> --weights=<file>`, then `--workerd --workerd-manifests=<names>`).
+"Bench" is `bun run backend/scripts/bench-manifest-index.ts`, run from the worktree root on 2026-12-02 on a shared machine with a load average of 31 to 59.
+The full run was `bun run backend/scripts/bench-manifest-index.ts --manifests=.tmp-cfcost/manifests --weights=.tmp-cfcost/weights.txt --workerd --workerd-manifests=nm000229-v1.0.2.json,on004118-v1.0.0.json,nm000254-v1.0.0.json,on003825-v1.0.2.json,on006110-v1.0.0.json`, twice (the second after a lint-only change to one regular expression); a range spans the two runs.
+CPU figures are process CPU time (`process.cpuUsage` for Bun, the workerd process's CPU time from `ps` for workerd); earlier wall-time readings on this machine (a workerd-to-Bun ratio of 2.4 to 3.5) were inflated by load and are superseded.
 
-- **Scan under Bun (measured, bench section 1):** nm000132 fixture, 341,263 bytes, 1,462 entries: 0.71 ms (0.67 to 0.84); generated manifest, 63,123,023 bytes, 149,979 entries: 64.5 ms (64.5 to 364).
-- **Scan under local workerd (measured, bench section 5 and one run of an equivalent script):** nm000229 1.07 to 1.99 ms, on004118 2.10 to 2.24, nm000254 8.94 to 9.67, on003825 27.5 to 32.6, on006110 127 to 363, generated manifest 188 to 226; Bun to workerd ratio 2.4 to 3.3 (computed from the first run of each, the second ran under heavier load).
-- **Shards at 512 entries or 256 KiB (measured, bench section 2):** 293 shards for the generated manifest, largest 194,611 bytes, header 24,442 bytes; header parse 0.009 ms; one lookup (shard parse and search) p50 0.078 ms (0.078 to 0.093), p99 0.22 ms (3.3 and 8.4 under the heaviest load); build 1.77 times a plain scan (1.42 to 1.77); all 2,000 sampled lookups equal `JSON.parse`'s entry.
+- **Scan and build under Bun (measured, bench section 1, interleaved):** nm000132 fixture (341,263 bytes, 1,462 entries) scan 1.61 to 2.06 ms, build 3.77 to 3.84 ms; generated manifest (63,123,023 bytes, 149,979 entries) scan 70.6 to 86.4 ms, build 151 to 185 ms; build over scan 1.93 to 2.20.
+- **Shards at 512 entries or 256 KiB (measured, bench section 2):** 293 shards for the generated manifest, largest 194,612 bytes, header 24,442 bytes, header parse 0.008 ms; one lookup of a shard held as a string (parse and search) 0.081 to 0.084 ms at the median, 0.090 to 0.102 ms mean CPU; all 2,000 sampled lookups equal `JSON.parse`'s entry under `Bun.deepEquals` in strict mode; the builder refuses `1e999`, `-0`, keys out of order, a repeated key, two `files` members and a non-object entry.
   At 128, 256 and 1,024 entries: 1,172, 586 and 218 shards.
-- **The floor under Bun (measured, bench section 4):** a 302 on an answer-memo hit through `dataRoutes` (bun:sqlite with the production schema standing in for D1, the S3 stand-in in a child process, no app middleware): 0.43 ms CPU per request (0.43 to 1.23), 0.35 ms for `latest` (0.35 to 1.06); the same request with a scan of the fixture 0.88 ms (0.88 to 2.08); SigV4 signing of the HEAD alone 0.044 ms (0.044 to 0.88); the presign alone 0.099 ms (0.099 to 1.63).
-- **Real manifests (measured, bench section 3):** the latest-version manifests of S4's top 30 datasets, 76,461,935 bytes in all, read anonymously from S3 with User-Agent `nemar-cf-cost-s2 (read-only)` and deleted after measuring: all 30 have strictly ascending keys and object entries, 100.0% of 2,314 sampled requests; request-weighted scan 1.66 ms under Bun; most shards for one manifest 156 (on006110); nm000229 v1.0.2 is 526,581 bytes (v1.0.1 486,672, by HEAD).
-- **Documented limits (Cloudflare, developers.cloudflare.com/workers/platform/limits/, read 2026-12-02):** Workers Paid allows 1,000 Cache API `put()`, `match()` or `delete()` calls per request, which "shares the same quota as subrequests" (10,000 per invocation by default); a chunked `put()` blocks subsequent `put()` calls until it completes; `waitUntil()` extends execution up to 30 seconds.
-  Cap (computed): 600 shards plus header, marker, copy read and the request's other calls (rate-limit counter, per-path entry) stays near 610 of 1,000, and covers 307,200 entries at 512 per shard, three times nm000281's 102,532.
-- **S4 (measured, `.context/cf-cost/evidence/S4-findings.md` on the plan branch):** 73.9% repeats within 60 seconds (72.3% same data center), 3.93 requests per path, 3.5% retries after a 503, ASN 45102 mean CPU 17.3 ms over 98.3% nm000229 requests.
-- **Production (measured by the lead and the owner, 2026-12-02):** nm000254 `manifest;dur=20.0;desc="fresh"`; data-file 302 CPU median 23 to 28 ms, P90 164, P99 578; November about 103 ms per request (computed from 7.87B CPU ms over about 77M requests).
-- Issue #2635, epic #2633; ADR 0066, ADR 0072 and its 2026-09-28 amendment, ADR 0095, ADR 0050; `backend/src/services/manifest-scan.ts`, `manifest-queries.ts`, `manifest-source.ts`, `manifest-answer-memo.ts`, `backend/src/routes/data.ts`.
+- **Real manifests (measured, bench section 3):** the latest-version manifests of the sample's top 30 datasets, 76,461,935 bytes, read anonymously from S3 with User-Agent `nemar-cf-cost-s2 (read-only)` (twice, the same bytes both times) and deleted after measuring; weights matched for 30 of 30 datasets; all 30 accepted by the builder, 100.0% of 2,314 sampled requests; request-weighted scan CPU 1.80 to 1.97 ms under Bun; most shards for one manifest 156 (on006110).
+- **The floor under Bun (measured, bench section 4):** a 302 on an answer-memo hit through `dataRoutes` (the production D1 schema on bun:sqlite, the S3 stand-in in a child process, no app middleware) 0.95 to 1.21 ms CPU per request, 0.76 to 0.91 ms for `latest`; the same request scanning the fixture 1.53 to 1.65 ms; signing the HEAD alone 0.077 to 0.091 ms; the presign alone 0.251 to 0.274 ms.
+- **Under local workerd (measured, bench section 5):** scan CPU fixture 0.8 to 0.9 ms, generated manifest 130 to 132.5, nm000229 1.1 to 1.2, on004118 1.5 to 1.7, nm000254 6.0, on003825 14.0 to 15.5, on006110 55 to 72.5; workerd CPU over Bun CPU for the same bytes 1.18 to 1.91.
+  Cache API with a 194,368-byte shard and a 398-byte per-path entry: put 0.8 to 1.1 ms and 0.8 to 1.05 ms; match and `text()` of the shard 0.20 to 0.35 ms; match, `text()`, parse and search of the shard 0.40 ms; match and `text()` of the per-path entry 0.175 to 0.225 ms.
+  Build with real puts: generated manifest 535 to 595 ms (scan 105 to 125), nm000229 6.5 to 6.75 (1.25), on004118 7.5 to 9.75 (1.75), nm000254 31.25 to 35 (6.25 to 7.5), on003825 86.25 to 96.25 (15.0 to 16.25), on006110 250 to 325 (80).
+- **Documented limits (Cloudflare, developers.cloudflare.com/workers/platform/limits/, read 2026-12-02):** Workers Paid allows 1,000 Cache API `put()`, `match()` or `delete()` calls per request, which "shares the same quota as subrequests" (10,000 per invocation by default); a chunked `put()` "blocks subsequent `.put()` calls until the current one completes"; `waitUntil()` extends execution up to 30 seconds after the response.
+  Cap (computed): 600 shards plus the copy read, header, build state and the request's other calls (rate-limit counter, per-path entry) stays near 610 of 1,000, and covers 307,200 entries at 512 per shard, three times nm000281's 102,532.
+- **The production sample (measured by a 297-second `wrangler tail` of nemar-api on 2026-12-02, [findings on #2636](https://github.com/nemarOrg/nemar-cli/issues/2636#issuecomment-7362308753)):** 73.9% of 2,422 data-file requests repeat a path within 60 seconds (72.3% in the same data center), 3.93 requests per path, 3.5% follow a 503 on the same path, 46% of data requests from autonomous system number (ASN) 45102 (Alibaba Cloud, 44 client addresses), 98.3% of them for nm000229, at a mean of 17.3 ms CPU.
+- **nemar-api Workers Observability, 2026-12-02, 24 h (measured; query builder, invocation events by `$workers.event.request.url` prefix, `$workers.cpuTimeMs`; logs sampled at 100% until about 15:00 PST and 20% after, so averages, medians and P90 stand and shares are ratios of sums):** `https://data.nemar.org/` 949,550 invocations, mean 76.87 ms, median 24, P90 212, sum 72,989,796 ms; `https://data.nemar.org/nm00` 725,063, mean 64.85, median 21, P90 186, sum 47,018,787 (64.4% of the CPU, computed); `https://data.nemar.org/on00` 215,666, mean 120, median 44, P90 341, sum 25,952,773 (35.6%, computed); `https://data.nemar.org/nm000229/` 44,551, mean 16.52, median 6, P90 46, sum 736,092 (1.0%, computed).
+- **Production, 2026-12-02 (measured):** a `curl -sI` of a production nm000254 file URL read `Server-Timing: gate;dur=34.0, manifest;dur=20.0;desc="fresh"`; the Cloudflare dashboard (Workers & Pages, nemar-api, Metrics, last 24 hours) read a data-file 302 CPU median of 23 to 28 ms, P90 164 ms and P99 578 ms; November's billable usage read 7.87 billion CPU milliseconds, and about 77 million requests is computed from its $20.10 request line at $0.30 per million past the included 10 million.
+- Issue #2635, epic #2633; ADR 0066, ADR 0072 and its 2026-09-28 amendment (#1494), ADR 0095, ADR 0050; `backend/src/services/manifest-scan.ts`, `manifest-queries.ts`, `manifest-source.ts`, `manifest-answer-memo.ts`, `backend/src/routes/data.ts`.
