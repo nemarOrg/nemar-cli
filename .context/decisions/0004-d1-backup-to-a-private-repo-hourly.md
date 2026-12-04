@@ -42,7 +42,15 @@ the ADR's core, a private plaintext copy in git, stands, and what changes is the
 
 Each backup run is a burst of exports from the serving database.
 It runs `wrangler d1 export --table` for about 80 tables, one at a time, about 4 to 5 seconds apart, for 6 to 8 minutes, every 6 hours since 2026-11-30 (hourly before that; `nemarOrg/nemar-db-backup` PR #5).
-Bursts of HTTP 500 on the API, data and MCP hosts lined up with those runs to the minute (#2475, #2698), and an export can hold off other queries to the database while it runs (#1508).
+Bursts of HTTP 500 coincided with backup runs:
+on 2026-12-03 from 06:18 to 06:24 UTC on `GET /datasets` (#2698),
+and on 2026-11-27 at about 12:11 to 12:16, 13:11 and 14:08 to 14:12 UTC on the admin publish routes (#2475, reported in PST).
+An export can hold off other queries to the database while it runs (#1508), which would explain them.
+That is a coincidence in time, not a confirmed cause:
+the confirmation, reading the production error records for those windows (the `d1-*` reason the D1 guard now writes) and the Workers Logs, is still open, an owner step.
+A third burst is unexplained:
+on 2026-12-03 at about 08:34 UTC, `data.nemar.org/<id>/metadata.json` answered 500 for 16 datasets and for 9 of 12 probes a minute later (#2698, its 08:34 UTC comment),
+and no backup run is known to have overlapped it.
 The export was also fragile on its own terms:
 47 runs failed in a row from 2026-11-27 22:06 to 2026-11-29 20:07 UTC,
 and the 2026-12-03 18:10 UTC run failed on a single table with `createMultipartUpload: We encountered an internal error. Please try again. (10001)`, which one retry of that table would have ridden out.
@@ -60,8 +68,14 @@ It needs nothing from us to run: no job, no load on the serving database.
 Verified on nemar-db on 2026-12-03: `time-travel info` returned a current bookmark ([read R5](https://github.com/nemarOrg/nemar-cli/issues/2757#issuecomment-7396565975)).
 
 **2. One export a day to `nemarOrg/nemar-db-backup` is the offline copy.**
-The workflow runs once a day at 04:40 UTC (cron `40 4 * * *`, off the top of the hour).
+The daily schedule, the retries (3), the bookmarks (4) and the MeSH skip (5) apply from the merge of `nemarOrg/nemar-db-backup` PR #6;
+until the owner merges it, production still exports every 6 hours with none of them.
+The workflow then runs once a day at 04:40 UTC (cron `40 4 * * *`, off the top of the hour).
 The hour is provisional: it is a default until the database load by hour has been read, and may move to a quieter hour.
+04:40 UTC sits between two of the Worker's 30-minute ticks, but not far from the second:
+a late GitHub Actions start, a 6 to 8 minute run and the per-call retries can carry the export into the 05:00 UTC tick,
+whose handlers get a 10-second retry budget against it.
+The measured hour is chosen with both ticks and the 03:00 UTC daily cron in mind.
 Everything else in the Decision above stands: plaintext SQL in a private repository, committed only when the content changed, kept indefinitely, with the self-verifying restore and the run-local harness.
 The existing git history, every hourly and 6-hourly snapshot in it, is kept.
 It is the copy for a point older than 30 days, and for a failure that takes Cloudflare's own history with it.
