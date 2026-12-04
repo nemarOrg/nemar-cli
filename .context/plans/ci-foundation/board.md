@@ -18,10 +18,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | g1-ci-foundation |
-| State | running |
+| State | paused |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T02:18-08:00 |
-| Next tick | 2026-12-04T02:24-08:00 |
+| Last tick | 2026-12-04T02:25-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -87,12 +87,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | Merged fbf34e85; proof in api-test and e2e-sandbox; #2822 closure waits on first nightly, release e2e-upload and post-release passwordless-auth |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
-| B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | review | B2 | 2847 | Lead r1 at 7eef30fb: 1 Important and 5 suggestions accepted (comment 7407041421); #2849 included and delta r2 required. | 2026-12-04T00:49-08:00 | 8h | Lead delta requested at 547cc2ee. Six r1 fixes and #2849 verified at 662b85c5, unchanged after base merge. CI refreshing. |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | review | B2 | 2847 | Lead r1 at 7eef30fb: 1 Important and 5 suggestions accepted (comment 7407041421); #2849 included and delta r2 required. | 2026-12-04T00:49-08:00 | 8h | Checks exit 0 and Tests 47313510424 completed/success at 547cc2ee. Includes #2849. Await lead REVIEWED r2 and recheck full gate before merge. |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | blocked | B2 | 2848 | Lead r1 at fc10f6ca: 1 Important and 3 suggestions accepted (PR comment 7406979886); delta r2 required. | 2026-12-04T00:56-08:00 | 8h | Lead ruling on test TypeScript scope. Local r1 fixes preserved. Adding guard yields 61 out-of-scope diagnostics, helper-only passes. #2848 still fc10f6ca. |
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
-| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | review | S1,B4 | 2846 | Lead r1 at 0cd726a1: 3 suggestions accepted (PR comment 7406985186); delta r2 required for process ownership change. | 2026-12-04T00:45-08:00 | 6h | Lead delta requested at 5fc4d9ca. Worker fixes at 84c17123 verified, base merge leaves phase patches unchanged. CI refreshing. |
+| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | review | S1,B4 | 2846 | Lead r1 at 0cd726a1: 3 suggestions accepted (PR comment 7406985186); delta r2 required for process ownership change. | 2026-12-04T00:45-08:00 | 6h | Checks exit 0 and Tests 47313500431 completed/success at 5fc4d9ca. Await lead REVIEWED r2 and recheck full gate before merge. |
 
 ## Questions
 
@@ -190,3 +190,23 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24054-4dec-7383-9a76-f125561e1875 | fix implementer for r1 findings | codex | gpt-6.2-sol medium | B2b | 2026-12-04T01:13-08:00 | reported |
 | 01a24054-515c-7d70-ba9d-321c58f963d4 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B6 | 2026-12-04T01:13-08:00 | reported |
 | 01a24057-075c-7872-b7c0-747d17afeb41 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T01:16-08:00 | reported |
+
+## Codex handoff, 2026-12-04
+
+Paused at the lead-only gate. The phase PRs and evidence take precedence over the earlier handoff.
+The inbox was processed through line 15. Start by reading any later entries and taking the lease as `g1-ci-foundation`.
+
+- Epic #2813, milestone 0.10.71, branch `feature/issue-2813-epic-g1b-test-isolation`.
+  Latest verified epic head `f498099b`, Tests run 47313182743 succeeded. B5c #2845 merged there.
+- B6 #2846, head `5fc4d9ca`, Tests 47313500431 and PR checks passed. Round 2 requested after the base merge.
+  B3 #2847, head `547cc2ee`, Tests 47313510424 and PR checks passed. Round 2 requested after the base merge, with #2849 included.
+  Both base merges preserved the phase patches. Merge each only once the lead's findings are resolved and the pinned head passes the full gate again.
+- B2b #2848 is still at `fc10f6ca`. The three review-fix paths remain local in `g1b-b2b`.
+  Q `QB2B-TS` asks the lead to rule on the guard's TypeScript registration, which exposes 61 errors outside the card.
+  Helper-only typecheck passes. Preserve the local changes and continue the same fix round after the ruling.
+  Dispatch B2c only after B2b merges.
+- A9 draft #2772 still targets `dev` and waits on Q1, due 2026-12-05 17:00 PT. The stated default is defined on the board.
+- No Codex implementer is running. B5c's clean worktree was removed. B3 and B6 worktrees remain on their pre-base-merge worker heads.
+  Fix-round reports and transcripts are under the session scratchpad's `g1-ci-foundation/<card>/r2/`.
+- At the epic-to-dev gate, sync the current `dev`. If #2852 has landed, remove the temporary ADR 0162 tolerated gap because the epic supplies that ADR. Request the lead's seam review and require green CI.
+  The lead owns the epic merge and release. Keep #2822 open for the first nightly, release e2e-upload and post-release passwordless-auth checks.
