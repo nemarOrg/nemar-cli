@@ -142,6 +142,8 @@ describe("planAssembly", () => {
     expect(patchLimitWord([r(100, 64 * 1024 + 1)], 20 * MIB)).toBe("patch-range-too-large");
     expect(patchLimitWord([r(100, 6), r(129 * MIB, 6)], 200 * MIB)).toBe("patch-span-too-large");
     expect(patchLimitWord([], 20 * MIB)).toBeNull();
+    // Any refusal of the layout is the key's word, never an exception that ends the plan.
+    expect(patchLimitWord([r(100, 6)], 200)).toBe("size-too-small");
   });
 
   test("refuses what it cannot lay out", () => {

@@ -411,6 +411,8 @@ describe("every FIF stop of the plan, on built files", () => {
           built("F4", many, "sub-F4_task-many_meg"),
           built("F5", corrupt, "sub-F5_task-corrupt_meg"),
           built("F6", wide, "sub-F6_task-wide_meg"),
+          // Under the 256 bytes an assembly lays out: refused as the key's own word.
+          built("F8", fifWith(name), "sub-F8_task-tiny_meg"),
         ];
         // One FIF key named at two subjects: its patch differs by label.
         const twice = fifFixture("F7", SPLIT1, load(SPLIT1));
@@ -425,7 +427,7 @@ describe("every FIF stop of the plan, on built files", () => {
         const r = await run(standin, planArgs(dir));
         expect(r.exitCode, r.all).toBe(4);
         expect(r.stdout).toContain(
-          "unreadable by reason: fif-corrupt=1, fif-gzip=1, fif-labels-disagree=1, fif-limit=1, fif-range-covers-tag-header=1, fif-tag-overlap=1, patch-span-too-large=1",
+          "unreadable by reason: fif-corrupt=1, fif-gzip=1, fif-labels-disagree=1, fif-limit=1, fif-range-covers-tag-header=1, fif-tag-overlap=1, patch-span-too-large=1, size-too-small=1",
         );
         expect(leaksAName(`${r.all}\n${dirText(dir)}`)).toBeNull();
       } finally {

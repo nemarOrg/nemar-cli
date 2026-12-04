@@ -523,7 +523,8 @@ export function objectSource(
  * Why a patch cannot be carried through the later stages, or null: a range longer than a patch
  * range may be (`patch-range-too-large`, the contract's 64 KiB, which the reader's own string bound
  * already keeps a FIF tag under), or ranges spread wider than one assembly uploads in one window
- * (`patch-span-too-large`, 128 MiB). Checked at the plan, so a plan that names such a key is
+ * (`patch-span-too-large`, 128 MiB), or any other layout refusal of the assembly (an object under
+ * 256 bytes is `size-too-small`). Checked at the plan, so a plan that names such a key is
  * incomplete rather than a hash run that assemble then refuses.
  */
 export function patchLimitWord(
@@ -540,7 +541,9 @@ export function patchLimitWord(
       end: last.offset + last.bytes.length,
     });
   } catch (err) {
-    if (err instanceof StageError && err.word === "patch-span-too-large") return err.word;
+    // Any layout refusal (`patch-span-too-large`, `size-too-small`, `too-many-parts`, ...) is this
+    // key's: it is recorded unreadable, and the plan goes on to the other keys.
+    if (err instanceof StageError) return err.word;
     throw err;
   }
   return null;
