@@ -244,6 +244,14 @@ export const catalogItemSchema = catalogItemObjectSchema.superRefine((val, ctx) 
 export type CatalogItem = z.infer<typeof catalogItemObjectSchema>;
 
 /**
+ * Bounds of the failure-code summary inside `zarr_data_failures` (#1805),
+ * declared once for the writer (`zarrFailureColumns`), the projection
+ * (`parseZarrDataFailures`) and the contract below.
+ */
+export const ZARR_FAILURE_CODES_MAX = 20;
+export const ZARR_FAILURE_EXAMPLES_MAX = 5;
+
+/**
  * GET /datasets/:id detail. Backend returns `SELECT d.* , participants,
  * latest_version, owner_username, owner_github` — a superset of the catalog row
  * (#853/#864 parity). Unlike the list query, the detail query does NOT COALESCE
@@ -324,6 +332,23 @@ export const datasetDetailSchema = catalogItemObjectSchema
          */
         events_upload_failed: z.literal(true).optional(),
         manifest_upload_failed: z.literal(true).optional(),
+        /**
+         * Failures per code over the published index's `failures` list (#1805):
+         * at most 20 codes, highest count first, ties by code; an entry with no
+         * code counts under "uncoded". Present only when the list has an entry.
+         */
+        codes: z.record(z.string(), z.number().int().nonnegative()).optional(),
+        /** More codes existed than `codes` carries. Present only when true. */
+        codes_truncated: z.literal(true).optional(),
+        /**
+         * Up to five failures: one per code in the order of `codes`, then more in
+         * the list's order. `path` is cut to 300 characters and `reason` to 200,
+         * each ending in "…" when cut; the full list is at `detail_ref`.
+         */
+        examples: z
+          .array(z.object({ code: z.string(), path: z.string(), reason: z.string() }))
+          .max(ZARR_FAILURE_EXAMPLES_MAX)
+          .optional(),
       })
       .passthrough()
       .nullable()
