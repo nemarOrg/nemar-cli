@@ -49,6 +49,13 @@ export const MESH_SYNC_CHUNK_DESCRIPTORS = 4_000;
 export const MESH_SYNC_PURGE_MAX_ROWS = 20_000;
 /** A successful check this old, or older, is due again. */
 export const MESH_SYNC_CHECK_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
+/** How long one `HEAD` of a yearly file may take; past it the probe is unknown and the check fails. */
+export const MESH_SYNC_PROBE_TIMEOUT_MS = 30_000;
+/**
+ * How long one chunk's `GET` may take, the whole read included; past it the step fails and the
+ * release stays loading. NLM's file is about 17 MB, and a chunk reads only as far as it needs.
+ */
+export const MESH_SYNC_DOWNLOAD_TIMEOUT_MS = 120_000;
 
 export type MeshSyncStep =
   | "loaded_chunk"
@@ -82,6 +89,8 @@ export interface MeshSyncOptions {
   now?: Date;
   chunkDescriptors?: number;
   floors?: MeshActivationFloors;
+  /** Overrides of {@link MESH_SYNC_PROBE_TIMEOUT_MS} and {@link MESH_SYNC_DOWNLOAD_TIMEOUT_MS}. */
+  timeouts?: { probeMs?: number; downloadMs?: number };
 }
 
 type StepOutcome = Omit<MeshSyncStepResult, "state">;
@@ -103,6 +112,7 @@ export async function runMeshSyncStep(
       now,
       chunk,
       floors: opts.floors ?? MESH_ACTIVATION_FLOORS,
+      timeoutMs: opts.timeouts?.downloadMs ?? MESH_SYNC_DOWNLOAD_TIMEOUT_MS,
     });
   } else if (state.unpurged.length > 0) {
     outcome = await purgeStep(db, state.unpurged[0], now);
@@ -111,6 +121,7 @@ export async function runMeshSyncStep(
       now,
       force: opts.force === true,
       base: env.MESH_DOWNLOAD_BASE_URL ?? NLM_MESH_DOWNLOAD_BASE,
+      timeoutMs: opts.timeouts?.probeMs ?? MESH_SYNC_PROBE_TIMEOUT_MS,
     });
   } else {
     outcome = {
@@ -151,9 +162,14 @@ async function loadChunk(
   db: D1Database,
   state: MeshMirrorState,
   release: MeshRelease,
-  opts: { now: Date; chunk: number; floors: MeshActivationFloors },
+  opts: { now: Date; chunk: number; floors: MeshActivationFloors; timeoutMs: number },
 ): Promise<StepOutcome> {
   const { now } = opts;
+  // One signal for the request and the whole read of its body: a server that stalls mid-file
+  // fails the step as surely as one that never answers.
+  const signal = AbortSignal.timeout(opts.timeoutMs);
+  const timedOut = () =>
+    `timeout: no complete read of ${release.sourceUrl} within ${opts.timeoutMs} ms`;
   const generation = release.generation;
   const fail = async (detail: string): Promise<StepOutcome> => {
     await recordMeshLoadError(db, generation, detail, now);
@@ -169,8 +185,12 @@ async function loadChunk(
 
   let res: Response;
   try {
-    res = await fetch(release.sourceUrl, { headers: { "User-Agent": MESH_SYNC_USER_AGENT } });
+    res = await fetch(release.sourceUrl, {
+      headers: { "User-Agent": MESH_SYNC_USER_AGENT },
+      signal,
+    });
   } catch (err) {
+    if (signal.aborted) return fail(timedOut());
     return fail(`network error reading ${release.sourceUrl}: ${describeError(err)}`);
   }
   if (res.status === 404 || res.status === 410) {
@@ -237,8 +257,10 @@ async function loadChunk(
       if (outcome.step === "abandoned") await recordRefusal(db, release, reason, now);
       return outcome;
     }
-    // A short read, a broken gzip stream or a database error may be transient: the release stays
-    // loading, its cursor where the last written batch left it, and the next step retries.
+    // A short read, a broken gzip stream, a timeout or a database error may be transient: the
+    // release stays loading, its cursor where the last written batch left it, and the next step
+    // retries.
+    if (signal.aborted) return fail(timedOut());
     const code = err instanceof MeshXmlError ? `${err.code}: ` : "";
     return fail(`${code}${describeError(err)}`);
   }
@@ -322,15 +344,18 @@ type Probe =
  * a 404 is absent; anything else NLM answers, or no answer, is unknown, and never read as absent:
  * an outage must not look like a year that does not exist.
  */
-async function probe(url: string): Promise<Probe> {
+async function probe(url: string, timeoutMs: number): Promise<Probe> {
   let res: Response;
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetch(url, {
       method: "HEAD",
       redirect: "manual",
       headers: { "User-Agent": MESH_SYNC_USER_AGENT },
+      signal,
     });
   } catch (err) {
+    if (signal.aborted) return { kind: "unknown", detail: `timeout after ${timeoutMs} ms` };
     return { kind: "unknown", detail: `network error: ${describeError(err)}` };
   }
   await res.body?.cancel().catch(() => {});
@@ -348,7 +373,7 @@ async function probe(url: string): Promise<Probe> {
 async function checkStep(
   db: D1Database,
   state: MeshMirrorState,
-  opts: { now: Date; force: boolean; base: string },
+  opts: { now: Date; force: boolean; base: string; timeoutMs: number },
 ): Promise<StepOutcome> {
   const { now, force, base } = opts;
   const at = now.toISOString();
@@ -359,7 +384,9 @@ async function checkStep(
   const years = [...new Set([...(active ? [active.meshYear] : []), year, year + 1])].sort(
     (a, b) => a - b,
   );
-  const probes = await Promise.all(years.map((y) => probe(meshDescriptorFileUrl(base, y))));
+  const probes = await Promise.all(
+    years.map((y) => probe(meshDescriptorFileUrl(base, y), opts.timeoutMs)),
+  );
 
   const unknown = probes.flatMap((p, i) =>
     p.kind === "unknown" ? [`desc${years[i]}.gz: ${p.detail}`] : [],

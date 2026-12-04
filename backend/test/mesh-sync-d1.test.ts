@@ -65,6 +65,7 @@ beforeEach(async () => {
   if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
   db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(db, migrationFiles());
+  nlm.releaseStalled();
   nlm.files.clear();
   nlm.headStatus.clear();
   nlm.getOverride = null;
@@ -463,6 +464,41 @@ describe("gzip bytes no runtime decoded", () => {
     const done = await step({ chunkDescriptors: 100 });
     expect(done.step).toBe("activated");
     expect(done.state.active).toMatchObject({ descriptorCount: DESCRIPTORS, lastError: null });
+  });
+});
+
+describe("a server that does not answer", () => {
+  const timeouts = { probeMs: 300, downloadMs: 300 };
+
+  test("a HEAD that never answers times out, and the check fails", async () => {
+    nlm.headStatus.set(YEAR + 1, "stall");
+    const r = await step({ timeouts });
+    expect(r.step).toBe("failed");
+    expect(r.detail).toContain("timeout");
+    expect(r.state.sync.lastCheckOkAt).toBeNull();
+    expect(r.state.loading).toBeNull();
+  });
+
+  test("a GET that never answers times out; the release stays loading", async () => {
+    expect((await step({ timeouts })).step).toBe("load_started");
+    nlm.getOverride = { stall: "headers" };
+    const r = await step({ timeouts });
+    expect(r.step).toBe("failed");
+    expect(r.detail).toContain("timeout");
+    expect(r.state.loading?.lastError).toContain("timeout");
+  });
+
+  test("a GET that stalls mid-body times out over the whole read, and never activates", async () => {
+    expect((await step({ timeouts })).step).toBe("load_started");
+    nlm.getOverride = { stall: "body" };
+    const r = await step({ timeouts, chunkDescriptors: 100 });
+    expect(r.step).toBe("failed");
+    expect(r.detail).toContain("timeout");
+    expect(r.state.active).toBeNull();
+    expect(r.state.loading).toMatchObject({ state: "loading", cursor: 0 });
+    nlm.releaseStalled();
+    nlm.getOverride = null;
+    expect((await step({ timeouts, chunkDescriptors: 100 })).step).toBe("activated");
   });
 });
 
