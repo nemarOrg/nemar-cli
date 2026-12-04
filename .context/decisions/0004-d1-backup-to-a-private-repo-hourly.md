@@ -113,7 +113,8 @@ The scrub procedure is not part of this amendment.
   put the API in maintenance mode `full` (`MAINTENANCE_MODE`, a deploy; `backend/src/middleware/maintenance.ts`), so requests that would write are refused;
   note the current bookmark (`wrangler d1 time-travel info nemar-db`);
   restore in place to the wanted minute (`wrangler d1 time-travel restore nemar-db --timestamp=...`);
-  export (`scripts/backup.sh`);
+  export to a scratch directory, from a checkout of `nemarOrg/nemar-db-backup`, so the repository's current snapshot is not overwritten (`OUT_ROOT=$(mktemp -d) scripts/backup.sh nemar-db`);
+  the result is a point-in-time copy for the recovery at hand and is never committed to the backup repository;
   restore back to the noted bookmark;
   and lift maintenance mode.
   Its cost is an outage of minutes, two deploys and two in-place restores, each of which cancels queries in flight;
