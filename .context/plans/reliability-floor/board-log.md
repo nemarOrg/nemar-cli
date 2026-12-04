@@ -44,6 +44,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:03-08:00 | B6/B7 preflight: lead confirmed existing registered CI source and labels, unknown reads preserve rows, auth values never appear outside authorization headers, existing admin middleware protects label detail, QB7 stays open. | lead |  |
 | 2026-12-04T08:28-08:00 | B6 daily issue and marker disclose counts by credential state only; no labels, source, dates or token-derived text. Comment on non-ok count changes, recover in B4 order. Lead granted only result plumbing and 6-to-8 D1 fixture updates. | lead |  |
 | 2026-12-04T09:02-08:00 | Codex workers never invoke the Claude CLI or any other model or agent. PR reviews are only the lead’s Claude Opus medium records. Include this rule in every new worker prompt. | lead |  |
+| 2026-12-04T09:09-08:00 | QB7 (a): the weekly public issue shows credential state counts only. Labels and dates stay behind admin or owner authorization on GET /admin/heartbeats. Owner answer relayed 2026-12-04T17:07Z. | owner |  |
 
 ## Log
 
@@ -211,3 +212,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:00-08:00 | Queued B7 timing-only continuation with the standing one-row grant. CI shard 3 failed on the original head while its other jobs ran. |
 | 2026-12-04T09:02-08:00 | Verified B7 timing worker from its rollout and B6 lead-owned delta record at 61cdf18c. Tests remain in progress for B6. |
 | 2026-12-04T09:05-08:00 | Verified B7 timing continuation ad46ae19 changes only the single 483 ms row measured at 483.353 ms. Routing 217 pass and 470 targeted pass. Requested B7 full Claude review and sent the existing QB7 to the lead with the concrete PR and sample. |
+| 2026-12-04T09:09-08:00 | Squash merged B6 #2856 as 73ed2098 after two lead review rounds and completed/success exact-head Tests 47381983325. Confirmed MERGED, fast-forwarded epic, removed clean B6 worktree. |
+| 2026-12-04T09:09-08:00 | Observed owner QB7 (a) and B7 round-1 review on ad46ae19. Queued both unknown-data fixes, the docblock, and index-prefix reuse on the B7 worktree, to include the merged B6 epic base. |
