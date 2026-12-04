@@ -385,6 +385,51 @@ describe("a refused file", () => {
   });
 });
 
+/** The fixture with one substitution, which must apply exactly once. */
+function fixtureWith(from: string, to: string): Uint8Array {
+  const text = new TextDecoder().decode(FIXTURE_XML);
+  const at = text.indexOf(from);
+  if (at === -1) throw new Error(`the fixture holds no ${from}`);
+  return new TextEncoder().encode(`${text.slice(0, at)}${to}${text.slice(at + from.length)}`);
+}
+
+describe("a malformed file ends the load", () => {
+  test("a record without a UI abandons the load as malformed_record and refuses the file", async () => {
+    nlm.files.set(YEAR, {
+      xml: fixtureWith("<DescriptorUI>D000001</DescriptorUI>", "<DescriptorUI></DescriptorUI>"),
+      lastModified: LAST_MODIFIED,
+      etag: ETAG,
+    });
+    expect((await step()).step).toBe("load_started");
+    const r = await step();
+    expect(r.step).toBe("abandoned");
+    expect(r.detail).toContain("malformed_record");
+    expect(r.state.loading).toBeNull();
+    expect(r.state.sync.refused).toMatchObject({
+      year: YEAR,
+      etag: ETAG,
+      reason: "malformed_record",
+    });
+  });
+
+  test("a record whose label is not among its terms abandons the load as malformed_record", async () => {
+    nlm.files.set(YEAR, {
+      xml: fixtureWith("<String>Calcimycin</String>", "<String>Calcimycin Withdrawn</String>"),
+      lastModified: LAST_MODIFIED,
+      etag: ETAG,
+    });
+    expect((await step()).step).toBe("load_started");
+    const r = await step();
+    expect(r.step).toBe("abandoned");
+    expect(r.detail).toContain("does not list its label");
+    expect(r.state.unpurged[0]).toMatchObject({
+      state: "abandoned",
+      lastError: "malformed_record",
+    });
+    expect(r.state.sync.refused).toMatchObject({ year: YEAR, reason: "malformed_record" });
+  });
+});
+
 describe("the file is gone", () => {
   test("a GET answering 410 abandons the release as source_gone, and the mirror checks again", async () => {
     expect((await step()).step).toBe("load_started");
