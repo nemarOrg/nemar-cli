@@ -5517,9 +5517,11 @@ def _standin_mne(probe_raises: BaseException | None = None, *, shielded: bool = 
 
 
 class TestHostConditionsAreNotVerdicts(unittest.TestCase):
-    """A host condition raised while probing or filtering a FIF propagates
-    uncoded and keeps its retry; it is never recorded as a property of the
-    recording (#1833).
+    """A host condition raised while probing or filtering a FIF is never
+    recorded as a property of the recording (#1833): it propagates, and
+    `convert_one` gives it the outcome it gives that condition anywhere else
+    (uncoded, or `recording_memory_exceeded` for a memory exhaustion), so it
+    keeps its retry.
 
     Driven through `convert_one`, the entry point, in local mode. The condition
     is injected at the library boundary only (`_standin_mne`); `is_maxshield_fif`,
@@ -5576,7 +5578,7 @@ class TestHostConditionsAreNotVerdicts(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return self.gz.convert_one(self.REC, 4 * 1024**3)
 
-    def _assert_host_outcome(self, res: dict, name: str) -> None:
+    def _assert_host_outcome(self, res: dict, name: str, injected: BaseException) -> None:
         self.assertFalse(res["ok"])
         self.assertNotEqual(res["code"], self.gz.MaxShieldProbeFailed.code, name)
         self.assertNotEqual(res["code"], self.gz.MaxShieldUncalibrated.code, name)
@@ -5587,12 +5589,16 @@ class TestHostConditionsAreNotVerdicts(unittest.TestCase):
             self.assertIn(res["code"], RETRYABLE_CODES)
         else:
             self.assertIsNone(res["code"], name)
+            # The injected condition is the failure, not some later, unrelated
+            # one (a probe skipped altogether fails on the missing biosigIO).
+            self.assertIn(str(injected), res["error"], name)
 
     def test_a_host_condition_in_the_probe_is_uncoded(self):
         for name, make in self.HOST_CONDITIONS:
-            with self.subTest(name), _standin_mne(make()):
+            injected = make()
+            with self.subTest(name), _standin_mne(injected):
                 res = self._convert([self.REC])
-                self._assert_host_outcome(res, name)
+                self._assert_host_outcome(res, name, injected)
 
     def test_a_header_the_reader_refuses_is_still_the_probe_verdict(self):
         with _standin_mne(ValueError("not a FIF file")):
@@ -5615,9 +5621,10 @@ class TestHostConditionsAreNotVerdicts(unittest.TestCase):
         self._write(self.CTC)
         head = [self.REC, self.CAL, self.CTC]
         for name, make in self.HOST_CONDITIONS:
-            with self.subTest(name), _standin_mne(sss_raises=make()):
+            injected = make()
+            with self.subTest(name), _standin_mne(sss_raises=injected):
                 res = self._convert(head)
-                self._assert_host_outcome(res, name)
+                self._assert_host_outcome(res, name, injected)
         with _standin_mne(sss_raises=ValueError("sensor set does not match")):
             res = self._convert(head)
         self.assertEqual(res["code"], self.gz.MaxShieldUncalibrated.code)
@@ -5714,11 +5721,34 @@ def _name_of(node: ast.AST | None) -> str | None:
     return None
 
 
+# A handler that catches any of these can catch a host condition
+# (`is_host_condition`): the broad bases, and the host types themselves.
+_HOST_CATCHING_TYPES = frozenset({
+    "Exception", "BaseException", "OSError", "IOError", "EnvironmentError",
+    "PermissionError", "ImportError", "MemoryError",
+})
+
+
 def _is_broad(handler: ast.ExceptHandler) -> bool:
+    """Whether `handler` can catch a host condition: a bare `except`, or one
+    whose caught types (tuple members included) name a `_HOST_CATCHING_TYPES`."""
     if handler.type is None:
         return True
     types_ = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-    return any(_name_of(t) in ("Exception", "BaseException") for t in types_)
+    return any(_name_of(t) in _HOST_CATCHING_TYPES for t in types_)
+
+
+def _coded_locals(func: ast.AST, coded: set[str]) -> set[str]:
+    """Local names `func` binds to a coded instance (`err = Coded(...)`), so
+    `raise err` is read as raising `Coded`."""
+    names: set[str] = set()
+    for node in ast.walk(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and _name_of(node.value) in coded:
+            if not isinstance(node.value, ast.Call):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(t.id for t in targets if isinstance(t, ast.Name))
+    return names
 
 
 def _reraises_host_condition_first(handler: ast.ExceptHandler) -> bool:
@@ -5747,11 +5777,17 @@ def host_condition_guard_report(source: str) -> tuple[list[str], list[str]]:
     for func in ast.walk(tree):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        bound = _coded_locals(func, coded)
         for handler in ast.walk(func):
             if not isinstance(handler, ast.ExceptHandler) or not _is_broad(handler):
                 continue
             raises_coded = any(
-                isinstance(n, ast.Raise) and _name_of(n.exc) in coded
+                isinstance(n, ast.Raise)
+                and n.exc is not None
+                and (
+                    (isinstance(n.exc, ast.Name) and n.exc.id in bound)
+                    or _name_of(n.exc) in coded
+                )
                 for n in ast.walk(handler)
             )
             if not raises_coded:
@@ -5776,9 +5812,9 @@ class TestHostConditionClassGuard(unittest.TestCase):
         with open(generate_zarr.__file__, encoding="utf-8") as fh:
             violations, guarded = host_condition_guard_report(fh.read())
         self.assertEqual(violations, [], "re-raise on is_host_condition first, or allowlist")
-        # Not vacuous: the two known handlers are found and guarded.
+        # Not vacuous: the three known handlers are found and guarded.
         names = {g.split(":")[0] for g in guarded}
-        self.assertTrue({"is_maxshield_fif", "apply_sss"} <= names, guarded)
+        self.assertTrue({"is_maxshield_fif", "apply_sss", "eeglab_fdt_layout"} <= names, guarded)
 
     def test_the_allowlist_names_only_real_functions(self):
         with open(generate_zarr.__file__, encoding="utf-8") as fh:
@@ -5801,6 +5837,21 @@ class TestHostConditionClassGuard(unittest.TestCase):
             "            raise\n",
         )
         self.assertEqual(host_condition_guard_report(good)[0], ["h:15"])
+
+    def test_the_guard_sees_host_types_and_a_coded_local(self):
+        # A handler naming a host type (tuple members included) can catch a host
+        # condition just as `except Exception` can, and `err = Coded(...);
+        # raise err` raises a coded exception as surely as `raise Coded(...)`.
+        src = (
+            "class Coded(Exception):\n    code = 'x'\n"
+            "def f():\n    try:\n        g()\n    except (ValueError, OSError) as exc:\n"
+            "        err = Coded('y')\n        raise err from exc\n"
+            "def h():\n    try:\n        g()\n    except MemoryError:\n"
+            "        raise Coded('y')\n"
+            "def k():\n    try:\n        g()\n    except (ValueError, KeyError) as exc:\n"
+            "        raise Coded('y') from exc\n"
+        )
+        self.assertEqual(host_condition_guard_report(src)[0], ["f:6", "h:12"])
 
 
 class TestWorkerMemLimit(unittest.TestCase):
@@ -15061,6 +15112,39 @@ class TestDeclaredFdtConvertOne(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["code"], "fdt_declaration_refused")
                 self.assertIn("could not be read", result["error"])
+
+    def test_a_host_condition_reading_the_set_is_not_a_refusal(self):
+        """#1833: the header read's handler catches `OSError`, so a host
+        condition raised by scipy's reader used to become the terminal
+        `fdt_declaration_refused`. Injected at the library boundary only
+        (`scipy.io.loadmat`, put back in a `finally`); `eeglab_fdt_layout`,
+        `stage_declared_fdt` and `convert_one` run for real."""
+        import scipy.io
+
+        cases = (
+            ("EIO", OSError(errno.EIO, "Input/output error"), None),
+            ("EACCES", OSError(errno.EACCES, "Permission denied"), None),
+            ("ENOMEM", OSError(errno.ENOMEM, "Cannot allocate memory"),
+             generate_zarr.RecordingMemoryExceeded.code),
+            ("parse error", ValueError("Unknown mat file type, version 0, 0"),
+             "fdt_declaration_refused"),
+        )
+        real = scipy.io.loadmat
+        for name, injected, expected in cases:
+
+            def loadmat(*_args, _exc=injected, **_kwargs):
+                raise _exc
+
+            with self.subTest(name):
+                scipy.io.loadmat = loadmat
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        result = self.convert({self.SET: self.decl()})
+                finally:
+                    scipy.io.loadmat = real
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], expected, result["error"])
+                self.assertIn(str(injected), result["error"])
 
     def test_the_remote_path_requires_bucket_and_dataset_id(self):
         head = self.commit()
