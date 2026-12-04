@@ -307,7 +307,6 @@ export async function startRepullWorld(
     cliEntry?: string;
   } = {},
 ): Promise<RepullWorld> {
-  const restoreDigest = installWorkerdMd5();
   const gh = startGitHubStandin();
   const openNeuro = startLatestSnapshotStandin(TAG_B);
   const s3 = startS3Standin({ region: REGION });
@@ -872,11 +871,12 @@ export async function startRepullWorld(
       rmSync(configDir, { recursive: true, force: true });
     },
   };
-  // The fetch rewrite goes in last, after everything that can throw, so a world that fails to
-  // start never leaves it installed for the rest of the process; `stop()` puts the real fetch
-  // back. Setup makes the Worker call no S3: the one S3 route these suites use is s3-lock, which
-  // a test reaches through the finished world.
+  // The fetch rewrite and the digest shim go in last, after everything that can throw, so a world
+  // that fails to start never leaves either installed for the rest of the process; `stop()` puts
+  // both back. Setup makes the Worker call no S3: the one S3 route these suites use is s3-lock,
+  // which a test reaches through the finished world, so the digest is needed only from there on.
   const restoreFetch = withS3Standin(s3.url);
+  const restoreDigest = installWorkerdMd5();
   return world;
 }
 
