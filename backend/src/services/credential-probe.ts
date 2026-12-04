@@ -5,6 +5,7 @@ import type { Bindings } from "../types/bindings";
 import { fetchInstallationToken, resolveInstallationId, signAppJwt } from "./github-auth";
 import { GITHUB_API } from "./github/shared";
 import { type CredentialState, type CredentialStateRow, ledgerTime } from "./heartbeat";
+import { credentialLabelsFor } from "./heartbeat-registry";
 
 const READ_TIMEOUT_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -130,10 +131,13 @@ export async function probeWorkerCredentials(
 
   const staleBefore = ledgerTime(new Date(now.getTime() - 3 * DAY_MS));
   const { results } = await db
-    .prepare("SELECT state, checked_at FROM credential_states WHERE source = 'ci'")
-    .all<Pick<CredentialStateRow, "state" | "checked_at">>();
+    .prepare("SELECT label, state, checked_at FROM credential_states WHERE source = 'ci'")
+    .all<Pick<CredentialStateRow, "label" | "state" | "checked_at">>();
+  const missing = new Set(credentialLabelsFor("ci:nemar-cli"));
   for (const row of results) {
+    missing.delete(row.label);
     counts[row.checked_at < staleBefore ? "unknown" : row.state]++;
   }
+  counts.unknown += missing.size;
   return counts;
 }

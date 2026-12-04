@@ -10,7 +10,7 @@ import {
 } from "../src/services/github-auth";
 import { type CredentialStateRow, ledgerTime } from "../src/services/heartbeat";
 import { runHeartbeatCheckCron } from "../src/services/heartbeat-check";
-import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
+import { HEARTBEAT_REGISTRY, credentialLabelsFor } from "../src/services/heartbeat-registry";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
@@ -135,6 +135,13 @@ function row(label: string): CredentialStateRow | null {
     .get(label);
 }
 
+function seedHealthyCiCredentials() {
+  const insert = db.query(UPSERT_CREDENTIAL_STATE_SQL);
+  for (const label of credentialLabelsFor("ci:nemar-cli")) {
+    insert.run(label, "ci", "no_expiry", null, ledgerTime(now));
+  }
+}
+
 function expiryHeader(expiry: Date): string {
   return `${ledgerTime(expiry)} UTC`;
 }
@@ -172,6 +179,7 @@ describe("credentials in the daily heartbeat check", () => {
     [10, "expiring"],
     [-1, "expired"],
   ] as const)("PAT expiry %i days out records %s", async (days, state) => {
+    seedHealthyCiCredentials();
     const expiry = respondWithExpiry(days);
     await check();
     expect(row("GITHUB_ADMIN_PAT")).toEqual({
@@ -186,6 +194,7 @@ describe("credentials in the daily heartbeat check", () => {
   });
 
   test("a successful PAT read without an expiry records no_expiry; an unconfigured App is absent", async () => {
+    seedHealthyCiCredentials();
     await check();
     expect(row("GITHUB_ADMIN_PAT")).toMatchObject({ state: "no_expiry", expires_at: null });
     expect(row("github-app")).toBeNull();
@@ -193,6 +202,7 @@ describe("credentials in the daily heartbeat check", () => {
   });
 
   test("a refused PAT records rejected without reading the response body", async () => {
+    seedHealthyCiCredentials();
     rateLimit = new Response(pat, { status: 401 });
     await check();
     expect(row("GITHUB_ADMIN_PAT")).toMatchObject({ state: "rejected", expires_at: null });
@@ -202,6 +212,7 @@ describe("credentials in the daily heartbeat check", () => {
   test.each([503, 403, 200])(
     "an unreadable PAT (HTTP %i) preserves a previous row byte-for-byte and reports unknown",
     async (status) => {
+      seedHealthyCiCredentials();
       respondWithExpiry(45);
       await check();
       const before = JSON.stringify(row("GITHUB_ADMIN_PAT"));
@@ -215,6 +226,26 @@ describe("credentials in the daily heartbeat check", () => {
       expect(tracker?.body).toContain("- unknown: 1 (could not be checked)");
     },
   );
+
+  test("an empty credential ledger reports all three registered CI credentials as unknown", async () => {
+    expect(db.query("SELECT * FROM credential_states").all()).toEqual([]);
+    respondWithExpiry(45);
+
+    await check();
+
+    expect(row("GITHUB_ADMIN_PAT")?.state).toBe("ok");
+    expect(row("github-app")).toBeNull();
+    expect(tracker?.body ?? "").toContain(
+      "- unknown: 3 (could not be checked)\n\n<!-- heartbeat-problems: credential:unknown:3 -->",
+    );
+    expect(db.query("SELECT * FROM credential_states WHERE source = 'ci'").all()).toEqual([]);
+
+    db.query(UPSERT_CREDENTIAL_STATE_SQL).run("GH_TOKEN", "ci", "ok", null, ledgerTime(tomorrow));
+    await check(tomorrow);
+    expect(tracker?.body).toContain(
+      "- unknown: 2 (could not be checked)\n\n<!-- heartbeat-problems: credential:unknown:2 -->",
+    );
+  });
 
   test("CI observations are current through three days and unknown after that", async () => {
     const insert = db.query(UPSERT_CREDENTIAL_STATE_SQL);
@@ -232,6 +263,7 @@ describe("credentials in the daily heartbeat check", () => {
   test.each([201, 401, 503])(
     "probes the App key with a fresh signed mint (HTTP %i)",
     async (status) => {
+      seedHealthyCiCredentials();
       const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
       // B4's Actions pull can reuse a cached installation token. B6 must perform its own mint.
       __seedInstallationTokenCacheForTests(installationId, installationToken, Date.UTC(2099, 0, 1));
@@ -363,6 +395,7 @@ describe("public credential counts", () => {
   );
 
   test("an ok-only count change refreshes the body without changing the marker or commenting", async () => {
+    seedHealthyCiCredentials();
     rateLimit = new Response(null, { status: 401 });
     await check();
     expect(tracker?.body).toContain("- ok: 0");
@@ -377,6 +410,7 @@ describe("public credential counts", () => {
   });
 
   test("recovery of the last credential problem comments before closing", async () => {
+    seedHealthyCiCredentials();
     respondWithExpiry(20);
     await check();
     expect(tracker?.state).toBe("open");

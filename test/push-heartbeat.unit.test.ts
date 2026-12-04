@@ -101,7 +101,15 @@ test("the scheduled and dispatched workflow pushes partial results and fails on 
   const workflow = parse(await Bun.file(workflowPath).text()) as {
     on: Record<string, unknown>;
     jobs: {
-      probe: { steps: { id?: string; if?: string; env?: Record<string, string>; run?: string }[] };
+      probe: {
+        steps: {
+          id?: string;
+          if?: string;
+          "continue-on-error"?: boolean;
+          env?: Record<string, string>;
+          run?: string;
+        }[];
+      };
     };
   };
   expect(Object.keys(workflow.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
@@ -111,6 +119,7 @@ test("the scheduled and dispatched workflow pushes partial results and fails on 
   expect(pushStep).toMatchObject({
     id: "push-heartbeat",
     if: "always()",
+    "continue-on-error": true,
     env: { HEARTBEAT_TOKEN: "${{ secrets.HEARTBEAT_TOKEN }}" },
   });
   const probes = steps.filter(({ id }) => id?.startsWith("probe-"));
