@@ -464,7 +464,9 @@ export async function activateMeshGeneration(
   }
 
   const at = now.toISOString();
-  const [, activated] = await db.batch([
+  // The floors above judged a count read before this transaction; the counts stored with the
+  // release are taken inside it, so they describe exactly the rows that become served.
+  const [, activated] = await db.batch<{ descriptor_count: number; term_count: number }>([
     db
       .prepare(
         `UPDATE mesh_releases SET state = 'retired', ended_at = ?, updated_at = ?
@@ -474,13 +476,23 @@ export async function activateMeshGeneration(
     db
       .prepare(
         `UPDATE mesh_releases
-            SET state = 'active', descriptor_count = ?, term_count = ?, activated_at = ?, updated_at = ?
-          WHERE generation = ? AND state = 'loading'`,
+            SET state = 'active',
+                descriptor_count = (SELECT COUNT(*) FROM mesh_descriptors WHERE generation = ?),
+                term_count = (SELECT COUNT(*) FROM mesh_terms WHERE generation = ?),
+                activated_at = ?, updated_at = ?
+          WHERE generation = ? AND state = 'loading'
+         RETURNING descriptor_count, term_count`,
       )
-      .bind(descriptorCount, termCount, at, at, generation),
+      .bind(generation, generation, at, at, generation),
   ]);
-  if (activated.meta.changes !== 1) return { activated: false, reason: "not_loading" };
-  return { activated: true, alreadyActive: false, descriptorCount, termCount };
+  const stored = activated.results[0];
+  if (!stored) return { activated: false, reason: "not_loading" };
+  return {
+    activated: true,
+    alreadyActive: false,
+    descriptorCount: stored.descriptor_count,
+    termCount: stored.term_count,
+  };
 }
 
 /** Give up on a loading generation; its rows are left for {@link purgeMeshGenerationRows}. */
