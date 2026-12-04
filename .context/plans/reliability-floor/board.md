@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 46 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 49 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -72,13 +72,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | done | A1 | 2785 | r1 code+tests+errors+comments: 2 medium 7 low fixed; r2 delta ready, 1 wording + 1 check fixing | 2026-12-03T18:50 | 0.5d | #2785 merged 9dfda7c1; backup#6 head 1e3268d in the owner window |
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
-| B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | review |  | 2806 |  | 2026-12-04T02:30 | 1d | r1 panel: 4 important, 9 smaller, all accepted, plus the ADR-gap tolerance; fixes running |
+| B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | review |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merge on green (watcher) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | review |  | 2815 |  | 2026-12-04T04:40 | 1d | r1: 1 important (fetch step dies before outputs) + 3 low, all accepted (408 deviation signed off); fixes running |
+| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | review |  | 2815 |  | 2026-12-04T04:40 | 1d | r1 fixes in (b2d7f634); r2 delta running |
 | B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | review |  | 2814 |  | 2026-12-04T04:40 | 1d | r1: 3 medium + 2 low/nit accepted (staff-action idle clock, derived predicate, CLI name, helper); 1 ignored (not in diff); fixes running |
+| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | review |  | 2814 |  | 2026-12-04T04:40 | 1d | r1 fixes in (856fa2e7, admin visibility restored); r2 delta running |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | G2b epic #2804; after B4 and B8 |
 
@@ -124,8 +124,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a3a246e1 | reviewer |  | Opus medium | A3 r2 delta | 2026-12-03T21:00 | done |
 | af4b3827 | reviewer |  | Opus medium | A3 r1 code | 2026-12-03T21:00 | done |
 | a03f02e6 | implementer | claude-worker | Opus medium | A7 | 2026-12-04T00:50 | done |
-| a42288da | implementer | claude-worker | Opus high | B1 r1 fixes | 2026-12-04T02:30 | running |
+| a42288da | implementer | claude-worker | Opus high | B1 | 2026-12-04T02:30 | done |
 | ac70a959 | reviewer |  | Opus medium | B1 r1 tests | 2026-12-04T04:35 | done |
-| a9824e06 | reviewer |  | Opus medium | B1 r1 code | 2026-12-04T04:35 | done |
-| a469784e | reviewer |  | Opus medium | B8 r1 | 2026-12-04T05:00 | done |
-| a500650e | reviewer |  | Opus medium | B3 r1 | 2026-12-04T05:05 | done |
+| a9824e06 | reviewer |  | Opus medium | B1 r2 delta | 2026-12-04T04:35 | done |
+| a469784e | reviewer |  | Opus medium | B8 r2 delta | 2026-12-04T05:00 | running |
+| a500650e | reviewer |  | Opus medium | B3 r2 delta | 2026-12-04T05:05 | running |
+| a1a14a60 | implementer | claude-worker | Opus medium | B8 | 2026-12-04T04:40 | done |
+| a2c35ef1 | implementer | claude-worker | Opus medium | B3 | 2026-12-04T04:40 | done |

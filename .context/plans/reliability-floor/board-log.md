@@ -28,6 +28,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:44-08:00 | Lead G2b grants: ADR 0161 (heartbeat ledger), migration 0181, index.ts lines for B2 and B4, one AGENTS.md sentence for B2; G2b lands on dev after MeSH (0.10.71) and OpenNeuro Release A (0.10.72) and wraps their scheduled() sites at its gate (by merging dev, never rebasing a pushed branch) | lead |  |
 | 2026-12-03T20:32-08:00 | Lead: G1a on dev (#2801, 5a18112f); resume G2a dev merge. Owner answers 2026-12-04: QB1 (a), QB3 (a) HEARTBEAT_PUSH_SECRET with per-source HMAC tokens, QB5 (a), QB6 (a); QB2, QB4 (default), QB7 in the owner queue. Tolerate ADRs 0154-0160 in adr-index on the G2b epic with holders named. G2 daily agent limit 50 for 2026-12-04. Close #1508 #2124 #1995 #2672 #2591 when #2800 is on dev; hold #2698, #2475 | lead |  |
 | 2026-12-03T20:52-08:00 | B8: the ticket section names the admin portal's Mail tab without a URL (no constant exists; a guessed URL would be a hand-kept copy) | manager |  |
+| 2026-12-03T21:02-08:00 | B8: no change to admin-portal ticket visibility in a reporting PR (authorization); the weekly count's predicate is stricter on purpose; ticketVisibleTo keeps its semantics | manager |  |
 
 ## Log
 
@@ -111,3 +112,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:55-08:00 | #2800 merged to dev (3ea42b71); five issues closed with receipts. Merge script now sets the squash body so no [skip ci] subject reaches an epic |
 | 2026-12-03T20:55-08:00 | G2b epic fast-forwarded to dev (1f2355a3, holds G2a); phase PRs #2806 #2814 #2815 now build on it |
 | 2026-12-03T20:57-08:00 | B3 r1 review in; fixes sent |
+| 2026-12-03T21:02-08:00 | B1 r1 fixes pushed (bc696d80); r2 delta started |
+| 2026-12-03T21:03-08:00 | B1 r2: ready; two suggestions sent |
+| 2026-12-03T21:04-08:00 | B8 fixes pushed (856fa2e7); r2 delta started |
+| 2026-12-03T21:05-08:00 | B3 fixes pushed (b2d7f634); r2 delta started |
