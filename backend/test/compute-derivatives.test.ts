@@ -1390,8 +1390,14 @@ describe("every keying check of the ADR, each failed alone", () => {
     expect((await one(env)).stamp_id).toBe(made.stampId);
   });
 
-  test("a recording that ended out_of_memory is transient, and so are internal_error, disk_error and time_budget (transient_failure)", async () => {
-    for (const code of ["out_of_memory", "internal_error", "disk_error", "time_budget"]) {
+  test("a recording that ended out_of_memory is transient, and so are internal_error, disk_error, time_budget and read_unavailable (transient_failure)", async () => {
+    for (const code of [
+      "out_of_memory",
+      "internal_error",
+      "disk_error",
+      "time_budget",
+      "read_unavailable",
+    ]) {
       await fx.reset();
       await emptyDerivatives();
       standin.log.length = 0;
@@ -1402,7 +1408,8 @@ describe("every keying check of the ADR, each failed alone", () => {
 
   test("a recording that ended load_failed is deterministic and is keyed", async () => {
     const env = envOf();
-    await zarrJob({ codes: ["load_failed", "ica_degenerate"] });
+    // too_large is a fixed limit of the recipe, and read_failed a permanent read failure: neither is transient.
+    await zarrJob({ codes: ["load_failed", "ica_degenerate", "too_large", "read_failed"] });
     expect(await syncAll(env)).toMatchObject({ created: 1, stored: 1 });
     expect((await one(env)).state).toBe("stored");
   });
@@ -1758,8 +1765,14 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
       "stores_unread",
     ));
 
-  test("an unread store with a transient code is transient_failure, each of the four (MUTATION: drop the unread rows' transient check)", async () => {
-    for (const code of ["out_of_memory", "internal_error", "disk_error", "time_budget"]) {
+  test("an unread store with a transient code is transient_failure, each of the five (MUTATION: drop the unread rows' transient check)", async () => {
+    for (const code of [
+      "out_of_memory",
+      "internal_error",
+      "disk_error",
+      "time_budget",
+      "read_unavailable",
+    ]) {
       await fx.reset();
       await emptyDerivatives();
       standin.log.length = 0;
@@ -1842,6 +1855,50 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     const whole = rows.find((r) => r.key !== held.key) as Der;
     expect(whole.unread_stores).toBeNull();
     expect(held.unread_stores).toBe(1);
+  });
+
+  test("a partial derivative is not raised over a whole catalog one unless allow_partial is given, and then supersedes it (MUTATION: drop the partial check)", async () => {
+    const env = envOf();
+    const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
+    await syncAll(env);
+    const wholeRow = await one(env);
+    expect((await retention(wholeRow.key, "admin", "catalog")).status).toBe(200);
+    await partial({ id: whole.id, rerun: true });
+    await syncAll(env);
+    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    expect(partialRow.unread_stores).toBe(1);
+
+    const refused = await retention(partialRow.key, "admin", "catalog");
+    expect(refused).toMatchObject({ status: 409, body: { code: "partial_supersedes_whole" } });
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("canary");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).toBeNull();
+
+    const allowed = await call(
+      "POST",
+      `/compute/derivatives/${partialRow.key}/retention`,
+      "admin",
+      {
+        class: "catalog",
+        allow_partial: true,
+      },
+    );
+    expect(allowed.status).toBe(200);
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("catalog");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).not.toBeNull();
+    const audit = await env.DB.prepare(
+      "SELECT details FROM audit_log WHERE action = 'compute.derivative.promoted' AND resource_id = ?1",
+    )
+      .bind(partialRow.key)
+      .first<{ details: string }>();
+    expect(JSON.parse(audit?.details as string)).toMatchObject({ allow_partial: true });
+  });
+
+  test("a partial derivative with no whole catalog row to supersede is raised without the flag", async () => {
+    const env = envOf();
+    await partial();
+    await syncAll(env);
+    const row = await one(env);
+    expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
   });
 
   test("the table refuses an unread count below one or that is not an integer (text that reads as an integer is stored as one)", async () => {

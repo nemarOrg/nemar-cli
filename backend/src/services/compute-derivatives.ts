@@ -251,14 +251,17 @@ const PROCESS_BLOCK_MAX_BYTES = 16 * 1024;
 
 /**
  * The failure codes of a recording that a rerun under the same key could differ on (ADR 0123 decision 7): a
- * memory kill, a fault of the recipe's own, the disk, the time budget. A deterministic failure (`load_failed`,
- * `ica_degenerate`) is keyed.
+ * memory kill, a fault of the recipe's own, the disk, the time budget, and (amendment 2026-12-04) a Zarr read
+ * whose retries ran out on the network, a 5xx or a 429 (`read_unavailable`; a permanent read failure is
+ * `read_failed`). A deterministic failure (`load_failed`, `ica_degenerate`, `read_failed`, `too_large`, whose
+ * limits are fixed by the recipe and not by the memory the job was granted) is keyed.
  */
 export const TRANSIENT_RECORDING_CODES: readonly string[] = Object.freeze([
   "out_of_memory",
   "internal_error",
   "disk_error",
   "time_budget",
+  "read_unavailable",
 ]);
 
 /**
@@ -1906,7 +1909,12 @@ export type PromoteResult =
   | { ok: true; row: DerivativeRow; parents: string[] }
   | {
       ok: false;
-      code: "derivatives_unavailable" | "owner_only" | "derivative_not_found" | "not_promotable";
+      code:
+        | "derivatives_unavailable"
+        | "owner_only"
+        | "derivative_not_found"
+        | "not_promotable"
+        | "partial_supersedes_whole";
     }
   | {
       ok: false;
@@ -2037,9 +2045,38 @@ const ancestorNeedsRaise = (row: Ancestor, to: "catalog" | "published"): boolean
  * row that moves between the reads and the batch leaves the batch writing nothing. Until the dispatcher records
  * parents (card C3) every row's `parent_key` is NULL and the promotion is the child's alone.
  */
+/**
+ * Whether raising `row` to `catalog` would supersede a WHOLE `catalog` row of its tuple with a partial one
+ * (ADR 0123, amendment 2026-12-04): the row lacks stores (`unread_stores`) and a current `catalog` row of the
+ * same dataset, recipe, input and profile lacks none. `SUPERSEDE_CATALOG_SQL` would date that row, so public
+ * pages would move from a derivative of every store to one of fewer; the promotion asks for that explicitly.
+ */
+export const PARTIAL_SUPERSEDES_WHOLE_SQL = `SELECT 1 AS found FROM compute_derivatives
+ WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4 AND key <> ?5
+   AND retention = 'catalog' AND superseded_at IS NULL AND unread_stores IS NULL LIMIT 1`;
+
+async function supersedesWhole(
+  db: D1Database,
+  row: Pick<DerivativeRow, "key" | "dataset_id" | "recipe" | "input" | "profile" | "unread_stores">,
+): Promise<boolean> {
+  if (row.unread_stores === null) return false;
+  const found = await db
+    .prepare(PARTIAL_SUPERSEDES_WHOLE_SQL)
+    .bind(row.dataset_id, row.recipe, row.input, row.profile, row.key)
+    .first<{ found: number }>();
+  return found !== null;
+}
+
 export async function promoteDerivative(
   env: Bindings,
-  input: { key: string; to: "catalog" | "published"; userId: number; role: string },
+  input: {
+    key: string;
+    to: "catalog" | "published";
+    userId: number;
+    role: string;
+    /** Raise a partial derivative even when it supersedes a whole `catalog` one (`partial_supersedes_whole`). */
+    allowPartial?: boolean;
+  },
 ): Promise<PromoteResult> {
   if (!derivativesBound(env)) return { ok: false, code: "derivatives_unavailable" };
   if (input.to === "published" && input.role !== "owner") return { ok: false, code: "owner_only" };
@@ -2059,6 +2096,18 @@ export async function promoteDerivative(
       reason: chain.reason,
       parent_key: chain.key,
     };
+  }
+  // A partial derivative does not silently replace a whole one: not the promoted row, and not an ancestor this
+  // promotion raises from canary to catalog (whose own supersede would date a whole row of its tuple).
+  if (input.to === "catalog" && input.allowPartial !== true) {
+    const raisedToCatalog = chain.ancestors.filter(
+      (a) => a.retention === "canary" && ancestorNeedsRaise(a, input.to),
+    );
+    for (const candidate of [row, ...raisedToCatalog]) {
+      if (await supersedesWhole(db, candidate)) {
+        return { ok: false, code: "partial_supersedes_whole" };
+      }
+    }
   }
   const sql = derivativeSql(env);
   const audit = (key: string, details: Record<string, unknown>) =>
@@ -2089,7 +2138,11 @@ export async function promoteDerivative(
         `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${ancestorsRaisedSql(keys.length, input.to)}`,
       )
       .bind(input.key, ...keys),
-    audit(input.key, { from, to: input.to }),
+    audit(input.key, {
+      from,
+      to: input.to,
+      ...(input.allowPartial === true && row.unread_stores !== null ? { allow_partial: true } : {}),
+    }),
   );
   if (input.to === "catalog") {
     statements.push(
