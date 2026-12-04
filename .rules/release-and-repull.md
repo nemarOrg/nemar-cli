@@ -15,7 +15,8 @@ How a version reaches npm, and when a bump by hand is ever right, is on the [rel
 The processing host converts only on a `deploy/vX.Y.Z` tag signed by the owner's key (ADR 0154, #1379); a merge to `main` and the `vX.Y.Z` release tag change nothing there.
 Until the owner signs, the host keeps converting on the previous deploy tag and logs `WARN: vX.Y.Z released, no signed deploy tag; running deploy/vA.B.C` every run.
 The signing key and the allowed-signers file are the owner's; no agent creates, holds or uses either.
-The key is a hardware-backed `ed25519-sk` key (`ssh-keygen -t ed25519-sk -f ~/.ssh/nemar_deploy_signing`), and the anchor lists that one signer.
+The key is an `ed25519` key with a passphrase held in the owner's macOS Keychain (`ssh-keygen -t ed25519 -f ~/.ssh/nemar_deploy_signing`, then `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing`; owner decision of 2026-12-04, replacing the earlier `ed25519-sk` choice), and the anchor lists that one signer.
+After a reboot, `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing` loads it again before signing.
 
 After auto-tag has created `vX.Y.Z`, the owner runs, from a checkout of `nemarOrg/nemar-cli`:
 
