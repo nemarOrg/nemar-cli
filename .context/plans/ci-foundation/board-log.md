@@ -187,3 +187,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:51-08:00 | B2d fresh-head Tests still running, with no failures observed. Prepared the isolated dev-merge brief from the lead rulings. It stays queued behind #2862. |
 | 2026-12-04T09:56-08:00 | Squash-merged #2862 into #2813 at bc5a248c after lead round 1 converged and exact-head Tests 47390482342 and publish passed. |
 | 2026-12-04T09:57-08:00 | Gate-B worker verified at 01a24233-7f9d-7a32-bc59-1137d8b12cb0, Sol xhigh, exact cwd and four writable roots. Disk 35 GiB free. Retired clean B2d worktree with evidence and branch retained. |
+| 2026-12-04T10:04-08:00 | Inbox through line 31. G2b reached dev while the isolated G1b gate worker was verifying. Fetched dev 7c92e095 and simulated the follow-up merge. Conflicts are confined to the ADR index, tolerated gaps and backend test count floor. Weekly summary files merge mechanically and need their focused tests. |
