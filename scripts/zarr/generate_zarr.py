@@ -11802,9 +11802,15 @@ def main() -> int:
         "removed": remove,
         "errors": len(failures),
         "failed": failures,
-        # Typed data failures (recordings the viewer should explain, not retry).
-        "failure_count": index["failure_count"],
-        "data_failures": failure_entries,
+        # Typed data failures (recordings the viewer should explain, not retry):
+        # the ones the PUBLISHED index lists, not only this run's. A retry round
+        # or a published deferral attempts only some recordings, and the
+        # backend overwrites its row from this body, so reporting only this
+        # run's failures would clear the count and `zarr_failed_at` while the
+        # index still lists failures carried from an earlier run (#1666).
+        # `errors` and `failed` above stay this run's.
+        "failure_count": len(index["failures"]),
+        "data_failures": index["failures"],
         # On a partial run the dataset is still `done` (the index has what
         # converted); `deterministic` only tells the backend whether the skipped
         # recordings are data (won't retry) vs infra. See #774.

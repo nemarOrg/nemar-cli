@@ -14528,6 +14528,61 @@ class TestDeferredRunsAgainstALiveIndex(TestMainRetryPendingRound):
         self.assertEqual(body["pending_count"], 1)
         self.assertEqual(body["retryable_failures"], 0)
 
+    # #1666, the class guard: every path in `main` that publishes an index and
+    # writes a `ready` body reports the failures that index lists, carried ones
+    # included, because the backend overwrites the dataset's row from the body.
+    # `errors` stays this run's own count.
+    def _assert_body_lists_the_index_failures(self, body: dict) -> dict:
+        index = self.published_index()
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
+        self.assertEqual([f["path"] for f in index["failures"]], [self.C])
+        return index
+
+    def _first_round_with_a_carried_failure(self) -> None:
+        """A converts, B is pending (its object is unreadable), C is a typed failure."""
+        index = self.first_round()
+        self.assertEqual([f["path"] for f in index["failures"]], [self.C])
+
+    def test_a_retry_round_reports_the_failure_its_index_carries(self):
+        self._first_round_with_a_carried_failure()
+        self.materialize_b()
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertIn("converting only 1 pending recording(s)", log)
+        self.assertIn(f"converted {self.B}", log)
+        # This run attempted only B, and B converted: nothing of its own failed.
+        self.assertEqual((body["errors"], body["failed"]), (0, []))
+        self._assert_body_lists_the_index_failures(body)
+        self.assertEqual(
+            [(f["path"], f["code"]) for f in body["data_failures"]],
+            [(self.C, "corrupt_or_truncated")],
+        )
+
+    def test_a_published_deferral_reports_the_failure_its_index_carries(self):
+        # B is pending as an infra failure; deferring it corrects that reason, so
+        # the run publishes (it is not the all-deferred run that leaves the index
+        # untouched) and attempts nothing that fails.
+        self._first_round_with_a_carried_failure()
+        self._no_scratch()
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertNotIn("left untouched", log)
+        self.assertEqual((body["errors"], body["failed"]), (0, []))
+        index = self._assert_body_lists_the_index_failures(body)
+        (entry,) = index["pending"]
+        self.assertEqual((entry["path"], entry["reason"]), (self.B, "not_attempted"))
+
+    def test_a_full_run_reports_the_failures_its_index_lists(self):
+        self._first_round_with_a_carried_failure()
+        self.materialize_b()
+        rc, log, body = self.run_main()  # --clean, no --retry-pending
+        self.assertEqual(rc, 0, log)
+        self.assertIn(f"converted {self.A}", log)
+        self.assertEqual(body["errors"], 1)  # C, attempted again and failed again
+        self._assert_body_lists_the_index_failures(body)
+
     def test_a_companion_pointer_with_no_size_makes_the_recording_charged_the_floor(self):
         # B's primary pointer declares a small size, but a same-stem companion's
         # pointer is a WORM key with no `-s` field, so the total cannot be trusted
