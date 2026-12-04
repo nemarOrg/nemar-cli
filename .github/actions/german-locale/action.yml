@@ -42,9 +42,8 @@ runs:
             # test step 17 (47256896559), test step 464 (run 47255231330, job 144780900118), test
             # step end to job end 10 (47256896559). Worst case:
             # 53 + 18 + 390 (wait bound) + 17 + 580 (464 x 1.25) + 10 = 1068 s, under 18 minutes
-            # (1080 s). The third user, nightly-tests.yml, runs shards with a 33-minute limit (1980 s)
-            # and an expected test step of 960 s (a simulated split, not yet measured):
-            # 53 + 18 + 390 + 17 + 1200 (960 x 1.25) + 10 = 1688 s, with 292 s to spare.
+            # (1080 s). The third user, nightly-tests.yml, budgets this wait bound in its own shard
+            # limit; that arithmetic is stated once, above its `nightly-shard` job.
             setsid bash -c '
               deadline=$(( $(date +%s) + 330 ))
               # bounded LIMIT COMMAND...: run COMMAND as root under LIMIT or the time left, if less.
