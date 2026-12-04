@@ -26,6 +26,7 @@ const ROOT = new URL("..", import.meta.url).pathname;
 
 interface Step {
   name?: string;
+  id?: string;
   if?: string;
   env?: Record<string, string>;
   run?: string;
@@ -36,6 +37,7 @@ const workflow = parse(readFileSync(join(ROOT, ".github/workflows/npm-publish.ym
 };
 const publish = workflow.jobs.publish?.steps.find((s) => s.name === "Publish to npm");
 const script = publish?.run ?? "";
+const summary = workflow.jobs.publish?.steps.find((s) => s.name === "Summary");
 
 /** The step sleeps 2 s between tries, so three tries outlast the default 5 s test timeout. */
 const RETRY_TIMEOUT_MS = 15_000;
@@ -60,6 +62,7 @@ if [ "\${status:-000}" = "000" ]; then exit 28; fi
   chmodSync(join(dir, "curl"), 0o755);
   chmodSync(join(dir, "npm"), 0o755);
   writeFileSync(join(dir, "step.sh"), script);
+  writeFileSync(join(dir, "summary.sh"), summary?.run ?? "");
 });
 
 afterAll(() => {
@@ -70,6 +73,8 @@ interface Run {
   exitCode: number;
   stdout: string;
   calls: string[];
+  /** What the step wrote to $GITHUB_OUTPUT. */
+  output: string;
 }
 
 let runs = 0;
@@ -79,7 +84,9 @@ function runStep(statuses: string[], env: Record<string, string> = {}): Run {
   runs += 1;
   const calls = join(dir, `calls-${runs}`);
   const answers = join(dir, `statuses-${runs}`);
+  const output = join(dir, `output-${runs}`);
   writeFileSync(calls, "");
+  writeFileSync(output, "");
   writeFileSync(answers, statuses.map((s) => `${s}\n`).join(""));
   const result = Bun.spawnSync(
     ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")],
@@ -89,6 +96,7 @@ function runStep(statuses: string[], env: Record<string, string> = {}): Run {
         PATH: `${dir}:/usr/bin:/bin`,
         CALLS: calls,
         STATUSES: answers,
+        GITHUB_OUTPUT: output,
         VERSION: "0.10.69-PR2770.68f4c4e",
         TAG: "PR2770",
         BRANCH: "feature/x",
@@ -100,7 +108,21 @@ function runStep(statuses: string[], env: Record<string, string> = {}): Run {
     exitCode: result.exitCode,
     stdout: result.stdout.toString(),
     calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
+    output: readFileSync(output, "utf8"),
   };
+}
+
+/** Run the Summary step with the given env and return what it wrote to the step summary. */
+function runSummary(env: Record<string, string>): string {
+  runs += 1;
+  const file = join(dir, `summary-${runs}.md`);
+  writeFileSync(file, "");
+  const result = Bun.spawnSync(
+    ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", join(dir, "summary.sh")],
+    { env: { PATH: "/usr/bin:/bin", GITHUB_STEP_SUMMARY: file, ...env } },
+  );
+  expect(result.exitCode).toBe(0);
+  return readFileSync(file, "utf8");
 }
 
 const npmCalls = (run: Run) => run.calls.filter((c) => c.startsWith("npm "));
@@ -132,12 +154,14 @@ describe("the Publish to npm step", () => {
     expect(run.stdout).toContain(
       "::notice::nemar-cli@0.10.69-PR2770.68f4c4e is already on the registry; this run publishes nothing",
     );
+    expect(run.output).toBe("result=skipped\n");
   });
 
   test("absent (404): publishes once, with the tag", () => {
     const run = runStep(["404"]);
     expect(run.exitCode).toBe(0);
     expect(npmCalls(run)).toEqual(["npm publish --tag PR2770 --access public"]);
+    expect(run.output).toBe("result=published\n");
   });
 
   test("absent on dev: publishes once with --ignore-scripts, keeping the URL injection", () => {
@@ -197,5 +221,36 @@ describe("the Publish to npm step", () => {
     const run = runStep(["200"], { VERSION: "" });
     expect(run.exitCode).toBe(1);
     expect(run.calls).toEqual([]);
+  });
+});
+
+describe("the Summary step", () => {
+  const base = {
+    SKIP_PUBLISH: "false",
+    IS_TAG: "false",
+    BRANCH: "feature/x",
+    VERSION: "0.10.69-PR2770.68f4c4e",
+    TAG: "PR2770",
+  };
+
+  test("takes its values through env, including the publish step's result", () => {
+    expect(summary?.run ?? "").not.toContain("${{");
+    expect(summary?.env?.PUBLISH_RESULT).toBe("${{ steps.publish.outputs.result }}");
+    expect(publish?.id).toBe("publish");
+  });
+
+  test("a skipped rerun says the version was already there, with its version and tag", () => {
+    const text = runSummary({ ...base, PUBLISH_RESULT: "skipped" });
+    expect(text).toContain("## Already on the registry; this run published nothing");
+    expect(text).not.toContain("Published to npm");
+    expect(text).toContain("- **Version:** 0.10.69-PR2770.68f4c4e");
+    expect(text).toContain("- **Tag:** PR2770");
+  });
+
+  test("a publish says Published to npm", () => {
+    const text = runSummary({ ...base, PUBLISH_RESULT: "published" });
+    expect(text).toContain("## Published to npm");
+    expect(text).not.toContain("Already on the registry");
+    expect(text).toContain("npm install -g nemar-cli@PR2770");
   });
 });

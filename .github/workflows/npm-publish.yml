@@ -207,6 +207,7 @@ jobs:
           echo "✓ Dev backend URL injected successfully"
 
       - name: Publish to npm
+        id: publish
         if: steps.version.outputs.skip_publish == 'false'
         # Note: --provenance requires public repos; using OIDC auth without provenance for private repo
         # Use --ignore-scripts for dev to preserve URL injection (skip prepublishOnly rebuild)
@@ -240,6 +241,7 @@ jobs:
 
           if [ "$STATUS" = "200" ]; then
             echo "::notice::nemar-cli@${VERSION} is already on the registry; this run publishes nothing"
+            echo "result=skipped" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$STATUS" != "404" ]; then
@@ -252,6 +254,7 @@ jobs:
           else
             npm publish --tag "$TAG" --access public
           fi
+          echo "result=published" >> "$GITHUB_OUTPUT"
 
       - name: Comment on PR with install instructions
         if: steps.version.outputs.skip_publish == 'false' && steps.version.outputs.pr_number != ''
@@ -301,30 +304,43 @@ jobs:
           echo "Create a PR for this branch to enable npm publishing"
 
       - name: Summary
+        # Values come through env, not ${{ }} in the script. PUBLISH_RESULT is `skipped` when
+        # the publish step found the version already on the registry (a rerun).
+        env:
+          SKIP_PUBLISH: ${{ steps.version.outputs.skip_publish }}
+          IS_TAG: ${{ steps.version.outputs.is_tag }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PUBLISH_RESULT: ${{ steps.publish.outputs.result }}
         run: |
-          if [ "${{ steps.version.outputs.skip_publish }}" = "true" ]; then
+          if [ "$SKIP_PUBLISH" = "true" ]; then
             echo "## npm publish skipped" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "Feature branch has no associated PR. Create a PR to enable npm publishing." >> $GITHUB_STEP_SUMMARY
           else
-            echo "## Published to npm" >> $GITHUB_STEP_SUMMARY
+            if [ "$PUBLISH_RESULT" = "skipped" ]; then
+              echo "## Already on the registry; this run published nothing" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "## Published to npm" >> $GITHUB_STEP_SUMMARY
+            fi
             echo "" >> $GITHUB_STEP_SUMMARY
-            if [ "${{ steps.version.outputs.is_tag }}" = "true" ]; then
+            if [ "$IS_TAG" = "true" ]; then
               echo "- **Type:** Tag release" >> $GITHUB_STEP_SUMMARY
             else
-              echo "- **Type:** Branch release (${{ steps.version.outputs.branch }})" >> $GITHUB_STEP_SUMMARY
+              echo "- **Type:** Branch release (${BRANCH})" >> $GITHUB_STEP_SUMMARY
             fi
-            echo "- **Version:** ${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-            echo "- **Tag:** ${{ steps.version.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Version:** ${VERSION}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Tag:** ${TAG}" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "Install with:" >> $GITHUB_STEP_SUMMARY
-            if [ "${{ steps.version.outputs.tag }}" = "latest" ]; then
+            if [ "$TAG" = "latest" ]; then
               echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
               echo "npm install -g nemar-cli" >> $GITHUB_STEP_SUMMARY
               echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             else
               echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-              echo "npm install -g nemar-cli@${{ steps.version.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+              echo "npm install -g nemar-cli@${TAG}" >> $GITHUB_STEP_SUMMARY
               echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             fi
           fi
