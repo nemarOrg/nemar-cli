@@ -305,6 +305,7 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
       const value = process.env[name];
       if (value !== undefined) env[name] = value;
     }
+    // Bun would otherwise load a backend/.env into this explicitly constructed environment.
     const child = Bun.spawn([process.execPath, "test", "--no-env-file", import.meta.path], {
       cwd: join(import.meta.dir, ".."),
       env,
