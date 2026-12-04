@@ -1429,6 +1429,7 @@ What differs:
   A clean `.fif.gz` is read and planned clean.
   What to do on each stop, by word:
   - `fif-gzip`: a person decides for that file (withdraw it, or replace it with a scrubbed recompressed file as a new key outside these tools); nothing patches a compressed stream in place.
+  - `fif-time` (one read over the screen's 60 seconds): plan again; on a slow link, with a larger `--fif-read-ms`.
   - `fif-limit` (past 8 MiB fetched, 2,000 reads or 20,000 tags) or `fif-corrupt` / `fif-unsupported-datatype`: read the file with MNE-Python on a private host (`scripts/dev/fif-oracle.py`, names only) to see whether it is damaged or only large; the bounds are the screen's, so the file is unscreened too; stop and ask.
   - `fif-labels-disagree`: one recording named at two subjects' paths; find the paths in the manifests (`jq`, names only, in `$W`) and stop and ask, because one new key cannot carry two labels.
   - `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-range-covers-tag-header`: a malformed or hostile file; stop and ask, never patch by hand.
@@ -1480,23 +1481,23 @@ Then delete every version of everything the canary made, with the bypass, and co
 { printf '%s\n' "$K1" "$K2"; jq -r '.entries | to_entries[] | .key, .value.newKey' $W/assembled.json; } | sort -u > $W/canary-keys.txt
 wc -l < $W/canary-keys.txt                                                  # expect 4: the two old keys and the two new ones
 while read -r k; do
-  aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json \
+  aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json </dev/null \
     | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | [.Key, .VersionId] | @tsv' \
-    | while IFS="$(printf '\t')" read -r obj v; do aws s3api delete-object --bucket nemar --key "$obj" --version-id "$v" --bypass-governance-retention; done
+    | while IFS="$(printf '\t')" read -r obj v; do aws s3api delete-object --bucket nemar --key "$obj" --version-id "$v" --bypass-governance-retention </dev/null; done
 done < $W/canary-keys.txt
 aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --output json \
   | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | .VersionId' \
-  | while read -r v; do aws s3api delete-object --bucket nemar --key $D/version/v9.9.9.json --version-id "$v"; done
+  | while read -r v; do aws s3api delete-object --bucket nemar --key $D/version/v9.9.9.json --version-id "$v" </dev/null; done
 # The check reads its own list, from assembled.json and the two keys again, not the file above.
 { printf '%s\n' "$K1" "$K2"; jq -r '.entries | to_entries[] | .key, .value.newKey' $W/assembled.json; } | sort -u \
   | while read -r k; do
       printf '%s ' "$k"
-      aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json | jq '((.Versions // []) + (.DeleteMarkers // [])) | length'
+      aws s3api list-object-versions --bucket nemar --prefix "$D/objects/$k" --output json </dev/null | jq '((.Versions // []) + (.DeleteMarkers // [])) | length'
     done                                                                    # expect four lines, each ending in 0
 aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --output json | jq '((.Versions // []) + (.DeleteMarkers // [])) | length'   # expect 0
 ```
 
-The loops read one key per line (`while read -r`), so they work the same in bash and zsh, where an unquoted `$NEW` would be one word.
+The loops read one key per line (`while read -r`), so they work the same in bash and zsh, where an unquoted `$NEW` would be one word, and every `aws` inside a loop reads `/dev/null`, so it cannot swallow the rest of the list from the loop's standard input.
 Then remove the working directory `$W`.
 
 ### The three FIF corrections (owner's decision of 2026-12-03)
@@ -1521,7 +1522,10 @@ What step 1 should show, from the read-only check of 2026-12-03, which read `v1.
 `needScrub` counts distinct keys over every version, so these are lower bounds for each version that holds the files: files with identical bytes share one key, and a later version can add keys.
 A `needScrub` of 0 is a stop, and so is one far below these: read why before planning again.
 Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
-**Preconditions of the three, in addition to "Before each dataset":** C12 has passed and is recorded on the epic; and a release containing this importer (ADR 0159, release 0.10.74 or later) is deployed, which `curl -s https://api.nemar.org/health | jq -r .version` shows.
+**Preconditions of the three, in addition to "Before each dataset":** C12 has passed and is recorded on the epic; and the re-pull runs a CLI that contains this importer (ADR 0159; expected in release 0.10.74, to be confirmed at release).
+What proves it: an automatic re-pull runs in the central `nemarDatasets/.github` workflow `run-upstream-repull.yml`, which the Worker dispatches with `cli_version` set to its own package version (`backend/src/services/upstream-repull-advance.ts`, `pkg.version`); the workflow installs exactly that release of the CLI and refuses the run (`auto-cli-version`) when the installed CLI is any other (`src/lib/repull/execute/automatic.ts` checks it again).
+So the Worker's version is the importer's: `curl -s https://api.nemar.org/health | jq -r .version` must print that release or a later one.
+A manual re-pull (`nemar admin repull ...`) runs the operator's own CLI, so `nemar --version` on that machine must print the same.
 An `on` mirror's re-pull reads upstream's unscrubbed files again, and that importer scrubs them before its copy with the same patch, so the re-pull keeps the corrected keys and no re-pull hold is needed.
 
 ## Residuals: what this procedure does not remove
