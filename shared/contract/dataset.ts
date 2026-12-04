@@ -244,12 +244,11 @@ export const catalogItemSchema = catalogItemObjectSchema.superRefine((val, ctx) 
 export type CatalogItem = z.infer<typeof catalogItemObjectSchema>;
 
 /**
- * Bounds of the failure-code summary inside `zarr_data_failures` (#1805),
+ * Bound of the failure-code summary inside `zarr_data_failures` (#1805),
  * declared once for the writer (`zarrFailureColumns`), the projection
  * (`parseZarrDataFailures`) and the contract below.
  */
 export const ZARR_FAILURE_CODES_MAX = 20;
-export const ZARR_FAILURE_EXAMPLES_MAX = 5;
 
 /**
  * GET /datasets/:id detail. Backend returns `SELECT d.* , participants,
@@ -340,15 +339,6 @@ export const datasetDetailSchema = catalogItemObjectSchema
         codes: z.record(z.string(), z.number().int().nonnegative()).optional(),
         /** More codes existed than `codes` carries. Present only when true. */
         codes_truncated: z.literal(true).optional(),
-        /**
-         * Up to five failures: one per code in the order of `codes`, then more in
-         * the list's order. `path` is cut to 300 characters and `reason` to 200,
-         * each ending in "…" when cut; the full list is at `detail_ref`.
-         */
-        examples: z
-          .array(z.object({ code: z.string(), path: z.string(), reason: z.string() }))
-          .max(ZARR_FAILURE_EXAMPLES_MAX)
-          .optional(),
       })
       .passthrough()
       .nullable()

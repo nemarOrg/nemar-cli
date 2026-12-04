@@ -1050,29 +1050,6 @@
                     "enum": [
                       true
                     ]
-                  },
-                  "examples": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "path": {
-                          "type": "string"
-                        },
-                        "reason": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "code",
-                        "path",
-                        "reason"
-                      ]
-                    },
-                    "maxItems": 5
                   }
                 },
                 "required": [

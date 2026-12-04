@@ -8,10 +8,7 @@
  */
 
 import { z } from "zod";
-import {
-  ZARR_FAILURE_CODES_MAX,
-  ZARR_FAILURE_EXAMPLES_MAX,
-} from "../../../../shared/contract/dataset.js";
+import { ZARR_FAILURE_CODES_MAX } from "../../../../shared/contract/dataset.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -55,9 +52,8 @@ interface ZarrReadyBody {
   // when the body has `pending_count`; otherwise a subset of `errors`.
   failure_count?: number;
   // Entries are `{path, code, reason}` as the converter writes them. The summary
-  // keeps their LENGTH plus per-code counts and a few cut examples
-  // (`summarizeFailureCodes`); the full per-entry detail lives in the published
-  // index, see `zarrFailureColumns`. Typed as `unknown[]` to match the
+  // keeps their LENGTH plus per-code counts (`summarizeFailureCodes`); the
+  // per-entry detail lives in the published index, see `zarrFailureColumns`. Typed as `unknown[]` to match the
   // validator, which checks the array and not the element shape, so the
   // summarizer checks each field's type itself rather than trusting a
   // compile-time claim about a cron's JSON.
@@ -113,11 +109,8 @@ interface ZarrReadyBody {
   events_stores_without_rows?: number;
 }
 
-const EXAMPLE_PATH_MAX_CHARS = 300;
-const EXAMPLE_REASON_MAX_CHARS = 200;
-// Not in the decided design, which bounds path and reason only: a code is also
-// a key of `codes` and a field of every example, so an unbounded one would make
-// the summary unbounded again. Real codes are short snake_case words.
+// A code is a key of `codes`, so an unbounded one would make the summary
+// unbounded again. Real codes are short snake_case words.
 const FAILURE_CODE_MAX_CHARS = 64;
 const UNCODED = "uncoded";
 
@@ -128,68 +121,37 @@ function cutText(value: string, max: number): string {
 }
 
 /**
- * Per-code counts and a few examples of the failures the published index lists
- * (#1805), so the dataset response can say WHY recordings failed without a
- * second fetch of the index. Bounded by construction -- at most
- * ZARR_FAILURE_CODES_MAX codes and ZARR_FAILURE_EXAMPLES_MAX examples with cut text --
- * because this rides in the same row whose unbounded per-file list once made
- * the backup unrestorable (ADR "Operational rows carry counts and pointers, not
- * per-file lists"). The counts cover every entry; the full list stays at
- * `detail_ref`. A non-object entry is skipped; an entry with no string code
- * counts under "uncoded". Returns null when no entry is countable.
+ * Per-code counts of the failures the published index lists (#1805), so the
+ * dataset response can say WHY recordings failed. Counts only, at most
+ * ZARR_FAILURE_CODES_MAX codes: this rides in the same row whose unbounded
+ * per-file list once made the backup unrestorable, and the ADR "Operational
+ * rows carry counts and pointers, not per-file lists" rules that this column
+ * carries counts and a pointer, never entries, truncated or not. Each
+ * recording's path and reason stay in the published index at `detail_ref`.
+ * A non-object entry is skipped; an entry with no string code counts under
+ * "uncoded". Returns null when no entry is countable.
  */
 export function summarizeFailureCodes(dataFailures: unknown[]): {
   codes: Record<string, number>;
   codes_truncated?: true;
-  examples: { code: string; path: string; reason: string }[];
 } | null {
-  const entries: { code: string; path: string; reason: string }[] = [];
+  const counts = new Map<string, number>();
   for (const entry of dataFailures) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const e = entry as Record<string, unknown>;
-    entries.push({
-      code:
-        typeof e.code === "string" && e.code !== ""
-          ? cutText(e.code, FAILURE_CODE_MAX_CHARS)
-          : UNCODED,
-      path: typeof e.path === "string" ? e.path : "",
-      reason: typeof e.reason === "string" ? e.reason : "",
-    });
+    const raw = (entry as Record<string, unknown>).code;
+    const code =
+      typeof raw === "string" && raw !== "" ? cutText(raw, FAILURE_CODE_MAX_CHARS) : UNCODED;
+    counts.set(code, (counts.get(code) ?? 0) + 1);
   }
-  if (entries.length === 0) return null;
-
-  const counts = new Map<string, number>();
-  for (const { code } of entries) counts.set(code, (counts.get(code) ?? 0) + 1);
+  if (counts.size === 0) return null;
   // Highest count first, ties by code, so the same index always yields the
   // same summary.
   const ranked = [...counts.entries()].sort(([a, na], [b, nb]) =>
     nb !== na ? nb - na : a < b ? -1 : a > b ? 1 : 0,
   );
-  const kept = ranked.slice(0, ZARR_FAILURE_CODES_MAX);
-  const codes = Object.fromEntries(kept);
-
-  // One example per code in the order of `codes`, then further entries in the
-  // list's order until the cap. A Set keeps insertion order, so the per-code
-  // picks stay ahead of the fill.
-  const chosen = new Set<number>();
-  for (const [code] of kept) {
-    if (chosen.size >= ZARR_FAILURE_EXAMPLES_MAX) break;
-    chosen.add(entries.findIndex((e) => e.code === code));
-  }
-  for (let i = 0; i < entries.length && chosen.size < ZARR_FAILURE_EXAMPLES_MAX; i++) chosen.add(i);
-  const examples = [...chosen].map((i) => {
-    const e = entries[i] as { code: string; path: string; reason: string };
-    return {
-      code: e.code,
-      path: cutText(e.path, EXAMPLE_PATH_MAX_CHARS),
-      reason: cutText(e.reason, EXAMPLE_REASON_MAX_CHARS),
-    };
-  });
-
   return {
-    codes,
+    codes: Object.fromEntries(ranked.slice(0, ZARR_FAILURE_CODES_MAX)),
     ...(ranked.length > ZARR_FAILURE_CODES_MAX ? { codes_truncated: true as const } : {}),
-    examples,
   };
 }
 

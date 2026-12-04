@@ -732,13 +732,11 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
       failure_count: 1,
       data_failures: [{ path: "a" }],
     });
-    // #1805: an entry with no code counts under "uncoded", and its missing
-    // reason is served as an empty string rather than dropping the example.
+    // #1805: an entry with no code counts under "uncoded".
     expect((await detail()).zarr_data_failures).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
       codes: { uncoded: 1 },
-      examples: [{ code: "uncoded", path: "a", reason: "" }],
     });
   });
 
@@ -757,7 +755,7 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
   ];
 
   for (const status of ["ready", "failed"] as const) {
-    test(`a ${status} body's failures reach the response as per-code counts and examples`, async () => {
+    test(`a ${status} body's failures reach the response as per-code counts`, async () => {
       expect(
         (
           await post({
@@ -780,14 +778,11 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
         "epoched_recording",
       ]);
       expect(summary?.codes_truncated).toBeUndefined();
-      // One example per code in the order of `codes` first, then the rest of
-      // the list in its own order.
-      expect(summary?.examples).toEqual([
-        typedFailures[1],
-        typedFailures[0],
-        typedFailures[2],
-        typedFailures[3],
-      ]);
+      // Counts and a pointer, nothing per file: the paths and reasons stay in
+      // the published index at `detail_ref`.
+      expect(summary?.detail_ref).toBe("zarr/index.json");
+      expect(JSON.stringify(summary)).not.toContain("sub-0");
+      expect(JSON.stringify(summary)).not.toContain("The file ends early.");
     });
   }
 
@@ -812,7 +807,7 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     const summary = (await detail()).zarr_data_failures;
     expect(summary?.pending).toBe(3);
     expect(summary && "codes" in summary).toBe(false);
-    expect(summary && "examples" in summary).toBe(false);
+    expect(summary && "codes_truncated" in summary).toBe(false);
   });
 
   test("a non-object entry is skipped and counted nowhere but in count, and a long code is cut", async () => {
@@ -831,7 +826,7 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     });
     const summary = (await detail()).zarr_data_failures;
     expect(summary?.count).toBe(6);
-    // A code is a key of `codes` and a field of every example, so it is cut too.
+    // A code is a key of `codes`, so it is cut too.
     const longCode = `${"x".repeat(63)}…`;
     expect(summary?.codes).toEqual({ zz_last_by_name: 2, file_read_error: 1, [longCode]: 1 });
     // The most frequent code ranks first even though it sorts last by name.
@@ -840,17 +835,11 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
       "file_read_error",
       longCode,
     ]);
-    expect(summary?.examples).toEqual([
-      { code: "zz_last_by_name", path: "s", reason: "r" },
-      { code: "file_read_error", path: "p", reason: "r" },
-      { code: longCode, path: "q", reason: "r" },
-      { code: "zz_last_by_name", path: "t", reason: "r" },
-    ]);
   });
 
   test("the stored summary stays bounded: 1,000 failures over 40 codes in under 4 KiB", async () => {
     // Every code has the same count, so the 20 kept are decided by the tie rule
-    // alone (by code), and every path and reason is long enough to be cut.
+    // alone (by code). The long paths and reasons must not reach the row at all.
     const codeNames = Array.from({ length: 40 }, (_, i) => `code_${String(i).padStart(2, "0")}`);
     const failures = Array.from({ length: 1000 }, (_, i) => ({
       path: `sub-${i}/${"p".repeat(10_000)}`,
@@ -877,18 +866,12 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     expect(Object.keys(summary?.codes ?? {})).toEqual(codeNames.slice(0, 20));
     expect(Object.values(summary?.codes ?? {}).every((n) => n === 25)).toBe(true);
     expect(summary?.codes_truncated).toBe(true);
-    expect(summary?.examples).toHaveLength(5);
-    for (const example of summary?.examples ?? []) {
-      expect(Array.from(example.path)).toHaveLength(300);
-      expect(example.path.endsWith("…")).toBe(true);
-      expect(Array.from(example.reason)).toHaveLength(200);
-      expect(example.reason.endsWith("…")).toBe(true);
-    }
-    expect(summary?.examples?.map((e) => e.code)).toEqual(codeNames.slice(0, 5));
+    expect(stored.s).not.toContain("sub-");
+    expect(stored.s).not.toContain("rrrr");
   });
 });
 
-describe("the declared contract shape of zarr_data_failures.codes and .examples (#1805)", () => {
+describe("the declared contract shape of zarr_data_failures.codes (#1805)", () => {
   // The summary object is `.passthrough()`, so parsing a response proves nothing
   // about what is DECLARED: an undeclared `codes` would round-trip unchanged.
   // These assert the declaration itself, and that it rejects what it must.
@@ -901,11 +884,12 @@ describe("the declared contract shape of zarr_data_failures.codes and .examples 
     .unwrap();
   const base = { count: 1, detail_ref: "zarr/index.json" };
 
-  test("codes, codes_truncated and examples are declared keys", () => {
+  test("codes and codes_truncated are declared, and nothing per file is", () => {
     const keys = Object.keys(summarySchema.shape);
     expect(keys).toContain("codes");
     expect(keys).toContain("codes_truncated");
-    expect(keys).toContain("examples");
+    // ADR "Operational rows carry counts and pointers, not per-file lists".
+    expect(keys).not.toContain("examples");
   });
 
   test("codes maps a string to a non-negative integer", () => {
@@ -918,23 +902,6 @@ describe("the declared contract shape of zarr_data_failures.codes and .examples 
   test("codes_truncated is the literal true", () => {
     expect(summarySchema.safeParse({ ...base, codes_truncated: true }).success).toBe(true);
     expect(summarySchema.safeParse({ ...base, codes_truncated: false }).success).toBe(false);
-  });
-
-  test("examples is at most five {code, path, reason} string objects", () => {
-    const example = { code: "c", path: "p", reason: "r" };
-    expect(summarySchema.safeParse({ ...base, examples: Array(5).fill(example) }).success).toBe(
-      true,
-    );
-    expect(summarySchema.safeParse({ ...base, examples: Array(6).fill(example) }).success).toBe(
-      false,
-    );
-    for (const key of ["code", "path", "reason"] as const) {
-      const { [key]: _dropped, ...missing } = example;
-      expect(summarySchema.safeParse({ ...base, examples: [missing] }).success).toBe(false);
-      expect(
-        summarySchema.safeParse({ ...base, examples: [{ ...example, [key]: 1 }] }).success,
-      ).toBe(false);
-    }
   });
 });
 

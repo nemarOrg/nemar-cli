@@ -49,7 +49,6 @@ describe("zarrFailureColumns (#774)", () => {
       count: 1,
       detail_ref: "zarr/index.json",
       codes: { maxshield: 1 },
-      examples: df,
     });
     expect(f.hadErrors).toBe(true);
   });
@@ -128,11 +127,11 @@ describe("zarrFailureColumns (#774)", () => {
     }
   });
 
-  test("stored payload size is independent of the entries (bounded fields only)", () => {
-    // Successor to the old per-entry sanitize/length-cap test: since #1189 no
-    // entry is stored whole. #1805 keeps only `code`, `path` and `reason` of at
-    // most five entries, each cut, so a huge or malformed item cannot bloat the
-    // row: its extra fields are dropped and a long code is cut to 64 characters.
+  test("stored payload size is independent of the entries (counts + pointer only)", () => {
+    // Successor to the old per-entry sanitize/length-cap test: since #1189
+    // nothing from an entry is stored but its code, counted (#1805), so a huge
+    // or malformed item cannot bloat the row: a long code is cut to 64
+    // characters and every other field is dropped.
     const f = zarrFailureColumns({
       errors: 3,
       data_failures: [
@@ -146,12 +145,8 @@ describe("zarrFailureColumns (#774)", () => {
       count: 3,
       detail_ref: "zarr/index.json",
       codes: { c: 1, [cutCode]: 1 },
-      examples: [
-        { code: "c", path: "p", reason: "r" },
-        { code: cutCode, path: "", reason: "" },
-      ],
     });
-    expect((f.dataFailuresJson as string).length).toBeLessThan(300);
+    expect((f.dataFailuresJson as string).length).toBeLessThan(150);
     expect(f.dataFailuresJson).not.toContain("x".repeat(64));
     expect(f.dataFailuresJson).not.toContain("huge");
   });
@@ -248,7 +243,6 @@ describe("migration 0046 + zarr-ready handler SQL", () => {
       count: 1,
       detail_ref: "zarr/index.json",
       codes: { maxshield: 1 },
-      examples: [{ code: "maxshield", path: "a.fif", reason: "" }],
     });
     expect(r.zarr_failed_at).not.toBeNull();
   });
