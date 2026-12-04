@@ -13,9 +13,15 @@
  * not a string or is cut, or a walk a bound stopped before the measurement info closed; MEF3:
  * `encrypted`, since section 3 holds the subject's names; NIfTI: the DICOM extension's patient
  * elements and any extension left unread; SNIRF: a metaDataTags entry unread or a walk cut; NIRx
- * and BrainVision: a subject block, comment or marker description cut, or a file past its byte
- * limit; EDF: none, since it reads its fixed header whole or fails), and none of them may be
- * credited.
+ * and BrainVision: a subject block, comment or marker description cut, a file past its byte limit,
+ * or a file they cannot place; EDF: none, since it reads the fixed 256-byte header whole or fails,
+ * and its annotations and signal labels are out of scope, #2827, as ADR 0153 says), and none of
+ * them may be credited.
+ *
+ * This table checks the declared constants only. The behavior is enforced by the reader tests
+ * (`test/readers-*.test.ts`, which build each file that leaves a person field unread) and by the
+ * per-reader tests in `backend/test/import-auto-ack.test.ts`, which hold a mirror whose report
+ * carries a date reader's own verdict on such a file.
  *
  * CI TIER: unit-pure. Offline: it reads module constants only.
  */
