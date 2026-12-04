@@ -43,13 +43,16 @@
  * carries a fixed field word and a shape, never a value.
  *
  * Bounds: 20,000 tags, blocks nested 32 deep, the registry's byte budget (8 MiB fetched) and its
- * inflation cap (256 MiB per file); past any of them the read is `partial` (`limit`) with what it
- * found. A file that does not start with a FIF file id, a tag that runs past the end of the file
+ * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found,
+ * and since the walk ends when the measurement info closes, a bound can only stop it before then,
+ * with the subject block, the description or a name possibly unread: `person-field-unread`
+ * (ADR 0153), never `limit`. A file that does not start with a FIF file id, a tag that runs past the end of the file
  * or has a negative size, a block that closes with none open, an integer tag of the wrong size
  * (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8), a jump backward
  * in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial` (`corrupt`). A
  * name, id, comment or description tag that is not a string, or a string of one of these (or of
- * the gzip header's name or comment) cut at the string bound, is `partial`
+ * the gzip header's name or comment) cut at the string bound or past the text rules' 4,096
+ * characters, is `partial`
  * (`person-field-unread`), whatever else stopped the walk: a field that can hold a person and was
  * not read is never one the acknowledgment's credited partial reads cover (ADR 0153, lead ruling
  * 2026-12-03).
@@ -133,11 +136,11 @@ export const FIF_MAX_TAGS = 20_000;
 export const FIF_MAX_DEPTH = 32;
 /**
  * The longest string tag whose data is read. A longer one in a field the rules read is skipped
- * unread and the read is `partial` (`limit`); the rules then read at most `FREE_TEXT_MAX_CHARS`
- * of any value (`capText`).
+ * unread and the read is `partial` (`person-field-unread`); the rules then read at most
+ * `FREE_TEXT_MAX_CHARS` of any value (`capText`), and a longer one is `person-field-unread` too.
  */
 export const FIF_STRING_MAX_BYTES = 64 * 1024;
-/** The longest gzip `FNAME` or `FCOMMENT` read; a longer one makes the read `partial` (`limit`). */
+/** The longest gzip `FNAME` or `FCOMMENT` read; past it the read is `partial` (`person-field-unread`). */
 export const GZIP_TEXT_MAX_BYTES = 64 * 1024;
 
 /** The walk's own bounds; the registry's limits bound the bytes fetched and inflated. */
@@ -529,9 +532,9 @@ const SUBJECT_FIELD: Readonly<Partial<Record<keyof FifSubject, string>>> = {
 
 /**
  * Walk a FIF file's tags up to the end of its measurement info, under the reader contract: the
- * registry's refusal past its limits ends the walk with what it found (`limit`), and so do the
- * walk's own bounds; a malformed file ends it as `corrupt`; any other source failure is
- * rethrown, a failed read.
+ * registry's refusal past its limits ends the walk with what it found, and so do the walk's own
+ * bounds, as `person-field-unread` while the measurement info is open (`limit` otherwise); a
+ * malformed file ends it as `corrupt`; any other source failure is rethrown, a failed read.
  */
 export async function readFif(
   src: RangeSource & { readonly limited?: boolean },
@@ -549,7 +552,10 @@ export async function readFif(
   let inflated: InflatedBytes | null = null;
   const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
     // A person field cut short outranks every other reason: it is the one no credit may cover.
-    const reason = cut.size > 0 ? "person-field-unread" : incomplete;
+    // So does a bound (tags, depth, bytes, inflation) that stopped the walk before the
+    // measurement info closed: its subject block, description and the rest may be unread.
+    const stoppedEarly = incomplete === "limit" && !state.measInfoClosed;
+    const reason = cut.size > 0 || stoppedEarly ? "person-field-unread" : incomplete;
     const base = { header, cut, ...state };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
@@ -1064,8 +1070,9 @@ export const FIF_READER: FormatReader = {
   async scan(src, path, limits): Promise<ReaderResult> {
     const read = await readFif(src, limits);
     const findings = scanFifHeader(read.header, path, read.cut);
-    // `readFif` already names a cut person field (`person-field-unread`).
-    const incomplete = read.incomplete;
+    // `readFif` names a field cut at the string bound; `scanFifHeader` adds one past the text
+    // rules' bound, which is a person field read in part too (`person-field-unread`).
+    const incomplete = read.cut.size > 0 ? "person-field-unread" : read.incomplete;
     return incomplete === undefined
       ? { findings, coverage: "complete" }
       : { findings, coverage: "partial", incomplete };

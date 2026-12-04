@@ -379,25 +379,29 @@ describe("bounds", () => {
     expect(kinds(result.findings)).toEqual(kinds((await scan(EDITED)).result.findings));
   });
 
-  test("a lowered inflation cap makes a .fif.gz partial (limit), never clean", async () => {
+  // A bound stops the walk only before the measurement info closes (the walk ends there), so its
+  // subject block may be unread: `person-field-unread`, never a credited `limit` (ADR 0153).
+  test("a lowered inflation cap makes a .fif.gz partial (person-field-unread), never clean", async () => {
     const { result } = await scan(ICA, { ...FIF_READER.limits, maxInflatedBytes: 8 * 1024 });
     expect(result.coverage).toBe("partial");
-    expect(result.incomplete).toBe("limit");
+    expect(result.incomplete).toBe("person-field-unread");
   });
 
-  test("a byte budget spent keeps what was found, as partial (limit)", async () => {
+  test("a byte budget spent keeps what was found, as partial (person-field-unread)", async () => {
     const { result, cached } = await scan(EDITED, { ...FIF_READER.limits, maxBytes: 100_000 });
     expect(cached.limited).toBe(true);
-    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
   });
 
-  test("the tag and depth bounds end the walk as limit; a cut person field is person-field-unread", async () => {
+  test("the tag and depth bounds end the walk before the measurement info closed: person-field-unread", async () => {
     const bytes = load(EDITED);
     const at = (bounds: Partial<typeof FIF_BOUNDS>) =>
       readFif(bufferSource(bytes), FIF_READER.limits, { ...FIF_BOUNDS, ...bounds });
     expect((await at({})).incomplete).toBeUndefined();
-    expect((await at({ maxTags: 50 })).incomplete).toBe("limit");
-    expect((await at({ maxDepth: 2 })).incomplete).toBe("limit");
+    for (const stopped of [await at({ maxTags: 50 }), await at({ maxDepth: 2 })]) {
+      expect(stopped.measInfoClosed).toBe(false);
+      expect(stopped.incomplete).toBe("person-field-unread");
+    }
     const cut = await at({ maxStringBytes: 8 });
     // A name cut short is a person field unread, which no acknowledgment credits (ADR 0153).
     expect(cut.incomplete).toBe("person-field-unread");
@@ -439,10 +443,43 @@ describe("the walk's error paths, on built files", () => {
     expect(kinds(result.findings)).toEqual(["fif-subject-name/identifier/fif.subject.last_name"]);
   });
 
-  test("a next that loops back on itself ends the walk at the tag bound (limit)", async () => {
+  test("a next that loops back on itself ends the walk at the tag bound (person-field-unread)", async () => {
     const bytes = fifFile(start(100), start(101), tag(108, T.INT, int32(0), { next: LOOP_AT }));
     const result = await scanBuilt(bytes);
-    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  });
+
+  test("a subject block past the tag bound is unread: person-field-unread, not limit", async () => {
+    // The measurement date first, then padding tags, then the subject's name: a bound of 20 tags
+    // stops the walk before the subject block, and the date is still found.
+    const padding = Array.from({ length: 30 }, () => tag(108, T.INT, int32(0)));
+    const bytes = fifFile(
+      ...meas(
+        tag(204, T.INT, int32(1570003200, 0)),
+        ...padding,
+        ...subjectBlock(name(403, "Marlow")),
+      ),
+    );
+    const read = await readFif(bufferSource(bytes), FIF_READER.limits, {
+      ...FIF_BOUNDS,
+      maxTags: 20,
+    });
+    expect(read.measInfoClosed).toBe(false);
+    expect(read.header.measDate).toEqual([1570003200, 0]);
+    expect(read.header.subjects).toEqual([]);
+    expect(read.incomplete).toBe("person-field-unread");
+    // Twin: under the default bound the same file reads whole, the name found.
+    const whole = await scanBuilt(bytes);
+    expect(whole.coverage).toBe("complete");
+    expect(kinds(whole.findings)).toContain("fif-subject-name/identifier/fif.subject.last_name");
+  });
+
+  test("a name past the text rules' 4,096 characters, within the string bound, is person-field-unread", async () => {
+    const long = `Marlow ${"x".repeat(5000)}`;
+    const result = await scanBuilt(fifFile(...meas(...subjectBlock(name(403, long)))));
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    const description = await scanBuilt(fifFile(...meas(name(206, "y".repeat(5000)))));
+    expect(description).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
   });
 
   test("a jump backward in a .fif.gz stream is corrupt", async () => {
