@@ -19,6 +19,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:50-08:00 | A2: mcp host keeps JSON-RPC 200 with isError on a D1 failure (the MCP protocol answers tool errors in-band); it gets the retries, not the 503; card case 8 for mcp waived, residual stated in d1-guard and ADR 0153 | manager |  |
 | 2026-12-03T16:56-08:00 | A5: the CLI retries only ADR 0153's contract (GET/HEAD, 503 + numeric Retry-After, not maintenance; min(RA,30) s, 2 retries); no bare-5xx retry (routes use 502/503 deliberately); opt-out for completion refresh and compute wait | manager |  |
 | 2026-12-03T17:01-08:00 | A4 stop cleared: comment corrections stand; observer/dispatch D1 margins filed as #2775 (compute program), tick D1 count as #2776 (G2b, measure via the guard and the ledger) | manager |  |
+| 2026-12-03T17:43-08:00 | Lead: unit-pure-timings.json and the ADR index are shared append-only (own rows only); index.ts token extended to A6's line | lead |  |
+| 2026-12-03T17:44-08:00 | Lead merge-gate ruling: a phase PR is green when every Tests check passes and the only non-pass is a cancelled or E403 publish job whose exact version answers 200 on registry.npmjs.org; log it per PR | lead |  |
 
 ## Log
 
@@ -51,3 +53,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:09-08:00 | A4 r1 fixes pushed (c429cd6d); r2 delta started |
 | 2026-12-03T17:10-08:00 | A4 r2: stated bounds put the 30-min tick at about 2,001 D1 queries vs 1,000; noted on #2775 and #2776; one comment fix sent |
 | 2026-12-03T17:10-08:00 | A4 r2 finding rejected with reason (verified index.ts:1341/1539); corrected #2775/#2776 comments |
+| 2026-12-03T17:17-08:00 | A5 r1 fixes pushed (1aa2f3b9); r2 delta started |
+| 2026-12-03T17:18-08:00 | A5 r2: ready; two suggestions sent |
+| 2026-12-03T17:21-08:00 | A5 r2 fixes in (307ab0b2) |
+| 2026-12-03T17:39-08:00 | #2778 red only on the unit-pure-timings row for the new test file (hot); asked lead for the timings token for all G2a test files |
+| 2026-12-03T17:43-08:00 | Tokens granted; three one-row commits dispatched (A2 index+timings, A4 timings, A5 timings) |
+| 2026-12-03T17:44-08:00 | 0.10.69 merged to main (lead) |
+| 2026-12-03T17:46-08:00 | A1b dispatched (lead's cross-stream request: skip MeSH derived tables in the export) |
