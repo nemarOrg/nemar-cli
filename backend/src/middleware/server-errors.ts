@@ -61,16 +61,25 @@
  *                      chunk set or listing, a spent chunk-request budget, or a bad first chunk answer
  *   annex-missing      neither the plain object nor any chunk exists (`delivery.kind === "missing"`)
  *   maintenance        the maintenance mode refused the request (`respond503`)
+ *   d1-export          D1 refused a statement while a long-running export held it, and the request's
+ *                      failure became a 503 (`lib/d1-guard.ts`, "A transient backend condition answers
+ *                      503 with Retry-After")
+ *   d1-reset           D1 refused a statement because its database object was reset or its connection
+ *                      was lost (the same module lists the texts), and the failure became a 503
+ *   d1-overloaded      D1 refused a statement as overloaded, and the failure became a 503
  *   exception:<name>   an exception, with the error's `name` when it matches
  *                      `^[A-Za-z][A-Za-z0-9]{0,39}$`, else `exception:Error` (from `api.onError`, from
  *                      the zarr and mcp sub-apps' own `onError`, from Hono's own error handler on `app`,
- *                      from this middleware's catch, and from the handler wrappers)
+ *                      from this middleware's catch, and from the handler wrappers). A queue, email or
+ *                      scheduled handler that fails on a transient D1 condition keeps this reason: only
+ *                      a request's response carries a `d1-*` reason
  *   unclassified       a 5xx no code labeled
  *
  * THE CAPS. Each isolate writes at most, per clock minute: 120 points for request responses, 5 for
- * `maintenance` refusals, and 20 each for `queue`, `email` and `scheduled` failures. Each kind has its own
- * cap, so a flood of one (a broken dataset, the maintenance mode, which answers every request with 503)
- * cannot starve the others. Past a cap the failures are counted instead of written, and the next point of
+ * `maintenance` refusals, 20 for `d1-*` responses, and 20 each for `queue`, `email` and `scheduled`
+ * failures. Each kind has its own cap, so a flood of one (a broken dataset, the maintenance mode, which
+ * answers every request with 503, a D1 export, which refuses every statement while it runs) cannot
+ * starve the others. Past a cap the failures are counted instead of written, and the next point of
  * the same kind written in a later minute carries that count in `double2`, after which the count starts
  * again. The count of failures is then
  *
@@ -80,8 +89,8 @@
  * `_sample_interval` says how many written points it stands for, and their carried counts need not equal
  * its own. A count still held when an isolate is evicted is lost.
  *
- * THE FLEET BOUND. The caps are per isolate. One isolate held at every cap writes 185 points a minute,
- * about 8.0M in a 30-day month (computed); at the response cap alone, about 5.2M. The Worker as a whole
+ * THE FLEET BOUND. The caps are per isolate. One isolate held at every cap writes 205 points a minute,
+ * about 8.9M in a 30-day month (computed); at the response cap alone, about 5.2M. The Worker as a whole
  * writes at most that times the number of isolates failing at once, against the 10M points a month the
  * account includes across every dataset. Without a cap, an incident like nm000254's (8k 503s an hour)
  * would alone write about 5.8M points a month.
@@ -120,23 +129,28 @@ export type AnnexUnavailableCode =
   | "annex-mismatch"
   | "annex-chunks";
 
+/** Why a request's failure became a 503 with `Retry-After` (`lib/d1-guard.ts`). */
+export type D1UnavailableReason = "d1-export" | "d1-reset" | "d1-overloaded";
+
 export type ErrorReason =
   | AnnexUnavailableCode
   | "annex-missing"
   | "maintenance"
+  | D1UnavailableReason
   | `exception:${string}`
   | "unclassified";
 
 /** Where a failure happened: a request host, or one of the three non-fetch handlers. */
 export type FailureKind = "api" | "data" | "zarr" | "mcp" | "queue" | "email" | "scheduled";
 
-/** What a cap counts: request responses, maintenance refusals, or one of the three handlers. */
-export type CapKind = "response" | "maintenance" | "queue" | "email" | "scheduled";
+/** What a cap counts: request responses, maintenance refusals, D1 refusals, or one of the three handlers. */
+export type CapKind = "response" | "maintenance" | "d1" | "queue" | "email" | "scheduled";
 
 /** Points written per isolate per clock minute, per cap kind; failures past a cap are counted. */
 export const ERROR_POINTS_PER_MINUTE: Readonly<Record<CapKind, number>> = {
   response: 120,
   maintenance: 5,
+  d1: 20,
   queue: 20,
   email: 20,
   scheduled: 20,
@@ -158,6 +172,9 @@ const FIXED_REASONS: ReadonlySet<string> = new Set<ErrorReason>([
   "annex-chunks",
   "annex-missing",
   "maintenance",
+  "d1-export",
+  "d1-reset",
+  "d1-overloaded",
   "unclassified",
 ]);
 
@@ -233,7 +250,15 @@ export function capKindOf(record: Pick<FailureRecord, "kind" | "reason">): CapKi
   if (record.kind === "queue" || record.kind === "email" || record.kind === "scheduled") {
     return record.kind;
   }
-  return record.reason === "maintenance" ? "maintenance" : "response";
+  if (record.reason === "maintenance") return "maintenance";
+  if (
+    record.reason === "d1-export" ||
+    record.reason === "d1-reset" ||
+    record.reason === "d1-overloaded"
+  ) {
+    return "d1";
+  }
+  return "response";
 }
 
 /** One cap's state: the clock minute it counts, points written in it, failures held for the next point. */
