@@ -1,12 +1,17 @@
 /**
  * The owner's decision of 2026-12-03 (ADR 0153): the recording dates of the FIF, NIfTI and MEF3
  * readers are acknowledged under the credited rule like the other date readers', by the batch
- * acknowledgment and the server's own alike. Their kinds and reader ids arrive with the reader pull
- * requests (#2725, #2727, #2728); the day one exists in the scanner, it must be in the tables.
+ * acknowledgment and the server's own alike. Dates only, never names: the credited kinds are an
+ * explicit allowlist here, so a birthdate or name kind can never slip in by its spelling.
  *
- * Until then each pair is absent from both and this passes; it fails the moment a kind or a reader
- * id lands in `FINDING_KINDS` or `READER_IDS` without its entry in `ACK_CREDITED_KINDS` or
- * `ACK_DATE_READERS`. Names and birthdays never qualify: only these three date kinds are named.
+ * Their kinds and reader ids arrive with the reader pull requests (#2725, #2727, #2728); the day one
+ * exists in the scanner, it must be in the tables, and this fails until it is.
+ *
+ * The lead's rule of 2026-12-03: a reader joins `ACK_DATE_READERS` only if no credited incomplete
+ * reason can hide a person field. Each date reader names here the reasons its unread person fields
+ * are reported under (FIF: `person-field-unread` for a name, id, comment or description tag that is
+ * not a string or is cut; MEF3: `encrypted`, since section 3 holds the subject's names; NIfTI: the
+ * DICOM extension's patient elements), and none of them may be credited.
  *
  * CI TIER: unit-pure. Offline: it reads module constants only.
  */
@@ -14,7 +19,11 @@
 import { describe, expect, test } from "bun:test";
 import { READER_IDS } from "../shared/identifier-readers";
 import { FINDING_KINDS } from "../shared/identifier-screen-report";
-import { ACK_CREDITED_KINDS, ACK_DATE_READERS } from "../shared/upstream-ack";
+import {
+  ACK_CREDITED_INCOMPLETE,
+  ACK_CREDITED_KINDS,
+  ACK_DATE_READERS,
+} from "../shared/upstream-ack";
 
 /** The owner's three, each date kind with its reader. */
 const DECIDED: ReadonlyArray<readonly [kind: string, reader: string]> = [
@@ -23,18 +32,55 @@ const DECIDED: ReadonlyArray<readonly [kind: string, reader: string]> = [
   ["mef3-start-date", "mef3"],
 ];
 
-describe("the FIF, NIfTI and MEF3 dates are acknowledged once they exist", () => {
+/** The recording-date kinds credited before 2026-12-03 (ADR 0086, amendment of 2026-11-28). */
+const CREDITED_BEFORE = [
+  "edf-startdate",
+  "edf-recording-startdate",
+  "snirf-measurement-date",
+  "nirx-header-date",
+  "brainvision-segment-date",
+  "acq-time-dated",
+];
+
+/**
+ * The incomplete reasons under which each new date reader reports a person field it did not read.
+ * A reader joining `ACK_DATE_READERS` without an entry here fails, so the question is asked.
+ */
+const PERSON_FIELD_REASONS: Readonly<Record<string, readonly string[]>> = {
+  fif: ["person-field-unread"],
+  nifti: ["person-field-unread"],
+  mef3: ["encrypted", "person-field-unread"],
+};
+
+const kinds: readonly string[] = FINDING_KINDS;
+const readers: readonly string[] = READER_IDS;
+
+describe("the FIF, NIfTI and MEF3 dates are acknowledged once they exist, and nothing else", () => {
   for (const [kind, reader] of DECIDED) {
     test(`${kind} and the ${reader} reader`, () => {
-      const kinds: readonly string[] = FINDING_KINDS;
-      const readers: readonly string[] = READER_IDS;
       const credited: ReadonlySet<string> = ACK_CREDITED_KINDS;
       if (kinds.includes(kind)) expect(credited.has(kind)).toBe(true);
       if (readers.includes(reader)) expect(ACK_DATE_READERS.has(reader)).toBe(true);
     });
   }
 
-  test("no other kind is credited by this rule: the table holds only date kinds", () => {
-    for (const k of ACK_CREDITED_KINDS) expect(k).toMatch(/date|acq-time/);
+  test("the credited kinds are exactly the allowlist of recording dates", () => {
+    const allowed = [
+      ...CREDITED_BEFORE,
+      ...DECIDED.map(([k]) => k).filter((k) => kinds.includes(k)),
+    ].sort();
+    const credited: string[] = [...ACK_CREDITED_KINDS];
+    expect(credited.sort()).toEqual(allowed);
+  });
+
+  test("no credited incomplete reason can hide a person field of a date reader", () => {
+    for (const [, reader] of DECIDED) {
+      if (!ACK_DATE_READERS.has(reader)) continue;
+      const reasons = PERSON_FIELD_REASONS[reader];
+      expect(reasons, `${reader} names its person-field reasons`).toBeDefined();
+      for (const r of reasons ?? []) expect(ACK_CREDITED_INCOMPLETE.has(r)).toBe(false);
+    }
+    expect(ACK_CREDITED_INCOMPLETE.has("person-field-unread")).toBe(false);
+    expect(ACK_CREDITED_INCOMPLETE.has("encrypted")).toBe(false);
   });
 });
