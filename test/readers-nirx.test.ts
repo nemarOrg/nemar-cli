@@ -583,4 +583,45 @@ describe("a person field left unread is person-field-unread, never a credited re
     expect(whole.coverage).toBe("complete");
     expect(kinds(whole)).toEqual(["nirx-freetext"]);
   });
+
+  test("a multi-line note whose first line ends in a quote is still open: its rest is unread", async () => {
+    // The parser strips a value that starts and ends with a quote, so openness is read from the
+    // raw line's quote count: three quotes, one left open.
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="He said "fine"\nparticipant Quintavius Hollberry\nback next week"',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Continuation lines that look like entries: only the open quote says the value runs on.
+    const entryLike = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="He said "fine"\nwith=Quintavius Hollberry\nuntil=next week"',
+    );
+    const r2 = await scan(encode(entryLike), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r2).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  });
+
+  test("a value with doubled quotes that closes on its line reads complete", async () => {
+    // `""` is an escaped quote: these values hold an even number of quotes and end on their line.
+    for (const value of ['"""quoted"" text"', '""""', '"\\"hi\\" there"']) {
+      const edited = text(CLEAN_INF).replace('Additional Notes=""', `Additional Notes=${value}`);
+      const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+      expect(r, value).toEqual({ findings: [], coverage: "complete" });
+    }
+  });
+
+  test("a line in a subject block that is no key=value entry is unread", async () => {
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes=""\nQuintavius Hollberry, call +1 555 0100',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: a comment line is no field.
+    const comment = text(CLEAN_INF).replace('Additional Notes=""', 'Additional Notes=""\n; edited');
+    expect((await scan(encode(comment), `sourcedata/sub-01/${CLEAN_INF}`)).coverage).toBe(
+      "complete",
+    );
+  });
 });

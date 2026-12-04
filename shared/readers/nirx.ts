@@ -162,18 +162,36 @@ function isSubjectLabel(name: string, path: string): boolean {
 }
 
 /**
- * A value that opens a quote its line does not close (`Additional Notes="first line`): the parser
- * keeps the opening quote, and the rest of the value is on later lines.
+ * Whether a raw `key=value` line opens a quoted value it does not close, read from the line as
+ * written (the parser strips a value's outer quotes before any rule sees it, so `"He said "fine"`
+ * would look closed). A quoted value is closed when its quotes are even in number: a doubled `""`
+ * is an escaped quote and keeps the count even, so `"""quoted"" text"` is closed and
+ * `"He said "fine"` is open.
  */
-function isOpenQuote(value: string): boolean {
-  const v = value.trim();
-  return v.startsWith('"') && (v.length < 2 || !v.endsWith('"'));
+function opensQuote(rawLine: string): boolean {
+  const eq = rawLine.indexOf("=");
+  const value = rawLine.slice(eq + 1).trim();
+  if (!value.startsWith('"')) return false;
+  return (value.match(/"/g)?.length ?? 0) % 2 === 1;
+}
+
+/**
+ * Whether a subject block holds a line no rule reads: a quoted value left open (its rest is on
+ * later lines), or a non-blank, non-comment line that is no `key=value` entry (such a rest, or
+ * text the format does not place).
+ */
+function hasUnreadLine(section: IniSection | undefined): boolean {
+  for (const raw of section?.lines ?? []) {
+    if (raw.trim() === "" || /^\s*;/.test(raw)) continue;
+    if (raw.indexOf("=") <= 0 || opensQuote(raw)) return true;
+  }
+  return false;
 }
 
 /**
  * Findings from a subject block (an `.inf`'s demographics, or NIRSport2's or NIRStar's experiment
  * notes): person fields, birth dates, and contact or notes text. `cut` says a value was read only
- * in part: past the free-text cap, or a quoted value left open.
+ * in part: past the free-text cap, a quoted value left open, or a line that is no entry.
  */
 function screenSubjectBlock(
   section: IniSection | undefined,
@@ -181,7 +199,8 @@ function screenSubjectBlock(
   findings: Finding[],
   demographics = false,
 ): { cut: boolean } {
-  let cut = false;
+  // Every rule below reads one entry's value, on its own line: a line that is no entry is unread.
+  let cut = hasUnreadLine(section);
   const seen = new Set<string>();
   const once = (finding: Finding) => {
     if (seen.has(finding.kind)) return;
@@ -189,10 +208,9 @@ function screenSubjectBlock(
     findings.push(finding);
   };
   for (const { key, value } of section?.entries ?? []) {
-    // Every rule below reads at most the cap of one value, and only its first line: a quoted
-    // value left open runs on to lines that are no entry, which no rule reads.
+    // Every rule below reads at most the cap of one value.
     const capped = capText(value.trim());
-    cut ||= capped.cut || isOpenQuote(value);
+    cut ||= capped.cut;
     const v = capped.text;
     if (v === "") continue;
     if (BIRTH_FIELD.test(key)) {
