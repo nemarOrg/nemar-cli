@@ -19,14 +19,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T08:15-08:00 |
-| Next tick | 2026-12-04T08:20-08:00 |
+| Last tick | 2026-12-04T08:17-08:00 |
+| Next tick | 2026-12-04T08:22-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | Both phase fixes pushed and reviewed. B4 and B9 await exact-head Tests. B6/B7 follow B4; seam prep tracked separately. |
 | Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 | Seam prep | At dev cd0a7cc8 the dry merge flags the ADR index, two weekly summary services, weekly decisions test, and typecheck ratchet. Migration 0184 is free on dev. Await final phase heads before the real merge. |
+| #2776 evidence | 1,101 is a sum of stated 30-minute tick bounds, with 13 of 17 jobs unstated. See #2776 comment 7403858879. Actual production counts await the post-release ledger. |
 
 ## Parity
 
