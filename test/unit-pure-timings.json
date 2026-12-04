@@ -843,6 +843,7 @@
     "test/fleet-key-registration.test.ts": 25402,
     "test/fleet-revalidate.test.ts": 2,
     "test/fork-pr-mirror.unit.test.ts": 71,
+    "test/german-locale-action.unit.test.ts": 60,
     "test/git-annex-export-surface.unit.test.ts": 18,
     "test/git-annex-precount.test.ts": 2420,
     "test/git-annex-prereq.test.ts": 14,
