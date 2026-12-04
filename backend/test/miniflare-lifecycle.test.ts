@@ -23,11 +23,14 @@
  * instance's bucket. `keeper`: `keepMiniflareForFile` with a probe of its own (a D1 binding read from
  * `mf`, as `publication-review-d1.test.ts` does) and a bucket map captured by an S3 stand-in and
  * repointed in a `beforeEach`, as `compute-derivatives.test.ts` does.
+ * A separate R2-only scenario withholds a real synchronous proxy reply. The stale reply must fail
+ * the lifecycle probe even though the warm bucket list can still answer.
  *
  * CI TIER: process. It runs `bun test` in a child process, which starts workerd.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { type ComputeS3Env, computeS3, presignGet } from "../src/services/compute-s3";
@@ -53,6 +56,8 @@ const NEXT = "the next test reads the migrated tables and writes a row";
 const NEXT_HARNESS =
   "the next test reads the migrations and the seed through harness.d1 and a record through the S3 stand-in";
 const NEXT_KEEPER = "the next test writes D1 and reads a record through the repointed bucket map";
+const LOST_REPLY = "loses a synchronous R2 proxy reply";
+const NEXT_R2 = "the next test reads the R2 object seeded on the replacement";
 
 /** The workerd processes this process started: Miniflare spawns workerd as its direct child. */
 function workerdPids(): number[] {
@@ -237,6 +242,54 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("{}");
   });
+} else if (SCENARIO === "r2-sync-proxy") {
+  const key = "lifecycle-record";
+  const contents = "lifecycle setup";
+  const kept = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["RECORDS"],
+      });
+      try {
+        const bucket = await mf.getR2Bucket("RECORDS");
+        await bucket.list({ limit: 1 });
+        await bucket.put(key, contents);
+        return { mf, bucket };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: ({ bucket }) => bucket.list({ limit: 1 }),
+  });
+
+  test(LOST_REPLY, async () => {
+    const body = await kept.current.bucket.get(key);
+    if (!body) throw new Error("the R2 seed is missing");
+
+    // Miniflare reads this CommonJS export after its worker has enqueued the real reply.
+    // Hide that receipt once, leaving the stale ID queued for the next synchronous call.
+    const require = createRequire(import.meta.url);
+    const threads = require("node:worker_threads") as typeof import("node:worker_threads");
+    const receive = threads.receiveMessageOnPort;
+    threads.receiveMessageOnPort = () => {
+      threads.receiveMessageOnPort = receive;
+      return undefined;
+    };
+    try {
+      await body.text();
+    } finally {
+      threads.receiveMessageOnPort = receive;
+    }
+  });
+
+  test(NEXT_R2, async () => {
+    const body = await kept.current.bucket.get(key);
+    expect(await body?.text()).toBe(contents);
+  });
 } else {
   interface ChildRun {
     code: number;
@@ -245,18 +298,19 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
 
   /** `bun test` on this file in a child whose environment names only the scenario and the basics. */
   async function runScenario(
-    scenario: "in-flight" | "idle" | "harness" | "keeper",
+    scenario: "in-flight" | "idle" | "harness" | "keeper" | "r2-sync-proxy",
   ): Promise<ChildRun> {
     const env: Record<string, string> = { MINIFLARE_LIFECYCLE_SCENARIO: scenario };
     for (const name of ["PATH", "HOME", "TMPDIR"]) {
       const value = process.env[name];
       if (value !== undefined) env[name] = value;
     }
-    const child = Bun.spawn([process.execPath, "test", import.meta.path], {
+    const child = Bun.spawn([process.execPath, "test", "--no-env-file", import.meta.path], {
       cwd: join(import.meta.dir, ".."),
       env,
       stdout: "pipe",
       stderr: "pipe",
+      timeout: 45_000,
     });
     const [stdout, stderr, code] = await Promise.all([
       new Response(child.stdout).text(),
@@ -299,4 +353,18 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
       expectOnlyTheAbandonedTestFailed(await runScenario("keeper"), NEXT_KEEPER);
     }, 60_000);
   });
+
+  test("a lost R2-only synchronous proxy reply spares the next test", async () => {
+    const run = await runScenario("r2-sync-proxy");
+    expect(run.output, run.output).toContain(`(pass) ${NEXT_R2}`);
+    expect(run.output).toContain(`(fail) ${LOST_REPLY}`);
+    expect(run.output).toContain("message?.id === id");
+    expect(run.output).toContain(
+      "the Miniflare instance did not answer its probe (AssertionError: false == true); it was replaced and its setup ran again",
+    );
+    expect(run.output.match(/\[miniflare-lifecycle\]/g)).toHaveLength(1);
+    expect(run.output).toMatch(/\b1 pass\b/);
+    expect(run.output).toMatch(/\b1 fail\b/);
+    expect(run.code).toBe(1);
+  }, 60_000);
 }

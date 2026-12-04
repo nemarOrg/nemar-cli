@@ -9,7 +9,8 @@
  * the rest of the file, which is how one slow test in `compute-ledger-race.test.ts` failed the 18 tests
  * after it in the 0.10.69 deploy gate.
  *
- * So before each test the instance is probed with a bounded request; when the probe fails, the dead
+ * Before each test the instance gets a bounded binding request and a synchronous proxy read. A warm
+ * R2 list can still succeed when the proxy's reply IDs are out of step. When either probe fails, the dead
  * instance is disposed, a new one is started, and the caller's own setup (migrations, seed) runs on it
  * again, with one line logged that names the file and the reason. The test that timed out still fails;
  * only the tests after it are spared. Nothing is skipped or retried, and no test body runs twice.
@@ -108,7 +109,14 @@ async function probeFailure<S extends MiniflareInstance>(
   instance: S,
 ): Promise<string | null> {
   try {
-    await within(spec.probe(instance), MINIFLARE_PROBE_BUDGET_MS, "the probe");
+    const worker = await within(
+      spec.probe(instance).then(() => instance.mf.getWorker()),
+      MINIFLARE_PROBE_BUDGET_MS,
+      "the probe",
+    );
+    // Miniflare's proxy treats an undefined descriptor as a cache miss, so this read forces a
+    // synchronous round trip every time. A normal property read on a worker can instead invoke RPC.
+    Object.getOwnPropertyDescriptor(worker, "__nemarMiniflareHealthProbe");
     return null;
   } catch (err) {
     return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
