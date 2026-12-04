@@ -43,7 +43,7 @@ a daily check reports any job that is late or failing within a day.
   a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its cadence.
 - **Three sources.**
   *Worker:* `heartbeatHandlers` wraps the scheduled handler inside the D1 guard;
-  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`) at its start, without waiting for that write before the jobs run,
+  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`) at its start, without waiting for that write before the jobs run,
   each job's call is `beat("<id>", () => job(env))`, which returns the job's own promise unchanged and upserts the job's row in one statement when it settles,
   and the tick's row is completed once every job has settled.
   A failed ledger write is logged and changes no job's outcome.

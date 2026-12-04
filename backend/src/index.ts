@@ -99,6 +99,7 @@ import {
 } from "./services/email";
 import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
+import { beat, heartbeatHandlers } from "./services/heartbeat";
 import { resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
 import {
@@ -990,7 +991,7 @@ const workerHandlers = recordHandlerFailures({
     if (event.cron === MESH_SYNC_CRON) {
       if (!isNonProductionEnv(env)) {
         ctx.waitUntil(
-          runMeshSyncCron(env, { now: new Date(event.scheduledTime) })
+          beat("mesh-sync", () => runMeshSyncCron(env, { now: new Date(event.scheduledTime) }))
             .then((r) => {
               if (!r) return;
               const { line, error } = meshCronLogLine(r);
@@ -1012,7 +1013,7 @@ const workerHandlers = recordHandlerFailures({
     // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
     if (event.cron === AUTO_IMPORT_CRON) {
       ctx.waitUntil(
-        autoImportTick(env).catch((err) =>
+        beat("auto-import", () => autoImportTick(env)).catch((err) =>
           // Log the stack on an unattended tick so the failing call is locatable
           // in Workers logs, not just the message (#784 review).
           console.error(
@@ -1032,7 +1033,7 @@ const workerHandlers = recordHandlerFailures({
       // D1 and the admin mail only: no GitHub call, so no infrastructure verdict.
       if (!isNonProductionEnv(env)) {
         ctx.waitUntil(
-          sweepIdentifierScreens(env)
+          beat("identifier-screen-sweep", () => sweepIdentifierScreens(env))
             .then((r) => {
               if (r.timedOut + r.emailed + r.undelivered + r.errors + r.digests > 0) {
                 console.log(
@@ -1056,7 +1057,7 @@ const workerHandlers = recordHandlerFailures({
         // worker would also reach. It does NOT read PR_REVIEW_ENABLED: switching the review off must not
         // strand the checks of reviews already in flight.
         ctx.waitUntil(
-          sweepStalePrReviews(env)
+          beat("pr-review-sweep", () => sweepStalePrReviews(env))
             .then((r) => {
               if (r.timedOut + r.republished + r.abandoned + r.errors > 0) {
                 console.log(
@@ -1084,7 +1085,7 @@ const workerHandlers = recordHandlerFailures({
         // a request whose mail waits on a review already in flight. D1 and the mail only: no
         // GitHub call.
         ctx.waitUntil(
-          sweepPublicationReviews(env)
+          beat("publication-review-sweep", () => sweepPublicationReviews(env))
             .then((r) => {
               if (r.timedOut + r.mailed + r.errors > 0) {
                 console.log(
@@ -1108,7 +1109,7 @@ const workerHandlers = recordHandlerFailures({
         // DEV_CRON_ALLOWLIST, and the resume also refuses outside production, and in any mode but
         // exactly `on`, on its own. D1 and the mail only: no GitHub call.
         ctx.waitUntil(
-          resumeCappedDenials(env)
+          beat("auto-deny-resume", () => resumeCappedDenials(env))
             .then((r) => {
               const line = `[auto-deny-resume] room=${r.room} read=${r.read} denied=${r.denied} ended=${r.ended} unverified=${r.unverified}`;
               // A repository whose main could not be read is logged where it is seen.
@@ -1129,7 +1130,7 @@ const workerHandlers = recordHandlerFailures({
         // DEV_CRON_ALLOWLIST: it dispatches against the shared nemarDatasets org. It
         // also refuses outside production on its own. It writes only sweep_stamps.
         ctx.waitUntil(
-          runIdentifierSweepTick(env)
+          beat("identifier-sweep", () => runIdentifierSweepTick(env))
             .then((r) => {
               const line = `[identifier-sweep] timedOut=${r.timedOut ?? "?"} inFlight=${r.inFlight ?? "?"} candidates=${r.candidates} dispatched=${r.dispatched} unconfirmed=${r.unconfirmed.length} failed=${r.failed.length} unclaimed=${r.unclaimed} blocked=${r.blocked ?? "no"} errors=${r.errors.length}`;
               // Anything but a clean dispatch or an idle tick is logged where it is
@@ -1162,7 +1163,7 @@ const workerHandlers = recordHandlerFailures({
         // send that reached nobody is retried on a later tick, up to a cap. Mail
         // goes through getAdminEmailsForCategory's production fence as well.
         ctx.waitUntil(
-          sendIdentifierSweepWeeklyReport(env)
+          beat("identifier-sweep-weekly", () => sendIdentifierSweepWeeklyReport(env))
             .then((r) => {
               if (!r) return;
               if (!r.claimed) {
@@ -1203,7 +1204,7 @@ const workerHandlers = recordHandlerFailures({
         // administrator's re-pull, and sends no mail. One log line, only when it changed
         // something, was refused or failed.
         ctx.waitUntil(
-          runRepullAdvanceCron(env)
+          beat("repull-advance", () => runRepullAdvanceCron(env))
             .then((r) => {
               const log = r ? repullAdvanceLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1225,7 +1226,7 @@ const workerHandlers = recordHandlerFailures({
         // It also refuses outside exact production on its own, and it reads no switch, so a live job
         // is never stranded by turning compute off. One log line, only when it changed or failed.
         ctx.waitUntil(
-          runComputeAdvanceCron(env)
+          beat("compute-advance", () => runComputeAdvanceCron(env))
             .then((r) => {
               const log = r ? computeAdvanceLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1243,7 +1244,7 @@ const workerHandlers = recordHandlerFailures({
         // recorded in the database in one batch and the network call is made here, never inside it).
         // Production-only for the same reasons, NOT in DEV_CRON_ALLOWLIST, and self-fenced.
         ctx.waitUntil(
-          sweepComputeCancellations(env)
+          beat("compute-cancel", () => sweepComputeCancellations(env))
             .then((r) => {
               const log = r ? cancellationsLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1263,7 +1264,7 @@ const workerHandlers = recordHandlerFailures({
         // It also refuses outside exact production on its own and reads no switch. One log line, only
         // when it took a row or failed: counts and fixed words.
         ctx.waitUntil(
-          runUploadExpiryCron(env)
+          beat("compute-uploads", () => runUploadExpiryCron(env))
             .then((r) => {
               const log = r ? uploadExpiryLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1285,7 +1286,7 @@ const workerHandlers = recordHandlerFailures({
         // PRODUCTION-ONLY here, and deliberately NOT in DEV_CRON_ALLOWLIST. It reads no switch, so turning
         // runners off never strands a claimed job. One log line, only when it changed or failed something.
         ctx.waitUntil(
-          sweepRunnerLeases(env, env.DB)
+          beat("compute-runner-queue", () => sweepRunnerLeases(env, env.DB))
             .then((r) => {
               const log = runnerLeaseLogLine(r);
               if (log?.level === "error") console.error(log.line);
@@ -1308,7 +1309,7 @@ const workerHandlers = recordHandlerFailures({
         // wherever the derivatives bucket is not bound, reads no compute switch, makes no DOI and sends no mail.
         // One line, only when it did something.
         ctx.waitUntil(
-          runComputeDerivativesTickCron(env)
+          beat("compute-derivatives-tick", () => runComputeDerivativesTickCron(env))
             .then((r) => {
               const log = r ? derivativesLogLine(r, "tick") : null;
               if (log?.level === "error") console.error(log.line);
@@ -1332,7 +1333,7 @@ const workerHandlers = recordHandlerFailures({
         // resource name set sends nothing. One log line, only when it changed something or a row
         // needs a person: counts and fixed words, never the key, an address or an id of ACCESS's.
         ctx.waitUntil(
-          runAccessReportCron(env)
+          beat("access-report", () => runAccessReportCron(env))
             .then((r) => {
               const log = r ? accessReportsLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1356,7 +1357,7 @@ const workerHandlers = recordHandlerFailures({
         // production on its own and reads no switch. Bounded, and a Tapis call is never inside a batch.
         // One log line, only when it acted or failed: counts and fixed words.
         ctx.waitUntil(
-          reapExpiredHolds(env)
+          beat("compute-reaper", () => reapExpiredHolds(env))
             .then((r) => {
               const log = r ? holdReaperLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1379,7 +1380,7 @@ const workerHandlers = recordHandlerFailures({
         // on its own, and acts only while COMPUTE_ENABLED is exactly "1". A listing that fails
         // changes nothing. One log line, only when it acted or something needs a person.
         ctx.waitUntil(
-          sweepTenantJobs(env, "live")
+          beat("compute-tenant-live", () => sweepTenantJobs(env, "live"))
             .then((r) => {
               const log = r ? tenantLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1406,7 +1407,7 @@ const workerHandlers = recordHandlerFailures({
         // word and nothing else; while OIDC_SECRET is set in the wrong form it also warns on every tick
         // (`skipped reason=oidc_secret_malformed`), and an absent secret is silent.
         ctx.waitUntil(
-          runOidcLogoutRetryTick(env)
+          beat("oidc-logout", () => runOidcLogoutRetryTick(env))
             .then((r) => {
               const log = r ? logoutTickLogLine(r) : null;
               if (log?.level === "error") console.error(log.line);
@@ -1458,11 +1459,15 @@ const workerHandlers = recordHandlerFailures({
     // nothing reaches the shared nemarDatasets org, a DOI or the prod bucket) and refuses an
     // account with a dataset, a collaboration, a request or upload access. Bounded to one
     // batch per run.
-    ctx.waitUntil(scheduledCleanup(env));
+    ctx.waitUntil(beat("scheduled-cleanup", () => scheduledCleanup(env)));
     // #646 Phase 4: drain stale vectors (embedding_dirty=1) — the backstop for
     // changes that don't go through the inline enrich/reindex re-embed.
     // Safe outside prod: writes only to the env-bound (dev) Vectorize index.
-    ctx.waitUntil(drainEmbeddingDirty(env.DB, env.AI, env.VECTORIZE, 50, embedsNonPublic(env)));
+    ctx.waitUntil(
+      beat("drain-embedding-dirty", () =>
+        drainEmbeddingDirty(env.DB, env.AI, env.VECTORIZE, 50, embedsNonPublic(env)),
+      ),
+    );
 
     if (prodOnlyJobs) {
       // #736 Phase 3: backstop re-dispatch of still-failed archive generations
@@ -1471,7 +1476,7 @@ const workerHandlers = recordHandlerFailures({
       // outside production it would repository_dispatch real Actions runs
       // against the SHARED nemarDatasets org for whatever rows the dev D1 holds
       // -- the fixtures there (nm099999, the exemplars) are real repos in it.
-      ctx.waitUntil(archiveRetrySweep(env));
+      ctx.waitUntil(beat("archive-retry-sweep", () => archiveRetrySweep(env)));
       // #1130: heal published versions whose S3 manifest never landed (the
       // version-DOI callback swallows manifest failures by design, so without
       // this sweep a rate-limit burst leaves "Version not published" pages
@@ -1480,7 +1485,7 @@ const workerHandlers = recordHandlerFailures({
       // PROD-ONLY: the fix reads real nemarDatasets repos via the shared App
       // and uploads to the prod bucket; the guard is also repeated inside.
       ctx.waitUntil(
-        manifestIntegritySweep(env).catch((err) =>
+        beat("manifest-sweep", () => manifestIntegritySweep(env)).catch((err) =>
           console.error(
             "[manifest-sweep] sweep failed:",
             err instanceof Error ? (err.stack ?? err.message) : err,
@@ -1492,14 +1497,16 @@ const workerHandlers = recordHandlerFailures({
       // PROD-ONLY: sandbox-vs-prod EZID auth is chosen from the DOI string, not
       // from ENVIRONMENT, so a real 10.82901 DOI on a mirror row resolves to
       // production EZID credentials regardless of which worker is running.
-      ctx.waitUntil(reconcileReservedVersionDois(env));
+      ctx.waitUntil(
+        beat("reconcile-reserved-version-dois", () => reconcileReservedVersionDois(env)),
+      );
       // Epic #2182 card B5 (ADR 0139, decisions 3 and 4): the administrators' daily digest of the
       // automatic denial (denied, would deny, capped, disagreed), claimed once a UTC day.
       // PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST: it mails administrators, and
       // the dev database shares real users. It also refuses outside production on its own, and its
       // recipients come from getAdminEmailsForCategory, which is fenced too.
       ctx.waitUntil(
-        sendAutoDenyDigest(env)
+        beat("auto-deny-digest", () => sendAutoDenyDigest(env))
           .then((r) => {
             if (r.claimed) {
               console.log(`[auto-deny-digest] rows=${r.rows} delivered=${r.delivered}`);
@@ -1518,7 +1525,7 @@ const workerHandlers = recordHandlerFailures({
       // dispatch table, whose rows only the production Worker makes. It reads no switch (turning
       // them off must not strand a live row) and refuses outside exact production on its own.
       ctx.waitUntil(
-        sweepUnreportedDispatches(env).catch((err) =>
+        beat("repull-dispatch", () => sweepUnreportedDispatches(env)).catch((err) =>
           console.error(
             "[repull-dispatch] watchdog failed:",
             err instanceof Error ? (err.stack ?? err.message) : err,
@@ -1534,7 +1541,7 @@ const workerHandlers = recordHandlerFailures({
       // "1", and dispatches nothing until a re-pull has been run by hand to `complete`. It sends no
       // mail; one log line per tick, at error level when it could not see or could not send.
       ctx.waitUntil(
-        runRepullSchedulerCron(env)
+        beat("repull-scheduler", () => runRepullSchedulerCron(env))
           .then((r) => {
             if (!r) return;
             const { level, line } = repullSchedulerLogLine(r);
@@ -1557,7 +1564,7 @@ const workerHandlers = recordHandlerFailures({
       // on both COMPUTE_ENABLED and COMPUTE_PIPELINES_DISPATCH_ENABLED. It sends no mail and reaches no
       // GitHub. One log line, only when it dispatched, skipped for a reason or failed.
       ctx.waitUntil(
-        runComputePipelineDispatchCron(env)
+        beat("compute-pipeline-dispatch", () => runComputePipelineDispatchCron(env))
           .then((r) => {
             const log = r ? pipelineDispatchLogLine(r) : null;
             if (log?.level === "error") console.error(log.line);
@@ -1577,7 +1584,7 @@ const workerHandlers = recordHandlerFailures({
       // PRODUCTION-ONLY, NOT in DEV_CRON_ALLOWLIST, self-fenced, and it acts only while COMPUTE_ENABLED
       // is exactly "1". A listing that fails changes nothing.
       ctx.waitUntil(
-        sweepTenantJobs(env, "week")
+        beat("compute-tenant-week", () => sweepTenantJobs(env, "week"))
           .then((r) => {
             const log = r ? tenantLogLine(r) : null;
             if (log?.level === "error") console.error(log.line);
@@ -1599,7 +1606,7 @@ const workerHandlers = recordHandlerFailures({
       // the private compute buckets. It also refuses outside exact production on its own and reads no
       // compute switch (a record that is due goes whether or not compute is on).
       ctx.waitUntil(
-        runComputeRetentionSweep(env)
+        beat("compute-retention", () => runComputeRetentionSweep(env))
           .then((r) => {
             const log = r ? retentionLogLine(r) : null;
             if (log?.level === "error") console.error(log.line);
@@ -1621,7 +1628,7 @@ const workerHandlers = recordHandlerFailures({
       // nothing and writes nothing. It reads no compute switch, makes no DOI and sends no mail; staging
       // and the local stack advance the store through the admin route. One line, only when it did something.
       ctx.waitUntil(
-        runComputeDerivativesCron(env)
+        beat("compute-derivatives-sweep", () => runComputeDerivativesCron(env))
           .then((r) => {
             const log = r ? derivativesLogLine(r, "daily") : null;
             if (log?.level === "error") console.error(log.line);
@@ -1640,7 +1647,7 @@ const workerHandlers = recordHandlerFailures({
       // against the shared nemarDatasets org and can email an external
       // OpenNeuro maintainer; sweepImportRetries also self-guards internally.
       ctx.waitUntil(
-        sweepImportRetries(env).catch((err) =>
+        beat("import-retry", () => sweepImportRetries(env)).catch((err) =>
           console.error(
             "[import-retry] sweep failed:",
             err instanceof Error ? (err.stack ?? err.message) : err,
@@ -1658,7 +1665,7 @@ const workerHandlers = recordHandlerFailures({
       // relabels real issues on the shared nemarDatasets org, which a dev worker
       // must never do.
       ctx.waitUntil(
-        runImportIssueSweepCron(env)
+        beat("import-issue-sweep", () => runImportIssueSweepCron(env))
           .then((r) => {
             // null means the wrapper's own guard skipped this run (non-prod);
             // it already logged why, so there is nothing to summarise.
@@ -1697,7 +1704,7 @@ const workerHandlers = recordHandlerFailures({
       // closes a real issue on the shared nemarDatasets org, the same reason
       // runImportIssueSweepCron is excluded.
       ctx.waitUntil(
-        runImportCoverageSweepCron(env)
+        beat("import-coverage", () => runImportCoverageSweepCron(env))
           .then((r) => {
             // null means the wrapper's own guard skipped this run (non-prod).
             if (!r) return;
@@ -1738,7 +1745,7 @@ const workerHandlers = recordHandlerFailures({
       // real issues on the shared nemarDatasets org.
       if (shouldRunWeeklySummary(new Date())) {
         ctx.waitUntil(
-          runWeeklyImportSummaryCron(env)
+          beat("import-weekly", () => runWeeklyImportSummaryCron(env))
             .then((r) => {
               // null means the wrapper's own guard skipped this run (non-prod).
               if (!r) return;
@@ -1789,7 +1796,7 @@ const workerHandlers = recordHandlerFailures({
       // rows the write refuses). A large backlog is meant to be cleared with
       // `nemar admin fleet sweep availability --all`, not by waiting on this.
       ctx.waitUntil(
-        runAvailabilityReportSweepCron(env)
+        beat("availability-report-sweep", () => runAvailabilityReportSweepCron(env))
           .then((r) => {
             // A null result means the wrapper's guard skipped the run and
             // already logged it; sweepLogLines owns that decision so it can be
@@ -1825,7 +1832,7 @@ const workerHandlers = recordHandlerFailures({
       // runRecordingStatsSweepCron instead. Kept inside this block too, belt
       // and braces, exactly like archiveRetrySweep's own internal guard.
       ctx.waitUntil(
-        runRecordingStatsSweepCron(env)
+        beat("recording-stats-sweep", () => runRecordingStatsSweepCron(env))
           .then((r) => {
             // A null result means the wrapper's guard skipped the run and
             // already logged it; sweepLogLines owns that decision so it can be
@@ -1885,7 +1892,7 @@ const workerHandlers = recordHandlerFailures({
       // runSignalDefaultsSweepCron instead. Kept inside this block too, belt
       // and braces, exactly like archiveRetrySweep's own internal guard.
       ctx.waitUntil(
-        runSignalDefaultsSweepCron(env)
+        beat("signal-defaults-sweep", () => runSignalDefaultsSweepCron(env))
           .then((r) => {
             // A null result means the wrapper's guard skipped the run and
             // already logged it; sweepLogLines owns that decision so it can be
@@ -1917,7 +1924,7 @@ const workerHandlers = recordHandlerFailures({
       // admin route still works on staging; runAnonymitySweepCron carries the
       // fence, same split as runSignalDefaultsSweepCron above.
       ctx.waitUntil(
-        runAnonymitySweepCron(env)
+        beat("anonymity-sweep", () => runAnonymitySweepCron(env))
           .then((r) => {
             const lines = sweepLogLines(
               "anonymity-sweep",
@@ -1956,7 +1963,9 @@ const workerHandlers = recordHandlerFailures({
       // (ADR 0054), which is why the bound is small. The cron wrapper carries the fence
       // so the admin route, which calls the writer directly, still works on staging.
       ctx.waitUntil(
-        runNeurobagelReconcileCron(env, (work) => ctx.waitUntil(work))
+        beat("neurobagel-reconcile", () =>
+          runNeurobagelReconcileCron(env, (work) => ctx.waitUntil(work)),
+        )
           .then((r) => {
             if (!r) return;
             const wrote = r.results.filter((d) => d.outcome === "written").length;
@@ -1999,7 +2008,7 @@ const workerHandlers = recordHandlerFailures({
       // run, even one that throws, and costs about ten outbound requests plus the store's
       // listing pages, which is why it shares this tick (ADR 0054) rather than adding one.
       ctx.waitUntil(
-        runNeurobagelVerificationSweepCron(env)
+        beat("neurobagel-verification", () => runNeurobagelVerificationSweepCron(env))
           .then((r) => {
             if (!r) return;
             const line = verificationLogLine(r);
@@ -2020,7 +2029,7 @@ const workerHandlers = recordHandlerFailures({
     // manifest so GET /datasets?sort=citations and the listing pills reflect the
     // latest pipeline run. Best-effort; a dashboard outage just skips this tick.
     ctx.waitUntil(
-      fetchAndSyncCitationCounts(env.DB)
+      beat("citation-sync", () => fetchAndSyncCitationCounts(env.DB))
         .then((r) =>
           console.log(
             `[citation-sync] fetched ${r.fetched}, updated ${r.updated}, skipped ${r.skipped}`,
@@ -2040,7 +2049,7 @@ const workerHandlers = recordHandlerFailures({
     // ALLOWED ON THE NON-PROD CRON (see DEV_CRON_ALLOWLIST): it reads a public
     // manifest and writes only this env's own D1.
     ctx.waitUntil(
-      fetchAndSyncDataPapers(env)
+      beat("data-papers-sync", () => fetchAndSyncDataPapers(env))
         .then((r) =>
           console.log(
             `[data-papers-sync] fetched ${r.fetched}, rejected ${r.rejected}, cleared ${r.cleared}, updated ${r.updated}, unchanged ${r.unchanged}, unknown ${r.unknown}, failed chunks ${r.failedChunks}`,
@@ -2059,7 +2068,7 @@ const workerHandlers = recordHandlerFailures({
     // R2, so it cannot reach a real user, a repository or a production object; staging's shorter
     // window (30 days) is what the dev [vars] set. A missing or invalid variable deletes nothing.
     ctx.waitUntil(
-      purgeExpiredTickets(env).catch((err) =>
+      beat("ticket-retention", () => purgeExpiredTickets(env)).catch((err) =>
         console.error(
           "[ticket-retention] purge failed:",
           err instanceof Error ? (err.stack ?? err.message) : err,
@@ -2074,7 +2083,7 @@ const workerHandlers = recordHandlerFailures({
     // no DOI mutation -- so a dev-worker run can never touch the production
     // catalog object or a real user/repo.
     ctx.waitUntil(
-      publishZarrCatalog(env)
+      beat("zarr-catalog", () => publishZarrCatalog(env))
         .then((r) => console.log(`[zarr-catalog] published count=${r.count} bytes=${r.bytes}`))
         .catch((err) =>
           console.error(
@@ -2090,7 +2099,7 @@ const workerHandlers = recordHandlerFailures({
     // and writes only this env's own D1 -- no email, no GitHub App/PAT
     // dispatch against the shared nemarDatasets org, no DOI mutation.
     ctx.waitUntil(
-      runZarrFidelitySweep(env)
+      beat("zarr-fidelity-sweep", () => runZarrFidelitySweep(env))
         .then((r) => {
           const failedIds = r.results
             .filter((d) => d.verdict === "failed")
@@ -2112,4 +2121,4 @@ const workerHandlers = recordHandlerFailures({
   },
 });
 
-export default guardD1Handlers(workerHandlers);
+export default guardD1Handlers(heartbeatHandlers(workerHandlers));
