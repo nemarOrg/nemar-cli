@@ -17,10 +17,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2757-epic-reliability-floor |
 | Manager id | g2-reliability-floor |
-| State | paused |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T22:04-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-04T00:05-08:00 |
+| Next tick | 2026-12-04T00:35-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 50 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 2 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -73,10 +73,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
-| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | claude-worker | active | B1 |  |  | 2026-12-04T00:15 | 1d | dispatched on 92b4a82f with the MeSH registration (decision logged) |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
 | B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | claude-worker | active | B1 |  |  | 2026-12-04T00:15 | 1d | dispatched on 92b4a82f; QB3 (a); merges after B2 (registry guard red on base) |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
@@ -88,11 +88,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|
 | Q1 | A1 | #1734 in the ADR 0004 amendment: how long are D1 backup snapshots kept, and are the retired password hashes scrubbed from history? | Scrub hashes once, keep every snapshot indefinitely (Recommended) / Scrub once, thin to daily for 1 year then monthly / No scrub, wording only | none | 2026-12-07T17:00 | open |  |
 | Q2 | A1 | One daily export makes a side-by-side restore copy up to 24 h old (was 6 h); Time Travel only restores in place. Accept? | Accept, with a documented restore-export-undo emergency procedure (Recommended) / Export twice a day / Keep 6-hourly exports | none | 2026-12-07T17:00 | open |  |
-| QB1 | B4 | See #2804 (QB1) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB1 | B4 | See #2804 (QB1) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB2 | B4 | See #2804 (QB2) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
-| QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
-| QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
-| QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB7 | B4 | See #2804 (QB7) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
 | QB4 | B5 | Host cron inventory, see #2804 | (a) (Recommended) / (b) | (a) (Recommended) | 2026-12-08T17:00 | open |  |
 
@@ -131,3 +131,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a500650e | reviewer |  | Opus medium | B3 r2 delta | 2026-12-04T05:05 | done |
 | a1a14a60 | implementer | claude-worker | Opus medium | B8 | 2026-12-04T04:40 | done |
 | a2c35ef1 | implementer | claude-worker | Opus medium | B3 | 2026-12-04T04:40 | done |
+| abf749d9 | implementer | claude-worker | Opus high | B2 | 2026-12-04T00:15 | running |
+| a80d972c | implementer | claude-worker | Opus high | B5 | 2026-12-04T00:15 | running |

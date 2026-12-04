@@ -30,6 +30,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:52-08:00 | B8: the ticket section names the admin portal's Mail tab without a URL (no constant exists; a guessed URL would be a hand-kept copy) | manager |  |
 | 2026-12-03T21:02-08:00 | B8: no change to admin-portal ticket visibility in a reporting PR (authorization); the weekly count's predicate is stricter on purpose; ticketVisibleTo keeps its semantics | manager |  |
 | 2026-12-03T21:23-08:00 | Lead: parity drift from nemarDatasets/.github#174; #2824 syncs dev; then merge dev into the G2b epic and update phase branches (merge). Storing-tick timeout is G1b's Miniflare class (#2821): rerun once, forward the job id. Budget holds at 50 until 08:00 UTC | lead |  |
+| 2026-12-04T00:09-08:00 | B2 registers the MeSH trigger: WorkerTick 'mesh', trigger entry tick-mesh ('20 5 * * *', daily, production), job mesh-sync as the 45th beat site; B1's trigger-table test updated. OpenNeuro's '15,45 * * * *' is wired at the epic gate after its dev merge | manager | card B2's stop condition delegates it to the manager; lead: wrap every scheduled() site present at the gate |
 
 ## Log
 
@@ -123,3 +124,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:26-08:00 | #2824 on dev (a81ee200); dev merged into the G2b epic (e967c827); #2806 #2814 #2815 updated by merge; CI running |
 | 2026-12-03T21:57-08:00 | B3 #2815 merged 9b7f4430; B8 #2814 merged 236f679c; #2806 shard 2 Miniflare wedge (job 144845409706), rerun once |
 | 2026-12-03T22:04-08:00 | B1 #2806 merged f464366e; G2b next: B2 and B5 (both depend on B1) after the 08:00 UTC budget reset |
+| 2026-12-04T00:05-08:00 | budget reset (daily): Agents today was 50 |
+| 2026-12-04T00:06-08:00 | Manager resumed (new instance, same id) at the 08:00 UTC budget reset; QB1 QB3 QB5 QB6 closed (answers logged 2026-12-03T20:32 by the lead) |
+| 2026-12-04T00:09-08:00 | Dev (0.10.71-dev0: 0.10.70, MeSH, G8, G1a; a81ee200 already in) merged into the G2b epic as 92b4a82f; ADR index conflict kept both sides, adr-index tolerated gaps now dev's (146, 156-159); typecheck clean, heartbeat+d1-guard 58 pass; heartbeat-registry guard fails 2 on MeSH's '20 5 * * *' (expected: G2b merged second, B2 owns it) |
+| 2026-12-04T00:10-08:00 | B2 and B5 dispatched (Opus high); Agents today 2/50 |
