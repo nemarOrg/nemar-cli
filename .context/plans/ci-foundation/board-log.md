@@ -203,3 +203,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T15:04-08:00 | #2872 r1 clean (one reviewer), suggestion fixed 2d2170c2; CI running. Gate fixes 08b71d26..036663f7 verified by report; round-2 worker on mesh-store-d1 and ADR 0162. #2813 descope posted; #2859 widened; #2871 body lists closures. |
 | 2026-12-04T15:11-08:00 | #2871 r2 delta review clean (one nit fixed locally at 62562517, held to push with the dev merge after #2872). Review converged; no third round. |
 | 2026-12-04T15:35-08:00 | #2872 merged (19c6c92f, Tests success at 2d2170c2). Gate refreshed to 672f73bd and pushed; CI running. |
+| 2026-12-04T15:48-08:00 | G1b merged into dev: #2871 fee905e6. Nine issues closed with receipts. |
