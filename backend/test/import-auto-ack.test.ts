@@ -784,6 +784,21 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(screens()).toHaveLength(1);
   });
 
+  test("short on time with MATLAB files queued: re-screened once, whatever reader fell short", async () => {
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        formats: {},
+        partial: {
+          reasons: ["time"],
+          byFormat: { mat: { files: 4, read: 1, partial: 3, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+    expect(row(id).held_detail).toBe("retry: rescreened");
+  });
+
   test("short on time but held anyway (a BIDS photograph, an unmeasured image): held at once, no re-screen", async () => {
     trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
     const photo = seed({ screen: shortOn("time") });

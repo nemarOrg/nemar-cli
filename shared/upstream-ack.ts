@@ -554,7 +554,10 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
       return { eligible: false, reason: "screen_incomplete" };
     }
     const short = tallies.filter(([, t]) => (t?.partial ?? 0) > 0 || (t?.failed ?? 0) > 0);
-    if (short.length === 0 || short.some(([id]) => !ACK_DATE_READERS.has(id))) {
+    // A gap a second screen may clear lets any reader be short: the tally does not say which
+    // reader met which reason, and the re-screen's own result is judged in full.
+    const rereading = listed.some((r) => f.rereadable?.has(r) === true);
+    if (short.length === 0 || (!rereading && short.some(([id]) => !ACK_DATE_READERS.has(id)))) {
       return { eligible: false, reason: "screen_incomplete" };
     }
     reasons.push(...listed);
