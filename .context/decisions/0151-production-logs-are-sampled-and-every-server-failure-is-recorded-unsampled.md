@@ -80,4 +80,13 @@ The ADR "A transient backend condition answers 503 with Retry-After" turns a req
   Each is written only for a request's response; a queue, email or scheduled handler that fails on a transient D1 condition keeps its `exception:<name>` reason.
 - **Cap.** The three count under a cap kind of their own, `d1`, of 20 points per isolate per clock minute, so an export, which refuses every statement while it runs, cannot starve the 120-point response cap (as `maintenance` has its own).
 - **The new worst case.** One isolate held at every cap writes 185 + 20 = 205 points a minute, about 8.9M in a 30-day month (computed), against the 10M points a month the account includes across every dataset; the fleet bound is still per isolate times the isolates failing at once.
-- The layout and the counting formula are unchanged; readers of the dataset learn the three reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
+- **Per-message queue failures (#2672).**
+  A queue message that the announcement outbox (`handleOutboxBatch`) or the delivery-event consumer (`handleEmailEventBatch`) retries, gives up on, or acknowledges after an error now writes one point, closing the residual that left a failed broadcast send only in the sampled logs and its outcome row.
+  Three more reasons join the vocabulary:
+  `queue-retry` (handed back with `message.retry(...)` because of a failure: an unreadable row, an unavailable check, a failed outcome or give-up record, a failed event store),
+  `queue-give-up` (given up on and recorded `failed`)
+  and `queue-acked-after-error` (acknowledged after an error that is not a give-up: a send that threw and was recorded `failed` or `unknown`, a missing broadcast row, an outcome record that could not be written).
+  Each point has kind `queue`, the batch's queue name as its path (`nemar-email-outbox`, `nemar-email-outbox-dev`, `nemar-email-events`: the name comes from the batch, not a constant), status 500, and counts under the existing `queue` cap of 20 points per isolate per minute, so the worst case above is unchanged.
+  It is written after the message's ack or retry is decided and never changes it.
+  Not recorded, because nothing failed: a limit refusal that is retried (pacing; its final give-up is `queue-give-up`), a skip for a stated reason (unsubscribed and the like), a message that already has an outcome, a delivered send, and a malformed or ignored event acknowledged by design.
+- The layout and the counting formula are unchanged; readers of the dataset learn the six reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
