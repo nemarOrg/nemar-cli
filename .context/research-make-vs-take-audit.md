@@ -261,7 +261,7 @@ trigger appears (tables, footnotes, nested blockquotes), not urgent today.
 ### 17. Dependency hygiene and minor notes
 
 Root `package.json` declares `bcryptjs` as a devDependency at `^3.0.3` (used only by
-`scripts/setup-test-users.ts`, since deleted in #1057); `backend/package.json` declares it as a production dependency at
+`scripts/setup-test-users.ts`); `backend/package.json` declares it as a production dependency at
 `^2.4.3` (used by the actual password-hashing code in `password.ts`) — same package, two major
 versions, in one monorepo; align both. `fuse.js` is a root dependency with zero real imports
 anywhere in `src/`/`backend/src/` (every grep hit was a false positive on "fused"/"refuse")  —
