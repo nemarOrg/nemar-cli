@@ -18,9 +18,11 @@ import { secureHeaders } from "hono/secure-headers";
 // keeps both in lockstep and asserts equality post-bump, so drift between
 // the two manifests fails the bump rather than silently shipping.
 import pkg from "../../package.json" with { type: "json" };
+import { guardD1Handlers, guardD1Requests } from "./lib/d1-guard";
 import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
 import { maintenanceMode } from "./middleware/maintenance";
+import { noStoreServerErrors } from "./middleware/no-store-errors";
 import { rateLimiter } from "./middleware/rateLimit";
 import {
   exceptionReason,
@@ -394,6 +396,11 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
 // (#2634). See middleware/server-errors.ts for the layout and the per-kind caps.
 app.use("*", recordServerErrors);
+// Second, before the host fork, so every host's handlers get the guarded D1: reads refused by a transient
+// D1 condition are retried within a bound, and a request that still fails answers 503 with Retry-After
+// ("A transient backend condition answers 503 with Retry-After"; lib/d1-guard.ts).
+app.use("*", guardD1Requests);
+app.use("*", noStoreServerErrors);
 
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
@@ -954,8 +961,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
 
 // The queue, email and scheduled handlers go through `recordHandlerFailures`: a throw from any of them
 // writes one unsampled Analytics Engine point (#2634) and is rethrown. A job a handler hands to
-// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts).
-export default recordHandlerFailures({
+// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts). Outside it,
+// `guardD1Handlers` (the default export, at the end) runs each with the guarded D1, whose reads a
+// transient D1 condition retries.
+const workerHandlers = recordHandlerFailures({
   fetch: app.fetch,
   async queue(batch: MessageBatch<unknown>, env: Bindings, _ctx: ExecutionContext) {
     await dispatchQueueBatch(batch, env);
@@ -2070,3 +2079,5 @@ export default recordHandlerFailures({
     );
   },
 });
+
+export default guardD1Handlers(workerHandlers);

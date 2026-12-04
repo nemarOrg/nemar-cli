@@ -2737,7 +2737,8 @@ async function waitForOrcidLink(
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, ORCID_POLL_INTERVAL_MS));
     try {
-      const user = await getCurrentUser();
+      // Sent once: this loop polls against its own deadline under a spinner.
+      const user = await getCurrentUser({ retryTransient: false });
       networkFailures = 0;
       const current = user.orcid ?? null;
       if (current && current !== previousOrcid) return { kind: "linked", orcid: current };
