@@ -16,9 +16,11 @@
  * cache and limits, exactly as the screen reads them, so nothing is downloaded whole and nothing
  * is written to disk. Output names kinds, counts, dataset ids and byte counts; never a value.
  *
- * Per dataset it also says whether the reader alone would hold it (card R2): any identifier or
- * review finding, or a partial or failed read, and whether each partial-read reason is one a
- * credited upstream acknowledgment covers for this reader (`shared/upstream-ack.ts`).
+ * Per dataset it also says whether the reader alone would hold it: any finding that is not a date
+ * kind (`DATE_KINDS`, which never gate), or a partial or failed read. A reader may add facts of
+ * its own ({@link FACTS}): yes-or-no questions about each file, counted, never a value.
+ * It also says how a credited upstream acknowledgment (`shared/upstream-ack.ts`) classifies each
+ * partial-read reason for this reader (card R2).
  */
 
 import { parseArgs } from "node:util";
@@ -30,6 +32,8 @@ import {
   type ReaderId,
   cachedSource,
 } from "../../shared/identifier-readers";
+import { DATE_KINDS, type FindingKind } from "../../shared/identifier-scan";
+import { FIF_NAME_PLACEHOLDERS, hasMneAnonymizeMarks, readFif } from "../../shared/readers/fif";
 import { ACK_CREDITED_INCOMPLETE, ACK_DATE_READERS } from "../../shared/upstream-ack";
 
 const { values: args } = parseArgs({
@@ -44,6 +48,44 @@ const { values: args } = parseArgs({
     "any-extension": { type: "boolean", default: false },
   },
 });
+
+/**
+ * Facts a reader's measurement also counts, per file: each a yes-or-no question, read again from
+ * the same page cache (no new fetch for what the scan read).
+ *
+ * FIF (card R1): whether a data tag sat outside and before the measurement info (the card's stop
+ * condition), whether MNE-Python's anonymizer wrote the file (its placeholder in a subject name or
+ * the experimenter), whether the file holds a birthday, and both at once (the owner's question on
+ * the birthday rule).
+ */
+const FACTS: Partial<
+  Record<
+    ReaderId,
+    (src: RangeSource, limits: FormatReader["limits"]) => Promise<Record<string, boolean>>
+  >
+> = {
+  async fif(src, limits) {
+    const read = await readFif(src, limits);
+    const h = read.header;
+    const anonymized = hasMneAnonymizeMarks(h);
+    const birthday = h.subjects.some((s) => s.birthday !== undefined);
+    const placeholderName = h.subjects.some((s) =>
+      [s.firstName, s.middleName, s.lastName].some(
+        (v) => v !== undefined && FIF_NAME_PLACEHOLDERS.has(v.trim().toLowerCase()),
+      ),
+    );
+    return {
+      "data-before-meas-info": read.dataBeforeMeasInfo,
+      "next-jump-before-meas-info-closed": read.jumped,
+      "meas-info-closed": read.measInfoClosed,
+      "subject-block": h.subjects.length > 0,
+      "mne-anonymized": anonymized,
+      birthday,
+      "mne-anonymized-with-birthday": anonymized && birthday,
+      "placeholder-name": placeholderName,
+    };
+  },
+};
 
 const found = READERS.find((r) => r.id === (args.reader as ReaderId));
 if (!found || !args.list) {
@@ -111,6 +153,7 @@ interface FileOutcome {
   reads: number;
   bytes: number;
   ms: number;
+  facts?: Record<string, boolean>;
 }
 
 const outcomes: FileOutcome[] = [];
@@ -148,6 +191,14 @@ async function worker() {
         const k = o.kinds[f.kind] ?? { identifier: 0, review: 0 };
         k[f.severity]++;
         o.kinds[f.kind] = k;
+      }
+      const facts = FACTS[reader.id];
+      if (facts) {
+        try {
+          o.facts = await facts(src, reader.limits);
+        } catch {
+          o.facts = { "facts-unread": true };
+        }
       }
     } catch (e) {
       o.failure = e instanceof ReadFailure ? e.cls : e instanceof Error ? e.name : "unknown";
@@ -213,36 +264,39 @@ for (const [kind, t] of Object.entries(kindTotals).sort()) {
     `  ${kind}: ${per100(t.identifier)} / ${per100(t.review)}; files ${t.files}; ${JSON.stringify(kindByDataset[kind])}`,
   );
 }
-
-// Would the reader alone hold each dataset? Any finding (both severities hold a request for a
-// person), or a read that fell short. The ack column says whether a credited upstream
-// acknowledgment covers this reader's partial-read reason, so a dataset it covers is not held.
-const ackable = (reason: string) =>
-  ACK_DATE_READERS.has(reader.id) && ACK_CREDITED_INCOMPLETE.has(reason);
-const datasets = new Map<string, { files: number; findings: string[]; short: string[] }>();
-for (const o of outcomes) {
-  const d = datasets.get(o.dataset) ?? { files: 0, findings: [], short: [] };
-  datasets.set(o.dataset, d);
-  d.files++;
-  for (const kind of Object.keys(o.kinds)) if (!d.findings.includes(kind)) d.findings.push(kind);
-  const short = o.outcome === "partial" ? (o.incomplete ?? "limit") : o.failure;
-  if (short && !d.short.includes(short)) d.short.push(short);
+// Per dataset: would the reader alone hold it? Date kinds never gate; any other finding, or a
+// partial or failed read, does.
+const holds = (o: FileOutcome) =>
+  o.outcome !== "complete" || Object.keys(o.kinds).some((k) => !DATE_KINDS.has(k as FindingKind));
+const datasets = [...new Set(outcomes.map((o) => o.dataset))].sort();
+const held = datasets.filter((d) => outcomes.some((o) => o.dataset === d && holds(o)));
+console.log(
+  `datasets held by this reader alone: ${held.length} of ${datasets.length} (${((held.length * 100) / Math.max(1, datasets.length)).toFixed(1)}%)`,
+);
+for (const d of held) {
+  const why = new Set<string>();
+  for (const o of outcomes.filter((x) => x.dataset === d)) {
+    if (o.outcome !== "complete") why.add(o.incomplete ?? o.failure ?? o.outcome);
+    for (const k of Object.keys(o.kinds)) if (!DATE_KINDS.has(k as FindingKind)) why.add(k);
+  }
+  console.log(`  ${d}: ${[...why].sort().join(", ")}`);
 }
+const factNames = [...new Set(outcomes.flatMap((o) => Object.keys(o.facts ?? {})))];
+if (factNames.length > 0) {
+  console.log("facts (files where true, of files read):");
+  for (const name of factNames) {
+    const withFact = outcomes.filter((o) => o.facts !== undefined);
+    const yes = withFact.filter((o) => o.facts?.[name] === true);
+    const sets = [...new Set(yes.map((o) => o.dataset))].sort();
+    console.log(
+      `  ${name}: ${yes.length} of ${withFact.length}; datasets ${sets.length}: ${sets.join(" ")}`,
+    );
+  }
+}
+// How a credited upstream acknowledgment classifies each partial-read reason for this reader.
 console.log("partial-read reasons and a credited acknowledgment (shared/upstream-ack.ts):");
 for (const reason of Object.keys(tally("incomplete")).sort()) {
-  console.log(`  ${reason}: ${ackable(reason) ? "acknowledged" : "held for a person"}`);
+  const ackable = ACK_DATE_READERS.has(reader.id) && ACK_CREDITED_INCOMPLETE.has(reason);
+  console.log(`  ${reason}: ${ackable ? "acknowledged" : "held for a person"}`);
 }
-console.log("| dataset | files | finding kinds | short reads | held |");
-console.log("|---|---|---|---|---|");
-let held = 0;
-for (const [id, d] of [...datasets].sort()) {
-  const isHeld = d.findings.length > 0 || d.short.some((s) => !ackable(s));
-  if (isHeld) held++;
-  console.log(
-    `| ${id} | ${d.files} | ${d.findings.sort().join(", ") || "-"} | ${d.short.sort().join(", ") || "-"} | ${isHeld ? "yes" : "no"} |`,
-  );
-}
-console.log(
-  `datasets held by this reader alone: ${held} of ${datasets.size} (${((100 * held) / Math.max(1, datasets.size)).toFixed(1)}%)`,
-);
 if (args.json) await Bun.write(args.json, JSON.stringify(outcomes, null, 1));
