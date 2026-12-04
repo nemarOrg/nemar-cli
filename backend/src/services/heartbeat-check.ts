@@ -366,10 +366,10 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
   const unreadable = report.jobs.filter((job) => job.status === "unreadable");
   if (problems.length === 0 && unreadable.length === 0 && report.unreadableRepos.length === 0) {
     if (!issue) return "none";
-    await writeIssue(`/${issue.number}`, token, "PATCH", { state: "closed" });
     await writeIssue(`/${issue.number}/comments`, token, "POST", {
       body: "All monitored jobs are on time and all reads succeeded. Closing this issue.",
     });
+    await writeIssue(`/${issue.number}`, token, "PATCH", { state: "closed" });
     return "closed";
   }
 
@@ -414,10 +414,11 @@ export function canRunHeartbeatCheck(env: Pick<Bindings, "ENVIRONMENT">): boolea
   return env.ENVIRONMENT === "production";
 }
 
-/** Report once per UTC day, using the time of the scheduled event when called by the Worker. */
+/** Report once per UTC day. Tests supply a registry fixture to exercise unwired sources. */
 export async function runHeartbeatCheckCron(
   env: Bindings,
   now = new Date(),
+  registry: readonly HeartbeatEntry[] = HEARTBEAT_REGISTRY,
 ): Promise<HeartbeatCheckResult | typeof BEAT_SKIPPED | null> {
   if (!canRunHeartbeatCheck(env)) return null;
   if (now.getUTCHours() < 12) return BEAT_SKIPPED;
@@ -432,12 +433,12 @@ export async function runHeartbeatCheckCron(
   if (claim?.meta.changes !== 1) return BEAT_SKIPPED;
 
   await db.batch(
-    HEARTBEAT_REGISTRY.filter((entry) => entry.id !== JOB_ID).map((entry) =>
-      db.prepare(SEED_JOB).bind(entry.id, entry.source, time, time),
-    ),
+    registry
+      .filter((entry) => entry.id !== JOB_ID)
+      .map((entry) => db.prepare(SEED_JOB).bind(entry.id, entry.source, time, time)),
   );
 
-  const githubEntries = HEARTBEAT_REGISTRY.filter((entry) => entry.source === "github");
+  const githubEntries = registry.filter((entry) => entry.source === "github");
   const wired = githubEntries.filter((entry) => entry.wired);
   const discoverable = githubEntries.filter(
     (entry) => entry.wired || !PRIVATE_REPOS.has(entry.repo),
@@ -490,7 +491,7 @@ export async function runHeartbeatCheckCron(
 
   const { results: rows } = await db.prepare("SELECT * FROM job_heartbeats").all<JobHeartbeatRow>();
   const byId = new Map(rows.map((row) => [row.job_id, row]));
-  const jobs = HEARTBEAT_REGISTRY.map((entry) => {
+  const jobs = registry.map((entry) => {
     const row = byId.get(entry.id) ?? null;
     return { entry, row, status: evaluateJob(entry, row, now, unreadableIds.has(entry.id)) };
   });

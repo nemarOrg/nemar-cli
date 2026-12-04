@@ -6,7 +6,9 @@
 
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { generateKeyPairSync, verify } from "node:crypto";
 import worker from "../src/index";
+import { invalidateInstallationToken } from "../src/services/github-auth";
 import {
   BEAT_SKIPPED,
   type JobHeartbeatRow,
@@ -29,9 +31,16 @@ const NIGHTLY = "/repos/nemarOrg/nemar-cli/actions/workflows/nightly-tests.yml";
 const RFC = "/repos/nemarOrg/rfcs/actions/workflows/rfc-clock.yml";
 const DISCOVERY = "/repos/nemarOrg/nemar-cli/actions/runs";
 const PAT = "loopback-fixture-token";
+const INSTALLATION_TOKEN = "loopback-installation-token";
 
 type Tracker = { number: number; title: string; state: "open" | "closed"; body: string };
-type RequestLog = { path: string; query: string; method: string; authorized: boolean };
+type RequestLog = {
+  path: string;
+  query: string;
+  method: string;
+  authorized: boolean;
+  installationAuthorized: boolean;
+};
 
 let db: Database;
 let server: ReturnType<typeof Bun.serve>;
@@ -41,7 +50,7 @@ let outside: string[];
 let requests: RequestLog[];
 let tracker: Tracker | null;
 let comments: string[];
-let overrides: Map<string, Response | ((authorized: boolean) => Response)>;
+let overrides: Map<string, Response | ((authorized: boolean, req: Request) => Response)>;
 let instant: string;
 
 function workflowRun(repo: string, conclusion: string, time: string, id = 42) {
@@ -68,10 +77,13 @@ beforeEach(() => {
     port: 0,
     async fetch(req) {
       const { pathname: path, search: query } = new URL(req.url);
-      const authorized = req.headers.get("Authorization") === `Bearer ${PAT}`;
-      requests.push({ path, query, method: req.method, authorized });
+      const authorization = req.headers.get("Authorization");
+      const authorized = authorization === `Bearer ${PAT}`;
+      const installationAuthorized = authorization === `Bearer ${INSTALLATION_TOKEN}`;
+      requests.push({ path, query, method: req.method, authorized, installationAuthorized });
       const override = overrides.get(path);
-      if (override) return typeof override === "function" ? override(authorized) : override.clone();
+      if (override)
+        return typeof override === "function" ? override(authorized, req) : override.clone();
 
       if (path === TRACKING_ISSUES && req.method === "GET") {
         return Response.json(tracker?.state === "open" ? [tracker] : []);
@@ -163,9 +175,9 @@ function trackingIssue(body = "<!-- heartbeat-problems: job:nightly-tests -->"):
   return { number: 12, title: "Scheduled jobs late or failing", state: "open", body };
 }
 
-async function check(iso = NOON, bindings = env()) {
+async function check(iso = NOON, bindings = env(), registry?: readonly HeartbeatEntry[]) {
   instant = iso;
-  const result = await runHeartbeatCheckCron(bindings, new Date(iso));
+  const result = await runHeartbeatCheckCron(bindings, new Date(iso), registry);
   if (!result || result === BEAT_SKIPPED) throw new Error("Expected a claimed check");
   return result;
 }
@@ -306,33 +318,59 @@ describe("daily heartbeat check", () => {
     expect(comments).toEqual([]);
   });
 
-  test("creates one issue, comments only on the new problem, and closes after a verified recovery", async () => {
-    seedOutcome("auto-import", NOON, "failed");
-    expect((await check()).issue).toBe("created");
-    expect(tracker?.body.split("\n")[0]).toBe("@nemarAdmin");
-    expect(tracker?.body).toContain("<!-- heartbeat-problems: job:auto-import -->");
+  test.each(["accepted", "rejected"] as const)(
+    "tracks new problems and closes after recovery only if the comment succeeds (comment %s)",
+    async (commentResult) => {
+      seedOutcome("auto-import", NOON, "failed");
+      expect((await check()).issue).toBe("created");
+      expect(tracker?.body.split("\n")[0]).toBe("@nemarAdmin");
+      expect(tracker?.body).toContain("<!-- heartbeat-problems: job:auto-import -->");
 
-    seedWorkers(NEXT_NOON);
-    seedOutcome("auto-import", NEXT_NOON, "failed");
-    seedOutcome("repull-advance", NEXT_NOON, "failed");
-    expect((await check(NEXT_NOON)).issue).toBe("commented");
-    expect(tracker?.body).toContain(
-      "<!-- heartbeat-problems: job:auto-import job:repull-advance -->",
-    );
-    expect(comments).toEqual(["@nemarAdmin\n\n- `repull-advance` is failing"]);
+      seedWorkers(NEXT_NOON);
+      seedOutcome("auto-import", NEXT_NOON, "failed");
+      seedOutcome("repull-advance", NEXT_NOON, "failed");
+      expect((await check(NEXT_NOON)).issue).toBe("commented");
+      expect(tracker?.body).toContain(
+        "<!-- heartbeat-problems: job:auto-import job:repull-advance -->",
+      );
+      expect(comments).toEqual(["@nemarAdmin\n\n- `repull-advance` is failing"]);
 
-    seedWorkers(THIRD_NOON);
-    // The direct cron calls in this test do not run inside beat; carry forward its last success.
-    db.query("UPDATE job_heartbeats SET last_ok_at = ? WHERE job_id = 'heartbeat-check'").run(
-      ledgerTime(new Date(NEXT_NOON)),
-    );
-    expect((await check(THIRD_NOON)).issue).toBe("closed");
-    expect(tracker?.state).toBe("closed");
-    expect(comments).toHaveLength(2);
-    expect(
-      requests.filter(({ method, path }) => method === "POST" && path === TRACKING_ISSUES),
-    ).toHaveLength(1);
-  });
+      seedWorkers(THIRD_NOON);
+      // The direct cron calls in this test do not run inside beat; carry forward its last success.
+      db.query("UPDATE job_heartbeats SET last_ok_at = ? WHERE job_id = 'heartbeat-check'").run(
+        ledgerTime(new Date(NEXT_NOON)),
+      );
+      const issuePath = `${TRACKING_ISSUES}/12`;
+      const commentsPath = `${issuePath}/comments`;
+      const recoveryStart = requests.length;
+      const commentAccepted = commentResult === "accepted";
+      if (commentAccepted) {
+        expect((await check(THIRD_NOON)).issue).toBe("closed");
+        expect(comments).toHaveLength(2);
+        expect(comments[1]).toBe(
+          "All monitored jobs are on time and all reads succeeded. Closing this issue.",
+        );
+      } else {
+        overrides.set(commentsPath, new Response(null, { status: 403 }));
+        await expect(check(THIRD_NOON)).rejects.toThrow(
+          "Heartbeat tracking issue request failed (HTTP 403)",
+        );
+        expect(comments).toHaveLength(1);
+      }
+      expect(
+        requests
+          .slice(recoveryStart)
+          .filter(({ path }) => path === issuePath || path === commentsPath)
+          .map(({ method, path }) => `${method} ${path}`),
+      ).toEqual(
+        commentAccepted ? [`POST ${commentsPath}`, `PATCH ${issuePath}`] : [`POST ${commentsPath}`],
+      );
+      expect(tracker?.state).toBe(commentAccepted ? "closed" : "open");
+      expect(
+        requests.filter(({ method, path }) => method === "POST" && path === TRACKING_ISSUES),
+      ).toHaveLength(1);
+    },
+  );
 
   test("claims one tick at noon, including concurrent callers, and skips other same-day ticks", async () => {
     expect(await runHeartbeatCheckCron(env(), new Date("2026-12-04T11:30:00Z"))).toBe(BEAT_SKIPPED);
@@ -470,6 +508,110 @@ describe("daily heartbeat check", () => {
       requests.filter(({ path }) => path === NIGHTLY).map(({ authorized }) => authorized),
     ).toEqual([true, false]);
     expect(requests.filter(({ path }) => path.startsWith(TRACKING_ISSUES))).toHaveLength(1);
+  });
+
+  test("uses the nemarOrg installation for private reads and preserves the row on failure", async () => {
+    const registry = HEARTBEAT_REGISTRY.map((entry) =>
+      entry.id === "db-backup" ? { ...entry, wired: true } : entry,
+    );
+    const repo = "nemarOrg/nemar-db-backup";
+    const repoPath = `/repos/${repo}`;
+    const workflow = `${repoPath}/actions/workflows/backup.yml`;
+    const runsPath = `${workflow}/runs`;
+    const installationId = 8412854;
+    const mintPath = `/app/installations/${installationId}/access_tokens`;
+    const appId = "2854";
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    overrides.set(mintPath, (_authorized, req) => {
+      const jwt = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(
+        req.headers.get("Authorization") ?? "",
+      );
+      if (req.method !== "POST" || !jwt) return new Response(null, { status: 401 });
+      const [, header, payload, signature] = jwt;
+      const valid = verify(
+        "RSA-SHA256",
+        Buffer.from(`${header}.${payload}`),
+        publicKey,
+        Buffer.from(signature, "base64url"),
+      );
+      if (!valid || JSON.parse(Buffer.from(payload, "base64url").toString()).iss !== appId) {
+        return new Response(null, { status: 401 });
+      }
+      return Response.json({
+        token: INSTALLATION_TOKEN,
+        expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+      });
+    });
+    const bindings = env({
+      GITHUB_APP_ID: appId,
+      GITHUB_APP_PRIVATE_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      GITHUB_APP_INSTALLATION_ID_NEMAR_ORG: String(installationId),
+    });
+    const privateRequests = () => requests.filter(({ path }) => path.startsWith(`${repoPath}/`));
+    const privateStatus = (result: Awaited<ReturnType<typeof check>>) =>
+      result.jobs.find(({ entry }) => entry.id === "db-backup")?.status;
+
+    try {
+      setSystemTime(new Date(NOON));
+      const first = await check(NOON, bindings, registry);
+      expect(privateStatus(first)).toBe("on_time");
+      expect(requests.filter(({ path }) => path === mintPath).map(({ method }) => method)).toEqual([
+        "POST",
+      ]);
+      expect(
+        privateRequests()
+          .map(({ path }) => path)
+          .sort(),
+      ).toEqual([`${repoPath}/actions/runs`, workflow, runsPath]);
+      expect(privateRequests().every(({ installationAuthorized }) => installationAuthorized)).toBe(
+        true,
+      );
+      expect(heartbeat("db-backup")).toMatchObject({
+        last_outcome: "ok",
+        last_ok_at: ledgerTime(new Date(NOON)),
+      });
+      const before = JSON.stringify(heartbeat("db-backup"));
+
+      requests.length = 0;
+      seedWorkers(NEXT_NOON);
+      tracker = trackingIssue("<!-- heartbeat-problems: job:db-backup -->");
+      // A successful anonymous response must never override a failed authenticated private read.
+      overrides.set(runsPath, (_authorized, req) =>
+        req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`
+          ? new Response(null, { status: 404 })
+          : Response.json({
+              workflow_runs: [workflowRun(repo, "success", NEXT_NOON)],
+            }),
+      );
+      setSystemTime(new Date(NEXT_NOON));
+      const rejectedRead = await check(NEXT_NOON, bindings, registry);
+      expect(
+        privateRequests()
+          .filter(({ path }) => path === runsPath)
+          .map(({ installationAuthorized }) => installationAuthorized),
+      ).toEqual([true]);
+      expect(privateStatus(rejectedRead)).toBe("unreadable");
+      expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
+      expect(rejectedRead.issue).toBe("refreshed");
+      expect(tracker?.state).toBe("open");
+
+      requests.length = 0;
+      seedWorkers(THIRD_NOON);
+      seedOutcome("heartbeat-check", NEXT_NOON);
+      overrides.set(mintPath, new Response(null, { status: 403 }));
+      setSystemTime(new Date(THIRD_NOON));
+      const rejectedMint = await check(THIRD_NOON, bindings, registry);
+      expect(requests.filter(({ path }) => path === mintPath).map(({ method }) => method)).toEqual([
+        "POST",
+      ]);
+      expect(privateRequests().map(({ path }) => path)).toEqual([]);
+      expect(privateStatus(rejectedMint)).toBe("unreadable");
+      expect(rejectedMint.unreadableRepos).toEqual([repo]);
+      expect(JSON.stringify(heartbeat("db-backup"))).toBe(before);
+      expect(tracker?.state).toBe("open");
+    } finally {
+      invalidateInstallationToken(installationId);
+    }
   });
 
   test("refuses every non-production environment before reads", async () => {

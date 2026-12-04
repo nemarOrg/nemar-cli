@@ -37,7 +37,8 @@ a daily check reports any job that is late or failing within a day.
 - **`cancelled` and `timed_out` are failures.**
   Every outcome but `ok` increments the consecutive failures and makes the job failing.
   The daily check returns `BEAT_SKIPPED` before noon UTC or when it has already claimed the day.
-  A skip leaves the job's outcome and timestamps intact.
+  A skip writes nothing to `job_heartbeats`.
+  The daily claim is the only early write to `last_started_at`.
 - **The registry** (`backend/src/services/heartbeat-registry.ts`) is code, not data:
   one frozen entry per job, with its source, its trigger or its repository, workflow and cron, or its host push source;
   its cadence and grace; whether it runs on production only or everywhere; and whether it is wired.
