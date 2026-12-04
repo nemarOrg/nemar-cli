@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T09:28-08:00 |
-| Next tick | 2026-12-04T09:33-08:00 |
+| Last tick | 2026-12-04T09:32-08:00 |
+| Next tick | 2026-12-04T09:37-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | All phase PRs merged. Integration gate worker running on an isolated branch. Lead reviews gate, owns epic-to-dev PR and all merges beyond the epic. |
@@ -86,7 +86,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | done | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 squash merged as 74dcce65. Reviewed head 09ab0f90 passed all applicable checks and Tests 47371313529 completed/success. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | done | B4,B8 | 2857 | r1 Claude: all 4 fixed. Lead r2 at f3aee0aa: ready on green, no findings. QB7 (a). | 2026-12-04T08:41-08:00 | 1d | #2857 squash merged as 0a2785bf on reviewed head f3aee0aa, applicable checks pass, Tests 47385075014 completed/success. QB7 (a). |
-| BS | G2b dev merge and integration review |  | worker-hard |  | codex | active | B6,B7,B9 |  |  | 2026-12-04T09:26-08:00 | 1d | Sol xhigh verified from rollout in isolated gate worktree. Lead requests READY-GATE with final SHA after observed local gates and push. |
+| BS | G2b dev merge and integration review |  | worker-hard |  | codex | active | B6,B7,B9 |  |  | 2026-12-04T09:26-08:00 | 1d | Observed true two-parent merge 0c169f29 in isolated gate worktree; migration 0184 and held-import wrap committed locally. Worker still running gates. |
 | BD | Heartbeat operations docs PR |  | worker |  |  | todo | B7 |  |  |  | 1d | Admin runbook and isolated docs linked worktree at 97a62a0 prepared. Dispatch once BS frees Codex; lead merges docs at release. |
 
 ## Questions
