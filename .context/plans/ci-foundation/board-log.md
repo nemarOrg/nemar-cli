@@ -21,6 +21,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:17-08:00 | A4 stop on REVIEW_EXEMPT_SQL: proceed; seed comment and guard pin test-user to member/test and assert every fixture row exists | manager | advisor had cleared the path; pinning the role closes the promotion risk |
 | 2026-12-03T16:21-08:00 | A2 deviations accepted: host sysctl fb_tunnels_only_for_init_net during the run (ephemeral runner), UV_OFFLINE=1 in the shard step | manager | keeps the only-lo proof strict; tests must not fetch |
 | 2026-12-03T16:44-08:00 | 2763: a half whose log shows an egress attempt (EAI_AGAIN, ENOTFOUND, ENETUNREACH, unreachable) to a non-reserved host fails the shard; the three files found today are fixed in the PR | manager | the namespace blocks egress but code that catches the error still passed; 2724 asks that such a test fail |
+| 2026-12-03T17:43-08:00 | With the daily agent budget near its limit, PRs under about 250 lines get one reviewer covering the panel's lenses (noted in each review record) | manager | budget 35 of 40; lead asked to raise it |
+| 2026-12-03T17:43-08:00 | Daily agent limit 50 for 2026-12-03/04 | lead |  |
+| 2026-12-03T17:43-08:00 | Merge gate: a phase PR is green when every Tests check passes and the only non-pass is a cancelled or E403 publish whose exact version answers 200 on registry.npmjs.org; logged per PR | lead |  |
+| 2026-12-03T17:43-08:00 | 2724: fixture patch goes to the OpenNeuro 24-hour stream; G1a keeps the class guard (2763) | lead |  |
+| 2026-12-03T17:43-08:00 | Production reads (7 sweep + 1057 security) go to the owner; 1057 token-hash check first | lead |  |
 
 ## Log
 
@@ -37,3 +42,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:15-08:00 | merged 2760 (2128 migration guard) into epic as c057373e |
 | 2026-12-03T17:20-08:00 | merged 2767 (1764 retire QA sync) into epic as 8b7ad7e2 |
 | 2026-12-03T17:23-08:00 | B0 done: ranked flake table saved to research/; inputs for G1b cards |
+| 2026-12-03T17:35-08:00 | publish checks cancelled by GitHub after success on 2770, 2774, 2763; asked lead (Q3); card A11 idempotent publish |
+| 2026-12-03T17:38-08:00 | repull-pipeline-run label-track test (2751) failed shard 6 on 2770, 2772, 2774; one rerun each; pulled 2751 into G1a as A12 |

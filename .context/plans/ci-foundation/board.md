@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 32 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 35 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -65,7 +65,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | PS-B | Pre-screen sweep batch B (17) | W0 | worker | none | claude-worker | done | - | - | - | 2026-12-03T15:58 | 3h | 17 verdicts; closures in A7 |
 | R2709 | Review outside PR 2709 for 2622 | - | reviewer | none | - | blocked | - | 2709 | r1 contract+verification: 4 Important, changes requested | 2026-12-03T15:59 | 1h | author deadline 2026-12-05T17:00; then maintainer pushes consolidation |
 | A1 | Migration number guard 2128 | - | worker | none | - | done | - | 2760 | r1 panel 4 Important 2 Moderate fixed; r2 delta clean | 2026-12-03T16:01 | 4h | merged c057373e |
-| A2 | Loopback-only unit tier 2724 | - | worker-hard | none | - | review | - | 2763 | r1 panel 2 Important 4 Moderate fixed; r2 delta 1 Important fixed (manager revert check: 25 pass 1 fail) | 2026-12-03T16:06 | 1d | merge on green CI at 38a4ff87 |
+| A2 | Loopback-only unit tier 2724 | - | worker-hard | none | - | review | - | 2763 | r1 panel 2 Important 4 Moderate fixed; r2 delta 1 Important fixed (manager revert check: 25 pass 1 fail) | 2026-12-03T16:06 | 1d | CI on 38a4ff87: egress grep self-triggered on its own test titles and found 3 more Resend tests; fixes running |
 | A3 | Home-directory guard 1349 | - | worker | none | claude-worker | todo | A2 | - | - | - | 4h | card ready; dispatch when 2763 merges |
 | A4 | Seeded GitHub logins 1057 | - | worker | none | - | done | - | 2765 | r1 panel 2 Important 4 Moderate fixed; r2 delta clean | 2026-12-03T16:15 | 4h | merged 2567f0c9; lead seeds dev after the epic merges |
 | A5 | Fixture ids from a counter 2424 | - | worker | none | - | done | - | 2762 | r1 contract+verification: 2 Important, 3 Moderate, all fixed (record on PR); not substantial | 2026-12-03T16:08 | 3h | merged e7fe723b into the epic |
@@ -76,13 +76,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | CI at 951e4ccf; merge waits on Q1 default 2026-12-05T17:00 |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | review | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merge on green CI at 93f55754 |
+| A11 | Idempotent npm preview publish | - | worker | none | - | review | - | 2782 | - | 2026-12-03T17:40 | 3h | r1 single reviewer (all lenses, budget) on 37f9f6df |
+| A12 | Pipeline-run test budget 2751 | - | worker | none | claude-worker | active | - | - | - | 2026-12-03T17:45 | 3h | impl-a12 running |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
 | Q1 | A9 | Does DEV_EMAIL_ALLOWLIST hold only exact addresses today (A9 makes the matcher refuse @domain entries)? | Proceed, no domain entry (Recommended) / Hold A9 until the owner checks | Proceed, no domain entry | 2026-12-05T17:00 | open |  |
-| Q2 | A2 | 2724 fixture fix needs a 15-line test seam in src/lib/import-openneuro.ts (OpenNeuro epic territory): who lands it? | Hand the patch to the OpenNeuro epic (Recommended) / Grant G1 the lines in the G1a epic | Hand the patch to the OpenNeuro epic | 2026-12-05T17:00 | open |  |
+| Q2 | A2 | 2724 fixture fix needs a 15-line test seam in src/lib/import-openneuro.ts (OpenNeuro epic territory): who lands it? | Hand the patch to the OpenNeuro epic (Recommended) / Grant G1 the lines in the G1a epic | Hand the patch to the OpenNeuro epic | 2026-12-05T17:00 | closed | Hand the patch to the OpenNeuro epic (lead ruling) (owner, 2026-12-03T17:43-08:00) |
+| Q3 | A11 | Publish check cancelled by GitHub after a successful publish (version on npm): accept as green for phase merges when every Tests check passes? | Accept with the npm read-back, logged per PR (Recommended) / Merge the epic into each PR branch for fresh runs | Merge the epic into each PR branch for fresh runs | 2026-12-03T18:45 | closed | Accept with the npm read-back, logged per PR (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 
 ## Proposals
 
@@ -100,7 +103,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2709-verify | reviewer | - | Opus medium | R2709 | 2026-12-03T16:12 | done |
 | adv-1057 | advisor | claude-opus | Opus xhigh | A4 | 2026-12-03T16:03 | done |
 | impl-a5 | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:08 | done |
-| impl-a2 | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:06 | idle |
+| impl-a2 | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:06 | running |
 | rev-2760-contract | reviewer | - | Opus medium | A1 | 2026-12-03T16:15 | done |
 | rev-2760-verify | reviewer | - | Opus medium | A1 | 2026-12-03T16:15 | done |
 | impl-a6 | implementer | claude-worker | Haiku max | A6 | 2026-12-03T16:16 | idle |
@@ -125,3 +128,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2763-delta | reviewer | - | Opus medium | A2 | 2026-12-03T17:05 | done |
 | rev-2774 | reviewer | - | Opus medium | A10 | 2026-12-03T17:05 | done |
 | rev-2772-delta | reviewer | - | Opus medium | A9 | 2026-12-03T17:15 | done |
+| impl-a11 | implementer | claude-worker | Opus medium | A11 | 2026-12-03T17:40 | idle |
+| impl-a12 | implementer | claude-worker | Opus medium | A12 | 2026-12-03T17:45 | running |
+| rev-2782 | reviewer | - | Opus medium | A11 | 2026-12-03T17:55 | running |
