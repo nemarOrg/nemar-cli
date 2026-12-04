@@ -107,6 +107,7 @@
     "test/manifest-jobs-publish-lifecycle.test.ts",
     "test/manifest-scan.test.ts",
     "test/migrations.test.ts",
+    "test/miniflare-lifecycle.test.ts",
     "test/modality-tokenizer-termination.test.ts",
     "test/neurobagel-battery.test.ts",
     "test/neurobagel-curation.test.ts",

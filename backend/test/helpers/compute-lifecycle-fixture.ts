@@ -147,10 +147,15 @@ export function startMailCapture(): MailCapture {
   });
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const req = input instanceof Request ? input : new Request(input, init);
+    const req =
+      input instanceof Request
+        ? input
+        : new Request(input instanceof URL ? input.href : input, init);
     const url = new URL(req.url);
     if (url.hostname === "api.resend.com") {
-      return realFetch(new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`), req));
+      return realFetch(
+        new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`).href, req),
+      );
     }
     return realFetch(input as RequestInfo, init);
   }) as typeof fetch;
