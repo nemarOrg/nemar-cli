@@ -351,10 +351,11 @@ jobs:
 
       - name: Build re-probe note
         # The first probe had a permission majority and the re-probe did not confirm it, or
-        # could not be read. `always()`: a re-probe step that FAILED (killed at its timeout)
-        # must still leave this note for the drift issue, not silence.
+        # could not be read. `!cancelled()`: a re-probe step that FAILED (killed at its own
+        # timeout) must still leave this note for the drift issue, while a cancelled run (by
+        # hand or the job timeout) files nothing.
         id: reprobe_note
-        if: always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.fetch.outputs.majority_permission == 'true' && steps.reprobe.outputs.majority_permission != 'true'
+        if: "!cancelled() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.fetch.outputs.majority_permission == 'true' && steps.reprobe.outputs.majority_permission != 'true'"
         env:
           FIRST_COUNT: ${{ steps.fetch.outputs.majority_count }}
           VERSIONS: ${{ steps.fetch.outputs.versions }}
@@ -378,9 +379,10 @@ jobs:
         # P1 issue below ("probe failing") with a different remediation path. Opening BOTH
         # would just spam the operator with two issues for the same root cause. A majority of
         # transport, 5xx or timeout failures, and a permission majority that cleared on the
-        # re-probe or could not be re-read, land here with their per-kind counts. `always()`
-        # so a failed re-probe step still files this issue with its note.
-        if: always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'
+        # re-probe or could not be re-read, land here with their per-kind counts. `!cancelled()`
+        # so a failed re-probe step still files this issue with its note, but a cancelled run
+        # does not.
+        if: "!cancelled() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DRIFT: ${{ steps.fetch.outputs.drift }}

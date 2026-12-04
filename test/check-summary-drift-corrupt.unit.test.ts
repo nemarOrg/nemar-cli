@@ -303,12 +303,13 @@ describe("check-summary-drift: error kinds and the re-probe (#632)", () => {
     expect(p1.if).toBe(
       "fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission == 'true'",
     );
-    // `always()`: a re-probe step that failed must not skip the drift issue and its note.
+    // `!cancelled()`: a re-probe step that failed must not skip the drift issue and its note;
+    // a cancelled run must not file it.
     expect(drift.if).toBe(
-      "always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'",
+      "!cancelled() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'",
     );
     expect(step("Build re-probe note").if).toBe(
-      "always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.fetch.outputs.majority_permission == 'true' && steps.reprobe.outputs.majority_permission != 'true'",
+      "!cancelled() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.fetch.outputs.majority_permission == 'true' && steps.reprobe.outputs.majority_permission != 'true'",
     );
     // Its body states both counts.
     expect(p1.run).toContain("${FIRST_COUNT}/${VERSIONS} on the first probe");
