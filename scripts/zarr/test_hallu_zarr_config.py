@@ -3195,8 +3195,10 @@ def test_the_checkout_is_the_verified_commit_even_if_the_tag_moves(deploy, tmp_p
     sign_tag(deploy.upstream, "deploy/v1.1.0", good, deploy.keys["trusted"])
     attack = commit_marker(deploy.upstream)
     # The clone already holds the attack commit (main is fetched like any branch),
-    # so the moved tag can name it.
-    _git(deploy.clone, "fetch", "-q", "origin")
+    # so the moved tag can name it. --no-tags: the tag must reach the clone only
+    # through the script's quarantine, which is the ref the race moves.
+    _git(deploy.clone, "fetch", "-q", "--no-tags", "origin")
+    assert not _git(deploy.clone, "tag", "-l", "deploy/v1.1.0")
     race_bin = tmp_path / "racebin"
     race_bin.mkdir()
     _write_exec(race_bin / "ssh-keygen", RACE_SSH_KEYGEN)
