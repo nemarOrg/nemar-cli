@@ -210,3 +210,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:00-08:00 | Verified both B6 fixes and PR note on 61cdf18c. Worker invoked an out-of-scope local Claude self-check. Did not count it as lead review; requested the lead-owned r2 and explicitly barred worker reviews in the B7 continuation prompt. |
 | 2026-12-04T09:00-08:00 | Queued B7 timing-only continuation with the standing one-row grant. CI shard 3 failed on the original head while its other jobs ran. |
 | 2026-12-04T09:02-08:00 | Verified B7 timing worker from its rollout and B6 lead-owned delta record at 61cdf18c. Tests remain in progress for B6. |
+| 2026-12-04T09:05-08:00 | Verified B7 timing continuation ad46ae19 changes only the single 483 ms row measured at 483.353 ms. Routing 217 pass and 470 targeted pass. Requested B7 full Claude review and sent the existing QB7 to the lead with the concrete PR and sample. |

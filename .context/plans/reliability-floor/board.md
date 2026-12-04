@@ -19,11 +19,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T09:02-08:00 |
-| Next tick | 2026-12-04T09:07-08:00 |
+| Last tick | 2026-12-04T09:05-08:00 |
+| Next tick | 2026-12-04T09:10-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
-| Handoff | B6 #2856 round-1 fixes queued. B7 #2857 is open with a reproducible timing-table gap before review and QB7 before merge. |
+| Handoff | B6 awaits final Tests after lead delta. B7 timing repaired; awaits lead review, Tests and QB7 before merge. |
 | Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 | Seam prep | At dev cd0a7cc8 the dry merge flags the ADR index, two weekly summary services, weekly decisions test, and typecheck ratchet. Migration 0184 is free on dev. Await final phase heads before the real merge. |
@@ -85,7 +85,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  | claude-opus | review | B4,B5 | 2856 | r1 Claude: 2 fixed. Lead r2 at 61cdf18c: ready on green CI, no new findings. | 2026-12-04T08:21-08:00 | 1d | #2856 lead delta approved. Await exact-head Tests 47381983325. Worker self-check excluded. |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | done | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 squash merged as 74dcce65. Reviewed head 09ab0f90 passed all applicable checks and Tests 47371313529 completed/success. |
-| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | codex | active | B4,B8 | 2857 |  | 2026-12-04T08:41-08:00 | 1d | #2857 timing-only worker running. Verified Sol medium from rollout. Round 1 follows on pushed head once routing passes. |
+| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | review | B4,B8 | 2857 |  | 2026-12-04T08:41-08:00 | 1d | #2857 ad46ae19. Timing only at 483 ms, routing 217/217, targeted gates 470/470. Await Claude r1 and Tests 47382714863. QB7 gates merge. |
 
 ## Questions
 
@@ -98,7 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | closed | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
-| QB7 | B4 | See #2804 (QB7) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
+| QB7 | B7 | Should the weekly public report show only credential state counts, with credential names and dates available to administrators through GET /admin/heartbeats? | (a) Counts only in public (Recommended) / (b) Also name nemar-cli's workflow secrets in public | none | 2026-12-08T17:00 | open |  |
 | QB4 | B5 | Host cron inventory, see #2804 | (a) (Recommended) / (b) | (a) (Recommended) | 2026-12-08T17:00 | open |  |
 
 ## Proposals
@@ -155,4 +155,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241e6-dfee-7401-83b2-b6c732910a6a | implementer | codex | gpt-6.2-sol xhigh | B6 privacy | 2026-12-04T08:34-08:00 | done |
 | 01a241ef-5218-7031-87cb-8c6b04c7356d | implementer | codex | gpt-6.2-sol medium | B7 | 2026-12-04T08:43-08:00 | done |
 | 01a241fa-47c8-7233-83c4-7dc7409a4567 | implementer | codex | gpt-6.2-sol xhigh | B6 r1 fixes | 2026-12-04T08:55-08:00 | done |
-| 01a24200-a5ab-7ce3-bdbc-2029b3dd15eb | implementer | codex | gpt-6.2-sol medium | B7 timing | 2026-12-04T09:02-08:00 | active |
+| 01a24200-a5ab-7ce3-bdbc-2029b3dd15eb | implementer | codex | gpt-6.2-sol medium | B7 timing | 2026-12-04T09:02-08:00 | done |
