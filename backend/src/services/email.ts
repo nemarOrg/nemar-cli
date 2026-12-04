@@ -306,6 +306,14 @@ function isUndeliverableDomainEntry(entry: string): boolean {
 }
 
 /**
+ * A recipient string that is not one plain address: more than one `@`, any
+ * whitespace, or a list or display-name character. Taking the domain from
+ * the last `@` of `v@gmail.com,a@nemar.test` or `v@gmail.com@nemar.test`
+ * would otherwise read `@nemar.test` and admit a real inbox.
+ */
+const NOT_ONE_ADDRESS = /\s|[,;<>"()]/;
+
+/**
  * Parse DEV_EMAIL_ALLOWLIST -- comma-separated exact addresses and/or
  * `@domain` entries -- and test `to` against it, case-insensitively.
  * An exact address matches only itself. A `@domain` entry matches a
@@ -314,7 +322,8 @@ function isUndeliverableDomainEntry(entry: string): boolean {
  * (`.test`, `.example`, `.invalid`, `.localhost`); a `@domain` entry for
  * any real domain admits nothing, so the allow-list can only ever name
  * real people one address at a time. The secret's value is readable by
- * the owner alone, so this rule has to live in code.
+ * the owner alone, so this rule has to live in code. A recipient that is
+ * not one plain address (see NOT_ONE_ADDRESS) matches nothing.
  * Exported so a test drives this exact parsing/matching instead of a
  * hand-copied re-implementation (`.rules/testing.md`).  An empty/unset
  * allowlist matches nothing (fail-closed): unset means "no one is
@@ -325,6 +334,8 @@ export function isRecipientAllowlisted(to: string, allowlist: string | undefined
   if (entries.length === 0) return false;
 
   const recipient = to.trim().toLowerCase();
+  if (NOT_ONE_ADDRESS.test(recipient)) return false;
+  if (recipient.indexOf("@") !== recipient.lastIndexOf("@")) return false;
   const at = recipient.lastIndexOf("@");
   const domain = at >= 0 ? recipient.slice(at) : ""; // includes the leading "@"
 
@@ -336,15 +347,31 @@ export function isRecipientAllowlisted(to: string, allowlist: string | undefined
 }
 
 /**
- * True when DEV_EMAIL_ALLOWLIST holds a `@domain` entry for a real domain,
- * which {@link isRecipientAllowlisted} ignores. sendEmail says so when it
- * refuses a send, so whoever set the secret learns why the entry admits
- * nothing.
+ * True when DEV_EMAIL_ALLOWLIST holds a `@domain` entry outside the reserved
+ * TLDs, which {@link isRecipientAllowlisted} ignores.
  */
 export function allowlistHasIgnoredDomainEntry(allowlist: string | undefined): boolean {
   return allowlistEntries(allowlist).some(
     (entry) => entry.startsWith("@") && !isUndeliverableDomainEntry(entry),
   );
+}
+
+/**
+ * The one sentence a refused send's log line appends when DEV_EMAIL_ALLOWLIST
+ * holds an ignored `@domain` entry, or "" when it holds none. sendEmail and
+ * services/broadcast.ts's sendBroadcast both use it, so whoever set the
+ * secret learns why the entry admits nothing. It names no entry value.
+ */
+export function ignoredDomainEntryNote(allowlist: string | undefined): string {
+  return allowlistHasIgnoredDomainEntry(allowlist)
+    ? "DEV_EMAIL_ALLOWLIST holds a domain entry outside .test, .example, .invalid and .localhost, which is ignored; list exact addresses"
+    : "";
+}
+
+/** {@link ignoredDomainEntryNote} as a "; "-led suffix for a log line, or "". */
+export function ignoredDomainEntrySuffix(allowlist: string | undefined): string {
+  const note = ignoredDomainEntryNote(allowlist);
+  return note ? `; ${note}` : "";
 }
 
 /**
@@ -738,11 +765,7 @@ export async function sendEmail(
   const extraHeaders = validateMailHeaders(headers, deliveryEnv?.API_BASE_URL);
   if (!isEmailDeliveryAllowed(to, deliveryEnv)) {
     console.warn(
-      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST${
-        allowlistHasIgnoredDomainEntry(deliveryEnv?.DEV_EMAIL_ALLOWLIST)
-          ? "; DEV_EMAIL_ALLOWLIST holds a domain entry for a real domain, which is ignored; list exact addresses"
-          : ""
-      }`,
+      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST${ignoredDomainEntrySuffix(deliveryEnv?.DEV_EMAIL_ALLOWLIST)}`,
     );
     throw new DevEmailFenceError(
       `Refusing to deliver to a non-allow-listed recipient from a non-production worker (ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"}). Add the exact recipient address to DEV_EMAIL_ALLOWLIST to permit this send.`,

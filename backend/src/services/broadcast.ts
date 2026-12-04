@@ -22,6 +22,7 @@ import {
   MailHeaderError,
   type ResolvedEmailProvider,
   applyDevWrap,
+  ignoredDomainEntrySuffix,
   isEmailDeliveryAllowed,
   redactAddressIn,
   redactRecipient,
@@ -646,7 +647,8 @@ export async function sendBroadcast(
       `[broadcast] suppressed ${suppressedRecipients.length} of ${params.recipients.length} ` +
         `recipient(s) for group "${params.group}" (subject: "${params.subject}"): ` +
         `ENVIRONMENT=${env?.ENVIRONMENT ?? "unset"} is not production and they are not on ` +
-        `DEV_EMAIL_ALLOWLIST. Sample: ${suppressedRecipients.slice(0, 3).map(redactRecipient).join(", ")}`,
+        `DEV_EMAIL_ALLOWLIST. Sample: ${suppressedRecipients.slice(0, 3).map(redactRecipient).join(", ")}` +
+        `${ignoredDomainEntrySuffix(env?.DEV_EMAIL_ALLOWLIST)}`,
     );
   }
 
