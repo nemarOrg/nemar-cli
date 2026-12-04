@@ -8,6 +8,7 @@ import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync, verify } from "node:crypto";
 import worker from "../src/index";
+import { UPSERT_CREDENTIAL_STATE_SQL } from "../src/routes/callbacks/heartbeat";
 import { invalidateInstallationToken } from "../src/services/github-auth";
 import {
   BEAT_SKIPPED,
@@ -16,7 +17,11 @@ import {
   ledgerTime,
 } from "../src/services/heartbeat";
 import { evaluateJob, runHeartbeatCheckCron } from "../src/services/heartbeat-check";
-import { HEARTBEAT_REGISTRY, type HeartbeatEntry } from "../src/services/heartbeat-registry";
+import {
+  HEARTBEAT_REGISTRY,
+  type HeartbeatEntry,
+  credentialLabelsFor,
+} from "../src/services/heartbeat-registry";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
@@ -64,6 +69,10 @@ function workflowRun(repo: string, conclusion: string, time: string, id = 42) {
 
 beforeEach(() => {
   db = freshDb();
+  const insert = db.query(UPSERT_CREDENTIAL_STATE_SQL);
+  for (const label of credentialLabelsFor("ci:nemar-cli")) {
+    insert.run(label, "ci", "ok", null, ledgerTime(new Date(NOON)));
+  }
   previousApi = API_OVERRIDE.NEMAR_GITHUB_API_URL;
   previousFetch = globalThis.fetch;
   outside = [];
@@ -110,6 +119,7 @@ beforeEach(() => {
       }
       if (/\/actions\/workflows\/[^/]+$/.test(path)) return Response.json({ state: "active" });
       if (path.endsWith("/actions/runs")) return Response.json({ workflow_runs: [] });
+      if (path === "/rate_limit") return Response.json({});
       return new Response(null, { status: 404 });
     },
   });
@@ -574,7 +584,7 @@ describe("daily heartbeat check", () => {
 
       requests.length = 0;
       seedWorkers(NEXT_NOON);
-      tracker = trackingIssue("<!-- heartbeat-problems: job:db-backup -->");
+      tracker = trackingIssue("<!-- heartbeat-problems: credential:unknown:1 job:db-backup -->");
       // A successful anonymous response must never override a failed authenticated private read.
       overrides.set(runsPath, (_authorized, req) =>
         req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`
@@ -677,7 +687,7 @@ describe("daily heartbeat check", () => {
     expect(await publicLastCheck()).toEqual({ last_check_at: NEXT_NOON });
     expect(heartbeat("heartbeat-check")).toMatchObject({
       last_outcome: "ok",
-      last_d1_calls: 6,
+      last_d1_calls: 8,
     });
     expect(successLines.filter((line) => line.startsWith("[heartbeat-check]"))).toHaveLength(1);
   });
