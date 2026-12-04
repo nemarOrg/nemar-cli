@@ -17,7 +17,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { authOrcidRoutes } from "../src/routes/auth-orcid";
 import { authWebRoutes } from "../src/routes/auth-web";
@@ -43,6 +43,27 @@ const NEW_EMAIL = "movedweb@nemar.test";
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+
+/**
+ * Every send of this file goes to a local Resend (helpers/resend.ts), the ones a test does not
+ * assert on included; a test that reads mail opens its own `withFakeResend` inside this one, which
+ * takes its sends while it runs. Nothing leaves loopback: without this, those sends went to the
+ * real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
 /**
  * ORCID's PUBLIC API. finalize kicks off a best-effort name refresh AFTER the
  * response (`afterResponse` + refreshUserName), which reads the record from
