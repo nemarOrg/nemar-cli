@@ -444,7 +444,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(290);
+    expect(adminRoutes.routes.length).toBe(292);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware
