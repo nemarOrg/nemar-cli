@@ -51,6 +51,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
+import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
 
 const SERVICES_DIR = join(import.meta.dir, "../src/services");
 const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
@@ -228,6 +231,12 @@ const SWEEP_WIRING: Record<
   // minutes, so it rides the 30-minute tick; it mails admins, so it is
   // production-only there and absent from DEV_CRON_ALLOWLIST.
   sweepIdentifierScreens: "tick-prod-only",
+  // ADR 0156: held OpenNeuro mirror imports, released through the approve-dispatch path. Its
+  // releases, CI re-checks and re-dispatches run in an invocation of their own (production's
+  // "15,45 * * * *"), off the 30-minute tick, whose allowances other jobs depend on. It dispatches
+  // approvals against the shared nemarDatasets org, so it is production-only there and absent from
+  // DEV_CRON_ALLOWLIST; it also refuses outside production on its own.
+  sweepHeldImports: "own-cron-prod-only",
   // Epic #1610 phase 5 (ADR 0088): the scheduled identifier sweep and its weekly
   // report. Both ride the 30-minute tick: the sweep's deadline is the screen's 50
   // minutes, and the report retries on a later tick when a send reached nobody. The
@@ -262,6 +271,21 @@ const SWEEP_WIRING: Record<
 /** For each `own-cron-prod-only` job, the constant its branch of `scheduled()` compares `event.cron` to. */
 const OWN_CRON_BRANCH: Record<string, string> = {
   runMeshSyncCron: "MESH_SYNC_CRON",
+  sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
+};
+
+/** Each own-cron constant's value, imported from its module, for the trigger tests below. */
+const OWN_CRON_VALUE: Record<string, string> = {
+  MESH_SYNC_CRON,
+  HELD_IMPORT_SWEEP_CRON,
+};
+
+/** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
+const WRANGLER = Bun.TOML.parse(
+  readFileSync(join(import.meta.dir, "../wrangler-sccn.toml"), "utf8"),
+) as {
+  triggers?: { crons?: string[] };
+  env?: { dev?: { triggers?: { crons?: string[] } } };
 };
 
 /**
@@ -500,6 +524,20 @@ describe("every sweep service is declared and driven", () => {
         const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
         expect(allowlist).toContain("DEV_CRON_ALLOWLIST");
         expect(allowlist).not.toContain(`"${name}"`);
+      });
+
+      test(`${name} is not called on the 30-minute tick or in the daily block`, () => {
+        expect(callCount(tickProdOnlyCode, name)).toBe(0);
+        expect(callCount(prodOnlyCode, name)).toBe(0);
+      });
+
+      test(`${name}'s cron fires in production only, and is neither the tick's nor the daily one`, () => {
+        const value = OWN_CRON_VALUE[constant];
+        expect(value).toBeDefined();
+        expect(WRANGLER.triggers?.crons).toContain(value);
+        expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(value);
+        expect(value).not.toBe(AUTO_IMPORT_CRON);
+        expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(AUTO_IMPORT_CRON);
       });
       continue;
     }

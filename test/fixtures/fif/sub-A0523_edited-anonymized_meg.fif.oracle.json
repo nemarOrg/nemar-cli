@@ -1,0 +1,46 @@
+{
+ "data_tags": [],
+ "description": "Anonymized using a time shift to preserve age at acquisition",
+ "experimenter": "mne_anonymize",
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "meas_date": [
+  946684800,
+  0
+ ],
+ "meas_id": {
+  "machid": [
+   0,
+   0
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "proj_id": null,
+ "proj_name": null,
+ "subject_info": {
+  "birthday": "1964-01-08",
+  "birthday_julian": 2438403,
+  "first_name": "mne_anonymize",
+  "height": 0.0,
+  "his_id": "0",
+  "id": 0,
+  "last_name": "mne_anonymize",
+  "middle_name": "mne_anonymize",
+  "sex": 0,
+  "weight": 0.0
+ },
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "mne.io.read_info"
+}

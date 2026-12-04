@@ -11,7 +11,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { isOpenNeuroTag } from "../../shared/openneuro-tag";
-import { autoImportTick } from "../src/services/auto-import";
+import { PER_DATASET_CONCURRENCY_GROUP, autoImportTick } from "../src/services/auto-import";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 
@@ -25,6 +25,15 @@ beforeAll(() => {
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
+      // The queue's depth (ADR 0158): 39 queued leaves room for one dispatch, so the tick sends
+      // exactly one of the hundreds of datasets a fresh database has never imported.
+      // The org copy of the workflow carries the per-dataset group, so the budget is the headroom.
+      if (url.pathname === "/nemarDatasets/.github/main/.github/workflows/onboard-openneuro.yml") {
+        return new Response(`concurrency:\n  group: ${PER_DATASET_CONCURRENCY_GROUP}\n`);
+      }
+      if (req.method === "GET" && url.pathname.endsWith("/actions/runs")) {
+        return Response.json({ total_count: 39, workflow_runs: [] });
+      }
       if (req.method === "POST" && url.pathname.endsWith("/dispatches")) {
         dispatches.push({
           path: url.pathname,
@@ -67,6 +76,8 @@ describe("autoImportTick dispatches at the discovered tag", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0158) goes to the stand-in, never to raw.githubusercontent.com.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings;
 
     await autoImportTick(env);
@@ -85,6 +96,22 @@ describe("autoImportTick dispatches at the discovered tag", () => {
       )
       .get() as { details: string };
     expect(JSON.parse(audit.details).tag).toBe(payload.openneuro_tag);
+
+    // The scan recorded the snapshot times (epic #2713): every in-scope dataset, the dispatched
+    // one at the tag it was dispatched at, with OpenNeuro's `created` and the scan's instant.
+    const times = db
+      .query("SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times")
+      .all() as {
+      source_id: string;
+      tag: string;
+      created_at: string | null;
+      first_seen_at: string;
+    }[];
+    expect(times.length).toBeGreaterThan(100);
+    const picked = times.find((t) => t.source_id === id);
+    expect(picked?.tag).toBe(payload.openneuro_tag);
+    expect(picked?.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(Date.now() - Date.parse(picked?.first_seen_at ?? "")).toBeLessThan(180_000);
 
     // The same tag OpenNeuro names now, read independently of the scan. A snapshot published
     // between the two reads would differ; that is a minutes-wide race, retried by the tier.

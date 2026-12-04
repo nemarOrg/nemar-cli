@@ -31,6 +31,8 @@
  * links the recording to a person.
  */
 
+import { REDACTION_MARKERS } from "./readers/person-fields";
+
 export type Severity = "identifier" | "review";
 
 export type FindingKind =
@@ -76,7 +78,22 @@ export type FindingKind =
   | "eeglab-setname-name"
   | "mat-freetext"
   | "mat-freetext-name"
-  | "mat-identifier-field";
+  | "mat-identifier-field"
+  | "fif-subject-name"
+  | "fif-subject-id"
+  | "fif-birthday"
+  | "fif-meas-date"
+  | "fif-freetext"
+  | "nifti-freetext"
+  | "nifti-dicom-patient-name"
+  | "nifti-dicom-patient-contact"
+  | "nifti-dicom-birthdate"
+  | "nifti-dicom-patient-id"
+  | "nifti-dicom-date"
+  | "mef3-subject-name"
+  | "mef3-subject-id"
+  | "mef3-freetext"
+  | "mef3-start-date";
 
 /**
  * Finding kinds that name a person or a clinical record: what must not stay public. A finding
@@ -101,6 +118,13 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "eeglab-subject-name",
   "mat-freetext-name",
   "mat-identifier-field",
+  "fif-subject-name",
+  "fif-subject-id",
+  "fif-birthday",
+  "nifti-dicom-patient-name",
+  "nifti-dicom-patient-contact",
+  "nifti-dicom-birthdate",
+  "mef3-subject-name",
 ]);
 
 /**
@@ -115,6 +139,9 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "snirf-measurement-date",
   "brainvision-segment-date",
   "nirx-header-date",
+  "fif-meas-date",
+  "nifti-dicom-date",
+  "mef3-start-date",
 ]);
 
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */
@@ -139,17 +166,17 @@ export interface Finding {
 /** Size of the fixed EDF/BDF header, which holds the identification fields this module reads. */
 export const EDF_HEADER_BYTES = 256;
 
-/** Tokens that mean "nothing was entered". Compared case-insensitively. */
+/**
+ * Tokens that mean "nothing was entered", or that a value was taken out (the shared
+ * {@link REDACTION_MARKERS}). Compared case-insensitively.
+ */
 const PLACEHOLDER_WORDS = new Set([
+  ...REDACTION_MARKERS,
   "x",
   "x_x",
   "xx",
-  "unknown",
-  "anonymous",
   "anon",
-  "n/a",
   "na",
-  "none",
   "null",
   "default",
   "noname",
@@ -211,8 +238,6 @@ const NEUTRAL_WORDS = new Set([
   "cm",
   "year",
   "years",
-  "anonymized",
-  "anonymised",
   "deidentified",
   "de",
   "identified",
@@ -319,8 +344,6 @@ const SLOT_PLACEHOLDERS = new Set([
   "hc",
   "pd",
   "mci",
-  "anonymized",
-  "anonymised",
   "deidentified",
 ]);
 
@@ -1140,6 +1163,21 @@ const IMAGE_OR_DOCUMENT = /\.(jpe?g|png|gif|bmp|tiff?|webp|pdf|docx?|xlsx?|pptx?
 const BIDS_PHOTO = /_photo\.(jpe?g|png|tiff?)$/i;
 const TOOLING_DEBRIS =
   /(^|\/)(\.idea|\.vscode|__pycache__|\.ipynb_checkpoints|\.DS_Store|Thumbs\.db)(\/|$)|\.pyc$/;
+
+/**
+ * A BIDS photograph by its name (`*_photo.<image>`: electrode or head photographs, which can show a
+ * face). The path scan accepts the common ones as BIDS files ({@link BIDS_PHOTO}) and never flags
+ * them; this is the wider rule a mirror's automatic acknowledgment and the batch acknowledgment
+ * hold a request for (ADR 0157, lead ruling 2026-11-25).
+ */
+export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
+
+/** How many of `paths` are BIDS photographs ({@link BIDS_PHOTO_FILE}). */
+export function bidsPhotoCount(paths: Iterable<string>): number {
+  let n = 0;
+  for (const p of paths) if (BIDS_PHOTO_FILE.test(p)) n++;
+  return n;
+}
 
 /**
  * Screen a list of dataset-relative paths. Images and documents outside the BIDS photo
