@@ -88,7 +88,11 @@ const github: Server = Bun.serve({
     }
     const commit = /^\/repos\/nemarDatasets\/([^/]+)\/commits\/([^/]+)$/.exec(p);
     if (commit) {
-      return new Response(refCommits.get(decodeURIComponent(commit[2] as string)) ?? HEAD);
+      const answer = refCommits.get(decodeURIComponent(commit[2] as string)) ?? HEAD;
+      // A status instead of a commit: GitHub's answer for a tag that is not there, or a failure.
+      if (/^\d{3}$/.test(answer))
+        return Response.json({ message: "x" }, { status: Number(answer) });
+      return new Response(answer);
     }
     const tree = /^\/repos\/nemarDatasets\/([^/]+)\/git\/trees\/([0-9a-f]{40})$/.exec(p);
     if (tree) {
@@ -220,6 +224,8 @@ function report(
     /** BIDS photographs over tree and history; `null` for a screen that did not count them. */
     photos?: number | null;
     edf?: number;
+    /** A partial read: its reasons, and the reader tallies that show it. */
+    partial?: { reasons: string[]; byFormat: Record<string, unknown> };
   } = {},
 ): ScreenReport {
   const edf = o.edf ?? 0;
@@ -233,12 +239,14 @@ function report(
       scanned_at: "2026-12-03T12:00:00.000Z",
       manifest_source: "clone",
       status,
-      incomplete: false,
-      incomplete_reasons: [],
+      incomplete: o.partial !== undefined,
+      incomplete_reasons: o.partial?.reasons ?? [],
       files: { total: 20, edf_bdf: edf, header_read: edf, header_read_failed: 0 },
       ...(o.kinds ? { findings_by_kind: o.kinds } : {}),
       unscreened_formats: o.formats ?? { ".set": 2 },
-      read_by_format: edf > 0 ? { edf: { files: edf, read: edf, partial: 0, failed: 0 } } : {},
+      read_by_format:
+        o.partial?.byFormat ??
+        (edf > 0 ? { edf: { files: edf, read: edf, partial: 0, failed: 0 } } : {}),
       companion_missing: 0,
       readers: {},
       ...(o.photos === null ? {} : { bids_photo_files: o.photos ?? 0 }),
@@ -527,6 +535,23 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id).identifier_screen_ack_at).toBeNull();
   });
 
+  test("a version tag GitHub says is not there is final; a tag read that failed is asked again", async () => {
+    refCommits.set("v1.0.0", "404");
+    const id = seed({ description: DESCRIPTION_NO_SOURCE, versionTag: "2.0.2" });
+    await releaseHeldImport(env(), MIRROR, "screen-callback");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail:
+        "no snapshot tag: SourceDatasets names none, and version tag v1.0.0 does not exist",
+    });
+    refCommits.set("v1.0.0", "422");
+    await releaseHeldImport(env(), MIRROR, "screen-callback");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail: "retry: version tag v1.0.0 unread",
+    });
+  });
+
   test("an upstream whose license is not the snapshot's own is license-unknown, and never retried", async () => {
     // The dataset names a Dataverse record (CC0, compatible, read from its own record) before its
     // own snapshot: the rule would name that record, so the server does not acknowledge.
@@ -579,6 +604,36 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id).identifier_screen_ack_at).toBeNull();
   });
 
+  test("a FIF read left partial by a person field is never acknowledged; a FIF date is", async () => {
+    const fifPartial = (reason: string) =>
+      report(MIRROR, "unchecked", {
+        kinds: { "fif-meas-date": 1 },
+        formats: {},
+        partial: {
+          reasons: [reason],
+          byFormat: { fif: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      });
+    // A name tag that is not a string, or one cut at the string bound: the reader says
+    // `person-field-unread`, which no credit covers (lead ruling 2026-12-03).
+    const id = seed({ screen: fifPartial("person-field-unread") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete",
+    });
+    // The same file cut by a byte bound elsewhere, its measurement date credited: acknowledged.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const credited = seed({ screen: fifPartial("limit") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain(
+      "acknowledged: fif-meas-date, partial read:limit",
+    );
+  });
+
   test("a direct identifier is never acknowledged: direct-identifier", async () => {
     const id = seed({
       screen: report(MIRROR, "direct-identifiers", { kinds: { "edf-patient-name": 1 } }),
@@ -612,8 +667,33 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     const id = seed();
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
     expect(screens()).toHaveLength(1);
-    expect(row(id).held_cause).toBe("screen-missing");
+    // Waiting for a verdict, not a refusal: a retry the tick takes again.
+    expect(row(id)).toMatchObject({
+      held_cause: "screen-missing",
+      held_detail: "retry: rescreened",
+    });
     expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
+  test("the tick takes up a re-screen's needs-acknowledgment result the callback never released", async () => {
+    heads.set(MIRROR, MOVED);
+    const id = seed();
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    // The re-screen reports at the new head and the result is stored, and the release is never
+    // called (a callback that died after the store). The tick tried this request just now, so only
+    // a stamp older than the screen can bring it back.
+    heads.set(MIRROR, HEAD);
+    const r = report(MIRROR, "not-screened");
+    db.run(
+      `UPDATE publication_requests
+          SET identifier_screen_status = 'not-screened', identifier_screen_report = ?,
+              identifier_screen_at = datetime('now', '+1 second'),
+              auto_release_tried_at = datetime('now')
+        WHERE id = ?`,
+      [JSON.stringify(r), id],
+    );
+    expect((await sweepHeldImports(env())).released).toBe(1);
+    expect(row(id).identifier_screen_ack_automated).toBe(1);
   });
 
   test("an import the importer held is scrub-needed in the queue", async () => {

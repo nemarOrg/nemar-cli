@@ -484,8 +484,15 @@ function imageCount(paths: readonly string[]): number {
   return scanPaths([...paths]).filter((f) => f.kind === "image-or-document-file").length;
 }
 
-/** The commit a git ref names in a dataset repository (an annotated tag resolved), or null. */
-async function commitOfRef(datasetId: string, ref: string, token: string): Promise<string | null> {
+/**
+ * The commit a git ref names in a dataset repository (an annotated tag resolved). `missing` is
+ * GitHub's 404, an answer (the tag is not there); any other failure is `failed`, asked again.
+ */
+async function commitOfRef(
+  datasetId: string,
+  ref: string,
+  token: string,
+): Promise<{ kind: "ok"; sha: string } | { kind: "missing" } | { kind: "failed" }> {
   const res = await githubFetchWithRetry(
     `${GITHUB_API()}/repos/${ORG_NAME}/${datasetId}/commits/${encodeURIComponent(ref)}`,
     {
@@ -498,10 +505,10 @@ async function commitOfRef(datasetId: string, ref: string, token: string): Promi
   );
   if (!res.ok) {
     await res.body?.cancel();
-    return null;
+    return res.status === 404 ? { kind: "missing" } : { kind: "failed" };
   }
   const sha = (await res.text()).trim();
-  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  return /^[0-9a-f]{40}$/.test(sha) ? { kind: "ok", sha } : { kind: "failed" };
 }
 
 /** The mirror's own snapshot DOI, or why there is none. */
@@ -548,15 +555,22 @@ async function mirrorUpstreamDoi(
     };
   }
   const tag = toVersionTag(version.version);
-  let commit: string | null;
+  let commit: Awaited<ReturnType<typeof commitOfRef>>;
   try {
     commit = await commitOfRef(datasetId, tag, token);
   } catch {
-    commit = null;
+    commit = { kind: "failed" };
   }
-  if (commit === null)
+  if (commit.kind === "failed") {
     return { kind: "retry", detail: `${RETRY_DETAIL_PREFIX} version tag ${tag} unread` };
-  if (commit !== head) {
+  }
+  if (commit.kind === "missing") {
+    return {
+      kind: "none",
+      detail: `no snapshot tag: SourceDatasets names none, and version tag ${tag} does not exist`,
+    };
+  }
+  if (commit.sha !== head) {
     return {
       kind: "none",
       detail: `no snapshot tag: SourceDatasets names none, and version ${tag} is not the screened commit`,

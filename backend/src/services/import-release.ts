@@ -458,7 +458,9 @@ async function stampOutcomeCause(
     const row = await env.DB.prepare(`SELECT id ${ACTIVE_REQUEST_TAIL_SQL}`)
       .bind(datasetId)
       .first<{ id: number }>();
-    if (row) await stampHeldCause(env.DB, row.id, cause, outcome);
+    // A re-screen is waiting for a verdict, not a refusal: the tick takes the request again.
+    const detail = outcome === "rescreened" ? `${RETRY_DETAIL_PREFIX} rescreened` : outcome;
+    if (row) await stampHeldCause(env.DB, row.id, cause, detail);
   } catch (err) {
     console.error(`[import-release] held cause of ${datasetId}: ${errorMessage(err)}`);
   }
@@ -868,13 +870,15 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
                AND j.attempt_started_at IS NOT NULL AND h.requested_at >= j.attempt_started_at)
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
-               -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, or
-               -- could not decide because a read failed (a detail that starts 'retry:'), at most
-               -- every six hours. A refusal on what was read is final until the screen changes,
-               -- which clears the cause.
+               -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, whose
+               -- cause was stamped before the screen it now holds (as heldCauseOf reads it), or
+               -- that could not be decided because a read failed (a detail that starts 'retry:'),
+               -- at most every six hours. A refusal on what was read is final until the screen
+               -- changes, which clears or outdates the cause.
                OR (pr.identifier_screen_status IN (${ACKNOWLEDGE_STATES_SQL})
                    AND pr.identifier_screen_ack_at IS NULL
                    AND (pr.held_cause IS NULL
+                        OR pr.held_at < pr.identifier_screen_at
                         OR (substr(pr.held_detail, 1, ${RETRY_DETAIL_PREFIX.length}) = '${RETRY_DETAIL_PREFIX}'
                             AND (pr.auto_release_tried_at IS NULL
                                  OR pr.auto_release_tried_at < datetime('now', '-${AUTO_ACK_RETRY_HOURS} hours')))))
