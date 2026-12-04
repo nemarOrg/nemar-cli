@@ -137,3 +137,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:26-08:00 | B2 draft #2843 (f9e6b492) pushed by its worker; both Claude workers done, none running |
 | 2026-12-04T00:26-08:00 | HANDOFF to the Codex manager (owner decision via lead): read handoff-g2b.md beside this board; lease released with tick --state paused; Agents today 2/50 |
 | 2026-12-04T00:30-08:00 | Resumed Claude handoff on Codex. Verified B2 and B5 worktrees and PR heads. B2 thread rollout confirms gpt-6.2-sol xhigh and the correct worktree. Evidence: g2-reliability-floor/B2/continuation-1. |
+| 2026-12-04T00:30-08:00 | B5 round 1 received from lead and observed on #2842 (comment 7406006229). Three accepted changes recorded; B5 runs after B2 to keep the shared registry and timings consistent and verify all gates. |
