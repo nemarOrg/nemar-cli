@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g8-zarr-truth |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T16:00-08:00 |
-| Next tick | 2026-12-03T16:30-08:00 |
+| Last tick | 2026-12-03T16:07-08:00 |
+| Next tick | 2026-12-03T16:37-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:58-08:00 |
 
@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 4 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
-| Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -62,8 +62,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 8h | awaiting report; ADR 0154 forwarded |
 | C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 6h | awaiting report |
-| C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | outline | C1 | - | - | - | 8h | card after C1 merges |
-| C4 | #1666 carried failures survive a retry | - | worker | - | - | outline | C3 | - | - | - | 6h | card after C3 merges |
+| C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | todo | C1 | - | - | - | 8h | card written; advisor check (rule 19, data integrity) running; dispatch after C1 merges |
+| C4 | #1666 carried failures survive a retry | - | worker | - | - | todo | C3 | - | - | - | 6h | card ready; dispatch after C3 merges |
 | Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | todo | - | - | - | - | 8h | card ready; backend webhook + read-only drift tool, no hallu-zarr.sh |
 | B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | todo | - | - | - | - | 4h | dispatch when a slot frees |
 | B2 | #1805 failure codes per dataset in API | - | worker | token | - | outline | C4 | - | - | - | 6h | openapi token from lead |
@@ -91,3 +91,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|
 | a1-impl | implementer | claude-worker | Opus high | A1 | 2026-12-03T16:06 | running |
 | c1-impl | implementer | claude-worker | Opus medium | C1 | 2026-12-03T16:06 | running |
+| c3-advisor | advisor | claude-opus | Opus high | C3 | 2026-12-03T16:07 | running |
+| a1-advisor | advisor | claude-opus | Opus high | A1 | 2026-12-03T15:58 | done |

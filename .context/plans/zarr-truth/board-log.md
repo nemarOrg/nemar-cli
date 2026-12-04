@@ -25,3 +25,5 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|
 | 2026-12-03T16:02-08:00 | 16:06 epic #2754 and branch created; advisor ruled on #1379; A1 (Opus high) and C1 (Opus medium) dispatched |
 | 2026-12-03T16:03-08:00 | 16:12 lead: ADR 0154 to A1 (forwarded); R1, R2, R3 D1 part, R3 host, R4, R5 go to the owner via the program board; B3 waits on R1 |
+| 2026-12-03T16:07-08:00 | 16:35 cards B1, Q1, C3 written; advisor check of C3 started (rule 19) |
+| 2026-12-03T16:07-08:00 | 16:07 correction: the previous line's time is 16:07, not 16:35 |
