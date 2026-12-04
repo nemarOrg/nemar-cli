@@ -41,10 +41,10 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
  * because of the Worker's per-invocation subrequest budget: each request that passes the database
  * checks costs about eight GitHub calls (the main ref, the screened tree, the description, up to four
  * README names, the enrichment) plus the registry records its lineage names (up to ten, cached per
- * DOI), and an applied mirror about five more for its release (ADR 0157: `main`, a comparison, a
- * token, the dispatch). The budget was taken to be a tenth of the real 10,000 subrequests
- * (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), so twenty (about 500) is
- * conservative.
+ * DOI), and an applied mirror about five more for its release (ADR 0156 and 0157: `main`, a
+ * comparison, a token, the dispatch). The budget was taken to be a tenth of the real 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), so twenty
+ * (about 500) is conservative.
  */
 export const ACK_BATCH_MAX = 20;
 

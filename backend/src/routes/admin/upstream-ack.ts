@@ -19,9 +19,11 @@
  * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: right after recording
  * it, the route asks the server's release (ADR 0156, `services/import-release.ts`), which
  * dispatches the approval attributed to the acknowledging administrator; a mirror the release
- * holds then is tried again by its 30-minute tick.
+ * holds then is tried again by the release sweep, every 30 minutes on its own cron.
  *
- * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget (1,000).
+ * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget
+ * (`SUBREQUESTS_PER_INVOCATION` in `lib/invocation-budget.ts`, of which the route takes a tenth: see
+ * the comment on `ACK_BATCH_MAX`).
  * Network reads per eligible-looking request: the repository's `main` ref, the screened commit's
  * recursive tree, up to six repository files and the registry records (up to ten sources, cached
  * per DOI), and for recording dates up to two access reads: about twenty. An apply then asks the
