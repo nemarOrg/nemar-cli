@@ -64,6 +64,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | OpenNeuro Release A: merge the nemarDatasets/.github PR with P3's per-dataset concurrency group BEFORE the Worker deploys; then watch the first 24 h (dispatch counts, held causes, time to publish). Auto-publish of held mirrors mints DOIs (owner decision) | on-streamline | owner merge + watch | at Release A deploy |
 | OpenNeuro Release B: nm099999 FIF-scrub canary, then corrections of on004078, on007523, on007353 in every version, then the combined OpenNeuro message | on-streamline | owner steps | after Release B |
 | G8 release (0.10.75), signed host deploys (#1379, PR #2768, ADR 0154): (1) BEFORE the release reaches main: create an ed25519-sk signing key; on the host check git >= 2.34 and OpenSSH >= 8.2, place ~/.config/nemar/zarr-deploy-allowed-signers (absolute path, outside the clone), confirm the crontab sets no ZARR_DRIVER_REF; (2) right after auto-tag creates vX.Y.Z: sign and push deploy/vX.Y.Z; (3) on the host, `hallu-zarr.sh --verify-deploy` shows that tag (the first run after the release resets to main once unverified, the next verifies); until (1) and (2) every run exits 77 without touching the queue; (4) staging: sign deploy-dev/vN.0.0 tags; #1379 closes after one run on the node | g8-zarr-truth | owner steps | before the G8 release reaches main |
+| G8 release (0.10.75), failed-row requeue (ADR 0160, PR #2791): after release the first reconcile treats every legacy failed row as stale; at most 25 re-arm unattended, above that all are held with FAILED REQUEUE PENDING ACK; preview with `hallu-zarr.sh --preview-engine-bump`, release with `touch /mnt/local/zarr-state/.zarr-engine-bump-ack` on the host | g8-zarr-truth | owner step | after the G8 release |
 | nemar-infisical PR #5 merge and H1 checklist | infisical | owner merge | open |
 
 ## Closed-on-dev ledger
@@ -88,7 +89,7 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 
 ## Unplaced issues (no milestone until their group's slot exists)
 
-#627, #998 (G10); #1068, #1483 (G8 wave 2, shared owner question: keep prior good stores during a --clean rebuild); #1656, #1679 (G6). #520 moved to 0.10.73 (G3a).
+#627, #998 (G10); #2796, #1068, #1483 (G8 wave 2; #2796 needs a design before any reconversion, shared owner question: keep prior good stores during a --clean rebuild); #1656, #1679 (G6). #520 moved to 0.10.73 (G3a).
 
 ## Patch notes for later groups
 
