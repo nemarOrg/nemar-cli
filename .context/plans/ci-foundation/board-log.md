@@ -146,3 +146,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:02-08:00 | Trial dev merge at 175750bd found B3 rename versus #2758/#2722 test additions. Asked the lead for exact seam scope; phase work continues. |
 | 2026-12-04T08:04-08:00 | Manager verified #2847 timing manifest receipts and exact scoped delta, and #2846’s cache repro and group boundary. Both final branches have fresh Tests running. |
 | 2026-12-04T08:06-08:00 | B2b #2848 fixes verified at ea9b2c3e including helper-only registration, scoped comments, local guard and its revert. Round 2 requested. |
+| 2026-12-04T08:10-08:00 | Lead r2 for #2848 converged on behavior. A verified Codex Sol medium worker addresses the sole header comment nit; no third review. |
+| 2026-12-04T08:13-08:00 | B3 #2847 merged into #2813 at 4ba8f4aa. Lead delta and timing fixes verified; Tests 47371507650 completed/success at a7c98976, publish passed. |
+| 2026-12-04T08:14-08:00 | Removed clean merged g1b-b3 worktree; retained its local pre-squash branch and scratch evidence. |
+| 2026-12-04T08:14-08:00 | Verified #2848 final comment diff, actual 45 s child timeout and exact PR head ba03ac55. Fresh Tests 47373530758 running. |
