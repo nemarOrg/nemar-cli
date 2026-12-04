@@ -22,6 +22,7 @@ import { guardD1Handlers, guardD1Requests } from "./lib/d1-guard";
 import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
 import { maintenanceMode } from "./middleware/maintenance";
+import { noStoreServerErrors } from "./middleware/no-store-errors";
 import { rateLimiter } from "./middleware/rateLimit";
 import {
   exceptionReason,
@@ -399,6 +400,7 @@ app.use("*", recordServerErrors);
 // D1 condition are retried within a bound, and a request that still fails answers 503 with Retry-After
 // ("A transient backend condition answers 503 with Retry-After"; lib/d1-guard.ts).
 app.use("*", guardD1Requests);
+app.use("*", noStoreServerErrors);
 
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
