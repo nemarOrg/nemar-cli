@@ -51,6 +51,7 @@ describe("the workerd MD5 shim", () => {
   test("after restore, MD5 is refused again", async () => {
     const restore = installWorkerdMd5();
     restore();
+    expect(Object.hasOwn(crypto.subtle, "digest")).toBe(false);
     await expectMd5Refused();
   });
 

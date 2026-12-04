@@ -15,6 +15,9 @@ import { createHash } from "node:crypto";
  */
 export function installWorkerdMd5(): () => void {
   const subtle = crypto.subtle as { digest: SubtleCrypto["digest"] };
+  // The shim is an own property that shadows the prototype's method, so restoring removes it, or
+  // puts back the own property that was there before, rather than leaving a bound copy behind.
+  const own = Object.getOwnPropertyDescriptor(subtle, "digest");
   const real = subtle.digest.bind(crypto.subtle);
   subtle.digest = (async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
     const name = typeof algorithm === "string" ? algorithm : algorithm.name;
@@ -27,7 +30,11 @@ export function installWorkerdMd5(): () => void {
     return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
   }) as SubtleCrypto["digest"];
   return () => {
-    subtle.digest = real;
+    if (own) {
+      Object.defineProperty(subtle, "digest", own);
+    } else {
+      Reflect.deleteProperty(subtle, "digest");
+    }
   };
 }
 
