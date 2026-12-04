@@ -15,6 +15,12 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:57-08:00 | Dev D1 read: only test-user (id 3) holds test-user-gh; no row holds nemarAdmin, so the #1057 seed points test-user at nemarAdmin, seeding path only | lead |  |
 | 2026-12-03T15:57-08:00 | One epic per milestone: #2755 G1a first; G1b and G1c epics open after G1a's guards are on dev | manager | brief: G1a merges to dev before any other new epic reaches the dev gate |
 | 2026-12-03T15:57-08:00 | Unit-tier guards run in CI around the unit-pure shard command (loopback-only network namespace, then a read-only sentinel home config), A3 after A2 since both edit that step | manager | plan G1: loopback and home guards for the unit tier; one writer of the step |
+| 2026-12-03T16:09-08:00 | A1: refusals 1-2 (edit, rename, delete of base migrations) only for applied bases dev and main; --base-unapplied for epic bases; numbering always checked | manager | epic branches legitimately renumber and fix their own unapplied migrations (c95d2274, 287aca6e) |
+| 2026-12-03T16:15-08:00 | 1057 advisor: SOUND WITH CHANGES; test-user -> nemarAdmin, five fixtures -> trailing-hyphen logins, test-web -> NULL, exact-pair repair UPDATEs, delete setup-test-users.ts, guard runs the real seed on freshDb, api.test reads the handle from /users/me | manager | advisor recommendations R1-R5; owner Q-A and Q-B taken at their recommended options within the plan; Q-C (production rows) waits on the lead's read |
+| 2026-12-03T16:15-08:00 | 1057 stays inside the G1a epic (not a direct-to-dev PR); the lead runs the dev seed only after the epic merges | manager | brief: phase PRs into the epic; advisor's order holds as long as the seed follows the merge |
+| 2026-12-03T16:17-08:00 | A4 stop on REVIEW_EXEMPT_SQL: proceed; seed comment and guard pin test-user to member/test and assert every fixture row exists | manager | advisor had cleared the path; pinning the role closes the promotion risk |
+| 2026-12-03T16:21-08:00 | A2 deviations accepted: host sysctl fb_tunnels_only_for_init_net during the run (ephemeral runner), UV_OFFLINE=1 in the shard step | manager | keeps the only-lo proof strict; tests must not fetch |
+| 2026-12-03T16:44-08:00 | 2763: a half whose log shows an egress attempt (EAI_AGAIN, ENOTFOUND, ENETUNREACH, unreachable) to a non-reserved host fails the shard; the three files found today are fixed in the PR | manager | the namespace blocks egress but code that catches the error still passed; 2724 asks that such a test fail |
 
 ## Log
 
@@ -22,3 +28,9 @@ The manager reads the newest rows through `status`, never the whole file.
 |---|---|
 | 2026-12-03T16:00-08:00 | dispatched ps-a, ps-b (W0), impl-a1 (A1), and the 2709 review panel |
 | 2026-12-03T16:07-08:00 | W0 done: 18 issues closed with evidence, 7 moved out of 0.10.70 with re-measure comments, 7 prod reads sent to lead; 2709 r1 posted (changes requested) |
+| 2026-12-03T16:08-08:00 | corrected Started times to the clock (earlier rows were estimated) |
+| 2026-12-03T16:17-08:00 | A4 resumed after stop-condition ruling |
+| 2026-12-03T16:35-08:00 | 2763 CI: loopback-only proof line present; unit-pure shards 2-6 green under the namespace |
+| 2026-12-03T16:46-08:00 | merged 2762 (2424 fixture id counter) into epic as e7fe723b |
+| 2026-12-03T16:50-08:00 | German locale apt flake hit 2765 (shard 6) and 2760 (shard 3); filed 2771, card A10 |
+| 2026-12-03T17:02-08:00 | merged 2765 (1057 seed logins) into epic as 2567f0c9 |
