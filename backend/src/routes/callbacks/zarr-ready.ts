@@ -8,7 +8,11 @@
  */
 
 import { z } from "zod";
-import { ZARR_FAILURE_CODES_MAX } from "../../../../shared/contract/dataset.js";
+import {
+  ZARR_FAILURE_CODES_MAX,
+  ZARR_LAST_ERROR_PATTERN,
+  ZARR_LAST_ERROR_UNCLASSIFIED,
+} from "../../../../shared/contract/dataset.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -175,6 +179,8 @@ export function summarizeFailureCodes(dataFailures: unknown[]): {
  * it), which is what `detail_ref` names.
  */
 export function zarrFailureColumns(body: {
+  status?: string;
+  error?: string;
   errors?: number;
   failure_count?: number;
   deterministic?: boolean;
@@ -230,8 +236,24 @@ export function zarrFailureColumns(body: {
   // silent. An unpublished sibling is also something to say: a run with no
   // failures and no pending recordings that published index.json without its
   // manifest is not a clean run.
+  // Why a `failed` run failed, as a bounded code (ZARR_LAST_ERROR_PATTERN): the
+  // converter's refusals name one (`would_remove_every_store`), and anything
+  // else, such as `index refused: <exception text>`, is stored as the word
+  // `unclassified`, never as the text, which can carry a path and has no bound.
+  // The text stays in the converter's log. Only a `failed` body that gives a
+  // reason writes it, so a later `ready` run clears it with the rest.
+  const lastError =
+    body.status === "failed" && typeof body.error === "string"
+      ? ZARR_LAST_ERROR_PATTERN.test(body.error)
+        ? body.error
+        : ZARR_LAST_ERROR_UNCLASSIFIED
+      : null;
   const hasSummary =
-    dataFailures.length > 0 || (pending ?? 0) > 0 || eventsUploadFailed || manifestUploadFailed;
+    dataFailures.length > 0 ||
+    (pending ?? 0) > 0 ||
+    eventsUploadFailed ||
+    manifestUploadFailed ||
+    lastError !== null;
   // Written only when the list has a countable entry, so a run whose index
   // lists no failures writes neither key and a cleared condition stops showing.
   const failureCodes = summarizeFailureCodes(dataFailures);
@@ -259,6 +281,7 @@ export function zarrFailureColumns(body: {
           ...(eventsUploadFailed ? { events_upload_failed: true } : {}),
           ...(manifestUploadFailed ? { manifest_upload_failed: true } : {}),
           ...(failureCodes ?? {}),
+          ...(lastError === null ? {} : { last_error: lastError }),
         })
       : null,
     // Whether the dataset has failures to show: this run's, or the ones its

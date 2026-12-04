@@ -845,6 +845,81 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     ]);
   });
 
+  // A refused run publishes nothing, so its `failed` body restates the failures
+  // of the index still served (scripts/zarr/generate_zarr.py `served_failures`)
+  // and names the refusal as a code. The row has to say both: before, it read
+  // failed, 0 failures, no codes and no reason beside an index listing one.
+  const refusal = {
+    dataset_id: DATASET,
+    status: "failed",
+    store_count: 2,
+    errors: 0,
+    failed: [],
+    failure_count: 1,
+    data_failures: [
+      { path: "sub-09/eeg/gone_eeg.vhdr", code: "companion_missing", reason: "named file absent" },
+    ],
+    deterministic: false,
+    pending_count: 0,
+    discovered_count: 0,
+    error: "would_remove_every_store",
+  };
+
+  test("a refused run's body leaves the served index's failures and the refusal code", async () => {
+    expect((await post(refusal)).status).toBe(200);
+    const row = db
+      .query(
+        "SELECT zarr_status AS s, zarr_failure_count AS n, zarr_data_failures AS j FROM datasets WHERE dataset_id = ?",
+      )
+      .get(DATASET) as { s: string; n: number; j: string };
+    expect(row.s).toBe("failed");
+    expect(row.n).toBe(1);
+    const dataset = await detail();
+    expect(dataset.zarr_failure_count).toBe(1);
+    expect(dataset.zarr_data_failures).toEqual({
+      count: 1,
+      detail_ref: "zarr/index.json",
+      pending: 0,
+      discovered: 0,
+      codes: { companion_missing: 1 },
+      last_error: "would_remove_every_store",
+    });
+  });
+
+  test("a free-text error is stored as unclassified, never as the text", async () => {
+    await post({ ...refusal, error: "index refused: boom /some/path" });
+    const stored = db
+      .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+      .get(DATASET) as { s: string };
+    expect(stored.s).not.toContain("/some/path");
+    expect(stored.s).not.toContain("boom");
+    expect((await detail()).zarr_data_failures?.last_error).toBe("unclassified");
+  });
+
+  test("a ready body stores no last_error, and clears a failed run's", async () => {
+    await post(refusal);
+    expect((await detail()).zarr_data_failures?.last_error).toBe("would_remove_every_store");
+    await post({ ...refusal, status: "ready" });
+    const stored = db
+      .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+      .get(DATASET) as { s: string };
+    expect(stored.s).not.toContain("last_error");
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary?.codes).toEqual({ companion_missing: 1 });
+    expect(summary && "last_error" in summary).toBe(false);
+  });
+
+  test("a stored last_error that is not a code is not served", async () => {
+    db.query(
+      "UPDATE datasets SET zarr_status = 'failed', zarr_data_failures = ? WHERE dataset_id = ?",
+    ).run(
+      JSON.stringify({ count: 0, detail_ref: "zarr/index.json", last_error: "bad value!" }),
+      DATASET,
+    );
+    const summary = (await detail()).zarr_data_failures;
+    expect(summary).toEqual({ count: 0, detail_ref: "zarr/index.json" });
+  });
+
   test("codes_truncated appears only past ZARR_FAILURE_CODES_MAX distinct codes", async () => {
     const names = (n: number) =>
       Array.from({ length: n }, (_, i) => `code_${String(i).padStart(2, "0")}`);
@@ -915,10 +990,11 @@ describe("the declared contract shape of zarr_data_failures.codes (#1805)", () =
     .unwrap();
   const base = { count: 1, detail_ref: "zarr/index.json" };
 
-  test("codes and codes_truncated are declared, and nothing per file is", () => {
+  test("codes, codes_truncated and last_error are declared, and nothing per file is", () => {
     const keys = Object.keys(summarySchema.shape);
     expect(keys).toContain("codes");
     expect(keys).toContain("codes_truncated");
+    expect(keys).toContain("last_error");
     // ADR "Operational rows carry counts and pointers, not per-file lists".
     expect(keys).not.toContain("examples");
   });
