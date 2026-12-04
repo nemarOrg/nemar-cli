@@ -34,6 +34,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:16-08:00 | Routing amendment: implementers split about half Claude, half Codex from the next dispatch (Opus medium -> gpt-6.2-sol medium; Opus high/xhigh -> gpt-6.2-sol xhigh), fully Codex if Claude refuses for usage; reviews stay Claude Opus medium; advisors may go to Sol xhigh | owner | relayed by the lead 2026-12-04; full text in manager-brief-common.md |
 | 2026-12-04T00:29-08:00 | Lead cleared B2 five test edits with original intent retained, the heartbeat error-preservation fix, and one measured timings row each for B2 and B5. B4 has its narrow index.ts token. B5 round 1 underway with lead. | lead |  |
 | 2026-12-04T00:39-08:00 | Lead granted one extra append-only B2 timing row for heartbeat-entry.test.ts, measured 303.436 ms; routing and quick gates required before normal push and review. | lead |  |
+| 2026-12-04T00:59-08:00 | Lead approved only H04 find and replace refresh, unchanged test list and meaning, before B2 delta review. | lead |  |
 
 ## Log
 
@@ -146,3 +147,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:48-08:00 | Lead extended #2843 and marked it ready; read back state and continuation on the expected head. Requested Claude round 1. |
 | 2026-12-04T00:51-08:00 | Observed Claude round 1 on #2843 head 0f45dc9e (PR comment 7406449243). Five scoped fixes accepted. Dispatching with one push and delta review after gates. |
 | 2026-12-04T00:56-08:00 | B2 Tests on 0f45dc9e completed failure. Unit-pure shard 2/6 job 144930013140 isolated H04 anchor miss in the Neurobagel verification battery. B2 changed the exact source anchor; requested one narrowly scoped test-maintenance fix. |
+| 2026-12-04T01:00-08:00 | B2 review-fix worktree finished clean at ab5a602d. Headless queued message did not apply before its push. Started the lead-approved CI-anchor repair after verifying the earlier worker exited. Evidence: g2-reliability-floor/B2/ci-anchor-repair. |
