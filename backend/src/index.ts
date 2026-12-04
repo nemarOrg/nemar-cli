@@ -45,6 +45,7 @@ import { catalogIndexResponse, dataRoutes } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
+import { meshRoutes } from "./routes/mesh";
 import { neurobagelRoutes } from "./routes/neurobagel";
 import { newsRoutes } from "./routes/news";
 import { oauthRoutes } from "./routes/oauth";
@@ -119,6 +120,7 @@ import {
 } from "./services/import-weekly-summary-sweep";
 import { handleInboundEmail } from "./services/inbound-mail";
 import { manifestIntegritySweep } from "./services/manifest-sweep";
+import { MESH_SYNC_CRON, meshCronLogLine, runMeshSyncCron } from "./services/mesh/cron";
 import { runNeurobagelReconcileCron } from "./services/neurobagel-hooks";
 import {
   runNeurobagelVerificationSweepCron,
@@ -234,6 +236,7 @@ api.get("/", (c) => {
       webhooks: "/webhooks/*",
       schemas: "/schemas/*",
       openapi: "/openapi.json",
+      mesh: "/mesh/*",
     },
   });
 });
@@ -257,6 +260,7 @@ api.route("/news", newsRoutes);
 // Unsubscribe links in community mail (epic #2260 phase 2): public, no session, the signed token is the
 // whole authority. Mounted with the rest of `api`, so it is also at /nemar/mail.
 api.route("/mail", mailRoutes);
+api.route("/mesh", meshRoutes);
 
 // The Neurobagel artifact store, read side (epic #1586 phase 4, ADR 0084): the index
 // and artifacts the node's loader pulls, behind one shared bearer secret, each answer
@@ -975,6 +979,34 @@ const workerHandlers = recordHandlerFailures({
     await handleInboundEmail(message, env);
   },
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
+    // The MeSH mirror's sync has its own daily invocation (production's "20 5 * * *") so its
+    // download and parse do not share the daily or 30-minute tick's subrequest and CPU budget, on
+    // which other jobs depend. It returns here, before the daily section below, which every other
+    // cron string falls through to. PRODUCTION-ONLY, by AGENTS.md's default for a new cron job and
+    // for that rule's reason: its alert mails the admins, and the dev Worker shares production's
+    // `users` table; so it is not in staging's triggers or DEV_CRON_ALLOWLIST, and the run also
+    // refuses outside production on its own. Most days it takes one idle step: the steps gate
+    // themselves to a check every 30 days, a load or purge in progress, or a retry after a failure.
+    if (event.cron === MESH_SYNC_CRON) {
+      if (!isNonProductionEnv(env)) {
+        ctx.waitUntil(
+          runMeshSyncCron(env, { now: new Date(event.scheduledTime) })
+            .then((r) => {
+              if (!r) return;
+              const { line, error } = meshCronLogLine(r);
+              if (error) console.error(line);
+              else console.log(line);
+            })
+            .catch((err) =>
+              console.error(
+                "[mesh-sync] run failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+      }
+      return;
+    }
     // Two cron schedules share this handler; branch on which one fired so the
     // daily jobs don't run on the frequent auto-import tick (#775). The
     // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
