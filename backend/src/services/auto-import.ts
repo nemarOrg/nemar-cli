@@ -409,7 +409,8 @@ export type DispatchBudget =
   | { ok: false; skipped: string; backoff?: { signal: string; minutes: number } }
   | {
       ok: true;
-      /** 40 minus (queued runs plus in-flight jobs), and at most 1 until the org copy is live. */
+      /** 40 minus (queued runs plus in-flight jobs); under the old org copy, 1 only for an empty
+       *  queue with nothing importing and the shared slot claimed, else 0. */
       budget: number;
       queued: number;
       inFlight: number;
@@ -420,8 +421,9 @@ export type DispatchBudget =
 /**
  * The dispatch budget (ADR 0154): a running back-off -> none; the queue read: more than
  * {@link QUEUED_RUNS_LIMIT} queued runs or a GitHub rate signal records a back-off, any other
- * failed read sends nothing; then the headroom, 40 minus (queued runs plus import jobs in flight),
- * and at most one dispatch until the org copy of the workflow carries the per-dataset group.
+ * failed read sends nothing; then the headroom, 40 minus (queued runs plus import jobs in flight).
+ * Until the org copy of the workflow carries the per-dataset group, the budget is one dispatch
+ * only when nothing is queued or importing, through {@link claimSingleDispatchSlot}, else none.
  */
 export async function readDispatchBudget(
   env: Bindings,
@@ -473,9 +475,38 @@ export async function readDispatchBudget(
   if (!row) throw new Error("[auto-import] in-flight count: D1 returned no row");
   const inFlight = row.n;
   const orgGroupLive = await orgWorkflowHasPerDatasetGroup(env, token);
-  let budget = Math.max(0, QUEUED_RUNS_LIMIT - queued - inFlight);
-  if (!orgGroupLive) budget = Math.min(budget, 1);
+  // Under the old org copy every run shares one group, and GitHub cancels a pending run when a newer
+  // one queues: one dispatch, and only into an empty queue with nothing importing, through a slot the
+  // tick and the daily sweep share, so the two firing in the same minute cannot both send one.
+  const budget = orgGroupLive
+    ? Math.max(0, QUEUED_RUNS_LIMIT - queued - inFlight)
+    : queued + inFlight === 0
+      ? await claimSingleDispatchSlot(env.DB, now)
+      : 0;
   return { ok: true, budget, queued, inFlight, orgGroupLive, backoffState };
+}
+
+/** The audit action of the one dispatch slot the old org copy allows (ADR 0154). */
+export const SINGLE_DISPATCH_SLOT_ACTION = "auto_import_single_dispatch_slot";
+
+/** How long a claimed slot stands: under the 30-minute tick, so each tick may claim one. */
+export const SINGLE_DISPATCH_SLOT_MS = 25 * 60 * 1000;
+
+/**
+ * Claim the single dispatch slot with one conditional INSERT, which D1 runs atomically: it lands
+ * only when no slot was claimed in the last {@link SINGLE_DISPATCH_SLOT_MS}. 1 when it landed, else
+ * 0. Times are the caller's `now`, written and compared as SQLite text.
+ */
+export async function claimSingleDispatchSlot(db: D1Database, now: number): Promise<number> {
+  const res = await db
+    .prepare(
+      `INSERT INTO audit_log (timestamp, action, resource_id, details)
+       SELECT ?1, ?2, 'auto-import', '{}'
+        WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action = ?2 AND timestamp > ?3)`,
+    )
+    .bind(sqliteUtc(now), SINGLE_DISPATCH_SLOT_ACTION, sqliteUtc(now - SINGLE_DISPATCH_SLOT_MS))
+    .run();
+  return (res.meta.changes ?? 0) === 1 ? 1 : 0;
 }
 
 /**

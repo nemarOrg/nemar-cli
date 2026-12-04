@@ -31,7 +31,12 @@ import {
 } from "../src/services/auto-import";
 import { triggerOpenNeuroOnboard } from "../src/services/github";
 import { buildOpenNeuroOnboardPayload } from "../src/services/github/dispatch";
-import { LEASED_SOURCE_IDS_QUERY } from "../src/services/import-retry";
+import {
+  IMPORT_RETRY_CANDIDATES_QUERY,
+  LEASED_SOURCE_IDS_QUERY,
+  retryCandidateInput,
+  runDailyRetryTick,
+} from "../src/services/import-retry";
 import type { DiscoveredDataset } from "../src/services/openneuro-discovery";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -880,5 +885,44 @@ describe("the fast first retry leases what it sends", () => {
       db.query(LEASED_SOURCE_IDS_QUERY).all(sqliteAt(now)) as { resource_id: string }[]
     ).map((x) => x.resource_id);
     expect(leasedIds).toEqual(["ds000008"]);
+  });
+});
+
+describe("under the old org copy, one dispatch into an empty queue, shared with the daily sweep", () => {
+  test("one preparing import and the old org copy: nothing is sent", async () => {
+    resetStandIn(FIVE);
+    standIn.orgWorkflow = "old";
+    const db = freshDb();
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status)
+       VALUES ('on100000', 'openneuro', 'ds100000', 'prepare', 'preparing')`,
+    );
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+    expect(r.dispatched).toEqual([]);
+    expect(standIn.dispatchAttempts).toBe(0);
+  });
+
+  test("the tick and the daily sweep firing in the same minute send one between them", async () => {
+    resetStandIn(FIVE);
+    standIn.orgWorkflow = "old";
+    const db = freshDb();
+    const now = Date.now();
+    const old = sqliteAt(now - 8 * 60 * MIN);
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                updated_at, completed_at)
+       VALUES ('on000077', 'openneuro', 'ds000077', 'copy', 'failed',
+               'copy failed with no CLI failure line captured (see run log)', ?, ?)`,
+      [old, old],
+    );
+    const inputs = (db.query(IMPORT_RETRY_CANDIDATES_QUERY).all(sqliteAt(now), 25) as never[]).map(
+      (row) => retryCandidateInput(row, { complete: false }, now),
+    );
+    const [tick, daily] = await Promise.all([
+      autoImportTick(tickEnv(db), { openNeuroFetch, now }),
+      runDailyRetryTick(tickEnv(db), inputs, now),
+    ]);
+    expect(tick.dispatched.length + tick.retried + daily.dispatched).toBe(1);
+    expect(standIn.sent).toHaveLength(1);
   });
 });

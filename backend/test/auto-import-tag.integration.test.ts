@@ -11,7 +11,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { isOpenNeuroTag } from "../../shared/openneuro-tag";
-import { autoImportTick } from "../src/services/auto-import";
+import { PER_DATASET_CONCURRENCY_GROUP, autoImportTick } from "../src/services/auto-import";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 
@@ -27,6 +27,10 @@ beforeAll(() => {
       const url = new URL(req.url);
       // The queue's depth (ADR 0154): 39 queued leaves room for one dispatch, so the tick sends
       // exactly one of the hundreds of datasets a fresh database has never imported.
+      // The org copy of the workflow carries the per-dataset group, so the budget is the headroom.
+      if (url.pathname === "/nemarDatasets/.github/main/.github/workflows/onboard-openneuro.yml") {
+        return new Response(`concurrency:\n  group: ${PER_DATASET_CONCURRENCY_GROUP}\n`);
+      }
       if (req.method === "GET" && url.pathname.endsWith("/actions/runs")) {
         return Response.json({ total_count: 39, workflow_runs: [] });
       }
