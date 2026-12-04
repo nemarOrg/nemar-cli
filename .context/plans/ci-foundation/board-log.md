@@ -42,6 +42,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:53-08:00 | S1 deviations accepted: deny step after Setup Bun (its Bun proof needs bun; Setup Bun handles no key); TOLERATED_GAPS 154-161 for ADR 0162 (lead to confirm the numbers are held); two message lines in dataset.ts; tests use API_URL_OVERRIDE_ENV. Nightly canary only possible after epic-to-dev (nightly checks out dev) | manager |  |
 | 2026-12-03T21:53-08:00 | Lead: ADR 0154-0161 are held on other branches (G8 0154/0160, MeSH 0155, OpenNeuro 0156-0159, G2b 0161); TOLERATED_GAPS with delete-on-arrival comments is right (0153 is on dev and not in the set); nightly and passwordless first exercise the deny after epic-to-dev and after the release; Docker image on the owner's cleanup list | lead |  |
 | 2026-12-03T23:25-08:00 | Lead: #2837 (live OpenNeuro count in auto-import-tag integration test) joins B3 and the quarantine list; the tracked row lands in B3's PR | lead |  |
+| 2026-12-04T00:08-08:00 | B4 deviations accepted: one-sleep guard that throws instead of hanging (no assertion changed), an added before, backtick-quoted emits in the fence | manager |  |
+| 2026-12-04T00:12-08:00 | B5c advisor: SOUND WITH CHANGES; merge path observes the strip commit (8 min) else full gate and deploy M; strip reuses the PR run only on tree equality, ancestry, latest-attempt green, named jobs incl. e2e-upload; one always-exit-0 script; no PR API; card rewritten with recommended Q1-Q4, sent to the lead | advisor |  |
 
 ## Log
 
@@ -91,3 +93,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:30-08:00 | waiting for the 00:00 budget reset: then 2821 verification reviewer, B4 and B5 implementers, B5c advisor; epic push run 47280932093 at fbf34e85 in progress (aa842f89 and ab65aa9f push runs green) |
 | 2026-12-04T00:00-08:00 | budget reset (daily): Agents today was 50 |
 | 2026-12-04T00:01-08:00 | budget reset: dispatched rev-2821-verify, impl-b4, impl-b5, adv-b5c (Opus xhigh); epic push run at fbf34e85 green; disk 96 percent (20 GiB free) |
+| 2026-12-04T00:05-08:00 | lead freed 32 worktrees (37 GiB free): three new worktrees at a time again; release 0.10.70 in production with G1a's guards |
+| 2026-12-04T00:08-08:00 | B4 PR 2840 (+93 -5) verified; r1 panel dispatched; B2 r1 complete, fix implementer dispatched with all five findings |
+| 2026-12-04T00:12-08:00 | B4 r1 verification in: 2 Minor (duplicate timings row; backtick sample missing from the fence self-test, multi-line forms out of reach); waiting for contract reviewer |

@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 4 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 7 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -81,16 +81,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
 | EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | green (56 pass, 3 skip, CLEAN) at c1176887; seam reviewed; the lead merges to dev |
 | A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
-| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | verification reviewer dispatched 00:02; then one fix dispatch (contract F1-F3 plus verification) |
+| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | r1 panel: contract 1 I 1 M 1 Minor; verification 1 I (flaky guard) 1 M (repoints untested); all accepted; not substantial (test infra, no contract change) | 2026-12-03T20:40 | 6h | impl-b2-fix (Opus high) fixing all five, merging the epic in; manager verifies each fix (guard 5 runs) |
 | B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | done | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | merged aa842f89 (Tests 47273888343 green at c4903025) |
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | merged fbf34e85 (Tests 47278744801 green at 0a28fcfc; deny proven on the runner: 7 hosts loopback, curl 7, git refused, Bun ECONNREFUSED, Python refused); #2822 closes at epic-to-dev |
-| B4 | No test signals the shared process 2823 | - | worker | none | claude-worker | active | - | - | - | 2026-12-04T00:02 | 3h | impl-b4 dispatched |
+| B4 | No test signals the shared process 2823 | - | worker | none | claude-worker | review | - | 2840 | - | 2026-12-04T00:02 | 3h | PR 2840 at 8b741b38 verified (32 pass); r1 panel of 2 running |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B3.md); dispatch after B2 merges |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B2b.md); dispatch after B2 merges |
 | B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | card after B2 merges (final helper API); covers 2821 r1 F1: callers without the recovery budget |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | claude-worker | active | S1 | - | - | 2026-12-04T00:02 | 5h | impl-b5 dispatched (test.yml token) |
-| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | outline | S1,B2 | - | - | - | 6h | card draft cards/B5c.md; advisor after the 00:00 budget reset; lead reads the diff before the epic merge |
+| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | todo | S1,B2 | - | - | - | 6h | card ready with advisor ruling; waits on the lead's Q1-Q4 confirmation and B2 merge; lead reads the diff before merge |
 
 ## Questions
 
@@ -165,7 +165,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2830-contract | reviewer | - | Opus medium | S1 | 2026-12-03T21:54 | done |
 | rev-2830-verify | reviewer | - | Opus medium | S1 | 2026-12-03T21:54 | done |
 | rev-2830-delta | reviewer | - | Opus medium | S1 | 2026-12-03T22:07 | done |
-| rev-2821-verify | reviewer | - | Opus medium | B2 | 2026-12-04T00:02 | active |
-| impl-b4 | implementer | claude-worker | Opus medium | B4 | 2026-12-04T00:02 | active |
+| rev-2821-verify | reviewer | - | Opus medium | B2 | 2026-12-04T00:02 | done |
+| impl-b4 | implementer | claude-worker | Opus medium | B4 | 2026-12-04T00:02 | idle |
 | impl-b5 | implementer | claude-worker | Opus medium | B5 | 2026-12-04T00:02 | active |
-| adv-b5c | advisor | claude-opus | Opus xhigh | B5c | 2026-12-04T00:02 | active |
+| adv-b5c | advisor | claude-opus | Opus xhigh | B5c | 2026-12-04T00:02 | done |
+| impl-b2-fix | implementer | claude-worker | Opus high | B2 | 2026-12-04T00:08 | active |
+| rev-2840-contract | reviewer | - | Opus medium | B4 | 2026-12-04T00:08 | active |
+| rev-2840-verify | reviewer | - | Opus medium | B4 | 2026-12-04T00:08 | done |
