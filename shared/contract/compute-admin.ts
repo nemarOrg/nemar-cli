@@ -741,7 +741,18 @@ export const ComputePipelineRunResponseSchema = z
       .passthrough()
       .optional(),
     would_dispatch: z
-      .array(z.object({ dataset_id: z.string(), version: z.string() }).passthrough())
+      .array(
+        z
+          .object({
+            dataset_id: z.string(),
+            version: z.string(),
+            /** A runner run's dataset: the memory its job would be granted, in MiB (ADR 0163). */
+            memory_mb: z.number().int().positive().optional(),
+            /** `sized` from the serving index, or the registry's figure. */
+            memory_basis: z.enum(["sized", "registry"]).optional(),
+          })
+          .passthrough(),
+      )
       .optional(),
     blocked: z
       .object({

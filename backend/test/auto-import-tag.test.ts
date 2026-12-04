@@ -1,13 +1,14 @@
 /**
- * The real auto-import tick dispatches exactly one dataset and pins the import
- * and audit row to the tag discovery saw. OpenNeuro and GitHub are loopback
- * HTTP stand-ins, and SQLite uses the production schema.
+ * The real auto-import tick honors queue headroom, pins its dispatch and audit
+ * row to the discovered tag, and persists snapshot times for all discovered
+ * datasets. OpenNeuro and GitHub use loopback HTTP stand-ins and SQLite uses
+ * the production schema.
  *
  * CI TIER: unit-pure. Both HTTP services run on loopback.
  */
 
 import { describe, expect, test } from "bun:test";
-import { autoImportTick } from "../src/services/auto-import";
+import { PER_DATASET_CONCURRENCY_GROUP, autoImportTick } from "../src/services/auto-import";
 import { OPENNEURO_GRAPHQL_URL } from "../src/services/openneuro-discovery";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -19,17 +20,31 @@ describe("autoImportTick dispatches at the discovered tag", () => {
   test("the dispatch payload and the audit row carry the tag OpenNeuro reports as latest", async () => {
     const db = freshDb();
     const dispatches: Array<{ path: string; body: Record<string, unknown> }> = [];
-    const edges = [
-      { id: UPSTREAM_ID, tag: UPSTREAM_TAG },
-      { id: "ds000249", tag: "2.0.0" },
-    ].map(({ id, tag }) => ({
-      node: { id, latestSnapshot: { tag, summary: { modalities: ["eeg"] } } },
+    const datasets = [
+      { id: UPSTREAM_ID, tag: UPSTREAM_TAG, created: "2025-01-02T03:04:05Z" },
+      { id: "ds000249", tag: "2.0.0", created: "2025-02-03T04:05:06Z" },
+    ];
+    const edges = datasets.map(({ id, tag, created }) => ({
+      node: { id, latestSnapshot: { tag, created, summary: { modalities: ["eeg"] } } },
     }));
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
-        const path = new URL(req.url).pathname;
+        const { pathname: path, searchParams } = new URL(req.url);
+        if (
+          req.method === "GET" &&
+          path === "/nemarDatasets/.github/main/.github/workflows/onboard-openneuro.yml"
+        ) {
+          return new Response(`concurrency:\n  group: ${PER_DATASET_CONCURRENCY_GROUP}\n`);
+        }
+        if (
+          req.method === "GET" &&
+          path === "/repos/nemarDatasets/.github/actions/runs" &&
+          searchParams.get("status") === "queued"
+        ) {
+          return Response.json({ total_count: 39, workflow_runs: [] });
+        }
         if (req.method !== "POST") return new Response(null, { status: 405 });
         if (path === "/crn/graphql") {
           return Response.json({
@@ -66,11 +81,15 @@ describe("autoImportTick dispatches at the discovered tag", () => {
         ENVIRONMENT: "production",
         AUTO_IMPORT_ENABLED: "true",
         GITHUB_ADMIN_PAT: "test-pat",
+        GITHUB_RAW_BASE: server.url.origin,
       } as unknown as Bindings;
 
+      const scanStartedAt = Date.now();
       await autoImportTick(env);
+      const scanFinishedAt = Date.now();
 
-      // Both datasets are eligible. The tick dispatches the first in discovered order.
+      // Both datasets are eligible. With 39 runs queued and the per-dataset group
+      // live, the tick has headroom for only the first dataset.
       expect(dispatches).toHaveLength(1);
       expect(dispatches[0]).toMatchObject({
         path: "/repos/nemarDatasets/.github/dispatches",
@@ -85,6 +104,25 @@ describe("autoImportTick dispatches at the discovered tag", () => {
         .get() as { resource_id: string; details: string };
       expect(audit.resource_id).toBe(UPSTREAM_ID);
       expect(JSON.parse(audit.details)).toMatchObject({ tag: UPSTREAM_TAG, candidates: 2 });
+
+      const times = db
+        .query<{ source_id: string; tag: string; created_at: string; first_seen_at: string }, []>(
+          "SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times ORDER BY source_id",
+        )
+        .all();
+      expect(times).toEqual(
+        datasets.map(({ id, tag, created }) => ({
+          source_id: id,
+          tag,
+          created_at: created,
+          first_seen_at: expect.any(String),
+        })),
+      );
+      for (const { first_seen_at } of times) {
+        const firstSeenAt = Date.parse(first_seen_at);
+        expect(firstSeenAt).toBeGreaterThanOrEqual(scanStartedAt);
+        expect(firstSeenAt).toBeLessThanOrEqual(scanFinishedAt);
+      }
     } finally {
       globalThis.fetch = priorFetch;
       seams.NEMAR_GITHUB_API_URL = priorGithub;

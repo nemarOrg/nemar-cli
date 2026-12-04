@@ -13,7 +13,6 @@ import {
   INVALID_DATASET_ID_MESSAGE,
   REQUEST_MISMATCH_MESSAGE,
 } from "../../../../shared/contract/publication.js";
-import { screenGate } from "../../../../shared/identifier-screen-report.js";
 import { RESTORE_DONE, RESTORE_REFUSAL_TEXT } from "../../../../shared/publication-auto-deny.js";
 import {
   ACKNOWLEDGMENT_MAX_LENGTH,
@@ -29,31 +28,23 @@ import {
 import { auditLogStatement } from "../../db/audit-log";
 import {
   ACTIVE_REQUEST_TAIL_SQL,
-  APPROVAL_CLAIM_CLEAR_SQL,
   approvalInFlightSql,
+  claimAndDispatchApproval,
 } from "../../services/approval-dispatch";
 import { isValidDatasetId } from "../../services/datasetId";
 import { resolveEmailConfig, sendPublicationDeniedEmail } from "../../services/email";
 import { SCREEN_BATCH_REFUSAL_TEXT, type ScreenBatchRefusal } from "../../services/email";
-import { getDatasetsAuth } from "../../services/github-auth";
-import { signApprovalDispatchToken } from "../../services/github/callback-tokens";
-import {
-  DispatchRejectedError,
-  approvalDispatchEnvironment,
-  triggerApprovePublication,
-} from "../../services/github/dispatch";
+import { approvalDispatchEnvironment } from "../../services/github/dispatch";
 import {
   RERUN_GUARD_SQL,
   SCREEN_REPORT_DEADLINE_MINUTES,
+  approvalContentGate,
   hasStartedPublishing,
   isScreenExempt,
   notifyAdminsOfScreen,
-  readStoredState,
-  recordScreenAcknowledgment,
   screenStateGate,
   screenView,
   startIdentifierScreen,
-  verifyScreenHead,
 } from "../../services/identifier-screen";
 import { restorePublicationRequest } from "../../services/publication-auto-deny";
 import { denyPublicationRequest } from "../../services/publication-deny";
@@ -66,7 +57,6 @@ import {
 import {
   type ReviewGateResult,
   evaluateApprovalReviewGate,
-  recordApprovalOverride,
 } from "../../services/publication-review-gate";
 import { publicationReviewSummaries } from "../../services/publication-review-view";
 import { errorMessage } from "../../services/repo-metadata";
@@ -712,332 +702,26 @@ export function registerPublishRoutes(admin: AdminRouter): void {
       if (!review.ok) return c.json(review.body, 409);
     }
 
-    // The claim's token is signed with the callback secret, and the claim is made only when there is
-    // one to sign with: a click that cannot be given a token would dispatch a run that is refused
-    // at its first call (a token that cannot be checked is never honored) or recorded as the
-    // executor's own act, which is exactly what the website's Approve button must not do. So the
-    // misconfiguration is answered here, before anything is claimed or sent, and says not to retry.
-    const signingSecret = c.env.PRESCREEN_CALLBACK_SECRET;
-    if (!signingSecret) {
-      console.error(`[approve-dispatch] no signing secret configured for ${datasetId}`);
-      return c.json(
-        {
-          error: "dispatch_unconfigured",
-          message:
-            "This server has no secret configured to sign web approvals, so an approval cannot be dispatched from the web. Retrying will not help. Approve from a terminal, and ask an administrator to fix the configuration.",
-        },
-        502,
-      );
-    }
-
-    // One conditional UPDATE is the claim: D1 runs it atomically, so two
-    // simultaneous clicks cannot both see the row idle. `updated_at` is left
-    // alone on purpose. It is the orchestrator's progress heartbeat, and
-    // bumping it here would make a failed dispatch read as a live run for the
-    // whole lease on an `approving` row.
-    //
-    // `last_error` is cleared: a new attempt begins, and the previous attempt's
-    // error is history. It has to be cleared HERE and not only when `/approve`
-    // starts, because a failed run's error would otherwise sit on the row
-    // between the claim and the executor's first call, and the predicate would
-    // read the freshly dispatched run as failed and let a second click through.
-    // The release below puts it back if nothing was sent.
-    //
-    // `RETURNING` hands back the claim's instant exactly as the row now stores it
-    // (`datetime('now')`, a string at one second): the token is signed over THAT value, never a
-    // recomputed one, because the executor's calls and the release endpoint verify it against the
-    // stored column. No row back is a lost claim.
-    const claimed = await db
-      .prepare(
-        `UPDATE publication_requests
-           SET approval_requested_by = ?, approval_dispatched_at = datetime('now'),
-               last_error = NULL
-         WHERE id = ? AND status IN ('requested', 'approving') AND NOT ${approvalInFlightSql()}
-         RETURNING approval_dispatched_at AS claimed_at`,
-      )
-      .bind(adminUser.id, request.id)
-      .first<{ claimed_at: string }>();
-
-    if (!claimed) {
-      // The claim refuses for two different reasons, and the page must be told
-      // the true one. A run may be live (the lease), or the request may have
-      // stopped being one that can run in the moments since it was read here:
-      // approved by someone else, denied, or blocked. "Already running" for a
-      // request that is already published would send the admin looking for a
-      // run that does not exist.
-      const now = await db
-        .prepare("SELECT status FROM publication_requests WHERE id = ?")
-        .bind(request.id)
-        .first<{ status: string }>();
-      if (!now || now.status === "published" || now.status === "denied") {
-        return c.json({ error: "not_found", message: "No active publication request found" }, 404);
-      }
-      if (now.status === "blocked") {
-        return c.json(
-          {
-            error: "not_dispatchable",
-            message:
-              "This request is blocked. Resolve the block before dispatching an approval, or approve it from a terminal.",
-          },
-          409,
-        );
-      }
-      return c.json(
-        {
-          error: "already_in_flight",
-          message: "An approval is already running for this dataset.",
-        },
-        409,
-      );
-    }
-    const claimedAt = claimed.claimed_at;
-
-    // Release the claim so the admin can try again at once rather than wait out
-    // the lease. Only ever done for a failure that is DEFINITELY "not sent", so
-    // the row goes back to how it was. `AND approval_requested_by = ?` and
-    // `AND approval_dispatched_at = ?` make it clear only THIS click's claim: a claim another
-    // click made in the meantime, even the same administrator's a moment later, has another
-    // instant and another token, and is never undone by this click's failure. The error the claim
-    // cleared is restored only while `updated_at` still holds the value read
-    // before the claim: `/approve` bumps it as it starts, so a changed `updated_at` means a
-    // run began in the meantime (a person's terminal), and restoring the old
-    // error over its fresh state would make that live run read as failed after
-    // the grace window. If even the release fails the lease lapses by itself,
-    // which errs toward refusing a retry, never toward a second run.
-    const releaseClaim = async (): Promise<void> => {
-      try {
-        await db
-          .prepare(
-            `UPDATE publication_requests
-               SET ${APPROVAL_CLAIM_CLEAR_SQL},
-                   last_error = CASE WHEN updated_at = ? THEN COALESCE(last_error, ?)
-                                     ELSE last_error END
-             WHERE id = ? AND approval_requested_by = ? AND approval_dispatched_at = ?`,
-          )
-          .bind(request.updated_at, request.last_error, request.id, adminUser.id, claimedAt)
-          .run();
-      } catch (releaseErr) {
-        console.error(
-          `[approve-dispatch] could not release the claim on request ${request.id}:`,
-          errorMessage(releaseErr),
-        );
-      }
-    };
-
-    // Everything from here to the dispatch can throw (a database fault on an acknowledgment or
-    // override write, a lookup that rejects): the claim is released on every such exit, so a
-    // click that was never sent does not hold the lease for fifteen minutes. From the moment
-    // the dispatch is attempted the claim is kept on any throw, because the event may already be
-    // queued and releasing would let a second click start a second run beside it.
-    let dispatchAttempted = false;
-    try {
-      // The token the executor presents on every `/approve` call of this run: a MAC over this
-      // claim's dataset, request, clicker and instant (#1604, ADR 0105 decision 1). It is handed to
-      // the dispatch and to nothing else: never logged, audited, listed or answered. A claim that
-      // cannot be signed (the signer refuses a field that holds a line break) was not sent, so it is
-      // released.
-      let dispatchToken: string;
-      try {
-        dispatchToken = await signApprovalDispatchToken(
-          { datasetId, requestId: request.id, clickerId: adminUser.id, claimedAt },
-          signingSecret,
-        );
-      } catch (err) {
-        console.error(
-          `[approve-dispatch] could not sign the dispatch token for ${datasetId}:`,
-          errorMessage(err),
-        );
-        await releaseClaim();
-        return c.json(
-          {
-            error: "dispatch_failed",
-            message: "The approval could not be started. Nothing was changed; try again.",
-          },
-          502,
-        );
-      }
-
-      // 1. A credential. Absent entirely is a configuration fault that retrying
-      // cannot fix, so it has its own code; failing to MINT one (an App token
-      // request GitHub refused) is transient and is an ordinary failed dispatch.
-      // Neither sent anything, so both release.
-      let auth: ReturnType<typeof getDatasetsAuth>;
-      try {
-        auth = getDatasetsAuth(c.env);
-      } catch (err) {
-        console.error(
-          `[approve-dispatch] no GitHub credential for ${datasetId}:`,
-          errorMessage(err),
-        );
-        await releaseClaim();
-        return c.json(
-          {
-            error: "dispatch_unconfigured",
-            message:
-              "This server has no GitHub credential configured, so an approval cannot be dispatched from the web. Retrying will not help. Approve from a terminal, and ask an administrator to fix the configuration.",
-          },
-          502,
-        );
-      }
-      let pat: string;
-      try {
-        pat = auth.kind === "app" ? await auth.getToken() : auth.token;
-      } catch (err) {
-        console.error(
-          `[approve-dispatch] could not obtain a GitHub token for ${datasetId}:`,
-          errorMessage(err),
-        );
-        await releaseClaim();
-        return c.json(
-          {
-            error: "dispatch_failed",
-            message: "The approval could not be started. Nothing was changed; try again.",
-          },
-          502,
-        );
-      }
-
-      // The identifier screen, content half (epic #1610 phase 4): the screened
-      // commit must still be `main`, and a lookup that fails refuses (fail
-      // closed). Nothing has been sent, so a refusal releases the claim. A
-      // reason given for a screen that needs one is recorded only once this has
-      // passed, so it attaches to the verdict the admin was shown.
-      if (gated) {
-        const headGate = await verifyScreenHead(c.env, datasetId, request, pat);
-        if (!headGate.ok) {
-          await releaseClaim();
-          return c.json(headGate.refusal, 409);
-        }
-        if (
-          acknowledgment !== undefined &&
-          screenGate(readStoredState(request.identifier_screen_status)) === "acknowledge"
-        ) {
-          const recorded = await recordScreenAcknowledgment(db, {
-            requestId: request.id,
+    // The claim, the dispatch token, the head check, the records of the acknowledgment and the
+    // override, the dispatch and the claim's release are one service (`claimAndDispatchApproval`),
+    // shared with the server's release of a held import (ADR 0156).
+    const answer = await claimAndDispatchApproval(c.env, {
+      datasetId,
+      request,
+      clicker: { id: adminUser.id },
+      resume,
+      environment,
+      contentGate: gated
+        ? approvalContentGate(c.env, {
             datasetId,
-            adminUserId: adminUser.id,
-            reason: acknowledgment,
-            state: request.identifier_screen_status as string,
-          });
-          if (!recorded) {
-            await releaseClaim();
-            return c.json(
-              {
-                error: "identifier_screen_not_clear",
-                gate: "wait",
-                headline: "Identifier screen: changed",
-                message:
-                  "The identifier screen's result changed while this approval was being checked. Read it again before approving.",
-              },
-              409,
-            );
-          }
-        }
-        // The override the review gate asked to record, last, now that the screened commit
-        // is still `main`: it attaches to content that is still the content being published,
-        // and is recorded only after every gate has passed. It can remain on its row, bound to
-        // that review, those reasons and its approver, when the dispatch then fails or goes
-        // unconfirmed. The screen's acknowledgment above was recorded when its own check passed
-        // and does not depend on this one. Still before the dispatch, so the executor's run
-        // finds it on the row. A row that moved since the gate read it refuses, and nothing has
-        // been sent.
-        if (review.ok && review.state === "enforced" && review.record !== null) {
-          const recorded = await recordApprovalOverride(c.env, {
-            requestId: request.id,
-            datasetId,
+            request,
             approverId: adminUser.id,
-            via: "approve-dispatch",
-            outcome: review.outcome,
-            headSha: review.headSha,
-            record: review.record,
-          });
-          if (!recorded.ok) {
-            await releaseClaim();
-            return c.json(recorded.body, 409);
-          }
-        }
-      }
-
-      // The audit row for this click's dispatch. A missing row must never change
-      // what the admin is told about a run, so a failed write is only logged.
-      const audit = async (action: string, extra: Record<string, unknown> = {}): Promise<void> => {
-        try {
-          await auditLogStatement(db, {
-            userId: adminUser.id,
-            action,
-            resourceType: "dataset",
-            resourceId: datasetId,
-            details: JSON.stringify({ request_id: request.id, resume, environment, ...extra }),
-          }).run();
-        } catch (auditErr) {
-          console.error(
-            `[approve-dispatch] audit write failed (${action}) for ${datasetId}:`,
-            errorMessage(auditErr),
-          );
-        }
-      };
-
-      // 2. The dispatch itself. GitHub refusing the request (a 4xx) means nothing
-      // was sent: release. Anything else means UNKNOWN: a dropped connection, a
-      // timeout, or a 5xx from GitHub's edge, any of which can follow an event that
-      // was already queued. Releasing then would let the next click start a second
-      // run beside it. KEEP the lease; it lapses on its own if nothing started, and
-      // the audit row records that a run may exist that the lease alone would not
-      // explain.
-      dispatchAttempted = true;
-      try {
-        await triggerApprovePublication(
-          datasetId,
-          request.id,
-          resume,
-          environment,
-          pat,
-          dispatchToken,
-        );
-      } catch (err) {
-        console.error(`[approve-dispatch] dispatch failed for ${datasetId}:`, errorMessage(err));
-        if (err instanceof DispatchRejectedError && err.definitelyNotSent) {
-          await releaseClaim();
-          return c.json(
-            {
-              error: "dispatch_failed",
-              message: "The approval could not be started. Nothing was changed; try again.",
-            },
-            502,
-          );
-        }
-        await audit("approval_dispatch_unconfirmed", {
-          // The status only: never GitHub's body, which the error text carries.
-          reason: err instanceof DispatchRejectedError ? `http_${err.httpStatus}` : "no_answer",
-        });
-        return c.json(
-          {
-            error: "dispatch_unconfirmed",
-            message:
-              "GitHub did not confirm the request. It may have started; check again in a few minutes before trying again.",
-          },
-          502,
-        );
-      }
-
-      // The run is already launched; a missing audit row must not report the
-      // launch as failed (`audit` only logs).
-      await audit("approval_dispatched");
-
-      return c.json(
-        { status: "dispatched", dataset_id: datasetId, request_id: request.id, resume },
-        202,
-      );
-    } catch (err) {
-      if (!dispatchAttempted) {
-        console.error(
-          `[approve-dispatch] an unexpected failure after the claim on request ${request.id}:`,
-          errorMessage(err),
-        );
-        await releaseClaim();
-      }
-      throw err;
-    }
+            acknowledgment,
+            review,
+          })
+        : null,
+    });
+    return c.json(answer.body, answer.status);
   });
 
   /**

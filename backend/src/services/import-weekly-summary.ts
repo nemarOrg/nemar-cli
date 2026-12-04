@@ -49,6 +49,9 @@ import {
   type UpstreamState,
 } from "../../../shared/upstream-staleness.js";
 
+import type { PublishMetrics } from "../../../shared/contract/publish-metrics.js";
+import { publishMetricsSection } from "./publish-metrics-section.js";
+
 export type { NeurobagelWeekly };
 
 /**
@@ -261,6 +264,14 @@ export interface WeeklySummaryFacts {
    */
   rfcs: RfcWeekFacts | null;
 
+  /**
+   * Time to publish and availability of the OpenNeuro mirrors (epic #2713, #2717), from
+   * `services/publish-metrics.ts`. The section prints counts and causes only, no dataset named: the
+   * report is filed on a public-facing repository. `null` when it could not be computed: unknown,
+   * not zero, and a failed part is listed.
+   */
+  publishMetrics: PublishMetrics | null;
+
   /** Anything that went wrong producing this report. Listed, never swallowed. */
   errors: { stage: string; error: string }[];
 }
@@ -340,6 +351,10 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
       : `Verdict: **${f.coverageStatus.toUpperCase()}**. ${f.coverageReason ?? ""}`,
     "",
     `Datasets outstanding (nothing is working on them): ${count(f.outstanding)}`,
+    "",
+    "## Time to publish",
+    "",
+    ...publishMetricsSection(f.publishMetrics),
     "",
     "## Upstream freshness",
     "",

@@ -28,6 +28,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { Server } from "bun";
 import { parseRecordingDuration } from "../src/services/channel-montage";
 import { buildDatasetFilterClauses } from "../src/services/dataset-filters";
+import { ZARR_VERIFY_LOGIC_PATH } from "../src/services/sweep-stamps";
 import {
   ZARR_CATALOG_CANDIDATE_SQL,
   type ZarrCatalogSourceRow,
@@ -35,6 +36,8 @@ import {
 } from "../src/services/zarr-catalog";
 import {
   ZARR_FIDELITY_SWEEP_CANDIDATE_SQL,
+  ZARR_FIDELITY_SWEEP_LOGIC_VERSION,
+  ZARR_FIDELITY_SWEEP_REMAINING_SQL,
   type ZarrFidelityGroupJson,
   bidsSidecarCandidates,
   createZarrFidelityMismatchAccumulator,
@@ -1668,5 +1671,343 @@ describe("the sweep's verdict reaches every reader of it", () => {
       .query(`SELECT d.dataset_id FROM datasets d WHERE 1=1${clauses} ORDER BY d.dataset_id`)
       .all(...(params as never[])) as { dataset_id: string }[];
     expect(filtered.map((r) => r.dataset_id)).toEqual([VERIFIED]);
+  });
+});
+
+describe("a verdict written by older sweep logic is re-checked without a re-conversion (#1567)", () => {
+  /**
+   * Candidacy used to be "no verdict for the current commit" and nothing else,
+   * so a change to the verdict rules never reached a dataset already stamped:
+   * stores stamped `failed` before 0.10.10 learned to accept a disclosed
+   * channels.tsv overcount stayed `failed` until their source commit moved.
+   * Every verdict now carries the logic version that wrote it, and a verdict
+   * with no version (the shape every pre-existing stamp has) is re-selected.
+   *
+   * The key is spelled as a literal here, like every other stamp key this file
+   * reads back, so the file runs unchanged against code that predates it.
+   */
+  const OVERCOUNT_PATH = "sub-01/eeg/sub-01_task-rest_eeg.set";
+
+  /** A store that discloses a parseable overcount: 75 channels served under a
+   *  404-row channels.tsv, with `in_store == in_file == total`. */
+  function seedDisclosedOvercount(id: string): void {
+    seedDataset(id, id);
+    indexFixtures.set(id, {
+      source_commit: COMMIT_A,
+      store_count: 1,
+      stores: [
+        {
+          path: OVERCOUNT_PATH,
+          zarr: "z",
+          groups: [{ modality: "eeg", n_channels: 75, duration_s: 120, rate: 250 }],
+          channels_tsv_count_mismatch: { channels_tsv: 404, in_file: 75, in_store: 75 },
+        },
+      ],
+    });
+    sidecarFixtures.set(`${id}/${COMMIT_A}/sub-01/sub-01_channels.tsv`, channelsTsv(404));
+    sidecarFixtures.set(
+      `${id}/${COMMIT_A}/sub-01/eeg/sub-01_task-rest_eeg.json`,
+      eegJson(250, 120),
+    );
+  }
+
+  /** The stamp a pre-0.10.10 sweep left: `failed` against the CURRENT commit,
+   *  with no logic version key at all. */
+  function stampLegacyFailed(id: string, commit = COMMIT_A): void {
+    db.query(
+      `UPDATE datasets
+       SET sweep_stamps = json_set(
+         COALESCE(sweep_stamps, '{}'),
+         '$.zarr_verified_at', '2026-09-01 00:00:00',
+         '$.zarr_verified_commit', ?,
+         '$.zarr_verify_status', 'failed',
+         '$.zarr_verify_mismatch_count', 1
+       )
+       WHERE dataset_id = ?`,
+    ).run(commit, id);
+  }
+
+  function logicVersion(id: string): unknown {
+    const r = db
+      .query(
+        "SELECT json_extract(sweep_stamps, '$.zarr_verify_logic') AS v, json_type(sweep_stamps, '$.zarr_verify_logic') AS t FROM datasets WHERE dataset_id = ?",
+      )
+      .get(id) as { v: unknown; t: string | null };
+    return r.t === null ? undefined : r.v;
+  }
+
+  function candidateIds(): string[] {
+    // The real candidate SQL with a LIMIT no test database reaches.
+    return (
+      db.query(ZARR_FIDELITY_SWEEP_CANDIDATE_SQL).all(1_000_000) as { dataset_id: string }[]
+    ).map((r) => r.dataset_id);
+  }
+
+  function remainingCount(): number {
+    return (db.query(ZARR_FIDELITY_SWEEP_REMAINING_SQL).get() as { n: number }).n;
+  }
+
+  test("a legacy `failed` stamp with an unchanged commit is re-selected and ends verified", async () => {
+    const id = "on800400";
+    seedDisclosedOvercount(id);
+    stampLegacyFailed(id);
+    expect(row(id).zarr_verify_status).toBe("failed");
+    expect(row(id).zarr_verified_commit).toBe(COMMIT_A); // the commit did NOT move
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    expect(result.errors).toEqual([]);
+    expect(result.results.map((r) => [r.dataset_id, r.verdict])).toEqual([[id, "verified"]]);
+    expect(row(id).zarr_verify_status).toBe("verified");
+    expect(row(id).zarr_verify_mismatch_count).toBe(0);
+    // The new verdict carries a version, so it is current and leaves the queue.
+    expect(typeof logicVersion(id)).toBe("number");
+    expect(candidateIds()).toEqual([]);
+  });
+
+  test("a verdict written by the current logic, commit unchanged, is not re-swept", async () => {
+    const id = "on800401";
+    seedDisclosedOvercount(id);
+
+    const first = await runZarrFidelitySweep(env(), runOpts());
+    expect(first.processed).toBe(1);
+    const stampedAt = row(id).zarr_verified_at;
+
+    const second = await runZarrFidelitySweep(env(), runOpts());
+    expect(second.processed).toBe(0);
+    expect(second.remaining).toBe(0);
+    expect(row(id).zarr_verified_at).toBe(stampedAt);
+  });
+
+  test("an explicit version 1 counts as stale, exactly like a missing key", async () => {
+    const id = "on800402";
+    seedDisclosedOvercount(id);
+    await runZarrFidelitySweep(env(), runOpts());
+    expect(candidateIds()).toEqual([]);
+
+    db.query(
+      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.zarr_verify_logic', 1) WHERE dataset_id = ?",
+    ).run(id);
+    expect(candidateIds()).toEqual([id]);
+  });
+
+  test("the remaining count agrees with the candidate query across every stamp shape", async () => {
+    // One row per shape the predicate distinguishes. The legacy rows are the
+    // ones a predicate edit on only one of the two queries would split.
+    const never = "on800410"; // no stamp at all
+    const legacy = "on800411"; // verdict, current commit, no logic key
+    const legacyOld = "on800412"; // verdict, old commit, no logic key
+    const current = "on800413"; // verdict by the current logic, current commit
+    const moved = "on800414"; // verdict by the current logic, commit moved since
+    const v1 = "on800415"; // verdict by the current logic, then marked version 1
+    // Stamp the three current-logic rows through the real sweep first, then
+    // seed the rest, so the sweep cannot touch them.
+    for (const id of [current, moved, v1]) seedDisclosedOvercount(id);
+    expect((await runZarrFidelitySweep(env(), runOpts())).verified).toBe(3);
+    db.query("UPDATE datasets SET zarr_source_commit = ? WHERE dataset_id = ?").run(
+      COMMIT_B,
+      moved,
+    );
+    db.query(
+      "UPDATE datasets SET sweep_stamps = json_set(sweep_stamps, '$.zarr_verify_logic', 1) WHERE dataset_id = ?",
+    ).run(v1);
+    for (const id of [never, legacy, legacyOld]) seedDisclosedOvercount(id);
+    stampLegacyFailed(legacy);
+    stampLegacyFailed(legacyOld, COMMIT_B);
+
+    const ids = candidateIds();
+    expect(ids.sort()).toEqual([never, legacy, legacyOld, moved, v1].sort());
+    expect(ids).not.toContain(current);
+    expect(remainingCount()).toBe(ids.length);
+  });
+
+  test("a legacy stamp whose index errors keeps its verdict and stays a candidate", async () => {
+    const id = "on800421";
+    seedDataset(id, id);
+    stampLegacyFailed(id);
+    indexStatusOverrides.set(id, 500); // the index is unreachable on every run
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    expect(result.errors.map((e) => e.dataset_id)).toEqual([id]);
+    expect(result.remaining).toBe(1);
+    expect(attemptedAt(id)).not.toBeNull();
+    // The old verdict is kept, no logic version is claimed for it, and the
+    // row is still selected: it leaves the queue only through a new verdict.
+    expect(row(id).zarr_verify_status).toBe("failed");
+    expect(logicVersion(id)).toBeUndefined();
+    expect(candidateIds()).toEqual([id]);
+  });
+
+  test("an attempt that reaches no verdict writes no logic version", async () => {
+    const id = "on800420";
+    seedDataset(id, id);
+    indexStatusOverrides.set(id, 500); // the index is unreachable
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    expect(result.errors.map((e) => e.dataset_id)).toEqual([id]);
+    expect(attemptedAt(id)).not.toBeNull();
+    expect(row(id).zarr_verify_status).toBeNull();
+    expect(logicVersion(id)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The class guard for #1567: a change to what a fidelity verdict IS must bump
+// `ZARR_FIDELITY_SWEEP_LOGIC_VERSION`, because the bump is the only thing that
+// re-checks datasets whose source commit did not move. A fixed set of stores,
+// one per verdict shape, runs through the real sweep against the stand-in
+// above; each dataset's stamped status and mismatch count are read back off
+// the column the sweep wrote, and the vector is pinned together with the
+// version number. Change a rule and the vector changes; the pinned literal
+// then fails until the version is bumped along with it.
+// ---------------------------------------------------------------------------
+
+const VECTOR_COMMIT = "c".repeat(40);
+const REC = "sub-01/eeg/sub-01_task-rest_eeg.set";
+const CHANNELS = "sub-01/eeg/sub-01_task-rest_channels.tsv";
+const SIDECAR = "sub-01/eeg/sub-01_task-rest_eeg.json";
+
+interface Fixture {
+  /** The index's single store, minus its path. */
+  store: Record<string, unknown>;
+  /** Sidecar bodies keyed by repo-relative path. */
+  files: Record<string, string>;
+  /** Overrides the index's `source_commit`. */
+  sourceCommit?: string;
+}
+
+const EEG = (n: number, duration = 120, rate = 250) => ({
+  groups: [{ modality: "eeg", n_channels: n, duration_s: duration, rate }],
+});
+
+/** One dataset per verdict shape the sweep distinguishes. Keys sort in the
+ *  order the sweep visits them (dataset_id). */
+const FIXTURES: Record<string, Fixture> = {
+  // Every check agrees.
+  on800501_verified: {
+    store: EEG(19),
+    files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
+  },
+  // The store serves fewer channels than channels.tsv lists, with no disclosure.
+  on800502_channel_shortfall: {
+    store: EEG(10),
+    files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
+  },
+  // Short of channels.tsv, but the converter disclosed that the sidecar
+  // over-declares and the store serves every channel its file header holds.
+  on800503_disclosed_overcount: {
+    store: {
+      ...EEG(75),
+      channels_tsv_count_mismatch: { channels_tsv: 404, in_file: 75, in_store: 75 },
+    },
+    files: { [CHANNELS]: channelsTsv(404), [SIDECAR]: eegJson(250, 120) },
+  },
+  // The store is 20 s shorter than RecordingDuration.
+  on800504_duration_mismatch: {
+    store: EEG(19, 100),
+    files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
+  },
+  // The served rate is not the sidecar's rate under the EEG cap.
+  on800505_rate_mismatch: {
+    store: EEG(19, 120, 500),
+    files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
+  },
+  // Both sidecars are reachable and neither parses.
+  on800506_unreadable_sidecar: {
+    store: EEG(19),
+    files: { [CHANNELS]: "name\ttype", [SIDECAR]: "{not json" },
+  },
+  // The index names no fetchable commit, so nothing can be checked.
+  on800507_unverifiable_store: {
+    store: EEG(19),
+    files: {},
+    sourceCommit: "",
+  },
+  // A group with no channel count: the store's metadata cannot be trusted.
+  on800508_metadata_invalid: {
+    store: { groups: [{ modality: "eeg", duration_s: 120, rate: 250 }] },
+    files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
+  },
+};
+
+/**
+ * The pinned vector. When this fails:
+ * - If you changed a verdict rule, tolerance, sample size or what counts as
+ *   checked ON PURPOSE, bump `ZARR_FIDELITY_SWEEP_LOGIC_VERSION` in
+ *   `src/services/zarr-fidelity-sweep.ts` and update this literal, version and
+ *   outcomes together, in the same commit.
+ * - If you did not mean to change a verdict, the change is the bug.
+ */
+const PINNED = {
+  version: 2,
+  outcomes: {
+    on800501_verified: { status: "verified", mismatches: 0 },
+    on800502_channel_shortfall: { status: "failed", mismatches: 1 },
+    on800503_disclosed_overcount: { status: "verified", mismatches: 0 },
+    on800504_duration_mismatch: { status: "failed", mismatches: 1 },
+    on800505_rate_mismatch: { status: "failed", mismatches: 1 },
+    on800506_unreadable_sidecar: { status: "unverifiable", mismatches: 0 },
+    on800507_unverifiable_store: { status: "unverifiable", mismatches: 0 },
+    on800508_metadata_invalid: { status: "unverifiable", mismatches: 0 },
+  },
+};
+
+describe("the fidelity verdict vector is pinned to the sweep logic version (#1567)", () => {
+  test("every verdict shape, through the real sweep, matches the pinned vector", async () => {
+    const ids = Object.keys(FIXTURES);
+    for (const id of ids) {
+      const fixture = FIXTURES[id];
+      db.query(
+        `INSERT INTO datasets (dataset_id, owner_user_id, name, visibility, status, is_sandbox,
+                               zarr_status, zarr_store_count, zarr_source_commit, github_repo)
+         VALUES (?, -1, ?, 'public', 'active', 0, 'ready', 1, ?, ?)`,
+      ).run(id, id, VECTOR_COMMIT, `${ORG_NAME}/${id}`);
+      indexFixtures.set(id, {
+        source_commit: fixture.sourceCommit ?? VECTOR_COMMIT,
+        store_count: 1,
+        stores: [{ path: REC, zarr: "z", ...fixture.store }],
+      });
+      for (const [path, body] of Object.entries(fixture.files)) {
+        sidecarFixtures.set(`${id}/${VECTOR_COMMIT}/${path}`, body);
+      }
+    }
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    // Every fixture reached a verdict; an infra error here would make the
+    // vector below say nothing about the rules.
+    expect(result.errors).toEqual([]);
+    expect(result.results.length).toBe(ids.length);
+
+    const outcomes: Record<string, { status: unknown; mismatches: unknown }> = {};
+    const versions = new Set<unknown>();
+    for (const id of ids) {
+      const r = db
+        .query(
+          `SELECT json_extract(sweep_stamps, '$.zarr_verify_status') AS status,
+                  json_extract(sweep_stamps, '$.zarr_verify_mismatch_count') AS mismatches,
+                  json_extract(sweep_stamps, '${ZARR_VERIFY_LOGIC_PATH}') AS logic
+           FROM datasets WHERE dataset_id = ?`,
+        )
+        .get(id) as { status: unknown; mismatches: unknown; logic: unknown };
+      outcomes[id] = { status: r.status, mismatches: r.mismatches };
+      versions.add(r.logic);
+    }
+
+    // Every verdict carries the version that wrote it.
+    expect([...versions]).toEqual([ZARR_FIDELITY_SWEEP_LOGIC_VERSION]);
+
+    const actual = { version: ZARR_FIDELITY_SWEEP_LOGIC_VERSION, outcomes };
+    if (!Bun.deepEquals(actual, PINNED)) {
+      throw new Error(
+        [
+          "The fidelity verdict vector no longer matches its pin.",
+          "If a verdict rule changed on purpose, bump ZARR_FIDELITY_SWEEP_LOGIC_VERSION in " +
+            "src/services/zarr-fidelity-sweep.ts and update PINNED in this file, both in the " +
+            "same commit: without the bump, datasets already stamped under the old rule keep " +
+            "their old verdict until their source commit moves.",
+          `expected: ${JSON.stringify(PINNED, null, 2)}`,
+          `actual:   ${JSON.stringify(actual, null, 2)}`,
+        ].join("\n"),
+      );
+    }
   });
 });

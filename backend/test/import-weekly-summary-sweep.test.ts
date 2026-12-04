@@ -555,6 +555,77 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.renderedBody).toContain("**unknown**, not zero");
   });
 
+  test("the time-to-publish section is computed from D1 at the run's clock", async () => {
+    const db = freshDb();
+    seedImported(db, "ds000201", { daysAgo: 3 });
+    db.query(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, source_version, source_version_basis)
+       VALUES ('on000201', '1.0.0', '10.82901/nemar.on000201.v1.0.0', '1.0.0', 'doi')`,
+    ).run();
+    const at = (hoursBeforeNow: number) => new Date(NOW.getTime() - hoursBeforeNow * 3_600_000);
+    db.query(
+      "INSERT INTO openneuro_snapshot_times (source_id, tag, created_at, first_seen_at) VALUES ('ds000201', '1.0.0', ?, ?)",
+    ).run(at(50).toISOString(), at(50).toISOString());
+    db.query(
+      "INSERT INTO publication_requests (dataset_id, status, requested_by, approved_at) VALUES ('on000201', 'published', 1, ?)",
+    ).run(at(47).toISOString().slice(0, 19).replace("T", " "));
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+
+    expect(r.facts?.publishMetrics?.first_imports.buckets.under_6h).toBe(1);
+    expect(r.facts?.publishMetrics?.first_imports.median_hours).toBe(3);
+    expect(r.renderedBody).toContain("| Under 6 hours | 1 |");
+    expect(r.renderedBody).toContain("| Median | 3 h |");
+    expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+  });
+
+  test("an applied run backfills older mirrors' snapshot times from OpenNeuro first; a dry run does not", async () => {
+    const db = freshDb();
+    seedImported(db, "ds003645", { daysAgo: 400 });
+    db.query(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, source_version, source_version_basis)
+       VALUES ('on003645', '1.0.0', '10.82901/nemar.on003645.v1.0.0', '2.0.0', 'doi')`,
+    ).run();
+
+    // A dry run makes no backfill request and writes nothing. The upstream freshness pass asks
+    // OpenNeuro about this mirror in both runs, so the backfill shows as the one extra request
+    // of the applied run.
+    await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+    const dryRequests = openneuro.log.length;
+    expect(db.query("SELECT COUNT(*) AS n FROM openneuro_snapshot_times").get()).toEqual({ n: 0 });
+    openneuro.log.length = 0;
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, apply: true }, recordingDeps());
+    expect(openneuro.log.length).toBe(dryRequests + 1);
+
+    // Answered from OpenNeuro's recorded response, through the stand-in.
+    expect(
+      db
+        .query("SELECT source_id, tag, created_at, first_seen_at FROM openneuro_snapshot_times")
+        .all(),
+    ).toEqual([
+      {
+        source_id: "ds003645",
+        tag: "2.0.0",
+        created_at: "2022-01-11T04:53:57.000Z",
+        first_seen_at: null,
+      },
+    ]);
+    expect(r.facts?.publishMetrics).not.toBeNull();
+  });
+
+  test("a backfill that fails does not stop the figures", async () => {
+    const db = freshDb();
+    seedImported(db, "ds003645", { daysAgo: 400 });
+    // The backfill's candidate query reads this table; without it the backfill throws.
+    db.run("DROP TABLE openneuro_snapshot_backfill_attempts");
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, apply: true }, recordingDeps());
+
+    expect(r.facts?.publishMetrics).not.toBeNull();
+    expect(r.facts?.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+  });
+
   test("a dropped table makes that section unknown, not zero", async () => {
     const db = freshDb();
     seedImported(db, "ds000001", { daysAgo: 1 });
@@ -567,9 +638,16 @@ describe("a failure in one section does not zero it or abort the report", () => 
     expect(r.facts?.parked).toBeNull();
     // ...and the sections that could be read are intact.
     expect(r.facts?.importedThisWeek).toBe(1);
-    // ...and the upstream pass, which joins import_jobs, is unknown too, listed under its own stage.
-    expect(r.facts?.errors?.map((e) => e.stage).sort()).toEqual(["failures", "parked", "upstream"]);
+    // ...and the upstream pass and the publish metrics, which both read import_jobs, are unknown
+    // too, each listed under its own stage.
+    expect(r.facts?.errors?.map((e) => e.stage).sort()).toEqual([
+      "failures",
+      "parked",
+      "publish-metrics",
+      "upstream",
+    ]);
     expect(r.facts?.upstream).toBeNull();
+    expect(r.facts?.publishMetrics).toBeNull();
   });
 
   test("an unknown anywhere marks the week as needing attention", async () => {

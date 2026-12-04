@@ -27,6 +27,16 @@ export const ZARR_VERIFIED_AT_PATH = "$.zarr_verified_at";
 export const ZARR_VERIFIED_COMMIT_PATH = "$.zarr_verified_commit";
 
 /**
+ * The version of the fidelity sweep's verdict logic that wrote the verdict
+ * (`ZARR_FIDELITY_SWEEP_LOGIC_VERSION` in `zarr-fidelity-sweep.ts`). Written
+ * with every verdict and never by the attempt-only stamp. A verdict with no
+ * such key was written before the key existed and reads as version 1. The
+ * candidate predicate re-selects any verdict from another version, so a rule
+ * change re-checks datasets whose source commit did not move (#1567).
+ */
+export const ZARR_VERIFY_LOGIC_PATH = "$.zarr_verify_logic";
+
+/**
  * When the sweep last ATTEMPTED this dataset, whatever came of it.
  *
  * Distinct from `zarr_verified_at`, and the distinction is the point: a dataset
@@ -91,8 +101,12 @@ export const ANONYMITY_ATTEMPTED_AT_PATH = "$.anonymity_attempted_at";
 /**
  * When the archive last asked for this dataset's Zarr stores to be rebuilt.
  *
- * Written by the publication orchestrator when a deposit is de-anonymized, and
- * read by `scripts/zarr/zarr_queue.py` off the public catalog row. It exists
+ * Written by two callers: the publication orchestrator when a deposit is
+ * de-anonymized, and the GitHub push webhook (`routes/webhooks/github.ts`) when
+ * a push to a dataset's `main` changes a recording path (#1803: a source change
+ * that bumps no version used to leave the published stores built from an older
+ * commit, with nothing to look at the dataset again). Read by
+ * `scripts/zarr/zarr_queue.py` off the public catalog row. It exists
  * because the conversion pipeline had no per-dataset re-conversion lever at
  * all: `reconcile` re-queues on a `latest_version` change or a GLOBAL
  * `ZARR_ENGINE_VERSION` bump, and de-anonymization changes neither -- the tag
@@ -130,6 +144,14 @@ export const DATA_CHECKED_AT_PATH = "$.data_checked_at";
 
 /** When the per-file availability report was last generated. */
 export const AVAILABILITY_REPORT_AT_PATH = "$.availability_report_at";
+
+/**
+ * When the availability summary backfill last read a stamped dataset's committed report and got no
+ * summary from it (no report, a report about another dataset, an older report than the stamp, a
+ * read that failed). Orders the backfill's candidates, never-tried first, so a block of datasets
+ * that keep failing cannot hold every pass. Never a verdict.
+ */
+export const AVAILABILITY_SUMMARY_TRIED_AT_PATH = "$.availability_summary_tried_at";
 
 // ============================================================================
 // The scheduled identifier sweep (epic #1610 phase 5, ADR 0088)

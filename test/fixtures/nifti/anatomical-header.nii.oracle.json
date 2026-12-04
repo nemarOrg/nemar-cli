@@ -1,0 +1,13 @@
+{
+ "endian": "big",
+ "extensions": [],
+ "fields": {
+  "aux_file": "",
+  "data_type": "",
+  "db_name": "",
+  "descrip": "spm - 3D normalized",
+  "intent_name": ""
+ },
+ "format": "nifti1",
+ "vox_offset": 352.0
+}

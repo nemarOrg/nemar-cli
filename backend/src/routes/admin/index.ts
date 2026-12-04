@@ -22,12 +22,14 @@ import { registerExemplarRoutes } from "./exemplar";
 import { registerFleetRoutes } from "./fleet";
 import { registerIdentifierSweepAdminRoutes } from "./identifier-sweep";
 import { registerImportCoverageRoutes } from "./import-coverage";
+import { registerImportHeldRoutes } from "./import-held";
 import { registerImportIssueTriageRoutes } from "./import-issue-triage";
 import { registerImportWeeklyRoutes } from "./import-weekly";
 import { registerImportRoutes } from "./imports";
 import { registerLicenseLineageRoutes } from "./license-lineage";
 import { registerLicensePermissionRoutes } from "./license-permission";
 import { registerMailRoutes } from "./mail";
+import { registerMeshAdminRoutes } from "./mesh";
 import { registerNeurobagelRoutes } from "./neurobagel";
 import { registerNewsRoutes } from "./news";
 import { registerNoticeRoutes } from "./notices";
@@ -90,6 +92,8 @@ registerDatasetLifecycleRoutes(adminRoutes);
 registerImportRoutes(adminRoutes);
 registerImportIssueTriageRoutes(adminRoutes);
 registerImportCoverageRoutes(adminRoutes);
+// The held OpenNeuro mirror imports and their causes (ADR 0157).
+registerImportHeldRoutes(adminRoutes);
 registerImportWeeklyRoutes(adminRoutes);
 registerExemplarRoutes(adminRoutes);
 registerNoticeRoutes(adminRoutes);
@@ -108,6 +112,8 @@ registerUpstreamRepullRoutes(adminRoutes);
 // owner only, on the issuer's host only, behind one `use` for the whole /oidc prefix.
 registerOidcAdminRoutes(adminRoutes);
 registerMailRoutes(adminRoutes);
+// The MeSH mirror (epic #2731): its state, and one sync step per request.
+registerMeshAdminRoutes(adminRoutes);
 registerComputeAdminRoutes(adminRoutes);
 registerComputeJobAdminRoutes(adminRoutes);
 registerComputePipelineAdminRoutes(adminRoutes);

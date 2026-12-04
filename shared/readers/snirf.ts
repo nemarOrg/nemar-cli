@@ -17,10 +17,18 @@
  *   only, because their field names (`name`, `sourceLabels`, ...) name no person (`S1`, `D3`,
  *   `Nz` and condition names never fire).
  * - Everything else: the generic HDF5 text rules (`hdf5-generic.ts`).
+ *
+ * Coverage ({@link snirfIncomplete}): every partial read but `corrupt` and `time` (neither credited
+ * by an acknowledgment) is `person-field-unread` (ADR 0157, lead ruling 2026-12-03). A value
+ * listed but not read (a string over the walker's size rules or of a type it does not decode, any
+ * value under an identifier-key name, text past the rules' bound) may be a `metaDataTags` entry,
+ * which can name the subject; a walk the walker cut or skipped part of (a limit, a version, filter
+ * or data type it does not parse, an external link) can leave a `metaDataTags` group, or a whole
+ * `nirs` group, unread. No acknowledgment credits either.
  */
 
 import type { Hdf5Entry } from "../hdf5-meta";
-import type { FormatReader } from "../identifier-readers";
+import type { FormatReader, ReaderIncompleteReason } from "../identifier-readers";
 import { type Finding, datePrecision, isNameLike, shapeOf } from "../identifier-scan";
 import {
   EMPTY_VALUES,
@@ -123,6 +131,29 @@ export function scanSnirfEntries(entries: readonly Hdf5Entry[], path: string): F
   return out;
 }
 
+/**
+ * The walk's reasons a SNIRF read keeps, because no acknowledgment credits either: `corrupt` was
+ * never a credited reason, and #2820 removes `time` from the credited ones
+ * (`ACK_CREDITED_INCOMPLETE`). Keeping their own words says why the read stopped; either way a
+ * mirror holding such a read waits for a person.
+ */
+const SNIRF_KEPT_REASONS: ReadonlySet<ReaderIncompleteReason> = new Set<ReaderIncompleteReason>([
+  "corrupt",
+  "time",
+]);
+
+/**
+ * Why a SNIRF read is partial, as the registry says it: every reason {@link walkForReader} gives
+ * but those in {@link SNIRF_KEPT_REASONS} is `person-field-unread` (module comment). A reason the
+ * walk gains later is one too, until it is placed in that set.
+ */
+export function snirfIncomplete(
+  reason: ReaderIncompleteReason | undefined,
+): ReaderIncompleteReason | undefined {
+  if (reason === undefined || SNIRF_KEPT_REASONS.has(reason)) return reason;
+  return "person-field-unread";
+}
+
 export const SNIRF_READER: FormatReader = {
   id: "snirf",
   extensions: [".snirf"],
@@ -130,6 +161,6 @@ export const SNIRF_READER: FormatReader = {
   version: "1",
   async scan(src, path, limits) {
     const { walk, incomplete } = await walkForReader(src, limits);
-    return readerResult(scanSnirfEntries(walk.entries, path), incomplete);
+    return readerResult(scanSnirfEntries(walk.entries, path), snirfIncomplete(incomplete));
   },
 };

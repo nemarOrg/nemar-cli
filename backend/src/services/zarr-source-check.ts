@@ -63,6 +63,7 @@
 import { RECIPE_SERVING_INDEX_MAX_DELTA_PATHS } from "../../../shared/compute-recipes.js";
 import { computeIsWellFormed, launchStringBytes } from "../../../shared/contract/compute.js";
 import type { Bindings } from "../types/bindings.js";
+import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js";
 import { isNonProductionEnv } from "./environment.js";
 import {
   getGitHubAppConfig,
@@ -157,6 +158,11 @@ export type ZarrSourceCheck =
       equivalence: ZarrCommitEquivalence;
       /** The paths between the two commits, in the compare's order; empty for `exact`. */
       deltaPaths: string[];
+      /**
+       * From the same index read: the stores a `nemar-floor` run would run, each by its EEG group's size, or null
+       * when the index lists no stores (`floorStoreSizes`). What a floor job's memory is sized from (ADR 0163).
+       */
+      storeSizes: FloorStoreSize[] | null;
     }
   | {
       ok: false;
@@ -286,7 +292,12 @@ export async function readZarrIndexOverHttp(
   datasetId: string,
   userAgent: string = ZARR_SOURCE_LOCAL_USER_AGENT,
 ): Promise<
-  | { ok: true; sourceCommit: string; storeCount: number | null }
+  | {
+      ok: true;
+      sourceCommit: string;
+      storeCount: number | null;
+      storeSizes: FloorStoreSize[] | null;
+    }
   | { ok: false; reason: "no_index" | "index_unreadable" | "index_commit_unusable" }
 > {
   const got = await getJson(
@@ -307,17 +318,23 @@ export async function readZarrIndexOverHttp(
     ok: true,
     sourceCommit: commit,
     storeCount: typeof count === "number" && Number.isInteger(count) ? count : null,
+    storeSizes: floorStoreSizes(got.body),
   };
 }
 
 async function indexCommit(
   env: Bindings,
   datasetId: string,
-): Promise<{ ok: true; commit: string } | { ok: false; reason: ZarrSourceReason }> {
+): Promise<
+  | { ok: true; commit: string; storeSizes: FloorStoreSize[] | null }
+  | { ok: false; reason: ZarrSourceReason }
+> {
   const seam = (globalThis as { NEMAR_ZARR_INDEX_BASE?: string }).NEMAR_ZARR_INDEX_BASE;
   if (seam && isNonProductionEnv(env)) {
     const read = await readZarrIndexOverHttp(seam, datasetId);
-    return read.ok ? { ok: true, commit: read.sourceCommit } : { ok: false, reason: read.reason };
+    return read.ok
+      ? { ok: true, commit: read.sourceCommit, storeSizes: read.storeSizes }
+      : { ok: false, reason: read.reason };
   }
   if (!env.S3_BUCKET || !env.AWS_REGION || !env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY) {
     return { ok: false, reason: "index_unreadable" };
@@ -343,7 +360,7 @@ async function indexCommit(
   if (info.sourceCommit === null || !COMMIT_RE.test(info.sourceCommit)) {
     return { ok: false, reason: "index_commit_unusable" };
   }
-  return { ok: true, commit: info.sourceCommit };
+  return { ok: true, commit: info.sourceCommit, storeSizes: info.eegStoreSizes };
 }
 
 // --- T: the commit of the version's tag -----------------------------------------------------------------
@@ -867,7 +884,14 @@ export async function checkZarrSource(
     const s = index.commit;
     const t = tagged.commit;
     if (s === t) {
-      return { ok: true, sourceCommit: s, tagCommit: t, equivalence: "exact", deltaPaths: [] };
+      return {
+        ok: true,
+        sourceCommit: s,
+        tagCommit: t,
+        equivalence: "exact",
+        deltaPaths: [],
+        storeSizes: index.storeSizes,
+      };
     }
     const delta = await metadataOnlyDelta(datasetId, t, s, access);
     if (!delta.ok) return delta;
@@ -877,6 +901,7 @@ export async function checkZarrSource(
       tagCommit: t,
       equivalence: "metadata_only",
       deltaPaths: delta.deltaPaths,
+      storeSizes: index.storeSizes,
     };
   } catch (err) {
     // A throw here is a defect, not a service: the error's name (never its message) is for the operator.
