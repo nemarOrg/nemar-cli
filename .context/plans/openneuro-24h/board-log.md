@@ -71,6 +71,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:46-08:00 | The held-import release sweep runs in its own production-only cron offset from the import tick (budget tables list it); the org workflow's ADR 0154 comment changes to 0158 in the program lead's release window | lead |  |
 | 2026-12-03T22:46-08:00 | Program lead: release sweep trigger "15,45 * * * *" (production-only), recorded on #2832; ADR 0154->0158 workflow comment in both repos at the release window | program-lead |  |
 | 2026-12-04T00:05-08:00 | Seam fixes: migrations become 0181-0183; a finalize killed before its data check goes to failed and is retried; enrichment runs before the publication request; P3 docs filed as #2839 | lead |  |
+| 2026-12-04T00:36-08:00 | A retried import whose finalize reuses an earlier open request stays protected (audit row after the request); a legacy job without an attempt stamp gets no gate label | lead |  |
 
 ## Log
 
@@ -185,3 +186,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:05-08:00 | seam review: not-ready (migration numbers); fix round dispatched; #2839 filed |
 | 2026-12-04T00:05-08:00 | epic PR 2838 full CI on 481be94e: 53 pass, only lint red (migration numbers, in the seam fix round) |
 | 2026-12-04T00:09-08:00 | budget reset (daily): Agents today was 56 |
+| 2026-12-04T00:32-08:00 | seam fixes PR 2844 reported (799 tests); delta review started |
+| 2026-12-04T00:36-08:00 | PR 2844 delta: no production row touched; retry protection and legacy labels fixed in the last round |
+| 2026-12-04T00:51-08:00 | seam fixes verified at 44361cda; reindex reads main and S3, not git-annex (deviation 4 accepted) |
+| 2026-12-04T01:01-08:00 | seam fixes #2844 merged into the epic |

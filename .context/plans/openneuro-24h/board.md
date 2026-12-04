@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mcm-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:09-08:00 |
-| Next tick | 2026-12-04T00:39-08:00 |
+| Last tick | 2026-12-04T01:11-08:00 |
+| Next tick | 2026-12-04T02:11-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T08:56-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 1 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -69,7 +69,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | - | done | P1,P2 | 2758 | r1 code+concurrency, errors+seams 20+ fixed; r2 delta 4 fixed (lead verified 5b42411f, 163 tests) | 2026-12-03 15:30 | 2d | merged |
 | P5a | observability section (#2718) |  | implement |  | - | done | P4 | 128 | r1 code+tests+errors 7 fixed (lead verified c71f784) | 2026-12-03 15:40 | 1d | merged 4b6da826 (observability) |
 | P5b | website card and admin list (#2718) |  | implement |  | claude-worker | review | P4,P2 | website#643 | r1 12 fixed; r2 delta 1 Important 2 Suggestion; obs129 r1 1 Important 2 Suggestion (fixing; lead verifies) | 2026-12-03 20:32 | 1d | obs#129 merged; website#643 (8ca456b) merges after the epic reaches dev |
-| REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  | seam r1: 1 Critical, 3 Important, 6 Suggestion (fixing) |  | 2d | seam fixes PR; delta review; full CI; to the program lead |
+| REL | seam review, release, start importing (#2719) |  | lead |  | claude-worker | review | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 | 2838 | seam r1 fixed (#2844); r2 delta 2 Important 3 Suggestion fixed (lead verified 44361cda, 201 tests, migrations above 0180) |  | 2d | seam fixes merged; epic CI on #2838; then to the program lead |
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
 | F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 | r1 code+integrity, runbook+seams 15 fixed + 1 bug; r2 delta 5 fixed (lead verified 1f8ce25c, 46 tests) | 2026-12-03 18:10 | 3d | held: retarget to dev after the epic merges (S3 fif.ts conflict noted), ADR 0159, Release B |
 | T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | - | done | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merged de64cfc3 |
@@ -154,4 +154,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2832 | r1 review | claude-opus | Opus medium | M1 | 2026-12-03 23:10 | done |
 | rev-2825-r2 | r2 delta | claude-opus | Opus medium | S3 | 2026-12-03 23:45 | done |
 | rev-seam | seam review | claude-opus | Opus medium | REL | 2026-12-04 00:05 | done |
-| impl-SR | implementer | claude-worker | Opus high | REL | 2026-12-04 00:20 | running |
+| impl-SR | implementer | claude-worker | Opus high | REL | 2026-12-04 00:20 | closed |
+| rev-2844 | r2 delta | claude-opus | Opus medium | REL | 2026-12-04 00:30 | done |
