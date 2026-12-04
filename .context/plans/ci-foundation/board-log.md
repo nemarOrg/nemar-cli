@@ -157,3 +157,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:24-08:00 | B2b #2848 merged at 5ff5f7c0. Lead delta and final comment verified; exact-head Tests 47373530758 and publish passed. e2e-sandbox was excluded by the backend-only paths as designed. |
 | 2026-12-04T08:25-08:00 | Dispatched B2c from 5ff5f7c0 after B2b merged. Verified rollout model, effort, and cwd. 40 GiB free. |
 | 2026-12-04T08:25-08:00 | Removed clean merged g1b-b2b worktree; retained local branch and scratch evidence. |
+| 2026-12-04T08:28-08:00 | B2c reproduced 61 transitive diagnostics on the exact parent. Root typecheck passed before the single-entry probe. Worker restored it and stopped without a commit or PR, per the card. |
