@@ -138,7 +138,13 @@ function printRun(res: ComputePipelineRunResponse): void {
     if (res.runner_room) say(runnerRoomLine(res.runner_room, "now"));
     const would = res.would_dispatch ?? [];
     say(`  would dispatch ${would.length}:`);
-    for (const d of would) say(`    ${word(d.dataset_id)} ${word(d.version)}`);
+    for (const d of would) {
+      const memory =
+        d.memory_mb === undefined
+          ? ""
+          : `, memory ${d.memory_mb} MiB (${d.memory_basis === "sized" ? "sized from the serving index" : "the registry's figure"})`;
+      say(`    ${word(d.dataset_id)} ${word(d.version)}${memory}`);
+    }
     if (res.blocked) {
       const terms =
         res.blocked.blocked_by.length > 0
