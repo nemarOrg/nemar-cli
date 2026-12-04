@@ -1958,6 +1958,7 @@ const promotionHoldsSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
+  guardPartial = false,
 ): string => {
   const childDate =
     to === "catalog"
@@ -1965,7 +1966,7 @@ const promotionHoldsSql = (
       : "(c.expires_at IS NULL OR c.expires_at > datetime('now'))";
   const child = `EXISTS (SELECT 1 FROM compute_derivatives c WHERE c.key = ?2
        AND c.retention = '${to === "catalog" ? "canary" : "catalog"}' AND c.state = 'stored'
-       AND ${childDate} AND ${liveOf("c", eligible)})`;
+       AND ${childDate} AND ${liveOf("c", eligible)}${guardPartial ? ` AND ${partialGuardSql("c")}` : ""})`;
   const ancestors = Array.from(
     { length: count },
     (_, i) => `EXISTS (SELECT 1 FROM compute_derivatives a WHERE a.key = ?${i + 3}
@@ -1984,9 +1985,11 @@ const raiseAncestorSql = (
   count: number,
   to: "catalog" | "published",
   eligible: string,
+  guardPartial = false,
 ): string => `UPDATE compute_derivatives SET retention = '${to}', expires_at = NULL
  WHERE key = ?1 AND retention IN ('canary', 'catalog') AND state = 'stored'
-   ${promotionHoldsSql(count, to, eligible)}`;
+   ${guardPartial ? `AND (retention <> 'canary' OR ${partialGuardSql("compute_derivatives")})` : ""}
+   ${promotionHoldsSql(count, to, eligible, guardPartial)}`;
 
 /**
  * The child's promotion holds only if every ancestor now stands at the target class or above, stored and with no
@@ -2068,6 +2071,21 @@ export const PARTIAL_SUPERSEDES_WHOLE_SQL = `SELECT 1 AS found FROM compute_deri
  WHERE dataset_id = ?1 AND recipe = ?2 AND input = ?3 AND profile = ?4 AND key <> ?5
    AND retention = 'catalog' AND superseded_at IS NULL AND unread_stores IS NULL LIMIT 1`;
 
+/**
+ * The same rule as a condition on row `alias`, evaluated inside the promotion's batch: the row lacks no store, or
+ * no current whole `catalog` row of its tuple exists. Added to the child's promotion (and, for a canary ancestor
+ * raised to `catalog`, to that ancestor's statement and to the child condition) unless `allowPartial`, so a whole
+ * row promoted between the pre-read and the batch makes the batch change nothing: `changes()` is 0, and the
+ * supersede and the audit row that follow it write nothing.
+ */
+export const partialGuardSql = (
+  alias: string,
+): string => `(${alias}.unread_stores IS NULL OR NOT EXISTS (
+     SELECT 1 FROM compute_derivatives w
+      WHERE w.dataset_id = ${alias}.dataset_id AND w.recipe = ${alias}.recipe AND w.input = ${alias}.input
+        AND w.profile = ${alias}.profile AND w.key <> ${alias}.key AND w.retention = 'catalog'
+        AND w.superseded_at IS NULL AND w.unread_stores IS NULL))`;
+
 async function supersedesWhole(
   db: D1Database,
   row: Pick<DerivativeRow, "key" | "dataset_id" | "recipe" | "input" | "profile" | "unread_stores">,
@@ -2134,13 +2152,16 @@ export async function promoteDerivative(
       }),
     );
   const keys = chain.ancestors.map((a) => a.key);
+  const guardPartial = input.to === "catalog" && input.allowPartial !== true;
   const statements: D1PreparedStatement[] = [];
   const raised: Ancestor[] = [];
   for (const a of chain.ancestors) {
     if (!ancestorNeedsRaise(a, input.to)) continue;
     raised.push(a);
     statements.push(
-      db.prepare(raiseAncestorSql(keys.length, input.to, eligible)).bind(a.key, input.key, ...keys),
+      db
+        .prepare(raiseAncestorSql(keys.length, input.to, eligible, guardPartial))
+        .bind(a.key, input.key, ...keys),
       audit(a.key, { from: a.retention, to: input.to, with_child: row.key }),
     );
   }
@@ -2148,7 +2169,9 @@ export async function promoteDerivative(
   statements.push(
     db
       .prepare(
-        `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${ancestorsRaisedSql(keys.length, input.to)}`,
+        `${input.to === "catalog" ? sql.promoteCatalog : sql.promotePublished} ${
+          guardPartial ? `AND ${partialGuardSql("compute_derivatives")}` : ""
+        } ${ancestorsRaisedSql(keys.length, input.to)}`,
       )
       .bind(input.key, ...keys),
     audit(input.key, {
@@ -2182,7 +2205,12 @@ export async function promoteDerivative(
         `[compute-derivatives] parents_raised_without_child key=${input.key.slice(0, 12)}`,
       );
     }
-    return { ok: false, code: now === null ? "derivative_not_found" : "not_promotable" };
+    if (now === null) return { ok: false, code: "derivative_not_found" };
+    // A whole row promoted meanwhile is why the guarded batch changed nothing: say so, not not_promotable.
+    if (guardPartial && (await supersedesWhole(db, now))) {
+      return { ok: false, code: "partial_supersedes_whole" };
+    }
+    return { ok: false, code: "not_promotable" };
   }
   return { ok: true, row: now, parents: raised.map((a) => a.key) };
 }

@@ -56,11 +56,13 @@ import {
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
   derivativesLogLine,
+  partialGuardSql,
   promoteDerivative,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
+import { readInputStores } from "../src/services/compute-input-stores";
 import {
   dispatchPipelineJob,
   recipeJobSpec,
@@ -348,7 +350,7 @@ interface ZarrJobOptions {
    * names one), `tamper` writes other bytes than the record names, and `unnamed` writes it but the record names
    * no `stores_file`.
    */
-  storesFile?: "omit" | "tamper" | "unnamed";
+  storesFile?: "omit" | "tamper" | "unnamed" | "longer";
 }
 
 interface Made {
@@ -439,6 +441,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
     storesFile = { sha256: await sha256Hex(bytes), bytes: bytes.length };
     const path = recipeInputStoresPath(findRecipe("nemar-floor") as never);
     if (o.storesFile === "tamper") more.push([path, text.replace("eeg", "meg")]);
+    else if (o.storesFile === "longer") more.push([path, `${text} `]);
     else if (o.storesFile !== "omit") more.push([path, text]);
   }
   const record = recipeRecord({
@@ -1920,6 +1923,39 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     expect(JSON.parse(audit?.details as string)).toMatchObject({ allow_partial: true });
   });
 
+  test("the guarded promotion changes nothing when a whole catalog row appears between the pre-read and the batch, so nothing is superseded (MUTATION: drop the guard)", async () => {
+    const env = envOf();
+    const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
+    await syncAll(env);
+    const wholeRow = await one(env);
+    await partial({ id: whole.id, rerun: true });
+    await syncAll(env);
+    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    // Meanwhile (after a pre-read that found no whole catalog row), the whole row is promoted.
+    await sql(env, PROMOTE_CATALOG_SQL, wholeRow.key);
+    const batch = (guard: boolean) => [
+      env.DB.prepare(
+        `${PROMOTE_CATALOG_SQL} ${guard ? `AND ${partialGuardSql("compute_derivatives")}` : ""}`,
+      ).bind(partialRow.key),
+      env.DB.prepare(SUPERSEDE_CATALOG_SQL).bind(
+        partialRow.dataset_id,
+        partialRow.recipe,
+        partialRow.input,
+        partialRow.profile,
+        partialRow.key,
+      ),
+    ];
+    const guarded = await env.DB.batch(batch(true));
+    expect(guarded[0]?.meta.changes).toBe(0);
+    expect(guarded[1]?.meta.changes).toBe(0);
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("canary");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).toBeNull();
+    // Unguarded (allow_partial), the same batch promotes and supersedes.
+    const allowed = await env.DB.batch(batch(false));
+    expect(allowed[0]?.meta.changes).toBe(1);
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).not.toBeNull();
+  });
+
   test("a partial derivative with no whole catalog row to supersede is raised without the flag", async () => {
     const env = envOf();
     await partial();
@@ -1956,6 +1992,8 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     );
     expect(record.extensions.nemar.input).not.toHaveProperty("stores_content");
     expect(record.extensions.nemar.input.stores_file.bytes).toBeGreaterThan(150_000);
+    // The file is part of the product, so the stored derivative holds it.
+    expect(await keysUnder(row.key)).toContain(`d/${row.key}/desc-nemarfloor_inputstores.json`);
   });
 
   test("a version 3 record whose per-store file is missing is stores_file_unreadable (MUTATION: fall back to the record's lists)", () =>
@@ -1963,6 +2001,26 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
 
   test("a per-store file whose bytes are not the ones the record names is stores_file_mismatch (MUTATION: skip the digest check)", () =>
     expectUnkeyable(() => partial({ storesFile: "tamper" }), "stores_file_mismatch"));
+
+  test("a per-store file one byte longer than the record names is stores_file_mismatch (its size differs; the digest would refuse it too)", () =>
+    expectUnkeyable(() => partial({ storesFile: "longer" }), "stores_file_mismatch"));
+
+  test("a per-store file above the cap is stores_file_unreadable and is never buffered", async () => {
+    const made = await partial();
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const record = JSON.parse(
+      made.files.get(recipeRequiredOutputs(floor).record.slice("product/".length)) as string,
+    );
+    const block = record.extensions.nemar.input as Record<string, unknown>;
+    const bytes = (block.stores_file as { bytes: number }).bytes;
+    expect(await readInputStores(fx.harness.results, floor, made.jobId, block)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await readInputStores(fx.harness.results, floor, made.jobId, block, bytes - 1)).toEqual({
+      kind: "refused",
+      word: "stores_file_unreadable",
+    });
+  });
 
   test("a version 3 record that names no per-store file is stores_file_mismatch", () =>
     expectUnkeyable(() => partial({ storesFile: "unnamed" }), "stores_file_mismatch"));
