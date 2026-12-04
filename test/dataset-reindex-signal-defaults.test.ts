@@ -19,17 +19,21 @@
  * `test/bids-tree-signal-defaults.test.ts`). `env.GITHUB_ADMIN_PAT` is set
  * to a fake string so `getDatasetsToken` resolves via the synchronous PAT
  * fallback path (`getDefaultGitHubAuth`) with no App-token network call.
- * S3 (`getDatasetS3Stats`) and Vectorize (`reembedDatasetVector`) are left
- * genuinely unconfigured/unreachable -- both are internally guarded
- * (getDatasetS3Stats's failure is caught and logged; reembedDatasetVector
- * short-circuits when `env.AI`/`env.VECTORIZE` are undefined) so neither
- * blocks or fails this test, matching real production behavior for a
- * dataset whose S3 lookup transiently fails.
+ * S3 (`getDatasetS3Stats`) is a local stand-in that answers every request
+ * 503, and Vectorize (`reembedDatasetVector`) is left
+ * unconfigured -- both are internally guarded (getDatasetS3Stats's failure
+ * is caught and logged; reembedDatasetVector short-circuits when
+ * `env.AI`/`env.VECTORIZE` are undefined) so neither blocks or fails this
+ * test, matching real production behavior for a dataset whose S3 lookup
+ * transiently fails. The reindex builds its S3 options without the
+ * `S3_ENDPOINT_URL` override, so the lookup's AWS origin is redirected to
+ * the stand-in at the fetch boundary, as helpers/resend.ts moves Resend:
+ * without it the lookup went to AWS (#2724).
  *
  * The seeded dataset has no `dataset_versions` row, so
  * `verifyDatasetVersionS3` is never reached either (see
- * refreshDatasetMetadata's `targetVersion` guard) -- keeping this test's
- * only real network dependency the fake GitHub server.
+ * refreshDatasetMetadata's `targetVersion` guard) -- so nothing this test
+ * starts leaves loopback.
  */
 
 import type { Database } from "bun:sqlite";
@@ -58,6 +62,10 @@ const SUBJECT_EEG_JSON = {
 
 let fake: FakeGithubServer;
 let db: Database;
+/** The S3 stand-in: every request is answered 503, the transient failure the reindex tolerates. */
+let s3: ReturnType<typeof Bun.serve>;
+let s3Requests = 0;
+const realFetch = globalThis.fetch;
 
 function setGithubApiOverride(url: string | undefined): void {
   if (url === undefined) {
@@ -93,10 +101,28 @@ beforeAll(() => {
       }),
   });
   setGithubApiOverride(fake.url);
+  s3 = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      s3Requests++;
+      return new Response("<Error><Code>SlowDown</Code></Error>", { status: 503 });
+    },
+  });
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(req.url);
+    if (url.hostname.endsWith(".amazonaws.com")) {
+      return realFetch(new Request(new URL(url.pathname + url.search, s3.url), req));
+    }
+    return realFetch(input as RequestInfo, init);
+  }) as typeof fetch;
 });
 
 afterAll(() => {
+  globalThis.fetch = realFetch;
   fake.stop();
+  s3.stop(true);
   setGithubApiOverride(undefined);
 });
 
@@ -107,9 +133,9 @@ function env(): Bindings {
     // Synchronous PAT fallback -- no GitHub App token mint, no network call
     // for auth itself.
     GITHUB_ADMIN_PAT: "fake-pat-for-tests",
-    // Deliberately absent/bogus: S3 and Vectorize are internally guarded
-    // (see module doc) so refreshDatasetMetadata must complete without
-    // them.
+    // S3 fails (the stand-in answers 503) and Vectorize is absent: both are
+    // internally guarded (see module doc), so refreshDatasetMetadata must
+    // complete without them.
     S3_BUCKET: "test-bucket",
     AWS_REGION: "us-east-1",
     AWS_ACCESS_KEY_ID: "test",
@@ -119,6 +145,7 @@ function env(): Bindings {
 
 beforeEach(() => {
   fake.reset();
+  s3Requests = 0;
   db = freshDb();
   db.prepare(
     `INSERT INTO users (id, username, email, password_hash, github_username, status)
@@ -152,6 +179,8 @@ describe("refreshDatasetMetadata: signal_defaults override threading (#1162 revi
     expect(row.power_line_frequency).toBe(SUBJECT_EEG_JSON.PowerLineFrequency);
     expect(row.eeg_reference).toBe(SUBJECT_EEG_JSON.EEGReference);
     expect(row.placement_scheme).toBe(SUBJECT_EEG_JSON.EEGPlacementScheme);
+    // The S3 lookup was made, to the stand-in, and its failure was tolerated.
+    expect(s3Requests).toBeGreaterThan(0);
   });
 
   test("signal_defaults_at is NOT stamped by reindex -- that stamp is owned only by the sweep", async () => {
