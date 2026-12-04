@@ -4,13 +4,18 @@
  *
  * `heartbeatHandlers(handlers)` wraps `scheduled` only (queue, email and fetch pass through) and sits
  * INSIDE `guardD1Handlers`, so the D1 guard's per-invocation state and counts are in place:
- *  1. before the handler, one `batch` writes the tick's row in `scheduled_tick_runs` and, when the
- *     registry knows the trigger, the trigger's own heartbeat (`tick-30m`, `tick-daily`) as `ok`;
- *  2. the handler runs inside the tick's `AsyncLocalStorage` (cron, env, clock, the beats it starts);
- *  3. after the handler returns (or throws), one `ctx.waitUntil` waits for every beat to settle, beats
- *     started meanwhile included, and completes the tick row with `finished_at`, `jobs`, `jobs_failed`
- *     and the invocation's D1 totals (the ledger's own statements among them, all but this last one).
- * A handler's throw is rethrown unchanged once the `waitUntil` is registered.
+ *  1. at the start, one `batch` writes the tick's row in `scheduled_tick_runs` and, when the registry
+ *     knows the trigger, the trigger's own heartbeat (`tick-30m`, `tick-daily`) as `ok`. It is sent
+ *     and NOT awaited: a slow or hung ledger write never delays the jobs;
+ *  2. the handler runs at once, inside the tick's `AsyncLocalStorage` (env, clock, the beats it starts);
+ *  3. after the handler returns (or throws), one `ctx.waitUntil` waits for the start's write and every
+ *     beat to settle, beats started meanwhile included, and completes the tick row with `finished_at`,
+ *     `jobs`, `jobs_failed` and the invocation's D1 totals (the ledger's own statements among them, all
+ *     but this last one).
+ * A handler's throw is rethrown unchanged once the `waitUntil` is registered. A cron the ledger's CHECK
+ * would refuse (empty, over 64 characters, or a character other than a digit, a letter, a space or one
+ * of `*`, `/`, `,`, `#`, `?`, `-`) is stored as `unknown`, so one odd trigger cannot fail the start's
+ * whole batch.
  *
  * `beat(id, work)` is how a job reports. It returns `work()`'s own promise, so it settles exactly as the
  * job does: the same value, the same rejection object, and every `.then` and `.catch` a caller chains
@@ -20,16 +25,27 @@
  * consecutive failure, `last_error` the error's class name cut to 64 characters, never its message).
  * Outside a tick (an admin route, a test) `beat` runs the work and writes nothing.
  *
+ * ONLY A REJECTION IS A FAILURE. A job that catches its own failure and resolves is recorded `ok`. So a
+ * call site (B2's wiring of `scheduled()`) wraps the RAW job call and chains its own handlers after it:
+ * `beat("<id>", () => job(env)).then(...).catch(...)`, never `beat("<id>", () => job(env).catch(...))`,
+ * whose `.catch` would turn every failure into `ok`.
+ *
+ * HANDLED. `beat` chains the ledger write onto the job's promise, which marks that promise handled: a
+ * beat-wrapped job with no `.catch` of its own no longer raises an unhandled rejection, and its failure
+ * is seen only in the ledger (`failed`, its class name) and the tick's `jobs_failed`.
+ *
  * A ledger write that fails is logged once, with the job id (or the tick's cron) and the error's class
- * name, and changes no job's outcome and no handler's. A job that never settles writes no row and leaves
- * its tick row unfinished; read against the registry it becomes late, which is the point.
+ * name, and changes no job's outcome and no handler's. Inside the guard's invocation a write refused for
+ * a transient D1 reason is also logged by the guard as `[d1-guard] unavailable ...`; that line is the
+ * ledger's, not a job failure. A job that never settles writes no row and leaves its tick row
+ * unfinished; read against the registry it becomes late, which is the point.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentD1Counts, trackD1 } from "../lib/d1-guard";
 import type { NonFetchHandlers } from "../middleware/server-errors";
 import type { Bindings } from "../types/bindings";
-import { tickEntryForCron } from "./heartbeat-registry";
+import { type HeartbeatSource, tickEntryForCron } from "./heartbeat-registry";
 
 /**
  * One run's outcome into `job_heartbeats`, in one statement. Binds: job id, source, started, finished,
@@ -67,6 +83,57 @@ export const FINISH_TICK_RUN_SQL = `UPDATE scheduled_tick_runs
 
 /** What the ledger stores for a cron it cannot store as given (none: a test's event, or a bad value). */
 const UNKNOWN_CRON = "unknown";
+
+/** A cron the `scheduled_tick_runs.cron` CHECK accepts: 1 to 64 digits, letters, spaces, `*`, `/`, `,`, `#`, `?` or `-`. */
+const STORABLE_CRON = /^[0-9A-Za-z */,#?-]{1,64}$/;
+
+/** Every outcome `job_heartbeats.last_outcome` holds; all but `ok` are failures. */
+export type HeartbeatOutcome = "ok" | "failed" | "cancelled" | "timed_out" | "disabled";
+
+/** A `job_heartbeats` row, as migration 0181 declares it. */
+export interface JobHeartbeatRow {
+  job_id: string;
+  source: HeartbeatSource;
+  first_seen_at: string;
+  last_started_at: string | null;
+  last_finished_at: string | null;
+  last_outcome: HeartbeatOutcome | null;
+  last_ok_at: string | null;
+  last_failed_at: string | null;
+  consecutive_failures: number;
+  last_error: string | null;
+  last_run_url: string | null;
+  last_d1_calls: number | null;
+  last_d1_statements: number | null;
+  updated_at: string;
+}
+
+/** A `scheduled_tick_runs` row, as migration 0181 declares it; the end's columns are NULL until then. */
+export interface ScheduledTickRunRow {
+  id: number;
+  cron: string;
+  started_at: string;
+  finished_at: string | null;
+  jobs: number | null;
+  jobs_failed: number | null;
+  d1_calls: number | null;
+  d1_statements: number | null;
+}
+
+/** Where a credential's state was probed. */
+export type CredentialSource = "worker" | "ci" | "host";
+
+/** A credential's probed state. */
+export type CredentialState = "ok" | "expiring" | "expired" | "rejected" | "no_expiry";
+
+/** A `credential_states` row, as migration 0181 declares it. */
+export interface CredentialStateRow {
+  label: string;
+  source: CredentialSource;
+  state: CredentialState;
+  expires_at: string | null;
+  checked_at: string;
+}
 
 /** A time in the form `datetime()` writes: `YYYY-MM-DD HH:MM:SS`, UTC. */
 export function ledgerTime(date: Date): string {
@@ -111,7 +178,7 @@ async function recordRun(
   failure: string | null,
   counts: { calls: number; statements: number },
 ): Promise<boolean> {
-  const finishedAt = ledgerTime(state.now());
+  const outcome: HeartbeatOutcome = failure === null ? "ok" : "failed";
   try {
     await state.db
       .prepare(UPSERT_HEARTBEAT_SQL)
@@ -119,8 +186,8 @@ async function recordRun(
         id,
         "worker",
         startedAt,
-        finishedAt,
-        failure === null ? "ok" : "failed",
+        ledgerTime(state.now()),
+        outcome,
         failure,
         counts.calls,
         counts.statements,
@@ -177,8 +244,16 @@ async function startTick(db: D1Database, cron: string, startedAt: string): Promi
   }
 }
 
-/** Waits for every beat of the tick, beats started meanwhile included, then completes its row. */
-async function finishTick(state: TickState, cron: string, rowId: number | null): Promise<void> {
+/**
+ * Waits for the start's write and every beat of the tick, beats started meanwhile included, then
+ * completes the tick's row.
+ */
+async function finishTick(
+  state: TickState,
+  cron: string,
+  started: Promise<number | null>,
+): Promise<void> {
+  const rowId = await started;
   let jobs = 0;
   let failed = 0;
   while (jobs < state.pending.length) {
@@ -209,7 +284,7 @@ async function finishTick(state: TickState, cron: string, rowId: number | null):
 
 function cronOf(event: ScheduledEvent): string {
   const cron = event?.cron;
-  return typeof cron === "string" && cron.length > 0 && cron.length <= 64 ? cron : UNKNOWN_CRON;
+  return typeof cron === "string" && STORABLE_CRON.test(cron) ? cron : UNKNOWN_CRON;
 }
 
 /** `handlers` with `scheduled` reporting to the ledger as the module comment says; the rest unchanged. */
@@ -223,14 +298,15 @@ export function heartbeatHandlers<T extends NonFetchHandlers>(
     scheduled: async (event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) => {
       const cron = cronOf(event);
       const state: TickState = { db: env.DB, now, pending: [] };
-      const rowId = await startTick(state.db, cron, ledgerTime(now()));
+      // Sent, not awaited: the jobs start now whatever the ledger does.
+      const started = startTick(state.db, cron, ledgerTime(now()));
       let thrown: { error: unknown } | null = null;
       try {
         await tick.run(state, () => handlers.scheduled(event, env, ctx));
       } catch (error) {
         thrown = { error };
       }
-      ctx.waitUntil(finishTick(state, cron, rowId));
+      ctx.waitUntil(finishTick(state, cron, started));
       if (thrown) throw thrown.error;
     },
   };

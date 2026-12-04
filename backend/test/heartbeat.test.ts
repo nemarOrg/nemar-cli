@@ -23,6 +23,9 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { __setD1GuardTimingForTests, guardD1, guardD1Handlers } from "../src/lib/d1-guard";
 import type { NonFetchHandlers } from "../src/middleware/server-errors";
 import {
+  type HeartbeatOutcome,
+  type JobHeartbeatRow,
+  type ScheduledTickRunRow,
   UPSERT_HEARTBEAT_SQL,
   beat,
   errorWord,
@@ -98,35 +101,10 @@ async function settleLoop(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-interface HeartbeatRow {
-  job_id: string;
-  source: string;
-  first_seen_at: string;
-  last_started_at: string | null;
-  last_finished_at: string | null;
-  last_outcome: string | null;
-  last_ok_at: string | null;
-  last_failed_at: string | null;
-  consecutive_failures: number;
-  last_error: string | null;
-  last_d1_calls: number | null;
-  last_d1_statements: number | null;
-  updated_at: string;
-}
-
-interface TickRow {
-  id: number;
-  cron: string;
-  started_at: string;
-  finished_at: string | null;
-  jobs: number | null;
-  jobs_failed: number | null;
-  d1_calls: number | null;
-  d1_statements: number | null;
-}
-
-function heartbeat(id: string): HeartbeatRow | null {
-  return db.query<HeartbeatRow, [string]>("SELECT * FROM job_heartbeats WHERE job_id = ?").get(id);
+function heartbeat(id: string): JobHeartbeatRow | null {
+  return db
+    .query<JobHeartbeatRow, [string]>("SELECT * FROM job_heartbeats WHERE job_id = ?")
+    .get(id);
 }
 
 function heartbeatIds(): string[] {
@@ -136,8 +114,8 @@ function heartbeatIds(): string[] {
     .map((r) => r.job_id);
 }
 
-function ticks(): TickRow[] {
-  return db.query<TickRow, []>("SELECT * FROM scheduled_tick_runs ORDER BY id").all();
+function ticks(): ScheduledTickRunRow[] {
+  return db.query<ScheduledTickRunRow, []>("SELECT * FROM scheduled_tick_runs ORDER BY id").all();
 }
 
 describe("a tick through guardD1Handlers(heartbeatHandlers(handlers))", () => {
@@ -438,6 +416,82 @@ describe("the tick's edges", () => {
     expect(lines).toEqual([`[heartbeat] ledger write failed tick=${HALF_HOUR} error=Error`]);
     expect(ticks()).toEqual([]);
     expect(heartbeatIds()).toEqual(["auto-import"]);
+  });
+
+  test("a tick start that never settles delays no job: the jobs run and report, and the tick's end waits for the start", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The start's batch waits on the test; every other statement runs at once.
+    const DB = interceptingD1(
+      realD1(db),
+      () => {},
+      () => held,
+    );
+    let ran = false;
+    const handlers = entry(async (_e, _env, c) => {
+      c.waitUntil(
+        beat("auto-import", async () => {
+          ran = true;
+        }),
+      );
+    });
+    const running = handlers.scheduled(event(HALF_HOUR), envOf(DB), ctx);
+    await settleLoop();
+    expect(ran).toBe(true);
+    expect(heartbeat("auto-import")?.last_outcome).toBe("ok");
+    expect(ticks()).toEqual([]);
+    await running;
+    release();
+    await drain();
+    expect(ticks()).toHaveLength(1);
+    expect(ticks()[0]).toMatchObject({ jobs: 1, jobs_failed: 0 });
+    expect(heartbeat("tick-30m")?.last_outcome).toBe("ok");
+  });
+
+  test("a rejecting job whose upsert also fails: the caller's catch gets the same object, one line, and the tick counts the failure", async () => {
+    const DB = interceptingD1(realD1(db), (sql, binds) => {
+      if (sql === UPSERT_HEARTBEAT_SQL && binds[0] === "pr-review-sweep") {
+        throw new Error("D1_ERROR: no such table: job_heartbeats: SQLITE_ERROR");
+      }
+    });
+    const boom = new TypeError("job");
+    let caught: unknown;
+    const lines = await logged(async () => {
+      const handlers = entry(async (_e, _env, c) => {
+        c.waitUntil(
+          beat("pr-review-sweep", async () => {
+            throw boom;
+          }).catch((err) => {
+            caught = err;
+          }),
+        );
+      });
+      await handlers.scheduled(event(HALF_HOUR), envOf(DB), ctx);
+      await drain();
+    });
+    expect(caught).toBe(boom);
+    expect(lines).toEqual(["[heartbeat] ledger write failed job=pr-review-sweep error=Error"]);
+    expect(heartbeat("pr-review-sweep")).toBeNull();
+    expect(ticks()[0]).toMatchObject({ jobs: 1, jobs_failed: 1 });
+  });
+
+  test("a cron the ledger's CHECK would refuse is stored as unknown, and the tick still writes", async () => {
+    const handlers = entry(async (_e, _env, c) => {
+      c.waitUntil(beat("auto-import", async () => 1));
+    });
+    for (const cron of ["0 3 * * * ; DROP", "x".repeat(65), ""]) {
+      await handlers.scheduled(event(cron), envOf(realD1(db)), ctx);
+    }
+    await drain();
+    expect(ticks().map((t) => [t.cron, t.jobs])).toEqual([
+      ["unknown", 1],
+      ["unknown", 1],
+      ["unknown", 1],
+    ]);
+    const outcome: HeartbeatOutcome | null | undefined = heartbeat("auto-import")?.last_outcome;
+    expect(outcome).toBe("ok");
   });
 
   test("queue, email and fetch pass through untouched", () => {
