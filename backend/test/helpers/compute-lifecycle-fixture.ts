@@ -147,10 +147,13 @@ export function startMailCapture(): MailCapture {
   });
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const req = input instanceof Request ? input : new Request(input, init);
+    // Bun accepts URL inputs even when the Workers Request overload takes a string.
+    const req = input instanceof Request ? input : new Request(input as string, init);
     const url = new URL(req.url);
     if (url.hostname === "api.resend.com") {
-      return realFetch(new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`), req));
+      return realFetch(
+        new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`).href, req),
+      );
     }
     return realFetch(input as RequestInfo, init);
   }) as typeof fetch;

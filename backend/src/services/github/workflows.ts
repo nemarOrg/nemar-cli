@@ -7,6 +7,7 @@
  * intentional changes are import paths.
  */
 
+import { readResponseJson } from "../../lib/response-json";
 import { HttpError } from "../retry";
 import { type TreeFile, commitFilesAsTree, getFileContent } from "./contents";
 import { GITHUB_API, ORG_NAME, VALIDATOR_VERSION } from "./shared";
@@ -78,7 +79,7 @@ export async function getWorkflowRuns(
     throw new Error(`GitHub API error (${response.status}) fetching runs for ${workflowFile}`);
   }
 
-  const data = await response.json<{ workflow_runs: WorkflowRun[] }>();
+  const data = await readResponseJson<{ workflow_runs: WorkflowRun[] }>(response);
   return data.workflow_runs ?? [];
 }
 

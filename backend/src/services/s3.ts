@@ -2148,7 +2148,8 @@ export interface DeleteResult {
  * Uses Web Crypto API available in Cloudflare Workers.
  */
 async function computeMd5Base64(data: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("MD5", data);
+  // The combined Bun and Workers declarations narrow the digest input's backing buffer.
+  const digest = await crypto.subtle.digest("MD5", data as Uint8Array<ArrayBuffer>);
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
