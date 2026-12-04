@@ -28,6 +28,8 @@ import {
   startStandIn,
 } from "../../test/fixtures/license-lineage/stand-in";
 import { adminRoutes } from "../src/routes/admin";
+import webhooks from "../src/routes/webhooks";
+import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import {
   MIRROR_AUTO_ACK_LINE,
   RESET_SCREEN_COLUMNS_SQL,
@@ -37,6 +39,7 @@ import {
 import { mirrorMayAutoPublish, recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
 import {
   IMPORTER_HOLD_PREFIX,
+  RESCREEN_MAX_FAILED_STARTS,
   recheckCiPendingMirrors,
   releaseHeldImport,
   sweepHeldImports,
@@ -67,6 +70,8 @@ interface Dispatch {
 }
 
 let dispatches: Dispatch[] = [];
+/** The status the stand-in answers a screen dispatch with: 204, or a failure. */
+let screenDispatchStatus = 204;
 const heads = new Map<string, string>();
 const trees = new Map<string, string[] | "fail" | "truncated">();
 const files = new Map<string, Record<string, string>>();
@@ -79,7 +84,11 @@ const github: Server = Bun.serve({
   async fetch(req) {
     const p = new URL(req.url).pathname;
     if (req.method === "POST" && p === "/repos/nemarDatasets/.github/dispatches") {
-      dispatches.push((await req.json()) as Dispatch);
+      const d = (await req.json()) as Dispatch;
+      if (d.event_type === "run-identifier-screen" && screenDispatchStatus !== 204) {
+        return Response.json({ message: "x" }, { status: screenDispatchStatus });
+      }
+      dispatches.push(d);
       return new Response(null, { status: 204 });
     }
     const ref = /^\/repos\/nemarDatasets\/([^/]+)\/git\/ref\/heads\/main$/.exec(p);
@@ -168,6 +177,7 @@ beforeEach(async () => {
   registries = startStandIn();
   refused.length = 0;
   dispatches = [];
+  screenDispatchStatus = 204;
   mails = [];
   heads.clear();
   trees.clear();
@@ -178,6 +188,7 @@ beforeEach(async () => {
   d1 = realD1(db);
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
+  app.route("/webhooks", webhooks);
   importerId = seedUser("nemaradmin", "admin");
   otherAdminId = seedUser("reviewer", "admin");
   db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
@@ -734,10 +745,15 @@ describe("what is never acknowledged, and the cause it is held for", () => {
       expect(row(id)).toMatchObject({
         identifier_screen_ack_at: null,
         held_cause: "no-rule",
-        held_detail: "screen_incomplete",
+        held_detail: "screen_incomplete: time, re-screened",
       });
     }
     expect(screens()).toHaveLength(1);
+    // The held queue names it, so a person sees the re-screen was spent.
+    expect((await held()).held[0]).toMatchObject({
+      cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
     // Its twin short on a credited size limit is acknowledged at once.
     db.run("DELETE FROM publication_requests");
     db.run("DELETE FROM import_jobs");
@@ -762,6 +778,104 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(screens()).toEqual([]);
   });
 
+  test("short on time and a credited limit: re-screened, since only the time gap keeps it", async () => {
+    seed({ screen: shortOn("limit", "time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("short on time but held anyway (a BIDS photograph, an unmeasured image): held at once, no re-screen", async () => {
+    trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
+    const photo = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(photo)).toMatchObject({ held_cause: "photo-or-face", held_detail: "photo_file" });
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    trees.delete(MIRROR);
+    const images = report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1, "image-or-document-file": 2 },
+      formats: {},
+      partial: {
+        reasons: ["time"],
+        byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
+      },
+    });
+    const unmeasured = seed({ screen: images });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(unmeasured)).toMatchObject({
+      held_cause: "photo-or-face",
+      held_detail: "not_measured",
+    });
+    expect(screens()).toEqual([]);
+  });
+
+  test("a stale re-screen, then a screen short on time: the one re-screen is spent, held", async () => {
+    heads.set(MIRROR, MOVED);
+    const id = seed();
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    heads.set(MIRROR, HEAD);
+    screenReports(id, shortOn("time"));
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("a transient re-screen whose start fails: no release, and the failed starts are bounded", async () => {
+    screenDispatchStatus = 500;
+    const id = seed({ screen: shortOn("time") });
+    const outcomes: string[] = [];
+    for (let i = 0; i < RESCREEN_MAX_FAILED_STARTS + 2; i++) {
+      outcomes.push(await releaseHeldImport(env(), MIRROR, "sweep"));
+    }
+    expect(outcomes.slice(0, RESCREEN_MAX_FAILED_STARTS)).toEqual(
+      Array(RESCREEN_MAX_FAILED_STARTS).fill("rescreen-failed"),
+    );
+    expect(outcomes.slice(RESCREEN_MAX_FAILED_STARTS)).toEqual([
+      "rescreen-spent",
+      "rescreen-spent",
+    ]);
+    expect(approvals()).toEqual([]);
+    expect(screens()).toEqual([]);
+    expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
+  test("a paced batch's screen short on time is held at once through the callback: no re-screen", async () => {
+    // The owner's paced re-screen (screen-batch) was this request's re-screen already.
+    const id = seed({ screen: null });
+    db.run(`INSERT INTO screen_batches (id, created_by, total, selection) VALUES (7, ?, 1, '[]')`, [
+      importerId,
+    ]);
+    db.run(
+      `UPDATE publication_requests SET identifier_screen_status = 'pending',
+              identifier_screen_nonce = 'batch-nonce', identifier_screen_batch_id = 7 WHERE id = ?`,
+      [id],
+    );
+    const token = await signIdentifierScreenCallbackToken(
+      { datasetId: MIRROR, requestId: id, nonce: "batch-nonce" },
+      "import-auto-ack-secret",
+    );
+    const res = await app.request(
+      "/webhooks/identifier-screen-result",
+      {
+        method: "POST",
+        headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_id: MIRROR, request_id: id, report: shortOn("time") }),
+      },
+      env(),
+    );
+    expect(res.status).toBe(200);
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(dispatches.filter((d) => d.event_type !== "run-publication-review")).toEqual([]);
+  });
+
   test("a mirror short only on unread recordings is re-screened once, then held; an unread format is released", async () => {
     // A recording of a format the scanner reads that was not read hides its person fields
     // (ADR 0153, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
@@ -780,7 +894,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_cause: "no-rule",
-      held_detail: "screen_incomplete",
+      held_detail: "screen_incomplete: recordings-unread, re-screened",
     });
     expect(screens()).toHaveLength(1);
     db.run("DELETE FROM publication_requests");

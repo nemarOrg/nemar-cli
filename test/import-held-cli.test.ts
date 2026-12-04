@@ -155,6 +155,19 @@ describe("nemar admin import held", () => {
     expect(r.stdout).not.toMatch(/ 0 h/);
   });
 
+  test("a mirror still short on time after its re-screen shows the spent re-screen", async () => {
+    seedWorld();
+    db.run(
+      `UPDATE publication_requests SET held_cause = 'no-rule',
+              held_detail = 'screen_incomplete: time, re-screened', held_at = ?
+        WHERE dataset_id = 'on000101'`,
+      [sqlite(HOUR)],
+    );
+    const r = await runCli(["admin", "import", "held"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toMatch(/on000101 +\d+ no-rule .*screen_incomplete: time, re-screened/);
+  });
+
   test("no held mirror says so", async () => {
     const r = await runCli(["admin", "import", "held"]);
     expect(r.exitCode).toBe(0);

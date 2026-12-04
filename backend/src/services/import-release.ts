@@ -227,13 +227,15 @@ interface RequestRow extends DispatchableRequest {
   approval_requested_by: number | null;
   steps_completed: string | null;
   block_reason: string | null;
+  /** The paced re-screen batch whose dispatch ran the stored screen, or null. */
+  identifier_screen_batch_id: number | null;
   in_flight: number;
 }
 
 const REQUEST_COLUMNS = `id, status, last_error, updated_at, requested_by, approved_by,
   approval_requested_by, steps_completed, block_reason, identifier_screen_status,
   identifier_screen_report, identifier_screen_ack_at, identifier_screen_ack_by,
-  ${approvalInFlightSql()} AS in_flight`;
+  identifier_screen_batch_id, ${approvalInFlightSql()} AS in_flight`;
 
 async function readRequestInForce(db: D1Database, datasetId: string): Promise<RequestRow | null> {
   return db
@@ -241,6 +243,9 @@ async function readRequestInForce(db: D1Database, datasetId: string): Promise<Re
     .bind(datasetId)
     .first<RequestRow>();
 }
+
+/** The held detail of a mirror still short on time or unread recordings after its re-screen. */
+export const TRANSIENT_SPENT_DETAIL_PREFIX = "screen_incomplete:";
 
 /** Has this request's one automatic `action` (a re-screen, a re-dispatch) been spent? */
 async function onceSpent(
@@ -538,13 +543,25 @@ async function decideRelease(
         const auto = await autoAcknowledgeMirror(env, datasetId, request);
         if (auto.kind === "stale")
           return rescreenOnce(env, datasetId, request.id, trigger, "stale");
-        // Short only on time or unread recordings: the request's one re-screen, if it is not
-        // spent; after it, the hold stamped above stands and nothing re-screens again.
+        // Short on time or unread recordings, and nothing else holds it: the request's one
+        // re-screen, if it is not spent. A paced batch's screen (`identifier_screen_batch_id`) was
+        // that re-screen already. Once spent, it is held for a person and never re-screened again.
         if (auto.kind === "transient") {
-          if (await onceSpent(env.DB, RESCREEN_AUDIT_ACTION, datasetId, request.id)) {
+          const requestId = request.id;
+          const heldAfterRescreen = async (): Promise<ReleaseOutcome> => {
+            const detail = `${TRANSIENT_SPENT_DETAIL_PREFIX} ${auto.reasons.join("+")}, re-screened`;
+            await stampHeldCause(env.DB, requestId, "no-rule", detail);
             return "acknowledgment-needed";
+          };
+          if (
+            request.identifier_screen_batch_id !== null ||
+            (await onceSpent(env.DB, RESCREEN_AUDIT_ACTION, datasetId, request.id))
+          ) {
+            return heldAfterRescreen();
           }
-          return rescreenOnce(env, datasetId, request.id, trigger, "transient");
+          const outcome = await rescreenOnce(env, datasetId, request.id, trigger, "transient");
+          // Its starts failed too often: spent all the same.
+          return outcome === "rescreen-spent" ? heldAfterRescreen() : outcome;
         }
         if (auto.kind !== "acknowledged") return "acknowledgment-needed";
         // The gates below read the acknowledgment from the row, as the orchestrator will.

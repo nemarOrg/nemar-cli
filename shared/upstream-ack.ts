@@ -489,6 +489,12 @@ export interface ScreenFacts {
   /** The stored report, read through `readStoredReport` (null when none or unreadable). */
   report: ScreenReport | null;
   exclusions: D2Exclusions;
+  /**
+   * Incomplete reasons a second screen may clear, let through here so that every other check
+   * decides first; they come back in `credited.reasons`, and the caller (the server's
+   * acknowledgment of a mirror, ADR 0153) re-screens instead of acknowledging. Never credited.
+   */
+  rereadable?: ReadonlySet<string>;
 }
 
 export type Eligibility<T extends object = object> =
@@ -535,7 +541,8 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
   const reasons: string[] = [];
   if (scan.incomplete !== false) {
     const listed = scan.incomplete_reasons ?? [];
-    if (listed.length === 0 || !listed.every((r) => ACK_CREDITED_INCOMPLETE.has(r))) {
+    const passes = (r: string) => ACK_CREDITED_INCOMPLETE.has(r) || f.rereadable?.has(r) === true;
+    if (listed.length === 0 || !listed.every(passes)) {
       return { eligible: false, reason: "screen_incomplete" };
     }
     // Which readers fell short, from the report's own tally: only the date readers may.
