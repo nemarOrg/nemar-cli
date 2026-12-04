@@ -162,7 +162,10 @@ describe("findDatasetOnDataHosts", () => {
     // Typed as a vetted origin by a caller that skipped the vetting.
     const forged = [a.origin as VettedOrigin];
     await expect(
-      findDatasetOnDataHosts(DATASET, API_KEY, forged, { env: {}, apiUrl: "https://api.nemar.org" }),
+      findDatasetOnDataHosts(DATASET, API_KEY, forged, {
+        env: {},
+        apiUrl: "https://api.nemar.org",
+      }),
     ).rejects.toThrow("not on the data host list");
     expect(a.dataSeen).toEqual([]);
   });
