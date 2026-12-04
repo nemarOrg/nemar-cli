@@ -43,7 +43,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line, plus seven additive `mesh_alerts` lines beside `storage_alerts` | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/wrangler-sccn.toml` | mesh-mirror-manager: production cron "20 5 * * *" only | 2026-12-04 | MeSH epic-to-dev merge |
-| `shared/openapi.json` | mesh-mirror-manager: P5 entry only | 2026-12-04 | MeSH epic-to-dev merge |
+| `shared/openapi.json` | mesh-mirror-manager (P5 entry) and g8-zarr-truth (B2, #1805), both by `bun run generate-openapi` only; on conflict regenerate from merged sources | 2026-12-04 | each epic-to-dev merge |
 | `src/commands/admin.ts` (OpenNeuro) | on-streamline: P1 removes `--screen-wait-minutes`; P4, P2 register `import metrics`, `import held` | 2026-12-04 | Release A merge |
 | `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
 | `backend/wrangler-sccn.toml` (OpenNeuro) | on-streamline: `IMPORT_ADMIN_USER_ID` in [vars]; remove `AUTO_IMPORT_MIN_INTERVAL_MIN` | 2026-12-04 | Release A merge |
