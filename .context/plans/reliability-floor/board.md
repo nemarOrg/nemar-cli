@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T16:02-08:00 |
-| Next tick | 2026-12-03T16:32-08:00 |
+| Last tick | 2026-12-03T16:11-08:00 |
+| Next tick | 2026-12-03T16:41-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 7 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,8 +62,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
 | AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | done |  |  |  | 2026-12-03T16:05 | 2h | ruling applied to card A2 |
-| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | review |  | 2761 |  | 2026-12-03T16:06 | 1d | verified scope (ADR only; backup PR nemar-db-backup#6); r1 review running |
-| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  |  | todo | AC |  |  |  | 1.5d | needs advisor ruling and index.ts token |
+| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | review |  | 2761 |  | 2026-12-03T16:06 | 1d | r1: 4 important + 5 suggestions; 8 accepted, 1 sub-point rejected (Status form fails adr-index test); fixes sent to implementer; Q1, Q2 posted on #2757 |
+| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | active | AC |  |  | 2026-12-03T16:41 | 1.5d | implementer running (Opus high) |
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:16 | 1d | implementer running (Opus medium) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  |  | todo | A2 |  |  |  | 1d | after A2 merges (same vocabulary, same ADR amendment) |
 | A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  |  | todo |  |  |  |  | 1d | next free slot; comment-only in compute files |
@@ -74,6 +74,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
 | Q1 | A1 | #1734 in the ADR 0004 amendment: how long are D1 backup snapshots kept, and are the retired password hashes scrubbed from history? | Scrub hashes once, keep every snapshot indefinitely (Recommended) / Scrub once, thin to daily for 1 year then monthly / No scrub, wording only | none | 2026-12-07T17:00 | open |  |
+| Q2 | A1 | One daily export makes a side-by-side restore copy up to 24 h old (was 6 h); Time Travel only restores in place. Accept? | Accept, with a documented restore-export-undo emergency procedure (Recommended) / Export twice a day / Keep 6-hourly exports | none | 2026-12-07T17:00 | open |  |
 
 ## Proposals
 
@@ -84,6 +85,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
-| a6da70a4 | implementer | claude-worker | Opus medium | A1 | 2026-12-03T16:06 | done |
+| a6da70a4 | implementer | claude-worker | Opus medium | A1 r1 fixes | 2026-12-03T16:06 | running |
 | aa3e970b | advisor | claude-opus | Opus high | AC | 2026-12-03T16:05 | done |
 | a4b950ea | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:16 | running |
+| a8745d1e | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:41 | running |
+| a3ff6ddc | reviewer |  | Opus medium | A1 | 2026-12-03T16:42 | done |

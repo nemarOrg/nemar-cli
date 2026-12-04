@@ -25,3 +25,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:04-08:00 | A5 dispatched (CLI transient GET retry) |
 | 2026-12-03T16:10-08:00 | A1 reported: #2761 (ADR 0004 amendment) and nemar-db-backup#6; verified head/base/scope; R5 message was the manager's |
 | 2026-12-03T16:10-08:00 | Advisor ruling received; card A2 revised per ranked changes 1-8 |
+| 2026-12-03T16:11-08:00 | A2 dispatched (Opus high); A1 r1 review dispatched (#2761 and nemar-db-backup#6) |
+| 2026-12-03T16:15-08:00 | A1 r1 review in; owner questions Q1 and Q2 posted on #2757 (issuecomment-7396565975) |
