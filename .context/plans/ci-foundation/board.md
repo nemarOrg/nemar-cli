@@ -81,14 +81,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
 | EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | green (56 pass, 3 skip, CLEAN) at c1176887; seam reviewed; the lead merges to dev |
 | A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
-| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | r1 panel: contract reviewer dispatched 21:20; verification reviewer at 00:00 local (budget reset) |
-| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | review | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | red only on outside drift (parity test vs .github#174); after #2824 on dev: dev into epic, update-branch, gate-merge |
-| B7 | Tracked quarantine list | - | mechanical | none | - | review | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | Tests run pending; same drift expected; after #2824 on dev: dev into epic, update-branch, gate-merge |
+| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | head 110c4df0 (epic merged in); r1 contract in (1 I, 1 M, 1 Minor); verification reviewer at 00:00 local, then one fix dispatch |
+| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | review | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | head c4903025 (epic merged in); gate-merge when its Tests run is green |
+| B7 | Tracked quarantine list | - | mechanical | none | - | review | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | head ba002821 (epic merged in); gate-merge when its Tests run is green |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | claude-worker | active | B1 | - | - | 2026-12-03T21:24 | 8h | impl-s1 (Opus high) dispatched; ADR 0162 sent; nightly part after B1 |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | todo | - | - | - | - | 3h | card ready (cards/B4.md); dispatch at the 00:00 budget reset |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B3.md); dispatch after B2 merges |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B2b.md); dispatch after B2 merges |
 | B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | card after B2 merges (final helper API); covers 2821 r1 F1: callers without the recovery budget |
+| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | todo | S1 | - | - | - | 5h | card ready; dispatch after S1 merges (test.yml token) |
+| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | outline | S1,B2 | - | - | - | 6h | card draft cards/B5c.md; advisor after the 00:00 budget reset; lead reads the diff before the epic merge |
 
 ## Questions
 

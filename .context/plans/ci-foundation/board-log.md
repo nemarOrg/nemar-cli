@@ -38,6 +38,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:24-08:00 | S1 advisor (Opus high): SOUND WITH CHANGES; derive the data host from getApiUrl(); preload guard (not setup.ts); /etc/hosts loopback with a self-proof; fence follows called workflows; canary = draft PR run plus a nightly dispatch after B1; passwordless and e2e-upload proven after release | advisor |  |
 | 2026-12-03T21:24-08:00 | S1 owner-class choices taken by the manager on the advisor's recommendation, lead may override before merge: NEMAR_DATA_HOSTS cannot add a production host under a non-production API; deny covers every production host; deny step in passwordless and e2e-upload now with self-proof; new ADR superseding 0114 in part; Zarr dev mapping in this PR | manager |  |
 | 2026-12-03T21:25-08:00 | Lead: ADR 0162 for S1 (default data host derives from the API host; 0114 clause marked superseded); advisor choices accepted; passwordless and e2e-upload deny accepted if the PR body names their first runs and the self-proof fails in one line naming step and host | lead |  |
+| 2026-12-03T21:27-08:00 | Lead: #2420 card B5c with both parts; fail open means the full gate runs whenever any condition is unproven; advisor before dispatch; merges into the epic only after the lead reads the diff; ships after S1 and B2 | lead |  |
 
 ## Log
 
@@ -75,3 +76,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:17-08:00 | 2821 r1 contract reviewer in: 1 Important, 1 Moderate, 1 Minor; fixes held locally until the verification reviewer reports (one push per round) |
 | 2026-12-03T21:18-08:00 | 2816 Tests run 47271203764 red only on dataset-workflow-parity (nemarDatasets/.github#174 at 04:58 UTC changed onboard-openneuro.yml); sync PR #2824 to dev pending; B4 issue 2823 filed, card B4 written |
 | 2026-12-03T21:25-08:00 | S1 dispatched to impl-s1 (security budget 2 of 6 used); lead gave ADR 0162 and accepted the advisor choices |
+| 2026-12-03T21:27-08:00 | #2824 on dev (a81ee200); epic fast-forwarded to dev e967c827 (0.10.70-dev3); 2816, 2817, 2821 updated by merge: heads c4903025, ba002821, 110c4df0; new Tests runs started |
