@@ -335,6 +335,30 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  */
 const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
+/** nemar-floor's checkpoint map, declared once for its current version and the retired ones that share it. */
+const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
+  checkpoint("quality", ["qc"]),
+]);
+
+/** nemar-ica's checkpoint map, declared once for its current version and the retired ones that share it. */
+const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", [
+    "floor_decisions",
+    ...FLOOR_PREPROCESS_STEPS,
+    "qc",
+    "ica_eligibility",
+    "iclabel_locations",
+    "asr",
+    "reref",
+  ]),
+  checkpoint("ica", ["ica"]),
+  checkpoint("iclabel", ["iclabel"]),
+  checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
+]);
+
 /**
  * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on
  * Tapis over the dataset's files (`bids`) and on a runner over its Zarr serving copy (`zarr`), one entry for
@@ -376,11 +400,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     executors: Object.freeze(["tapis", "runner"] as const),
     autoDispatch: true,
     eligibility: "eeg",
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
-      checkpoint("quality", ["qc"]),
-    ]),
+    checkpoints: FLOOR_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map (nemar-cli #2864): a b3 run stamped or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS }]),
     // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
@@ -435,21 +457,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     eligibility: "eeg",
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", [
-        "floor_decisions",
-        ...FLOOR_PREPROCESS_STEPS,
-        "qc",
-        "ica_eligibility",
-        "iclabel_locations",
-        "asr",
-        "reref",
-      ]),
-      checkpoint("ica", ["ica"]),
-      checkpoint("iclabel", ["iclabel"]),
-      checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
-    ]),
+    checkpoints: ICA_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map (nemar-cli #2864): a b3 run stamped or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS }]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
     // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data

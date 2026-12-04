@@ -2021,6 +2021,27 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
   });
 });
 
+describe("a run of a retired recipe version keyed after the registry moved on (nemar-cli #2864)", () => {
+  test("keeps its own version's checkpoint map and quality plugins, never none (MUTATION: drop nemar-floor's retired b3)", async () => {
+    const env = envOf();
+    const made = await zarrJob();
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b3' WHERE id = ?1",
+      made.stampId,
+    );
+    expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
+    const row = await one(env);
+    expect(row.recipe_version).toBe("1.0.0-b3");
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(floor.version).not.toBe("1.0.0-b3");
+    expect(JSON.parse(row.checkpoint_map as string)).toEqual(
+      floor.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
+    );
+    expect(row.quality_plugins).toBe("[]");
+  });
+});
+
 // --- Reading ------------------------------------------------------------------------------------------------------------
 
 describe("what an administrator reads", () => {
