@@ -1064,7 +1064,8 @@ export const FIF_READER: FormatReader = {
   async scan(src, path, limits): Promise<ReaderResult> {
     const read = await readFif(src, limits);
     const findings = scanFifHeader(read.header, path, read.cut);
-    const incomplete = read.cut.size > 0 ? "person-field-unread" : read.incomplete;
+    // `readFif` already names a cut person field (`person-field-unread`).
+    const incomplete = read.incomplete;
     return incomplete === undefined
       ? { findings, coverage: "complete" }
       : { findings, coverage: "partial", incomplete };
