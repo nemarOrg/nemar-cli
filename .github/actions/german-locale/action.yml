@@ -2,7 +2,7 @@ name: German locale
 description: >
   Installs the de_DE.UTF-8 locale and git's German catalog (language-pack-de-base), which
   test/helpers/in-german.ts needs to show an outcome is read from a status and not from git's
-  English message. `phase: start` begins the install in the background, so its 90 seconds overlap
+  English message. `phase: start` begins the install in the background, so its minute or two overlap
   the dependency installs; `phase: wait` blocks until it is done and fails the job if it failed.
   Start it AFTER the git-annex install, since both take the apt lock.
 inputs:
@@ -23,10 +23,17 @@ runs:
             rm -f "$status"
             # setsid detaches it from this step, so the runner does not stop it when the step ends.
             # A fresh `apt-get update` first, because a cached git-annex install runs none.
+            # The install generates every de_* locale, which takes over 60 seconds on a loaded
+            # runner, so it gets 300 seconds (600 on the last attempt). A timeout that kills it
+            # mid-configuration leaves dpkg interrupted, and every later apt call then fails at once
+            # until `dpkg --configure -a` runs, so each retry recovers dpkg first (#2771).
             setsid bash -c '
               for attempt in 1 2 3 4 5; do
-                limit=60; [ "$attempt" -eq 5 ] && limit=600
-                if sudo timeout "$limit" apt-get -o DPkg::Lock::Timeout=60 update && sudo timeout "$limit" apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
+                if [ "$attempt" -gt 1 ]; then
+                  sudo timeout 120 dpkg --configure -a || echo "dpkg --configure -a failed before attempt $attempt" >&2
+                fi
+                install_limit=300; [ "$attempt" -eq 5 ] && install_limit=600
+                if sudo timeout 60 apt-get -o DPkg::Lock::Timeout=60 update && sudo timeout "$install_limit" apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
                   echo ok > "$0"; exit 0
                 fi
                 echo "apt attempt $attempt failed or timed out" >&2
@@ -37,8 +44,11 @@ runs:
             echo "German locale install started in the background"
             ;;
           wait)
-            # Bounded, so a lost background process fails the job instead of hanging it.
-            for _ in $(seq 1 900); do
+            # Bounded, so a lost background process fails the job instead of hanging it. The bound
+            # covers the start phase's worst case: 60+300+5 for attempt 1, 120+60+300+5 for each
+            # of attempts 2 to 4, and 120+60+600+5 for attempt 5, 2605 seconds in all. A job whose
+            # timeout-minutes is shorter ends first, which fails it just the same.
+            for _ in $(seq 1 2700); do
               [ -f "$status" ] && break
               sleep 1
             done
