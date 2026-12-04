@@ -73,6 +73,21 @@ export interface MeshMirrorState {
 /** At most this many records per {@link writeMeshDescriptorBatch} call. */
 export const MESH_MAX_BATCH_RECORDS = 500;
 
+/**
+ * A record whose preferred label is not among its own terms; {@link writeMeshDescriptorBatch}
+ * refuses its whole batch. A class of its own so the sync can tell wrong content (the file is
+ * abandoned) from a database error (the step is retried).
+ */
+export class MeshRecordWithoutLabelError extends Error {
+  readonly ui: string;
+
+  constructor(ui: string, label: string) {
+    super(`MeSH record ${ui} does not list its label "${label}" among its terms`);
+    this.name = "MeshRecordWithoutLabelError";
+    this.ui = ui;
+  }
+}
+
 interface ReleaseRow {
   generation: number;
   mesh_year: number;
@@ -357,7 +372,7 @@ export async function writeMeshDescriptorBatch(
     // In NLM's file the preferred label is always one of the record's terms; a record without it
     // lost its concept list, and exact-term matching would silently miss its own label.
     if (!seen.has(descriptors[i].labelNorm)) {
-      throw new Error(`MeSH record ${r.ui} does not list its label "${r.label}" among its terms`);
+      throw new MeshRecordWithoutLabelError(r.ui, r.label);
     }
   }
   const descriptorJson = JSON.stringify(descriptors);
@@ -500,6 +515,25 @@ export async function activateMeshGeneration(
     descriptorCount: stored.descriptor_count,
     termCount: stored.term_count,
   };
+}
+
+/**
+ * Record why the last step of a loading generation failed, or clear it with `null`; the release
+ * stays `loading` and the next step retries. Writes nothing once the release has left `loading`.
+ */
+export async function recordMeshLoadError(
+  db: D1Database,
+  generation: number,
+  error: string | null,
+  now: Date,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE mesh_releases SET last_error = ?, updated_at = ?
+        WHERE generation = ? AND state = 'loading'`,
+    )
+    .bind(error, now.toISOString(), generation)
+    .run();
 }
 
 /** Give up on a loading generation; its rows are left for {@link purgeMeshGenerationRows}. */

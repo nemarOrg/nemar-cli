@@ -261,6 +261,7 @@ import {
 } from "../lib/withdrawn-datasets.js";
 import { computeCommand } from "./admin-compute.js";
 import { mailCommand } from "./admin-mail.js";
+import { meshCommand } from "./admin-mesh.js";
 import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
 import { publishCommand } from "./admin-publish.js";
@@ -10829,6 +10830,7 @@ adminCommand.addCommand(prReviewsCommand);
 adminCommand.addCommand(repullCommand);
 adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
+adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked

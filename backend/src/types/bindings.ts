@@ -365,6 +365,10 @@ export interface Bindings {
   // Base host for EBI OLS4, asked for MeSH terms when NLM cannot answer. Defaults to
   // https://www.ebi.ac.uk/ols4; set only to point lookups at a local server in tests.
   MESH_OLS_BASE_URL?: string;
+  // Directory NLM's yearly MeSH descriptor files (`desc<year>.gz`) are read from by the mirror's
+  // sync. Defaults to NLM's download directory; set only to point the sync at a local server in
+  // tests, never in wrangler-sccn.toml.
+  MESH_DOWNLOAD_BASE_URL?: string;
 
   // GitHub App credentials. Optional during the migration (#432); the
   // Worker falls back to GITHUB_ADMIN_PAT when any of these are unset.

@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mesh-mirror-manager |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T16:54-08:00 |
-| Next tick | 2026-12-03T17:24-08:00 |
+| Last tick | 2026-12-03T18:15-08:00 |
+| Next tick | 2026-12-03T18:45-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:07-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 16 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 20 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,9 +62,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | P1 | [#2730 tri-state live lookups](cards/P1.md) | - | worker |  | claude-worker | done |  | 2750 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug, all fixed (ef0995b0); no r2 (not substantial) | 2026-12-03T15:12 | 3h | merged b7367b63; worktree removed |
 | P2 | [#2732 schema, parser, store](cards/P2.md) | - | worker-hard |  | claude-worker | done |  | 2756 | r1 contract+verification: 2 Imp, 4 Sug fixed; r2 delta clean | 2026-12-03T15:40 | 1d | merged 19290bdc; worktree removed |
-| P3 | [#2733 sync step, admin, CLI](cards/P3.md) | - | worker-hard |  | claude-worker | review | P2 | 2780 | r1 contract+verification: 2 Imp, 1 Mod, 2 residual, 1 Sug + probe decision fixed; r2 1 Imp fixed (4df3cd27), verified | 2026-12-03T17:35 | 1d | CI on 4df3cd27; tokens granted (admin.ts, README) |
+| P3 | [#2733 sync step, admin, CLI](cards/P3.md) | - | worker-hard |  | claude-worker | done | P2 | 2780 | r1 contract+verification: 2 Imp, 1 Mod, 2 residual, 1 Sug + probe decision fixed; r2 1 Imp fixed (4df3cd27), verified | 2026-12-03T17:35 | 1d | merged 7c6e8180 (checks green on b7cda217); worktree removed |
 | P4 | [#2734 validator mirror first](cards/P4.md) | - | worker |  | claude-worker | done | P1,P2 | 2779 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug + 2 rulings fixed; r2 delta clean | 2026-12-03T17:35 | 5h | merged 604ac640 (checks green on f4dbe25e); worktree removed |
-| P5 | [#2735 public lookup](cards/P5.md) | - | worker |  |  | todo | P4 |  |  |  | 5h | after P4; index.ts additive grant (mount + GET / entry); openapi.json entry only |
+| P5 | [#2735 public lookup](cards/P5.md) | - | worker |  | claude-worker | review | P4 | 2787 | r1 contract+verification: 2 Imp, 2 Mod, 1 Sug fixed, 1 Sug rejected; r2 delta clean (+1 optional taken) | 2026-12-03T18:15 | 5h | CI red: hook timeout in mesh-public-route-d1 (diff); impl-P5 fixing + merging epic |
 | P6 | [#2736 cron and alert](cards/P6.md) | - | worker |  |  | todo | P3 |  |  |  | 6h | after P3; index.ts grant (one early-return branch), wrangler prod cron only |
 | F1 | Finalize: merge dev, ADR, seam review, epic PR | - | lead |  |  | todo | P1,P2,P3,P4,P5,P6 |  |  |  | 4h | manager; stop after review |
 
@@ -93,7 +93,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-P2-contract | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T16:25 | done |
 | rev-P2-verification | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T16:25 | done |
 | rev-P2-delta | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T17:00 | done |
-| impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03T17:35 | idle |
+| impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03T17:35 | closed |
 | impl-P4 | implementer | claude-worker | Opus medium | P4 | 2026-12-03T17:35 | closed |
 | rev-P4-contract | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T17:20 | done |
 | rev-P4-verification | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T17:20 | done |
@@ -101,3 +101,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-P3-verification | reviewer | claude-worker | Opus medium | P3 | 2026-12-03T17:35 | done |
 | rev-P4-delta | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T18:05 | done |
 | rev-P3-delta | reviewer | claude-worker | Opus medium | P3 | 2026-12-03T18:30 | done |
+| impl-P5 | implementer | claude-worker | Opus medium | P5 | 2026-12-03T18:15 | fixing |
+| rev-P5-contract | reviewer | claude-worker | Opus medium | P5 | 2026-12-03T18:30 | done |
+| rev-P5-verification | reviewer | claude-worker | Opus medium | P5 | 2026-12-03T18:30 | done |
+| rev-P5-delta | reviewer | claude-worker | Opus medium | P5 | 2026-12-03T19:00 | done |

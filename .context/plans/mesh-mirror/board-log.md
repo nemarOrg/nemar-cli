@@ -59,3 +59,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:16-08:00 | P3 r1 contract: Imp (force lost when first step loads or purges), Sug (purge-cost comment); residuals accepted: NLM fetch timeouts, 404 on chunk GET abandons; waiting on verification |
 | 2026-12-03T17:19-08:00 | P3 r1 verification: Imp (malformed file never tested to abandon), Mod (gzip sniffing and cut gzip never reached via the stand-in), Mod (force dropped; same as contract); all accepted |
 | 2026-12-03T17:48-08:00 | P4 merged as 604ac640; impl-P3 to merge the epic in (timings, store.ts) and push |
+| 2026-12-03T18:00-08:00 | P5 verified (PR 2787, 9 files, 27 tests pass on head); deviations accepted pending review; r1 panel started |
+| 2026-12-03T18:03-08:00 | P5 r1: contract Imp (ACAO * with credentials breaks NEMAR origins), Sug (D1 error falls to bare 500); verification Imp (year check untested apart from UTC year), Mod (notice on empty), Mod (GET /mesh counts masked); constants move rejected with reason |
+| 2026-12-03T18:11-08:00 | P3 CI: two pins caused by the diff (admin --help group count, api/admin export pin); P5 follow-up 11f5bf37 pushed |
+| 2026-12-03T18:40-08:00 | P3 merged as 7c6e8180; P5 CI red on its own test's 5 s hook timeout, sent back with the epic merge |
