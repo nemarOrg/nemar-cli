@@ -171,13 +171,13 @@ Raises a derivative's retention class one step, and never lowers one:
 
 A derivative made from another (an ICA derivative from its floor) is raised WITH its parents: every
 ancestor it names is raised to at least the same class, so publishing a child publishes its parents too,
-which cannot be undone either. The raised parents are printed.
-
-A partial derivative (made by a run that could not read some of the dataset's stores) is not raised to
-catalog over a catalog derivative of the same dataset, recipe and input that read every store, because that
-one would be superseded (partial_supersedes_whole). --allow-partial raises it anyway. A parent that cannot be raised (missing,
+which cannot be undone either. The raised parents are printed. A parent that cannot be raised (missing,
 expired, failed or no longer eligible) refuses the whole promotion with parent_not_promotable, its reason
 and the parent's key, and nothing is changed.
+
+A partial derivative (made by a run that could not read some of the dataset's stores) is not raised to
+catalog over a catalog derivative of the same dataset, recipe, input and profile that read every store,
+because that one would be superseded (partial_supersedes_whole). --allow-partial raises it anyway.
 
 Admin or owner for catalog; owner for published. --json prints the Worker's answer as it is.
 
