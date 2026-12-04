@@ -22,7 +22,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b running, Miniflare isolation first | 2026-12-04 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72 done on dev; 0.10.74 (G2b) | G2a merged (#2800, 3ea42b71); G2b epic #2804 feature/issue-2804-epic-heartbeat-ledger | G2b: B1 #2806, B3 #2815, B8 #2814 merged into epic #2804; B2, B5 next after the 08:00 UTC budget reset (paused) | 2026-12-04 |
-| G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 (#1806 to 0.10.76) | feature/issue-2754-epic-zarr-truth (epic #2754), epic-to-dev #2808 | seam fixes; owner said merge when green (staging cron exits 77 until owner steps) | 2026-12-04 |
+| G8 wave 1 Zarr failure truth | done (manager finished) | 0.10.75 (#1806 to 0.10.76) | merged to dev (#2808, f9d52544) | done; staging exits 77 until owner step 0 | 2026-12-04 |
 | MeSH mirror #2731 | done | 0.10.71 | merged to dev (#2807, c32ef342) | done; issues closed | 2026-12-04 |
 | OpenNeuro 24 h #2713 | on-streamline session | 0.10.72 (Release A, epic-to-dev about 2026-12-05), 0.10.74 (Release B, F1, about 2026-12-07) | feature/issue-2713-epic-openneuro-24h | running | |
 | Compute program | compute driver | (own) | various | running | |
@@ -39,7 +39,6 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | --- | --- | --- | --- |
 | `.github/workflows/test.yml` | g1-ci-foundation (G1b, epic #2813) | 2026-12-04 | G1b epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
-| `shared/openapi.json` | mesh-mirror-manager (P5 entry) and g8-zarr-truth (B2, #1805), both by `bun run generate-openapi` only; on conflict regenerate from merged sources | 2026-12-04 | each epic-to-dev merge |
 | `src/commands/admin.ts` (OpenNeuro) | on-streamline: P1 removes `--screen-wait-minutes`; P4, P2 register `import metrics`, `import held` | 2026-12-04 | Release A merge |
 | `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
 | `backend/wrangler-sccn.toml` (OpenNeuro) | on-streamline: `IMPORT_ADMIN_USER_ID` in [vars]; remove `AUTO_IMPORT_MIN_INTERVAL_MIN` | 2026-12-04 | Release A merge |
@@ -65,6 +64,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | MeSH docs PR on nemarOrg/docs (closes docs#162: public lookup, enrichment, admin page) merge when MeSH (#2807) is in production | lead | lead merges for the owner | at the MeSH release |
 | G8 dev merge (#2808): right after it, remove ZARR_DRIVER_REF=dev from the staging cron line, place the anchor, sign deploy-dev/v1.0.0 on the merge commit; staging exits 77 until then. Before the 0.10.75 release: remove ZARR_DRIVER_REF=main from the production cron | g8-zarr-truth | owner steps | at #2808 merge |
 | Lead checks for #2822 (ADR 0162): after G1b's epic-to-dev, the first nightly shards run the production-host deny step; at the next release PR, e2e-upload runs it; after that release, the first deployed dev push runs it in passwordless-auth. Each must pass before #2822 closes | g1-ci-foundation | lead check | per event |
+| G8 docs nemarOrg/docs#163 merge at the production release carrying G8; advisor-recommended GitHub tag ruleset on refs/tags/deploy/** and refs/tags/deploy-dev/** | g8 | lead merges docs; owner decides ruleset | at release |
 | nemar-infisical H1 one-time setup (age key offline, R2 bucket nemar-infisical-offsite with lock and lifecycle rules, writer and reader tokens into Infisical, repo secrets and variables, host install and first run, cron, drills): checklist in nemarOrg/nemar-infisical#5 | infisical | owner session with the lead (Chrome) | open |
 
 ## Closed-on-dev ledger
@@ -121,3 +121,4 @@ A change to a workflow in nemarDatasets/.github that nemar-cli keeps an authorin
 - 2026-12-04: G2 paused at its daily budget; resume after 08:00 UTC with B2 (beat wrap of scheduled()) and B5 (push endpoint). Owner queue for G2: QB2, QB4 (default), QB7; Q1/Q2 on #2757; production reads R1, R2, R4 (R3's window has expired).
 - 2026-12-04: MeSH mirror merged to dev (#2807, merge c32ef342; F2 #2819 683a2862 into the epic first, dev merged into the epic by the lead at fd34c228). #2730, #2731, #2732-#2736 closed with receipts. Worktree epic-mesh-mirror kept: it holds the manager's uncommitted board edits.
 - 2026-12-04: G1b merged #2830 (S1, #2822, ADR 0162) into its epic as fbf34e85; the deny step proven in api-test and e2e-sandbox (7 production hosts resolve to loopback; dev reachable). Known limit: the docs session host is not denied (session, not key).
+- 2026-12-04: G8 wave 1 merged to dev (#2808, merge f9d52544; dev merged into the epic by the lead at b7051d8a, ADR conflicts resolved, tolerated gaps now 146 and 156-159). Closed #1833 #2192 #1802 #1666 #1567 #1805 with receipts; #1379 open until one signed run on the node; #1803 #2292 open for owner steps; #1806 in 0.10.76. Owner step 0 (staging cron) due now.
