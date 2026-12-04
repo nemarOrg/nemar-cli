@@ -13,6 +13,7 @@ import {
   datasetDetailEnvelopeSchema,
   datasetListEnvelopeSchema,
 } from "../../../../shared/contract/dataset.js";
+import { ZARR_FAILURE_EXAMPLES_MAX } from "../../../../shared/contract/dataset.js";
 import { toVersionTag } from "../../../../shared/contract/index.js";
 import type { FacetKey } from "../../../../shared/facets.js";
 import { RangeParseError } from "../../../../shared/range.js";
@@ -288,6 +289,9 @@ export function parseZarrDataFailures(
   discovered?: number;
   events_upload_failed?: boolean;
   manifest_upload_failed?: boolean;
+  codes?: Record<string, number>;
+  codes_truncated?: true;
+  examples?: { code: string; path: string; reason: string }[];
 } | null {
   const unparseable = (reason: string): null => {
     console.error("[catalog] zarr_data_failures unparseable, treating as none", {
@@ -330,6 +334,33 @@ export function parseZarrDataFailures(
     // reported as failed", which is the same reading as false.
     const events_upload_failed = obj.events_upload_failed === true ? true : undefined;
     const manifest_upload_failed = obj.manifest_upload_failed === true ? true : undefined;
+    // #1805: per-code counts and examples. A malformed entry is dropped, the
+    // same way a garbage `pending` is, rather than serving a shape the
+    // contract does not declare.
+    let codes: Record<string, number> | undefined;
+    if (obj.codes && typeof obj.codes === "object" && !Array.isArray(obj.codes)) {
+      const valid = Object.entries(obj.codes as Record<string, unknown>).filter(
+        (entry): entry is [string, number] =>
+          Number.isInteger(entry[1]) && (entry[1] as number) >= 0,
+      );
+      codes = valid.length > 0 ? Object.fromEntries(valid) : undefined;
+    }
+    const codes_truncated = obj.codes_truncated === true ? true : undefined;
+    let examples: { code: string; path: string; reason: string }[] | undefined;
+    if (Array.isArray(obj.examples)) {
+      const valid = obj.examples
+        .filter(
+          (e): e is { code: string; path: string; reason: string } =>
+            !!e &&
+            typeof e === "object" &&
+            typeof (e as Record<string, unknown>).code === "string" &&
+            typeof (e as Record<string, unknown>).path === "string" &&
+            typeof (e as Record<string, unknown>).reason === "string",
+        )
+        .slice(0, ZARR_FAILURE_EXAMPLES_MAX)
+        .map(({ code, path, reason }) => ({ code, path, reason }));
+      examples = valid.length > 0 ? valid : undefined;
+    }
     return {
       count,
       detail_ref,
@@ -338,6 +369,9 @@ export function parseZarrDataFailures(
       ...(discovered === undefined ? {} : { discovered }),
       ...(events_upload_failed === undefined ? {} : { events_upload_failed }),
       ...(manifest_upload_failed === undefined ? {} : { manifest_upload_failed }),
+      ...(codes === undefined ? {} : { codes }),
+      ...(codes_truncated === undefined ? {} : { codes_truncated }),
+      ...(examples === undefined ? {} : { examples }),
     };
   }
   return unparseable(

@@ -204,7 +204,7 @@ describe("zarrFailureColumns carries the coverage counts", () => {
       pending_count: 5,
       discovered_count: 43,
     });
-    expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
+    expect(JSON.parse(f.dataFailuresJson as string)).toMatchObject({
       count: 36,
       detail_ref: "zarr/index.json",
       pending: 5,
@@ -230,9 +230,13 @@ describe("zarrFailureColumns carries the coverage counts", () => {
 
   test("an old converter sending neither count keeps the #1191 shape", () => {
     const f = zarrFailureColumns({ errors: 1, data_failures: [{ path: "a" }] });
+    // Plus the #1805 per-code keys, which an entry without a code counts as
+    // "uncoded"; no coverage key appears.
     expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
+      codes: { uncoded: 1 },
+      examples: [{ code: "uncoded", path: "a", reason: "" }],
     });
   });
 
@@ -250,15 +254,20 @@ describe("zarrFailureColumns carries the coverage counts", () => {
 
   test("the summary stays bounded no matter how many recordings failed", () => {
     // #1188/#1189: an 877-entry array was 178 KB in one row and made the D1
-    // backup unrestorable. Row size must not scale with the failure count.
-    const big = zarrFailureColumns({
-      errors: 900,
-      failure_count: 877,
-      data_failures: Array.from({ length: 877 }, (_, i) => ({ path: `p${i}`, code: "x" })),
-      pending_count: 23,
-      discovered_count: 900,
-    });
-    expect((big.dataFailuresJson as string).length).toBeLessThan(120);
+    // backup unrestorable. Row size must not scale with the failure count: past
+    // the five examples (#1805) more entries add nothing to the row.
+    const summary = (n: number) =>
+      zarrFailureColumns({
+        errors: 900,
+        failure_count: n,
+        data_failures: Array.from({ length: n }, (_, i) => ({ path: `p${i % 5}`, code: "x" })),
+        pending_count: 23,
+        discovered_count: 900,
+      }).dataFailuresJson as string;
+    const big = summary(877);
+    expect(big.length).toBeLessThan(400);
+    // Two more digits in `count` and two in `codes.x` ("877" vs "5"), nothing else.
+    expect(big.length).toBe(summary(5).length + 4);
   });
 });
 

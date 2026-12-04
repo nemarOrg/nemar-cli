@@ -8,6 +8,10 @@
  */
 
 import { z } from "zod";
+import {
+  ZARR_FAILURE_CODES_MAX,
+  ZARR_FAILURE_EXAMPLES_MAX,
+} from "../../../../shared/contract/dataset.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -50,12 +54,13 @@ interface ZarrReadyBody {
   // The TYPED data failures the published index lists, carried ones included,
   // when the body has `pending_count`; otherwise a subset of `errors`.
   failure_count?: number;
-  // Entries are `{path, code, reason}` as the converter writes them, but nothing
-  // here reads a field off one: only the LENGTH is used (the per-entry detail
-  // lives in the published index, see `zarrFailureColumns`). Typed as `unknown[]`
-  // to match the validator, which checks the array and not the element shape --
-  // an element interface here would be a compile-time claim about a cron's JSON
-  // that nothing validates and nothing needs.
+  // Entries are `{path, code, reason}` as the converter writes them. The summary
+  // keeps their LENGTH plus per-code counts and a few cut examples
+  // (`summarizeFailureCodes`); the full per-entry detail lives in the published
+  // index, see `zarrFailureColumns`. Typed as `unknown[]` to match the
+  // validator, which checks the array and not the element shape, so the
+  // summarizer checks each field's type itself rather than trusting a
+  // compile-time claim about a cron's JSON.
   data_failures?: unknown[];
   deterministic?: boolean; // all failures are typed data failures (won't retry)
   // Memory-robustness telemetry (epic #1108). Declared here because an
@@ -106,6 +111,86 @@ interface ZarrReadyBody {
    * `events_row_count`.
    */
   events_stores_without_rows?: number;
+}
+
+const EXAMPLE_PATH_MAX_CHARS = 300;
+const EXAMPLE_REASON_MAX_CHARS = 200;
+// Not in the decided design, which bounds path and reason only: a code is also
+// a key of `codes` and a field of every example, so an unbounded one would make
+// the summary unbounded again. Real codes are short snake_case words.
+const FAILURE_CODE_MAX_CHARS = 64;
+const UNCODED = "uncoded";
+
+/** Cut to at most `max` characters (code points), the last one `…` when cut. */
+function cutText(value: string, max: number): string {
+  const chars = Array.from(value);
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/**
+ * Per-code counts and a few examples of the failures the published index lists
+ * (#1805), so the dataset response can say WHY recordings failed without a
+ * second fetch of the index. Bounded by construction -- at most
+ * ZARR_FAILURE_CODES_MAX codes and ZARR_FAILURE_EXAMPLES_MAX examples with cut text --
+ * because this rides in the same row whose unbounded per-file list once made
+ * the backup unrestorable (ADR "Operational rows carry counts and pointers, not
+ * per-file lists"). The counts cover every entry; the full list stays at
+ * `detail_ref`. A non-object entry is skipped; an entry with no string code
+ * counts under "uncoded". Returns null when no entry is countable.
+ */
+export function summarizeFailureCodes(dataFailures: unknown[]): {
+  codes: Record<string, number>;
+  codes_truncated?: true;
+  examples: { code: string; path: string; reason: string }[];
+} | null {
+  const entries: { code: string; path: string; reason: string }[] = [];
+  for (const entry of dataFailures) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    entries.push({
+      code:
+        typeof e.code === "string" && e.code !== ""
+          ? cutText(e.code, FAILURE_CODE_MAX_CHARS)
+          : UNCODED,
+      path: typeof e.path === "string" ? e.path : "",
+      reason: typeof e.reason === "string" ? e.reason : "",
+    });
+  }
+  if (entries.length === 0) return null;
+
+  const counts = new Map<string, number>();
+  for (const { code } of entries) counts.set(code, (counts.get(code) ?? 0) + 1);
+  // Highest count first, ties by code, so the same index always yields the
+  // same summary.
+  const ranked = [...counts.entries()].sort(([a, na], [b, nb]) =>
+    nb !== na ? nb - na : a < b ? -1 : a > b ? 1 : 0,
+  );
+  const kept = ranked.slice(0, ZARR_FAILURE_CODES_MAX);
+  const codes = Object.fromEntries(kept);
+
+  // One example per code in the order of `codes`, then further entries in the
+  // list's order until the cap. A Set keeps insertion order, so the per-code
+  // picks stay ahead of the fill.
+  const chosen = new Set<number>();
+  for (const [code] of kept) {
+    if (chosen.size >= ZARR_FAILURE_EXAMPLES_MAX) break;
+    chosen.add(entries.findIndex((e) => e.code === code));
+  }
+  for (let i = 0; i < entries.length && chosen.size < ZARR_FAILURE_EXAMPLES_MAX; i++) chosen.add(i);
+  const examples = [...chosen].map((i) => {
+    const e = entries[i] as { code: string; path: string; reason: string };
+    return {
+      code: e.code,
+      path: cutText(e.path, EXAMPLE_PATH_MAX_CHARS),
+      reason: cutText(e.reason, EXAMPLE_REASON_MAX_CHARS),
+    };
+  });
+
+  return {
+    codes,
+    ...(ranked.length > ZARR_FAILURE_CODES_MAX ? { codes_truncated: true as const } : {}),
+    examples,
+  };
 }
 
 /**
@@ -185,6 +270,9 @@ export function zarrFailureColumns(body: {
   // manifest is not a clean run.
   const hasSummary =
     dataFailures.length > 0 || (pending ?? 0) > 0 || eventsUploadFailed || manifestUploadFailed;
+  // Written only when the list has a countable entry, so a run whose index
+  // lists no failures writes neither key and a cleared condition stops showing.
+  const failureCodes = summarizeFailureCodes(dataFailures);
   return {
     errors,
     failureCount,
@@ -208,6 +296,7 @@ export function zarrFailureColumns(body: {
           ...(discovered === null ? {} : { discovered }),
           ...(eventsUploadFailed ? { events_upload_failed: true } : {}),
           ...(manifestUploadFailed ? { manifest_upload_failed: true } : {}),
+          ...(failureCodes ?? {}),
         })
       : null,
     // Whether the dataset has failures to show: this run's, or the ones its
