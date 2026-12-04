@@ -201,3 +201,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:28-08:00 | Queued the B6 privacy and scope ruling to the live thread without resuming it. Will confirm application in the report before requesting review, or continue from the same worktree. |
 | 2026-12-04T08:32-08:00 | Observed #2856 B6 at 37d7b5e6. Initial tests and push verified; approval race left credential labels and dates in the proposed issue. No review requested. Dispatched one same-branch privacy continuation. |
 | 2026-12-04T08:34-08:00 | Verified B6 privacy continuation rollout and thread. Epic push Tests run 47374838797 on 646a6a64 completed/success. |
+| 2026-12-04T08:41-08:00 | Verified #2856 head 07cd2844, scoped counts-only continuation and exact mutation outputs, including label/body and date/marker regressions. Requested Claude full review and queued B7 Sol medium. |
