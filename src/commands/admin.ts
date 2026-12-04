@@ -4041,20 +4041,16 @@ export type OpenNeuroDispatchResult =
  * Before sending, it leases the ids it will send through `POST /admin/imports/dispatch-lease`
  * (the lease the server's tick writes), so the server never sends one of them meanwhile; a lease
  * that cannot be written sends nothing. Stops at the first run that does not dispatch, naming it and
- * the ids not sent. Exported for the test, which runs it against a stand-in `gh`.
+ * the ids not sent. Exported for the test, which runs it against a stand-in `gh` and a stand-in of
+ * the admin API.
  */
 export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
-  opts: { force?: boolean; recordLease?: (sourceIds: string[]) => Promise<unknown> } = {},
+  opts: { force?: boolean } = {},
 ): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
-  const recordLease =
-    opts.recordLease ??
-    (async (ids: string[]) => {
-      const { recordDispatchLease } = await import("../lib/api/admin.js");
-      return recordDispatchLease(ids);
-    });
+  const { recordDispatchLease } = await import("../lib/api/admin.js");
 
   const workflow = await runCommand([
     "gh",
@@ -4105,7 +4101,7 @@ export async function dispatchOpenNeuroImportWorkflow(
   if (toSend.length === 0) return { ok: true, sent: [], notSent, perDataset };
 
   try {
-    await recordLease(toSend);
+    await recordDispatchLease(toSend);
   } catch (err) {
     return {
       ok: false,
@@ -4360,7 +4356,7 @@ const importOpenneuroCommand = new Command("openneuro")
   )
   .option(
     "--force",
-    "Dispatch more than 40 datasets at once, and past the free room in nemarDatasets/.github's run queue. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0154).",
+    "Dispatch more than 40 datasets at once, and skip the queue's headroom: every dataset is sent, however many runs nemarDatasets/.github already has queued. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0154).",
   )
   .action(
     async (
