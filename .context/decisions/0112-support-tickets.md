@@ -185,7 +185,7 @@ The report is a public issue on `nemarDatasets/.github`, so a ticket an administ
 
 - One read counts the tickets with `restricted = 0`, no `excluded_user_id`, no `purged_at`, and a `queue_tag` outside `RESTRICTED_TAGS` (bound from that one declaration, so a `security`, `conduct` or `legal-process` ticket is left out whatever its row or column says).
   It is the admin half of the visibility rule taken for every viewer at once, declared once as `ticketVisibleToEveryAdmin` beside `ticketVisibleTo`, and it never reads `users`.
-  The admin branch of `ticketVisibleTo` now applies the `RESTRICTED_TAGS` clause as well, from the same fragment.
+  The weekly count is deliberately stricter than the admin portal: it also drops rows whose queue tag is in `RESTRICTED_TAGS` even when their flag is clear, while `ticketVisibleTo`'s admin rule reads only the flag and is unchanged (changing who sees which ticket is an authorization decision of its own).
 - The counts: open, pending and escalated now; of those, the unassigned; the age in whole days of the oldest of them ("none" when there is none); escalated tickets with no staff action for more than seven days (the latest event with an acting administrator in `actor_user_id`, else the ticket's creation; a requester's message or a cascade's unassign writes no actor and does not count); and, for tickets created in the report's window, the arrivals, the quiet filings by kind and the spam.
   No reference, subject, address, assignee or queue appears.
 - Only an escalated ticket with no staff action for seven days asks for attention; the other counts are reported and do not ask.

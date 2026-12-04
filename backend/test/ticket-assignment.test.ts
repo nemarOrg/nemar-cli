@@ -348,14 +348,25 @@ describe("ticketVisibleToEveryAdmin", () => {
     expect(rows(ticketVisibleToEveryAdmin("t"), "t")).toEqual(["openaaaaaa"]);
   });
 
-  test("an admin's own rule leaves out a restricted tag whose ticket row says unrestricted", () => {
+  test("is stricter than an admin's own rule, which is unchanged and reads only the flag", () => {
     const admin = seedTaggedTickets();
     const other = seedUser(db, { role: "admin" });
+    // The admin portal's rule does not read the tag: a restricted-tag row whose flag is clear is
+    // visible there (ingest never writes one), and this reporting change does not alter that.
     expect(rows(ticketVisibleTo({ id: other, role: "admin" }, "t"), "t")).toEqual([
+      "conduaaaaa",
+      "legalaaaaa",
       "openaaaaaa",
       "openxaaaaa",
+      "securaaaaa",
     ]);
-    expect(rows(ticketVisibleTo({ id: admin, role: "admin" }, "t"), "t")).toEqual(["openaaaaaa"]);
+    expect(rows(ticketVisibleTo({ id: admin, role: "admin" }, "t"), "t")).toEqual([
+      "conduaaaaa",
+      "legalaaaaa",
+      "openaaaaaa",
+      "securaaaaa",
+    ]);
+    expect(rows(ticketVisibleToEveryAdmin("t"), "t")).toEqual(["openaaaaaa"]);
   });
 
   test("a bad alias is refused", () => {
