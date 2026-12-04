@@ -1044,10 +1044,12 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
-    // Two cron schedules share this handler; branch on which one fired so the
-    // daily jobs don't run on the frequent auto-import tick (#775). The tick has
-    // no pace (ADR 0158): it sends what is eligible within GitHub's and
-    // OpenNeuro's rate signals, and does nothing while a back-off runs.
+    // Four production cron schedules share this handler (wrangler-sccn.toml [triggers]):
+    // "0 3 * * *" the daily jobs, "*/30 * * * *" the auto-import tick, "20 5 * * *" the MeSH
+    // sync and "15,45 * * * *" the held-import release sweep. The MeSH and release branches
+    // above return first; this one keeps the daily jobs off the frequent tick (#775). The tick
+    // has no pace (ADR 0158): it sends what is eligible within GitHub's and OpenNeuro's rate
+    // signals, and does nothing while a back-off runs.
     if (event.cron === AUTO_IMPORT_CRON) {
       ctx.waitUntil(
         autoImportTick(env).catch((err) =>
