@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T01:15-08:00 |
-| Next tick | 2026-12-04T01:19-08:00 |
+| Last tick | 2026-12-04T01:19-08:00 |
+| Next tick | 2026-12-04T01:24-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
@@ -74,10 +74,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
-| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | review | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | Tests run 47303564372 in progress. Merge only after all checks and completed/success Tests on 9f9d2746. |
+| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | done | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | #2843 squash merged as 473c098d. Reviewed head 9f9d2746, all checks pass, Tests 47303564372 completed/success. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
 | B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | After B2. Lead ruling requested for skipped-check false freshness and daily backup registry cadence. Narrow index.ts token granted; QB2 open, backup stays unwired. |
-| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | blocked | B1 | 2842 | r1 code+errors+tests+comments+types: ready with 3 accepted fixes on 2fdc664b. Delta review required by lead. | 2026-12-04T00:15 | 1d | After B2 merges, update base and dispatch Codex fixes: ignore older/equal heartbeat, bound started_at, split finished_at errors, add measured timing row. |
+| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | blocked | B1 | 2842 | r1 code+errors+tests+comments+types: ready with 3 accepted fixes on 2fdc664b. Delta review required by lead. | 2026-12-04T00:15 | 1d | B2 merged as 473c098d. Merge updated epic base into #2842, run the three accepted fixes and timings gate, then request Claude delta review. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B5 |  |  |  | 1d | after B5 merges (card B9: depends on B5; board said B4) |

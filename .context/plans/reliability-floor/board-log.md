@@ -150,3 +150,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:00-08:00 | B2 review-fix worktree finished clean at ab5a602d. Headless queued message did not apply before its push. Started the lead-approved CI-anchor repair after verifying the earlier worker exited. Evidence: g2-reliability-floor/B2/ci-anchor-repair. |
 | 2026-12-04T01:08-08:00 | Verified #2843 head 9f9d2746, approved two-string H04 diff, 77/77 mutation anchors, 444 focused tests, and four expected H04 mutation failures. Requested Claude round 2. |
 | 2026-12-04T01:10-08:00 | Lead round 2 approved B2 head 9f9d2746 with all five dispositions and no new findings. Waiting on final-head Tests run 47303564372. |
+| 2026-12-04T01:19-08:00 | Squash merged B2 #2843 into #2804 epic as 473c098d after Claude reviews and completed/success Tests 47303564372 on head 9f9d2746. Observed MERGED state. |
+| 2026-12-04T01:20-08:00 | Fast-forwarded the epic worktree to 473c098d. Git worktree remove refused the clean merged B2 worktree because its .git entry is a symlink to the admin directory; retained pending safe repair. |
