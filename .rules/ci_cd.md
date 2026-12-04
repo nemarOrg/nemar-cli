@@ -114,6 +114,9 @@ The `lint` job's step "Migration numbers above the base" runs `bun run migration
 - an existing migration deleted or renamed;
 - an existing migration whose SQL changed; a change to full-line `--` comments or blank lines only passes with a notice, but a trailing comment on a SQL line counts as SQL.
 
+The second and third refusals apply only when the base is `dev` or `main`, the branches whose migrations a database has applied.
+Against any other base (an epic branch) the step passes `--base-unapplied`, which allows edits, renames and deletes of the base's migrations and still enforces the numbering rule.
+
 An applied migration is never edited, renamed or deleted: add a new migration instead.
 Numbers are assigned at the gate: a branch that waits for review may hold provisional numbers, and at the epic-to-`dev` pull request you renumber its new migrations above `dev`'s highest (`git mv`, then update every reference to the old name) before the merge.
 Run the check locally with `bun run migrations:number-check --base origin/dev`.

@@ -47,8 +47,11 @@ describe("migration-number-check", () => {
     writeFileSync(join(dir, name), text);
   }
 
-  function run(base = "base"): { code: number; stdout: string; stderr: string } {
-    const result = Bun.spawnSync(["bun", "run", SCRIPT, "--base", base], {
+  function run(
+    base = "base",
+    ...flags: string[]
+  ): { code: number; stdout: string; stderr: string } {
+    const result = Bun.spawnSync(["bun", "run", SCRIPT, "--base", base, ...flags], {
       cwd: repo,
       env: bareEnv(repo),
       stdout: "pipe",
@@ -174,6 +177,50 @@ describe("migration-number-check", () => {
     expect(r.stderr).toStartWith("cannot read the base refs/remotes/origin/migration-base: fatal:");
   });
 
+  describe("with --base-unapplied (a base that is not dev or main)", () => {
+    const NOTICE =
+      "base base is not dev or main: its migrations are not applied anywhere, so edits, renames and deletes of them are allowed; numbering is still checked";
+
+    test("an edit of a base migration's SQL passes, and fails without the flag", () => {
+      write("0002_more.sql", "CREATE TABLE b (id TEXT);\n");
+      expect(run().code).toBe(1);
+      const r = run("base", "--base-unapplied");
+      expect(r.code).toBe(0);
+      expect(r.stdout.split("\n")).toEqual([
+        NOTICE,
+        "migrations: 3 at the base (highest 0003), 0 new (none), all above 0003",
+      ]);
+    });
+
+    test("a rename to a higher number passes, and fails without the flag", () => {
+      renameSync(join(dir, "0003_last.sql"), join(dir, "0004_last.sql"));
+      expect(run().code).toBe(1);
+      const r = run("base", "--base-unapplied");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain("1 new (0004_last.sql), all above 0003");
+    });
+
+    test("a delete of a base migration passes, and fails without the flag", () => {
+      rmSync(join(dir, "0002_more.sql"));
+      expect(run().code).toBe(1);
+      expect(run("base", "--base-unapplied").code).toBe(0);
+    });
+
+    test("a migration numbered below the highest fails even with the flag", () => {
+      write("0002_late.sql", "CREATE TABLE c (id INTEGER);\n");
+      const r = run("base", "--base-unapplied");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toBe(
+        "0002_late.sql is numbered at or below the base's highest, 0003; renumber it above 0003",
+      );
+    });
+
+    test("a migration numbered equal to the highest fails even with the flag", () => {
+      write("0003_other_branch.sql", "CREATE TABLE c (id INTEGER);\n");
+      expect(run("base", "--base-unapplied").code).toBe(1);
+    });
+  });
+
   test("a missing --base is a usage error", () => {
     const result = Bun.spawnSync(["bun", "run", SCRIPT], {
       cwd: repo,
@@ -207,5 +254,41 @@ describe("the lint job runs the migration number check", () => {
     expect(step?.env?.BEFORE_SHA).toBe("${{ github.event.before }}");
     expect(run).toContain('"+refs/heads/${BASE_REF}:refs/remotes/origin/migration-base"');
     expect(run).toContain("--base refs/remotes/origin/migration-base");
+    expect(step?.env?.REF_NAME).toBe("${{ github.ref_name }}");
+  });
+
+  /**
+   * Runs the step's own lines that choose the flag, as bash, and reads back what they chose:
+   * `--base-unapplied` exactly when the base (the PR's base branch, or the pushed branch) is
+   * neither dev nor main, so an inverted or dropped condition fails here.
+   */
+  test("--base-unapplied is passed exactly when the base is neither dev nor main", () => {
+    const run = step?.run ?? "";
+    const start = run.indexOf('if [ "$EVENT_NAME" = "pull_request" ]; then\n  target=');
+    const end = run.indexOf("fi\n", run.indexOf("applied=(--base-unapplied)"));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(run).toContain('migration-base "${applied[@]}"');
+    const choose = `${run.slice(start, end + 3)}echo "\${applied[@]}"\n`;
+    const chosen = (event: string, baseRef: string, refName: string): string =>
+      Bun.spawnSync(["bash", "-c", choose], {
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          EVENT_NAME: event,
+          BASE_REF: baseRef,
+          REF_NAME: refName,
+        },
+        stdout: "pipe",
+      })
+        .stdout.toString()
+        .trim();
+    expect(chosen("pull_request", "dev", "2760/merge")).toBe("");
+    expect(chosen("pull_request", "main", "2760/merge")).toBe("");
+    expect(chosen("pull_request", "feature/issue-2755-epic-g1a-ci-guards", "2760/merge")).toBe(
+      "--base-unapplied",
+    );
+    expect(chosen("push", "", "dev")).toBe("");
+    expect(chosen("push", "", "main")).toBe("");
+    expect(chosen("push", "", "feature/issue-2755-epic-g1a-ci-guards")).toBe("--base-unapplied");
   });
 });

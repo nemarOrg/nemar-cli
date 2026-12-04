@@ -807,13 +807,26 @@ jobs:
       # numbers"). The checkout is shallow, so the base is fetched here: on a pull request the
       # base branch's tip at run time (a base that moved after the PR opened still counts), on a
       # push the previous tip. Both values come in through `env:`, never `${{ }}` in the script.
+      # Only `dev` and `main` hold migrations that a database has applied; against any other base
+      # (an epic branch) `--base-unapplied` allows edits, renames and deletes, and the numbering
+      # rule still holds.
       - name: Migration numbers above the base
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            target="$BASE_REF"
+          else
+            target="$REF_NAME"
+          fi
+          applied=()
+          if [ "$target" != "dev" ] && [ "$target" != "main" ]; then
+            applied=(--base-unapplied)
+          fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
             git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/migration-base"
           elif [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
@@ -822,7 +835,7 @@ jobs:
           else
             git fetch --no-tags --depth=1 origin "+${BEFORE_SHA}:refs/remotes/origin/migration-base"
           fi
-          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base
+          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base "${applied[@]}"
 
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.

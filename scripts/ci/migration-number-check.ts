@@ -11,7 +11,7 @@
  * deleting one loses it from every fresh replay, and editing one changes a fresh database but not
  * the deployed ones.
  *
- *   bun run scripts/ci/migration-number-check.ts --base <git ref>
+ *   bun run scripts/ci/migration-number-check.ts --base <git ref> [--base-unapplied]
  *
  * The base's `.sql` files come from `git ls-tree <base>` and their text from the object store; the
  * head's come from the working tree, so the check sees what is about to be committed or merged.
@@ -26,6 +26,12 @@
  * 3. a file only at the head whose four-digit prefix is at or below the base's highest;
  * 4. a base that cannot be read (an unresolvable ref, a failing `git ls-tree`): an unreadable base
  *    is a failure, never a pass.
+ *
+ * Refusals 1 and 2 protect migrations that some database has applied, which is true of `dev` and
+ * `main`. Pass `--base-unapplied` when the base is any other branch (an epic branch, whose
+ * migrations no database has applied yet, so a phase may still fix, renumber or drop them): it
+ * turns off refusals 1 and 2, prints a notice, and keeps refusal 3. The CI step passes it whenever
+ * the base is neither `dev` nor `main`; the default is strict.
  *
  * A head file without a four-digit `NNNN_` prefix is not judged here; `scripts/migration-prefixes.ts`
  * reports it. Exits 0 with one summary line when nothing is refused, 1 when anything is, and 2 for
@@ -63,16 +69,19 @@ function prefixOf(name: string): string | undefined {
 
 /**
  * Compare the base's migrations with the head's, each a map from file name to file text.
+ * With `baseApplied: false` only the numbering is checked (refusal 3).
  * Pure: the CLI below reads both sides and prints what this returns.
  */
 export function checkMigrationNumbers(
   base: ReadonlyMap<string, string>,
   head: ReadonlyMap<string, string>,
+  { baseApplied = true }: { baseApplied?: boolean } = {},
 ): MigrationNumberCheck {
   const problems: string[] = [];
   const notices: string[] = [];
 
-  for (const name of [...base.keys()].sort()) {
+  // Refusals 1 and 2 hold only where the base's migrations are applied somewhere.
+  for (const name of baseApplied ? [...base.keys()].sort() : []) {
     const headText = head.get(name);
     if (headText === undefined) {
       problems.push(`applied migration ${name} was deleted or renamed; restore it`);
@@ -202,8 +211,11 @@ export function readHeadMigrations(root: string): Map<string, string> {
 function main(argv: string[]): number {
   const at = argv.indexOf("--base");
   const ref = at >= 0 ? argv[at + 1] : undefined;
+  const baseApplied = !argv.includes("--base-unapplied");
   if (ref === undefined || ref === "" || ref.startsWith("--")) {
-    console.error("usage: bun run scripts/ci/migration-number-check.ts --base <git ref>");
+    console.error(
+      "usage: bun run scripts/ci/migration-number-check.ts --base <git ref> [--base-unapplied]",
+    );
     return 2;
   }
 
@@ -223,7 +235,12 @@ function main(argv: string[]): number {
     return 1;
   }
 
-  const result = checkMigrationNumbers(base, readHeadMigrations(root));
+  if (!baseApplied) {
+    console.log(
+      `base ${ref} is not dev or main: its migrations are not applied anywhere, so edits, renames and deletes of them are allowed; numbering is still checked`,
+    );
+  }
+  const result = checkMigrationNumbers(base, readHeadMigrations(root), { baseApplied });
   for (const notice of result.notices) console.log(notice);
   if (result.problems.length > 0) {
     for (const problem of result.problems) console.error(problem);
