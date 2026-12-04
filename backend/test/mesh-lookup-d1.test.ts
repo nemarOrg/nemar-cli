@@ -21,6 +21,24 @@ let counter = 0;
 let db: D1Database;
 let generation: number;
 let state: MeshMirrorState;
+let synthetic: D1Database;
+let syntheticGeneration: number;
+let syntheticState: MeshMirrorState;
+
+/**
+ * Records written after the excerpt, through the same batch writer, for cases desc2026 does not
+ * hold: it has no entry term naming two descriptors, its labels are ASCII, and no two of its
+ * labels of equal length sort differently by label than by UI.
+ */
+const SYNTHETIC = [
+  // A second owner of the entry term "EEG", whose label also holds "EEG" as a whole word.
+  { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
+  // The trigram index folds a final sigma into a medial one; instr does not.
+  { ui: "D999998", label: "Σσσ Synthetic", terms: ["Σσσ Synthetic"] },
+  // Equal length; label order (Beta, Zeta) disagrees with UI order (D000002, D999997).
+  { ui: "D000002", label: "Zeta Synthetic Probe", terms: ["Zeta Synthetic Probe"] },
+  { ui: "D999997", label: "Beta Synthetic Probe", terms: ["Beta Synthetic Probe"] },
+];
 
 async function freshD1(): Promise<D1Database> {
   counter += 1;
@@ -41,6 +59,9 @@ beforeAll(async () => {
   db = await freshD1();
   generation = await loadMeshFixture(db, NOW);
   state = await readMeshMirrorState(db);
+  synthetic = await freshD1();
+  syntheticGeneration = await loadMeshFixture(synthetic, NOW, SYNTHETIC);
+  syntheticState = await readMeshMirrorState(synthetic);
 });
 
 afterAll(async () => {
@@ -89,21 +110,26 @@ describe("lookupMeshInMirror", () => {
     });
   });
 
-  test("of two equally long labels containing the term, the lower normalized label wins", async () => {
-    // electroencephalography and magnetoencephalography are both 22 characters long.
-    expect(await lookup("encephalog")).toEqual({
+  test("a whole word of a label matches on the contains rung, at punctuation too", async () => {
+    expect(await lookup("visual")).toEqual({
       status: "found",
-      ui: "D004569",
-      label: "Electroencephalography",
+      ui: "D005074",
+      label: "Evoked Potentials, Visual",
       matched: "contains",
     });
+    // A hyphen bounds a word: "Event-Related Potentials, P300".
+    expect(await lookup("related")).toMatchObject({ status: "found", ui: "D018913" });
+  });
+
+  test("a fragment of a word never corrects to the label holding it", async () => {
+    // "encephalog" is inside electroencephalography and magnetoencephalography, "eep" inside sleep.
+    expect(await lookup("encephalog")).toEqual({ status: "not_found" });
+    expect(await lookup("eep")).toEqual({ status: "not_found" });
   });
 
   test("a term under three characters never reaches the contains rung", async () => {
     // "ep" is inside "Sleep" and "Evoked Potentials, Visual", but a two-character term is too short.
     expect(await lookup("ep")).toEqual({ status: "not_found" });
-    // The same letters plus one reach it.
-    expect((await lookup("eep")).status).toBe("found");
   });
 
   test("a term in no label and no entry term is not found", async () => {
@@ -130,20 +156,16 @@ describe("lookupMeshInMirror", () => {
     expect(got.status === "unavailable" && got.reason).toContain("mesh_terms");
   });
 
-  test("an entry term shared by two descriptors corrects nothing", async () => {
-    // desc2026 has no entry term that names two descriptors, so the second owner of "EEG" is a
-    // synthetic record written through the same batch writer as the excerpt.
-    const ambiguous = await freshD1();
-    await loadMeshFixture(ambiguous, NOW, [
-      { ui: "D999999", label: "Synthetic Recording", terms: ["Synthetic Recording", "EEG"] },
-    ]);
-    const ambiguousState = await readMeshMirrorState(ambiguous);
-    expect(await lookupMeshInMirror(ambiguous, "EEG", ambiguousState)).toEqual({
-      status: "not_found",
+  test("an entry term shared by two descriptors ends the ladder as ambiguous", async () => {
+    // desc2026 has no entry term that names two descriptors, so the second owner of "EEG" is
+    // synthetic. Its label holds "EEG" as a whole word, so the contains rung would have matched.
+    expect(await lookupMeshInMirror(synthetic, "EEG", syntheticState)).toEqual({
+      status: "ambiguous",
+      candidates: 2,
     });
     // Its own label still matches.
     expect(
-      (await lookupMeshInMirror(ambiguous, "synthetic recording", ambiguousState)).status,
+      (await lookupMeshInMirror(synthetic, "eeg synthetic montage", syntheticState)).status,
     ).toBe("found");
   });
 });

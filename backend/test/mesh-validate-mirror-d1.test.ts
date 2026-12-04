@@ -21,7 +21,7 @@ const NOW = new Date("2026-12-03T12:00:00Z");
 const IN_2027 = new Date("2027-02-01T12:00:00Z");
 const EEG_URI = "http://id.nlm.nih.gov/mesh/D004569";
 const NONSENSE = "BrainWaveStuff123NotReal";
-const DB_COUNT = 3;
+const DB_COUNT = 4;
 
 type Answer = () => Response;
 const json = (status: number, body: unknown): Response =>
@@ -55,6 +55,7 @@ const live = {
 let mf: Miniflare;
 let loaded: D1Database;
 let empty: D1Database;
+let ambiguous: D1Database;
 
 beforeAll(async () => {
   mf = new Miniflare({
@@ -69,6 +70,13 @@ beforeAll(async () => {
   await loadMeshFixture(loaded, NOW);
   empty = (await mf.getD1Database("DB2")) as unknown as D1Database;
   await applyMigrations(empty, migrationFiles());
+  ambiguous = (await mf.getD1Database("DB4")) as unknown as D1Database;
+  await applyMigrations(ambiguous, migrationFiles());
+  // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
+  // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
+  await loadMeshFixture(ambiguous, NOW, [
+    { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
+  ]);
 });
 
 afterAll(async () => {
@@ -145,6 +153,28 @@ describe("a current mirror decides alone", () => {
     expect(metadata.keywords).toEqual([{ term: NONSENSE }]);
     expect(log).toEqual([
       { term: NONSENSE, original_scheme: "MeSH", action: "scheme_removed", source: "mirror" },
+    ]);
+    expect(nlmRequests).toBe(0);
+    expect(olsRequests).toBe(0);
+  });
+});
+
+describe("an entry term of several descriptors is left alone", () => {
+  test("the keyword is kept as given and unchecked, and no live source is asked", async () => {
+    const input = { term: "EEG", subject_scheme: "MeSH" };
+    const { metadata, log } = await validateMeshTerms(meta({ ...input }), {
+      ...live,
+      db: ambiguous,
+      now: NOW,
+    });
+    expect(metadata.keywords).toEqual([input]);
+    expect(log).toEqual([
+      {
+        term: "EEG",
+        original_scheme: "MeSH",
+        action: "unchecked",
+        reason: "mirror: ambiguous_entry",
+      },
     ]);
     expect(nlmRequests).toBe(0);
     expect(olsRequests).toBe(0);

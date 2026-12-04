@@ -928,8 +928,10 @@ type MeshLiveSource = "nlm" | "ols4";
  *
  * The local MeSH mirror is asked first:
  * - found under its preferred label: keep scheme, add value_uri, use the label (`confirmed`)
- * - found through an entry term or a label containing the term: correct to the preferred label
- *   (`corrected`)
+ * - found through an entry term or a label containing the term as whole words: correct to the
+ *   preferred label (`corrected`)
+ * - an entry term of several descriptors: keep the keyword as given (`unchecked`), asking no
+ *   live source, since none could say which descriptor was meant
  * - not found while the mirror is current: strip the subject_scheme, keep the term
  *   (`scheme_removed`); a current mirror holds the descriptor set NLM serves, so asking NLM would
  *   only add latency and outage exposure
@@ -1038,6 +1040,18 @@ export async function validateMeshTerms(
         mesh_label: fromMirror.label,
         mesh_uri: uri,
         source: "mirror",
+      });
+      continue;
+    }
+    if (fromMirror.status === "ambiguous") {
+      // The term names several descriptors; no source can say which one was meant, so the
+      // keyword is kept as given and no live source is asked.
+      updatedKeywords.push(kw);
+      log.push({
+        term: kw.term,
+        original_scheme: "MeSH",
+        action: "unchecked",
+        reason: "mirror: ambiguous_entry",
       });
       continue;
     }

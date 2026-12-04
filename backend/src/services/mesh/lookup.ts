@@ -16,6 +16,11 @@ export const MESH_MIN_SUBSTRING_CHARS = 3;
 export type MirrorLookup =
   | { status: "found"; ui: string; label: string; matched: "label" | "entry" | "contains" }
   | { status: "not_found" }
+  /**
+   * The term is an entry term of `candidates` descriptors. Picking one would be a guess, and so
+   * would matching it as part of some label, so the ladder ends here.
+   */
+  | { status: "ambiguous"; candidates: number }
   | { status: "unavailable"; reason: string };
 
 export interface MeshDescriptorHit {
@@ -43,36 +48,48 @@ function ftsPhrase(n: string): string {
 }
 
 /**
- * Descriptors of `generation` whose normalized label contains `n`. The index finds candidates and
- * `instr` keeps only labels that really contain `n` as written, so the answer never depends on
- * how the tokenizer reads the phrase.
+ * Descriptors of `generation` whose normalized label contains `n`, at most `limit` (all when
+ * `limit` is null). The index finds candidates and `instr` keeps only labels that really contain
+ * `n` as written: the trigram tokenizer folds characters (a final sigma matches a medial one), so
+ * an index match alone is not a substring match.
  */
 function containsStatement(
   db: D1Database,
   generation: number,
   n: string,
-  limit: number,
+  limit: number | null,
 ): D1PreparedStatement {
-  return db
-    .prepare(
-      `SELECT d.ui, d.label
-         FROM mesh_label_fts f
-         JOIN mesh_descriptors d ON d.id = f.rowid
-        WHERE mesh_label_fts MATCH ?
-          AND d.generation = ?
-          AND instr(d.label_norm, ?) > 0
-        ${HIT_ORDER}
-        LIMIT ?`,
-    )
-    .bind(ftsPhrase(n), generation, n, limit);
+  const sql = `SELECT d.ui, d.label, d.label_norm
+                 FROM mesh_label_fts f
+                 JOIN mesh_descriptors d ON d.id = f.rowid
+                WHERE mesh_label_fts MATCH ?
+                  AND d.generation = ?
+                  AND instr(d.label_norm, ?) > 0
+                ${HIT_ORDER}`;
+  return limit === null
+    ? db.prepare(sql).bind(ftsPhrase(n), generation, n)
+    : db.prepare(`${sql} LIMIT ?`).bind(ftsPhrase(n), generation, n, limit);
+}
+
+/** Characters that are syntax in a `u`-flag regular expression. */
+const REGEX_SYNTAX = /[\\^$.*+?()[\]{}|/]/g;
+
+/**
+ * Whether `n` occurs in `labelNorm` as whole words: bounded on each side by the label's start or
+ * end, or by a character that is neither a Unicode letter nor a digit.
+ */
+function containsAsWholeWords(labelNorm: string, n: string): boolean {
+  const escaped = n.replace(REGEX_SYNTAX, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(labelNorm);
 }
 
 /**
  * Look `term` up in the mirror's served release, in this order: a descriptor whose preferred
  * label is the term (`label`); an entry term that belongs to exactly one descriptor (`entry`; a
- * term shared by two or more descriptors is skipped, since picking one would be a guess); a
- * descriptor whose label contains the term, for terms of at least three characters, shortest
- * label first (`contains`).
+ * term shared by two or more descriptors ends the lookup as `ambiguous`, since picking one would
+ * be a guess); a descriptor whose label contains the term as whole words, for terms of at least
+ * three characters, shortest label first, then normalized label, then UI (`contains`). The whole
+ * words rule keeps a fragment from correcting to an unrelated label (`eep` is inside `sleep`).
  *
  * `state` is read once by the caller per validation run. No served release, or a database error,
  * answers `unavailable`, never `not_found`: an empty or failing mirror says nothing about MeSH.
@@ -93,21 +110,23 @@ export async function lookupMeshInMirror(
       .prepare(`SELECT d.ui, d.label FROM mesh_descriptors d
                  WHERE d.generation = ? AND d.label_norm = ? ${HIT_ORDER} LIMIT 1`)
       .bind(g, n),
-    // Two rows are enough to know the entry term is ambiguous.
     db
       .prepare(`SELECT d.ui, d.label
                   FROM mesh_terms t
                   JOIN mesh_descriptors d ON d.generation = t.generation AND d.ui = t.ui
                  WHERE t.generation = ? AND t.term_norm = ?
-                 ORDER BY d.ui
-                 LIMIT 2`)
+                 ORDER BY d.ui`)
       .bind(g, n),
   ];
-  if (charLength(n) >= MESH_MIN_SUBSTRING_CHARS) statements.push(containsStatement(db, g, n, 1));
+  // Every substring candidate is read, because the whole words rule below can reject the first
+  // ones in order.
+  if (charLength(n) >= MESH_MIN_SUBSTRING_CHARS) {
+    statements.push(containsStatement(db, g, n, null));
+  }
 
-  let results: D1Result<MeshDescriptorHit>[];
+  let results: D1Result<MeshDescriptorHit & { label_norm?: string }>[];
   try {
-    results = await db.batch<MeshDescriptorHit>(statements);
+    results = await db.batch<MeshDescriptorHit & { label_norm?: string }>(statements);
   } catch (err) {
     return {
       status: "unavailable",
@@ -115,11 +134,15 @@ export async function lookupMeshInMirror(
     };
   }
   const [byLabel, byEntry, byContains] = results.map((r) => r.results);
-  if (byLabel.length > 0) return { status: "found", ...byLabel[0], matched: "label" };
-  if (byEntry.length === 1) return { status: "found", ...byEntry[0], matched: "entry" };
-  if (byContains && byContains.length > 0) {
-    return { status: "found", ...byContains[0], matched: "contains" };
+  if (byLabel.length > 0) {
+    return { status: "found", ui: byLabel[0].ui, label: byLabel[0].label, matched: "label" };
   }
+  if (byEntry.length === 1) {
+    return { status: "found", ui: byEntry[0].ui, label: byEntry[0].label, matched: "entry" };
+  }
+  if (byEntry.length > 1) return { status: "ambiguous", candidates: byEntry.length };
+  const hit = byContains?.find((r) => containsAsWholeWords(r.label_norm ?? "", n));
+  if (hit) return { status: "found", ui: hit.ui, label: hit.label, matched: "contains" };
   return { status: "not_found" };
 }
 
