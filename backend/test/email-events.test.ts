@@ -61,7 +61,7 @@ function setup() {
 
 async function run(db: Database, bodies: unknown[]) {
   const { batch, recorded } = recordingBatch(bodies);
-  await handleEmailEventBatch(batch.messages, { DB: realD1(db) });
+  await handleEmailEventBatch(batch.messages, { DB: realD1(db) }, batch.queue);
   return recorded;
 }
 

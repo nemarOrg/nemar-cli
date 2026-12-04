@@ -166,7 +166,7 @@ export const HED_SWEEP_STAMP_ONLY_SQL =
  * -- a caller can request more per call via `limit` in the body, but never
  * an unbounded one. 100 findings at missing-manifest's ~3 subrequests each
  * (S3 head-check, GitHub generateManifest, S3 upload) stays a small
- * fraction of the Workers Paid plan's 1,000-subrequest cap.
+ * fraction of the 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts).
  *
  * A dataset_id-narrowed call is UNAFFECTED (no cap, no `remaining`): its
  * findings are already scoped to one dataset and stay small -- this is
@@ -1873,7 +1873,9 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * Keyset-paginated like /admin/vectorize/reindex-all (#1555): one request
    * takes on at most `limit` datasets, because each enriched dataset spends
    * roughly 60 to 100 subrequests (GitHub, S3, Claude, MeSH, EZID, DataCite,
-   * Crossref) against the Worker's 1000-subrequest ceiling. Pass `after` = the
+   * Crossref) against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+   * lib/invocation-budget.ts); the cap of 10 was set against a figure a tenth of
+   * that, so it is now conservative. Pass `after` = the
    * previous response's `last_id` and repeat until `has_more` is false. A dry
    * run stays unpaged: it only runs the D1 query.
    *
