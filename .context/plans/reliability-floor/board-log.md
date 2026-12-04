@@ -60,3 +60,12 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Tokens granted; three one-row commits dispatched (A2 index+timings, A4 timings, A5 timings) |
 | 2026-12-03T17:44-08:00 | 0.10.69 merged to main (lead) |
 | 2026-12-03T17:46-08:00 | A1b dispatched (lead's cross-stream request: skip MeSH derived tables in the export) |
+| 2026-12-03T17:52-08:00 | A1b reported: #2785 (ADR paragraph) and backup#6 3eb7a15; ADR 0155 not yet written on the MeSH branch, cited the migration instead |
+| 2026-12-03T17:54-08:00 | A1b r1 review in; fixes sent |
+| 2026-12-03T18:01-08:00 | A1b r2 fixes in (backup#6 1e3268d) |
+| 2026-12-03T18:03-08:00 | A5 #2778 squash-merged as 5265c97b on green checks |
+| 2026-12-03T18:06-08:00 | #2769 unit-pure shard 2 failed on infrastructure ('the German locale did not install'); one rerun of failed jobs |
+| 2026-12-03T18:07-08:00 | #2777: shard 3 German locale (infra), shard 6 'writes the label track's sidecar' 5 s timeout (unrelated file, flaky under load); one rerun of failed jobs |
+| 2026-12-03T18:13-08:00 | A1b #2785 squash-merged as 9dfda7c1 (11 pass, 10 skipped) |
+| 2026-12-03T18:16-08:00 | A2 #2769 squash-merged as b243cbce |
+| 2026-12-03T18:17-08:00 | A3 and A6 dispatched on epic tip b243cbce |

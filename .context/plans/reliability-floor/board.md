@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T17:39-08:00 |
-| Next tick | 2026-12-03T18:39-08:00 |
+| Last tick | 2026-12-03T18:17-08:00 |
+| Next tick | 2026-12-03T18:47-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 21 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 26 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -63,13 +63,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
 | AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | done |  |  |  | 2026-12-03T16:05 | 2h | ruling applied to card A2 |
 | A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | done |  | 2761 | r1 code+docs+tests 4 important 5 sugg fixed (Status-form sub-point rejected: test); r2 delta 1 sugg fixed | 2026-12-03T16:06 | 1d | merged 06e4912f into epic; nemar-db-backup#6 with the owner (open, not merged); Q1, Q2 open |
-| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | review | AC | 2769 | r1 panel: 3 important test gaps + 14 sugg fixed, 2 rejected with reason; r2 delta ready, 2 sugg fixed (0cccf10d) | 2026-12-03T16:41 | 1.5d | index+timings in (471f3a89); merge on green (watcher) |
-| A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | review |  | 2778 | r1 panel: 3 important 6 sugg fixed; r2 delta ready, 2 sugg fixed (307ab0b2) | 2026-12-03T16:16 | 1d | timings row commit running; then merge on green |
-| A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  |  | todo | A2 |  |  |  | 1d | after A2 merges (same vocabulary, same ADR amendment) |
+| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | done | AC | 2769 | r1 panel: 3 important test gaps + 14 sugg fixed, 2 rejected with reason; r2 delta ready, 2 sugg fixed (0cccf10d) | 2026-12-03T16:41 | 1.5d | merged b243cbce into epic (rerun after German-locale infra failure: 21 pass, 5 skipped) |
+| A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | done |  | 2778 | r1 panel: 3 important 6 sugg fixed; r2 delta ready, 2 sugg fixed (307ab0b2) | 2026-12-03T16:16 | 1d | merged 5265c97b into epic (21 pass, 5 skipped) |
+| A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  | claude-worker | active | A2 |  |  | 2026-12-03T20:41 | 1d | implementer running (Opus medium) |
 | A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  | claude-worker | review |  | 2777 | r1: 1 critical 4 important 4 sugg fixed; r2: tick-row finding rejected (settle pass runs only in week mode, daily tick); clarifying sentence added | 2026-12-03T17:25 | 1d | timings row commit running; then merge on green |
 | AS | G2a seam review and epic-to-dev PR |  | reviewer |  |  | outline | A1,A1b,A2,A3,A4,A5,A6 |  |  |  | 1d | after phases merge |
-| A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  |  | todo | A2 |  |  |  | 0.5d | after A2 merges (token granted) |
-| A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | active | A1 |  |  | 2026-12-03T18:50 | 0.5d | implementer running; lead's cross-stream request |
+| A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  | claude-worker | active | A2 |  |  | 2026-12-03T20:41 | 0.5d | implementer running (Opus medium) |
+| A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | done | A1 | 2785 | r1 code+tests+errors+comments: 2 medium 7 low fixed; r2 delta ready, 1 wording + 1 check fixing | 2026-12-03T18:50 | 0.5d | #2785 merged 9dfda7c1; backup#6 head 1e3268d in the owner window |
 
 ## Questions
 
@@ -98,4 +98,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ad2ba10d | reviewer |  | Opus medium | A4 r2 delta | 2026-12-03T18:00 | done |
 | aaf13d89 | reviewer |  | Opus medium | A5 r1 tests+types | 2026-12-03T18:05 | done |
 | af8557dc | reviewer |  | Opus medium | A5 r2 delta | 2026-12-03T18:05 | done |
-| a49e2e45 | implementer | claude-worker | Opus medium | A1b | 2026-12-03T18:51 | running |
+| a49e2e45 | implementer | claude-worker | Opus medium | A1b | 2026-12-03T18:51 | done |
+| a4a5222a | reviewer |  | Opus medium | A1b r2 delta | 2026-12-03T19:00 | done |
+| a68cabb6 | implementer | claude-worker | Opus medium | A3 | 2026-12-03T20:41 | running |
+| a0be819e | implementer | claude-worker | Opus medium | A6 | 2026-12-03T20:41 | running |
