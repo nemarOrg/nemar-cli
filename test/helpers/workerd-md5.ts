@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 /**
  * workerd's WebCrypto digests MD5, which the S3 object lock needs for PutObjectRetention's
  * `Content-MD5` (`lockObjectKeys` computes one before its HEAD); Bun's does not ("Unrecognized
- * algorithm name"). A test that runs NEMAR's routes in this process gives Bun's `crypto.subtle`
- * digest that one algorithm, through `node:crypto`, so the code sees the runtime the Worker has.
- * That is not a stand-in for any NEMAR code, and every other algorithm stays Bun's own.
+ * algorithm name"). A test that runs NEMAR code (a route or a service) in this process gives Bun's
+ * `crypto.subtle` digest that one algorithm, through `node:crypto`, so that code sees the runtime
+ * the Worker has. The shim is not a stand-in for any NEMAR code, and every other algorithm stays
+ * Bun's own.
  */
 
 /**
