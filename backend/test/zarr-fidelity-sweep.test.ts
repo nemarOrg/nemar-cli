@@ -1818,6 +1818,23 @@ describe("a verdict written by older sweep logic is re-checked without a re-conv
     expect(remainingCount()).toBe(ids.length);
   });
 
+  test("a legacy stamp whose index errors keeps its verdict and stays a candidate", async () => {
+    const id = "on800421";
+    seedDataset(id, id);
+    stampLegacyFailed(id);
+    indexStatusOverrides.set(id, 500); // the index is unreachable on every run
+
+    const result = await runZarrFidelitySweep(env(), runOpts());
+    expect(result.errors.map((e) => e.dataset_id)).toEqual([id]);
+    expect(result.remaining).toBe(1);
+    expect(attemptedAt(id)).not.toBeNull();
+    // The old verdict is kept, no logic version is claimed for it, and the
+    // row is still selected: it leaves the queue only through a new verdict.
+    expect(row(id).zarr_verify_status).toBe("failed");
+    expect(logicVersion(id)).toBeUndefined();
+    expect(candidateIds()).toEqual([id]);
+  });
+
   test("an attempt that reaches no verdict writes no logic version", async () => {
     const id = "on800420";
     seedDataset(id, id);

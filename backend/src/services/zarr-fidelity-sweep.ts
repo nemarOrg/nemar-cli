@@ -121,7 +121,11 @@ import {
  * `failed` stamps included, is re-checked once.
  *
  * Production effect of a bump: every dataset with a verdict becomes a
- * candidate once and is re-swept at the sweep's normal rate.
+ * candidate and stays one until the sweep writes it a new verdict, at the
+ * sweep's normal rate. One whose sweep errors (index unreachable, a fetch
+ * budget spent) keeps its old verdict and rotates by its attempt stamp like
+ * any other errored candidate, so `remaining` counts it until a run reaches
+ * a verdict.
  */
 export const ZARR_FIDELITY_SWEEP_LOGIC_VERSION = 2;
 
