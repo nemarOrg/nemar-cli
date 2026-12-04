@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T08:03-08:00 |
-| Next tick | 2026-12-04T08:08-08:00 |
+| Last tick | 2026-12-04T08:04-08:00 |
+| Next tick | 2026-12-04T08:09-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | Codex resumed. B9 round-1 fixes are queued; B4 awaits the existing Claude review. See board log and lead mailbox. |
@@ -79,11 +79,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | done | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | #2843 squash merged as 473c098d. Reviewed head 9f9d2746, all checks pass, Tests 47303564372 completed/success. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | codex | active | B2,B5 | 2854 | r1 Claude on 083a4c9e: 4 small suggestions accepted, no r2. Title fixed; implementation pending. | 2026-12-04T01:40-08:00 | 1.5d | Sol xhigh review fixes queued via lead sandbox launch. Retitle already verified. No second review round; verify each change and exact-head Tests. |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | codex | active | B2,B5 | 2854 | r1 Claude on 083a4c9e: 4 small suggestions accepted, no r2. Title fixed; implementation pending. | 2026-12-04T01:40-08:00 | 1.5d | Sol xhigh review fixes running in verified thread. Retitle complete. No second review round; verify each change and exact-head Tests. |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | Lead confirmed credential boundaries under rule 19. Dispatch after B4/B5, using the settled QB3 option. |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 | r1 Claude at 780bff29: 1 Important and 3 suggestions accepted. Delta required. | 2026-12-04T01:44-08:00 | 0.5d | #2853 fixes pushed at 09ab0f90. Local gates and mutation output verified. Claude delta requested; Tests 47371313529 in progress. |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 reviewed final head 09ab0f90. Waiting for exact-head Tests run 47371313529. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
@@ -149,3 +149,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24084-eec6-76c3-ab99-ed6368800f60 | implementer | codex | gpt-6.2-sol xhigh | B4 gates | 2026-12-04T02:06-08:00 | done |
 | 01a24086-ab9f-71b1-867e-107b67942dce | implementer | codex | gpt-6.2-sol xhigh | B4 gates | 2026-12-04T02:08-08:00 | done |
 | 01a241c7-1e82-7f00-96ed-42628b1ce561 | implementer | codex | gpt-6.2-sol medium | B9 r1 fixes | 2026-12-04T07:58-08:00 | done |
+| 01a241cb-cf78-73b3-8d77-fd8bbe5350e6 | implementer | codex | gpt-6.2-sol xhigh | B4 r1 fixes | 2026-12-04T08:04-08:00 | active |
