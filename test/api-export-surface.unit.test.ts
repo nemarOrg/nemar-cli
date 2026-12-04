@@ -181,6 +181,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
     "reindexBulk",
@@ -332,6 +333,7 @@ const INTERNAL_WIRING = ["request"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "recordDispatchLease", // epic #2713, ADR 0154: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
   "recordLicensePermission", // epic #2182 card B6: POST /admin/publish/:id/license-permission (ADR 0139)
   "recordDepositAttestation", // epic #1610 phase 3, ADR 0087: PUT /datasets/:id/attestation

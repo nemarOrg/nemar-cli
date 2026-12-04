@@ -120,8 +120,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.env.PATH = savedPath;
   for (const [name, value] of [
+    ["PATH", savedPath],
     ["NEMAR_CONFIG_DIR", savedConfigDir],
     [API_URL_OVERRIDE_ENV, savedApiUrl],
   ] as const) {
