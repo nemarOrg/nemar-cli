@@ -13,7 +13,7 @@ How a version reaches npm, and when a bump by hand is ever right, is on the [rel
 ## [STRICT] Sign the processing host's deploy tag for every release
 
 The processing host converts only on a `deploy/vX.Y.Z` tag signed by the owner's key (ADR 0154, #1379); a merge to `main` and the `vX.Y.Z` release tag change nothing there.
-Until the owner signs, the host keeps converting on the previous deploy tag and logs `WARN: vX.Y.Z released, no signed deploy tag; running deploy/vA.B.C` every run.
+Once a first deploy tag exists, the host keeps converting on the previous deploy tag until the owner signs each new release, and logs `WARN: vX.Y.Z released, no signed deploy tag; running deploy/vA.B.C` every run (the first signed release is below).
 The signing key and the allowed-signers file are the owner's; no agent creates, holds or uses either.
 The key is an `ed25519` key with a passphrase held in the owner's macOS Keychain (`ssh-keygen -t ed25519 -f ~/.ssh/nemar_deploy_signing`, then `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing`; owner decision of 2026-12-04, replacing the earlier `ed25519-sk` choice), and the anchor lists that one signer.
 After a reboot, `ssh-add --apple-use-keychain ~/.ssh/nemar_deploy_signing` loads it again before signing.
@@ -33,6 +33,12 @@ Without the anchor, without those tools, or without a deploy tag that verifies, 
 Deploy tags are immutable on the host: deleting or re-pointing one on origin neither rolls it back nor halts it (a re-pointed name is refused as `rewritten`).
 The owner moves the host only forward, by signing a higher tag; a rollback is a new, higher deploy tag signed on the older commit, since a tag below the deployed one is refused as a downgrade.
 To stop the host, edit its crontab.
+
+**First signed release.**
+No deploy tag exists before the first one (`git ls-remote --tags origin 'deploy*'` returns nothing), so there is no previous tag to fall back to (ADR 0154).
+The order is: the anchor is in place on the host, the release merges, auto-tag creates `vX.Y.Z`, the owner signs `deploy/vX.Y.Z` on `vX.Y.Z^{commit}` and pushes it, and `hallu-zarr.sh --verify-deploy` shows it.
+Between the release and the signature, every production run exits 77 without touching the queue.
+Staging likewise exits 77 until the first `deploy-dev/v1.0.0` exists and verifies.
 
 Staging (`--test`) takes `deploy-dev/vN.0.0` tags, where N goes up by one per staging deploy, independent of release numbers, and above the last staged number:
 
