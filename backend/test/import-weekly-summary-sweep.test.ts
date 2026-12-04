@@ -59,10 +59,10 @@ const WEEK_MS = 7 * 86_400_000;
  *
  * THE PREMISE. A report comes from a scheduled firing, or from an admin run (the
  * `force` tests) that this fixture pins to one; either way `now` is an instant the real
- * clock has already passed. The tests inject this as `now`, while
- * three other things read the REAL clock: `audit_log.timestamp` (SQL `datetime('now')`),
- * `seedImported`, and the imported-this-week window. An injected `now` AHEAD of the real
- * clock therefore describes a window the database cannot fill.
+ * clock has already passed. The tests inject this as `now`. The database still stamps
+ * `audit_log.timestamp` from the real clock, and `seedImported` uses that clock for its
+ * days-old fixtures. An injected `now` ahead of that clock describes a window the
+ * database cannot fill.
  *
  * THE WINDOW. An ISO week starts at Monday 00:00 UTC but the cron fires at 03:00, so
  * from Monday 00:00 to 02:59:59 UTC the current week's firing is still ahead and the
@@ -82,11 +82,9 @@ const WEEK_MS = 7 * 86_400_000;
  * stamped by the real clock and then reads it back through NOW's ISO week has to move
  * that stamp to NOW; see `stampReservationsAt`, which the gate tests use.
  *
- * The audit-log window queries are bound from `now`, and their fixtures are dated
- * relative to NOW, so they are unaffected. Apart from that reservation stamp, only the
- * imported-this-week window and `seedImported` (with the boundary rows seeded against
- * that window) still read the real clock, on both sides, so they never depended on
- * this value.
+ * The audit-log and import count windows are bound from the report's clock. The import
+ * boundary fixtures also use that clock, with an earlier firing to expose a query
+ * that still uses SQLite's wall clock.
  *
  * The residual is a run that crosses Monday 03:00:00 UTC itself between this line and
  * the guard below, which would leave NOW a week and a few seconds behind. That is
@@ -1172,16 +1170,15 @@ describe("weeklySummaryCronLine", () => {
 // ---------------------------------------------------------------------------
 
 describe("the import window boundary is inclusive", () => {
-  /** `>=` vs `>` survived mutation because every fixture straddled the boundary by
-   *  days. A dataset imported exactly at the edge belongs to the window it names. */
+  const now = new Date(NOW.getTime() - WEEK_MS);
+  const edge = now.getTime() - WEEK_MS;
   test("a dataset at exactly the window edge is counted", async () => {
     const db = freshDb();
-    // datetime('now','-7 days') to the second, which is the query's own boundary.
     db.query(
       `INSERT INTO datasets (dataset_id, name, owner_user_id, source, source_id, status, visibility, created_at)
-       VALUES ('on000001', 'edge', 1, 'openneuro', 'ds000001', 'active', 'public', datetime('now', '-7 days'))`,
-    ).run();
-    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+       VALUES ('on000001', 'edge', 1, 'openneuro', 'ds000001', 'active', 'public', datetime(?))`,
+    ).run(new Date(edge).toISOString());
+    const r = await runWeeklyImportSummary(envFor(db), { now }, recordingDeps());
     expect(r.facts?.importedThisWeek).toBe(1);
   });
 
@@ -1189,9 +1186,9 @@ describe("the import window boundary is inclusive", () => {
     const db = freshDb();
     db.query(
       `INSERT INTO datasets (dataset_id, name, owner_user_id, source, source_id, status, visibility, created_at)
-       VALUES ('on000001', 'outside', 1, 'openneuro', 'ds000001', 'active', 'public', datetime('now', '-7 days', '-1 second'))`,
-    ).run();
-    const r = await runWeeklyImportSummary(envFor(db), { now: NOW }, recordingDeps());
+       VALUES ('on000001', 'outside', 1, 'openneuro', 'ds000001', 'active', 'public', datetime(?))`,
+    ).run(new Date(edge - 1_000).toISOString());
+    const r = await runWeeklyImportSummary(envFor(db), { now }, recordingDeps());
     expect(r.facts?.importedThisWeek).toBe(0);
     // ...but it still counts toward the total, which has no window.
     expect(r.facts?.importedTotal).toBe(1);

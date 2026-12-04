@@ -36,9 +36,14 @@ import {
 } from "../src/services/compute-pipeline-progress";
 import { CURRENT_QUALITY_DOCUMENTS_SQL } from "../src/services/quality-documents";
 import type { Bindings } from "../src/types/bindings";
-import { type ComputeHarness, startComputeHarness } from "./helpers/compute-harness";
+import {
+  COMPUTE_RESET_BUDGET_MS,
+  type ComputeHarness,
+  startComputeHarness,
+} from "./helpers/compute-harness";
 import { seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { logged } from "./helpers/logs";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 import {
   ICA,
   fixtureEntry,
@@ -50,33 +55,43 @@ import {
 } from "./helpers/quality-fixture";
 
 let harness: ComputeHarness;
-let derivativesHost: Miniflare;
-let derivatives: R2Bucket;
 let env: Bindings;
+
+const derivativesHost = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok') } }",
+      compatibilityDate: "2024-12-01",
+      r2Buckets: ["COMPUTE_DERIVATIVES"],
+    });
+    try {
+      const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+      await bucket.list({ limit: 1 });
+      return { mf, bucket };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
 
 beforeAll(async () => {
   harness = await startComputeHarness();
-  derivativesHost = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2024-12-01",
-    r2Buckets: ["COMPUTE_DERIVATIVES"],
-  });
-  derivatives = (await derivativesHost.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
 }, 120_000);
 
 beforeEach(async () => {
   await harness.reset();
   env = harness.env({
     // The promotion reads only D1; the store must be bound and named for it, as in production.
-    COMPUTE_DERIVATIVES: derivatives,
+    COMPUTE_DERIVATIVES: derivativesHost.current.bucket,
     COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
   });
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await harness?.dispose();
-  await derivativesHost?.dispose();
 }, 30_000);
 
 // biome-ignore lint/suspicious/noExplicitAny: rows are read field by field

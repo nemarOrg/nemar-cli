@@ -8,7 +8,7 @@
  * normalized, so the counts below are the fixture's.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -29,6 +29,7 @@ import {
   writeMeshSyncState,
 } from "../src/services/mesh/store";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 
 const FIXTURE = new Uint8Array(
   readFileSync(join(import.meta.dir, "fixtures/mesh/desc2026-excerpt.xml")),
@@ -45,43 +46,48 @@ const SOURCE_2026: MeshSource = {
   etag: '"1008a44-658ddd3fe86cb"',
 };
 
-let mf: Miniflare;
 let counter = 0;
 const DB_COUNT = 24;
+
+/**
+ * One instance with DB_COUNT databases, each test migrating the next one. A test abandoned at its
+ * timeout takes workerd with it; the helper replaces the instance before the next test, whose database
+ * starts empty and is migrated by `freshD1` as usual.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok'); } }",
+      d1Databases: Object.fromEntries(
+        Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-store-${i + 1}`]),
+      ),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database(`DB${DB_COUNT}`)),
+});
 
 async function freshD1(): Promise<D1Database> {
   counter += 1;
   if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   return d1;
 }
 
 /**
- * Starting Miniflare and disposing of it can take well past Bun's 5 s hook default on a loaded CI
- * runner, as the other MeSH D1 suites found.
- */
-const SETUP_TIMEOUT_MS = 180_000;
-const TEARDOWN_TIMEOUT_MS = 30_000;
-/**
  * Each test applies every migration to its own fresh database, which can pass Bun's 5 s test
- * default under load; Bun then kills Miniflare's workerd and every later test in the file fails.
+ * default under load. A test that still times out takes Miniflare's workerd with it; the helper above
+ * replaces the instance before the next test, so only that test fails.
  */
 const D1_TEST_TIMEOUT_MS = 60_000;
-
-beforeAll(() => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-store-${i + 1}`]),
-    ),
-  });
-}, SETUP_TIMEOUT_MS);
-
-afterAll(async () => {
-  await mf.dispose();
-}, TEARDOWN_TIMEOUT_MS);
 
 function fixtureStream(): ReadableStream<Uint8Array> {
   return new Blob([FIXTURE]).stream();

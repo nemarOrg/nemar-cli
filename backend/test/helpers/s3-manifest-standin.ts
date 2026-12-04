@@ -35,8 +35,6 @@
  * test says it did.
  */
 
-import type { Server } from "bun";
-
 function parseSingleRange(header: string, length: number): { start: number; end: number } | null {
   const single = /^bytes=(?:(\d+)-(\d+)|(\d+)-|-(\d+))$/.exec(header);
   if (!single) return null;
@@ -133,7 +131,7 @@ export function startS3ManifestStandin(): S3ManifestStandin {
     { status: number; method?: string; error?: StandinS3Error }
   >();
 
-  const server: Server = Bun.serve({
+  const server = Bun.serve({
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);

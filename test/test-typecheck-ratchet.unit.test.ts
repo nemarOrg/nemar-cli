@@ -53,7 +53,7 @@ const RATCHETS: Ratchet[] = [
     config: "backend/tsconfig.test.json",
     base: "backend",
     tree: "test/",
-    floor: 148,
+    floor: 150,
     compilerOptions: { types: ["@cloudflare/workers-types", "bun-types"] },
     baseConfig: "backend/tsconfig.json",
     baseTypes: ["@cloudflare/workers-types"],

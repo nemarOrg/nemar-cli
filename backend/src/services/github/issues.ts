@@ -22,6 +22,7 @@
  * records the count and the date it was measured).
  */
 
+import { readResponseJson } from "../../lib/response-json";
 import { GITHUB_API, ghHeaders } from "./shared";
 import { githubFetchWithRetry } from "./transport";
 
@@ -75,7 +76,7 @@ export async function listOpenIssuesByLabel(
       const error = await response.text();
       throw new Error(`Failed to list issues on ${repo}: HTTP ${response.status} - ${error}`);
     }
-    const issues = await response.json<GitHubIssue[]>();
+    const issues = await readResponseJson<GitHubIssue[]>(response);
     all.push(...issues);
     if (issues.length < 100) return all;
   }
@@ -195,7 +196,7 @@ export async function createIssue(
     const error = await response.text();
     throw new Error(`Failed to create issue on ${repo}: HTTP ${response.status} - ${error}`);
   }
-  return response.json();
+  return readResponseJson<GitHubIssue>(response);
 }
 
 /** Add a comment to an existing issue. */

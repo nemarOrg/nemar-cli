@@ -1562,6 +1562,122 @@ jobs:
           echo "Running ${#files[@]} process-tier test files"
           bun test "${files[@]}"
 
+  # THE SECOND GIT-ANNEX LEG (#2688). Every other job installs the distribution's git-annex
+  # (.github/actions/install-git-annex, 10.20251029 on these runners), which has no
+  # unverified-remote gate, so every test of the gate skips there and a skipped test reports
+  # green. This job installs a git-annex that has the gate and runs only those tests, and fails
+  # if any of them skips. The other legs stay as they are: they still run these files on the
+  # distribution's git-annex.
+  #
+  # The source is datalad/git-annex's standalone package for the pinned release, checked against
+  # the SHA256 below before dpkg sees it. It bundles its own libraries, so it installs on any
+  # recent Ubuntu. TO BUMP: take the new asset's digest from
+  # `gh release view <version> -R datalad/git-annex --json assets`, and confirm it by downloading
+  # the asset and hashing it yourself.
+  annex-gate:
+    runs-on: ubuntu-latest
+    # About 3.5 minutes locally for the six files, plus a 63 MB download.
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
+    env:
+      GIT_ANNEX_VERSION: "10.20261113"
+      GIT_ANNEX_DEB_SHA256: bb10c0f85f8808a102f9a96a0472900594b49356c1d9aa4d55977238d1a11d2a
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Install git-annex ${{ env.GIT_ANNEX_VERSION }} (pinned SHA256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/git-annex-standalone.deb"
+          url="https://github.com/datalad/git-annex/releases/download/${GIT_ANNEX_VERSION}/git-annex-standalone_${GIT_ANNEX_VERSION}-1.ndall%2B1_amd64.deb"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$deb" "$url"
+          echo "$GIT_ANNEX_DEB_SHA256  $deb" | sha256sum -c -
+          sudo dpkg -i "$deb"
+          git --version
+          git annex version --raw && echo
+
+      - name: Install dependencies
+        run: bun install
+
+      # exemplar-clone and import-prepare-pin import backend/src, which needs backend's own packages.
+      - name: Install backend dependencies
+        run: cd backend && bun install
+
+      # The files that probe the gate (`git annex verifyremote --help`) and the exemplar tests
+      # that drive the remote check the gate relies on. test/ci-annex-gate-and-deploy-order.unit.test.ts
+      # fails when a test file probes the gate and is missing from this list.
+      - name: Run the unverified-remote gate tests (no skip allowed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(
+            test/git-annex-unverified-remote.test.ts
+            test/download-unverified-remote.test.ts
+            test/push-upload-unverified-remote.test.ts
+            test/import-prepare-pin.test.ts
+            test/exemplar-clone.test.ts
+            test/exemplar-prepare-retry.test.ts
+          )
+          log="$RUNNER_TEMP/annex-gate.log"
+          # pipefail keeps bun's own exit status: a failing test fails this step.
+          bun test "${files[@]}" 2>&1 | tee "$log"
+
+          # bun exits 0 when every test skips, so read its summary: the files it ran, the tests,
+          # how many passed, and no skip or todo line at all (bun prints one only when non-zero).
+          esc=$(printf '\033')
+          plain=$(sed -E "s/${esc}\[[0-9;]*m//g" "$log")
+          summary=$(grep -E '^Ran [0-9]+ tests? across [0-9]+ files?' <<<"$plain" | tail -1 || true)
+          passline=$(grep -E '^ *[0-9]+ pass$' <<<"$plain" | tail -1 || true)
+          if [ -z "$summary" ] || [ -z "$passline" ]; then
+            echo "::error::bun printed no run summary or pass count, so what this job ran is unknown"
+            exit 1
+          fi
+          read -r tests ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")
+          passed=$(sed -E 's#^ *([0-9]+) pass$#\1#' <<<"$passline")
+          skipped=$({ grep -E '^ *[0-9]+ (skip|todo)$' <<<"$plain" || true; } | awk '{ n += $1 } END { print n + 0 }')
+          if [ "$ran" != "${#files[@]}" ] || [ "$tests" -lt 1 ] || [ "$skipped" != "0" ] || [ "$passed" != "$tests" ]; then
+            echo "::error::git-annex $GIT_ANNEX_VERSION: $passed of $tests gate tests passed across $ran of ${#files[@]} files, $skipped skipped or todo; every one must run and pass"
+            exit 1
+          fi
+          echo "git-annex $GIT_ANNEX_VERSION: $passed of $tests gate tests passed across $ran files, none skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # THE LIVE JOBS WAIT FOR THE DEV DEPLOY (#1798). A merge into dev starts this run and, in the
+  # same minute, auto-bump-dev.yml, whose `deploy` job replaces the dev Worker; the live jobs below
+  # used to hit the Worker while it was being replaced. On a push to dev, and only when a live job
+  # is due, this job waits (at most 20 minutes) for the auto-bump-dev.yml run of the same commit
+  # to finish its dev deploy. It fails open: no run within 3 minutes, a failed or skipped deploy,
+  # or a `gh` error lets the live jobs run as before, with a warning
+  # (scripts/ci/wait-for-dev-deploy.sh). Pull requests and epic-branch pushes deploy nothing, so
+  # it is skipped there, and the live jobs' `!cancelled()` lets them run after a skipped or
+  # failed wait. test/ci-annex-gate-and-deploy-order.unit.test.ts pins the order.
+  wait-for-dev-deploy:
+    runs-on: ubuntu-latest
+    # The script gives up after 20 minutes of waiting; this is the hard stop above it.
+    timeout-minutes: 25
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true')
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Wait for this commit's dev deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: scripts/ci/wait-for-dev-deploy.sh
+
   # Tier 2 (SOFT on dev, REQUIRED on main): integration tests that hit the LIVE
   # dev backend (real AWS STS / D1 / network). These flake transiently (a
   # different ~2 of ~1600 each run), so --retry=2 rides over infra hiccups while
@@ -1587,12 +1703,14 @@ jobs:
     runs-on: ubuntu-latest
     # A shard is expected to take 4 to 6 minutes (about 21 minutes serial, split six ways).
     timeout-minutes: 20
-    needs: changes
+    # After the dev deploy on a push to dev (see wait-for-dev-deploy); `!cancelled()` runs the
+    # shards when the wait was skipped (pull requests, epic branches) or failed.
+    needs: [changes, wait-for-dev-deploy]
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -1623,6 +1741,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1735,7 +1860,7 @@ jobs:
   integration-dev:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, integration-dev-shard]
+    needs: [changes, wait-for-dev-deploy, integration-dev-shard]
     if: always() && (needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true')
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
@@ -1770,8 +1895,9 @@ jobs:
     runs-on: ubuntu-latest
     # p95 0.9 min (42 green runs to 2026-10-13); 10 is the floor.
     timeout-minutes: 10
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    # After the dev deploy on a push to dev, as integration-dev-shard (see wait-for-dev-deploy).
+    needs: [changes, wait-for-dev-deploy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -1793,6 +1919,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1852,6 +1985,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1956,6 +2096,12 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
@@ -2008,8 +2154,10 @@ jobs:
     runs-on: ubuntu-latest
     # p95 0.3 min (42 green runs to 2026-10-13); 10 is the floor.
     timeout-minutes: 10
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    # It calls the dev Worker, so it starts after the dev deploy on a push to dev, as api-test
+    # (see wait-for-dev-deploy).
+    needs: [changes, wait-for-dev-deploy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step
@@ -2031,6 +2179,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'

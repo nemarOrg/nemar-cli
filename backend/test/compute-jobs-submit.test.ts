@@ -25,6 +25,7 @@ import { createJob } from "../src/services/compute-jobs";
 import { submitComputeJob } from "../src/services/compute-lifecycle";
 import { COMPUTE_ACCESS_READ_SQL } from "../src/services/compute-submit";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { fundAccount, setPolicy, trace } from "./helpers/compute-seed";
 import {
@@ -53,7 +54,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetWorld(w);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await w?.fx.dispose();

@@ -41,6 +41,7 @@ import { logKey } from "../backend/src/services/compute-records";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { makeComputeApp } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   MINUTE,
   playLauncher,
@@ -120,6 +121,7 @@ beforeAll(async () => {
   API = `http://127.0.0.1:${server.port}`;
 }, 120_000);
 
+// `resetWorld` replaces a Miniflare that an abandoned test took down, which needs its own budget.
 beforeEach(async () => {
   await resetWorld(w);
   workerEnv = w.env({ API_BASE_URL: API });
@@ -130,7 +132,7 @@ beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-work-"));
   w.fx.harness.standin.log.length = 0;
   testScope = new AbortController();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(async () => {
   testScope.abort(new Error("the test ended"));

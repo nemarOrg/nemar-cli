@@ -79,6 +79,7 @@ import {
   treeEligibility,
 } from "../../../shared/upstream-ack.js";
 import { AUDIT_DETAILS_MAX_BYTES, auditLogParams } from "../db/audit-log";
+import { readResponseJson } from "../lib/response-json";
 import { readDatasetLineage } from "../routes/admin/license-lineage";
 import { type Bindings, ROLE_HIERARCHY, hasRole, parseRole } from "../types/bindings";
 import { ACTIVE_ACCOUNT_STATUSES, isActiveAccountStatus } from "./account-tier";
@@ -506,10 +507,10 @@ export async function readTreePaths(
       await res.body?.cancel();
       return { kind: "failed" };
     }
-    const body = await res.json<{
+    const body = await readResponseJson<{
       tree?: Array<{ path?: unknown; type?: unknown }>;
       truncated?: unknown;
-    }>();
+    }>(res);
     if (!Array.isArray(body.tree)) return { kind: "failed" };
     if (body.truncated !== false) return { kind: "truncated" };
     return {
