@@ -24,7 +24,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757) | running | 2026-12-03 |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | feature/issue-2754-epic-zarr-truth (epic #2754) | running | 2026-12-04 |
 | MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror | running, epic-to-dev expected 2026-12-04 after G1a | 2026-12-04 |
-| OpenNeuro 24 h #2713 | on-streamline session (asked for release grouping) | (own epic) | feature/issue-2713-epic-openneuro-24h | running | |
+| OpenNeuro 24 h #2713 | on-streamline session | 0.10.72 (Release A, epic-to-dev about 2026-12-05), 0.10.74 (Release B, F1, about 2026-12-07) | feature/issue-2713-epic-openneuro-24h | running | |
 | Compute program | compute driver | (own) | various | running | |
 | Cost loop #2633, publication queue | paused, owned | | | paused | |
 
@@ -49,7 +49,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 
 ## Counters
 
-- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); 0155 mesh-mirror-manager (MeSH mirror); next free is 0156; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
+- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); 0155 mesh-mirror-manager (MeSH mirror); 0156 to 0159 on-streamline (P1 release on verdict, P2 held causes, P3 pace and quarantine, F1 FIF scrub); next free is 0160; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
 - D1 migrations: dev's highest is 0176; the OpenNeuro epic holds 0177 to 0179; MeSH holds 0180; number at the gate, above the highest on dev and on any open epic branch.
 
 ## Owner queue
@@ -58,6 +58,8 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | --- | --- | --- | --- |
 | Repin production `COMPUTE_RUNTIME_IMAGE` to nemar-process v0.1.6 right after the 0.10.69 deploy, before 03:00 UTC | release #2748 | owner step | at deploy |
 | G2 A0 reads R3 (Workers Logs, dashboard; before 2026-12-04 12:00 UTC) and R1, R2, R4 (Analytics Engine and D1 analytics, need an Analytics-read token); commands in G2's reads/A0-production-reads.md | g2 | owner read | 2026-12-04 12:00 UTC (R3) |
+| OpenNeuro Release A: merge the nemarDatasets/.github PR with P3's per-dataset concurrency group BEFORE the Worker deploys; then watch the first 24 h (dispatch counts, held causes, time to publish). Auto-publish of held mirrors mints DOIs (owner decision) | on-streamline | owner merge + watch | at Release A deploy |
+| OpenNeuro Release B: nm099999 FIF-scrub canary, then corrections of on004078, on007523, on007353 in every version, then the combined OpenNeuro message | on-streamline | owner steps | after Release B |
 | nemar-infisical PR #5 merge and H1 checklist | infisical | owner merge | open |
 
 ## Closed-on-dev ledger
@@ -89,3 +91,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - G3: `s3Cfg` in backend/src/services/dataset-reindex.ts duplicates `s3OptionsFromEnv` but drops `S3_ENDPOINT_URL` (hand-kept copy, P8).
 - 2026-12-04 01:50 UTC: 0.10.69 merged to main (b6412aa2); owner repins COMPUTE_RUNTIME_IMAGE after deploy.
 - 2026-12-04: MeSH epic placed in 0.10.71; D1 export must skip the mirror's derived and FTS5 tables (told G2).
+- 2026-12-04: OpenNeuro epic placed: Release A 0.10.72, Release B 0.10.74; ADRs 0156-0159; #2724 seam patch accepted by on-streamline.
