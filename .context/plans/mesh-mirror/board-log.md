@@ -41,6 +41,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:01-08:00 | Mesh alert evaluated before and after the cron's step loop; empty alerts only with no load updated in 48 h and a check attempted | mesh-mirror-manager | a run killed mid-loop would otherwise never alert; the first production load spans two runs and must not mail empty |
 | 2026-12-03T19:06-08:00 | Merge gate also requires gh run list --commit <head> --workflow Tests to show a completed success run | owner | program lead refinement: gh pr checks can exit 0 while Tests is still queued |
 | 2026-12-03T19:15-08:00 | A loading release counts as in progress for the empty alert only while lastError is null, updatedAt within 48 h and startedAt within 72 h | mesh-mirror-manager | round 2 showed each failed step refreshes updated_at, so a stuck load hid the empty alert for 35 days |
+| 2026-12-03T20:33-08:00 | Wrangler comment block granted for the seam fix; #2807 waits for the owner's trigram probe or acceptance; re-enrichment out of scope (#2812) | owner | program lead via coordinator |
 
 ## Log
 
@@ -76,3 +77,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:45-08:00 | P6 CI 707da164: only failure is the German locale install on shard 1 (infra); one rerun of failed jobs |
 | 2026-12-03T19:52-08:00 | P6 merged as f9343ea7; F1 unblocked |
 | 2026-12-03T20:07-08:00 | F1 merged as a0e3a9c8 (Tests completed/success on e2908ce7); every phase merged; finalizing: dev merge, epic PR, seam review |
+| 2026-12-03T20:11-08:00 | opened epic-to-dev PR #2807 at c2b78f23; migration 0180 and ADR 0155 unclaimed elsewhere at open time |
+| 2026-12-03T20:20-08:00 | seam review: ready-with-fixes; PR body extended (trigram merge gate box, nemar-db-backup#6, docs#162, manual issue closes); docs issue nemarOrg/docs#162 opened; F2 fix PR dispatched; wrangler comment grant asked of the lead |
+| 2026-12-03T20:24-08:00 | epic PR c2b78f23: push-run Tests success; PR-run Tests failed only on the German locale install (infra); the F2 merge will produce a new head and run |
+| 2026-12-03T20:33-08:00 | owner-items Q3 expanded (exact commands, expected JSON, refusal forms); #2812 filed; merging dev with G1a into the epic |
