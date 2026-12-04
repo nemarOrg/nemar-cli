@@ -125,3 +125,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:45-08:00 | Epic push Tests passed at 098899ac (47297800435) and current 41b9da55 (47298768772). |
 | 2026-12-04T00:45-08:00 | Dispatched B6 from 41b9da55363c3f22f5eb494e666fb82566978b79 after B3 stopped. |
 | 2026-12-04T00:49-08:00 | B2b reached its predeclared stop after ten loaded runs with no natural reproduction. Verified its controlled D1 and R2 observations and clean head; sustained load peaks 17.03–47.62. |
+| 2026-12-04T00:52-08:00 | GitHub connector refused the lead-requested #2434 issue comment: 403 Resource not accessible by integration. Escalated issue-only record to the lead; phase continues. |
+| 2026-12-04T00:56-08:00 | Lead posted the #2434 diagnostic record after the connector refused the issue comment. |
+| 2026-12-04T00:56-08:00 | B5c report verified. Manager reran four targeted files (248 pass, 0 fail), bash -n, shellcheck, actionlint, and checked the two append-only timing rows. Lead r1 requested. |
