@@ -163,3 +163,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:40-08:00 | Squash merged B5 #2842 into #2804 epic as 32045f88 after two Claude review rounds and completed/success Tests 47306928326 on head 35009f7e. Observed MERGED state. |
 | 2026-12-04T01:41-08:00 | B4 dispatched on verified 32045f88 with the real B5 endpoint and the lead-approved ledger skip. Sol xhigh and B4 cwd verified from the rollout. |
 | 2026-12-04T01:43-08:00 | B5 clean merged worktree removed without force. B4 worker verified Sol xhigh and cwd, but child preflight and Git never started: sandbox-exec sandbox_apply Operation not permitted. Worktree remains clean at 32045f88. |
+| 2026-12-04T01:44-08:00 | Continued the independent B9 on base 32045f88 while B4 awaits approved sandbox remediation. Verified Sol medium and the B9 cwd in its own rollout. |

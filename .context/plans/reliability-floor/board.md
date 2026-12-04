@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 8 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 9 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -81,7 +81,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B5 |  |  |  | 1d | after B5 merges (card B9: depends on B5; board said B4) |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | codex | active | B5 |  |  | 2026-12-04T01:44-08:00 | 0.5d | Independent Codex watcher card on B5 squash 32045f88. Lead preflight scope requested for count and timing gates. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
@@ -141,3 +141,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24048-17eb-7c03-affd-55cc7b9e5ea9 | implementer | codex | gpt-6.2-sol xhigh | B2 CI repair | 2026-12-04T00:59-08:00 | done |
 | 01a2405b-7a31-7180-9a8a-479fc009002f | implementer | codex | gpt-6.2-sol xhigh | B5 r1 fixes | 2026-12-04T01:21-08:00 | done |
 | 01a2406d-aaba-7c70-a063-60d31f7175e9 | implementer | codex | gpt-6.2-sol xhigh | B4 | 2026-12-04T01:41-08:00 | done |
+| 01a24070-d445-7f00-8c51-0b51b972a86d | implementer | codex | gpt-6.2-sol medium | B9 | 2026-12-04T01:44-08:00 | active |
