@@ -34,13 +34,10 @@ const DENY_SCRIPT = "scripts/ci/deny-production-hosts.sh";
 const API_URL_OVERRIDE = ["TEST", "API", "URL"].join("_");
 
 /**
- * Workflow files whose deny step lands later in this epic. Each entry must still hold a
- * violation (checked below), so an entry cannot outlive its reason.
- *
- * nightly-tests.yml: its job is being split into shards by #2816; the deny step is added to
- * the sharded jobs once that is on the epic branch.
+ * Workflow files whose deny step lands later. Each entry must still hold a violation (checked
+ * below), so an entry cannot outlive its reason. Empty: every workflow is checked.
  */
-const PENDING: ReadonlySet<string> = new Set(["nightly-tests.yml"]);
+const PENDING: ReadonlySet<string> = new Set<string>();
 
 /** The hosts the deny script lists, in its order. */
 function scriptHosts(): string[] {
@@ -344,6 +341,7 @@ describe("every workflow of this repository keeps the rule", () => {
       "test.yml#e2e-upload",
       "test.yml#zenodo-sandbox-test",
       "passwordless-auth.yml#passwordless-auth-test",
+      "nightly-tests.yml#nightly-shard",
     ]) {
       expect(holders).toContain(job);
     }
