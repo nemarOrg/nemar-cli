@@ -19,7 +19,7 @@ earlier releases are described only by their generated notes.
 One migration, `0180_mesh_mirror.sql` (the MeSH mirror's tables and an FTS5 trigram index), and one new production cron trigger, `"20 5 * * *"` (MeSH sync); no new binding and no new secret.
 The D1 backup already keeps the mirror's tables as schema only and skips its rows and FTS5 shadow tables (nemarOrg/nemar-db-backup#6, merged 2026-12-04), so 0180 can reach production.
 The owner has steps on the processing host on both sides of the release, because the host now runs only owner-signed deploy tags (ADR 0154):
-(a) before the release reaches `main`, create the ed25519-sk deploy signing key, check git 2.34 or later and OpenSSH 8.2 or later on the host, place `~/.config/nemar/zarr-deploy-allowed-signers`, and remove `ZARR_DRIVER_REF=main` from the production cron line;
+(a) before the release reaches `main`, create the deploy signing key (an `ed25519` key whose passphrase stays in the owner's macOS Keychain), check git 2.34 or later and OpenSSH 8.2 or later on the host, place `~/.config/nemar/zarr-deploy-allowed-signers`, and remove `ZARR_DRIVER_REF=main` from the production cron line (done 2026-12-04: the host's two Zarr cron lines no longer set `ZARR_DRIVER_REF`, and the host has git 2.43.0 and OpenSSH 9.6);
 (b) right after auto-tag creates `v0.10.70`, sign and push `deploy/v0.10.70` (commands in `.rules/release-and-repull.md`) and confirm it with `hallu-zarr.sh --verify-deploy`.
 Until both are done, every host run exits 77 without touching the queue.
 After the deploy:
