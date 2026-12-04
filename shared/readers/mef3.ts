@@ -46,13 +46,17 @@
  *
  * An encrypted section 2 or 3 (encryption level above 0; the screen has no password) is never
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
- * A file shorter than the metadata layout is `partial` (`corrupt`), with the findings of the parts
- * it holds; another MEF version or byte order is `partial` (`unsupported-version`); a `.tmet`
- * whose type string is not `tmet` is another format (`not-applicable`).
+ * Every other read that leaves a field that can name a person unread (a subject name or ID, the
+ * session name or description, the recording location or the channel description) is `partial`
+ * (`person-field-unread`), never a reason an acknowledgment credits (ADR 0153, lead ruling
+ * 2026-12-03): a file shorter than the metadata layout, with the findings of the parts it holds;
+ * another MEF version or byte order, read not at all; and a read refused past the byte limit. A
+ * file too short to hold its type string and version is `partial` (`corrupt`); a `.tmet` whose
+ * type string is not `tmet` is another format (`not-applicable`).
  */
 
 // Types only: the registry imports the readers, so a runtime import back would be a cycle.
-import type { FormatReader, ReaderLimits, ReaderResult } from "../identifier-readers";
+import type { FormatReader, RangeSource, ReaderLimits, ReaderResult } from "../identifier-readers";
 import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { bidsSubjectLabel, readSubjectId } from "./snirf";
@@ -152,8 +156,11 @@ export interface Mef3Metadata {
   /** Null when encrypted or past the end of the file. */
   section2: Mef3Section2 | null;
   section3: Mef3Section3 | null;
-  /** Why a part was not read. */
-  unread?: "encrypted" | "corrupt";
+  /**
+   * Why a part was not read: encrypted, or past the end of the file (a field that can name a
+   * person unread, see the module's doc).
+   */
+  unread?: "encrypted" | "person-field-unread";
 }
 
 export type Mef3Reading =
@@ -208,7 +215,8 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
   const encrypted2 = (section2Encryption ?? 0) > 0;
   const encrypted3 = (section3Encryption ?? 0) > 0;
   if (encrypted2 || encrypted3) unread = "encrypted";
-  if (!has(AT.section2) || !has(AT.section3)) unread ??= "corrupt";
+  // A file cut short: the header, section 2 or section 3 is gone, and each holds a person field.
+  if (!has(AT.section2) || !has(AT.section3)) unread ??= "person-field-unread";
 
   const section2: Mef3Section2 | null =
     encrypted2 || !has(AT.section2)
@@ -248,7 +256,7 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
     section2,
     section3,
   };
-  if (!header) unread = "corrupt";
+  if (!header) unread ??= "person-field-unread";
   if (unread !== undefined) metadata.unread = unread;
   return { kind: "metadata", metadata };
 }
@@ -410,6 +418,16 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
   return out;
 }
 
+/** A read that left every field that can name a person unread, with no finding. */
+const personFieldUnread = (): ReaderResult => ({
+  findings: [],
+  coverage: "partial",
+  incomplete: "person-field-unread",
+});
+
+/** The registry's `LimitExceeded`, by name: this module imports the registry only as types. */
+const isLimitError = (e: unknown) => e instanceof Error && e.name === "LimitExceeded";
+
 export const MEF3_READER: FormatReader = {
   id: "mef3",
   extensions: [TMET],
@@ -420,11 +438,20 @@ export const MEF3_READER: FormatReader = {
     // never opened. Neither is required: a segment without them holds nothing more to screen.
     return pairByName(stem(path, TMET), [], [".tdat", ".tidx"], siblings);
   },
-  async scan(src, path): Promise<ReaderResult> {
-    // One read of the whole layout; a source past its limits throws, which counts the file
-    // `partial` (`limit`) before anything was found.
-    const reading = readMef3Metadata(await src.read(0, MEF3_METADATA_BYTES));
+  async scan(src: RangeSource & { readonly limited?: boolean }, path): Promise<ReaderResult> {
+    // One read of the whole layout. A source past its limits refuses it, and nothing is read:
+    // the subject's fields among it, so the file is a person field unread, never `limit`.
+    let bytes: Uint8Array;
+    try {
+      bytes = await src.read(0, MEF3_METADATA_BYTES);
+    } catch (e) {
+      if (isLimitError(e) && src.limited === true) return personFieldUnread();
+      throw e;
+    }
+    const reading = readMef3Metadata(bytes);
     if (reading.kind === "not-mef3") return { findings: [], coverage: "not-applicable" };
+    // Another version or byte order: none of its fields were read, the subject's included.
+    if (reading.kind === "unsupported-version") return personFieldUnread();
     if (reading.kind !== "metadata") {
       return { findings: [], coverage: "partial", incomplete: reading.kind };
     }
