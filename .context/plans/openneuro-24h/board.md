@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 38 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 41 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -65,14 +65,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | R1 | FIF reader (#2721) |  | hard |  | - | done | none | 2725 | r1 code+tests 10 fixed (1 Critical) + owner birthday rule; r2 delta 3 fixed (lead verified e9e18c6d, 575 tests) | 2026-12-03 09:14 | 2d | merged de777740 |
 | R2 | NIfTI reader (#2721) |  | implement |  | - | done | none | 2727 | r1 code+tests+errors 8 fixed; r2 delta 3 fixed (lead verified fb84696e, 572 tests) | 2026-12-03 10:01 | 1d | merged |
 | R3 | MEF3 reader (#2721) |  | hard |  | - | done | none | 2728 | r1 code+tests+errors 7 fixed; r2 delta 3 fixed (lead verifying 7070e3fb) | 2026-12-03 10:40 | 2d | merged |
-| P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | claude-opus | review | P1 | 2759 | r1 code+auth, errors+seams 16 fixed (1 Critical); r2 delta 5 fixed (lead verified 64787939, 186 tests, credit tables) | 2026-12-03 15:30 | 2d | docs#160 (person-field-unread anchor) review and merge; then rerun CI and merge |
+| P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | - | done | P1 | 2759 | r1 code+auth, errors+seams 16 fixed (1 Critical); r2 delta 5 fixed (lead verified 64787939, 186 tests, credit tables) | 2026-12-03 15:30 | 2d | merged 5c8266ef |
 | P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | claude-opus | review | P1,P2 | 2758 | r1 code+concurrency, errors+seams 20+ fixed; r2 delta 4 fixed (lead verified 5b42411f, 163 tests) | 2026-12-03 15:30 | 2d | ready at e1f8c415; merges after P2 (ADR gap), then CI green |
 | P5a | observability section (#2718) |  | implement |  | - | done | P4 | 128 | r1 code+tests+errors 7 fixed (lead verified c71f784) | 2026-12-03 15:40 | 1d | merged 4b6da826 (observability) |
-| P5b | website card and admin list (#2718) |  | implement |  |  | todo | P4,P2 |  |  |  | 1d | after P4 |
+| P5b | website card and admin list (#2718) |  | implement |  | claude-worker | active | P4,P2 |  |  | 2026-12-03 20:32 | 1d | await report |
 | REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  |  |  | 2d | owner at C2 |
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
-| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-worker | active | R1 |  |  | 2026-12-03 18:10 | 3d | await report |
-| T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | claude-opus | review | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | integration-dev green; unit-pure flake #2797 rerun; merge when green |
+| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 |  | 2026-12-03 18:10 | 3d | r1 panel; held for dev (Release B), ADR 0159 |
+| T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | - | done | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merged de64cfc3 |
 
 ## Questions
 
@@ -116,7 +116,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2728-a | r1 code+tests+errors | claude-opus | Opus medium | R3 | 2026-12-03 11:30 | done |
 | rev-2726-a | r1 code+tests | claude-opus | Opus medium | S1 | 2026-12-03 11:30 | done |
 | ops-exposure | verify FIF names, scrub plan, OpenNeuro draft | claude-opus | Opus medium | ops | 2026-12-03 11:30 | running |
-| impl-P2 | implementer | claude-worker | Opus high | P2 | 2026-12-03 15:30 | idle |
+| impl-P2 | implementer | claude-worker | Opus high | P2 | 2026-12-03 15:30 | closed |
 | impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03 15:30 | idle |
 | rev-2727-r2 | r2 delta | claude-opus | Opus medium | R2 | 2026-12-03 15:30 | done |
 | rev-2725-r2 | r2 delta | claude-opus | Opus medium | R1 | 2026-12-03 16:00 | done |
@@ -128,9 +128,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2758-b | r1 review | claude-opus | Opus medium | P3 | 2026-12-03 16:55 | done |
 | rev-2759-a | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | done |
 | rev-2759-b | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | done |
-| impl-T1 | implementer | claude-worker | Opus medium | T1 | 2026-12-03 18:00 | idle |
+| impl-T1 | implementer | claude-worker | Opus medium | T1 | 2026-12-03 18:00 | closed |
 | rev-2783 | r1 code+tests | claude-opus | Opus medium | T1 | 2026-12-03 18:30 | done |
 | impl-F1 | implementer | claude-worker | Opus high | F1 | 2026-12-03 18:10 | running |
 | rev-2758-r2 | r2 delta | claude-opus | Opus medium | P3 | 2026-12-03 18:40 | done |
 | rev-2759-r2 | r2 delta | claude-opus | Opus medium | P2 | 2026-12-03 18:55 | done |
 | rev-docs160 | docs review | claude-opus | Opus medium | P2 | 2026-12-03 19:10 | done |
+| impl-P5b | implementer | claude-worker | Opus medium | P5b | 2026-12-03 20:32 | running |
+| rev-2799-a | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | running |
+| rev-2799-b | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | running |

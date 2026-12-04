@@ -46,6 +46,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:15-08:00 | A reader joins ACK_DATE_READERS only if no credited incomplete reason can hide a person field: FIF gets person-field-unread; MEF3 encrypted and NIfTI DICOM patient elements never credited | lead |  |
 | 2026-12-03T18:24-08:00 | P3: --force past headroom accepted (operator act, help text says so); CLI lease-write tests must use an HTTP stand-in, not an injected function; docs for the new endpoint and --force at release | lead |  |
 | 2026-12-03T18:41-08:00 | P2 scope additions accepted: shared/readers/nifti.ts reports a cut header or deflated DICOM as person-field-unread; local dataset screen gains bids_photo_files | lead |  |
+| 2026-12-03T20:31-08:00 | Owner: a private window only for each dataset's correction run is accepted; FIF dates under ADR 0091 filed as #2811 | owner |  |
+| 2026-12-03T20:31-08:00 | F1 is held out of the epic and retargets to dev after the epic merges (Release B, ADR 0159) | lead |  |
 
 ## Log
 
@@ -111,3 +113,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:04-08:00 | P2 CI: only docs-anchors (incomplete-person-field-unread); docs#160 opened from a 3-way merge against the epic's page |
 | 2026-12-03T19:15-08:00 | docs#160 review clean; merge when checks green (owner authority); T1 finalize test green on runner, compute-derivatives flake filed #2797 and rerun; docs ahead of production until Release A (noted for release) |
 | 2026-12-03T19:20-08:00 | docs#160 merged (8d83c598, Pages retry built); anchor live; P2 CI rerun |
+| 2026-12-03T20:31-08:00 | P2 and T1 merged; #2724 closed; P3 merging the epic in; F1 reviews next; P5b ready |
+| 2026-12-03T20:32-08:00 | P5b dispatched; F1 r1 panel started; F1 renaming its ADR to 0159 and held for dev |
