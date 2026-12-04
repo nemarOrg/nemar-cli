@@ -21053,9 +21053,10 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
             ["git", *args], cwd=self.repo, check=True, capture_output=True, text=True
         ).stdout.strip()
 
-    def commit(self, *paths: str) -> str:
+    def commit(self, *paths: str, changed: tuple[str, ...] = ()) -> str:
         """Make the tree hold exactly `paths` (plus dataset_description.json),
-        commit it, and return the commit."""
+        commit it, and return the commit. A path in `changed` gets different
+        bytes, so an incremental diff sees it modified."""
         for name in self.git("ls-files").splitlines():
             if name != "dataset_description.json":
                 os.remove(os.path.join(self.repo, name))
@@ -21070,7 +21071,8 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
                     fh.write(b"Brain Vision Data Exchange Header File Version 1.0\n"
                              b"[Common Infos]\nDataFile=absent.eeg\n")
                 else:
-                    fh.write(b"0" * 256)  # never read: the stand-in reads nothing
+                    # Never read: the stand-in reads nothing.
+                    fh.write((b"1" if path in changed else b"0") * 256)
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", f"tree of {len(paths)}")
         return self.git("rev-parse", "HEAD")
@@ -21090,7 +21092,7 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
             "format": "nemar-zarr-index", "format_version": 3, "dataset_id": self.DATASET,
             "source_commit": source_commit,
             "store_count": len(paths),
-            "stores": [{"path": p, "zarr": store_rel_for(p)} for p in paths],
+            "stores": [self.store_entry(p) for p in paths],
             "failure_count": len(failures),
             "failures": [
                 generate_zarr._failure_entry(p, "companion_missing", "named file absent")
@@ -21102,6 +21104,24 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         with open(os.path.join(self.zarr, "index.json"), "wb") as fh:
             fh.write(data)
         return data
+
+    @staticmethod
+    def store_entry(path: str) -> dict:
+        """A served store entry in the full v3 shape, so an index that carries it
+        forward validates."""
+        return {
+            "zarr": store_rel_for(path), "path": path,
+            "updated_utc": "2026-09-02T00:00:00Z", "source_tree": "raw", "derived": False,
+            "modalities": ["eeg"],
+            "groups": [{"name": "eeg_200hz", "modality": "EEG", "rate": 200.0,
+                        "n_channels": 4, "n_samples": 12000, "duration_s": 60.0,
+                        "n_view_levels": 3, "view_chunk_columns": 1024,
+                        "source_rate_hz": 200.0, "chunk_samples": 800,
+                        "shard_samples": 12000}],
+            "n_events": 0, "trial_types": {},
+            "units_report": {"converted": 1, "relabelled": 0,
+                             "kept_importer_unit": 0, "units_column_present": True},
+        }
 
     def index_bytes(self) -> bytes | None:
         path = os.path.join(self.zarr, "index.json")
@@ -21129,7 +21149,8 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
     def removals(self) -> list[str]:
         return self.stand_in.calls("s3 rm")
 
-    def run_main(self, *extra: str, clean: bool = True) -> tuple[int, str, dict]:
+    def run_main(self, *extra: str, clean: bool = True,
+                 env_extra: dict[str, str] | None = None) -> tuple[int, str, dict]:
         """`main` in a subprocess, `import biosigio` resolving to the stand-in."""
         if os.path.exists(self.stand_in.log):
             os.unlink(self.stand_in.log)
@@ -21144,6 +21165,7 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
             "PYTHONPATH": self.biosigio,
             "ZARR_TEST_BUCKET_ROOT": self.stand_in.root,
             "ZARR_TEST_BUCKET_LOG": self.stand_in.log,
+            **(env_extra or {}),
         }
         proc = subprocess.run(
             [sys.executable, generate_zarr.__file__,
@@ -21357,6 +21379,56 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         index = self.published_index()
         self.assertEqual((index["store_count"], index["failure_count"]), (0, 1))
         self.assertNotIn("empty_reason", index)
+
+    # --- every served recording deferred --------------------------------------
+    #
+    # A deferral removes nothing, but at a HEAD the live index was not built from
+    # it unlists the store: `merge_index` lists the recording pending
+    # `not_attempted`. Every served recording deferred is the same loss of the
+    # serving copy as removing every store. Revert check for both refusals: at
+    # 398d8ba4 (this PR's first head) each publishes a zero-store index as
+    # `ready`, exit 0.
+
+    # No volume can keep this much free, so the gate defers every recording; and
+    # it defers at once, without re-sampling the volume.
+    NO_SCRATCH: ClassVar[dict[str, str]] = {
+        "ZARR_SCRATCH_HEADROOM_BYTES": str(10**18), "ZARR_SCRATCH_DEFER_RESAMPLES": "0",
+    }
+
+    def test_every_served_recording_deferred_at_a_new_head_refuses(self):
+        self.commit(self.A, self.B)
+        before = self.serve(self.A, self.B)  # built from another commit
+        objects = self.store_objects()
+        rc, log, body = self.run_main(env_extra=self.NO_SCRATCH)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        self.assertIn("deferred", log)
+        self.assertEqual(body["not_attempted_count"], 2, "both were deferred")
+
+    def test_every_served_recording_modified_and_deferred_refuses_incrementally(self):
+        first = self.commit(self.A)
+        self.commit(self.A, changed=(self.A,))
+        before = self.serve(self.A, source_commit=first)
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False, env_extra=self.NO_SCRATCH)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+
+    def test_a_partial_deferral_still_publishes_what_it_serves(self):
+        # B is unchanged and stays served, so the guard has nothing to protect and
+        # the outcome is what it was before it existed.
+        first = self.commit(self.A, self.B)
+        self.commit(self.A, self.B, changed=(self.A,))
+        self.serve(self.A, self.B, source_commit=first)
+        rc, log, body = self.run_main(clean=False, env_extra=self.NO_SCRATCH)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        index = self.published_index()
+        self.assertEqual([e["path"] for e in index["stores"]], [self.B])
+        self.assertEqual(
+            [(e["path"], e["reason"]) for e in index["pending"]], [(self.A, "not_attempted")]
+        )
+        self.assertEqual(len(self.store_objects()), 4, "a deferral removes no object")
 
     # --- the publish retry --------------------------------------------------
 
