@@ -161,3 +161,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:31-08:00 | Preflighted B4 and B9 against the checked-in registry test. B4 necessarily changes fixed Worker counts and needs one named daily-cadence exception; B9 adds one counted cron entry. Asked lead to clear those scope edits and measured pure-test timing rows. |
 | 2026-12-04T01:34-08:00 | Observed B5 Claude delta review on 35009f7e at PR comment 7407463734, all three fixed and no new findings. Same-second first result stands by the approved ledger precision. |
 | 2026-12-04T01:40-08:00 | Squash merged B5 #2842 into #2804 epic as 32045f88 after two Claude review rounds and completed/success Tests 47306928326 on head 35009f7e. Observed MERGED state. |
+| 2026-12-04T01:41-08:00 | B4 dispatched on verified 32045f88 with the real B5 endpoint and the lead-approved ledger skip. Sol xhigh and B4 cwd verified from the rollout. |
