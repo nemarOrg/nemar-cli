@@ -194,10 +194,29 @@ export interface MeshFreshness {
   reasons: ("behind_year" | "newer_release_unloaded")[];
 }
 
-/** An ETag's weak prefix says how the server compares it, not which file it names. */
-function sameEtag(a: string | null, b: string | null): boolean {
-  const strip = (e: string | null) => (e === null ? null : e.replace(/^W\//, ""));
-  return strip(a) === strip(b);
+/**
+ * Whether two fingerprints name the same file: the same year, and the same Last-Modified and ETag
+ * wherever both sides carry one. A validator missing on either side (NLM may stop sending one)
+ * matches, so its absence alone never reads as a new file. An ETag's weak prefix says how the
+ * server compares it, not which file it names, so it is ignored.
+ */
+export function sameMeshFile(a: MeshFileFingerprint, b: MeshFileFingerprint): boolean {
+  if (a.year !== b.year) return false;
+  if (a.lastModified !== null && b.lastModified !== null && a.lastModified !== b.lastModified) {
+    return false;
+  }
+  const strip = (etag: string) => etag.replace(/^W\//, "");
+  if (a.etag !== null && b.etag !== null && strip(a.etag) !== strip(b.etag)) return false;
+  return true;
+}
+
+/** The fingerprint of the file a release was loaded from. */
+export function meshReleaseFingerprint(release: MeshRelease): MeshFileFingerprint {
+  return {
+    year: release.meshYear,
+    lastModified: release.sourceLastModified,
+    etag: release.sourceEtag,
+  };
 }
 
 /**
@@ -211,12 +230,7 @@ export function meshMirrorFreshness(state: MeshMirrorState, now: Date): MeshFres
   const reasons: MeshFreshness["reasons"] = [];
   if (active.meshYear < now.getUTCFullYear()) reasons.push("behind_year");
   const seen = state.sync.newestSeen;
-  if (
-    seen &&
-    (seen.year !== active.meshYear ||
-      seen.lastModified !== active.sourceLastModified ||
-      !sameEtag(seen.etag, active.sourceEtag))
-  ) {
+  if (seen && !sameMeshFile(seen, meshReleaseFingerprint(active))) {
     reasons.push("newer_release_unloaded");
   }
   return { status: reasons.length > 0 ? "stale" : "current", reasons };

@@ -565,4 +565,25 @@ describe("meshMirrorFreshness", () => {
       reasons: ["newer_release_unloaded"],
     });
   });
+
+  test("a validator missing on one side, or a weak ETag, still names the served file", async () => {
+    const db = await freshD1();
+    await activeGeneration(db);
+    const seen = async (lastModified: string | null, etag: string | null, year = 2026) => {
+      await writeMeshSyncState(
+        db,
+        { newestSeen: { year, lastModified, etag, at: NOW.toISOString() } },
+        NOW,
+      );
+      return meshMirrorFreshness(await readMeshMirrorState(db), NOW);
+    };
+    const current = { status: "current", reasons: [] };
+    const stale = { status: "stale", reasons: ["newer_release_unloaded"] };
+    expect(await seen(SOURCE_2026.lastModified, null)).toEqual(current);
+    expect(await seen(null, SOURCE_2026.etag)).toEqual(current);
+    expect(await seen(SOURCE_2026.lastModified, `W/${SOURCE_2026.etag}`)).toEqual(current);
+    expect(await seen("Thu, 01 Jan 2027 00:00:00 GMT", null)).toEqual(stale);
+    expect(await seen("Thu, 01 Jan 2027 00:00:00 GMT", SOURCE_2026.etag)).toEqual(stale);
+    expect(await seen(null, null, 2027)).toEqual(stale);
+  });
 });
