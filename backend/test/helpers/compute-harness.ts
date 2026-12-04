@@ -24,6 +24,7 @@ import type { Bindings } from "../../src/types/bindings";
 import { type ComputeS3Standin, startComputeS3Standin } from "./compute-s3-standin";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
+import { MiniflareKeeper, selectOne } from "./miniflare-lifecycle";
 import { retryInfrastructure } from "./neurobagel-harness";
 
 export const HARNESS_BUCKETS = {
@@ -37,13 +38,27 @@ export interface ComputeHarness {
   results: R2Bucket;
   standin: ComputeS3Standin;
   db: Database;
-  /** Only with `withD1`: a Miniflare D1 with every migration applied (it is never reset). */
+  /**
+   * Only with `withD1`: a Miniflare D1 with every migration applied. It is never reset, except that a
+   * new instance (see `reset`) starts from the migrations and the caller's `setup` again.
+   */
   d1?: D1Database;
   /** Bindings: production-shaped (`ENVIRONMENT` is `production`) unless overridden. */
   env(over?: Partial<Bindings>): Bindings;
   /** Every key of a bucket. */
   keys(bucket: R2Bucket): Promise<string[]>;
-  /** Empty both buckets, start a new database, and clear the stand-in's log and failures. */
+  /**
+   * Replace the Miniflare instance if it does not answer (a test abandoned at its timeout takes workerd
+   * with it, see `miniflare-lifecycle.ts`), then empty both buckets, start a new database, and clear the
+   * stand-in's log and failures. `mf`, `records`, `results` and `d1` are the new instance's afterwards:
+   * read them after a reset, never keep them from before one.
+   *
+   * How much of that a caller gets depends on its `beforeEach` timeout. One that gives the hook
+   * `MINIFLARE_RECOVERY_BUDGET_MS` gets a full replacement: so far `compute-derivatives.test.ts`,
+   * `zarr-source-check.test.ts` and `test/compute-user-e2e-cli.test.ts`. One on bun's 5 s default gets a
+   * best-effort replacement: the probe, dispose and start may outlast the hook, and then that test fails
+   * at the hook's timeout too.
+   */
   reset(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -71,37 +86,69 @@ async function listKeys(bucket: R2Bucket): Promise<string[]> {
   return out.sort();
 }
 
-export async function startComputeHarness(
-  opts: { withD1?: boolean } = {},
-): Promise<ComputeHarness> {
-  const infra = await retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_RECORDS", "COMPUTE_RESULTS"],
-      ...(opts.withD1 ? { d1Databases: ["DB"] } : {}),
-    });
-    try {
-      const records = (await mf.getR2Bucket("COMPUTE_RECORDS")) as unknown as R2Bucket;
-      const results = (await mf.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
-      await records.list({ limit: 1 });
-      await results.list({ limit: 1 });
-      let d1: D1Database | undefined;
-      if (opts.withD1) {
-        d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-        await applyMigrations(d1, migrationFiles());
-      }
-      return { mf, records, results, d1 };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
+/** One Miniflare instance of the harness: what `setup` receives, and what a replacement renews. */
+export interface ComputeHarnessInstance {
+  mf: Miniflare;
+  records: R2Bucket;
+  results: R2Bucket;
+  d1?: D1Database;
+}
 
-  const standin = startComputeS3Standin({
-    buckets: { [HARNESS_BUCKETS.records]: infra.records, [HARNESS_BUCKETS.results]: infra.results },
+export interface ComputeHarnessOptions {
+  /** A Miniflare D1 with every migration applied, as `d1`. */
+  withD1?: boolean;
+  /**
+   * Seed the instance. It runs after the migrations on the first start and again on every replacement
+   * (`reset`), within the start budget, so D1 rows a suite seeds belong here: a row seeded once in a
+   * `beforeAll` is gone after a replacement. Objects put in a bucket here do not outlast the next `reset`,
+   * which empties both buckets.
+   */
+  setup?: (instance: ComputeHarnessInstance) => Promise<void>;
+}
+
+export async function startComputeHarness(
+  opts: ComputeHarnessOptions = {},
+): Promise<ComputeHarness> {
+  const start = () =>
+    retryInfrastructure("miniflare", async (): Promise<ComputeHarnessInstance> => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["COMPUTE_RECORDS", "COMPUTE_RESULTS"],
+        ...(opts.withD1 ? { d1Databases: ["DB"] } : {}),
+      });
+      try {
+        const records = (await mf.getR2Bucket("COMPUTE_RECORDS")) as unknown as R2Bucket;
+        const results = (await mf.getR2Bucket("COMPUTE_RESULTS")) as unknown as R2Bucket;
+        await records.list({ limit: 1 });
+        await results.list({ limit: 1 });
+        let d1: D1Database | undefined;
+        if (opts.withD1) {
+          d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+          await applyMigrations(d1, migrationFiles());
+        }
+        const instance = { mf, records, results, d1 };
+        await opts.setup?.(instance);
+        return instance;
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    });
+  const keeper = await MiniflareKeeper.start({
+    start,
+    // A bucket list where there is no D1: the R2-only harness has nothing to `SELECT 1` on.
+    probe: (live) => (live.d1 ? selectOne(live.d1) : live.records.list({ limit: 1 })),
   });
+  const infra = keeper.current;
+
+  const buckets: Record<string, R2Bucket> = {
+    [HARNESS_BUCKETS.records]: infra.records,
+    [HARNESS_BUCKETS.results]: infra.results,
+  };
+  // The stand-in reads this map on every request, so a replacement instance's buckets go in here.
+  const standin = startComputeS3Standin({ buckets });
   const previous = (globalThis as { NEMAR_COMPUTE_S3_URL?: string }).NEMAR_COMPUTE_S3_URL;
   (globalThis as { NEMAR_COMPUTE_S3_URL?: string }).NEMAR_COMPUTE_S3_URL = standin.url;
 
@@ -129,6 +176,15 @@ export async function startComputeHarness(
     },
     keys: listKeys,
     async reset() {
+      if (await keeper.ensureAlive()) {
+        const live = keeper.current;
+        harness.mf = live.mf;
+        harness.records = live.records;
+        harness.results = live.results;
+        harness.d1 = live.d1;
+        buckets[HARNESS_BUCKETS.records] = live.records;
+        buckets[HARNESS_BUCKETS.results] = live.results;
+      }
       // Emptying is idempotent, so a platform-proxy connection that workerd closed while a test sat idle
       // (seen as ECONNRESET after a test that waits five seconds on a stalled stand-in, under load) is
       // retried, and only that: any other error is thrown at once (`isInfrastructureError`).
@@ -142,7 +198,7 @@ export async function startComputeHarness(
     },
     async dispose() {
       (globalThis as { NEMAR_COMPUTE_S3_URL?: string }).NEMAR_COMPUTE_S3_URL = previous;
-      await harness.mf.dispose();
+      await keeper.dispose();
       harness.standin.stop();
     },
   };

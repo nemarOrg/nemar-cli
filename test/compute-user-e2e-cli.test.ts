@@ -57,6 +57,7 @@ import {
   resetWorld,
   startWorld,
 } from "../backend/test/helpers/compute-submit-world";
+import { MINIFLARE_RECOVERY_BUDGET_MS } from "../backend/test/helpers/miniflare-lifecycle";
 import { resultsOutputKey } from "../shared/contract/compute-launch";
 import { COMPUTE_TERMS_VERSION } from "../shared/contract/compute-terms";
 
@@ -120,6 +121,7 @@ beforeAll(async () => {
   API = `http://127.0.0.1:${server.port}`;
 }, 120_000);
 
+// `resetWorld` replaces a Miniflare that an abandoned test took down, which needs its own budget.
 beforeEach(async () => {
   await resetWorld(w);
   workerEnv = w.env({ API_BASE_URL: API });
@@ -130,7 +132,7 @@ beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-work-"));
   w.fx.harness.standin.log.length = 0;
   testScope = new AbortController();
-});
+}, MINIFLARE_RECOVERY_BUDGET_MS);
 
 afterEach(async () => {
   testScope.abort(new Error("the test ended"));

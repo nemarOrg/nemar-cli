@@ -64,6 +64,7 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
+import { MINIFLARE_RECOVERY_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 
 // --- The fixture -------------------------------------------------------------------------------------
 
@@ -81,12 +82,13 @@ beforeAll(async () => {
   seams.NEMAR_ZARR_INDEX_BASE = github.indexBase;
 }, 120_000);
 
+// `fx.reset()` replaces a Miniflare that an abandoned test took down, which needs its own budget.
 beforeEach(async () => {
   github.reset();
   __resetInstallationTokenCacheForTests();
   await fx.reset();
   await seedComputeUsers(fx.harness.db);
-});
+}, MINIFLARE_RECOVERY_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

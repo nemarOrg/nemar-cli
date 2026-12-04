@@ -104,6 +104,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
+import { MINIFLARE_RECOVERY_BUDGET_MS, keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
 
 // --- The world -------------------------------------------------------------------------------------------------
@@ -119,7 +120,6 @@ const ADMIN = { kind: "admin", userId: 1 } as const;
 
 let fx: LifecycleFixture;
 let derivatives: R2Bucket;
-let derivativesHost: Miniflare;
 let standin: ComputeS3Standin;
 let github: GithubCompareStandin;
 const handle = makeComputeApp();
@@ -188,42 +188,53 @@ const emptyDerivatives = async (): Promise<void> => {
   await emptyBucket(elsewhere);
 };
 
+// The derivatives buckets' own instance, replaced before a test when an abandoned one took workerd down.
+const derivativesHost = keepMiniflareForFile({
+  start: () =>
+    retryInfrastructure("miniflare", async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE"],
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        const other = (await mf.getR2Bucket("COMPUTE_ELSEWHERE")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        await other.list({ limit: 1 });
+        return { mf, bucket, other };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    }),
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
+/** What the S3 interface serves, read on every request: refreshed before each test (`useLiveBuckets`). */
+const standinBuckets: Record<string, R2Bucket> = {};
+
+/** Point the module's buckets and the S3 interface at the live instances (new ones after a replacement). */
+function useLiveBuckets(): void {
+  derivatives = derivativesHost.current.bucket;
+  elsewhere = derivativesHost.current.other;
+  standinBuckets[HARNESS_BUCKETS.records] = fx.harness.records;
+  standinBuckets[HARNESS_BUCKETS.results] = fx.harness.results;
+  standinBuckets[DERIVATIVES_BUCKET] = lossyBucket(derivatives);
+  standinBuckets[ELSEWHERE_BUCKET] = elsewhere;
+}
+
 beforeAll(async () => {
   fx = await startLifecycleFixture();
   github = startGithubCompareStandin();
   seams.NEMAR_GITHUB_API_URL = github.url;
   seams.NEMAR_ZARR_INDEX_BASE = github.indexBase;
-  const infra = await retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES", "COMPUTE_ELSEWHERE"],
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      const other = (await mf.getR2Bucket("COMPUTE_ELSEWHERE")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      await other.list({ limit: 1 });
-      return { mf, bucket, other };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
-  derivativesHost = infra.mf;
-  derivatives = infra.bucket;
-  elsewhere = infra.other;
+  useLiveBuckets();
   // The S3 interface over the three buckets: a server-side copy goes from the results bucket to this one.
   standin = startComputeS3Standin({
     accessKeyId: fx.harness.standin.accessKeyId,
     secretAccessKey: fx.harness.standin.secretAccessKey,
-    buckets: {
-      [HARNESS_BUCKETS.records]: fx.harness.records,
-      [HARNESS_BUCKETS.results]: fx.harness.results,
-      [DERIVATIVES_BUCKET]: lossyBucket(derivatives),
-      [ELSEWHERE_BUCKET]: elsewhere,
-    },
+    buckets: standinBuckets,
   });
   seams.NEMAR_COMPUTE_S3_URL = standin.url;
 }, 120_000);
@@ -231,12 +242,13 @@ beforeAll(async () => {
 beforeEach(async () => {
   github.reset();
   await fx.reset();
+  useLiveBuckets();
   await emptyDerivatives();
   standin.log.length = 0;
   standin.clearFailures();
   resetLossy();
   await seedComputeUsers(fx.harness.db);
-});
+}, MINIFLARE_RECOVERY_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();
@@ -244,7 +256,6 @@ afterAll(async () => {
   seams.NEMAR_ZARR_INDEX_BASE = previous.index;
   seams.NEMAR_COMPUTE_S3_URL = previous.s3;
   standin?.stop();
-  await derivativesHost?.dispose();
   await fx?.dispose();
 }, 30_000);
 
