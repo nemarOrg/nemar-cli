@@ -3376,3 +3376,38 @@ def test_the_probe_version_is_its_last_line(tmp_path) -> None:
     )
     argv = call.split("\t")
     assert argv[argv.index("--biosigio-version") + 1] == "1.2.14.post1", argv
+
+
+def test_a_held_failed_retry_is_re_raised_as_its_own_error_line(ack_run) -> None:
+    """The failed-row notice (#2292) gets the same treatment as the engine one:
+    an ERROR line of its own naming the preview and the ack file."""
+    run, qpy_calls, ack_file, _ = ack_run
+
+    result = run(reconcile_out="queued=0 FAILED REQUEUE PENDING ACK: 40 failed or data_failed row(s)")
+    assert result.returncode == 0, result.stderr
+    assert "--engine-requeue-ack" not in " ".join(qpy_calls())
+    assert "failed datasets are waiting to be retried" in result.stderr
+    assert "--preview-engine-bump" in result.stderr
+    assert str(ack_file) in result.stderr
+    assert "an engine bump is waiting" not in result.stderr
+
+
+def test_both_pending_notices_are_raised_together(ack_run) -> None:
+    run, _qpy_calls, _ack_file, _ = ack_run
+
+    result = run(
+        reconcile_out="queued=0 ENGINE BUMP PENDING ACK: 312 done FAILED REQUEUE PENDING ACK: 40 failed"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "an engine bump is waiting for acknowledgment" in result.stderr
+    assert "failed datasets are waiting to be retried" in result.stderr
+    assert result.stderr.count("--preview-engine-bump") == 2
+
+
+def test_the_preview_judges_failures_against_the_installed_biosigio(ack_run) -> None:
+    run, qpy_calls, _ack_file, _ = ack_run
+
+    result = run(args=["--preview-engine-bump"], biosigio_version="1.2.14")
+    assert result.returncode == 0, result.stdout + result.stderr
+    (preview,) = _calls_for(qpy_calls, "engine-preview")
+    assert _flag_value(preview, "--biosigio-version") == "1.2.14", preview

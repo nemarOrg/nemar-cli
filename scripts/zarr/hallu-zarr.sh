@@ -1808,7 +1808,15 @@ if [[ -n "$PREVIEW_ENGINE_BUMP" ]]; then
     err "queue script not found at $QUEUE; run once without --preview-engine-bump to set up the clone"
     exit 1
   fi
-  qpy engine-preview
+  # The installed biosigIO, read with the same probe setup() runs (it imports
+  # biosigio and prints its version; it installs nothing), so the preview judges
+  # failed rows against the release the next reconcile will (#2292). A probe that
+  # refuses the release or cannot run leaves the flag off: the preview then
+  # compares only engine stamps, as reconcile does without one.
+  if probe_out="$(VIRTUAL_ENV="$VENV_DIR" "$VENV_DIR/bin/python" -c "$BIOSIGIO_FLOOR_PROBE" "$BIOSIGIO_FLOOR" "$BIOSIGIO_CAP" 2>&1)"; then
+    record_biosigio_version "$probe_out"
+  fi
+  qpy engine-preview ${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"}
   exit $?
 fi
 
@@ -2177,7 +2185,7 @@ esac
 case "$reconcile_out" in
   *"FAILED REQUEUE PENDING ACK"*)
     err "failed datasets are waiting to be retried under the current engine or biosigIO; nothing was requeued for that."
-    err "List: $0 --stats   Apply: touch $ENGINE_ACK_FILE (arms the next run)"
+    err "Preview: $0 --preview-engine-bump   Apply: touch $ENGINE_ACK_FILE (arms the next run)"
     ;;
 esac
 n=0
