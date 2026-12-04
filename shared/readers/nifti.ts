@@ -41,7 +41,9 @@
  *     diagnosis descriptions: the free-text rules;
  *   - nothing else: an operator, a physician or an institution names no participant and is not
  *     scanned, as EEGLAB's `filepath` is not.
- * - Any other extension code is skipped unread, and counted in the header's `skipped`.
+ * - Any other extension code is skipped unread, and counted in the header's `skipped`; one whose
+ *   code can carry text (any but the numeric codes of {@link NIFTI_BINARY_ECODES}: XCEDE, MIND's
+ *   identifier, CIFTI-2, an unregistered code) makes the read `partial` (`person-field-unread`).
  *
  * Coverage: `complete` when the header and every extension before `vox_offset` were read. The
  * header region is read up to {@link NIFTI_MAX_HEADER_BYTES} (1 MiB); an AFNI or comment extension
@@ -114,6 +116,15 @@ const ECODE_DICOM = 2;
 const ECODE_AFNI = 4;
 const ECODE_COMMENT = 6;
 
+/**
+ * The extension codes of the NIfTI registry (`nifti1.h`) whose content is numbers only: MIND's
+ * b-values (20), spherical directions (22), tensor components (24) and spherical-harmonic orders
+ * (26), and variable frame timing (34). Skipped unread, they leave no text behind. Any other code
+ * this reader does not parse (XCEDE 8, MIND's identifier 18, CIFTI-2 32, a code not in the
+ * registry, ...) can carry text, so leaving it unread is `person-field-unread` (ADR 0153, #2826).
+ */
+export const NIFTI_BINARY_ECODES: ReadonlySet<number> = new Set([20, 22, 24, 26, 34]);
+
 /** A header text field: the name findings carry, its offset and its length, per format. */
 const NIFTI1_TEXT: readonly (readonly [string, number, number])[] = [
   ["data_type", 4, 10],
@@ -141,6 +152,8 @@ export interface NiftiHeader {
   extensions: { code: number; size: number }[];
   /** Extensions with a code no rule reads, skipped unread. */
   skipped: number;
+  /** Of those, the ones whose code can carry text (not in {@link NIFTI_BINARY_ECODES}). */
+  skippedText: number;
   /** A `.nii.gz` member's `FNAME` and `FCOMMENT`, when it has them. */
   gzip?: { fname?: string; fcomment?: string };
   /** Why the read stopped short, when it did. */
@@ -355,6 +368,7 @@ function broken(reason: ReaderIncompleteReason): NiftiHeader {
     fields: {},
     extensions: [],
     skipped: 0,
+    skippedText: 0,
     incomplete: reason,
     texts: [],
     raw: { fields: {} },
@@ -408,6 +422,7 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
     fields,
     extensions: [],
     skipped: 0,
+    skippedText: 0,
     texts: [],
     raw: { fields: raw },
   };
@@ -488,6 +503,7 @@ async function readExtensions(prefix: Prefix, header: NiftiHeader, size: number)
       header.texts.push({ code, data: bytes.subarray(at + 8, stop) });
     } else {
       header.skipped++;
+      if (!NIFTI_BINARY_ECODES.has(code)) header.skippedText++;
     }
     at = stop;
   }
@@ -855,8 +871,9 @@ export function scanNiftiHeader(header: NiftiHeader, path: string): ReaderResult
     seen.add(key);
     return true;
   });
-  // A bound or a deflated DICOM dataset leaves fields that can name a person unread (module doc).
-  if (incomplete === "limit" || incomplete === "unsupported-filter") {
+  // A bound, a deflated DICOM dataset, or an extension that can carry text skipped unread leaves
+  // fields that can name a person unread (module doc).
+  if (incomplete === "limit" || incomplete === "unsupported-filter" || header.skippedText > 0) {
     incomplete = "person-field-unread";
   }
   return incomplete === undefined

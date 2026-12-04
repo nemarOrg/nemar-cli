@@ -27,6 +27,7 @@ import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-sca
 import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
 import {
   DICOM_RULES,
+  NIFTI_BINARY_ECODES,
   NIFTI_MAX_HEADER_BYTES,
   NIFTI_MAX_TEXT_EXTENSION_BYTES,
   NIFTI_READER,
@@ -162,7 +163,6 @@ describe("real files", () => {
     for (const name of [
       "example4d.nii.gz",
       "example_nifti2.nii.gz",
-      "row_major.dconn.nii",
       "anatomical-header.nii",
       "ds008462-T1w-header.nii.gz",
     ]) {
@@ -173,11 +173,23 @@ describe("real files", () => {
     }
   });
 
-  test("an extension code no rule reads (CIFTI-2, 32) is skipped and counted", async () => {
-    const header = await readNiftiHeader(bufferSource(load("row_major.dconn.nii")));
+  test("an extension code no rule reads (CIFTI-2, 32) is skipped and counted, and can carry text", async () => {
+    const bytes = load("row_major.dconn.nii");
+    const header = await readNiftiHeader(bufferSource(bytes));
     expect(header.extensions).toEqual([{ code: 32, size: 944 }]);
     expect(header.skipped).toBe(1);
+    expect(header.skippedText).toBe(1);
     expect(header.texts).toEqual([]);
+    // CIFTI-2's XML can hold MetaData text: left unread, it is a person field unread (#2826), the
+    // same with NIfTI-2's magic as without it, and no finding either way.
+    for (const file of [bytes, patched(bytes, 4, [0, 0, 0, 0])]) {
+      const { result } = await scan(file);
+      expect(result).toEqual({
+        findings: [],
+        coverage: "partial",
+        incomplete: "person-field-unread",
+      });
+    }
     // The comment extensions of example4d are read, not skipped.
     const comments = await readNiftiHeader(bufferSource(load("example4d.nii.gz")));
     expect(comments.skipped).toBe(0);
@@ -396,10 +408,11 @@ describe("bounds and partial reads", () => {
   });
 
   test("a non-text extension past 1 MiB is partial (person-field-unread); the same within it is complete", async () => {
-    // CIFTI (32) is skipped unread, so the region it may reach stays 1 MiB.
-    const within = await scan(withExtension(32, new Uint8Array(4096)));
+    // MIND's b-values (20, numbers only) are skipped unread, so the region they may reach stays
+    // 1 MiB.
+    const within = await scan(withExtension(20, new Uint8Array(4096)));
     expect(within.result.coverage).toBe("complete");
-    const past = withExtension(32, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
+    const past = withExtension(20, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
     const { src, ends } = logged(past);
     const result = await NIFTI_READER.scan(src, PATH, NIFTI_READER.limits);
     expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
@@ -606,6 +619,29 @@ describe("the DICOM extension, round 2", () => {
       const { result } = await scan(withExtension(2, explicit(group, element, "LO", value)));
       expect(result.coverage, field).toBe("complete");
       expect(kinds(result.findings), field).toEqual([`${kind}/dicom.${field}`]);
+    }
+  });
+});
+
+describe("extensions no rule reads (#2826)", () => {
+  const text = new TextEncoder().encode('<xcede><subject name="Quintavius Hollberry"/></xcede>');
+
+  test("an extension whose code can carry text, skipped unread, is person-field-unread", async () => {
+    // XCEDE (8), MIND's identifier (18), CIFTI-2 (32), the ignore code (0) and an unregistered one.
+    for (const code of [0, 8, 18, 32, 41]) {
+      const { result } = await scan(withExtension(code, text));
+      expect(result, `code ${code}`).toMatchObject({
+        coverage: "partial",
+        incomplete: "person-field-unread",
+      });
+    }
+  });
+
+  test("a numeric-only extension (b-values, directions, tensor, harmonics, frame timing) reads complete", async () => {
+    expect([...NIFTI_BINARY_ECODES].sort((a, b) => a - b)).toEqual([20, 22, 24, 26, 34]);
+    for (const code of NIFTI_BINARY_ECODES) {
+      const { result } = await scan(withExtension(code, new Uint8Array(64)));
+      expect(result, `code ${code}`).toEqual({ findings: [], coverage: "complete" });
     }
   });
 });
