@@ -53,10 +53,16 @@ The per-screen admin mail says a mirror may be published automatically when it i
 
 - A mirror held only for unread formats or image and document files on a CC0 or other compatible OpenNeuro snapshot is published minutes after its screen reports, with no person in the path.
 - **Dates only, never names** (lead ruling of 2026-12-03): a reader joins `ACK_DATE_READERS` only if no credited incomplete reason (`ACK_CREDITED_INCOMPLETE`) can hide a person field it did not read.
-  The FIF reader reports a name, id, comment or description tag that is not a string, or a string of one cut at the string bound (the gzip header's name and comment too), as `person-field-unread`, which is never credited; its other partial reads keep their reasons.
-  The NIfTI reader reports every `limit` and every deflated DICOM dataset (`unsupported-filter`) as `person-field-unread`, since what it leaves unread is a header text field, a gzip name or an extension holding DICOM patient elements or free text.
-  When MEF3 joins, `encrypted` is never credited, since section 3 holds the subject's names.
-  `test/upstream-ack-date-readers.unit.test.ts` holds the credited kinds to an explicit allowlist and each date reader's person-field reasons out of the credited ones.
+  Each date reader reports such a read as `person-field-unread`, which is never credited:
+  - The EDF/BDF reader reads its fixed 256-byte header whole or fails the file, so it leaves no person field unread.
+  - The SNIRF reader reports every partial read but a corrupt file and its own time running out as `person-field-unread`, since a value it listed but did not read (a string, an identifier-key value, text past the rules' bound) may be a `metaDataTags` entry, and a cut or skipped walk (a limit, an unsupported version, filter or data type, an external link) can leave a `metaDataTags` group unread; the generic HDF5 and MATLAB readers keep the walker's reasons.
+  - The NIRx reader reports a file past 1 MiB, a subject-block value cut at the free-text bound, or a cut line of a file without its own section, as `person-field-unread`; a cut date or file name stays `limit`.
+  - The BrainVision reader reports a file past its byte limit, a cut `[Comment]` line or marker description, or a cut line of a file it cannot place, as `person-field-unread`; a cut `DataFile` or `MarkerFile` stays `limit`.
+  - The FIF reader reports a name, id, comment or description tag that is not a string, or a string of one cut at the string bound or past the text rules' 4,096 characters (the gzip header's name and comment too), and any walk a bound (tags, depth, bytes, inflation) stopped before the measurement info closed, as `person-field-unread`.
+  - The NIfTI reader reports every `limit`, every deflated DICOM dataset (`unsupported-filter`), a NIfTI-2 header without its magic (its extensions unread) and an ANALYZE 7.5 header (its `patient_id` unread) as `person-field-unread`, since what it leaves unread is a header text field, a gzip name or an extension holding DICOM patient elements or free text.
+  - When MEF3 joins, `encrypted` is never credited, since section 3 holds the subject's names.
+
+  `test/upstream-ack-date-readers.unit.test.ts` holds the credited kinds to an explicit allowlist and every date reader's person-field reasons out of the credited ones.
 - The FIF, NIfTI and MEF3 recording dates (`fif-meas-date`, `nifti-dicom-date`, `mef3-start-date`) and their readers join `ACK_CREDITED_KINDS` and `ACK_DATE_READERS` as those readers land (owner decision of 2026-12-03): FIF's and NIfTI's with their readers (#2725, #2727), MEF3's when its reader merges, which `test/upstream-ack-date-readers.unit.test.ts` enforces; they apply to the batch acknowledgment and this one alike.
 - An automatic acknowledgment is the import administrator's act on the record; reading `identifier_screen_ack_automated` is how a person tells it from their own.
 - Every evaluation costs about a dozen GitHub and registry reads; the tick bounds how often a refused one is repeated.

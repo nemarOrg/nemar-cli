@@ -112,8 +112,9 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
  * NIRx, BrainVision, and FIF and NIfTI since the owner's decision of 2026-12-03, ADR 0153). A
- * reader joins only if no credited incomplete reason can hide a person field it did not read: FIF
- * and NIfTI report those as `person-field-unread`, which is never credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
+ * reader joins only if no credited incomplete reason can hide a person field it did not read: each
+ * reports those as `person-field-unread`, which is never credited (ADR 0153 names each reader's
+ * cases). A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
  * with a person, as the report's per-reader tally (`read_by_format`) shows it.
  */
 export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
