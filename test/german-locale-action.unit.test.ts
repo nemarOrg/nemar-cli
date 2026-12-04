@@ -1,11 +1,12 @@
 /**
  * The german-locale composite action installs language-pack-de-base in the background with a
- * bounded retry loop (#2771). On a loaded runner a 60-second `timeout` killed the install while it
- * generated the de_* locales, dpkg was left interrupted, and every retry then failed at once. These
- * tests run the `start` phase's own retry loop, sliced from the action file, in real bash, with
- * stand-ins first on a PATH built from nothing for the external programs only: `sudo` runs its
- * arguments, `timeout` records its limit and runs the rest, `apt-get` and `dpkg` record their
- * calls, and `sleep` returns at once.
+ * bounded retry loop (#2771). On a loaded runner a 60-second `timeout` killed the install during a
+ * slow mirror download, dpkg was left interrupted, and every retry then failed at once. These tests
+ * run the action's own shell in real bash: the `start` phase's retry loop, sliced from the action
+ * file, and the whole step with PHASE=wait. Stand-ins sit first on a PATH built from nothing, for
+ * the external programs only: `sudo` runs its arguments, `timeout` records its arguments and runs
+ * the command, `apt-get` and `dpkg` record their calls, `date` reads a clock the install stand-in
+ * advances, and `sleep` counts its calls and returns at once.
  *
  * CI TIER: unit-pure. It reads the action from disk and runs bash on scratch files.
  */
@@ -22,21 +23,33 @@ type Step = { name?: string; run?: string };
 const steps = (parse(readFileSync(ACTION, "utf8")) as { runs: { steps: Step[] } }).runs.steps;
 const run = steps.find((s) => s.run?.includes("setsid bash -c"))?.run;
 if (!run) throw new Error("the action has no step that starts the install with setsid bash -c");
+const STEP: string = run;
 // The body of `setsid bash -c '...' "$status"`: the loop the background process runs, with the
 // status file as $0.
-const sliced = /setsid bash -c '\n([\s\S]*?)\n\s*' "\$status"/.exec(run)?.[1];
+const sliced = /setsid bash -c '\n([\s\S]*?)\n\s*' "\$status"/.exec(STEP)?.[1];
 if (!sliced) throw new Error("could not slice the start phase's bash -c body from the action");
 const START_LOOP: string = sliced;
 
+const CLOCK_START = 1000;
+
 const STUBS: Record<string, string> = {
   sudo: `#!/bin/bash\nexec "$@"\n`,
-  timeout: `#!/bin/bash\nprintf 'timeout %s\\n' "$*" >> "$STUB_LOG/calls.log"\nshift\nexec "$@"\n`,
+  // Records its whole command line, then drops `-k N` and the limit and runs the rest.
+  timeout: `#!/bin/bash
+printf 'timeout %s\\n' "$*" >> "$STUB_LOG/calls.log"
+[ "$1" = -k ] && shift 2
+shift
+exec "$@"
+`,
   dpkg: `#!/bin/bash\nprintf 'dpkg %s\\n' "$*" >> "$STUB_LOG/calls.log"\n`,
-  // Fails the first INSTALL_FAILS installs with 124, the exit code `timeout` gives a killed command.
+  date: `#!/bin/bash\ncat "$STUB_LOG/clock"\n`,
+  // Each install advances the clock by INSTALL_SECONDS, and the first INSTALL_FAILS installs fail
+  // with 124, the exit code \`timeout\` gives a killed command.
   "apt-get": `#!/bin/bash
 printf 'apt-get %s\\n' "$*" >> "$STUB_LOG/calls.log"
 case " $* " in
   *" install "*)
+    echo $(( $(cat "$STUB_LOG/clock") + INSTALL_SECONDS )) > "$STUB_LOG/clock"
     n=$(( $(cat "$STUB_LOG/installs" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$STUB_LOG/installs"
     [ "$n" -le "$INSTALL_FAILS" ] && exit 124
@@ -44,7 +57,7 @@ case " $* " in
 esac
 exit 0
 `,
-  sleep: "#!/bin/bash\nexit 0\n",
+  sleep: `#!/bin/bash\necho "$*" >> "$STUB_LOG/sleeps"\n`,
 };
 
 const created: string[] = [];
@@ -52,10 +65,17 @@ afterAll(() => {
   for (const dir of created) rmSync(dir, { recursive: true, force: true });
 });
 
-type Result = { exitCode: number; status: string; calls: string[]; stderr: string };
+function readOr(path: string, fallback: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return fallback;
+  }
+}
 
-/** Run the start loop as the action does, with the first `installFails` installs failing. */
-function runStartLoop(installFails: number): Result {
+type Sandbox = { dir: string; log: string; env: Record<string, string> };
+
+function sandbox(env: Record<string, string> = {}): Sandbox {
   const dir = mkdtempSync(join(tmpdir(), "german-locale-"));
   created.push(dir);
   const bin = join(dir, "bin");
@@ -65,34 +85,64 @@ function runStartLoop(installFails: number): Result {
     writeFileSync(join(bin, name), body);
     chmodSync(join(bin, name), 0o755);
   }
-  const status = join(dir, "german-locale.status");
+  writeFileSync(join(log, "clock"), `${CLOCK_START}\n`);
+  return { dir, log, env: { PATH: `${bin}:/usr/bin:/bin`, STUB_LOG: log, ...env } };
+}
+
+type Result = {
+  exitCode: number;
+  status: string;
+  calls: string[];
+  stdout: string;
+  stderr: string;
+  sleeps: number;
+};
+
+function result(box: Sandbox, proc: ReturnType<typeof Bun.spawnSync>, status: string): Result {
+  const calls = readOr(join(box.log, "calls.log"), "").trim();
+  const sleeps = readOr(join(box.log, "sleeps"), "").trim();
+  return {
+    exitCode: proc.exitCode ?? -1,
+    status: readOr(status, "<missing>").trim(),
+    calls: calls ? calls.split("\n") : [],
+    stdout: new TextDecoder().decode(proc.stdout),
+    stderr: new TextDecoder().decode(proc.stderr),
+    sleeps: sleeps ? sleeps.split("\n").length : 0,
+  };
+}
+
+/** Run the start loop as the action does: the first `installFails` installs fail, each taking `installSeconds`. */
+function runStartLoop(installFails: number, installSeconds = 0): Result {
+  const box = sandbox({
+    INSTALL_FAILS: String(installFails),
+    INSTALL_SECONDS: String(installSeconds),
+  });
+  const status = join(box.dir, "german-locale.status");
   const proc = Bun.spawnSync(["/bin/bash", "-c", START_LOOP, status], {
-    env: {
-      PATH: `${bin}:/usr/bin:/bin`,
-      STUB_LOG: log,
-      INSTALL_FAILS: String(installFails),
-    },
+    env: box.env,
     stdout: "pipe",
     stderr: "pipe",
   });
-  let statusText = "";
-  try {
-    statusText = readFileSync(status, "utf8").trim();
-  } catch {
-    statusText = "<missing>";
-  }
-  let calls: string[] = [];
-  try {
-    calls = readFileSync(join(log, "calls.log"), "utf8").trim().split("\n");
-  } catch {
-    calls = [];
-  }
-  return {
-    exitCode: proc.exitCode,
-    status: statusText,
-    calls,
-    stderr: new TextDecoder().decode(proc.stderr),
-  };
+  return result(box, proc, status);
+}
+
+/** Run the whole step with PHASE=wait, as GitHub runs a bash step, after writing `status` (or none). */
+function runWait(status: string | null): Result {
+  const box = sandbox();
+  const runnerTemp = join(box.dir, "runner-temp");
+  mkdirSync(runnerTemp);
+  const statusFile = join(runnerTemp, "german-locale.status");
+  if (status !== null) writeFileSync(statusFile, `${status}\n`);
+  writeFileSync(join(runnerTemp, "german-locale.log"), "apt log\n");
+  const proc = Bun.spawnSync(
+    ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", STEP],
+    {
+      env: { ...box.env, PHASE: "wait", RUNNER_TEMP: runnerTemp },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  return result(box, proc, statusFile);
 }
 
 const isInstall = (line: string) => line.startsWith("apt-get ") && / install /.test(` ${line} `);
@@ -100,6 +150,8 @@ const isUpdate = (line: string) => line.startsWith("apt-get ") && / update /.tes
 const isRecovery = (line: string) => line === "dpkg --configure -a";
 const indexes = (calls: string[], pred: (l: string) => boolean) =>
   calls.flatMap((l, i) => (pred(l) ? [i] : []));
+const INSTALL = "apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base";
+const UPDATE = "apt-get -o DPkg::Lock::Timeout=60 update";
 
 describe("german-locale start phase", () => {
   test("a timed-out first install is recovered with dpkg --configure -a and retried", () => {
@@ -117,18 +169,20 @@ describe("german-locale start phase", () => {
     expect(recoveries).toHaveLength(1);
     expect(recoveries[0]).toBeGreaterThan(installs[0] as number);
     expect(recoveries[0]).toBeLessThan(updates[1] as number);
-    expect(r.calls).toContain("timeout 120 dpkg --configure -a");
+    expect(r.calls).toContain("timeout -k 10 120 dpkg --configure -a");
   });
 
-  test("the install gets 300 seconds and the update keeps 60", () => {
+  test("the install gets 300 seconds and the update keeps 60, each a hard limit", () => {
     const r = runStartLoop(1);
-    expect(r.calls).toContain(
-      "timeout 300 apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base",
-    );
-    expect(r.calls).toContain("timeout 60 apt-get -o DPkg::Lock::Timeout=60 update");
-    expect(r.calls.filter((l) => l.startsWith("timeout 60 ") && l.includes(" install "))).toEqual(
-      [],
-    );
+    expect(r.calls).toContain(`timeout -k 10 300 ${INSTALL}`);
+    expect(r.calls).toContain(`timeout -k 10 60 ${UPDATE}`);
+    // Every timeout call is hard (-k 10), and no install runs under 60 seconds.
+    expect(
+      r.calls.filter((l) => l.startsWith("timeout ") && !l.startsWith("timeout -k 10 ")),
+    ).toEqual([]);
+    expect(
+      r.calls.filter((l) => l.startsWith("timeout -k 10 60 ") && l.includes(" install ")),
+    ).toEqual([]);
   });
 
   test("when every install fails, the status reads failed after five attempts", () => {
@@ -138,9 +192,49 @@ describe("german-locale start phase", () => {
     // A recovery before each of attempts 2 to 5, none before attempt 1.
     expect(indexes(r.calls, isRecovery)).toHaveLength(4);
     expect(isRecovery(r.calls[0] ?? "")).toBe(false);
-    expect(r.calls).toContain(
-      "timeout 600 apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base",
-    );
+    expect(r.calls).toContain(`timeout -k 10 600 ${INSTALL}`);
     expect(r.stderr).toContain("apt attempt 5 failed or timed out");
+  });
+
+  test("the deadline cuts each limit to the time left, then stops the loop with failed", () => {
+    // Each failing install takes 300 seconds: attempt 3 starts 600 seconds in, with 180 left.
+    const r = runStartLoop(99, 300);
+    expect(r.status).toBe("failed");
+    expect(indexes(r.calls, isInstall)).toHaveLength(3);
+    expect(r.calls).toContain(`timeout -k 10 180 ${INSTALL}`);
+    expect(r.stderr).toContain("deadline passed before apt attempt 4");
+    expect(r.stderr).not.toContain("apt attempt 4 failed");
+    expect(r.stderr).not.toContain("apt attempt 5");
+  });
+});
+
+describe("german-locale wait phase", () => {
+  test("a failed status fails the step with an error", () => {
+    const r = runWait("failed");
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("::error::the German locale did not install");
+  });
+
+  test("an ok status passes the step", () => {
+    const r = runWait("ok");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("German locale installed");
+    expect(r.stdout).not.toContain("::error::");
+  });
+
+  test("no status fails the step once the 840-second bound runs out", () => {
+    const r = runWait(null);
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("::error::the German locale did not install");
+    expect(r.sleeps).toBe(840);
+    // 840 stand-in sleeps are 840 process spawns: about 5 seconds.
+  }, 30_000);
+
+  test("the start loop's deadline, plus a kill and a sleep, ends inside the wait bound", () => {
+    const deadline = Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(START_LOOP)?.[1]);
+    const bound = Number(/for _ in \$\(seq 1 (\d+)\); do/.exec(STEP)?.[1]);
+    expect(bound).toBe(840);
+    expect(deadline).toBeGreaterThan(0);
+    expect(deadline + 10 + 5).toBeLessThan(bound);
   });
 });
