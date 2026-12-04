@@ -1,8 +1,9 @@
 /**
  * The daily check from the ADR "Every scheduled job reports to one heartbeat ledger".
  *
- * Per claimed run: at most six D1 calls here (claim batch, seed batch, pull batch, ledger read,
- * threshold read, prune), plus the caller's one beat write. GitHub: two Actions reads per wired
+ * Per claimed run: at most eight D1 calls here (claim batch, seed batch, pull batch, credential
+ * batch and CI read, ledger read, threshold read, prune), plus the caller's one beat write.
+ * GitHub: one credential rate-limit read, two Actions reads per wired
  * workflow and one per eligible repository, with at most one anonymous retry per public read.
  * Token mints are separate. Issue maintenance uses at most three calls (one list, up to two
  * writes), with no pagination or retries. An incomplete issue list authorizes no write.
@@ -10,6 +11,11 @@
 
 import { z } from "zod";
 import type { Bindings } from "../types/bindings";
+import {
+  CREDENTIAL_PROBLEM_STATES,
+  type CredentialCounts,
+  probeWorkerCredentials,
+} from "./credential-probe";
 import { getDatasetsToken, getInstallationToken, resolveInstallationId } from "./github-auth";
 import { GITHUB_API } from "./github/shared";
 import { BEAT_SKIPPED, type HeartbeatOutcome, type JobHeartbeatRow, ledgerTime } from "./heartbeat";
@@ -268,9 +274,14 @@ interface CheckReport {
   ticks: TickOverThreshold[];
   unregistered: Problem[];
   unreadableRepos: string[];
+  credentials: CredentialCounts;
 }
 
 type IssueAction = "created" | "refreshed" | "commented" | "closed" | "none";
+
+function credentialCountLine(state: keyof CredentialCounts, count: number): string {
+  return `- ${state}: ${count}${state === "unknown" ? " (could not be checked)" : ""}`;
+}
 
 function renderBody(report: CheckReport, keys: string[], mention: boolean): string {
   const lines = [
@@ -300,6 +311,10 @@ function renderBody(report: CheckReport, keys: string[], mention: boolean): stri
     for (const problem of report.unregistered) lines.push(`- ${problem.text}`);
     for (const repo of report.unreadableRepos)
       lines.push(`- could not read scheduled workflows in \`${repo}\``);
+  }
+  lines.push("", "### Credentials", "");
+  for (const state of ["ok", "no_expiry", ...CREDENTIAL_PROBLEM_STATES] as const) {
+    lines.push(credentialCountLine(state, report.credentials[state]));
   }
   lines.push("", `<!-- heartbeat-problems: ${keys.join(" ")} -->`);
   return lines.join("\n");
@@ -352,6 +367,12 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
   const issue = matches[0];
 
   const problems: Problem[] = [...report.unregistered];
+  const credentialProblems = CREDENTIAL_PROBLEM_STATES.map((state) => {
+    const count = report.credentials[state];
+    const prefix = `credential:${state}:`;
+    return { state, count, prefix, key: `${prefix}${count}` };
+  });
+  const activeCredentials = credentialProblems.filter(({ count }) => count > 0);
   for (const tick of report.ticks) {
     problems.push({
       key: `tick:${tick.id}`,
@@ -364,7 +385,12 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
     }
   }
   const unreadable = report.jobs.filter((job) => job.status === "unreadable");
-  if (problems.length === 0 && unreadable.length === 0 && report.unreadableRepos.length === 0) {
+  if (
+    problems.length === 0 &&
+    activeCredentials.length === 0 &&
+    unreadable.length === 0 &&
+    report.unreadableRepos.length === 0
+  ) {
     if (!issue) return "none";
     await writeIssue(`/${issue.number}/comments`, token, "POST", {
       body: "All monitored jobs are on time and all reads succeeded. Closing this issue.",
@@ -382,7 +408,7 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
       text: `could not read scheduled workflows in \`${repo}\``,
     });
   }
-  const keys = problems.map((problem) => problem.key).sort();
+  const keys = [...problems, ...activeCredentials].map(({ key }) => key).sort();
   const body = renderBody(report, keys, issue === undefined);
   if (!issue) {
     await writeIssue("", token, "POST", { title: TRACKING_TITLE, labels: [TRACKING_LABEL], body });
@@ -395,10 +421,21 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
     ).split(" "),
   );
   const added = problems.filter((problem) => !previousKeys.has(problem.key));
+  // A missing count in the marker represents zero. Report decreases as well as increases.
+  const changedCredentials = credentialProblems.filter(({ count, prefix, key }) =>
+    count > 0
+      ? !previousKeys.has(key)
+      : [...previousKeys].some((previous) => previous.startsWith(prefix)),
+  );
   await writeIssue(`/${issue.number}`, token, "PATCH", { body });
-  if (added.length === 0) return "refreshed";
+  if (added.length === 0 && changedCredentials.length === 0) return "refreshed";
   await writeIssue(`/${issue.number}/comments`, token, "POST", {
-    body: ["@nemarAdmin", "", ...added.map((problem) => `- ${problem.text}`)].join("\n"),
+    body: [
+      "@nemarAdmin",
+      "",
+      ...added.map((problem) => `- ${problem.text}`),
+      ...changedCredentials.map(({ state, count }) => credentialCountLine(state, count)),
+    ].join("\n"),
   });
   return "commented";
 }
@@ -465,6 +502,7 @@ export async function runHeartbeatCheckCron(
     if (pull.kind === "unavailable") unreadableIds.add(wired[i].id);
   }
   if (writes.length) await db.batch(writes);
+  const credentials = await probeWorkerCredentials(env, { now });
 
   const registeredPaths = new Set(
     githubEntries.map((entry) => `${entry.repo}/.github/workflows/${entry.workflow}`),
@@ -509,16 +547,26 @@ export async function runHeartbeatCheckCron(
     .run();
 
   if (!token) throw new Error("Heartbeat tracking issue credential unavailable");
-  const report = { jobs, ticks, unregistered: [...unregistered.values()], unreadableRepos };
+  const report = {
+    jobs,
+    ticks,
+    unregistered: [...unregistered.values()],
+    unreadableRepos,
+    credentials,
+  };
   const issue = await reconcileIssue(report, token);
   const late = jobs.filter((job) => job.status === "late").length;
   const failing = jobs.filter((job) => job.status === "failing").length;
   const unreadable =
     jobs.filter((job) => job.status === "unreadable").length + unreadableRepos.length;
+  const credentialProblems = CREDENTIAL_PROBLEM_STATES.reduce(
+    (total, state) => total + credentials[state],
+    0,
+  );
   return {
     ...report,
     issue,
-    line: `[heartbeat-check] late=${late} failing=${failing} unreadable=${unreadable} over_threshold=${ticks.length} issue=${issue}`,
-    error: late + failing + unreadable + ticks.length + unregistered.size > 0,
+    line: `[heartbeat-check] late=${late} failing=${failing} unreadable=${unreadable} over_threshold=${ticks.length} credential_problems=${credentialProblems} issue=${issue}`,
+    error: late + failing + unreadable + ticks.length + unregistered.size + credentialProblems > 0,
   };
 }
