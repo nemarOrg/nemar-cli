@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mcm-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T22:05-08:00 |
-| Next tick | 2026-12-03T22:35-08:00 |
+| Last tick | 2026-12-03T23:07-08:00 |
+| Next tick | 2026-12-03T23:37-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T08:56-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 51 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 53 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -73,8 +73,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
 | F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 | r1 code+integrity, runbook+seams 15 fixed + 1 bug; r2 delta 5 fixed (lead verified 1f8ce25c, 46 tests) | 2026-12-03 18:10 | 3d | held: retarget to dev after the epic merges (S3 fif.ts conflict noted), ADR 0159, Release B |
 | T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | - | done | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merged de64cfc3 |
-| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 | r1 code+integrity, errors+seams 14 fixed; r2 delta 5 fixed (lead verified 711ce99c, 231 tests, race 10/10) | 2026-12-03T20:52-08:00 |  | all code checks green; blocked by dev env seed (#2831: test-user-gh unregistered); program lead asked to re-seed |
+| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 | r1 code+integrity, errors+seams 14 fixed; r2 delta 5 fixed (lead verified 711ce99c, 231 tests, race 10/10) | 2026-12-03T20:52-08:00 |  | 6497dcbd carries M1; CI watched; merge with a MERGE commit |
 | S3 | Every date reader reports an unread person field |  |  |  | claude-worker | review |  | 2825 | r1 readers+integrity, errors+seams 12 fixed (349d4997) | 2026-12-03 21:55 |  | push; merge epic after S2; r2 delta |
+| M1 | Merge dev into the epic (G1a test users; ADR renumber 0156/0157) |  |  |  | claude-worker | review |  | 2832 | r1 code+comments+seam: 1 Critical, 1 Important, 3 Suggestion fixed (lead verified f4f53614, 295 tests) | 2026-12-03 22:40 |  | lands via S2's merge commit |
 
 ## Questions
 
@@ -140,7 +141,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2799-a | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | done |
 | rev-2799-b | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | done |
 | rev-643 | r1 review | claude-opus | Opus medium | P5b | 2026-12-03 21:05 | done |
-| impl-S2 | implementer | claude-worker | Opus medium | S2 | 2026-12-03 21:20 | running |
+| impl-S2 | implementer | claude-worker | Opus medium | S2 | 2026-12-03 21:20 | idle |
 | rev-2820-a | r1 review | claude-opus | Opus medium | S2b | 2026-12-03 21:40 | done |
 | rev-2820-b | r1 review | claude-opus | Opus medium | S2b | 2026-12-03 21:40 | done |
 | impl-S3 | implementer | claude-worker | Opus high | S3 | 2026-12-03 21:55 | running |
@@ -149,3 +150,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2825-b | r1 review | claude-opus | Opus medium | S3 | 2026-12-03 22:20 | done |
 | rev-2820-r2 | r2 delta | claude-opus | Opus medium | S2b | 2026-12-03 22:45 | done |
 | rev-643-r2 | r2 delta + obs129 r1 | claude-opus | Opus medium | P5b | 2026-12-03 23:10 | done |
+| impl-M1 | implementer | claude-worker | Opus high | M1 | 2026-12-03 22:40 | idle |
+| rev-2832 | r1 review | claude-opus | Opus medium | M1 | 2026-12-03 23:10 | done |

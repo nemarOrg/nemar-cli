@@ -66,6 +66,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:56-08:00 | Docs: one regenerated identifier-screening block from the final epic head (S2 mef3-subject-name, S3 person-field-unread copy) plus docs#165, merged when Release A deploys | lead |  |
 | 2026-12-03T22:08-08:00 | website#643's contract drift test is strict in CI per the website convention; it merges after Release A reaches dev | lead |  |
 | 2026-12-03T22:15-08:00 | Owner: merge and deploy nemar-observability#129 now | owner |  |
+| 2026-12-03T22:30-08:00 | Program lead: the dev test-user re-seed is deliberate (#1057); the epic merges origin/dev; never re-seed test-user-gh. The epic's ADRs take the program numbers now (P1 0156, P2 0157, P3 0158, F1 0159) | program-lead |  |
+| 2026-12-03T22:39-08:00 | M1/S2 cycle: S2 merges M1's branch and lands in the epic with a merge commit, never a squash (a squash would drop dev's parentage); the mesh-mirror log entry keeps its dated number | lead |  |
+| 2026-12-03T22:46-08:00 | The held-import release sweep runs in its own production-only cron offset from the import tick (budget tables list it); the org workflow's ADR 0154 comment changes to 0158 in the program lead's release window | lead |  |
+| 2026-12-03T22:46-08:00 | Program lead: release sweep trigger "15,45 * * * *" (production-only), recorded on #2832; ADR 0154->0158 workflow comment in both repos at the release window | program-lead |  |
 
 ## Log
 
@@ -162,3 +166,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:08-08:00 | P5b reviews in; last fix round sent |
 | 2026-12-03T22:15-08:00 | nemar-observability#129 merged with owner authority; website#643 verified-ready, red by design until dev |
 | 2026-12-03T22:28-08:00 | S2 CI: only live api-test red; dev D1 lost test-user-gh's link (probe), #2831 updated; program lead asked |
+| 2026-12-03T22:30-08:00 | M1 dispatched: merge dev into the epic, 3 conflicts, ADR renumber |
+| 2026-12-03T22:39-08:00 | M1 PR 2832: 3 conflicts resolved, ADRs 0156/0157, 125 citations; review started |
+| 2026-12-03T22:46-08:00 | PR 2832 review: invocation-budget test fails (1,000 subrequests); release sweep missing from budget tables; fixes sent; program lead told |
+| 2026-12-03T22:46-08:00 | budget evidence posted on #2776; cron string sent to M1 |
+| 2026-12-03T22:53-08:00 | M1 fixes b7ef49fb (own cron, budget rows, citations); entry-point test requested |
+| 2026-12-03T22:59-08:00 | M1 verified at f4f53614; S2 merging it |
+| 2026-12-03T23:01-08:00 | S2 merged M1 (6497dcbd), 943 tests; CI watched |
