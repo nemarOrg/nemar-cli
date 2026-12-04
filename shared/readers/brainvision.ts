@@ -427,15 +427,14 @@ export const BRAINVISION_SECTIONS = [
 /**
  * Every content rule over a file the reader could not place: the `[Comment]` name rule, the
  * `New Segment` rule, and the free-text rules over every line (marker descriptions included). One
- * finding per kind.
+ * finding per kind; `cut` says a line was longer than the free-text bound.
  */
 function unplacedFindings(
   text: string,
   sections: Map<string, IniSection>,
 ): { findings: Finding[]; cut: boolean } {
   const found: Finding[] = [];
-  const comment = commentNameTokens(sections);
-  const token = comment.tokens[0];
+  const token = commentNameTokens(sections).tokens[0];
   if (token !== undefined) {
     found.push({
       kind: "brainvision-comment-name",
@@ -463,7 +462,8 @@ function unplacedFindings(
     seen.add(f.kind);
     out.push(f);
   }
-  return { findings: out, cut: comment.cut || lines.cut };
+  // A `[Comment]` line cut short is a line cut short: `lines.cut` says so for every line.
+  return { findings: out, cut: lines.cut };
 }
 
 /**

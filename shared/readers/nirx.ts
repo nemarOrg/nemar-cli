@@ -236,21 +236,18 @@ export function scanNirxText(
     if (isAnotherFormat(binaryStart, text, NIRX_SECTIONS)) {
       return { findings, coverage: "not-applicable" };
     }
-    let unplacedCut = false;
-    for (const block of sections.values()) {
-      unplacedCut ||= screenSubjectBlock(block, path, findings).cut;
-    }
+    for (const block of sections.values()) screenSubjectBlock(block, path, findings);
     const seen = new Set(findings.map((f) => f.kind));
     const unplaced = unplacedTextFindings(text, "nirx-freetext");
-    unplacedCut ||= unplaced.cut;
     for (const f of unplaced.findings) {
       if (!seen.has(f.kind)) {
         seen.add(f.kind);
         findings.push(f);
       }
     }
-    // Any unplaced field cut short, or the file's rest unread, can be a person's (ADR 0153).
-    const incomplete = !whole || unplacedCut ? "person-field-unread" : "unsupported-version";
+    // Any line cut short (a subject-block value is within its line), or the file's rest unread,
+    // can be a person's field (ADR 0153).
+    const incomplete = !whole || unplaced.cut ? "person-field-unread" : "unsupported-version";
     return { findings, coverage: "partial", incomplete };
   }
   let unmatched = false;
