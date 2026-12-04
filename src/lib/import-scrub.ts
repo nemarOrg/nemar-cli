@@ -22,7 +22,9 @@
  *   `proveFifPatch`, and through the same key replacement; the FIF reader reads upstream by ranged
  *   reads, as far as the screen does. A FIF file that cannot be read to the end of its measurement
  *   info refuses, whatever was found in it, because nothing unscrubbed is copied (ADR 0089): a
- *   structural bound or a damaged file (`fif-limit`, `fif-corrupt`, `fif-unsupported-datatype`)
+ *   bound that stopped the walk before the measurement info closed, or a cut or duplicated person
+ *   tag (`fif-person-field-unread`, the reader's word since card S3), or a damaged file
+ *   (`fif-corrupt`, `fif-unsupported-datatype`)
  *   and identifiers that cannot be replaced in place (`fif-gzip`, `fif-birthday-not-julian`,
  *   `fif-tag-overlap`, `fif-range-covers-tag-header`), a reader fault (`fif-read-failed`), and one
  *   key whose paths give different patches (`fif-labels-disagree`) are `scrub-unverified`, which a

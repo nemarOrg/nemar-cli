@@ -27,6 +27,7 @@ import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-sca
 import { KIND_COPY, READER_LABEL } from "../shared/identifier-screen-copy";
 import {
   DICOM_RULES,
+  NIFTI_BINARY_ECODES,
   NIFTI_MAX_HEADER_BYTES,
   NIFTI_MAX_TEXT_EXTENSION_BYTES,
   NIFTI_READER,
@@ -162,7 +163,6 @@ describe("real files", () => {
     for (const name of [
       "example4d.nii.gz",
       "example_nifti2.nii.gz",
-      "row_major.dconn.nii",
       "anatomical-header.nii",
       "ds008462-T1w-header.nii.gz",
     ]) {
@@ -173,11 +173,23 @@ describe("real files", () => {
     }
   });
 
-  test("an extension code no rule reads (CIFTI-2, 32) is skipped and counted", async () => {
-    const header = await readNiftiHeader(bufferSource(load("row_major.dconn.nii")));
+  test("an extension code no rule reads (CIFTI-2, 32) is skipped and counted, and can carry text", async () => {
+    const bytes = load("row_major.dconn.nii");
+    const header = await readNiftiHeader(bufferSource(bytes));
     expect(header.extensions).toEqual([{ code: 32, size: 944 }]);
     expect(header.skipped).toBe(1);
+    expect(header.skippedText).toBe(1);
     expect(header.texts).toEqual([]);
+    // CIFTI-2's XML can hold MetaData text: left unread, it is a person field unread (#2826), the
+    // same with NIfTI-2's magic as without it, and no finding either way.
+    for (const file of [bytes, patched(bytes, 4, [0, 0, 0, 0])]) {
+      const { result } = await scan(file);
+      expect(result).toEqual({
+        findings: [],
+        coverage: "partial",
+        incomplete: "person-field-unread",
+      });
+    }
     // The comment extensions of example4d are read, not skipped.
     const comments = await readNiftiHeader(bufferSource(load("example4d.nii.gz")));
     expect(comments.skipped).toBe(0);
@@ -294,7 +306,7 @@ describe("the DICOM extension, round 1", () => {
     ]);
   });
 
-  test("a deflated transfer syntax is partial (unsupported-filter), its dataset unread", async () => {
+  test("a deflated transfer syntax is partial (person-field-unread): its patient elements are unread", async () => {
     const le = (n: number, bytes: number) =>
       Array.from({ length: bytes }, (_, i) => (n >> (8 * i)) & 0xff);
     const uid = "1.2.840.10008.1.2.1.99";
@@ -303,7 +315,7 @@ describe("the DICOM extension, round 1", () => {
     expect((await scan(withExtension(2, data))).result).toEqual({
       findings: [],
       coverage: "partial",
-      incomplete: "unsupported-filter",
+      incomplete: "person-field-unread",
     });
   });
 
@@ -395,14 +407,15 @@ describe("bounds and partial reads", () => {
     expect(cached.tally.bytes).toBeLessThan(bytes.length);
   });
 
-  test("a non-text extension past 1 MiB is partial (limit); the same within it is complete", async () => {
-    // CIFTI (32) is skipped unread, so the region it may reach stays 1 MiB.
-    const within = await scan(withExtension(32, new Uint8Array(4096)));
+  test("a non-text extension past 1 MiB is partial (person-field-unread); the same within it is complete", async () => {
+    // MIND's b-values (20, numbers only) are skipped unread, so the region they may reach stays
+    // 1 MiB.
+    const within = await scan(withExtension(20, new Uint8Array(4096)));
     expect(within.result.coverage).toBe("complete");
-    const past = withExtension(32, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
+    const past = withExtension(20, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
     const { src, ends } = logged(past);
     const result = await NIFTI_READER.scan(src, PATH, NIFTI_READER.limits);
-    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(Math.max(...ends)).toBeLessThanOrEqual(NIFTI_MAX_HEADER_BYTES);
     // The twin whose one extension claims to run 16 bytes past vox_offset: its head says so before
     // the cap is reached, so it is corrupt, not a limit.
@@ -415,7 +428,7 @@ describe("bounds and partial reads", () => {
     });
   });
 
-  test("a 7.5 MB comment extension (a PAR header, as in ds003688) is read to its end; past 16 MiB it is a limit", async () => {
+  test("a 7.5 MB comment extension (a PAR header, as in ds003688) is read to its end; past 16 MiB it is a person field unread", async () => {
     // Lead ruling on #2727: a text extension is read to its end, up to 16 MiB from the file start.
     const text = new Uint8Array(7_565_000).fill(0x2e);
     const mail = new TextEncoder().encode(" q.marlow@example.org ");
@@ -434,7 +447,10 @@ describe("bounds and partial reads", () => {
     );
     expect((await scan(gz)).result.findings.length).toBe(1);
     const huge = withExtension(6, new Uint8Array(NIFTI_MAX_TEXT_EXTENSION_BYTES));
-    expect((await scan(huge)).result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect((await scan(huge)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
   });
 
   test("a DICOM element running past its extension is corrupt, and what came before it still fires", async () => {
@@ -461,10 +477,11 @@ describe("bounds and partial reads", () => {
     const long = patched(base, 352, new Uint8Array(new Int32Array([128]).buffer));
     expect(dv.getInt32(352, true)).toBe(112);
     expect((await scan(long)).result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
-    // The magic zeroed: the four text fields are still screened, nothing after them.
+    // The magic zeroed: the four text fields are still screened, nothing after them. ANALYZE's
+    // `patient_id` (bytes 283 to 292) is not one of them: a person field unread (ADR 0157).
     const analyze = patched(await inflate(load("freetext-edited.nii.gz")), 344, [0, 0, 0, 0]);
     const read = (await scan(analyze)).result;
-    expect(read).toMatchObject({ coverage: "partial", incomplete: "unsupported-version" });
+    expect(read).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(kinds(read.findings)).toEqual(["local-user-path/review/nifti.descrip"]);
   });
 
@@ -498,7 +515,7 @@ describe("bounds and partial reads", () => {
     expect(gz.result.findings.length).toBe(4);
   });
 
-  test("a gzip name past 64 KiB, or a prefix past the inflate limit, is partial (limit)", async () => {
+  test("a gzip name past 64 KiB, or a prefix past the inflate limit, is partial (person-field-unread)", async () => {
     // freetext-edited.nii.gz with its FNAME and FCOMMENT replaced by one 70,000-byte FNAME.
     const base = load("freetext-edited.nii.gz");
     const afterComment = base.indexOf(0, base.indexOf(0, 10) + 1) + 1;
@@ -507,7 +524,10 @@ describe("bounds and partial reads", () => {
     long[3] = 0x08;
     long.fill(0x61, 10, 10 + 70_000);
     long.set(base.subarray(afterComment), 10 + 70_001);
-    expect((await scan(long)).result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect((await scan(long)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
     // The twin with a short FNAME is read.
     const short = new Uint8Array(10 + 2 + base.length - afterComment);
     short.set(base.subarray(0, 10));
@@ -519,7 +539,7 @@ describe("bounds and partial reads", () => {
     const limits = { ...NIFTI_READER.limits, maxInflatedBytes: 100 };
     expect((await scan(load("example4d.nii.gz"), { limits })).result).toMatchObject({
       coverage: "partial",
-      incomplete: "limit",
+      incomplete: "person-field-unread",
     });
   });
 });
@@ -603,15 +623,53 @@ describe("the DICOM extension, round 2", () => {
   });
 });
 
+describe("extensions no rule reads (#2826)", () => {
+  const text = new TextEncoder().encode('<xcede><subject name="Quintavius Hollberry"/></xcede>');
+
+  test("an extension whose code can carry text, skipped unread, is person-field-unread", async () => {
+    // XCEDE (8), MIND's identifier (18), CIFTI-2 (32), the ignore code (0) and an unregistered one.
+    for (const code of [0, 8, 18, 32, 41]) {
+      const { result } = await scan(withExtension(code, text));
+      expect(result, `code ${code}`).toMatchObject({
+        coverage: "partial",
+        incomplete: "person-field-unread",
+      });
+    }
+  });
+
+  test("a numeric-only extension (b-values, directions, tensor, harmonics, frame timing) reads complete", async () => {
+    expect([...NIFTI_BINARY_ECODES].sort((a, b) => a - b)).toEqual([20, 22, 24, 26, 34]);
+    for (const code of NIFTI_BINARY_ECODES) {
+      const { result } = await scan(withExtension(code, new Uint8Array(64)));
+      expect(result, `code ${code}`).toEqual({ findings: [], coverage: "complete" });
+    }
+  });
+});
+
 describe("headers and gzip, round 1", () => {
-  test("NIfTI-2 big-endian is read; a 540-byte header without NIfTI-2's magic is unsupported-version", async () => {
+  test("NIfTI-2 big-endian is read; a 540-byte header without NIfTI-2's magic is person-field-unread", async () => {
     const bytes = load("nifti2-bigendian.nii");
     const { result } = await scan(bytes);
     expect(result).toEqual({ findings: [], coverage: "complete" });
+    // Without the magic its extensions are not read, and one can name a person (ADR 0157).
     const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
     expect((await scan(nomagic)).result).toMatchObject({
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("a CIFTI-2 file without NIfTI-2's magic leaves its extension unread: person-field-unread", async () => {
+    const bytes = load("row_major.dconn.nii");
+    const header = await readNiftiHeader(bufferSource(bytes));
+    expect(header.extensions).toEqual([{ code: 32, size: 944 }]);
+    const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
+    const unread = await readNiftiHeader(bufferSource(nomagic));
+    expect(unread.format).toBe("nifti2");
+    expect(unread.extensions).toEqual([]);
+    expect((await scan(nomagic)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
     });
   });
 

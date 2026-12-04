@@ -49,6 +49,7 @@ import { authWebRoutes } from "../src/routes/auth-web";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { asSend, withFakeResend } from "./helpers/resend";
 
 const APP_ORIGIN = "https://app.nemar.org";
 
@@ -263,22 +264,30 @@ describe("matches the real deploy config (backend/wrangler-sccn.toml's DEV_EMAIL
     seedUser({ username: "test-admin", email: "testadmin@nemar.org", role: "admin" });
     const env = baseEnv({ DEV_EMAIL_ALLOWLIST: TOML_DEV_EMAIL_ALLOWLIST });
 
-    const res = await app.request(
-      "/auth/code/request",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "testadmin@nemar.org" }),
+    // Resend is moved to a local server (helpers/resend.ts) that rejects the
+    // fake API key with a 401, as the real API does; nothing leaves loopback.
+    const { res, sent } = await withFakeResend(
+      async (calls) => {
+        const res = await app.request(
+          "/auth/code/request",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "testadmin@nemar.org" }),
+          },
+          env,
+        );
+        return { res, sent: [...calls] };
       },
-      env,
+      { status: 401 },
     );
 
-    // Real delivery is attempted (the fence allows it); Resend itself will
-    // reject the fake API key, which the route treats as a 503 -- the
-    // important assertion is that it got PAST the fence and attempted the
-    // real call at all (fetchCalls non-empty), unlike the fenced case above.
+    // Real delivery is attempted (the fence allows it); Resend rejects the
+    // fake API key, which the route treats as a 503 -- the important
+    // assertion is that it got PAST the fence and attempted the real send at
+    // all, unlike the fenced case above.
     expect(res.status).toBe(503);
-    expect(fetchCalls.length).toBeGreaterThan(0);
-    expect(fetchCalls[0]).toContain("api.resend.com");
+    expect(sent.map((c) => c.path)).toEqual(["/emails"]);
+    expect(sent.map((c) => asSend(c).to)).toEqual([["testadmin@nemar.org"]]);
   });
 });

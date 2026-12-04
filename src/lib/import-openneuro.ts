@@ -104,8 +104,14 @@ const S3_BUCKET = "nemar";
 const S3_REGION = "us-east-2";
 
 /** The dataset's `nemar-s3` remote, as prepare and finalize configure it. */
-function nemarS3RemoteConfig(nemarId: string): S3RemoteConfig {
-  return { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION };
+function nemarS3RemoteConfig(nemarId: string, testEndpoint?: string): S3RemoteConfig {
+  return {
+    name: "nemar-s3",
+    bucket: S3_BUCKET,
+    prefix: `${nemarId}/objects`,
+    region: S3_REGION,
+    ...(testEndpoint ? { testEndpoint } : {}),
+  };
 }
 /** Default parallel server-side copies per shard. Higher than the old 8 because
  *  the runner is no longer the byte bottleneck (copies stay on AWS's backbone). */
@@ -146,7 +152,23 @@ interface ImportOptions {
    * For tests; a run leaves it unset and asks openneuro.org.
    */
   openNeuroLookup?: Parameters<typeof fetchOpenNeuroLatestTag>[1];
+  /**
+   * TEST ONLY: the URL of a local S3 stand-in finalize points `nemar-s3` at
+   * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+   */
+  s3TestEndpoint?: string;
+  /**
+   * How long finalize waits for the enrichment (the reindex) before it goes on without it.
+   * Defaults to {@link FINALIZE_ENRICHMENT_TIMEOUT_MS}; tests shorten it.
+   */
+  enrichmentTimeoutMs?: number;
 }
+
+/**
+ * Finalize's bound on the enrichment request (the reindex): it runs before the publication request
+ * (ADR 0156), so a stalled one must not hold the import; past this it is abandoned, non-fatally.
+ */
+export const FINALIZE_ENRICHMENT_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Outcome of `waitForBidsValidationRun`. Distinguishes three states an
@@ -2192,7 +2214,7 @@ function reportFailureWords(err: unknown): string {
 }
 
 /**
- * Report finalize's size-checked tree check to the server (ADR 0152) through the import-state
+ * Report finalize's size-checked tree check to the server (ADR 0156) through the import-state
  * callback, which takes the onboard workflow's webhook token. Tried {@link REPORT_ATTEMPTS} times
  * with a doubling pause; each failure is logged with its cause. A check that cannot be recorded
  * THROWS: without it the server never publishes the import and an approval is refused as
@@ -2268,6 +2290,46 @@ export async function finalizeImport(
 
   console.log(chalk.cyan(`\n[finalize] ${openneuroId} -> ${nemarId}\n`));
 
+  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
+  // for the freshly imported dataset. Without this, on* datasets stay with
+  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
+  // post-version-DOI sync skips on* because it can't push to nemar.org).
+  //
+  // It runs FIRST (ADR 0156), before the tree check and before the publication
+  // request. Enrichment commits `.nemar/metadata.json`, and a placeholder
+  // `participants.tsv` for a dataset that has none. Before the tree check, so the
+  // clone the check reads (`data_verified_commit`) already holds both: a commit
+  // after it that adds `participants.tsv` is not one NEMAR's text writes may move
+  // the screened head past, and the release would hold the import as
+  // `data-moved`. Before the request, so the identifier screen the request starts
+  // reads the final head and the release does not spend its one re-screen on a
+  // `stale` verdict. Failure here, a timeout included, is logged but non-fatal:
+  // the import goes on. Operators can re-run with `nemar admin dataset reindex
+  // <id>` afterward.
+  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
+  try {
+    const result = await reindexDataset(nemarId, undefined, {
+      timeoutMs: options.enrichmentTimeoutMs ?? FINALIZE_ENRICHMENT_TIMEOUT_MS,
+    });
+    const enrichmentOk = result.enrichment?.status === "ok";
+    const colsOk = result.sync?.metadata_columns_written === true;
+    if (enrichmentOk && colsOk) {
+      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
+    } else {
+      const parts: string[] = [];
+      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
+      if (!colsOk) parts.push("metadata columns not written");
+      reindexSpinner.warn(
+        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    reindexSpinner.warn(
+      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
+    );
+  }
+
   const hasData = !options.skipData && manifest.items.length > 0;
   // Empty-manifest publish guard (#828, defense-in-depth for the prepare guard):
   // an empty manifest with !skipData means no data was copied. Before publishing,
@@ -2276,7 +2338,7 @@ export async function finalizeImport(
   // published empty pre-fix). Catches a manual finalize re-run against a stale
   // pre-guard empty manifest. A truly metadata-only dataset (0 annexed files)
   // passes through and publishes with no data, as intended.
-  // The size-checked tree check this run made (ADR 0152): the commit whose tree it read and how
+  // The size-checked tree check this run made (ADR 0156): the commit whose tree it read and how
   // many annexed keys it proved present. Reported to the server below; it is what lets the server
   // publish the import by itself. `--skip-data` copies nothing and proves nothing.
   let dataVerified: { commit: string; keys: number } | null = null;
@@ -2335,7 +2397,7 @@ export async function finalizeImport(
     cloneSpinner.succeed(`Cloned ${nemarId}`);
 
     const s3Creds = resolveS3Credentials();
-    const nemarS3 = nemarS3RemoteConfig(nemarId);
+    const nemarS3 = nemarS3RemoteConfig(nemarId, options.s3TestEndpoint);
     const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));
@@ -2467,8 +2529,8 @@ export async function finalizeImport(
     console.error(chalk.red(decision.abortReason));
     process.exit(1);
   }
-  // Step 10: Request publication (ADR 0152). Finalize never approves a mirror: the server
-  // publishes it when its data is verified (reported above), BIDS validation is green and the
+  // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
+  // publishes it when its data is verified (reported below), BIDS validation is green and the
   // identifier screen is clear or acknowledged.
   //
   // Idempotency (#985, epic #967 recover): finalize also runs as the last
@@ -2530,36 +2592,6 @@ export async function finalizeImport(
   const outcomeLine = describePublicationDecision(nemarId, publication);
   if (publication.outcome === "review") pubSpinner.warn(outcomeLine);
   else pubSpinner.succeed(outcomeLine);
-
-  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
-  // for the freshly imported dataset. Without this, on* datasets stay with
-  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
-  // post-version-DOI sync skips on* because it can't push to nemar.org).
-  //
-  // Failure here is logged but non-fatal: the import itself is complete (and the
-  // dataset published, when the screen was clear). Operators can re-run with
-  // `nemar admin dataset reindex <id>` afterward.
-  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
-  try {
-    const result = await reindexDataset(nemarId);
-    const enrichmentOk = result.enrichment?.status === "ok";
-    const colsOk = result.sync?.metadata_columns_written === true;
-    if (enrichmentOk && colsOk) {
-      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
-    } else {
-      const parts: string[] = [];
-      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
-      if (!colsOk) parts.push("metadata columns not written");
-      reindexSpinner.warn(
-        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
-      );
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    reindexSpinner.warn(
-      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
-    );
-  }
 
   if (options.persistStaging) {
     await cleanupStaging(nemarId, S3_BUCKET, S3_REGION);

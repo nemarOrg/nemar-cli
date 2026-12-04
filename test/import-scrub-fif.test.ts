@@ -429,7 +429,7 @@ describe("the import refuses every FIF it cannot scrub, and says why", () => {
       { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: builtFif(many) },
     ]);
     expect(err.code).toBe("scrub-unverified");
-    expect(err.message).toContain("fif-limit x1");
+    expect(err.message).toContain("fif-person-field-unread x1");
     expect(isDeterministicScrubRefusal(err.message)).toBe(true);
   }, 120_000);
 

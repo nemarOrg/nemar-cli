@@ -1,5 +1,5 @@
 /**
- * Migration 0179_publish_metrics.sql (epic #2713, #2717), on a real SQLite database.
+ * Migration 0183_publish_metrics.sql (epic #2713, #2717), on a real SQLite database.
  *
  * What is pinned: both tables exist with their columns and keys; a snapshot time may be unknown
  * (NULL `created_at`, NULL `first_seen_at`) and is never filled in by the schema; the availability
@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { freshDb } from "./helpers/d1";
 
 const MIGRATIONS_DIR = join(import.meta.dir, "../src/db/migrations");
-const TARGET = "0179_publish_metrics.sql";
+const TARGET = "0183_publish_metrics.sql";
 
 function dbBeforeTarget(): Database {
   const db = new Database(":memory:");
@@ -35,7 +35,7 @@ function columns(db: Database, table: string) {
     .all() as { name: string; type: string; nn: number; pk: number }[];
 }
 
-describe("migration 0179: the tables", () => {
+describe("migration 0183: the tables", () => {
   test("openneuro_snapshot_times: keyed by (source_id, tag), both times nullable", () => {
     expect(columns(freshDb(), "openneuro_snapshot_times")).toEqual([
       { name: "source_id", type: "TEXT", nn: 1, pk: 1 },
@@ -94,7 +94,7 @@ describe("migration 0179: the tables", () => {
   });
 });
 
-describe("migration 0179: what the rows can hold", () => {
+describe("migration 0183: what the rows can hold", () => {
   test("an unknown snapshot time stays NULL: the schema invents no default", () => {
     const db = freshDb();
     db.prepare("INSERT INTO openneuro_snapshot_times (source_id, tag) VALUES (?, ?)").run(

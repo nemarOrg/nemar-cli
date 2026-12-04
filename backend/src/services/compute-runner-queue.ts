@@ -75,6 +75,7 @@ import {
   type RunnerHeartbeatRequest,
 } from "../../../shared/contract/compute-runner.js";
 import type { Bindings } from "../types/bindings.js";
+import type { FloorStoreSize } from "./compute-floor-memory.js";
 import { type ComputeJobRow, getJob, writeRecords } from "./compute-jobs.js";
 import {
   CANCEL_PENDING_FAILED_MINUTES,
@@ -1016,6 +1017,9 @@ async function rebuiltSpec(
   const image = readRuntimeImage(env);
   if (image.state !== "ok") return { kind: "unreachable" };
   let zarrSource: ZarrCommitAttestation | null = null;
+  // The stores the floor's memory was sized from at dispatch (ADR 0163), read again from the same index: an index
+  // that changed since sizes another figure, so the digest differs and the job is a mismatch, never a guess.
+  let storeSizes: FloorStoreSize[] | null = null;
   if (stamp.input === "zarr") {
     const checked = await checkZarrSource(env, stamp.dataset_id, stamp.version);
     if (!checked.ok) {
@@ -1028,6 +1032,7 @@ async function rebuiltSpec(
       equivalence: checked.equivalence,
       deltaPaths: checked.deltaPaths,
     };
+    storeSizes = checked.storeSizes;
   }
   try {
     return {
@@ -1038,6 +1043,7 @@ async function rebuiltSpec(
         input: stamp.input,
         image: { ref: image.ref, digest: image.digest },
         zarrSource,
+        storeSizes,
         env,
       }),
     };

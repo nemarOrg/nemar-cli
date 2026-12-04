@@ -196,6 +196,7 @@ describe("update", () => {
         support_tickets: false,
         compute_requests: false,
         storage_alerts: false,
+        mesh_alerts: false,
         news: false,
         rfcs: false,
         maintenance: false,

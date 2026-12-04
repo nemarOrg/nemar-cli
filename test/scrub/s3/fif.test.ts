@@ -427,7 +427,7 @@ describe("every FIF stop of the plan, on built files", () => {
         const r = await run(standin, planArgs(dir));
         expect(r.exitCode, r.all).toBe(4);
         expect(r.stdout).toContain(
-          "unreadable by reason: fif-corrupt=1, fif-gzip=1, fif-labels-disagree=1, fif-limit=1, fif-range-covers-tag-header=1, fif-tag-overlap=1, patch-span-too-large=1, size-too-small=1",
+          "unreadable by reason: fif-corrupt=1, fif-gzip=1, fif-labels-disagree=1, fif-person-field-unread=1, fif-range-covers-tag-header=1, fif-tag-overlap=1, patch-span-too-large=1, size-too-small=1",
         );
         expect(leaksAName(`${r.all}\n${dirText(dir)}`)).toBeNull();
       } finally {

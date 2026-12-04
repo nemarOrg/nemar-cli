@@ -377,6 +377,7 @@ export async function readRecordings<E extends RecordingEntry>(
     zip: make(),
     fif: make(),
     nifti: make(),
+    mef3: make(),
   });
   const out: RecordingsOutcome = {
     findings: [],

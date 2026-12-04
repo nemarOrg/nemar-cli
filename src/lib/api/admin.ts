@@ -956,6 +956,22 @@ export async function dispatchCooldown(datasetIds: string[]): Promise<{ updated:
   );
 }
 
+/**
+ * Lease OpenNeuro ids the CLI is about to dispatch (ADR 0158): the server writes the same 3-hour
+ * lease its own tick writes, so neither the tick nor a retry lane sends one of them meanwhile.
+ */
+export async function recordDispatchLease(sourceIds: string[]): Promise<{ leased: number }> {
+  return request(
+    "/admin/imports/dispatch-lease",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_ids: sourceIds }),
+    },
+    true,
+  );
+}
+
 // ============================================================================
 // Reindex (epic #417 phase 3)
 // ============================================================================
@@ -1029,6 +1045,8 @@ export interface ReindexBulkResponse {
 export async function reindexDataset(
   datasetId: string,
   options?: ReindexOptions,
+  /** Abandon the request after this long, as a network failure (`ApiError` status 0). */
+  limits?: { timeoutMs?: number },
 ): Promise<ReindexResponse> {
   return request<ReindexResponse>(
     `/admin/datasets/${datasetId}/reindex`,
@@ -1038,6 +1056,9 @@ export async function reindexDataset(
       body: JSON.stringify(options ?? {}),
     },
     true,
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
 }
 
@@ -1334,6 +1355,35 @@ export async function availabilityReportSweep(options?: {
   );
 }
 
+/** The summary passes of `?summary-passes=N` (epic #2713): one call's totals. */
+export interface AvailabilitySummarySweepResponse {
+  summaries: {
+    passes: number;
+    examined: number;
+    written: number;
+    failed: number;
+    /** Stamped datasets still without a summary, failures included; null when not counted. */
+    remaining: number | null;
+  };
+}
+
+/** The most summary passes one call asks for; the server clamps to what one invocation allows. */
+const AVAILABILITY_SUMMARY_PASSES_PER_CALL = 8;
+
+/**
+ * Run the summary backfill several passes in one call (`?summary-passes=N`): reads each stamped
+ * dataset's committed report and stores its summary, 50 a pass, bounded by the server.
+ */
+export async function availabilitySummarySweep(
+  passes = AVAILABILITY_SUMMARY_PASSES_PER_CALL,
+): Promise<AvailabilitySummarySweepResponse> {
+  return request<AvailabilitySummarySweepResponse>(
+    `/admin/datasets/availability-report-sweep?summary-passes=${passes}`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+    true,
+  );
+}
+
 /** Clear every stamped row so a corrected report generator can re-sweep from scratch. */
 export async function availabilityReportSweepReset(): Promise<AvailabilityReportSweepResetResponse> {
   return request<AvailabilityReportSweepResetResponse>(
@@ -1582,6 +1632,8 @@ export interface AdminAlertPreferences {
   compute_requests: boolean;
   /** #2497 (ADR 0145): bucket-policy near-cap, full and incomplete-rollback alerts. */
   storage_alerts: boolean;
+  /** The local MeSH mirror is empty, stale, cannot check NLM, or refused NLM's newest file. */
+  mesh_alerts: boolean;
 }
 
 /**
@@ -2870,4 +2922,74 @@ export async function getUsernameById(id: number): Promise<string | null> {
     true,
   );
   return res.user.username;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The MeSH mirror (`GET /admin/mesh`, `POST /admin/mesh/sync`). The shapes are the backend's
+// `MeshMirrorState`, `MeshFreshness` and `MeshSyncStepResult` (backend/src/services/mesh/), written
+// here because the CLI does not import the backend.
+
+export interface MeshReleaseView {
+  generation: number;
+  meshYear: number;
+  sourceUrl: string;
+  sourceLastModified: string | null;
+  sourceEtag: string | null;
+  state: "loading" | "active" | "retired" | "abandoned";
+  cursor: number;
+  descriptorCount: number;
+  termCount: number;
+  startedAt: string;
+  activatedAt: string | null;
+  endedAt: string | null;
+  purgedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface MeshFileView {
+  year: number;
+  lastModified: string | null;
+  etag: string | null;
+}
+
+export interface MeshMirrorStateView {
+  active: MeshReleaseView | null;
+  orphanedActive: MeshReleaseView | null;
+  loading: MeshReleaseView | null;
+  unpurged: MeshReleaseView[];
+  sync: {
+    lastCheckAt: string | null;
+    lastCheckOkAt: string | null;
+    lastCheckError: string | null;
+    newestSeen: (MeshFileView & { at: string | null }) | null;
+    refused: (MeshFileView & { reason: string | null; at: string | null }) | null;
+    updatedAt: string | null;
+  };
+}
+
+export interface MeshStatusResponse {
+  state: MeshMirrorStateView;
+  freshness: { status: "empty" | "current" | "stale"; reasons: string[] };
+}
+
+export interface MeshSyncStepResponse {
+  step: string;
+  detail: string;
+  generation?: number;
+  state: MeshMirrorStateView;
+}
+
+/** `GET /admin/mesh`: the mirror's releases, its last check, and its freshness. */
+export async function getMeshStatus(): Promise<MeshStatusResponse> {
+  return request<MeshStatusResponse>("/admin/mesh", {}, true);
+}
+
+/** `POST /admin/mesh/sync`: one sync step; `force` checks now and reloads even an unchanged file. */
+export async function postMeshSyncStep(force: boolean): Promise<MeshSyncStepResponse> {
+  return request<MeshSyncStepResponse>(
+    "/admin/mesh/sync",
+    post(force ? { force: true } : {}),
+    true,
+  );
 }

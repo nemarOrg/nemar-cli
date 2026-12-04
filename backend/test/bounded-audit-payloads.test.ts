@@ -215,7 +215,7 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     return out;
   }
 
-  test("a failed run stores a count and pointer, independent of entry count", async () => {
+  test("a failed run stores counts and a pointer, independent of entry count", async () => {
     const df = failures(877);
     expect(byteLength(JSON.stringify(df))).toBeGreaterThan(95_000); // fixture reaches the boundary
     const res = await post({
@@ -229,8 +229,13 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     expect(res.status).toBe(200);
 
     const stored = row().zarr_data_failures as string;
+    // Counts and a pointer, per-code counts included (#1805); nothing per file.
     expect(byteLength(stored)).toBeLessThan(100);
-    expect(JSON.parse(stored)).toEqual({ count: 877, detail_ref: "zarr/index.json" });
+    expect(JSON.parse(stored)).toEqual({
+      count: 877,
+      detail_ref: "zarr/index.json",
+      codes: { mixed_sample_rates: 877 },
+    });
     expect(stored).not.toContain("sub-0000");
     expect(row().zarr_failure_count).toBe(877);
   });
@@ -248,6 +253,7 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     expect(JSON.parse(row().zarr_data_failures as string)).toEqual({
       count: 2,
       detail_ref: "zarr/index.json",
+      codes: { mixed_sample_rates: 2 },
     });
     expect(row().zarr_failed_at).not.toBeNull();
   });
@@ -260,5 +266,80 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     expect(res.status).toBe(200);
     expect(row().zarr_data_failures).toBeNull();
     expect(row().zarr_failed_at).toBeNull();
+  });
+
+  // #1666: a retry round or a published deferral attempts only some recordings,
+  // so its `errors` (this run's failures) can be 0 while the index it published
+  // still lists a typed failure carried from an earlier run. The row has to
+  // describe the index, not the run.
+  test("a coverage body whose index lists a carried failure keeps it on the row", async () => {
+    const res = await post({
+      dataset_id: DATASET,
+      status: "ready",
+      store_count: 1,
+      errors: 0,
+      failure_count: 1,
+      data_failures: failures(1),
+      pending_count: 1,
+      discovered_count: 3,
+    });
+    expect(res.status).toBe(200);
+    expect(row().zarr_failure_count).toBe(1);
+    expect(row().zarr_failed_at).not.toBeNull();
+    expect(JSON.parse(row().zarr_data_failures as string)).toEqual({
+      count: 1,
+      detail_ref: "zarr/index.json",
+      pending: 1,
+      discovered: 3,
+      codes: { mixed_sample_rates: 1 },
+    });
+  });
+
+  test("a coverage body whose index lists no failure clears the count and the stamp", async () => {
+    await post({ dataset_id: DATASET, status: "failed", errors: 3, data_failures: failures(3) });
+    expect(row().zarr_failed_at).not.toBeNull();
+
+    const res = await post({
+      dataset_id: DATASET,
+      status: "ready",
+      store_count: 3,
+      errors: 0,
+      failure_count: 0,
+      data_failures: [],
+      pending_count: 0,
+      discovered_count: 3,
+    });
+    expect(res.status).toBe(200);
+    expect(row().zarr_failure_count).toBe(0);
+    expect(row().zarr_failed_at).toBeNull();
+    expect(row().zarr_data_failures).toBeNull();
+  });
+
+  // The class guard, through the route: for every combination of this run's
+  // errors and the index's failure count, a coverage body leaves the index's
+  // count on the row and stamps `zarr_failed_at` exactly when either is non-zero.
+  // A body without coverage counts keeps the clamp to its own errors.
+  test("every coverage body leaves the index's failure count and stamp on the row", async () => {
+    for (const withPending of [true, false]) {
+      for (let errors = 0; errors <= 3; errors++) {
+        for (let failureCount = 0; failureCount <= 3; failureCount++) {
+          const label = JSON.stringify({ withPending, errors, failureCount });
+          const res = await post({
+            dataset_id: DATASET,
+            status: "ready",
+            store_count: 2,
+            errors,
+            failure_count: failureCount,
+            data_failures: failures(failureCount),
+            ...(withPending ? { pending_count: 0, discovered_count: 2 + failureCount } : {}),
+          });
+          expect(res.status, label).toBe(200);
+          const expected = withPending ? failureCount : Math.min(failureCount, errors);
+          expect(row().zarr_failure_count, label).toBe(expected);
+          expect(row().zarr_errors, label).toBe(errors);
+          expect(row().zarr_failed_at === null, label).toBe(!(errors > 0 || expected > 0));
+        }
+      }
+    }
   });
 });

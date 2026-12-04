@@ -366,7 +366,7 @@ describe("discoverOpenNeuroDatasets pagination (injected fetch, real Responses)"
 });
 
 // ---------------------------------------------------------------------------
-// Snapshot times (epic #2713, #2717; migration 0179)
+// Snapshot times (epic #2713, #2717; migration 0183)
 // ---------------------------------------------------------------------------
 
 const RECORDED_PAGE = JSON.parse(

@@ -282,17 +282,14 @@ const HOSTILE = (() => {
 })();
 
 describe("built files", () => {
-  test("every copy of a duplicated tag is judged and replaced on its own", async () => {
+  test("a duplicated name tag is a person field the reader cannot vouch for: never patched", async () => {
+    // The header keeps the last copy (a placeholder) while the first still holds the name; the
+    // reader (card S3) calls the read `person-field-unread`, and every caller refuses an
+    // incomplete plan, so nothing is written. Each copy is still located and judged on its own.
     const bytes = fifFile(tag(403, 10, latin1("Marlow")), tag(403, 10, latin1("xxx")));
-    const path = "sub-07/meg/sub-07_meg.fif";
-    const plan = await planFifPatch(bufferSource(bytes), path);
-    // The header keeps the last copy (a placeholder); the first still holds the name.
-    expect(plan.ranges).toHaveLength(1);
-    const patched = applyPatchRanges(bytes, plan.ranges);
-    expect(Buffer.from(patched).indexOf(Buffer.from("Marlow", "latin1"))).toBe(-1);
-    expect(
-      await proveFifPatch(bufferSource(bytes), bufferSource(patched), path, plan.ranges),
-    ).toEqual({ ok: true });
+    const plan = await planFifPatch(bufferSource(bytes), "sub-07/meg/sub-07_meg.fif");
+    expect(plan.incomplete).toBe("person-field-unread");
+    expect(plan.tags).toHaveLength(1);
   });
 
   test("a birthday tag that is not a Julian day is refused, never guessed", async () => {

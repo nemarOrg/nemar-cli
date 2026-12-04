@@ -19,6 +19,7 @@ import {
   policyByteSize,
   removePrivateDataset,
 } from "./bucket-policy.js";
+import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js";
 import { isValidDatasetId } from "./datasetId.js";
 
 export interface PresignedUrlOptions {
@@ -1283,6 +1284,11 @@ export interface ZarrIndexInfo {
    * getZarrIndex already fetched and parsed the whole index for storeCount.
    */
   recordingStats: RecordingStats;
+  /**
+   * The stores a `nemar-floor` run of the Zarr input would run, each by its one EEG group's size (null when the
+   * index does not state one), or null when the index has no list of stores (`floorStoreSizes`, ADR 0163).
+   */
+  eegStoreSizes: FloorStoreSize[] | null;
 }
 
 /**
@@ -1354,6 +1360,7 @@ export async function getZarrIndex(
     engineVersion: typeof parsed.engine_version === "string" ? parsed.engine_version : null,
     etag,
     recordingStats: aggregateRecordingStats(parsed),
+    eegStoreSizes: floorStoreSizes(parsed),
   };
 }
 
@@ -1419,10 +1426,11 @@ export interface ObjectLockFailure {
 }
 
 /**
- * Objects one `applyObjectLockBatch` call locks by default. Sized for Cloudflare Workers Paid plan
- * (1,000 subrequests per invocation). Per-invocation cost: ~7 D1 + 1 LIST + 100 PUTs + ~15 hidden
- * runtime overhead = ~123 subrequests, leaving 8× headroom before the cap. Halves CLI round-trips
- * from the previous 25-batch value (e.g. nm000103: 36 batches instead of 141) and lets most
+ * Objects one `applyObjectLockBatch` call locks by default. Sized for Cloudflare Workers Paid plan,
+ * against a figure a tenth of the real allowance, 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+ * lib/invocation-budget.ts), so the size is now conservative. Per-invocation cost: ~7 D1 + 1 LIST +
+ * 100 PUTs + ~15 hidden runtime overhead = ~123 subrequests, far below the allowance. Halves CLI
+ * round-trips from the previous 25-batch value (e.g. nm000103: 36 batches instead of 141) and lets most
  * approvals complete in a single invocation without using the retry loop. Note: this requires the
  * deployed worker to be on Workers Paid (Free plan caps at 50 subrequests, which doesn't fit 100
  * PUTs). The CLI quotes it as `OBJECTS_PER_LOCK_CALL` (`src/lib/publication-review-next.ts`),

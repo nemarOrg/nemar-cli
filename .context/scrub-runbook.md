@@ -1223,7 +1223,7 @@ aws s3api list-objects-v2 --bucket nemar --prefix "$D/" --delimiter / --output j
 ```
 
 Expect only `objects/`, `version/`, `archives/` (none for a dataset over the archive policy), `zarr/` (none without a Zarr copy) and `corrections/`, plus anything the maintainer has named, and `loose_objects` 0.
-Anything else, such as `qa/` (pipeline QA output that `scripts/hallu-qa-sync.sh` copies from Hallu) or `staging/` (an import's staging area, which a finished import removes): it is counted below; stop and ask before the flip.
+Anything else, such as `qa/` (pipeline QA output that the `scripts/hallu-qa-sync.sh` job copied from Hallu until it was retired on 2026-10-13) or `staging/` (an import's staging area, which a finished import removes): it is counted below; stop and ask before the flip.
 
 Then the history and the staging copies, counts only (`staging/` is excluded from public read by the bucket policy, `backend/src/services/bucket-policy.ts`, but it is a copy NEMAR controls):
 
@@ -1425,12 +1425,12 @@ What differs:
 - **Plan (step 1).**
   A FIF key is read by the FIF reader through the screen's page cache and limits (at most 8 MiB and 2,000 ranged reads per object), with the BIDS subject label of every manifest path that names it; a FIF key no manifest names is read with no label, the strict reading.
   The FIF reasons are finding kinds: `fif-subject-name`, `fif-subject-id`, `fif-birthday`.
-  A FIF key is `unreadable`, and the plan exits 4, for `fif-gzip` (a `.fif.gz` that holds an identifier: it cannot be patched in place, so a person decides), `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-limit` or `fif-corrupt` (the reader did not reach the end of the measurement info), and `fif-labels-disagree` (two manifest paths with different subject labels give different patches).
+  A FIF key is `unreadable`, and the plan exits 4, for `fif-gzip` (a `.fif.gz` that holds an identifier: it cannot be patched in place, so a person decides), `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-person-field-unread` (a bound stopped the walk before the measurement info closed, or a person tag was cut or given twice) or `fif-corrupt` (the reader did not reach the end of the measurement info), and `fif-labels-disagree` (two manifest paths with different subject labels give different patches).
   A clean `.fif.gz` is read and planned clean.
   What to do on each stop, by word:
   - `fif-gzip`: a person decides for that file (withdraw it, or replace it with a scrubbed recompressed file as a new key outside these tools); nothing patches a compressed stream in place.
   - `fif-time` (one read over the screen's 60 seconds): plan again; on a slow link, with a larger `--fif-read-ms`.
-  - `fif-limit` (past 8 MiB fetched, 2,000 reads or 20,000 tags) or `fif-corrupt` / `fif-unsupported-datatype`: read the file with MNE-Python on a private host (`scripts/dev/fif-oracle.py`, names only) to see whether it is damaged or only large; the bounds are the screen's, so the file is unscreened too; stop and ask.
+  - `fif-person-field-unread` (a bound, 8 MiB fetched, 2,000 reads or 20,000 tags, stopped the walk before the measurement info closed, or a name, `his_id` or comment tag was cut short or given twice in one subject block), `fif-limit`, or `fif-corrupt` / `fif-unsupported-datatype`: read the file with MNE-Python on a private host (`scripts/dev/fif-oracle.py`, names only) to see whether it is damaged or only large; the bounds are the screen's, so the file is unscreened too; stop and ask.
   - `fif-labels-disagree`: one recording named at two subjects' paths; find the paths in the manifests (`jq`, names only, in `$W`) and stop and ask, because one new key cannot carry two labels.
   - `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-range-covers-tag-header`: a malformed or hostile file; stop and ask, never patch by hand.
   - `patch-span-too-large` or `patch-range-too-large`: the identifier tags lie farther apart than one 128 MiB upload window, or a range is over 64 KiB; stop and ask.
@@ -1543,7 +1543,7 @@ None of them is solved, and none may be reported as solved.
    A branch is not this: it is deleted before the clone ("Before each dataset", item 7).
 2. **The Hallu copies.**
    `scripts/hallu-sync.sh` (hourly, by its header; the live crontab is UNVERIFIED) keeps, for every public `nm` dataset, a clone with its annexed content under `/data/qumulo/openneuro/<id>` and the archive zip as `zip_files/<id>.zip`, readable by the `nemar` group, and never deletes a dataset that goes private (it removes only an incomplete download).
-   `processed/<id>/` holds the pipeline's QA output, which `scripts/hallu-qa-sync.sh` copies to `s3://nemar/<id>/qa/` (step 16 lists that prefix).
+   `processed/<id>/` holds the pipeline's QA output, which `scripts/hallu-qa-sync.sh` copied to `s3://nemar/<id>/qa/` until it was retired on 2026-10-13 (step 16 lists that prefix).
    Decided by the maintainer on 2026-10-06: "Leave the Hallu copies."
    What the operator will see: at first, nothing.
    The sync compares the version it recorded with the catalog's latest version, and a scrub keeps the version numbers, so it logs `[SKIP] <id>: data up to date` and keeps the pre-scrub clone and zip without an error.

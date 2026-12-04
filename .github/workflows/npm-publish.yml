@@ -207,15 +207,83 @@ jobs:
           echo "✓ Dev backend URL injected successfully"
 
       - name: Publish to npm
+        id: publish
         if: steps.version.outputs.skip_publish == 'false'
         # Note: --provenance requires public repos; using OIDC auth without provenance for private repo
         # Use --ignore-scripts for dev to preserve URL injection (skip prepublishOnly rebuild)
+        #
+        # A rerun must not fail on a version that is already out. GitHub can record a job
+        # cancelled after it published (run 47240621186 logged its last step at 01:08:07 and was
+        # marked cancelled at 01:20:58), and the rerun then died on npm's E403 "cannot publish
+        # over the previously published versions" (run 47240966647). So ask the registry first.
+        # 404: the version is absent and this run publishes it. 200: skip only when the
+        # published build is this commit's (same version and gitHead) and the tag still points
+        # at it; otherwise fail, since a rerun of an older commit's job would leave the tag on a
+        # newer build while the preview comment named this one. Any other answer means the
+        # registry could not say, and the step fails rather than guess "published".
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BRANCH: ${{ steps.version.outputs.branch }}
         run: |
-          if [ "${{ steps.version.outputs.branch }}" = "dev" ]; then
-            npm publish --tag ${{ steps.version.outputs.tag }} --access public --ignore-scripts
-          else
-            npm publish --tag ${{ steps.version.outputs.tag }} --access public
+          if [ -z "${VERSION:-}" ]; then
+            # An empty version would ask for the packument itself, which answers 200.
+            echo "::error::no version to publish"
+            exit 1
           fi
+          case "$VERSION" in
+            *[!0-9A-Za-z.+-]*)
+              echo "::error::refusing to ask the registry about an unexpected version: $VERSION"
+              exit 1
+              ;;
+          esac
+
+          # GET $1 into the file $2, up to three tries; sets STATUS to 200, 404 or the last
+          # other answer (000 for a transport error, which curl's -w prints and its exit status
+          # is read as).
+          registry_get() {
+            STATUS=000
+            for attempt in 1 2 3; do
+              STATUS=$(curl -s -o "$2" -w '%{http_code}' --max-time 20 "$1") || STATUS=000
+              if [ "$STATUS" = "200" ] || [ "$STATUS" = "404" ]; then return 0; fi
+              echo "registry answered $STATUS for $1 (attempt $attempt of 3)"
+              if [ "$attempt" -lt 3 ]; then sleep 2; fi
+            done
+          }
+
+          BODY=$(mktemp)
+          registry_get "https://registry.npmjs.org/nemar-cli/${VERSION}" "$BODY"
+
+          if [ "$STATUS" = "200" ]; then
+            if ! jq -e --arg v "$VERSION" --arg h "$GITHUB_SHA" '.version == $v and .gitHead == $h' "$BODY" > /dev/null; then
+              RECORDED=$(jq -r '"\(.version // "no version") from gitHead \(.gitHead // "none")"' "$BODY" 2>/dev/null) || RECORDED="an unreadable record"
+              echo "::error::nemar-cli@${VERSION} is on the registry but its record is ${RECORDED}, not ${VERSION} from gitHead ${GITHUB_SHA}"
+              exit 1
+            fi
+            registry_get "https://registry.npmjs.org/-/package/nemar-cli/dist-tags" "$BODY"
+            if [ "$STATUS" != "200" ] || ! CURRENT=$(jq -er --arg t "$TAG" '.[$t] // ""' "$BODY"); then
+              echo "::error::the registry could not say where the $TAG tag points (status ${STATUS})"
+              exit 1
+            fi
+            if [ "$CURRENT" != "$VERSION" ]; then
+              echo "::error::nemar-cli@${VERSION} is on the registry but $TAG points at ${CURRENT:-nothing}; push a new commit to republish"
+              exit 1
+            fi
+            echo "::notice::nemar-cli@${VERSION} is already on the registry; this run publishes nothing"
+            echo "result=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$STATUS" != "404" ]; then
+            echo "::error::the registry could not say whether nemar-cli@${VERSION} exists (status ${STATUS})"
+            exit 1
+          fi
+
+          if [ "$BRANCH" = "dev" ]; then
+            npm publish --tag "$TAG" --access public --ignore-scripts
+          else
+            npm publish --tag "$TAG" --access public
+          fi
+          echo "result=published" >> "$GITHUB_OUTPUT"
 
       - name: Comment on PR with install instructions
         if: steps.version.outputs.skip_publish == 'false' && steps.version.outputs.pr_number != ''
@@ -265,30 +333,43 @@ jobs:
           echo "Create a PR for this branch to enable npm publishing"
 
       - name: Summary
+        # Values come through env, not ${{ }} in the script. PUBLISH_RESULT is `skipped` when
+        # the publish step found the version already on the registry (a rerun).
+        env:
+          SKIP_PUBLISH: ${{ steps.version.outputs.skip_publish }}
+          IS_TAG: ${{ steps.version.outputs.is_tag }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PUBLISH_RESULT: ${{ steps.publish.outputs.result }}
         run: |
-          if [ "${{ steps.version.outputs.skip_publish }}" = "true" ]; then
+          if [ "$SKIP_PUBLISH" = "true" ]; then
             echo "## npm publish skipped" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "Feature branch has no associated PR. Create a PR to enable npm publishing." >> $GITHUB_STEP_SUMMARY
           else
-            echo "## Published to npm" >> $GITHUB_STEP_SUMMARY
+            if [ "$PUBLISH_RESULT" = "skipped" ]; then
+              echo "## Already on the registry; this run published nothing" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "## Published to npm" >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "" >> $GITHUB_STEP_SUMMARY
-            if [ "${{ steps.version.outputs.is_tag }}" = "true" ]; then
+            if [ "$IS_TAG" = "true" ]; then
               echo "- **Type:** Tag release" >> $GITHUB_STEP_SUMMARY
             else
-              echo "- **Type:** Branch release (${{ steps.version.outputs.branch }})" >> $GITHUB_STEP_SUMMARY
+              echo "- **Type:** Branch release (${BRANCH})" >> $GITHUB_STEP_SUMMARY
             fi
-            echo "- **Version:** ${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-            echo "- **Tag:** ${{ steps.version.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Version:** ${VERSION}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Tag:** ${TAG}" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "Install with:" >> $GITHUB_STEP_SUMMARY
-            if [ "${{ steps.version.outputs.tag }}" = "latest" ]; then
+            if [ "$TAG" = "latest" ]; then
               echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
               echo "npm install -g nemar-cli" >> $GITHUB_STEP_SUMMARY
               echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             else
               echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-              echo "npm install -g nemar-cli@${{ steps.version.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+              echo "npm install -g nemar-cli@${TAG}" >> $GITHUB_STEP_SUMMARY
               echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             fi
           fi

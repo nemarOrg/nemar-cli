@@ -16,14 +16,22 @@
  * and nothing is recorded for it. The route itself approves nothing: an acknowledgment is a
  * recorded reason on the request, which counts only for the administrator who gave it (ADR 0086).
  * But for an OpenNeuro mirror (an `on` dataset) whose import is complete and whose data check is
- * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: the server's release
- * (ADR 0152, `services/import-release.ts`) dispatches the approval within 30 minutes, attributed
- * to the acknowledging administrator.
+ * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: right after recording
+ * it, the route asks the server's release (ADR 0156, `services/import-release.ts`), which
+ * dispatches the approval attributed to the acknowledging administrator; a mirror the release
+ * holds then is tried again by the release sweep, every 30 minutes on its own cron.
  *
- * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget. Network
- * reads per eligible-looking request: the repository's `main` ref, the screened commit's recursive
- * tree, up to six repository files and the registry records (cached per DOI); a request that fails
- * a database-only check reads nothing. The command pages at the same size.
+ * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget
+ * (`SUBREQUESTS_PER_INVOCATION` in `lib/invocation-budget.ts`, of which the route takes a tenth: see
+ * the comment on `ACK_BATCH_MAX`).
+ * Network reads per eligible-looking request: the repository's `main` ref, the screened commit's
+ * recursive tree, up to six repository files and the registry records (up to ten sources, cached
+ * per DOI), and for recording dates up to two access reads: about twenty. An apply then asks the
+ * release for each request it acknowledged (ADR 0156 and 0157), which for an `on` mirror reads
+ * `main` again, at most one comparison and one GitHub App token, and dispatches once: about five
+ * more. Twenty requests at about twenty-five each is about 500, inside the budget with GitHub's
+ * retries; a request that fails a database-only check reads nothing. The command pages at the
+ * same size. Each applied result carries `release`, the release's outcome word.
  *
  * Photo, face and questionnaire files are looked for twice: in the screened commit's own tree
  * (`treeEligibility`, the same classifier as the measurement), and in D2's measurement, which also
@@ -63,8 +71,6 @@ import {
 } from "../../../../shared/upstream-ack.js";
 import { AUDIT_DETAILS_MAX_BYTES } from "../../db/audit-log";
 import { getDatasetsToken } from "../../services/github-auth";
-import { GITHUB_API, ORG_NAME } from "../../services/github/shared";
-import { githubFetchWithRetry } from "../../services/github/transport";
 import {
   isScreenExempt,
   readStoredReport,
@@ -72,6 +78,8 @@ import {
   recordScreenAcknowledgment,
   verifyScreenHead,
 } from "../../services/identifier-screen";
+import { readTreePaths } from "../../services/import-auto-ack";
+import { releaseHeldImport } from "../../services/import-release";
 import { extractRepoName } from "../../services/repo-metadata";
 import { readUpstreamAccess } from "../../services/upstream-access";
 import type { Bindings } from "../../types/bindings";
@@ -196,45 +204,6 @@ function baseResult(row: AckRow): AckResult {
   };
 }
 
-/**
- * Every blob path of the screened commit, from one recursive tree listing (GitHub resolves a commit
- * sha to its tree). Null when the call fails or the listing is truncated: a partial list cannot say
- * a file is absent. The repository is addressed by the dataset id, as the screen addresses it.
- */
-async function readTreePaths(
-  datasetId: string,
-  head: string,
-  token: string,
-): Promise<string[] | null> {
-  try {
-    const res = await githubFetchWithRetry(
-      `${GITHUB_API()}/repos/${ORG_NAME}/${datasetId}/git/trees/${head}?recursive=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github.v3+json",
-          "User-Agent": "NEMAR-API",
-        },
-      },
-    );
-    if (!res.ok) {
-      await res.body?.cancel();
-      return null;
-    }
-    const body = await res.json<{
-      tree?: Array<{ path?: unknown; type?: unknown }>;
-      truncated?: unknown;
-    }>();
-    if (body.truncated !== false || !Array.isArray(body.tree)) return null;
-    return body.tree.flatMap((e) =>
-      e.type === "blob" && typeof e.path === "string" ? [e.path] : [],
-    );
-  } catch (err) {
-    console.error(`[acknowledge-batch] tree read failed for ${datasetId}:`, err);
-    return null;
-  }
-}
-
 /** The whole rule, for one request: the database facts, then the head, then the lineage. */
 async function evaluate(
   env: Bindings,
@@ -261,7 +230,10 @@ async function evaluate(
   const head = await verifyScreenHead(env, row.dataset_id, row, token);
   if (!head.ok) return no(head.refusal.gate === "stale" ? "screen_stale" : "head_unverified");
   if (!report?.head) return no("no_screen");
-  const tree = treeEligibility(await readTreePaths(row.dataset_id, report.head, token));
+  // A failed read and a truncated listing are both `tree_unreadable` here: a dry run is repeated by
+  // a person, who sees the word.
+  const listed = await readTreePaths(row.dataset_id, report.head, token);
+  const tree = treeEligibility(listed.kind === "ok" ? listed.paths : null);
   if (!tree.eligible) return no(tree.reason);
   const repo = row.github_repo ? extractRepoName(row.github_repo) : null;
   if (!repo) return no("lineage_unreadable");
@@ -483,11 +455,15 @@ export function registerUpstreamAckRoutes(admin: AdminRouter): void {
           details,
         });
         if (!recorded) return { ...ev.result, outcome: "state_moved" };
-        return { ...ev.result, outcome: "acknowledged" };
       } catch (err) {
         console.error(`[acknowledge-batch] ${e.dataset_id}: record threw ${errorClass(err)}`);
         return { ...ev.result, outcome: "not_recorded:write_failed" };
       }
+      // ADR 0156 and 0157: an acknowledged mirror is released now, not on the next tick. Never
+      // throws; anything but an `on` request in production answers without doing anything
+      // (`not-mirror`, `non-production`), and the outcome is reported beside the acknowledgment.
+      const release = await releaseHeldImport(c.env, row.dataset_id, "acknowledgment");
+      return { ...ev.result, outcome: "acknowledged", release };
     });
     return c.json({ apply: true, policy, results, next: null });
   });

@@ -15,8 +15,9 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import type { OpenMiss } from "../../shared/contract/publish-metrics";
+import type { HeldImportsResponse, OpenMiss } from "../../shared/contract/publish-metrics";
 import { adminRoutes } from "../src/routes/admin";
+import { IMPORTER_HOLD_PREFIX } from "../src/services/import-auto-ack";
 import {
   MISS_CAUSES,
   type PublishMetrics,
@@ -431,6 +432,107 @@ describe("open misses and their causes", () => {
     expect(miss(m, "ds000138")?.cause).toBe("unknown");
     // A verdict a person must acknowledge is a hold.
     expect(miss(m, "ds000139")?.cause).toBe("held-for-screen");
+  });
+
+  test("each miss names its request's held cause (ADR 0157), and a screen cause is a screen hold", async () => {
+    seedEpoch();
+    // The release stamped why: a photograph a person must look at.
+    const photo = seedMirror(140, { visibility: "private" });
+    seedSnapshot(140, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(140, "complete");
+    seedRequest(photo, "requested", null, "review");
+    // A clean verdict about a commit `main` has moved past: re-screened, no verdict yet.
+    const stale = seedMirror(141, { visibility: "private" });
+    seedSnapshot(141, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(141, "complete");
+    seedRequest(stale, "requested", null, "clean");
+    db.run("UPDATE publication_requests SET held_cause = 'photo-or-face' WHERE dataset_id = ?", [
+      photo,
+    ]);
+    db.run("UPDATE publication_requests SET held_cause = 'screen-missing' WHERE dataset_id = ?", [
+      stale,
+    ]);
+    // Blocked while BIDS validation runs: named by its block reason, and not the screen's hold.
+    const bids = seedMirror(142, { visibility: "private" });
+    seedSnapshot(142, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(142, "complete");
+    seedRequest(bids, "blocked", null);
+    db.run(
+      "UPDATE publication_requests SET block_reason = 'bids_validation_pending' WHERE dataset_id = ?",
+      [bids],
+    );
+    // Each import recorded its data check (ADR 0156); without one the release gate names it.
+    db.run(
+      "UPDATE import_jobs SET data_verified_commit = ? WHERE dataset_id IN ('on000140', 'on000141', 'on000142')",
+      ["c".repeat(40)],
+    );
+
+    const m = await metrics();
+    expect(miss(m, "ds000140")).toMatchObject({
+      cause: "held-for-screen",
+      held_cause: "photo-or-face",
+    });
+    expect(miss(m, "ds000141")).toMatchObject({
+      cause: "held-for-screen",
+      held_cause: "screen-missing",
+    });
+    expect(miss(m, "ds000142")).toMatchObject({ cause: "unknown", held_cause: "bids-pending" });
+    // A miss with no open request names none.
+    seedSnapshot(143, "1.0.0", 2 * DAY, 2 * DAY);
+    expect(miss(await metrics(), "ds000143")?.held_cause).toBeNull();
+  });
+
+  test("a legacy job (no attempt stamp) blocked for failed BIDS validation shows the BIDS cause in both", async () => {
+    seedEpoch();
+    const id = seedMirror(151, { visibility: "private" });
+    seedSnapshot(151, "1.0.0", 3 * DAY, 3 * DAY);
+    // Imported before migration 0181: no attempt stamp and no data check.
+    seedJob(151, "complete");
+    seedRequest(id, "blocked", null);
+    db.run(
+      "UPDATE publication_requests SET block_reason = 'bids_validation_failed' WHERE dataset_id = ?",
+      [id],
+    );
+    const res = await app.request(
+      "/admin/imports/held",
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      env(),
+    );
+    const listed = ((await res.json()) as HeldImportsResponse).held;
+    expect(listed.map((h) => [h.dataset_id, h.cause, h.held_detail])).toEqual([
+      [id, "bids-failed", null],
+    ]);
+    expect(miss(await metrics(), "ds000151")?.held_cause).toBe("bids-failed");
+  });
+
+  test("an importer-held mirror carries the cause the held list gives it", async () => {
+    seedEpoch();
+    const id = seedMirror(150, { visibility: "private" });
+    seedSnapshot(150, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(150, "complete");
+    db.run(
+      "UPDATE import_jobs SET attempt_started_at = ?, data_verified_commit = ? WHERE dataset_id = ?",
+      [sqlite(2 * DAY), "c".repeat(40), id],
+    );
+    // Finalize held this attempt's request (ADR 0089): denied with the importer's reason.
+    db.run(
+      `INSERT INTO publication_requests (dataset_id, status, requested_by, requested_at, denied_reason)
+       VALUES (?, 'denied', 1, ?, ?)`,
+      [id, sqlite(DAY), `${IMPORTER_HOLD_PREFIX} the history holds originals`],
+    );
+
+    const res = await app.request(
+      "/admin/imports/held",
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      env(),
+    );
+    expect(res.status).toBe(200);
+    const listed = ((await res.json()) as HeldImportsResponse).held;
+    expect(listed.map((h) => [h.dataset_id, h.cause])).toEqual([[id, "scrub-needed"]]);
+    expect(miss(await metrics(), "ds000150")).toMatchObject({
+      dataset_id: id,
+      held_cause: listed[0]?.cause,
+    });
   });
 
   test("the newest job of a source decides, and the mirror's own job wins over another", async () => {

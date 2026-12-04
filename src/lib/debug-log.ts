@@ -389,6 +389,10 @@ export interface HttpLogEntryInput {
   error?: string;
   /** Set instead of the body fields when redacting this entry itself failed. */
   note?: string;
+  /** Which attempt of one `request()` call this exchange was, from 1 (a transient 503 on a read is retried). */
+  attempt?: number;
+  /** Set when this answer is retried: the seconds waited before the next attempt. */
+  retryWaitSeconds?: number;
 }
 
 /** Same shape as the input; kept as a distinct alias for readability at call sites. */
@@ -429,6 +433,8 @@ export function recordHttpExchange(entry: HttpLogEntryInput): void {
       url,
       status: entry.status,
       durationMs: entry.durationMs,
+      attempt: entry.attempt,
+      retryWaitSeconds: entry.retryWaitSeconds,
       note: `redaction failed: ${message}`,
     });
     dlog(`redaction failed for ${entry.method} ${url}: ${message}`);
@@ -679,6 +685,10 @@ function buildLogContent(argv: string[], exitCode: number): string {
       lines.push(
         `  [${index + 1}] ${entry.method} ${entry.url} -> ${entry.status ?? "ERROR"} (${entry.durationMs}ms)`,
       );
+      if ((entry.attempt ?? 1) > 1) lines.push(`      Attempt: ${entry.attempt}`);
+      if (entry.retryWaitSeconds !== undefined) {
+        lines.push(`      Retrying in ${entry.retryWaitSeconds} s`);
+      }
       if (entry.error) lines.push(`      Error: ${entry.error}`);
       if (entry.note) lines.push(`      Note: ${entry.note}`);
       if (entry.requestHeaders) {

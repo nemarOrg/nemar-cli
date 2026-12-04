@@ -67,6 +67,8 @@ const NIFTI =
   "the header of NIfTI .nii and .nii.gz files (its text fields, its DICOM, AFNI and comment extensions, and a .nii.gz file's gzip name and comment), never the image, so a face in the image is not checked (issue #2720)";
 const NIFTI_REMEDY =
   "Blank the field (nibabel can rewrite a header and drop an extension: header['descrip'] = b'', or img.header.extensions.clear()) and upload again.";
+const MEF3 =
+  "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 
 const kind = (statement: string, read: string, remedy: string, name: FindingKind): Copy => ({
   statement,
@@ -400,6 +402,30 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Remove or coarsen the date if it could identify someone (drop the DICOM extension).",
     "nifti-dicom-date",
   ),
+  "mef3-subject-name": kind(
+    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, a subject name, subject ID or anonymized_name holds text after the NUL that ends it, or its subject ID, anonymized_name or session name holds a name.",
+    MEF3,
+    "Blank the whole field, every byte of it, in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "mef3-subject-name",
+  ),
+  "mef3-subject-id": kind(
+    "The subject ID of a MEF3 file holds text that is neither the BIDS subject label nor a short code, and may name someone.",
+    MEF3,
+    "Check that it names nobody; replace subject_ID with the BIDS subject label if in doubt.",
+    "mef3-subject-id",
+  ),
+  "mef3-freetext": kind(
+    "The recording location, session description or channel description of a MEF3 file holds a path into someone's home directory or contact details.",
+    MEF3,
+    "Remove the path or the contact details from the field in every .tmet file of the session and upload again.",
+    "mef3-freetext",
+  ),
+  "mef3-start-date": kind(
+    "The universal header of a MEF3 file holds a recording start time finer than the year, as a MEF3 reader shows it.",
+    MEF3,
+    "Remove or coarsen the date if it could identify someone (in MEF3, apply a recording time offset and do not keep the offset in the file).",
+    "mef3-start-date",
+  ),
 };
 
 /**
@@ -726,6 +752,12 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
     "On this machine, fetch the file's content (nemar dataset get) and run the screen again; for a deposit, upload the file's content again.",
     "content-absent",
   ),
+  "person-field-unread": reason(
+    "A field of a recording that can hold a person (a name, an id, a comment or a description) was not read, or was read only in part, so whether it names someone is unknown.",
+    "the recording's header, up to its reader's limits",
+    "Check that recording's header by hand (names, ids, comments, descriptions), or report it so the reader's limit can be reviewed; no acknowledgment covers it.",
+    "person-field-unread",
+  ),
 };
 
 const failure = (statement: string, read: string, remedy: string, name: string): Copy => ({
@@ -871,6 +903,7 @@ export const READER_LABEL: Record<ReaderId, string> = {
   zip: "ZIP",
   fif: "FIF",
   nifti: "NIfTI headers (not the image: faces unchecked)",
+  mef3: "MEF3",
 };
 
 // ---------------------------------------------------------------------------------------

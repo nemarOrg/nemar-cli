@@ -22,4 +22,4 @@ Slot claude-worker (max 3), in priority order:
 | P2, P4 | `src/commands/admin.ts` (the import command tree), `backend/src/routes/admin/index.ts` | may run together; the second to merge takes the base in |
 | P1, P4 | `backend/src/index.ts` (cron and route wiring) | may run together; the second to merge takes the base in |
 | S1, R1, R2, R3 | `shared/identifier-scan.ts`, `shared/readers/person-fields.ts` | may run together; the later merges take the base in and rerun gates |
-| P1, P2, P4 | migration numbers 0177, 0178, 0179 | reserved; renumber only on a collision with dev |
+| P1, P2, P4 | migration numbers 0181, 0182, 0183 | renumbered from 0177-0179 after dev took 0180 (seam review) |

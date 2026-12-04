@@ -207,6 +207,34 @@ export function isNothingToProcess(
  */
 const NEMAR_PROCESS_TERMINAL_EXITS = Object.freeze([3, 7] as const);
 
+/**
+ * nemar-ica's data-gate exit (nemar-process `recipes/nemar_process/cli.py`, `GATED_EXITS`; the owner's rulings of
+ * 2026-12-02): no recording succeeded, and the gate ruled out every one the recipe could try, each for too few
+ * frames for its rank (`insufficient_data`, K = frames / rank^2 under 20) or too low a rank (`rank_too_low`).
+ * Running the dataset again gives the same answer, so it is terminal (the stamp ends
+ * {@link NOTHING_TO_PROCESS_WORD}). Only `insufficient_data` recordings may be helped by concatenation
+ * (nemarOrg/nemar-process#145). The exit is kept on the job (`compute_jobs.entry_exit_code`), so a later dispatch
+ * selects the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+ *
+ * What lasts: the launcher uploads the entry's outputs after a non-zero exit too, so the job's results hold
+ * nemar-ica's gate document (`desc-nemarica_datagate.json`, which marks a `concatenation_candidate`), but only as
+ * long as the job's results (`retention.resultsDays`, 30 by default): a failed stamp's outputs are never copied
+ * to the derivative store, which takes succeeded stamps only (`compute-derivatives.ts`). The lasting source is
+ * the stored `nemar-floor` derivative's decisions file (`desc-nemarfloor_decisions.json`), which nemar-ica's gate
+ * is computed from: per recording its channel table (the good channels, so `rank = min(N_good - 1, 64)`) and
+ * its `mask_grid.n_samples` (the frames), so the #145 step recomputes the gate from it with nemar-ica's
+ * constants; the gate document is a convenience.
+ */
+export const NEMAR_ICA_GATED_EXITS: Readonly<Record<number, string>> = Object.freeze({
+  17: "ica_data_gated",
+});
+
+/** nemar-ica's terminal exits: the shared "nothing to process" ones and its data gate's. */
+const NEMAR_ICA_TERMINAL_EXITS = Object.freeze([
+  ...NEMAR_PROCESS_TERMINAL_EXITS,
+  ...Object.keys(NEMAR_ICA_GATED_EXITS).map(Number),
+]);
+
 /** A recipe's own result limits (see {@link ComputeRecipe.resultLimits}). */
 export interface RecipeResultLimits {
   /** The most outputs one job of the recipe lists, launcher files apart. */
@@ -251,7 +279,14 @@ export const STORED_CHECKPOINT = "stored";
  * later checkpoint that never ran (ADR 0134). Each counts at `preprocess`. nemar-process declares the
  * same ids as `PRE_CHECKS` beside `STEP_ORDER` in each recipe's `steps.py`.
  */
-export const RECIPE_PRE_CHECKS = ["qc_amplitude", "ica_eligibility", "iclabel_locations"] as const;
+// `floor_decisions` is nemar-ica's (1.0.0-b3): the stored floor's decisions for the recording cannot be used
+// (`floor_refused`), found before the floor's steps are replayed.
+export const RECIPE_PRE_CHECKS = [
+  "qc_amplitude",
+  "floor_decisions",
+  "ica_eligibility",
+  "iclabel_locations",
+] as const;
 
 /**
  * The quality plugins a recipe runs (ADR 0134 decisions 6 and 7, ADR 0137 decisions 4 and 5): each is a step of
@@ -269,8 +304,7 @@ const FLOOR_PREPROCESS_STEPS = Object.freeze([
   "flatline",
   "drift",
   "line_noise_measure",
-  "line_noise_50",
-  "line_noise_60",
+  "line_noise",
   "qc_amplitude",
   "bad_channels",
   "bad_windows",
@@ -285,7 +319,7 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  * `pyproject.toml` (the suffix is added by `recipes/nemar_process/common/versions.py`). It moves with that
  * pin, and the `+<commit>` suffix goes when the images move to an eegprep release installed from an index.
  */
-const RECIPE_ENGINE = "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4";
+const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
 /**
  * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on
@@ -307,13 +341,16 @@ const RECIPE_ENGINE = "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4";
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b2",
+    version: "1.0.0-b3",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
     partition: "shared",
     nodes: 1,
     cores: 4,
+    // What a Tapis (BIDS) job asks for. A runner job on the Zarr input is granted memory sized from its dataset's
+    // serving index instead, at most this and this whenever the index does not state every store's size (ADR 0163,
+    // `backend/src/services/compute-floor-memory.ts`).
     memoryMb: 16384,
     gpus: 0,
     // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the 240 recordings of
@@ -330,15 +367,17 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
       checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
       checkpoint("quality", ["qc"]),
     ]),
-    // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and three for the
-    // dataset: the policy's 5,000 stops at about 830 recordings, and an auto-dispatched dataset can hold more.
-    // 25,000 admits about 4,160.
+    // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
+    // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
+    // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
     terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
   }),
   Object.freeze({
     name: "nemar-ica",
-    version: "1.0.0-b2",
+    // 1.0.0-b3 starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
+    // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
+    version: "1.0.0-b3",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -383,6 +422,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     checkpoints: Object.freeze([
       checkpoint("import", ["load", "signal_channels"]),
       checkpoint("preprocess", [
+        "floor_decisions",
         ...FLOOR_PREPROCESS_STEPS,
         "qc",
         "ica_eligibility",
@@ -396,10 +436,11 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     ]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
-    // plus the dataset's three: the policy's 5,000 stops at about 294 recordings; 25,000 admits about
-    // 1,470, headroom over a 1,000-recording dataset.
+    // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data
+    // gate document `desc-nemarica_datagate.json`): the policy's 5,000 stops at about 293 recordings; 25,000
+    // admits about 1,470, headroom over a 1,000-recording dataset.
     resultLimits: Object.freeze({ maxFiles: 25_000 }),
-    terminalEntryExits: NEMAR_PROCESS_TERMINAL_EXITS,
+    terminalEntryExits: NEMAR_ICA_TERMINAL_EXITS,
   }),
 ]) as readonly ComputeRecipe[];
 

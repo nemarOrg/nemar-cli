@@ -126,15 +126,21 @@ workers_dev = true
 mode = "smart"
 
 # Scheduled cleanup: daily at 3 AM UTC
-# Two schedules share the scheduled() handler (it branches on event.cron):
+# Four schedules share the scheduled() handler (it branches on event.cron):
 #   "0 3 * * *"    daily cleanup/sweeps
-#   "*/30 * * * *" auto-import tick (#775) -- self-gates to ~90 min, so the
-#                  off-ticks are a single cheap D1 query. Prod only: [env.dev]
+#   "*/30 * * * *" auto-import tick (#775) -- no pace (ADR 0158): it sends what
+#                  is eligible and backs off on rate signals. Prod only: [env.dev]
 #                  now HAS its own [triggers] (epic #923 Phase 7) but carries
 #                  only "0 4 * * *", and auto-import fires solely on the cron
 #                  string matching AUTO_IMPORT_CRON, so it never runs in dev.
+#   "20 5 * * *"   MeSH mirror sync -- production-only, its own invocation; it
+#                  returns before the daily section.
+#   "15,45 * * * *" held OpenNeuro mirror release sweep (ADR 0156,
+#                  HELD_IMPORT_SWEEP_CRON) -- production-only, its own
+#                  invocation off the auto-import tick; it returns before the
+#                  daily section.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]
@@ -458,7 +464,7 @@ DEV_WEBHOOK_MIRROR_URL = "https://api-test.nemar.org/webhooks/github"
 ZARR_CACHE_BASE_URL = "https://zarr.nemar.org"
 # CLOUDFLARE_ZONE_ID = "<SCCN zone id for zarr.nemar.org>"  # uncomment + set at CDN provisioning
 # Automatic OpenNeuro import (#775). When "true" the */30 cron tick discovers new
-# OpenNeuro datasets and imports+publishes one every ~90 min; OFF = the tick
+# OpenNeuro datasets and imports+publishes every eligible one (ADR 0158); OFF = the tick
 # no-ops. ACTIVATED on prod (#775 finalize). Pinned per-env so a deploy can't
 # silently flip it (the #773 lesson). Prod-only anyway: dev's [triggers] carry
 # only the daily "0 4 * * *", which never matches AUTO_IMPORT_CRON, and dev
@@ -482,11 +488,10 @@ ZARR_CACHE_BASE_URL = "https://zarr.nemar.org"
 # OpenNeuro datasets accrued while it was off. That silence is the reason the
 # import-coverage sweep exists -- do not treat this flag as fire-and-forget.
 AUTO_IMPORT_ENABLED = "true"
-# Pacing macro: minutes between auto-imports. 25 -> ~one import every 30 min (the
-# gate sits just under the 30-min cron tick). Tunable without a code change: edit this
-# line and deploy (a value set only in the dashboard is dropped by the next deploy) --
-# raise it to throttle back if a run misbehaves.
-AUTO_IMPORT_MIN_INTERVAL_MIN = "25"
+# No pace (ADR 0158): every tick dispatches every eligible dataset and backs off only on GitHub's
+# and OpenNeuro's rate signals. AUTO_IMPORT_MIN_INTERVAL_MIN is the emergency brake, unset here:
+# to slow the importer, add it as a quoted number of minutes between dispatching ticks and deploy
+# (a value set only in the dashboard is dropped by the next deploy); unset or "0" means none.
 # The automatic upstream re-pull (epic #1046, ADR 0111) has two switches and two caps, and this
 # file sets none of them, so it is off. AUTO_REPULL_ENABLED = "1" lets the Worker open and advance
 # re-pulls; AUTO_REPULL_MERGE_ENABLED = "1" lets it merge them and does nothing unless the first
@@ -896,7 +901,7 @@ MANIFEST_VIA_CENTRAL_WORKFLOW = "false"
 # Auto-import flag (#775). Dev has no cron triggers, so this never runs in dev;
 # present only for binding consistency.
 AUTO_IMPORT_ENABLED = "false"
-AUTO_IMPORT_MIN_INTERVAL_MIN = "25"
+# The emergency brake (ADR 0158) is unset here as in production: unset means none.
 # AUTO_REPULL_ENABLED, AUTO_REPULL_MERGE_ENABLED, REPULL_DAILY_OPEN_CAP and REPULL_DAILY_MERGE_CAP
 # are deliberately absent:
 # the Worker never acts on them outside ENVIRONMENT = "production", whatever a dev value says,

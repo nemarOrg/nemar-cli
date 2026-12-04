@@ -1,6 +1,6 @@
 /**
  * Every place that starts an import attempt stamps `attempt_started_at` and clears the previous
- * attempt's data check, in the same statement (ADR 0152). The onboard workflow never posts
+ * attempt's data check, in the same statement (ADR 0156). The onboard workflow never posts
  * `preparing`: an attempt starts at the import route's seed, the retry route, the auto-import's
  * re-dispatch of a failed import, and the retry engine's dispatch. Each is driven through its own
  * entry point here, never by posting `preparing` or by writing the columns.
@@ -50,6 +50,10 @@ beforeAll(() => {
           },
           { status: 201 },
         );
+      }
+      // The auto-import reads the queue's depth before it dispatches (ADR 0158): an empty queue.
+      if (req.method === "GET" && pathname.endsWith("/actions/runs")) {
+        return Response.json({ total_count: 0, workflow_runs: [] });
       }
       if (req.method === "POST" && pathname.endsWith("/dispatches")) {
         const body = (await req.json()) as { event_type: string };
@@ -205,6 +209,8 @@ describe("an import attempt is stamped where it starts", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0158) goes to the stand-in, which has no such file: one dispatch.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings);
     expect(dispatches).toEqual(["onboard-openneuro"]);
     expectFreshAttempt("on000777");
@@ -217,6 +223,8 @@ describe("an import attempt is stamped where it starts", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0158) goes to the stand-in, which has no such file: one dispatch.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings);
     expect(dispatches).toEqual(["onboard-openneuro"]);
     expectFreshAttempt("on000777");
