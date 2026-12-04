@@ -635,8 +635,10 @@ describe("the deterministic matchers", () => {
     for (const real of [
       "Anonymous Donor Foundation",
       "Blinded Veterans Association",
-      // A connector word does not launder a real funder: "Open Source" names an initiative.
-      "Open Source Software Foundation",
+      // "source" is a connector word (#1515), but a core word plus "source" plus a name token is
+      // still a name: the name token keeps the entry reported.
+      "Anonymous Source Foundation",
+      "Withheld Source: Wellcome Trust",
       "National Institutes of Health",
       "NIH Grant R01MH123456",
       "European Research Council Grant 12345",
@@ -678,6 +680,9 @@ describe("the deterministic matchers", () => {
       "Funding details available after acceptance",
       "Grant Information Not Available",
       "Grant Award Not Yet Available",
+      // Widened by "source" (#1515): still nothing but redaction vocabulary.
+      "Anonymous Source",
+      "Funding source withheld",
     ]) {
       expect(isBlindedEntry(genericallyBlinded)).toBe(true);
     }
