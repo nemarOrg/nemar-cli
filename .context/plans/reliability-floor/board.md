@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 5 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -61,8 +61,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
-| AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | active |  |  |  | 2026-12-03T16:05 | 2h | advisor running (Opus high) |
-| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:06 | 1d | implementer running (Opus medium) |
+| AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | done |  |  |  | 2026-12-03T16:05 | 2h | ruling applied to card A2 |
+| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | review |  | 2761 |  | 2026-12-03T16:06 | 1d | verified scope (ADR only; backup PR nemar-db-backup#6); r1 review running |
 | A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  |  | todo | AC |  |  |  | 1.5d | needs advisor ruling and index.ts token |
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:16 | 1d | implementer running (Opus medium) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  |  | todo | A2 |  |  |  | 1d | after A2 merges (same vocabulary, same ADR amendment) |
@@ -84,6 +84,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
-| a6da70a4 | implementer | claude-worker | Opus medium | A1 | 2026-12-03T16:06 | running |
-| aa3e970b | advisor | claude-opus | Opus high | AC | 2026-12-03T16:05 | running |
+| a6da70a4 | implementer | claude-worker | Opus medium | A1 | 2026-12-03T16:06 | done |
+| aa3e970b | advisor | claude-opus | Opus high | AC | 2026-12-03T16:05 | done |
 | a4b950ea | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:16 | running |
