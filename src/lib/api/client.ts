@@ -103,6 +103,99 @@ function boundErrorText(text: string): string {
 }
 
 /**
+ * The methods a transient 5xx is retried for: reads only. Every other method is sent once, whatever
+ * the answer, because a write that reached the server before it failed must not be repeated.
+ */
+const TRANSIENT_RETRY_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+
+/** The longest `Retry-After` a read waits out before its next attempt, in seconds. */
+export const TRANSIENT_RETRY_AFTER_CAP_SECONDS = 30;
+/** Retries after a 503 that names a numeric `Retry-After` (so at most three attempts). */
+export const TRANSIENT_RETRY_AFTER_MAX_RETRIES = 2;
+/** The pause before retrying a 500, 502 or 504, or a 503 without a numeric `Retry-After`. */
+export const TRANSIENT_5XX_PAUSE_SECONDS = 2;
+/** Retries after such an answer (so at most two attempts). */
+export const TRANSIENT_5XX_MAX_RETRIES = 1;
+
+/** The seconds a response's `Retry-After` header names: finite and at least 0, or undefined. */
+function retryAfterSecondsOf(response: Response): number | undefined {
+  const header = response.headers.get("retry-after");
+  if (header === null) return undefined;
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+/**
+ * Whether a read's answer is a transient failure worth sending again, and how: a 503 with a numeric
+ * `Retry-After` waits that long (capped) up to twice; a 500, 502, 504, or a 503 without one, waits
+ * briefly once. The maintenance 503 (`mode` is `read-only` or `full`) is not transient: it becomes a
+ * `MaintenanceError` at once. A network failure (status 0) never gets here; callers classify it.
+ */
+function transientRetryPlan(
+  response: Response,
+  rawBody: string,
+): { waitSeconds: number; maxRetries: number } | null {
+  const status = response.status;
+  if (status === 503) {
+    let mode: unknown;
+    try {
+      mode = (JSON.parse(rawBody) as { mode?: unknown } | null)?.mode;
+    } catch {
+      mode = undefined;
+    }
+    if (mode === "read-only" || mode === "full") return null;
+    const retryAfter = retryAfterSecondsOf(response);
+    if (retryAfter !== undefined) {
+      return {
+        waitSeconds: Math.min(retryAfter, TRANSIENT_RETRY_AFTER_CAP_SECONDS),
+        maxRetries: TRANSIENT_RETRY_AFTER_MAX_RETRIES,
+      };
+    }
+  } else if (status !== 500 && status !== 502 && status !== 504) {
+    return null;
+  }
+  return { waitSeconds: TRANSIENT_5XX_PAUSE_SECONDS, maxRetries: TRANSIENT_5XX_MAX_RETRIES };
+}
+
+/** Waits `ms`, or less when `signal` aborts first; never rejects. */
+export type TransientRetrySleep = (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+
+const timerSleep: TransientRetrySleep = (ms, signal) =>
+  new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+let transientRetrySleep: TransientRetrySleep = timerSleep;
+
+/** Tests only: replace the wait between attempts, so no test sleeps on the wall clock. */
+export function setTransientRetrySleepForTests(sleep: TransientRetrySleep | undefined): void {
+  transientRetrySleep = sleep ?? timerSleep;
+}
+
+/** The wait before a retry; a caller's abort ends it at once and rejects as an aborted request. */
+async function waitBeforeRetry(seconds: number, signal: AbortSignal | undefined): Promise<void> {
+  await transientRetrySleep(Math.round(seconds * 1000), signal);
+  if (signal?.aborted) {
+    const reason: unknown = signal.reason;
+    throw new ApiError(0, "Request aborted while waiting to retry", {
+      originalError: reason instanceof Error ? reason.message : String(reason),
+    });
+  }
+}
+
+/**
  * Make an authenticated or unauthenticated API request
  */
 export async function request<T>(
@@ -142,55 +235,82 @@ export async function request<T>(
 
   const method = options.method || "GET";
   const requestBody = typeof options.body === "string" ? options.body : undefined;
-  const startedAt = Date.now();
 
-  let response: Response;
-  try {
-    const signals = [
-      ...(options.signal ? [options.signal] : []),
-      ...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)]),
-    ];
-    response = await fetch(url, {
-      ...options,
-      headers,
-      ...(signals.length === 0
-        ? {}
-        : {
-            signal: signals.length === 1 ? (signals[0] as AbortSignal) : AbortSignal.any(signals),
-          }),
-    });
-  } catch (fetchError) {
-    // Network error - DNS resolution, connection refused, etc.
-    if (isDebugEnabled()) {
-      recordHttpExchange({
-        method,
-        url,
-        status: null,
-        durationMs: Date.now() - startedAt,
-        requestHeaders: headers,
-        requestBody,
-        error: fetchError instanceof Error ? fetchError.message : String(fetchError),
+  // One exchange: the fetch and the body read. Called again, with the same URL, headers and body,
+  // when a read is answered with a transient 5xx (`transientRetryPlan`).
+  const sendOnce = async (): Promise<{ response: Response; rawBody: string }> => {
+    const startedAt = Date.now();
+
+    let response: Response;
+    try {
+      const signals = [
+        ...(options.signal ? [options.signal] : []),
+        ...(timeoutMs === undefined ? [] : [AbortSignal.timeout(timeoutMs)]),
+      ];
+      response = await fetch(url, {
+        ...options,
+        headers,
+        ...(signals.length === 0
+          ? {}
+          : {
+              signal: signals.length === 1 ? (signals[0] as AbortSignal) : AbortSignal.any(signals),
+            }),
+      });
+    } catch (fetchError) {
+      // Network error - DNS resolution, connection refused, etc.
+      if (isDebugEnabled()) {
+        recordHttpExchange({
+          method,
+          url,
+          status: null,
+          durationMs: Date.now() - startedAt,
+          requestHeaders: headers,
+          requestBody,
+          error: fetchError instanceof Error ? fetchError.message : String(fetchError),
+        });
+      }
+      throw new ApiError(0, `Network error: Could not connect to ${getApiUrl()}`, {
+        originalError: fetchError instanceof Error ? fetchError.message : String(fetchError),
       });
     }
-    throw new ApiError(0, `Network error: Could not connect to ${getApiUrl()}`, {
-      originalError: fetchError instanceof Error ? fetchError.message : String(fetchError),
-    });
-  }
 
-  // Read the body as text once (a Response body can only be consumed once)
-  // so it's available both for parsing below and for the debug log entry,
-  // including the "invalid JSON" failure case.
-  //
-  // Wrapped in its own try/catch (review finding, PR #1257): this used to
-  // run unguarded for EVERY caller, debug on or off, so a body-stream
-  // failure (connection dropped mid-response, etc.) escaped as a raw
-  // TypeError instead of an ApiError -- breaking the `instanceof ApiError`
-  // checks roughly 20 call sites rely on (e.g. publish's isRetryable
-  // classifier), regardless of whether --debug was ever involved.
-  let rawBody: string;
-  try {
-    rawBody = await response.text();
-  } catch (readError) {
+    // Read the body as text once (a Response body can only be consumed once)
+    // so it's available both for parsing below and for the debug log entry,
+    // including the "invalid JSON" failure case.
+    //
+    // Wrapped in its own try/catch (review finding, PR #1257): this used to
+    // run unguarded for EVERY caller, debug on or off, so a body-stream
+    // failure (connection dropped mid-response, etc.) escaped as a raw
+    // TypeError instead of an ApiError -- breaking the `instanceof ApiError`
+    // checks roughly 20 call sites rely on (e.g. publish's isRetryable
+    // classifier), regardless of whether --debug was ever involved.
+    let rawBody: string;
+    try {
+      rawBody = await response.text();
+    } catch (readError) {
+      if (isDebugEnabled()) {
+        recordHttpExchange({
+          method,
+          url,
+          status: response.status,
+          durationMs: Date.now() - startedAt,
+          requestHeaders: headers,
+          requestBody,
+          error: readError instanceof Error ? readError.message : String(readError),
+        });
+      }
+      // statusCode 0, not response.status: a stream dying mid-body is a
+      // network-layer drop regardless of what status line the server sent,
+      // and 0 is this codebase's convention for exactly that (review finding,
+      // PR #1257) -- see the network-error branch above, and
+      // isRetryablePublishError, which treats statusCode 0 as retryable. The
+      // status line the server DID send is preserved in `details` for anyone
+      // reading the error, not lost.
+      throw new ApiError(0, "Failed to read response body", {
+        httpStatus: response.status,
+        originalError: readError instanceof Error ? readError.message : String(readError),
+      });
+    }
     if (isDebugEnabled()) {
       recordHttpExchange({
         method,
@@ -199,31 +319,23 @@ export async function request<T>(
         durationMs: Date.now() - startedAt,
         requestHeaders: headers,
         requestBody,
-        error: readError instanceof Error ? readError.message : String(readError),
+        responseBody: rawBody,
       });
     }
-    // statusCode 0, not response.status: a stream dying mid-body is a
-    // network-layer drop regardless of what status line the server sent,
-    // and 0 is this codebase's convention for exactly that (review finding,
-    // PR #1257) -- see the network-error branch above, and
-    // isRetryablePublishError, which treats statusCode 0 as retryable. The
-    // status line the server DID send is preserved in `details` for anyone
-    // reading the error, not lost.
-    throw new ApiError(0, "Failed to read response body", {
-      httpStatus: response.status,
-      originalError: readError instanceof Error ? readError.message : String(readError),
-    });
-  }
-  if (isDebugEnabled()) {
-    recordHttpExchange({
-      method,
-      url,
-      status: response.status,
-      durationMs: Date.now() - startedAt,
-      requestHeaders: headers,
-      requestBody,
-      responseBody: rawBody,
-    });
+    return { response, rawBody };
+  };
+
+  let { response, rawBody } = await sendOnce();
+  if (TRANSIENT_RETRY_METHODS.has(method.toUpperCase())) {
+    for (let retries = 0; ; retries++) {
+      const plan = transientRetryPlan(response, rawBody);
+      if (plan === null || retries >= plan.maxRetries) break;
+      process.stderr.write(
+        `NEMAR answered ${response.status}; retrying in ${plan.waitSeconds} s (${retries + 1} of ${plan.maxRetries}).\n`,
+      );
+      await waitBeforeRetry(plan.waitSeconds, options.signal ?? undefined);
+      ({ response, rawBody } = await sendOnce());
+    }
   }
 
   if (responseMode === "text" && response.ok) {
@@ -381,14 +493,8 @@ export async function request<T>(
     if (typeof data.error === "string") apiError.code = data.error;
     if (typeof data.reason === "string") apiError.reason = data.reason;
     apiError.rawBody = data;
-    const retryAfter = Number(response.headers.get("retry-after"));
-    if (
-      response.headers.get("retry-after") !== null &&
-      Number.isFinite(retryAfter) &&
-      retryAfter >= 0
-    ) {
-      apiError.retryAfterSeconds = retryAfter;
-    }
+    const retryAfter = retryAfterSecondsOf(response);
+    if (retryAfter !== undefined) apiError.retryAfterSeconds = retryAfter;
     throw apiError;
   }
 
