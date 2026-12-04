@@ -13,9 +13,11 @@ import path from "node:path";
 import { spawn } from "bun";
 import {
   type HashesFile,
+  type PatchesFileV2,
   type PlanFile,
   buildKey,
   parseGitVerified,
+  patchEntry,
 } from "../../../scripts/scrub/contract";
 import { type S3Ctx, TempArea, createAwsRunner } from "../../../scripts/scrub/s3/s3-lib";
 import {
@@ -680,6 +682,35 @@ export function leaksAName(text: string): string | null {
   return null;
 }
 
+/** The digest a version 2 EDF patch of this header is bound by: `<offset>:<hex>` hashed. */
+export const edfPatchDigest = (header: Uint8Array): string =>
+  sha256(Buffer.from(`0:${Buffer.from(header).toString("hex")}`, "ascii"));
+
+/** The plan's patches.json (version 2). */
+export const readPatches = (dir: string): PatchesFileV2 =>
+  readJson<PatchesFileV2>(dir, "patches.json");
+
+/** A copy of `patches` with an EDF key's header patch set to `header`, as a plan would write it. */
+export function withEdfPatch(
+  patches: PatchesFileV2,
+  key: string,
+  header: Uint8Array,
+): PatchesFileV2 {
+  return {
+    version: 2,
+    patches: {
+      ...patches.patches,
+      [key]: patchEntry({ format: "edf", ranges: [{ offset: 0, bytes: header }] }),
+    },
+  };
+}
+
+/** A copy of `patches` without `key`. */
+export function withoutPatch(patches: PatchesFileV2, key: string): PatchesFileV2 {
+  const { [key]: _dropped, ...rest } = patches.patches;
+  return { version: 2, patches: rest };
+}
+
 /** The test standing in for the hashing host: the key each scrubbed file gets. */
 export function writeHashes(dir: string, fixtures: Fixture[], dataset = DATASET): void {
   const entries: HashesFile["entries"] = {};
@@ -689,8 +720,9 @@ export function writeHashes(dir: string, fixtures: Fixture[], dataset = DATASET)
         newKey: f.newKey,
         size: f.bytes.length,
         sourceSha256Verified: true,
-        // The binding to the patch, computed here from the independently built expected header.
-        patchSha256: sha256(Buffer.from(Buffer.from(f.expected.subarray(0, 256)).toString("hex"))),
+        // The binding to the patch (a version 2 patches.json, as the plan writes), computed here
+        // from the independently built expected header.
+        patchSha256: edfPatchDigest(f.expected.subarray(0, 256)),
       };
     }
   }

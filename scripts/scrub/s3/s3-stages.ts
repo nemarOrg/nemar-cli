@@ -26,6 +26,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { type RangeSource, bufferSource } from "../../../shared/identifier-readers";
 import {
   EDF_HEADER_BYTES,
   type FindingKind,
@@ -38,6 +39,14 @@ import {
   scrubEdfHeader,
   verifyScrub,
 } from "../../../shared/identifier-scrub";
+import { bidsSubjectLabel } from "../../../shared/readers/snirf";
+import {
+  type FifPatchPlan,
+  type PatchRange,
+  applyPatchRanges,
+  planFifPatch,
+  proveFifPatch,
+} from "../../../shared/scrub/fif-patch";
 import {
   ANNEX_KEY,
   ANNEX_UUID_OBJECT,
@@ -47,7 +56,9 @@ import {
   GIT_KEY,
   type HashesFile,
   type KeymapFile,
-  type PatchesFile,
+  type Patch,
+  type PatchEntry,
+  type PatchesFileV2,
   type PlanFile,
   type PlanKey,
   type RawCopy,
@@ -56,6 +67,8 @@ import {
   type ZarrVerifiedFile,
   isEdfOrBdf,
   isRawCopyName,
+  isScrubRecording,
+  labelPath,
   parseAssembled,
   parseGitVerified,
   parseHashes,
@@ -66,17 +79,20 @@ import {
   parseRawVerified,
   parseVerified,
   parseZarrVerified,
-  patchDigest,
+  patchEntry,
   rawKindOf,
+  recordingFormat,
 } from "../contract";
 import {
   AwsCliError,
   type AwsConfig,
   DATASET_ID,
   EXIT,
+  HEADER_SPAN,
   type HeadInfo,
   MIB,
   PLAN_READ_BYTES,
+  type PatchSpan,
   type PrefixEntry,
   RETAIN_YEARS,
   type S3Ctx,
@@ -96,7 +112,6 @@ import {
   deleteVersions,
   failureWord,
   formatWordCounts,
-  fromHex,
   getRetention,
   hasCurrentKey,
   headObject,
@@ -330,12 +345,21 @@ export { isEdfOrBdf };
 
 interface ManifestKeys {
   keys: Set<string>;
-  /** Keys of EDF and BDF files kept inline in git (`git:<blob sha>`): no S3 object to scrub. */
+  /** Keys of recordings kept inline in git (`git:<blob sha>`): no S3 object to scrub. */
   gitInline: Set<string>;
   badKeys: number;
+  /**
+   * The BIDS subject label of each path a key is named at (null for a path with none): the FIF
+   * rules read a file by its label, and a FIF name is replaced by it (ADR 0159). Labels, never
+   * paths, and only in memory.
+   */
+  labels: Map<string, Set<string | null>>;
 }
 
-/** The distinct keys of the EDF and BDF files of one manifest, sorted into what they are. */
+/**
+ * The distinct keys of the recordings the scrub reads (EDF, BDF, FIF and `.fif.gz`) of one
+ * manifest, sorted into what they are.
+ */
 export function keysOfManifest(dataset: string, text: string): ManifestKeys {
   let doc: unknown;
   try {
@@ -352,9 +376,10 @@ export function keysOfManifest(dataset: string, text: string): ManifestKeys {
   }
   const keys = new Set<string>();
   const gitInline = new Set<string>();
+  const labels = new Map<string, Set<string | null>>();
   let badKeys = 0;
   for (const [filePath, entry] of Object.entries(m.files as Record<string, unknown>)) {
-    if (!isEdfOrBdf(filePath)) continue;
+    if (!isScrubRecording(filePath)) continue;
     const key = (entry as { key?: unknown } | null)?.key;
     if (typeof key !== "string") throw new StageError("manifest-malformed", EXIT.unreadable);
     if (key.startsWith("git:")) {
@@ -365,16 +390,19 @@ export function keysOfManifest(dataset: string, text: string): ManifestKeys {
     try {
       parseKey(key);
       keys.add(key);
+      const seen = labels.get(key) ?? new Set<string | null>();
+      seen.add(bidsSubjectLabel(filePath));
+      labels.set(key, seen);
     } catch {
       badKeys += 1;
     }
   }
-  return { keys, gitInline, badKeys };
+  return { keys, gitInline, badKeys, labels };
 }
 
 /** What `<id>/objects/` holds, sorted into what the scrub does with each name. */
 export interface ObjectsListing {
-  /** The EDF and BDF annex keys, in any letter case. */
+  /** The annex keys of the recordings the scrub reads (EDF, BDF, FIF, `.fif.gz`), any letter case. */
   recordings: Set<string>;
   /**
    * Names in the annex key space (`SHA256E-`) that do not parse as an annex key, and names no
@@ -390,8 +418,8 @@ export interface ObjectsListing {
  * Sort one listing of every VERSION and DELETE MARKER under `<id>/objects/` (`ListObjectVersions`,
  * not only the current objects) into the three things a name there can be:
  *
- * - an annex key (`SHA256E-s<size>--<sha256><ext>`): an EDF or BDF one is a recording the plan
- *   reads, anything else is not the scrub's business;
+ * - an annex key (`SHA256E-s<size>--<sha256><ext>`): an EDF, BDF, FIF or `.fif.gz` one is a
+ *   recording the plan reads, anything else is not the scrub's business;
  * - exactly {@link ANNEX_UUID_OBJECT}, the special remote's marker: ignored, and never deleted;
  * - any other name is a RAW copy (a file stored by its path, a zero-byte "folder" key ending in
  *   `/` included), recorded with every version (id and size) and every delete marker, in the
@@ -414,7 +442,7 @@ export function classifyObjects(dataset: string, entries: PrefixEntry[]): Object
     if (name === ANNEX_UUID_OBJECT) continue;
     if (name.startsWith("SHA256E-")) {
       if (!ANNEX_KEY.test(name)) badKeys.add(name);
-      else if (isEdfOrBdf(name)) recordings.add(name);
+      else if (isScrubRecording(name)) recordings.add(name);
       continue;
     }
     if (!isRawCopyName(name)) {
@@ -462,10 +490,82 @@ export function rawCounts(raw: readonly RawCopy[]): {
 
 interface PlannedKey {
   entry: PlanKey;
-  patchHex?: string;
+  patch?: Omit<Patch, "digest">;
 }
 
-async function planOneKey(ctx: S3Ctx, dataset: string, oldKey: string): Promise<PlannedKey> {
+/**
+ * An object's bytes as a range source for a reader: each read one ranged get-object of the version
+ * given (or the current object, if it still has the etag given), never past the object's size.
+ */
+export function objectSource(
+  ctx: S3Ctx,
+  obj: string,
+  size: number,
+  opts: { versionId?: string; ifMatch?: string },
+): RangeSource {
+  return {
+    size,
+    read: async (offset, length) => {
+      if (offset >= size || length <= 0) return new Uint8Array(0);
+      return readRange(ctx, obj, offset, Math.min(offset + length, size) - 1, opts);
+    },
+  };
+}
+
+/** The finding kinds a FIF patch removes, for a plan entry's reasons. */
+const FIF_FIELD_KIND: Readonly<Record<string, FindingKind>> = {
+  first_name: "fif-subject-name",
+  middle_name: "fif-subject-name",
+  last_name: "fif-subject-name",
+  his_id: "fif-subject-id",
+  birthday: "fif-birthday",
+};
+
+/**
+ * Plan a FIF object: the FIF reader reads it through the screen's page cache and limits, once per
+ * BIDS subject label its manifest paths carry (a key no manifest names is read with none, the
+ * strict reading: no label exempts a value). Labels whose plans differ cannot both be served by one
+ * new key, and stop the plan.
+ */
+async function planFifKey(
+  src: RangeSource,
+  labels: ReadonlySet<string | null> | undefined,
+): Promise<{ plan: FifPatchPlan; label: string | null } | { word: string }> {
+  const all = [...(labels ?? new Set<string | null>([null]))].sort((a, b) =>
+    String(a).localeCompare(String(b)),
+  );
+  let first: { plan: FifPatchPlan; label: string | null } | undefined;
+  for (const label of all) {
+    const plan = await planFifPatch(src, labelPath(label));
+    if (!first) {
+      first = { plan, label };
+      continue;
+    }
+    const same = (a: PatchRange[], b: PatchRange[]) =>
+      a.length === b.length &&
+      a.every(
+        (r, i) =>
+          r.offset === b[i]?.offset &&
+          Buffer.compare(Buffer.from(r.bytes), Buffer.from(b[i]?.bytes ?? [])) === 0,
+      );
+    if (
+      plan.incomplete !== first.plan.incomplete ||
+      plan.refused !== first.plan.refused ||
+      plan.tags.length !== first.plan.tags.length ||
+      !same(plan.ranges, first.plan.ranges)
+    ) {
+      return { word: "fif-labels-disagree" };
+    }
+  }
+  return first as { plan: FifPatchPlan; label: string | null };
+}
+
+async function planOneKey(
+  ctx: S3Ctx,
+  dataset: string,
+  oldKey: string,
+  labels?: ReadonlySet<string | null>,
+): Promise<PlannedKey> {
   const keySize = parseKey(oldKey).size;
   const unreadable = (reason: string, versionIds: string[] = []): PlannedKey => ({
     entry: {
@@ -498,9 +598,25 @@ async function planOneKey(ctx: S3Ctx, dataset: string, oldKey: string): Promise<
       if (!head) return unreadable("HeadObject:not-found", versionIds);
     }
     if (head.size !== keySize) return unreadable("size-mismatch", versionIds);
-    const bytes = await readRange(ctx, obj, 0, Math.min(PLAN_READ_BYTES, head.size) - 1, {
-      ...(pinned ? { versionId: pinned } : { ifMatch: head.etag }),
-    });
+    const at = pinned ? { versionId: pinned } : { ifMatch: head.etag };
+    if (recordingFormat(oldKey) !== "edf") {
+      const read = await planFifKey(objectSource(ctx, obj, head.size, at), labels);
+      if ("word" in read) return unreadable(read.word, versionIds);
+      const { plan, label } = read;
+      // A read the reader could not finish is a file nobody can vouch for.
+      if (plan.incomplete) return unreadable(`fif-${plan.incomplete}`, versionIds);
+      const base = { oldKey, size: keySize, versionIds, status: "read" as const };
+      if (plan.tags.length === 0) return { entry: { ...base, needsScrub: false, reasons: [] } };
+      if (pinned) return unreadable("masked-needs-scrub", versionIds);
+      // A `.fif.gz`, a birthday that is no Julian day, overlapping tags: refused, never skipped.
+      if (plan.refused) return unreadable(plan.refused, versionIds);
+      const reasons = [...new Set(plan.fields.map((f) => FIF_FIELD_KIND[f] as string))].sort();
+      return {
+        entry: { ...base, needsScrub: true, reasons },
+        patch: { format: "fif", label, ranges: plan.ranges },
+      };
+    }
+    const bytes = await readRange(ctx, obj, 0, Math.min(PLAN_READ_BYTES, head.size) - 1, at);
     let result: ReturnType<typeof scrubEdfHeader>;
     try {
       result = scrubEdfHeader(bytes);
@@ -524,7 +640,7 @@ async function planOneKey(ctx: S3Ctx, dataset: string, oldKey: string): Promise<
     const reasons = gone.length > 0 ? gone : result.fields.map((f) => `${f}-field-rewritten`);
     return {
       entry: { ...base, needsScrub: true, reasons },
-      patchHex: toHex(result.header),
+      patch: { format: "edf", ranges: [{ offset: 0, bytes: result.header }] },
     };
   } catch (err) {
     return unreadable(failureWord(err));
@@ -546,6 +662,7 @@ export async function planStage(o: PlanOptions): Promise<number> {
 
     const keys = new Set<string>();
     const gitInline = new Set<string>();
+    const labels = new Map<string, Set<string | null>>();
     let badKeys = 0;
     for (const tag of tags) {
       let bytes: Uint8Array;
@@ -560,6 +677,11 @@ export async function planStage(o: PlanOptions): Promise<number> {
       const found = keysOfManifest(o.dataset, Buffer.from(bytes).toString("utf8"));
       for (const k of found.keys) keys.add(k);
       for (const k of found.gitInline) gitInline.add(k);
+      for (const [k, ls] of found.labels) {
+        const seen = labels.get(k) ?? new Set<string | null>();
+        for (const l of ls) seen.add(l);
+        labels.set(k, seen);
+      }
       badKeys += found.badKeys;
     }
     // A key the contract cannot carry is an object the scrub cannot touch: stop, never skip.
@@ -579,7 +701,9 @@ export async function planStage(o: PlanOptions): Promise<number> {
     for (const k of listed.recordings) keys.add(k);
 
     const sorted = [...keys].sort();
-    const planned = await runPool(sorted, o.concurrency, (k) => planOneKey(ctx, o.dataset, k));
+    const planned = await runPool(sorted, o.concurrency, (k) =>
+      planOneKey(ctx, o.dataset, k, labels.get(k)),
+    );
     const entries = planned.map((p) => (p as PlannedKey).entry);
     // A recording kept inline in git has no object to read, so the scrub of its header would have
     // to happen in the git history and the plan cannot vouch for it: it is recorded, unread.
@@ -593,10 +717,10 @@ export async function planStage(o: PlanOptions): Promise<number> {
         status: "unreadable",
       });
     }
-    const patches: PatchesFile = {};
+    const patches: PatchesFileV2 = { version: 2, patches: {} };
     for (const p of planned) {
       const pk = p as PlannedKey;
-      if (pk.patchHex) patches[pk.entry.oldKey] = pk.patchHex;
+      if (pk.patch) patches.patches[pk.entry.oldKey] = patchEntry(pk.patch);
     }
     const raw = rawCounts(listed.raw);
     const totals: PlanFile["totals"] = {
@@ -666,7 +790,15 @@ interface Work {
   oldKey: string;
   newKey: string;
   size: number;
-  patch: Uint8Array;
+  patch: Patch;
+}
+
+/** The bytes a patch replaces, first to last. */
+export function spanOf(patch: Patch): PatchSpan {
+  const first = patch.ranges[0];
+  const last = patch.ranges[patch.ranges.length - 1];
+  if (!first || !last) return HEADER_SPAN;
+  return { start: first.offset, end: last.offset + last.bytes.length };
 }
 
 interface AssembleInputs {
@@ -679,11 +811,7 @@ export async function loadAssembleInputs(dir: string): Promise<AssembleInputs> {
   const plan = await loadFile(dir, "plan.json", parsePlan);
   const hashes: HashesFile = await loadFile(dir, "hashes.json", parseHashes);
   const patchesBytes = await readBytes(path.join(dir, "patches.json"), "patches.json");
-  const patches: PatchesFile = parseFile(
-    "patches.json",
-    parsePatches,
-    patchesBytes.toString("utf8"),
-  );
+  const patches = parseFile("patches.json", parsePatches, patchesBytes.toString("utf8"));
 
   requireCompletePlan(plan);
   requirePatchesOfPlan(plan, patchesBytes);
@@ -697,17 +825,17 @@ export async function loadAssembleInputs(dir: string): Promise<AssembleInputs> {
     const h = hashes.entries[k.oldKey];
     if (!h) throw new StageError("hashes-incomplete", EXIT.refused);
     if (h.sourceSha256Verified !== true) throw new StageError("source-not-verified", EXIT.refused);
-    const hex = patches[k.oldKey];
-    if (!hex) throw new StageError("patches-incomplete", EXIT.refused);
+    const patch = patches[k.oldKey];
+    if (!patch) throw new StageError("patches-incomplete", EXIT.refused);
     // The new key is the hash of the original WITH this patch, so a hash computed for another
     // patch names bytes this assembly would not produce.
-    if (h.patchSha256 !== patchDigest(hex)) throw new StageError("hashes-stale", EXIT.refused);
+    if (h.patchSha256 !== patch.digest) throw new StageError("hashes-stale", EXIT.refused);
     const size = parseKey(k.oldKey).size;
     if (k.size !== size || h.size !== size) throw new StageError("size-mismatch", EXIT.refused);
     if (oldKeys.has(h.newKey)) throw new StageError("new-key-is-an-old-key", EXIT.refused);
     if (seenNew.has(h.newKey)) throw new StageError("duplicate-new-key", EXIT.refused);
     seenNew.add(h.newKey);
-    work.push({ oldKey: k.oldKey, newKey: h.newKey, size, patch: fromHex(hex) });
+    work.push({ oldKey: k.oldKey, newKey: h.newKey, size, patch });
   }
   work.sort((a, b) => a.oldKey.localeCompare(b.oldKey));
   return { plan, work };
@@ -731,18 +859,50 @@ async function matchesExpected(
 ): Promise<boolean> {
   if (existing.size !== w.size || !existing.versionId) return false;
   if (!retentionOk(existing.lockMode, existing.retainUntil)) return false;
-  const header = await readRange(ctx, newObj, 0, EDF_HEADER_BYTES - 1, {
-    versionId: existing.versionId,
-  });
-  return bytesEqual(header, w.patch);
+  for (const r of w.patch.ranges) {
+    const bytes = await readRange(ctx, newObj, r.offset, r.offset + r.bytes.length - 1, {
+      versionId: existing.versionId,
+    });
+    if (!bytesEqual(bytes, r.bytes)) return false;
+  }
+  return true;
 }
 
-function patched(data: Uint8Array, patch: Uint8Array): Uint8Array {
+/**
+ * The bytes `data`, read from `start` in the old object, with the patch applied. An EDF or BDF
+ * patch goes through `applyHeaderPatch`, which proves the header scrub first (ADR 0085); a FIF
+ * patch's ranges must lie wholly inside the window, which is what the layout guarantees.
+ */
+export function patchedWindow(data: Uint8Array, start: number, patch: Patch): Uint8Array {
   try {
-    return applyHeaderPatch(data, patch);
+    if (patch.format === "edf") {
+      if (start !== 0) throw new Error("header outside the window");
+      return applyHeaderPatch(data, (patch.ranges[0] as { bytes: Uint8Array }).bytes);
+    }
+    const end = start + data.length;
+    const inside = patch.ranges.map((r) => {
+      if (r.offset < start || r.offset + r.bytes.length > end) throw new Error("range outside");
+      return { offset: r.offset - start, bytes: r.bytes };
+    });
+    return applyPatchRanges(data, inside);
   } catch {
     throw new StageError("patch-refused");
   }
+}
+
+/**
+ * A FIF object held whole: prove the patch on it before it is written, with the reader (ADR 0159).
+ * A multipart object is proven from S3 by the verify stage.
+ */
+async function proveFifWhole(original: Uint8Array, made: Uint8Array, patch: Patch): Promise<void> {
+  if (patch.format !== "fif") return;
+  const proof = await proveFifPatch(
+    bufferSource(original),
+    bufferSource(made),
+    labelPath(patch.label ?? null),
+    patch.ranges,
+  );
+  if (!proof.ok) throw new StageError("patch-refused");
 }
 
 async function assembleOne(
@@ -776,15 +936,17 @@ async function assembleOne(
     throw new StageError("new-key-conflict");
   }
 
-  const layout = planAssembly(w.size, maxCopyPart);
+  const layout = planAssembly(w.size, maxCopyPart, spanOf(w.patch));
   const meta = { contentType: src.contentType, sse: src.sse, kmsKeyId: src.kmsKeyId };
   const retainUntil = retainUntilFrom(new Date(), RETAIN_YEARS);
 
   if (layout.mode === "put") {
     const data = await readRange(ctx, oldObj, 0, w.size - 1, { ifMatch: src.etag });
+    const made = patchedWindow(data, 0, w.patch);
+    await proveFifWhole(data, made, w.patch);
     const body = ctx.tmp.file();
     try {
-      await writeFile(body, patched(data, w.patch), { mode: 0o600 });
+      await writeFile(body, made, { mode: 0o600 });
       await putObjectLocked(ctx, newObj, body, meta, retainUntil);
     } finally {
       await ctx.tmp.remove(body);
@@ -815,7 +977,7 @@ async function assembleOne(
           const data = await readRange(ctx, oldObj, p.start, p.end, { ifMatch: src.etag });
           const body = ctx.tmp.file();
           try {
-            await writeFile(body, patched(data, w.patch), { mode: 0o600 });
+            await writeFile(body, patchedWindow(data, p.start, w.patch), { mode: 0o600 });
             done.push({
               ETag: await uploadPart(ctx, newObj, uploadId, p.number, body),
               PartNumber: p.number,
@@ -870,7 +1032,7 @@ export async function assembleStage(o: AssembleOptions): Promise<number> {
     let parts = 0;
     const calls: Record<string, number> = {};
     for (const w of work) {
-      const layout = planAssembly(w.size, o.maxCopyPart);
+      const layout = planAssembly(w.size, o.maxCopyPart, spanOf(w.patch));
       uploaded += layout.uploadedBytes;
       copied += layout.copiedBytes;
       if (layout.mode === "put") puts += 1;
@@ -960,7 +1122,7 @@ async function verifyOne(
   dataset: string,
   oldKey: string,
   e: AssembledFile["entries"][string],
-  patch: Uint8Array,
+  patch: Patch,
   samples: number,
 ): Promise<VerifiedKey> {
   const words: string[] = [];
@@ -982,6 +1144,8 @@ async function verifyOne(
     if (!ret) words.push("retention-missing");
     else if (!retentionOk(ret.mode, ret.retainUntil)) words.push("retention-short");
     if (head.size !== size) return { ...result, words };
+    if (patch.format === "fif")
+      return await verifyFif(ctx, oldObj, newObj, e, patch, size, samples, result);
 
     let oldHeader: Uint8Array;
     try {
@@ -991,7 +1155,9 @@ async function verifyOne(
     }
     const newHeader = await readRange(ctx, newObj, 0, EDF_HEADER_BYTES - 1, pinned);
     result.headersChecked = 1;
-    if (!bytesEqual(newHeader, patch)) words.push("header-not-patch");
+    if (!bytesEqual(newHeader, (patch.ranges[0] as PatchRange).bytes)) {
+      words.push("header-not-patch");
+    }
     const verdict = verifyScrub(oldHeader, newHeader);
     if (!verdict.ok) for (const r of verdict.reasons) words.push(`scrub:${r}`);
 
@@ -1007,6 +1173,84 @@ async function verifyOne(
     words.push(failureWord(err));
   }
   return result;
+}
+
+/** The windows a FIF object is compared in: evenly spaced from 0, and around every patched range. */
+export function fifWindows(
+  size: number,
+  ranges: ReadonlyArray<{ offset: number; bytes: Uint8Array }>,
+  samples: number,
+): Array<[number, number]> {
+  const windows = sampleRanges(size, samples, undefined, 0);
+  // Each replaced tag's own header before it and the next tag's header after it.
+  for (const r of ranges) {
+    const from = Math.max(0, r.offset - 64);
+    const to = Math.min(size, r.offset + r.bytes.length + 64);
+    windows.push([from, to - 1]);
+  }
+  return windows;
+}
+
+/**
+ * Verify one assembled FIF object (ADR 0159): every patched range holds the patch, the FIF reader
+ * proves the patch on the old and new objects (the identifier tags are exactly the ranges, the tag
+ * layout is unchanged, and the rules find no identifier in the new one), and in sampled windows and
+ * around every range each new byte is the old byte with the patch applied, so every byte outside the
+ * ranges that is compared is the original.
+ */
+async function verifyFif(
+  ctx: S3Ctx,
+  oldObj: string,
+  newObj: string,
+  e: AssembledFile["entries"][string],
+  patch: Patch,
+  size: number,
+  samples: number,
+  result: VerifiedKey,
+): Promise<VerifiedKey> {
+  const { words } = result;
+  const pinned = { versionId: e.newVersionId };
+  for (const r of patch.ranges) {
+    const now = await readRange(ctx, newObj, r.offset, r.offset + r.bytes.length - 1, pinned);
+    if (!bytesEqual(now, r.bytes)) words.push("range-not-patch");
+  }
+  result.headersChecked = 1;
+  let proof: Awaited<ReturnType<typeof proveFifPatch>>;
+  try {
+    proof = await proveFifPatch(
+      objectSource(ctx, oldObj, size, {}),
+      objectSource(ctx, newObj, size, pinned),
+      labelPath(patch.label ?? null),
+      patch.ranges,
+    );
+  } catch (err) {
+    return { ...result, words: [...words, `old-unreadable:${failureWord(err)}`] };
+  }
+  if (!proof.ok) for (const r of proof.reasons) words.push(`fif:${r}`);
+  for (const [a, b] of fifWindows(size, patch.ranges, samples)) {
+    const [was, now] = await Promise.all([
+      readRange(ctx, oldObj, a, b),
+      readRange(ctx, newObj, a, b, pinned),
+    ]);
+    result.rangesCompared += 1;
+    if (!bytesEqual(patchedWindowLoose(was, a, patch.ranges), now)) words.push("range-mismatch");
+  }
+  return result;
+}
+
+/** `bytes` read from `start`, with the parts of any range that falls inside written over them. */
+function patchedWindowLoose(
+  bytes: Uint8Array,
+  start: number,
+  ranges: ReadonlyArray<{ offset: number; bytes: Uint8Array }>,
+): Uint8Array {
+  const out = bytes.slice();
+  for (const r of ranges) {
+    const from = Math.max(r.offset, start);
+    const to = Math.min(r.offset + r.bytes.length, start + bytes.length);
+    if (from < to) out.set(r.bytes.subarray(from - r.offset, to - r.offset), from - start);
+  }
+  return out;
 }
 
 export async function verifyStage(o: VerifyOptions): Promise<number> {
@@ -1055,7 +1299,7 @@ export async function verifyStage(o: VerifyOptions): Promise<number> {
         assembled.dataset,
         k,
         assembled.entries[k] as AssembledFile["entries"][string],
-        fromHex(patches[k] as string),
+        patches[k] as Patch,
         o.samples,
       ),
     );
@@ -1403,7 +1647,7 @@ async function checkManifests(
 }
 
 /**
- * Every EDF or BDF object under `<id>/objects/` (any letter case) must be one this scrub
+ * Every recording object (EDF, BDF, FIF, `.fif.gz`) under `<id>/objects/` (any letter case) must be one this scrub
  * accounted for: an annex key the plan read or the assembly made, or a raw recording the plan
  * recorded (whose versions {@link checkRawCopiesInBucket} checks). One that appeared after the
  * plan was never read, so its header was never checked, and deleting the old keys around it would
@@ -1417,7 +1661,7 @@ function checkUnplannedRecordings(
   plannedRaw: ReadonlyMap<string, RawCopy>,
   refusals: Refusals,
 ): void {
-  const badRecordings = listed.badKeys.filter(isEdfOrBdf).length;
+  const badRecordings = listed.badKeys.filter(isScrubRecording).length;
   const unplanned =
     badRecordings +
     listed.raw.filter((r) => r.kind === "recording" && !plannedRaw.has(r.name)).length +

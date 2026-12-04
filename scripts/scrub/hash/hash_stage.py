@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Hash stage of the in-place header scrub (issue #1612, phase 2).
 
-A scrubbed recording differs from the original only in its first 256 bytes (an EDF or BDF
-header), but its git-annex key is ``SHA256E-s<size>--<sha256 of the content><ext>``, so the new
+A scrubbed recording differs from the original only in the byte ranges its patch replaces (an
+EDF or BDF header's first 256 bytes, or the data of a FIF file's identifying subject tags, ADR
+0159), but its git-annex key is ``SHA256E-s<size>--<sha256 of the content><ext>``, so the new
 key needs the SHA-256 of the whole new content, and that needs one pass over the whole object.
 That pass is too slow from a laptop, so this program runs on a host with fast reads from S3,
 read-only AWS credentials and Python 3.12. It uses the standard library and the ``aws`` CLI,
@@ -13,7 +14,7 @@ Three modes:
 ``compute``
     For every plan key that needs a scrub and was read, stream ``<dataset>/objects/<oldKey>``
     once, in 8 MiB chunks, into TWO SHA-256 digests: one of the stream as stored, one of the
-    stream with its first 256 bytes replaced by the patch. The stored digest must equal the hash
+    stream with the patch's ranges replaced by its bytes. The stored digest must equal the hash
     inside the old key and the byte count must equal the size inside it; an object that does not
     is not what its key claims, so it is reported and never written to ``hashes.json``.
     ``hashes.json`` is rewritten atomically as keys finish, so a run can be stopped and resumed.
@@ -76,6 +77,9 @@ HEADER_LEN = 256
 # `int()` accepts them, so a key could carry a size no other reader of the key would parse.
 ANNEX_KEY = re.compile(r"SHA256E-s(\d+)--([0-9a-f]{64})(\.[A-Za-z0-9.+]*)?", re.ASCII)
 PATCH_HEX = re.compile(r"[0-9a-f]{512}")
+RANGE_HEX = re.compile(r"[0-9a-f]+")
+#: The longest range a patch may carry (contract.ts MAX_PATCH_RANGE_BYTES).
+MAX_PATCH_RANGE_BYTES = 64 * 1024
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A recording kept inline in git is keyed `git:<blob sha>`; the plan records it as unreadable.
 GIT_KEY = re.compile(r"git:[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -131,7 +135,7 @@ class Overlong(Exception):
 class Digests:
     total: int
     original: str
-    # None when no patch was asked for, or the stream ended before a whole header arrived.
+    # None when no patch was asked for, or the stream ended before the patch's last byte.
     patched: str | None
     # The git blob id (SHA-1 of b"blob <expected size>\0" and the bytes), when one was asked for.
     # It names those bytes only when `total` is the expected size, which the caller checks.
@@ -159,30 +163,61 @@ def patch_digest(patch_hex: str) -> str:
     return hashlib.sha256(patch_hex.encode("ascii")).hexdigest()
 
 
+def ranges_digest(ranges: list) -> str:
+    """A version 2 patch's binding (contract.ts rangesDigest): the SHA-256 of ``<offset>:<hex>``
+    per range, joined by newlines."""
+    text = "\n".join(f"{offset}:{data.hex()}" for offset, data in ranges)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+@dataclass
+class Patch:
+    """A patch as compute applies it: (offset, bytes) ranges, sorted and disjoint, and the digest a
+    hashes entry names it by."""
+
+    ranges: list
+    digest: str
+
+
 def build_key(size: int, sha256: str, ext: str) -> str:
     return f"SHA256E-s{size}--{sha256}{ext}"
 
 
+def _as_ranges(patch) -> list | None:
+    """A patch as (offset, bytes) ranges: a bare ``bytes`` is an EDF header at offset 0."""
+    if patch is None:
+        return None
+    if isinstance(patch, (bytes, bytearray)):
+        return [(0, bytes(patch))]
+    return list(patch)
+
+
 def digest_stream(
-    stream, expected_size: int, patch: bytes | None = None, git_blob: bool = False
+    stream, expected_size: int, patch=None, git_blob: bool = False
 ) -> Digests:
     """Read ``stream`` to its end in CHUNK_SIZE pieces; hash it as stored and, given a patch, as
-    patched (the first HEADER_LEN bytes replaced by ``patch``) in the same pass. With ``git_blob``
-    the same pass also computes the git blob id git gives those bytes, assuming ``expected_size``
-    of them: SHA-1 over ``b"blob <expected_size>\\0"`` and the bytes.
+    patched (each range's bytes written over the stream at its offset; a bare ``bytes`` patch is
+    an EDF header at offset 0) in the same pass. With ``git_blob`` the same pass also computes the
+    git blob id git gives those bytes, assuming ``expected_size`` of them: SHA-1 over
+    ``b"blob <expected_size>\\0"`` and the bytes.
 
-    ``stream.read(n)`` may return fewer than n bytes before the end, so the header is collected
-    across reads. Raises Overlong as soon as more than ``expected_size`` bytes have arrived.
+    ``stream.read(n)`` may return fewer than n bytes before the end, so a range is written over
+    whatever part of it each read holds. Raises Overlong as soon as more than ``expected_size``
+    bytes have arrived.
     """
+    ranges = _as_ranges(patch)
     original = hashlib.sha256()
-    patched = hashlib.sha256() if patch is not None else None
+    patched = hashlib.sha256() if ranges is not None else None
     blob = hashlib.sha1(b"blob %d\0" % expected_size) if git_blob else None
+    need = (
+        max((offset + len(data) for offset, data in ranges), default=0) if ranges else 0
+    )
     total = 0
-    collecting: bytes | None = b"" if patch is not None else None
     while True:
         chunk = stream.read(CHUNK_SIZE)
         if not chunk:
             break
+        start = total
         total += len(chunk)
         if total > expected_size:
             raise Overlong
@@ -191,19 +226,20 @@ def digest_stream(
             blob.update(chunk)
         if patched is None:
             continue
-        if collecting is None:
+        hits = [r for r in ranges if r[0] < total and r[0] + len(r[1]) > start]
+        if not hits:
             patched.update(chunk)
             continue
-        collecting += chunk
-        if len(collecting) >= HEADER_LEN:
-            patched.update(patch)
-            patched.update(memoryview(collecting)[HEADER_LEN:])
-            collecting = None
-    whole_header = patched is not None and collecting is None
+        buf = bytearray(chunk)
+        for offset, data in hits:
+            lo, hi = max(offset, start), min(offset + len(data), total)
+            buf[lo - start : hi - start] = data[lo - offset : hi - offset]
+        patched.update(buf)
+    whole = patched is not None and total >= need
     return Digests(
         total=total,
         original=original.hexdigest(),
-        patched=patched.hexdigest() if whole_header and patched is not None else None,
+        patched=patched.hexdigest() if whole and patched is not None else None,
         git_blob_sha1=blob.hexdigest() if blob is not None else None,
     )
 
@@ -296,7 +332,7 @@ def fetch_digests(
     command: str,
     timeout: float,
     expected_size: int,
-    patch: bytes | None,
+    patch: bytes | list | None,
     git_blob: bool = False,
 ) -> Digests:
     """One attempt: run the source command and digest what it writes.
@@ -356,7 +392,7 @@ def fetch_with_retry(
     retries: int,
     backoff: float,
     expected_size: int,
-    patch: bytes | None,
+    patch: bytes | list | None,
     git_blob: bool = False,
 ) -> Digests:
     attempt = 0
@@ -388,7 +424,7 @@ class Fetch:
         self,
         key: str,
         expected_size: int,
-        patch: bytes | None,
+        patch: bytes | list | None,
         version: str = "",
         git_blob: bool = False,
     ) -> Digests:
@@ -409,7 +445,7 @@ class Fetch:
 # --- the two verdicts ---------------------------------------------------------------------------
 
 
-def hash_object(fetch: Fetch, old_key: str, patch: bytes) -> str:
+def hash_object(fetch: Fetch, old_key: str, patch) -> str:
     """Stream the original once and return the key its patched content gets, or raise
     ObjectFailure. The original must be what its own key says it is."""
     parsed = parse_key(old_key)
@@ -419,7 +455,12 @@ def hash_object(fetch: Fetch, old_key: str, patch: bytes) -> str:
     if d.original != parsed.sha256:
         raise ObjectFailure("the object does not hash to its key")
     if d.patched is None:
-        raise ObjectFailure(f"object is shorter than the {HEADER_LEN}-byte header")
+        ranges = _as_ranges(patch) or []
+        if len(ranges) == 1 and ranges[0][0] == 0:
+            raise ObjectFailure(
+                f"object is shorter than the {len(ranges[0][1])}-byte header"
+            )
+        raise ObjectFailure("object is shorter than the end of its patch")
     if d.patched == d.original:
         raise ObjectFailure("the patch leaves the object unchanged")
     return build_key(parsed.size, d.patched, parsed.ext)
@@ -556,6 +597,23 @@ def is_edf_or_bdf(name: str) -> bool:
     return name.lower().endswith((".edf", ".bdf"))
 
 
+def recording_format(name: str) -> str | None:
+    """contract.ts recordingFormat: edf (EDF or BDF), fif, fif.gz, or None."""
+    lower = name.lower()
+    if is_edf_or_bdf(lower):
+        return "edf"
+    if lower.endswith(".fif"):
+        return "fif"
+    if lower.endswith(".fif.gz"):
+        return "fif.gz"
+    return None
+
+
+def is_scrub_recording(name: str) -> bool:
+    """A recording the scrub reads (contract.ts isScrubRecording), the kind a raw copy is."""
+    return recording_format(name) is not None
+
+
 #: Control characters, and U+FFFE and U+FFFF: no DeleteObjects body can name a key holding one
 #: (contract.ts hasControlCharacter).
 CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")
@@ -602,7 +660,7 @@ def _check_raw_copies(raw) -> tuple[int, int, int]:
         if not is_raw_copy_name(name) or name in names:
             raise bad
         names.add(name)
-        if r["kind"] != ("recording" if is_edf_or_bdf(name) else "other"):
+        if r["kind"] != ("recording" if is_scrub_recording(name) else "other"):
             raise bad
         vs, ms = r["versions"], r["markers"]
         if (
@@ -632,15 +690,83 @@ def _check_raw_copies(raw) -> tuple[int, int, int]:
 
 
 def parse_patches(raw: bytes) -> dict:
+    """patches.json, either version, as {oldKey: Patch}; refused unless it matches the contract
+    (contract.ts parsePatches)."""
     x = _load_json(raw, "patches.json")
     if not isinstance(x, dict):
         raise InputError("patches.json is not an object")
-    for key, hex_ in x.items():
+    out: dict = {}
+    if "version" not in x:
+        for key, hex_ in x.items():
+            if not ANNEX_KEY.fullmatch(key):
+                raise InputError("patches.json holds a bad key")
+            if not isinstance(hex_, str) or not PATCH_HEX.fullmatch(hex_):
+                raise InputError(
+                    "patches.json holds a header that is not 256 bytes of hex"
+                )
+            out[key] = Patch(
+                ranges=[(0, bytes.fromhex(hex_))], digest=patch_digest(hex_)
+            )
+        return out
+    bad = InputError("patches.json does not match the contract")
+    if (
+        not _is_count(x.get("version"))
+        or x["version"] != 2
+        or set(x) != {"version", "patches"}
+        or not isinstance(x["patches"], dict)
+    ):
+        raise bad
+    for key, e in x["patches"].items():
         if not ANNEX_KEY.fullmatch(key):
             raise InputError("patches.json holds a bad key")
-        if not isinstance(hex_, str) or not PATCH_HEX.fullmatch(hex_):
-            raise InputError("patches.json holds a header that is not 256 bytes of hex")
-    return x
+        fmt = recording_format(key)
+        if (
+            not isinstance(e, dict)
+            or e.get("format") != fmt
+            or fmt not in ("edf", "fif")
+        ):
+            raise bad
+        fields = {"format", "label", "ranges"} if fmt == "fif" else {"format", "ranges"}
+        if set(e) != fields:
+            raise bad
+        ranges_in = e["ranges"]
+        if not isinstance(ranges_in, list) or not ranges_in:
+            raise bad
+        size = parse_key(key).size
+        ranges = []
+        end = 0
+        for r in ranges_in:
+            if not isinstance(r, dict) or set(r) != {
+                "offset",
+                "length",
+                "hex",
+                "sha256After",
+            }:
+                raise bad
+            offset, length, hex_ = r["offset"], r["length"], r["hex"]
+            if (
+                not _is_count(offset)
+                or not _is_count(length)
+                or length == 0
+                or length > MAX_PATCH_RANGE_BYTES
+                or offset < end
+                or offset + length > size
+                or not isinstance(hex_, str)
+                or len(hex_) != 2 * length
+                or not RANGE_HEX.fullmatch(hex_)
+            ):
+                raise bad
+            data = bytes.fromhex(hex_)
+            if r["sha256After"] != hashlib.sha256(data).hexdigest():
+                raise bad
+            ranges.append((offset, data))
+            end = offset + length
+        if fmt == "edf" and not (
+            len(ranges) == 1 and ranges[0][0] == 0 and end == HEADER_LEN
+        ):
+            raise bad
+        out[key] = Patch(ranges=ranges, digest=ranges_digest(ranges))
+    return out
 
 
 def parse_assembled(raw: bytes) -> dict:
@@ -832,7 +958,7 @@ def cmd_compute(args: argparse.Namespace) -> int:
     entries = {
         old_key: e
         for old_key, e in existing.items()
-        if old_key in patches and e.get("patchSha256") == patch_digest(patches[old_key])
+        if old_key in patches and e.get("patchSha256") == patches[old_key].digest
     }
     stale = len(existing) - len(entries)
     resumed = len(entries)
@@ -862,7 +988,7 @@ def cmd_compute(args: argparse.Namespace) -> int:
 
     def work(old_key: str):
         try:
-            return hash_object(fetch, old_key, bytes.fromhex(patches[old_key])), None
+            return hash_object(fetch, old_key, patches[old_key].ranges), None
         except ObjectFailure as exc:
             return None, str(exc)
 
@@ -878,7 +1004,7 @@ def cmd_compute(args: argparse.Namespace) -> int:
             "newKey": new_key,
             "size": parse_key(old_key).size,
             "sourceSha256Verified": True,
-            "patchSha256": patch_digest(patches[old_key]),
+            "patchSha256": patches[old_key].digest,
         }
         unsaved += 1
         _say(f"[{done}/{len(todo)}] hashed {old_key}")

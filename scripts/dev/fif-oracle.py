@@ -170,4 +170,4 @@ def main(path: str, checksums: bool = False) -> None:
 if __name__ == "__main__":
     args = sys.argv[1:]
     flag = "--data-checksum" in args
-    main([a for a in args if a != "--data-checksum"][0], flag)
+    main(next(a for a in args if a != "--data-checksum"), flag)

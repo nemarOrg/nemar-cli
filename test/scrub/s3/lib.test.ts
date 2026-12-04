@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { ContractError } from "../../../scripts/scrub/contract";
+import { ContractError, isScrubRecording, recordingFormat } from "../../../scripts/scrub/contract";
 import {
   AwsCliError,
   GIB,
@@ -198,7 +198,25 @@ describe("manifests and prefixes", () => {
       expect(isEdfOrBdf(p), p).toBe(false);
   });
 
-  test("a manifest yields the distinct annex keys of its EDF and BDF files, and sets git: keys apart", () => {
+  test("the recordings the scrub reads are EDF, BDF, FIF and .fif.gz, in any letter case", () => {
+    for (const [p, format] of [
+      ["a.edf", "edf"],
+      ["a.BDF", "edf"],
+      ["sub-01/meg/a.fif", "fif"],
+      ["a.FIF", "fif"],
+      ["a.fif.gz", "fif.gz"],
+      [`SHA256E-s5--${"a".repeat(64)}.fif`, "fif"],
+    ] as const) {
+      expect(recordingFormat(p), p).toBe(format);
+      expect(isScrubRecording(p), p).toBe(true);
+    }
+    for (const p of ["a.edf.gz", "a.fiff", "a.fif.zip", "fif", "a.set", "a.png"]) {
+      expect(isScrubRecording(p), p).toBe(false);
+    }
+  });
+
+  test("a manifest yields the distinct annex keys of its recordings, with their subject labels, and sets git: keys apart", () => {
+    const fif = `SHA256E-s5--${"c".repeat(64)}.fif`;
     const doc = JSON.stringify({
       dataset_id: "xx090411",
       files: {
@@ -206,14 +224,19 @@ describe("manifests and prefixes", () => {
         "b.EDF": { key: key(10) },
         "c.bdf": { key: key(20) },
         "d.edf": { key: `git:${"b".repeat(40)}` },
-        "e.fif": { key: "SHA256E-s5--zz.fif" },
+        "sub-01/meg/e.fif": { key: fif },
+        "sub-02/meg/e.fif": { key: fif },
+        "g.fif": { key: "SHA256E-s5--zz.fif" },
         "f.edf": { key: "MD5E-s5--abc.edf" },
+        "h.png": { key: "SHA256E-s5--zz.png" },
       },
     });
     const r = keysOfManifest("xx090411", doc);
-    expect([...r.keys].sort()).toEqual([key(10), key(20)].sort());
+    expect([...r.keys].sort()).toEqual([key(10), key(20), fif].sort());
     expect([...r.gitInline]).toEqual([`git:${"b".repeat(40)}`]);
-    expect(r.badKeys).toBe(1);
+    expect(r.badKeys).toBe(2);
+    expect([...(r.labels.get(fif) ?? [])].sort()).toEqual(["01", "02"]);
+    expect([...(r.labels.get(key(10)) ?? [])]).toEqual([null]);
   });
 
   test("a prune prefix is exactly the dataset's version/, archives/ or zarr/, and nothing else", () => {

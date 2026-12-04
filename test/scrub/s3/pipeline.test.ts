@@ -10,7 +10,13 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { spawn } from "bun";
-import { type HashesFile, parseHashes, patchDigest } from "../../../scripts/scrub/contract";
+import {
+  type HashesFile,
+  type PatchesFileV2,
+  parseHashes,
+  parsePatches,
+  patchEntry,
+} from "../../../scripts/scrub/contract";
 import { type S3Standin, startS3Standin } from "../helpers/s3-standin";
 import { expectStopped } from "./refusal";
 import {
@@ -92,11 +98,11 @@ describe("plan, hash and assemble, chained", () => {
       // TypeScript's plan wrote, and the clean file has no entry.
       const hashes = parseHashes(JSON.stringify(readJson<HashesFile>(dir, "hashes.json")));
       expect(Object.keys(hashes.entries).sort()).toEqual([a.oldKey, b.oldKey].sort());
-      const patches = readJson<Record<string, string>>(dir, "patches.json");
+      const patches = parsePatches(JSON.stringify(readJson(dir, "patches.json")));
       for (const f of [a, b]) {
         const e = hashes.entries[f.oldKey];
         expect(e?.newKey, f.label).toBe(f.newKey as string);
-        expect(e?.patchSha256, f.label).toBe(patchDigest(patches[f.oldKey] as string));
+        expect(e?.patchSha256, f.label).toBe(patches[f.oldKey]?.digest as string);
       }
 
       // TypeScript reads the Python file back and builds what the key promises.
@@ -140,11 +146,12 @@ describe("plan, hash and assemble, chained", () => {
       // Another scrub of A, as a later plan run would write it.
       const other = withFields(a.bytes, { patient: "X X X X", recording: "Startdate X X X X" });
       const otherKey = `SHA256E-s${a.bytes.length}--${sha256(other)}.edf`;
-      const patches = readJson<Record<string, string>>(dir, "patches.json");
-      writeJson(dir, "patches.json", {
-        ...patches,
-        [a.oldKey]: Buffer.from(other.subarray(0, 256)).toString("hex"),
+      const patches = readJson<PatchesFileV2>(dir, "patches.json");
+      patches.patches[a.oldKey] = patchEntry({
+        format: "edf",
+        ranges: [{ offset: 0, bytes: other.subarray(0, 256) }],
       });
+      writeJson(dir, "patches.json", patches);
       // As that later plan run would have written its plan.json beside it.
       rebindPatches(dir);
 
