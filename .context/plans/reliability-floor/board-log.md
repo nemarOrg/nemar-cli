@@ -43,6 +43,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T07:57-08:00 | B9 #2853 r1: lead ruled 26-hour freshness; yesterday 12:00 UTC is stale at 15:00 UTC and 13:00 UTC is the healthy boundary. All four findings accepted. | lead |  |
 | 2026-12-04T08:03-08:00 | B6/B7 preflight: lead confirmed existing registered CI source and labels, unknown reads preserve rows, auth values never appear outside authorization headers, existing admin middleware protects label detail, QB7 stays open. | lead |  |
 | 2026-12-04T08:28-08:00 | B6 daily issue and marker disclose counts by credential state only; no labels, source, dates or token-derived text. Comment on non-ok count changes, recover in B4 order. Lead granted only result plumbing and 6-to-8 D1 fixture updates. | lead |  |
+| 2026-12-04T09:02-08:00 | Codex workers never invoke the Claude CLI or any other model or agent. PR reviews are only the lead’s Claude Opus medium records. Include this rule in every new worker prompt. | lead |  |
 
 ## Log
 
@@ -208,3 +209,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:55-08:00 | Verified B6 review-fix thread in its rollout as Sol xhigh in the existing B6 worktree. Tests had passed at first reviewed head before the fixes; will require final-head Tests. |
 | 2026-12-04T09:00-08:00 | Verified both B6 fixes and PR note on 61cdf18c. Worker invoked an out-of-scope local Claude self-check. Did not count it as lead review; requested the lead-owned r2 and explicitly barred worker reviews in the B7 continuation prompt. |
 | 2026-12-04T09:00-08:00 | Queued B7 timing-only continuation with the standing one-row grant. CI shard 3 failed on the original head while its other jobs ran. |
+| 2026-12-04T09:02-08:00 | Verified B7 timing worker from its rollout and B6 lead-owned delta record at 61cdf18c. Tests remain in progress for B6. |
