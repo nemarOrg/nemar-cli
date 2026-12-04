@@ -4,8 +4,8 @@
  * reader walks an HDF5 file under the registry's contract. The SNIRF and generic HDF5 readers use
  * it, and so do the MATLAB v7.3 readers (card A5): an HDF5 file falls short for the same reasons
  * whatever format sits on top, and says so in the same words (the copy table has one entry per
- * registry reason). The SNIRF reader, a date reader (ADR 0153), reports these reasons but a
- * corrupt file and time as `person-field-unread` (`snirfIncomplete`, `snirf.ts`); the others keep
+ * registry reason). The SNIRF reader, a date reader (ADR 0153), reports these reasons but
+ * `corrupt` and `time` as `person-field-unread` (`snirfIncomplete`, `snirf.ts`); the others keep
  * them.
  */
 

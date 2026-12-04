@@ -18,13 +18,13 @@
  *   `Nz` and condition names never fire).
  * - Everything else: the generic HDF5 text rules (`hdf5-generic.ts`).
  *
- * Coverage ({@link snirfIncomplete}): every partial read but a corrupt file or the reader's time
- * running out is `person-field-unread` (ADR 0153, lead ruling 2026-12-03). A value listed but not
- * read (a string over the walker's size rules or of a type it does not decode, any value under an
- * identifier-key name, text past the rules' bound) may be a `metaDataTags` entry, which can name
- * the subject; a walk the walker cut or skipped part of (a limit, a version, filter or data type it
- * does not parse, an external link) can leave a `metaDataTags` group, or a whole `nirs` group,
- * unread. No acknowledgment credits either.
+ * Coverage ({@link snirfIncomplete}): every partial read but `corrupt` and `time` (neither credited
+ * by an acknowledgment) is `person-field-unread` (ADR 0153, lead ruling 2026-12-03). A value
+ * listed but not read (a string over the walker's size rules or of a type it does not decode, any
+ * value under an identifier-key name, text past the rules' bound) may be a `metaDataTags` entry,
+ * which can name the subject; a walk the walker cut or skipped part of (a limit, a version, filter
+ * or data type it does not parse, an external link) can leave a `metaDataTags` group, or a whole
+ * `nirs` group, unread. No acknowledgment credits either.
  */
 
 import type { Hdf5Entry } from "../hdf5-meta";
@@ -132,8 +132,10 @@ export function scanSnirfEntries(entries: readonly Hdf5Entry[], path: string): F
 }
 
 /**
- * The walk's reasons a SNIRF read keeps: a corrupt file and the reader's own time running out,
- * neither of which says a field went unread for a reason no acknowledgment covers.
+ * The walk's reasons a SNIRF read keeps, because no acknowledgment credits either: `corrupt` was
+ * never a credited reason, and #2820 removes `time` from the credited ones
+ * (`ACK_CREDITED_INCOMPLETE`). Keeping their own words says why the read stopped; either way a
+ * mirror holding such a read waits for a person.
  */
 const SNIRF_KEPT_REASONS: ReadonlySet<ReaderIncompleteReason> = new Set<ReaderIncompleteReason>([
   "corrupt",
