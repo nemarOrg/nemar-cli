@@ -294,6 +294,14 @@ export interface Bindings {
   EZID_SANDBOX_PASSWORD?: string;
   GITHUB_WEBHOOK_SECRET?: string; // HMAC secret for /webhooks/github signature verification (GitHub App push deliveries)
   NEMAR_WEBHOOK_TOKEN?: string; // Bearer token for /publish-version-doi and /llm-enrich (X-Webhook-Token header from dataset workflows)
+  /** Worker SECRET (never a var): the key of the heartbeat ledger's push tokens (the ADR "Every
+   *  scheduled job reports to one heartbeat ledger"). A token is `<source>.<hex>`, the hex being
+   *  HMAC-SHA256 of this secret over `nemar-heartbeat-v1\n<source>` (`routes/callbacks/heartbeat.ts`),
+   *  so a host or CI job reports only its own source's lines and credentials. Unset or shorter than 32
+   *  characters, `POST /webhooks/heartbeat` answers 503. The owner sets it and mints the tokens with
+   *  `scripts/ops/mint-heartbeat-token.ts`; an agent never does. Rotating it ends every token at once.
+   *  Not `NEMAR_WEBHOOK_TOKEN`, which also authorizes DOI webhooks. */
+  HEARTBEAT_PUSH_SECRET?: string;
   /** Worker SECRET (never a var): the key the OpenID Connect provider's private signing keys are
    *  encrypted under at rest (epic #2014 phase #2016; ADR 0119). Must be `nmsso-` and a random
    *  body, 32 characters or more in all (`isOidcSecret`, `shared/oidc.ts`), or the provider is off: discovery, the key set and the owner routes then answer 404, as if they did

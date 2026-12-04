@@ -292,9 +292,9 @@ const ENTRIES: HeartbeatEntry[] = [
   github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "0 */6 * * *", 6 * HOUR, false),
 
   // Host crontab lines, not wired until the owner wraps them. Hallu's Zarr conversion cron.
-  host("hallu-zarr", "hallu", "30 * * * *", HOUR),
+  host("hallu-zarr", "host:hallu", "30 * * * *", HOUR),
   // `scripts/hallu-sync.sh`, at the cron its header gives; the installed crontab line is unverified.
-  host("hallu-sync", "hallu", "0 * * * *", HOUR),
+  host("hallu-sync", "host:hallu", "0 * * * *", HOUR),
 ];
 
 /** Every entry, frozen. */
@@ -316,4 +316,46 @@ export function triggerEntryFor(cron: string): WorkerTriggerEntry | null {
 /** The ids of the Worker sub-jobs on one trigger, in call order. */
 export function workerJobIds(tick: WorkerTick): string[] {
   return HEARTBEAT_REGISTRY.filter((entry) => entry.tick === tick).map((entry) => entry.id);
+}
+
+/**
+ * PUSH SOURCES. Who may write to the ledger through `POST /webhooks/heartbeat`
+ * (`routes/callbacks/heartbeat.ts`), each with a token of its own: HMAC-SHA256 of the Worker secret
+ * `HEARTBEAT_PUSH_SECRET` over the source's name, minted by `scripts/ops/mint-heartbeat-token.ts`.
+ * A name is `<kind>:<name>`, and its kind (`host` or `ci`) is the `credential_states.source` of the
+ * rows it reports. A token speaks only for its own source: the host lines whose `pushSource` it is,
+ * and the credential labels listed for it below. A source with no line and no label yet (nemaring,
+ * until the owner lists its crontab) can be minted for and reports nothing.
+ */
+export const HOST_PUSH_SOURCES = ["host:hallu", "host:nemaring"] as const;
+
+/** A source that reports credential states, and the labels it may report (names, never values). */
+export interface CredentialSourceEntry {
+  readonly source: `ci:${string}` | `host:${string}`;
+  readonly labels: readonly string[];
+}
+
+/** The credential sources. A label is the `credential_states` key, so it belongs to one source only. */
+export const CREDENTIAL_SOURCES: readonly CredentialSourceEntry[] = Object.freeze([
+  Object.freeze({
+    // This repository's workflows: the secrets its credential probe checks.
+    source: "ci:nemar-cli" as const,
+    labels: Object.freeze(["GH_TOKEN", "AUTO_TAG_PAT", "DOCS_READ_TOKEN"]),
+  }),
+]);
+
+/** Every source a push token may be minted for. */
+export const PUSH_SOURCES: readonly string[] = Object.freeze([
+  ...new Set<string>([...HOST_PUSH_SOURCES, ...CREDENTIAL_SOURCES.map((entry) => entry.source)]),
+]);
+
+/** The host line `id` names when `source` may report it, or null (no such line, or another source's). */
+export function pushedLineFor(source: string, id: string): HostLineEntry | null {
+  const entry = HEARTBEAT_REGISTRY.find((e) => e.id === id);
+  return entry?.source === "host" && entry.pushSource === source ? entry : null;
+}
+
+/** The credential labels `source` may report; empty for a source that reports none. */
+export function credentialLabelsFor(source: string): readonly string[] {
+  return CREDENTIAL_SOURCES.find((entry) => entry.source === source)?.labels ?? [];
 }
