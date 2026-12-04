@@ -15,12 +15,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|
 | Plan | plan.md |
 | Repo | nemarOrg/nemar-cli |
-| Integration branch | feature/issue-2755-epic-g1a-ci-guards |
+| Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | g1-ci-foundation |
-| State | paused |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T21:09-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-03T21:10-08:00 |
+| Next tick | 2026-12-03T21:40-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -47,9 +47,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 49 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 50 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Security agents S1 | 6 | 2 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
-| Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -80,9 +81,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
 | EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | green (56 pass, 3 skip, CLEAN) at c1176887; seam reviewed; the lead merges to dev |
 | A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
-| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | impl done at cdadd10b (mechanism measured: Bun timeout kills workerd; probe-and-recreate helper); needs r1 panel of 2 when the daily budget resets |
-| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | review | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | green-gate then merge with gate-merge.sh 2816 --merge (Tests run queued at 21:08) |
-| B7 | Tracked quarantine list | - | mechanical | none | - | review | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | green-gate then merge with gate-merge.sh 2817 --merge (Tests run in progress at 21:08) |
+| B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | r1 panel: contract reviewer dispatched 21:20; verification reviewer at 00:00 local (budget reset) |
+| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | review | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | red only on outside drift (parity test vs .github#174); after #2824 on dev: dev into epic, update-branch, gate-merge |
+| B7 | Tracked quarantine list | - | mechanical | none | - | review | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | Tests run pending; same drift expected; after #2824 on dev: dev into epic, update-branch, gate-merge |
+| S1 | No CI key reaches production 2822 | - | worker-hard | none | claude-worker | active | B1 | - | - | 2026-12-03T21:24 | 8h | impl-s1 (Opus high) dispatched; ADR 0162 sent; nightly part after B1 |
+| B4 | No test signals the shared process 2823 | - | worker | none | - | todo | - | - | - | - | 3h | card ready (cards/B4.md); dispatch at the 00:00 budget reset |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B3.md); dispatch after B2 merges |
+| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B2b.md); dispatch after B2 merges |
+| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | card after B2 merges (final helper API); covers 2821 r1 F1: callers without the recovery budget |
 
 ## Questions
 
@@ -96,7 +102,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Time | Proposal | Why | State |
 |---|---|---|---|---|
-| P1 | 2026-12-03T21:09-08:00 | B2b: compute-derivatives' second cascade, Miniflare's synchronous proxy channel loses step (AssertionError message?.id === id) and every later sync read fails; seen on the unchanged base file (41 of 137 failed in 1 of 2 runs) | B2 implementer measured it; not covered by an R2-only probe | open |
+| P1 | 2026-12-03T21:09-08:00 | B2b: compute-derivatives' second cascade, Miniflare's synchronous proxy channel loses step (AssertionError message?.id === id) and every later sync read fails; seen on the unchanged base file (41 of 137 failed in 1 of 2 runs) | B2 implementer measured it; not covered by an R2-only probe | accepted |
 
 ## Agents
 
@@ -151,3 +157,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-b7 | implementer | claude-worker | Haiku max | B7 | 2026-12-03T20:55 | idle |
 | rev-2816 | reviewer | - | Opus medium | B1 | 2026-12-03T20:57 | done |
 | rev-2817 | reviewer | - | Opus medium | B7 | 2026-12-03T21:00 | done |
+| rev-2821-contract | reviewer | - | Opus medium | B2 | 2026-12-03T21:12 | done |
+| adv-s1 | advisor | claude-opus | Opus high | S1 | 2026-12-03T21:16 | done |
+| impl-s1 | implementer | claude-worker | Opus high | S1 | 2026-12-03T21:24 | active |
