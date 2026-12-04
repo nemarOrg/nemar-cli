@@ -105,6 +105,19 @@ Never use it:
   leaves the open release pull request with no checks at all (0.10.41, 2026-11-26).
   `gh pr checks` then prints "no checks reported", which a poll must treat as a failure, not as pending.
 
+## Migration numbers
+
+`wrangler d1 migrations apply` records applied D1 migrations by file name and applies the rest in string order, so a migration numbered below an applied one runs out of order in production and in a fresh replay (#2128).
+The `lint` job's step "Migration numbers above the base" runs `bun run migrations:number-check --base <ref>` against the pull request's base branch (on a push, the previous tip) and refuses:
+
+- a new migration numbered at or below the base's highest;
+- an existing migration deleted or renamed;
+- an existing migration whose SQL changed; a change to full-line `--` comments or blank lines only passes with a notice, but a trailing comment on a SQL line counts as SQL.
+
+An applied migration is never edited, renamed or deleted: add a new migration instead.
+Numbers are assigned at the gate: a branch that waits for review may hold provisional numbers, and at the epic-to-`dev` pull request you renumber its new migrations above `dev`'s highest (`git mv`, then update every reference to the old name) before the merge.
+Run the check locally with `bun run migrations:number-check --base origin/dev`.
+
 ## Long jobs: agents push and report, the driver watches
 
 A full test run (about 80 minutes under load) and a CI watch are long jobs.
