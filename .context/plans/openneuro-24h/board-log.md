@@ -28,6 +28,16 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
 | 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
 | 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
+| 2026-12-03T15:25-08:00 | R3 session_name: name reading only (identifier); codes, BIDS-shaped values and the directory name fire nothing; keeps the FP gate | lead |  |
+| 2026-12-03T15:30-08:00 | Load average about 40: P5a held back until a worker slot frees; P2 and P3 dispatched | lead |  |
+| 2026-12-03T15:36-08:00 | ds003483 constant last-name word: implementer classifies it privately; a generic non-name token joins the placeholder list (tested with a different word), else it stays held and a dataset-level constant-value rule is filed | lead |  |
+| 2026-12-03T15:39-08:00 | MNE anonymize marks = experimenter mne_anonymize AND description MNE_ANONYMIZED_DESCRIPTION in the FIFFB_MEAS info block (both, as MNE always writes them since 2019); applies the owner's birthday ruling precisely | lead |  |
+| 2026-12-03T15:48-08:00 | P5a: per-day trend recomputed from source accepted; no admin drill-down (P5b's admin list covers it); schema.ts and dashboard edits accepted | lead |  |
+| 2026-12-03T15:49-08:00 | Owner: the manager merges nemarOrg/docs#159 after its own review and green checks (MEF3 anchors added first) | owner |  |
+| 2026-12-03T16:04-08:00 | R3 session_name: split on _ , ; space; sub- values and unprefixed parts get the name reading (except the path's own subject label); other BIDS entity values skipped; directory exemption removed | lead |  |
+| 2026-12-03T17:43-08:00 | Owner raised today's agent budget to 60 (2026-12-03) | owner |  |
+| 2026-12-03T17:43-08:00 | R3: unkeyed session_name parts fire only when capitalized or caseless (accepted; both real fixtures and 640 public sessions silent) | lead |  |
+| 2026-12-03T17:47-08:00 | Program (triage session) now owns epic-to-dev and dev-to-main merges, ADR/migration numbers and patch milestones; release plan sent: A = epic (P1-P4, S1, R1-R3, #2724 seam), P5b via website flow, B = F1 follow-on | lead |  |
 
 ## Log
 
@@ -53,3 +63,21 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:53-08:00 | P1 post-r2 fixes verified by lead at 8528b11b |
 | 2026-12-03T15:12-08:00 | P4 merged (9812751d); S1 shard rerun (locale apt flake); P1 CI fix sent; org PR #173 opened; card F1 added |
 | 2026-12-03T15:13-08:00 | triage (0.10.69 release) informed: no conflict with #2586; ADR renumber at epic-to-dev |
+| 2026-12-03T15:14-08:00 | org PR nemarDatasets/.github#173 merged on the owner's instruction |
+| 2026-12-03T15:25-08:00 | R3 r1 fixes pushed 6b74896a; session_name narrowed by lead |
+| 2026-12-03T15:29-08:00 | P1 merged (cb2faa4d); S1 shard 6 flaked again on #2751, rerun; P2 and P3 now ready |
+| 2026-12-03T15:30-08:00 | P2, P3 dispatched; R2 r1 fixes 713e3e3c, r2 delta started; S1 rerun after flake #2751 |
+| 2026-12-03T15:33-08:00 | PR 2727 r2: 1 Medium, 1 Low, 1 nit; fix round sent |
+| 2026-12-03T15:36-08:00 | R1 r1 fixes f38c59c1 (FP: review 2.12/100, holds 13 of 49); r2 delta started |
+| 2026-12-03T15:37-08:00 | ds003483 word is class (b), stays held; dataset-level constant-name rule filed as #2753 |
+| 2026-12-03T15:38-08:00 | S1 merged (75e20a5b) |
+| 2026-12-03T15:38-08:00 | P5a dispatched (nemar-observability) |
+| 2026-12-03T15:39-08:00 | PR 2725 r2: 1 Important (single mark too weak), 2 minor; fix round sent |
+| 2026-12-03T15:48-08:00 | docs PR nemarOrg/docs#159 opened (FIF, NIfTI anchors; MEF3 to follow); R1, R2 verified; P5a PR observability#128 in review |
+| 2026-12-03T15:49-08:00 | owner authorized merging docs#159 after review and checks |
+| 2026-12-03T15:50-08:00 | observability#128 r1: 0 Critical, 2 Important, 4 Suggestion; fix round sent |
+| 2026-12-03T16:03-08:00 | docs#159 now has MEF3 (fe5d58ac); docs review and R3 r2 delta started |
+| 2026-12-03T16:04-08:00 | PR 2728 r2: 2 Important (session_name), fix round sent |
+| 2026-12-03T17:43-08:00 | docs#159 review: 3 Important (merge order, truncated block, stale prose) fixed by lead at 5df5875, blocks verified against generator; P2 and P3 r1 panels started |
+| 2026-12-03T17:45-08:00 | docs#159 merged (owner-authorized); observability#128 merged on owner instruction; P5a done |
+| 2026-12-03T17:47-08:00 | docs#159 live; reader CI reruns; triage informed of release plan; T1 dispatched; P2 r1 errors-lens report in (3 Important), awaiting code lens |

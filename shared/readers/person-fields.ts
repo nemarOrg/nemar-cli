@@ -57,6 +57,29 @@ export const PERSON_FIELDS = {
 } as const;
 
 /**
+ * Words a tool or a curator writes in place of a value it removed or never had (BrainVision
+ * Recorder's `MY-Button Workspace = removed`), and the device-state words `connected` and
+ * `disconnected` that Recorder writes: never a person's name, in any reader. Compared
+ * lowercase, as a whole value or a whole word; a real name beside one still fires on the name.
+ * The scanner's placeholder words include them, so every reader's name test (`isNameLike`, strict
+ * slots included) skips them.
+ */
+export const REDACTION_MARKERS: readonly string[] = [
+  "removed",
+  "redacted",
+  "anonymized",
+  "anonymised",
+  "anonymous",
+  "none",
+  "n/a",
+  "unknown",
+  "xxx",
+  "deleted",
+  "connected",
+  "disconnected",
+];
+
+/**
  * The words of a field name, lowercase: split at camelCase boundaries (`SubjectID` is `subject`,
  * `id`), and at anything that is not a letter (underscores, spaces, hyphens, digits).
  */
