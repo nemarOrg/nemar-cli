@@ -85,28 +85,28 @@ beforeAll(async () => {
   await git(dir, ["init", "-q", "--bare"]);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-afterEach(() => {
-  for (const k of ["STANDIN_MODE", "STANDIN_VERSION"]) Reflect.deleteProperty(process.env, k);
-});
 
 // Budgets for the tests that spawn children (git, the stand-in, `uv`), sized from measurements on
-// 2026-12-03 (#2751), each at least 4 times the slowest, rounded up to 5 s. Bun's 5 s default
-// is not enough on a loaded CI runner, where the first `uv run` also builds the package's
-// environment.
+// 2026-12-03 (#2751), each at least 4 times the slowest, rounded up to 5 s. The unit-pure job
+// warms the package's environment (#2763); these budgets cover a loaded runner, and a cold uv
+// cache locally.
 // Stand-in and git tests: slowest 0.76 s locally under a parallel test load.
 const STANDIN_BUDGET_MS = 10_000;
 // The package itself: slowest 3.45 s locally with an empty uv cache and no environment yet;
 // CI already took over 5 s for what took 1.1 s here with a warm environment.
 const PACKAGE_BUDGET_MS = 30_000;
 
-// A test abandoned at its budget keeps running: Bun kills its child (exit 143), and the body's
-// rejection then surfaces as an unhandled error in whichever test runs next. Each spawning test's
-// body is held here with its rejection handled, and the next test starts only once it has settled.
+// A test abandoned at its budget keeps running after Bun kills its child (exit 143). This hook
+// waits for the abandoned body, so Bun reports its error inside this test, never the next; the
+// `.catch` on the held body only keeps this hook's own await from throwing (the error is still
+// reported). The stand-in's variables are reset only after the body settles, so an abandoned body
+// never runs the stand-in in its default mode.
 let inFlight: Promise<unknown> | null = null;
 afterEach(async () => {
   const body = inFlight;
   inFlight = null;
   await body;
+  for (const k of ["STANDIN_MODE", "STANDIN_VERSION"]) Reflect.deleteProperty(process.env, k);
 }, PACKAGE_BUDGET_MS);
 const spawning =
   (budget: number) =>
