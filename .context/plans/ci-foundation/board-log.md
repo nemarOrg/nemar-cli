@@ -50,6 +50,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:16-08:00 | Codex worker sandbox measured: a linked worktree commit needs writable roots for <repo>/.git/worktrees/<name> AND <repo>/.git/objects, refs, logs (recipe's single root fails: 'unable to create temporary file'); gh and git push auth work inside; helper scratchpad/g1/codex-dispatch.sh | manager |  |
 | 2026-12-04T00:31-08:00 | Owner handoff routes all G1b implementers to Codex Sol (medium for routine, xhigh for hard), within the existing three implementer slots; lead handles all Claude Opus medium reviews. | owner |  |
 | 2026-12-04T00:37-08:00 | Lead commissioned B2c and B6 cards in #2813. B2c follows B2b to serialize helper and callers. B6 remains in this epic. | lead |  |
+| 2026-12-04T00:47-08:00 | B3 lead granted the import-count window fix in weekly summary, tied to facts.windowStart and keeping the inclusive boundary. All six items proceed; gatherPublishMetrics and ticket work stay outside scope. | lead |  |
 
 ## Log
 
