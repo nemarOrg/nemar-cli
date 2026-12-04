@@ -40,7 +40,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | `.github/workflows/test.yml` | g1-ci-foundation (G1a, epic #2755) | 2026-12-03 | G1a epic-to-dev merge |
 | `backend/src/index.ts` | g2-reliability-floor (card A2, entry and default-export wrap only) | 2026-12-03 | G2a epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
-| `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line | 2026-12-04 | MeSH epic-to-dev merge |
+| `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line, plus seven additive `mesh_alerts` lines beside `storage_alerts` | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/wrangler-sccn.toml` | mesh-mirror-manager: production cron "20 5 * * *" only | 2026-12-04 | MeSH epic-to-dev merge |
 | `shared/openapi.json` | mesh-mirror-manager: P5 entry only | 2026-12-04 | MeSH epic-to-dev merge |
