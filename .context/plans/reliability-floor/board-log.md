@@ -35,6 +35,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:29-08:00 | Lead cleared B2 five test edits with original intent retained, the heartbeat error-preservation fix, and one measured timings row each for B2 and B5. B4 has its narrow index.ts token. B5 round 1 underway with lead. | lead |  |
 | 2026-12-04T00:39-08:00 | Lead granted one extra append-only B2 timing row for heartbeat-entry.test.ts, measured 303.436 ms; routing and quick gates required before normal push and review. | lead |  |
 | 2026-12-04T00:59-08:00 | Lead approved only H04 find and replace refresh, unchanged test list and meaning, before B2 delta review. | lead |  |
+| 2026-12-04T01:21-08:00 | For B5 accepted findings, use idempotent 204 on stale or equal job reports and the reviewer-approved seven-day start bound. Both stay within the lead review alternatives. | manager |  |
+| 2026-12-04T01:21-08:00 | Lead granted B4 BEAT_SKIPPED behavior, heartbeat/ADR scope and watcher freshness acceptance. Approved daily 04:40 UTC db-backup cadence with entry unwired pending QB2. | lead |  |
 
 ## Log
 
@@ -152,3 +154,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:10-08:00 | Lead round 2 approved B2 head 9f9d2746 with all five dispositions and no new findings. Waiting on final-head Tests run 47303564372. |
 | 2026-12-04T01:19-08:00 | Squash merged B2 #2843 into #2804 epic as 473c098d after Claude reviews and completed/success Tests 47303564372 on head 9f9d2746. Observed MERGED state. |
 | 2026-12-04T01:20-08:00 | Fast-forwarded the epic worktree to 473c098d. Git worktree remove refused the clean merged B2 worktree because its .git entry is a symlink to the admin directory; retained pending safe repair. |
+| 2026-12-04T01:21-08:00 | B5 updated by a GitHub merge (d83fd856 includes B2 squash 473c098d), then the same worktree fast-forwarded. Verified Sol xhigh in the new worker rollout. B4 now depends on B5 for the lead-required endpoint acceptance. |
