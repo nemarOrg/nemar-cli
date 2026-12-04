@@ -22,6 +22,7 @@
     "test/compute-access-migration.test.ts",
     "test/compute-access-reports-migration.test.ts",
     "test/compute-access-source-scan.test.ts",
+    "test/compute-floor-memory.test.ts",
     "test/compute-ledger-budget.test.ts",
     "test/compute-ledger-migration.test.ts",
     "test/compute-ledger-race.test.ts",

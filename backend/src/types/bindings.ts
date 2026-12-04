@@ -398,12 +398,13 @@ export interface Bindings {
   MANIFEST_CALLBACK_SECRET?: string; // Workers secret; HMAC key for callback token
 
   // Automatic OpenNeuro import (#775). When "true" the cron tick discovers new
-  // OpenNeuro datasets and imports+publishes one per gate window; OFF/unset = the
-  // tick no-ops. Prod-only (dev has no cron triggers).
+  // OpenNeuro datasets and imports+publishes every eligible one, backing off only on
+  // rate signals (ADR 0158); OFF/unset = the tick no-ops. Prod-only (dev has no
+  // cron trigger that matches the tick).
   AUTO_IMPORT_ENABLED?: string;
-  // Dispatch pacing macro (minutes between auto-imports). Tunable live so the
-  // pace can be retuned/throttled without a deploy; unset/invalid -> code default
-  // (25 min -> ~30-min cadence on the 30-min cron tick).
+  // The emergency brake (ADR 0158): the least minutes between two ticks that
+  // dispatch. Unset, "0" or not a positive number means none, which is production's
+  // setting; set it in the toml and deploy to slow the importer.
   AUTO_IMPORT_MIN_INTERVAL_MIN?: string;
 
   // Publication pre-screen (issue #666). When PRESCREEN_ENABLED is "true",

@@ -41,8 +41,48 @@ import {
   weeklyHeadline,
   weeklySummaryLogLine,
 } from "../src/services/import-weekly-summary";
+import { MISS_CAUSES, type PublishMetrics } from "../src/services/publish-metrics";
 import { repullWeekFacts } from "./helpers/repull-week";
 import { weeklySectionOf } from "./helpers/weekly-section";
+
+/** A measured month: some first imports timed, two open misses, availability known. */
+function publishWeek(over: Partial<PublishMetrics> = {}): PublishMetrics {
+  const byCause = Object.fromEntries(MISS_CAUSES.map((c) => [c, 0])) as Record<
+    (typeof MISS_CAUSES)[number],
+    number
+  >;
+  byCause.quarantined = 1;
+  byCause["held-for-screen"] = 1;
+  return {
+    generated_at: "2026-09-09T03:00:00.000Z",
+    window_days: 30,
+    target_hours: 24,
+    measured_since: "2026-08-01T00:00:00.000Z",
+    first_imports: {
+      buckets: { under_6h: 11, "6h_to_24h": 3, over_24h: 2, unknown: 1 },
+      median_hours: 1.5,
+      p90_hours: 30.25,
+      backlog_published: 4,
+    },
+    repull_versions: 5,
+    open: {
+      misses: [],
+      misses_by_cause: byCause,
+      within_target: 2,
+      unknown_start: 0,
+    },
+    availability: {
+      mirrors: 600,
+      complete: 580,
+      under_90_pct: 7,
+      incomplete_90_pct_or_more: 3,
+      unknown: 10,
+      pct_bytes_deciles: [1, 0, 0, 1, 0, 2, 0, 1, 2, 583],
+      generated_at_age_hours: { median: 48, oldest: 400.5 },
+    },
+    ...over,
+  };
+}
 
 /** A Neurobagel week in which all four checks ran and were healthy on all seven days. */
 function neurobagelWeek(over: Partial<NeurobagelWeekly> = {}): NeurobagelWeekly {
@@ -168,6 +208,7 @@ function facts(over: Partial<WeeklySummaryFacts> = {}): WeeklySummaryFacts {
     heartbeats: { rows: [], late: 0, failing: 0, notWired: 0 },
     d1Ticks: [],
     credentials: { ok: 1, expiring: 0, expired: 0, rejected: 0, noExpiry: 0, stale: 0 },
+    publishMetrics: publishWeek(),
     errors: [],
     ...over,
   };
@@ -1141,5 +1182,88 @@ describe("the support tickets section", () => {
     expect(weeklyAttention(older).problems).toContain(
       "support ticket counts could not be determined",
     );
+  });
+});
+
+describe("the time-to-publish section (epic #2713, #2717)", () => {
+  const NOW = "2026-09-09T03:00:00Z";
+
+  test("states the buckets, the median and p90, the backlog, the re-pulls and availability", () => {
+    const body = buildWeeklySummaryBody(facts(), NOW);
+    expect(body).toContain("## Time to publish");
+    expect(body).toContain("| Under 6 hours | 11 |");
+    expect(body).toContain("| 6 to 24 hours | 3 |");
+    expect(body).toContain("| **Over 24 hours** | **2** |");
+    expect(body).toContain("| Time unknown | 1 |");
+    expect(body).toContain("| Median | 1.5 h |");
+    expect(body).toContain("| 90th percentile | 30.25 h |");
+    expect(body).toContain("| Backlog (snapshot older than the measurement), not timed | 4 |");
+    expect(body).toContain("| Re-pulled versions, not timed | 5 |");
+    expect(body).toContain("| `quarantined` | 1 |");
+    expect(body).toContain("| `held-for-screen` | 1 |");
+    expect(body).toContain("| `not-yet-dispatched` | 0 |");
+    expect(body).toContain("complete 580, under 90 percent of bytes 7");
+    expect(body).toContain("48 h old at the median and 400.5 h at the oldest");
+  });
+
+  test("a section that could not be computed says unknown, not zero", () => {
+    const body = buildWeeklySummaryBody(facts({ publishMetrics: null }), NOW);
+    expect(body).toContain("Time to publish could not be computed for this report.");
+    expect(body).not.toContain("| Under 6 hours |");
+  });
+
+  test("an unknown median, p90 and figure age print unknown, never 0 h", () => {
+    const body = buildWeeklySummaryBody(
+      facts({
+        publishMetrics: publishWeek({
+          first_imports: {
+            buckets: { under_6h: 0, "6h_to_24h": 0, over_24h: 0, unknown: 3 },
+            median_hours: null,
+            p90_hours: null,
+            backlog_published: 0,
+          },
+          measured_since: null,
+        }),
+      }),
+      NOW,
+    );
+    expect(body).toContain("| Median | unknown |");
+    expect(body).toContain("| 90th percentile | unknown |");
+    expect(body).not.toContain("| Median | 0 h |");
+    expect(body).toContain("No discovery scan has recorded a snapshot time yet");
+  });
+
+  test("names no dataset: the report is filed on a public-facing repository", () => {
+    const body = buildWeeklySummaryBody(
+      facts({
+        publishMetrics: publishWeek({
+          open: {
+            misses: [
+              {
+                source_id: "ds004362",
+                dataset_id: "on004362",
+                tag: "1.0.1",
+                snapshot_created_at: "2026-09-01T00:00:00.000Z",
+                clock_started_at: "2026-09-01T00:00:00.000Z",
+                hours_waiting: 195,
+                cause: "quarantined",
+                held_cause: null,
+                backlog: false,
+              },
+            ],
+            misses_by_cause: { ...publishWeek().open?.misses_by_cause } as Record<
+              (typeof MISS_CAUSES)[number],
+              number
+            >,
+            within_target: 0,
+            unknown_start: 0,
+          },
+        }),
+      }),
+      NOW,
+    );
+    expect(body).toContain("Not public 24 hours after the snapshot: **1**");
+    expect(body).not.toContain("ds004362");
+    expect(body).not.toContain("on004362");
   });
 });

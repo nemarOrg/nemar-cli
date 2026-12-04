@@ -53,6 +53,7 @@ import { oidcDiscoveryRoutes } from "./routes/oidc-discovery";
 import { openApiRoutes } from "./routes/openapi";
 import { sandboxRoutes } from "./routes/sandbox";
 import { schemaRoutes } from "./routes/schemas";
+import { statsRoutes } from "./routes/stats";
 import { userMailPreferenceRoutes, userRoutes } from "./routes/users";
 import webhooks from "./routes/webhooks";
 import { zarrDataRoutes } from "./routes/zarr-data";
@@ -114,6 +115,7 @@ import {
 import { isGenericImportError, lastErrorAssignmentSql } from "./services/import-error";
 import { importIssueSweepLogLines, runImportIssueSweepCron } from "./services/import-issue-sweep";
 import { runImportRecovery } from "./services/import-recovery";
+import { HELD_IMPORT_SWEEP_CRON, sweepHeldImports } from "./services/import-release";
 import { sweepImportRetries } from "./services/import-retry";
 import { shouldRunWeeklySummary, weeklyHeadline } from "./services/import-weekly-summary";
 import {
@@ -259,6 +261,9 @@ api.get("/notices", optionalAuthMiddleware, async (c) => {
 // posts' images from the NEWS_MEDIA bucket. Admin writes are in
 // routes/admin/news.ts.
 api.route("/news", newsRoutes);
+// Public statistics (epic #2713, #2717): aggregates of the OpenNeuro mirrors' time to publish and
+// availability, no dataset named. The website's status card reads it.
+api.route("/stats", statsRoutes);
 // Unsubscribe links in community mail (epic #2260 phase 2): public, no session, the signed token is the
 // whole authority. Mounted with the rest of `api`, so it is also at /nemar/mail.
 api.route("/mail", mailRoutes);
@@ -1009,9 +1014,44 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
-    // Two cron schedules share this handler; branch on which one fired so the
-    // daily jobs don't run on the frequent auto-import tick (#775). The
-    // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
+    // ADR 0156: held OpenNeuro mirror imports, on their own invocation (production's
+    // "15,45 * * * *", HELD_IMPORT_SWEEP_CRON), off the auto-import tick so the sweep's releases
+    // (up to RELEASE_SWEEP_LIMIT, each with an automatic acknowledgment's reads), CI re-checks
+    // (CI_RECHECK_LIMIT) and re-dispatches (REDISPATCH_SWEEP_LIMIT) do not share the tick's
+    // subrequest and D1 allowances. It re-checks a mirror request blocked while BIDS validation was
+    // pending, publishes held imports whose gates are now clear through the approve-dispatch path,
+    // and re-dispatches a server run whose lease lapsed on an error. It returns here, before the
+    // daily section. PRODUCTION-ONLY, by AGENTS.md's default for a new cron job: it dispatches
+    // approvals against the shared nemarDatasets org, whose dev id pattern accepts `on` ids; so it
+    // is not in staging's triggers or DEV_CRON_ALLOWLIST, and the sweep also refuses outside
+    // production on its own.
+    if (event.cron === HELD_IMPORT_SWEEP_CRON) {
+      if (!isNonProductionEnv(env)) {
+        ctx.waitUntil(
+          sweepHeldImports(env)
+            .then((r) => {
+              const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} ciFailed=${r.ci.failed} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
+              if (r.errors + r.ci.errors > 0) console.error(line);
+              else if (r.released + r.redispatched + r.ci.unblocked + r.ci.failed > 0) {
+                console.log(line);
+              }
+            })
+            .catch((err) =>
+              console.error(
+                "[import-release-sweep] sweep failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+      }
+      return;
+    }
+    // Four production cron schedules share this handler (wrangler-sccn.toml [triggers]):
+    // "0 3 * * *" the daily jobs, "*/30 * * * *" the auto-import tick, "20 5 * * *" the MeSH
+    // sync and "15,45 * * * *" the held-import release sweep. The MeSH and release branches
+    // above return first; this one keeps the daily jobs off the frequent tick (#775). The tick
+    // has no pace (ADR 0158): it sends what is eligible within GitHub's and OpenNeuro's rate
+    // signals, and does nothing while a back-off runs.
     if (event.cron === AUTO_IMPORT_CRON) {
       ctx.waitUntil(
         beat("auto-import", () => autoImportTick(env)).catch((err) =>

@@ -154,6 +154,14 @@ export const DERIVATIVE_STAMPS_PER_CALL = 20;
  *   pass. While Tapis is parked (ADR 0118, amendment of 2026-11-14) the four Tapis jobs (advance,
  *   cancellations, reaper, tenant sweep) list nothing and cost a few statements, and the rest is about 1,650.
  *
+ * Not in that sum: the held-mirror release sweep (`sweepHeldImports`, ADR 0156) runs in an invocation of its
+ * own (`HELD_IMPORT_SWEEP_CRON`, "15,45 * * * *"), never on this tick. Its own worst case, from its row caps
+ * where it states no figure (an estimate, not a measurement): 20 CI re-checks at about 15 requests each (a
+ * workflow-run list, the submission gate, a screen dispatch and their statements), 20 releases at about 40 each
+ * (an automatic acknowledgment's twenty-odd GitHub and registry reads, then `main`, a comparison, a token, the
+ * dispatch and about fifteen statements) and 10 re-dispatches at about 15 each. That is about 1,250 subrequests,
+ * inside the 10,000 of its own invocation.
+ *
  * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below, a test
  * pins it at or under 300 and measures real passes against it, about a tenth of the tick's worst. Of those, the
  * D1 queries (`derivativeTickWorstCaseD1()`) are at most 100, a tenth of D1's 1,000.

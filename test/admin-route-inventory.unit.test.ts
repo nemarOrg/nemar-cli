@@ -263,10 +263,15 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // OpenNeuro imports
   "POST /datasets/import": 4,
   "GET /imports": 1,
+  // Epic #2713 (#2717): time to publish and availability of the OpenNeuro mirrors.
+  "GET /imports/publish-metrics": 1,
+  // Epic #2713 (#2715, ADR 0157): the held mirror imports and their causes.
+  "GET /imports/held": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,
   "POST /imports/:id/verify": 1,
   "POST /imports/dispatch-cooldown": 2,
+  "POST /imports/dispatch-lease": 2,
   "POST /imports/issue-triage": 1,
 
   // Staging exemplars (epic #923, Phase 5)
@@ -440,7 +445,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(289);
+    expect(adminRoutes.routes.length).toBe(293);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

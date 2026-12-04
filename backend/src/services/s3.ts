@@ -19,6 +19,7 @@ import {
   policyByteSize,
   removePrivateDataset,
 } from "./bucket-policy.js";
+import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js";
 import { isValidDatasetId } from "./datasetId.js";
 
 export interface PresignedUrlOptions {
@@ -1329,6 +1330,11 @@ export interface ZarrIndexInfo {
    * getZarrIndex already fetched and parsed the whole index for storeCount.
    */
   recordingStats: RecordingStats;
+  /**
+   * The stores a `nemar-floor` run of the Zarr input would run, each by its one EEG group's size (null when the
+   * index does not state one), or null when the index has no list of stores (`floorStoreSizes`, ADR 0163).
+   */
+  eegStoreSizes: FloorStoreSize[] | null;
 }
 
 /**
@@ -1400,6 +1406,7 @@ export async function getZarrIndex(
     engineVersion: typeof parsed.engine_version === "string" ? parsed.engine_version : null,
     etag,
     recordingStats: aggregateRecordingStats(parsed),
+    eegStoreSizes: floorStoreSizes(parsed),
   };
 }
 

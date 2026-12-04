@@ -986,6 +986,47 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
       executor: "runner",
       runner_room: { live_left: 64 },
     });
+    // The world's index lists no stores: the job would be granted the registry's figure, and the line says so.
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory 16384 MiB (the registry's figure)");
+  });
+
+  test("a runner dry run prints the memory sized from the serving index (ADR 0163; MUTATION: drop the memory from the dataset line)", async () => {
+    workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
+    await zarrWorld();
+    // Three stores of 64 channels by 75,000 samples: one worker needs 824 MiB, three at once 256 + 3 * 824 = 2728,
+    // rounded up to 3072.
+    const group = {
+      name: "eeg_250hz",
+      modality: "EEG",
+      rate: 250,
+      n_channels: 64,
+      n_samples: 75_000,
+    };
+    github.index("nm000104", {
+      source_commit: COMMIT,
+      store_count: 3,
+      stores: [1, 2, 3].map((n) => ({
+        path: `sub-0${n}/eeg/sub-0${n}_task-rest_eeg.set`,
+        zarr: `sub-0${n}/eeg/sub-0${n}_task-rest_eeg.zarr`,
+        groups: [group],
+      })),
+    });
+    const args = [
+      "run",
+      "nemar-floor",
+      "--dataset",
+      "nm000104",
+      "--executor",
+      "runner",
+      "--dry-run",
+    ];
+    const r = await runCli("admin", args);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory 3072 MiB (sized from the serving index)");
+    const json = JSON.parse((await runCli("admin", [...args, "--json"])).stdout);
+    expect(json.would_dispatch).toEqual([
+      { dataset_id: "nm000104", version: "v1.0.0", memory_mb: 3072, memory_basis: "sized" },
+    ]);
   });
 
   test("a live run makes a runner job that waits: no hold, no ledger entry, and says so (MUTATION: drop the (runner) label)", async () => {

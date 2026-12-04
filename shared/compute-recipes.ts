@@ -348,6 +348,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     partition: "shared",
     nodes: 1,
     cores: 4,
+    // What a Tapis (BIDS) job asks for. A runner job on the Zarr input is granted memory sized from its dataset's
+    // serving index instead, at most this and this whenever the index does not state every store's size (ADR 0163,
+    // `backend/src/services/compute-floor-memory.ts`).
     memoryMb: 16384,
     gpus: 0,
     // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the 240 recordings of
