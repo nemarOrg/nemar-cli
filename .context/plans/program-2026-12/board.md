@@ -21,7 +21,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | --- | --- | --- | --- | --- | --- |
 | 0.10.69 release | lead | release PR #2748 | dev -> main | done: backend live 2026-12-04 02:15:45 UTC | 2026-12-04 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
-| G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b running, Miniflare isolation first | 2026-12-04 |
+| G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b merged to dev (#2871, fee905e6) for 0.10.71 | 2026-12-04 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72 done on dev; 0.10.74 (G2b) | G2a merged (#2800, 3ea42b71); G2b epic #2804 feature/issue-2804-epic-heartbeat-ledger | G2b: B1 #2806, B3 #2815, B8 #2814 merged into epic #2804; B2, B5 next after the 08:00 UTC budget reset (paused) | 2026-12-04 |
 | G8 wave 1 Zarr failure truth | done (manager finished) | 0.10.75 (#1806 to 0.10.76) | merged to dev (#2808, f9d52544) | done; staging exits 77 until owner step 0 | 2026-12-04 |
 | MeSH mirror #2731 | done | 0.10.71 | merged to dev (#2807, c32ef342) | done; issues closed | 2026-12-04 |
@@ -38,7 +38,6 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 
 | File | Holder | Since | Expires |
 | --- | --- | --- | --- |
-| `.github/workflows/test.yml` | g1-ci-foundation (G1b, epic #2813) | 2026-12-04 | G1b epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
 | `src/commands/admin.ts` (OpenNeuro) | on-streamline: P1 removes `--screen-wait-minutes`; P4, P2 register `import metrics`, `import held` | 2026-12-04 | Release A merge |
 | `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
@@ -137,3 +136,4 @@ A change to a workflow in nemarDatasets/.github that nemar-cli keeps an authorin
   5. Follow-ups: #2811, #2827, #2828, #2829, #2837, #2839, #2797, #2753, #2720 (to be placed in milestones).
   Worktree epic-openneuro-24h holds two board-only local commits (droppable); f1-fif-scrub holds #2799's branch.
 - 2026-12-04: G2b epic #2863 merged into dev (c212b4d3) for 0.10.71; owner set HEARTBEAT_PUSH_SECRET (Infisical prod /backend + Worker), HEARTBEAT_TOKEN, hallu header file (verified 17:5x UTC). Sweep: closed #1513, #1491, #1058; #1515, #1518, #1977, #1396 stay on 0.10.70 pending owner checks. Owner rule: issues stay on their milestone until a release addresses them.
+- 2026-12-04 ~15:50 PT: G1b merged into dev (#2871, fee905e6) after seam r1 (5 fixed), owner items (mesh-store-d1 on the keeper, ADR 0162 accepted; G9 #2772, rest of G5 #2859, G6 #2377 descoped), r2 delta clean. Closed #2813 #2849 #2837 #2207 #2431 #2823 #2688 #2420 #1438. b4 drift: nemar-process #164 broke the recipe drift test on every PR; owner chose the b3 pin, #2872 merged (19c6c92f); #2866 must undo the pin when b4 ships (owner: image release, sign, repin COMPUTE_RUNTIME_IMAGE). test.yml token released.
