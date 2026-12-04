@@ -493,6 +493,9 @@ describe("a push to main that changes a recording requeues its dataset (#1803)",
   test("a recording modified on main stamps zarr_requeue_at and answers requeued", async () => {
     const db = freshDb();
     seed(db, "xx090801");
+    // A second dataset the push is not about. The stamp's WHERE clause is all that
+    // keeps a recording push to one repository from requeuing the whole archive.
+    seed(db, "xx090809");
     githubRequests.length = 0;
 
     const answer = await deliver(db, push("xx090801", "refs/heads/main", [RECORDING]));
@@ -503,6 +506,7 @@ describe("a push to main that changes a recording requeues its dataset (#1803)",
     expect(requeueStamp(db, "xx090801")).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     // json_set adds the key beside the other sweeps' stamps; it does not replace them.
     expect(JSON.parse(sweepStamps(db, "xx090801") ?? "{}").zarr_verify_status).toBe("verified");
+    expect(sweepStamps(db, "xx090809")).toBe(PRIOR_STAMPS);
     // A recording is not an enrichment source: nothing was dispatched to GitHub.
     expect(githubRequests).toEqual([]);
     db.close();
