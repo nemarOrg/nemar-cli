@@ -71,6 +71,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
 | Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | - | outline | A1 | - | - | - | 4h | card after A1 merges (may touch hallu-zarr.sh) |
+| C5 | --clean drops a failing recording's served store from the index (ADR 0023 gap) | - | worker-hard | - | - | outline | C4 | - | - | - | 6h | advisor finding on C3; design after C4; host problem must not unserve a store |
 
 ## Questions
 
@@ -92,5 +93,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|
 | a1-impl | implementer | claude-worker | Opus high | A1 | 2026-12-03T16:06 | running |
 | c1-impl | implementer | claude-worker | Opus medium | C1 | 2026-12-03T16:06 | running |
-| c3-advisor | advisor | claude-opus | Opus high | C3 | 2026-12-03T16:07 | running |
+| c3-advisor | advisor | claude-opus | Opus high | C3 | 2026-12-03T16:07 | done |
 | a1-advisor | advisor | claude-opus | Opus high | A1 | 2026-12-03T15:58 | done |

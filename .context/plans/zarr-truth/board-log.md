@@ -18,6 +18,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:03-08:00 | D6: lead ruling 16:10: Q1 to Q3 change how a production host deploys, so no default at deadline; the lead asks the owner. Q4 may take its default at 2026-12-05 16:00 | lead |  |
 | 2026-12-03T16:03-08:00 | D7: ADR 0154 assigned to A1; the ADR index is a shared append-only hot file (one row per new ADR, no token) | lead |  |
 | 2026-12-03T16:05-08:00 | D8: Q1 (#1803) design: the push webhook stamps the existing zarr_requeue_at lever when isZarrTriggerPath matches on main; a read-only find_source_drift.py lists drift (recording_changed, metadata_only, source_unreachable, unchecked) for the owner's one-time requeue; no hallu-zarr.sh change, so Q1 no longer waits on A1 | manager |  |
+| 2026-12-03T16:12-08:00 | D9: C3 amended per advisor ruling: remove-all guard counts at the index level (dry merge_index), shared raw-store helper, publish-retry abandon, node refusal still guarded, deterministic forced per error, three more tests | advisor |  |
 
 ## Log
 
@@ -29,3 +30,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:07-08:00 | 16:07 correction: the previous line's time is 16:07, not 16:35 |
 | 2026-12-03T16:08-08:00 | 16:15 pre-screen #2292: zarr_queue.reconcile never requeues a failed or data_failed row except on a dataset version change or an explicit request, so a failure stays after the code that caused it is fixed (P6); outline step Q2 |
 | 2026-12-03T16:08-08:00 | 16:15 #1122: nemarDatasets/.github#103 merged 2026-09-29 (done); zarr-python-test is a required check on neither dev nor main (GitHub setting, owner); the rest are host steps (R5) |
+| 2026-12-03T16:12-08:00 | 16:20 C3 advisor ruling in and applied to the card; new outline C5 for the --clean index gap the advisor found (tracked on the board, not a new issue, per the follow-up budget) |
