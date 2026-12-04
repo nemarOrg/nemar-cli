@@ -431,7 +431,7 @@ describe("a fresh dispatch row is not proof the hand-off landed", () => {
     expect(v.kind).toBe("dispatch-lost");
     expect(v.reason).toContain("not landing");
     // Names the two things to check, since neither is guessable from the symptom.
-    expect(v.reason).toContain("PAT");
+    expect(v.reason).toContain("token can no longer dispatch");
     expect(v.reason).toContain("onboard-openneuro.yml");
   });
 
@@ -668,7 +668,7 @@ describe("the transition comments", () => {
 describe("the dispatch-lost reason is actionable", () => {
   /** The commonest cause is one wedged dataset, which the PAT and workflow advice
    *  cannot explain -- and the reader cannot act without knowing which id. */
-  test("it names the dataset and the wedged-picker cause first", () => {
+  test("it names the dataset and the three causes, a refused dispatch first (ADR 0154)", () => {
     const v = decideCoverageVerdict({
       enabled: true,
       lastDispatchSourceId: "ds008123",
@@ -677,9 +677,9 @@ describe("the dispatch-lost reason is actionable", () => {
       backlog: backlog({ neverAttempted: ["ds008123"] }),
     });
     expect(v.reason).toContain("ds008123");
-    expect(v.reason).toContain("wedging the picker");
-    expect(v.reason).toContain("PAT");
-    expect(v.reason).toContain("onboard-openneuro.yml");
+    expect(v.reason).toContain("GitHub refuses the dispatch (403 or 422");
+    expect(v.reason).toContain("renamed or removed");
+    expect(v.reason).toContain("job-row write after an accepted dispatch keeps failing");
   });
 });
 

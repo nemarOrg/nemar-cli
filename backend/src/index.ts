@@ -972,8 +972,9 @@ export default recordHandlerFailures({
   },
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
     // Two cron schedules share this handler; branch on which one fired so the
-    // daily jobs don't run on the frequent auto-import tick (#775). The
-    // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
+    // daily jobs don't run on the frequent auto-import tick (#775). The tick has
+    // no pace (ADR 0154): it sends what is eligible within GitHub's and
+    // OpenNeuro's rate signals, and does nothing while a back-off runs.
     if (event.cron === AUTO_IMPORT_CRON) {
       ctx.waitUntil(
         autoImportTick(env).catch((err) =>
