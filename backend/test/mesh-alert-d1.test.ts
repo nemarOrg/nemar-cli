@@ -9,9 +9,15 @@
  * The mirror is brought into each state through the store's own writes: `loadMeshFixture` serves
  * the committed excerpt as MeSH 2026, and `writeMeshSyncState` records what the last check saw.
  *
+ * Each window is tested at its boundary, matching its comparison as written: `behind_year` from
+ * 4 January 00:00 UTC, `newer_release_unloaded` from exactly 3 days, `check_failing` past exactly
+ * 35 days, a repeat held for 7 days at the second's resolution of `audit_log.timestamp`, and
+ * `empty` quiet while a load written to within 48 hours is in progress.
+ *
  * MUTATIONS (each fails a test below): make the weekly claim's NOT EXISTS always true (the repeat
- * test); drop the 3-day grace on `newer_release_unloaded` (the 1-day test); drop the 4 January
- * start of `behind_year` (the 2 January test); drop the release of a claim nobody received.
+ * test); drop the 3-day grace on `newer_release_unloaded`; drop the 4 January start of
+ * `behind_year`; drop the release of a claim nobody received; delete the alert's own production
+ * guard (the non-production test); drop either new part of the `empty` rule.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -21,7 +27,7 @@ import {
   type MeshAlertEvaluation,
   evaluateMeshAlert,
 } from "../src/services/mesh/alert";
-import { writeMeshSyncState } from "../src/services/mesh/store";
+import { beginMeshGeneration, writeMeshSyncState } from "../src/services/mesh/store";
 import type { Bindings } from "../src/types/bindings";
 import { MESH_SOURCE_2026, loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
@@ -132,8 +138,43 @@ async function servedMirror(opts: {
   );
 }
 
+/** Record a check attempted at `at` that failed, as the sync's check step records one. */
+async function failedCheck(at: Date): Promise<void> {
+  await writeMeshSyncState(
+    db,
+    { lastCheckAt: at.toISOString(), lastCheckError: "NLM could not be read: HTTP 503" },
+    at,
+  );
+}
+
 describe("an empty mirror", () => {
-  test("mails both admins once, not again within 7 days, and again 8 days later", async () => {
+  test("is quiet before any check has been attempted", async () => {
+    const r = await evaluate(NOW);
+    expect(r.evaluation).toEqual({ conditions: [], mailed: [] });
+    expect(r.calls).toHaveLength(0);
+  });
+
+  test("is quiet while a load written to 1 day ago is in progress, and mails once it stalls 3 days", async () => {
+    await failedCheck(new Date(NOW.getTime() - 3 * DAY));
+    await beginMeshGeneration(db, MESH_SOURCE_2026, new Date(NOW.getTime() - DAY));
+    const inProgress = await evaluate(NOW);
+    expect(inProgress.evaluation).toEqual({ conditions: [], mailed: [] });
+
+    const stalled = await evaluate(new Date(NOW.getTime() + 2 * DAY));
+    expect(stalled.evaluation).toEqual({ conditions: ["empty"], mailed: ["empty"] });
+  });
+
+  test("the 48-hour load window: quiet at 48 hours minus 1 ms, mails at exactly 48 hours", async () => {
+    await failedCheck(NOW);
+    await beginMeshGeneration(db, MESH_SOURCE_2026, NOW);
+    const quiet = await evaluate(new Date(NOW.getTime() + 2 * DAY - 1));
+    expect(quiet.evaluation.conditions).toEqual([]);
+    const due = await evaluate(new Date(NOW.getTime() + 2 * DAY));
+    expect(due.evaluation.conditions).toEqual(["empty"]);
+  });
+
+  test("after a failed first check with nothing loading: mails both admins once, held for 7 days, mails again after", async () => {
+    await failedCheck(NOW);
     const first = await evaluate(NOW);
     expect(first.evaluation).toEqual({ conditions: ["empty"], mailed: ["empty"] });
     expect(first.sent).toHaveLength(2);
@@ -147,17 +188,18 @@ describe("an empty mirror", () => {
     expect(html).toContain("nemar admin mesh sync");
     expect(await stamps("empty")).toBe(1);
 
-    const repeat = await evaluate(new Date(NOW.getTime() + 6 * DAY));
+    const repeat = await evaluate(new Date(NOW.getTime() + 7 * DAY - 1000));
     expect(repeat.evaluation).toEqual({ conditions: ["empty"], mailed: [] });
     expect(repeat.sent).toHaveLength(0);
 
-    const later = await evaluate(new Date(NOW.getTime() + 8 * DAY));
+    const later = await evaluate(new Date(NOW.getTime() + 7 * DAY + 1000));
     expect(later.evaluation.mailed).toEqual(["empty"]);
     expect(later.sent).toHaveLength(2);
     expect(await stamps("empty")).toBe(2);
   });
 
   test("a claim whose send reached nobody is released, so the next run mails", async () => {
+    await failedCheck(NOW);
     const failed = await evaluate(NOW, { resend: { status: 500 } });
     expect(failed.calls).toHaveLength(2);
     expect(failed.evaluation.mailed).toEqual([]);
@@ -168,12 +210,13 @@ describe("an empty mirror", () => {
     expect(retried.sent).toHaveLength(2);
   });
 
-  test("a non-production Worker sends nothing and claims nothing", async () => {
+  test("a non-production Worker evaluates nothing, sends nothing and claims nothing", async () => {
+    await failedCheck(NOW);
     const r = await evaluate(NOW, {
       env: { ENVIRONMENT: "staging", DEV_ADMIN_NOTIFICATIONS: undefined },
     });
     expect(r.calls).toHaveLength(0);
-    expect(r.evaluation.mailed).toEqual([]);
+    expect(r.evaluation).toEqual({ conditions: [], mailed: [] });
     expect(await stamps()).toBe(0);
   });
 });
@@ -187,13 +230,13 @@ describe("a served mirror", () => {
     expect(await stamps()).toBe(0);
   });
 
-  test("behind_year: quiet on 2 January, mailed on 5 January", async () => {
+  test("behind_year: quiet on 3 January at 23:59, mailed from 4 January at 00:00 UTC", async () => {
     await servedMirror({ checkedAt: new Date("2027-01-01T05:20:00Z") });
-    const early = await evaluate(new Date("2027-01-02T05:20:00Z"));
+    const early = await evaluate(new Date("2027-01-03T23:59:00Z"));
     expect(early.evaluation).toEqual({ conditions: [], mailed: [] });
     expect(early.calls).toHaveLength(0);
 
-    const due = await evaluate(new Date("2027-01-05T05:20:00Z"));
+    const due = await evaluate(new Date("2027-01-04T00:00:00Z"));
     expect(due.evaluation).toEqual({ conditions: ["behind_year"], mailed: ["behind_year"] });
     expect(due.sent[0]).toBe(
       "[NEMAR] MeSH mirror: The MeSH mirror serves a release from before 2027",
@@ -205,11 +248,13 @@ describe("a served mirror", () => {
     expect(html).toContain("14 descriptors and 88 terms");
   });
 
-  test("newer_release_unloaded: quiet when seen 1 day ago, mailed when seen 4 days ago", async () => {
-    await servedMirror({ checkedAt: NOW, seen: NEWER, seenAt: new Date(NOW.getTime() - DAY) });
-    const fresh = await evaluate(NOW);
+  test("newer_release_unloaded: quiet when seen 1 day ago or 3 days minus 1 ms ago, mailed at exactly 3 days", async () => {
+    await servedMirror({ checkedAt: NOW, seen: NEWER, seenAt: NOW });
+    const fresh = await evaluate(new Date(NOW.getTime() + DAY));
     expect(fresh.evaluation).toEqual({ conditions: [], mailed: [] });
     expect(fresh.calls).toHaveLength(0);
+    const edge = await evaluate(new Date(NOW.getTime() + 3 * DAY - 1));
+    expect(edge.evaluation).toEqual({ conditions: [], mailed: [] });
 
     const old = await evaluate(new Date(NOW.getTime() + 3 * DAY));
     expect(old.evaluation).toEqual({
@@ -221,17 +266,17 @@ describe("a served mirror", () => {
     );
   });
 
-  test("check_failing: quiet at 30 days without a successful check, mailed at 36", async () => {
+  test("check_failing: quiet at exactly 35 days without a successful check, mailed 1 ms later", async () => {
     await servedMirror({ checkedAt: NOW });
     await writeMeshSyncState(
       db,
       { lastCheckAt: NOW.toISOString(), lastCheckError: "NLM could not be read: HTTP 503" },
       NOW,
     );
-    const at30 = await evaluate(new Date(NOW.getTime() + 30 * DAY));
-    expect(at30.evaluation).toEqual({ conditions: [], mailed: [] });
+    const at35 = await evaluate(new Date(NOW.getTime() + 35 * DAY));
+    expect(at35.evaluation).toEqual({ conditions: [], mailed: [] });
 
-    const at36 = await evaluate(new Date(NOW.getTime() + 36 * DAY));
+    const at36 = await evaluate(new Date(NOW.getTime() + 35 * DAY + 1));
     expect(at36.evaluation).toEqual({ conditions: ["check_failing"], mailed: ["check_failing"] });
     expect((at36.calls[0].body as { html: string }).html).toContain(
       "error: NLM could not be read: HTTP 503",

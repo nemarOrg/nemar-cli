@@ -1,9 +1,12 @@
 /**
- * Admin alerts about the local MeSH mirror, evaluated after each run of the daily sync cron.
+ * Admin alerts about the local MeSH mirror, evaluated by the daily sync cron before its steps (on
+ * the state earlier runs left, so a run the platform ends mid-load still alerts) and again after.
  *
  * Five conditions, each mailed at most once a week under the `mesh_alerts` category:
  *
- *  - `empty`: no release is served;
+ *  - `empty`: no release is served, at least one check has been attempted, and no load is in
+ *    progress (a loading release written to within the last 48 hours): a first load spans two
+ *    runs, and the mirror is not news while it is still being filled;
  *  - `behind_year`: the served release's year is below the UTC year, from 4 January on, so the
  *    first days of a year (before NLM publishes, and before the cron has had a chance) stay quiet;
  *  - `newer_release_unloaded`: the last check saw a file other than the one served, and has seen
@@ -46,6 +49,8 @@ export const MESH_ALERT_REPEAT_MS = 7 * DAY_MS;
 export const MESH_ALERT_UNLOADED_GRACE_MS = 3 * DAY_MS;
 /** How long without a successful check before it is mailed. */
 export const MESH_ALERT_CHECK_FAILING_MS = 35 * DAY_MS;
+/** A loading release written to within this long is a load in progress, not an empty mirror. */
+export const MESH_ALERT_LOAD_STALLED_MS = 48 * 60 * 60 * 1000;
 /** `behind_year` is mailed only from this day of January (UTC) on. */
 export const MESH_ALERT_BEHIND_YEAR_FROM_DAY = 4;
 
@@ -73,7 +78,12 @@ function olderThan(at: string | null, now: Date, ms: number): boolean {
 export function meshAlertConditions(state: MeshMirrorState, now: Date): MeshAlertCondition[] {
   const conditions: MeshAlertCondition[] = [];
   const freshness = meshMirrorFreshness(state, now);
-  if (freshness.status === "empty") conditions.push("empty");
+  const loading = state.loading;
+  const loadInProgress =
+    loading !== null && now.getTime() - Date.parse(loading.updatedAt) < MESH_ALERT_LOAD_STALLED_MS;
+  if (freshness.status === "empty" && state.sync.lastCheckAt !== null && !loadInProgress) {
+    conditions.push("empty");
+  }
   const fromDay = Date.UTC(now.getUTCFullYear(), 0, MESH_ALERT_BEHIND_YEAR_FROM_DAY);
   if (freshness.reasons.includes("behind_year") && now.getTime() >= fromDay) {
     conditions.push("behind_year");
@@ -87,7 +97,7 @@ export function meshAlertConditions(state: MeshMirrorState, now: Date): MeshAler
   ) {
     conditions.push("newer_release_unloaded");
   }
-  // A mirror that has never had a successful check is `empty`, which is mailed on its own.
+  // A mirror that has never had a successful check is `empty` once a check was attempted.
   if (olderThan(state.sync.lastCheckOkAt, now, MESH_ALERT_CHECK_FAILING_MS)) {
     conditions.push("check_failing");
   }
