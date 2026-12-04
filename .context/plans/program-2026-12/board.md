@@ -21,7 +21,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | 0.10.69 release | lead | release PR #2748 | dev -> main | done: backend live 2026-12-04 02:15:45 UTC | 2026-12-04 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b running, Miniflare isolation first | 2026-12-04 |
-| G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757), epic-to-dev #2800 | G2a reviewed, waits for G1a on dev | 2026-12-04 |
+| G2 runtime reliability floor | g2-reliability-floor | 0.10.72 done on dev; 0.10.74 (G2b) | G2a merged (#2800, 3ea42b71); G2b epic #2804 feature/issue-2804-epic-heartbeat-ledger | G2b phases in review | 2026-12-04 |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 (#1806 to 0.10.76) | feature/issue-2754-epic-zarr-truth (epic #2754), epic-to-dev #2808 | seam fixes; owner said merge when green (staging cron exits 77 until owner steps) | 2026-12-04 |
 | MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror, epic-to-dev #2807 | seam review and CI; trigram probe passed | 2026-12-04 |
 | OpenNeuro 24 h #2713 | on-streamline session | 0.10.72 (Release A, epic-to-dev about 2026-12-05), 0.10.74 (Release B, F1, about 2026-12-07) | feature/issue-2713-epic-openneuro-24h | running | |
@@ -38,7 +38,6 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | File | Holder | Since | Expires |
 | --- | --- | --- | --- |
 | `.github/workflows/test.yml` | g1-ci-foundation (G1b, epic #2813) | 2026-12-04 | G1b epic-to-dev merge |
-| `backend/src/index.ts` | g2-reliability-floor (card A2, entry and default-export wrap only) | 2026-12-03 | G2a epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
 | `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line, plus seven additive `mesh_alerts` lines beside `storage_alerts` | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
@@ -48,7 +47,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
 | `backend/wrangler-sccn.toml` (OpenNeuro) | on-streamline: `IMPORT_ADMIN_USER_ID` in [vars]; remove `AUTO_IMPORT_MIN_INTERVAL_MIN` | 2026-12-04 | Release A merge |
 | `.context/decisions/README.md` | shared, append-only (own rows; G2 may reword the 0004 and 0097 rows it amends) | 2026-12-03 | standing |
-| `backend/src/index.ts` (A6 line) | g2-reliability-floor: one `noStoreServerErrors` app.use line plus import | 2026-12-04 | G2a epic-to-dev merge |
+| `backend/src/index.ts` (G2b) | g2-reliability-floor: B2 heartbeat wrap of every ctx.waitUntil in scheduled(), B4 block after runOidcLogoutRetryTick | 2026-12-04 | G2b epic-to-dev merge |
 
 ## Counters
 
@@ -109,3 +108,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04: #1057 dev seed run by the lead: pre-read as expected, seed applied, post-read test-user -> nemarAdmin, five fixtures with trailing hyphens, test-web NULL; nemarDatasets invitation scan for test-user-gh running.
 - 2026-12-04: owner answers: G2b QB1 (a), QB3 (a), QB5 (a), QB6 (a); #2808 merge when green; MeSH trigram probe run by the lead (passed: [{"rowid":1}]; probe D1 deleted); #2812 (re-enrich outage-stripped datasets) yes, in 0.10.73.
 - 2026-12-04: safety monitor flagged the MeSH manager (instruction poisoning); lead reviewed its commits, #2812 and #2807 (only docs, the dev merge and the granted cron line) and its own account: no instruction taken from read content, no production command; the 'outside agent' its workers reported to was its own id. Resumed. One stray write: impl-F2 put a backup file in /tmp/x and removed it.
+- 2026-12-04: G2a merged to dev (#2800, merge 3ea42b71).
