@@ -27,6 +27,10 @@
  *   recall ignores the preference (nothing can turn it off) and carries no link. A categorized
  *   message is never sent without these checks: if they cannot run it is retried, and on the final
  *   attempt it fails, never goes out unchecked.
+ * - Every message retried, given up on, or acknowledged after an error writes one point to the error
+ *   record (`middleware/server-errors.ts`, `recordQueueMessageFailure`), after its ack or retry, so a
+ *   failed send is countable although production keeps only a fifth of the logs. A limit refusal that
+ *   is retried, a skip, a message that already has an outcome and a delivered send write nothing.
  */
 
 import {
@@ -36,6 +40,11 @@ import {
   isCommunityMailCategory,
   isMailCategory,
 } from "../../../shared/contract/mail-categories.js";
+import {
+  type QueueMessageFailureReason,
+  recordQueueMessageFailure,
+} from "../middleware/server-errors";
+import type { Bindings } from "../types/bindings";
 import type { BroadcastEnv, BroadcastOutboxMessage } from "./broadcast";
 import { buildBroadcastHtml, markdownToEmailHtml } from "./broadcast";
 import {
@@ -188,24 +197,33 @@ async function prepareCategorizedMessage(
   };
 }
 
-/** What {@link handleOutboxBatch} needs of the Worker env: the bindings that send and the DB. */
-export type OutboxEnv = BroadcastEnv & {
-  DB: D1Database;
-  RESEND_API_KEY?: string;
-  FROM_EMAIL?: string;
-  REPLY_TO?: string;
-};
+/**
+ * What {@link handleOutboxBatch} needs of the Worker env: the bindings that send, the DB, and the
+ * error record's dataset.
+ */
+export type OutboxEnv = BroadcastEnv &
+  Pick<Bindings, "ANALYTICS_ERRORS"> & {
+    DB: D1Database;
+    RESEND_API_KEY?: string;
+    FROM_EMAIL?: string;
+    REPLY_TO?: string;
+  };
 
 /**
  * Process one batch of broadcast messages, one at a time. Every message is acked or retried;
- * this function does not throw for a per-message problem.
+ * this function does not throw for a per-message problem. `queue` is the batch's queue name
+ * (`batch.queue`), which the error record carries.
  */
 export async function handleOutboxBatch(
   messages: ReadonlyArray<Message<BroadcastOutboxMessage>>,
   env: OutboxEnv,
+  queue: string,
 ): Promise<void> {
   const { fromEmail, replyTo, isDev } = resolveEmailConfig(env);
   const rows = new Map<number, BroadcastRow | null>();
+  /** One error-record point for a message whose ack or retry was already decided; never throws. */
+  const recordMessageFailure = (reason: QueueMessageFailureReason) =>
+    recordQueueMessageFailure(env, queue, reason);
 
   /**
    * Record a certain failure for a message that cannot be retried further and ack it. If the
@@ -222,16 +240,21 @@ export async function handleOutboxBatch(
         `${redactRecipient(to)} (${reason}, gave up)`,
       );
       message.ack();
+      recordMessageFailure("queue-give-up");
     } catch (error) {
       console.error(
         `[email-outbox] could not record give-up for broadcast ${id}:`,
         error instanceof Error ? error.message : String(error),
       );
       message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+      recordMessageFailure("queue-retry");
     }
   };
 
-  /** A limit refusal: retry later, or give up on the final attempt. */
+  /**
+   * A limit refusal: retry later, or give up on the final attempt. The retry is pacing, not a
+   * failure, so it writes no error point; the give-up does.
+   */
   const deferForLimit = async (message: Message<BroadcastOutboxMessage>) => {
     if (message.attempts >= OUTBOX_FINAL_ATTEMPT) await giveUp(message, "limit");
     else message.retry({ delaySeconds: limitRetryDelaySeconds(message.attempts) });
@@ -258,7 +281,10 @@ export async function handleOutboxBatch(
           error instanceof Error ? error.message : String(error),
         );
         if (message.attempts >= OUTBOX_FINAL_ATTEMPT) await giveUp(message, "row unreadable");
-        else message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+        else {
+          message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+          recordMessageFailure("queue-retry");
+        }
         continue;
       }
       rows.set(id, row);
@@ -266,6 +292,7 @@ export async function handleOutboxBatch(
     if (!row) {
       console.error(`[email-outbox] broadcast ${id} not found; dropping message for ${who}`);
       message.ack();
+      recordMessageFailure("queue-acked-after-error");
       continue;
     }
 
@@ -283,6 +310,7 @@ export async function handleOutboxBatch(
       );
       // Not knowing whether it was sent, the safe move is to try later, not to send.
       message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+      recordMessageFailure("queue-retry");
       continue;
     }
 
@@ -309,7 +337,10 @@ export async function handleOutboxBatch(
           error instanceof Error ? error.message : String(error),
         );
         if (message.attempts >= OUTBOX_FINAL_ATTEMPT) await giveUp(message, "check unavailable");
-        else message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+        else {
+          message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+          recordMessageFailure("queue-retry");
+        }
         continue;
       }
       if (!prepared.send) {
@@ -324,6 +355,7 @@ export async function handleOutboxBatch(
           );
           // Not sent and not counted: try again rather than leave the row waiting forever.
           message.retry({ delaySeconds: ROW_READ_RETRY_DELAY_SECONDS });
+          recordMessageFailure("queue-retry");
         }
         continue;
       }
@@ -331,6 +363,8 @@ export async function handleOutboxBatch(
       headers = prepared.headers;
     }
     let outcome: BroadcastOutcome;
+    // A send that threw or an outcome that could not be written: one error point after the ack.
+    let failed = false;
     try {
       await sendEmail(
         to,
@@ -363,6 +397,7 @@ export async function handleOutboxBatch(
       const reason = error instanceof Error ? error.message : String(error);
       console.error(`[email-outbox] broadcast ${id} to ${who}:`, redactAddressIn(reason, to));
       outcome = isCertainNonDelivery(error) ? "failed" : "unknown";
+      failed = true;
     }
 
     // The outcome is recorded once. If this write fails the mail may already be out, so the
@@ -374,7 +409,9 @@ export async function handleOutboxBatch(
         `[email-outbox] could not record ${outcome} for broadcast ${id}:`,
         error instanceof Error ? error.message : String(error),
       );
+      failed = true;
     }
     message.ack();
+    if (failed) recordMessageFailure("queue-acked-after-error");
   }
 }
