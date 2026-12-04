@@ -561,7 +561,7 @@ export async function screenLocalDataset(
     };
     let supersededNotRead = 0;
     // BIDS photographs over the tree and the history, as the publication screen counts them, only
-    // when the history was read: the two reports stay the same (ADR 0153).
+    // when the history was read: the two reports stay the same (ADR 0157).
     let photos: { bids_photo_files: number } | Record<string, never> = {};
     if (head && headTree && blobs) {
       const walk = await walkHistory(root, deadlineAt);

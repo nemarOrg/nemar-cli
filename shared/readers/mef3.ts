@@ -54,7 +54,7 @@
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
  * Every other read that leaves a field that can name a person unread (a subject name or ID, the
  * session name or description, the recording location or the channel description) is `partial`
- * (`person-field-unread`), never a reason an acknowledgment credits (ADR 0153, lead ruling
+ * (`person-field-unread`), never a reason an acknowledgment credits (ADR 0157, lead ruling
  * 2026-12-03): a file that stops inside one of those fields, with the findings of the fields it
  * holds (each field decides on its own); another MEF version or byte order, read not at all; and a
  * read refused past the byte limit. A file short only of what follows those fields, or too short to

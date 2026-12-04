@@ -3,7 +3,7 @@
  * `GET /admin/imports/publish-metrics` and of the public `GET /stats/openneuro-mirror`, declared
  * once for the Worker (`backend/src/services/publish-metrics.ts`, `backend/src/routes/stats.ts`),
  * the CLI (`nemar admin import metrics`) and the website's status card; and the held-import queue,
- * `GET /admin/imports/held` (`nemar admin import held`, ADR 0153).
+ * `GET /admin/imports/held` (`nemar admin import held`, ADR 0157).
  *
  * Pure, with no imports. Every figure that can be unknown is `null`, never 0 (ADR 0054).
  */
@@ -21,7 +21,7 @@ export type MissCause = (typeof MISS_CAUSES)[number];
 
 /**
  * Why a held OpenNeuro mirror's publication request is held: one named cause per request (ADR
- * 0153). A closed list, stored on the request (`publication_requests.held_cause`, migration 0178)
+ * 0157). A closed list, stored on the request (`publication_requests.held_cause`, migration 0178)
  * by the server's release and its automatic acknowledgment, and named for a request the release
  * never decides (a blocked or importer-held one) by `GET /admin/imports/held`.
  *
@@ -102,7 +102,7 @@ export interface OpenMiss {
   clock_started_at: string;
   hours_waiting: number;
   cause: MissCause;
-  /** The mirror's open request's held cause (ADR 0153), or null when none is recorded. */
+  /** The mirror's open request's held cause (ADR 0157), or null when none is recorded. */
   held_cause: HeldCause | null;
   /** True when the snapshot predates the first scan that recorded snapshot times. */
   backlog: boolean;
@@ -192,7 +192,7 @@ export interface OpenNeuroMirrorStats {
   };
 }
 
-/** One held mirror request, as `GET /admin/imports/held` lists it (ADR 0153). */
+/** One held mirror request, as `GET /admin/imports/held` lists it (ADR 0157). */
 export interface HeldImport {
   dataset_id: string;
   request_id: number;
@@ -216,7 +216,7 @@ export interface HeldImport {
   /** The stored screen state, or null when none. */
   screen_state: string | null;
   acknowledged: boolean;
-  /** The acknowledgment was the server's own (ADR 0153). */
+  /** The acknowledgment was the server's own (ADR 0157). */
   acknowledged_automatically: boolean;
   /** The import job's status, or null when there is no job row. */
   job_status: string | null;

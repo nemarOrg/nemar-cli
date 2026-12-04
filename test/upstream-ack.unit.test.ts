@@ -428,7 +428,7 @@ describe("UPSTREAM_ACK_COPY", () => {
   });
 });
 
-describe("the copy never promises what is never credited (ADR 0153, lead ruling 2026-12-03)", () => {
+describe("the copy never promises what is never credited (ADR 0157, lead ruling 2026-12-03)", () => {
   test("time, unread recordings and person fields are named as never covered", () => {
     const policy = UPSTREAM_ACK_COPY["public-upstream-acknowledgment"].statement;
     expect(policy).toContain("cut by a size limit");

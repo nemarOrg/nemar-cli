@@ -1,11 +1,11 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * names why every held mirror is held (ADR 0153, epic #2713, #2715).
+ * names why every held mirror is held (ADR 0157, epic #2713, #2715).
  *
  * A mirror (`on` id) is a copy of an OpenNeuro snapshot whose bytes are public upstream under the
  * upstream's license. When its identifier screen needs an acknowledgment, the server records one
  * itself, under the rules of the batch acknowledgment (ADR 0086, amendments of 2026-11-25 and
- * 2026-11-28), and the release (`import-release.ts`, ADR 0152) then publishes it. The rules are
+ * 2026-11-28), and the release (`import-release.ts`, ADR 0156) then publishes it. The rules are
  * not new: `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and
  * `buildAckReason` from `shared/upstream-ack.ts`, so a photo, face or questionnaire file, a BIDS
  * photograph, a direct identifier, a free-text finding or an unread sidecar is never acknowledged
@@ -618,7 +618,7 @@ export type MirrorAckDecision =
 /**
  * The incomplete reasons a second screen may clear: a file or a dataset stopped on the clock
  * (`time`), and a recording of a readable format that was not read (`recordings-unread`). Both are
- * transient (their remedy is to read again) and neither is ever credited (ADR 0153, lead ruling
+ * transient (their remedy is to read again) and neither is ever credited (ADR 0157, lead ruling
  * 2026-12-03), so a mirror short only on these is re-screened once before it is held.
  */
 export const MIRROR_RESCREEN_REASONS: ReadonlySet<string> = new Set(["time", "recordings-unread"]);

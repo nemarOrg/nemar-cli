@@ -1,5 +1,5 @@
 /**
- * Finalize's data check through the import-state callback (ADR 0152).
+ * Finalize's data check through the import-state callback (ADR 0156).
  *
  * The CLI builds the body (`dataVerifiedPayload`, the function finalize posts); the Worker's route
  * runs for real over bun:sqlite with every migration applied. The order of the release matters:

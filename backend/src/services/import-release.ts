@@ -1,5 +1,5 @@
 /**
- * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+ * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0156, #2714).
  *
  * Finalize no longer approves a mirror. It checks that every annexed key of the committed tree has
  * an object of its declared size in the bucket, reports that check (`import_jobs.data_verified_*`),
@@ -9,8 +9,9 @@
  *   - the identifier screen's callback stores a result (`routes/callbacks/identifier-screen.ts`);
  *   - an administrator acknowledges the screen without approving (the batch acknowledgment's
  *     route calls it with `acknowledgment` for every mirror it acknowledged);
- *   - the 30-minute tick (`sweepHeldImports`), which also re-checks a request blocked while BIDS
- *     validation was pending and re-dispatches a server-started run whose lease lapsed on an error.
+ *   - the release sweep (`sweepHeldImports`), every 30 minutes on its own production-only cron
+ *     ({@link HELD_IMPORT_SWEEP_CRON}), which also re-checks a request blocked while BIDS validation
+ *     was pending and re-dispatches a server-started run whose lease lapsed on an error.
  *
  * It publishes ONLY through the approve-dispatch path (`claimAndDispatchApproval`): the claim on the
  * lease, the dispatch token, the executor's run of `/approve`. Never `runPublicationApproval` in the
@@ -24,7 +25,7 @@
  * administrator here, and again by the orchestrator at every call of the run.
  *
  * A screen that needs an acknowledgment nobody gave is offered to the server's own acknowledgment
- * first (ADR 0153, `import-auto-ack.ts`): a mirror held only for unread formats or image and
+ * first (ADR 0157, `import-auto-ack.ts`): a mirror held only for unread formats or image and
  * document files on a public upstream is acknowledged under `requested_by` and released at once.
  * Every outcome that holds a request stamps its cause (`held_cause`, migration 0178).
  *
@@ -81,16 +82,25 @@ export { MIRROR_ID_RE };
 /** What started a release attempt; recorded on its audit row. */
 export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "redispatch";
 
-/** Held requests the tick tries, at most. */
+/**
+ * The cron string of the release sweep's own invocation, in production's `[triggers]` only: every
+ * 30 minutes, at a quarter past and a quarter to the hour, so it never shares an invocation (and its
+ * allowances) with the auto-import tick on the hour and the half hour, and misses the daily jobs at
+ * 03:00, the D1 export at 04:40, the MeSH sync at 05:20 and the citation run near 06:18. Its
+ * worst case is counted in `lib/invocation-budget.ts` and `services/compute-derivatives.ts`.
+ */
+export const HELD_IMPORT_SWEEP_CRON = "15,45 * * * *";
+
+/** Held requests the sweep tries, at most. */
 export const RELEASE_SWEEP_LIMIT = 20;
 /**
  * A mirror whose automatic acknowledgment could not be decided because a read failed (a held
- * detail that starts `retry:`) is evaluated again at most this often by the tick.
+ * detail that starts `retry:`) is evaluated again at most this often by the sweep.
  */
 export const AUTO_ACK_RETRY_HOURS = 6;
-/** Lapsed, errored server runs the tick re-dispatches, at most. */
+/** Lapsed, errored server runs the sweep re-dispatches, at most. */
 export const REDISPATCH_SWEEP_LIMIT = 10;
-/** CI-pending mirror requests the tick re-checks, at most. */
+/** CI-pending mirror requests the sweep re-checks, at most. */
 export const CI_RECHECK_LIMIT = 20;
 /** GitHub's comparison lists at most this many files: a list this long may not be all of them. */
 const COMPARE_FILES_MAX = 300;
@@ -168,7 +178,7 @@ export async function importDataUnverified(db: D1Database, datasetId: string): P
  * The paths NEMAR itself writes after an import, none of which holds annexed data: the CI
  * workflows (`.github/`), enrichment's `.nemar/` files but the privacy ledger, and `.bidsignore`.
  * Narrower than `isEnrichmentPath`, which also takes `participants.tsv`, a table a dataset's own
- * data may carry (ADR 0152).
+ * data may carry (ADR 0156).
  */
 export function isNemarWrittenPath(path: string): boolean {
   if (path === LEDGER_REPO_PATH) return false;
@@ -302,7 +312,7 @@ async function claimOnce(
 /**
  * Re-run the request's screen once; a second non-clear stays held. The one re-screen is shared by
  * every cause: a stale screen, a screen with no verdict, and a mirror short on time or unread
- * recordings (ADR 0153). For that transient gap only, a paced screen batch's screen counts as the
+ * recordings (ADR 0157). For that transient gap only, a paced screen batch's screen counts as the
  * re-screen; a stale batch screen still gets its own.
  * The single re-screen is spent only by a screen that was dispatched: a start that failed (the
  * Worker could not mint a token, GitHub refused) or one the re-run guard refused (a fresh screen is
@@ -430,7 +440,7 @@ export async function releaseHeldImport(
 }
 
 /**
- * The held cause each holding outcome names (ADR 0153); the outcome itself is the stamp's detail.
+ * The held cause each holding outcome names (ADR 0157); the outcome itself is the stamp's detail.
  * `acknowledgment-needed` is absent: the automatic acknowledgment stamps the screen's own cause. An
  * outcome absent here, and not a dispatch refusal, holds nothing or says nothing new (in flight,
  * not yet, not here, an error).
@@ -541,7 +551,7 @@ async function decideRelease(
           break;
         }
         // Nobody acknowledged it: the server's own acknowledgment, for what the batch rule covers
-        // on a public upstream (ADR 0153). Recorded under `requested_by`; anything else is held,
+        // on a public upstream (ADR 0157). Recorded under `requested_by`; anything else is held,
         // its cause stamped.
         const auto = await autoAcknowledgeMirror(env, datasetId, request);
         if (auto.kind === "stale")
@@ -744,7 +754,7 @@ const AS_READ_SQL =
 
 /**
  * Re-check the BIDS validation of mirror requests blocked while it was pending or running, the
- * daily sweep's rule (`evaluateBlockedBidsValidation`) on the 30-minute tick: green releases the
+ * daily sweep's rule (`evaluateBlockedBidsValidation`) on the release sweep: green releases the
  * request to `requested` and starts its screen; red re-blocks it with the block reason
  * `bids_validation_failed` ("BIDS validation failed"), which holds it for a person; anything else
  * waits.
@@ -803,7 +813,7 @@ export async function recheckCiPendingMirrors(
         continue;
       }
       if (action.kind !== "unblock") {
-        // Still pending or running: held for BIDS validation (ADR 0153). `updated_at` untouched.
+        // Still pending or running: held for BIDS validation (ADR 0157). `updated_at` untouched.
         await stampHeldCause(db, row.id, "bids-pending", row.block_reason);
         continue;
       }
@@ -846,7 +856,7 @@ export async function recheckCiPendingMirrors(
 }
 
 // ============================================================================
-// The 30-minute tick
+// The release sweep, on its own cron
 // ============================================================================
 
 export interface HeldImportSweepResult {
@@ -859,7 +869,7 @@ export interface HeldImportSweepResult {
 }
 
 /**
- * The 30-minute tick's pass (production only): the CI re-check, then up to
+ * The release sweep (production only, {@link HELD_IMPORT_SWEEP_CRON}): the CI re-check, then up to
  * {@link RELEASE_SWEEP_LIMIT} held mirror requests whose job is complete and whose data is verified
  * and whose screen can lead somewhere (a clear verdict, an acknowledged one, or one that asks for
  * the re-run not yet spent), then up to {@link REDISPATCH_SWEEP_LIMIT} lapsed, errored server
@@ -901,7 +911,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
                AND j.attempt_started_at IS NOT NULL AND h.requested_at >= j.attempt_started_at)
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
-               -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, whose
+               -- ADR 0157: a screen awaiting an acknowledgment the server has not decided, whose
                -- cause was stamped before the screen it now holds (as heldCauseOf reads it), or
                -- that could not be decided because a read failed (a detail that starts 'retry:'),
                -- at most every six hours. A refusal on what was read is final until the screen
@@ -928,7 +938,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     for (const row of held.results) {
       result.tried++;
       // Its own fault: a failed stamp costs this request its place in the rotation, never the
-      // rest of the tick.
+      // rest of the sweep.
       try {
         await env.DB.prepare(
           "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",

@@ -52,7 +52,7 @@ describe("onboard-openneuro workflow", () => {
     expect(copy.if).toContain("cancelled");
   });
 
-  test("finalize can report its tree check: its step carries the webhook token (ADR 0152)", () => {
+  test("finalize can report its tree check: its step carries the webhook token (ADR 0156)", () => {
     // Finalize posts the size-checked tree check to the import-state callback, which takes the
     // webhook token. Without it in the step's env the check is never recorded, and the server
     // never publishes the import by itself.

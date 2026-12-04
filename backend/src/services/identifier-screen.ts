@@ -120,7 +120,7 @@ export const IDENTIFIER_SCREEN_CALLBACK_PATH = "/webhooks/identifier-screen-resu
  * Every column the screen owns, reset to NULL. Spliced into the UPDATE that
  * unblocks a re-request, and into every dispatch, so a stale result, nonce,
  * email claim or acknowledgment can never carry over to new content. The held
- * cause the server stamped from the old screen goes with them (ADR 0153; its
+ * cause the server stamped from the old screen goes with them (ADR 0157; its
  * `held_since` stays, the request's whole wait). A module constant, never input.
  */
 export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
@@ -169,11 +169,11 @@ function nextStep(gate: ScreenGate, datasetId: string): string | undefined {
 }
 
 /**
- * The next step for an OpenNeuro mirror whose screen the server may acknowledge itself (ADR 0153).
+ * The next step for an OpenNeuro mirror whose screen the server may acknowledge itself (ADR 0157).
  * Worker-fixed words.
  */
 export const MIRROR_AUTO_ACK_LINE =
-  "This mirror may be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0153). It may still be held (a photo, face or questionnaire file in its file list, an upstream license that cannot be read, or a release gate); see nemar admin import held.";
+  "This mirror may be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0157). It may still be held (a photo, face or questionnaire file in its file list, an upstream license that cannot be read, or a release gate); see nemar admin import held.";
 
 /**
  * The email section for a row's screen. `mirrorMayAutoPublish` (`import-auto-ack.ts`: an `on` id,

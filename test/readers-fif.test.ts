@@ -399,7 +399,7 @@ describe("bounds", () => {
     expect((await at({ maxTags: 50 })).incomplete).toBe("limit");
     expect((await at({ maxDepth: 2 })).incomplete).toBe("limit");
     const cut = await at({ maxStringBytes: 8 });
-    // A name cut short is a person field unread, which no acknowledgment credits (ADR 0153).
+    // A name cut short is a person field unread, which no acknowledgment credits (ADR 0157).
     expect(cut.incomplete).toBe("person-field-unread");
     expect([...cut.cut]).toContain("fif.subject.first_name");
     // An unscanned field longer than the bound (the experimenter) cuts nothing.

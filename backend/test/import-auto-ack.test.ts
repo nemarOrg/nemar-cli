@@ -1,6 +1,6 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * every held mirror carries one cause (ADR 0153, epic #2713, #2715).
+ * every held mirror carries one cause (ADR 0157, epic #2713, #2715).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, and the real entry
  * points (`releaseHeldImport`, `sweepHeldImports`, `recheckCiPendingMirrors`, `notifyAdminsOfScreen`,
@@ -717,7 +717,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     );
 
   test("(a) a mirror short only on time is re-screened once; read in full, it is released", async () => {
-    // Time and unread recordings are never credited (ADR 0153, lead ruling 2026-12-03): a file
+    // Time and unread recordings are never credited (ADR 0157, lead ruling 2026-12-03): a file
     // stopped on the clock can hide a person field of any reader. Both are transient, so the
     // request's one re-screen is spent on them before a person is asked.
     const id = seed({ screen: shortOn("time") });
@@ -913,7 +913,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
 
   test("a mirror short only on unread recordings is re-screened once, then held; an unread format is released", async () => {
     // A recording of a format the scanner reads that was not read hides its person fields
-    // (ADR 0153, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
+    // (ADR 0157, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
     const unread = report(MIRROR, "unchecked", {
       kinds: { "snirf-measurement-date": 1 },
       formats: {},

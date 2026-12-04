@@ -624,7 +624,7 @@ describe("shape and bounds", () => {
   });
 
   test("each person field decides its own cut: unread inside it, read before it, corrupt past them all", async () => {
-    // Lead ruling of 2026-12-03 (ADR 0153): a field that can name a person and was not read is
+    // Lead ruling of 2026-12-03 (ADR 0157): a field that can name a person and was not read is
     // never a reason an acknowledgment credits. A name in every person field; each cut ends inside
     // one field, so the fields before it are read and fire, and that one is unread.
     const fields: [field: string, offset: number, size: number, value: string][] = [

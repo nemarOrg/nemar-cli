@@ -51,7 +51,7 @@
  * name, id, comment or description tag that is not a string, or a string of one of these (or of
  * the gzip header's name or comment) cut at the string bound, is `partial`
  * (`person-field-unread`), whatever else stopped the walk: a field that can hold a person and was
- * not read is never one the acknowledgment's credited partial reads cover (ADR 0153, lead ruling
+ * not read is never one the acknowledgment's credited partial reads cover (ADR 0157, lead ruling
  * 2026-12-03).
  */
 

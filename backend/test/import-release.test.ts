@@ -1,5 +1,5 @@
 /**
- * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+ * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0156, #2714).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, the real services
  * (`releaseHeldImport`, `sweepHeldImports`, `claimAndDispatchApproval`), the real identifier-screen

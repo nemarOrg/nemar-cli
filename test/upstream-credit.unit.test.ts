@@ -134,7 +134,7 @@ function lineage(outcome: LineageResult["outcome"], sources: LineageSource[]): L
 }
 
 describe("the closed table of recording dates", () => {
-  test("is exactly the acquisition-date kinds the readers parse (FIF's, NIfTI's and MEF3's since ADR 0153)", () => {
+  test("is exactly the acquisition-date kinds the readers parse (FIF's, NIfTI's and MEF3's since ADR 0157)", () => {
     expect([...ACK_CREDITED_KINDS].sort()).toEqual([
       "acq-time-dated",
       "brainvision-segment-date",
@@ -368,7 +368,7 @@ describe("partial reads: date readers only (review round 1)", () => {
       "edf-headers-unread",
       "edf-headers-sampled",
       "edf-headers-oversize",
-      // A time shortfall or an unread recording can hide a person field of any reader (ADR 0153,
+      // A time shortfall or an unread recording can hide a person field of any reader (ADR 0157,
       // lead ruling 2026-12-03).
       "time",
       "recordings-unread",
@@ -399,7 +399,7 @@ describe("partial reads: date readers only (review round 1)", () => {
       expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "screen_incomplete" });
     }
     // A failed read counts as a shortfall too, and its reason (`recordings-unread`) is never
-    // covered (ADR 0153, lead ruling 2026-12-03): a ZIP or a SNIRF that failed refuses.
+    // covered (ADR 0157, lead ruling 2026-12-03): a ZIP or a SNIRF that failed refuses.
     const zipFailed = report({
       kinds: { "image-or-document-file": 3 },
       reasons: ["recordings-unread"],

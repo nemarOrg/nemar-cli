@@ -33,8 +33,13 @@ When every other step is done:
 3. After it merges and dev CI is green: the release PR `dev` to `main` gets its own full-diff review (memory: release PR needs its own review). Ask the owner for the go; the owner merges.
 4. The pace brake: confirm `AUTO_IMPORT_MIN_INTERVAL_MIN` is absent from the deployed `[vars]` (P3 removes it).
 4b. After deploy, mirrors screened before P2 carry no BIDS photograph count and stay held as `photo-or-face`: ask the owner to run a paced re-screen of the held OpenNeuro mirrors (`nemar admin dataset publish screen-batch` on the held list), then watch them release.
-   A batch's screen is the request's one re-screen (ADR 0153): a mirror it leaves short on time or on unread recordings is held at once as `no-rule` (`screen_incomplete: time, re-screened` or similar in `nemar admin import held`), with no further re-screen. For those, ask the owner to run the paced batch again later for just those ids; anything still held after that goes to the held-imports agent.
+   A batch's screen is the request's one re-screen (ADR 0157): a mirror it leaves short on time or on unread recordings is held at once as `no-rule` (`screen_incomplete: time, re-screened` or similar in `nemar admin import held`), with no further re-screen. For those, ask the owner to run the paced batch again later for just those ids; anything still held after that goes to the held-imports agent.
 5. After deploy, read-only checks: `/health` version, `nemar admin import coverage --json`, `nemar admin import metrics`, the observability section; then ask the owner to set any pace brake off and watch the first 24 hours (a tick every 60 minutes reads coverage, held and metrics, and posts one summary to #2713 at the end).
 
 ## Never
 The skill's Never list, plus: run production writes (the owner's, or the held-import release agent's under its own brief); touch the re-pull, compute or vector visibility switches; change `package.json` version; merge dev or main; merge nemar-observability or nemarDatasets/.github.
+
+## Deployed dataset workflows (program rule, 2026-12-04)
+
+A change to a workflow deployed in nemarDatasets/.github never merges alone: `test/dataset-workflow-parity.test.ts` compares every nemar-cli PR's authoring copy with the live org copy, so an org merge turns every PR whose base lacks the change red.
+Tell the program lead before any nemarDatasets/.github merge; the program lead merges it together with the nemar-cli authoring-copy PR into `dev`, in one window.

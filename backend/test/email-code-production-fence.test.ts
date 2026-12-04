@@ -76,7 +76,7 @@ beforeEach(() => {
   db = freshDb();
   db.run(
     `INSERT INTO users (username, email, password_hash, github_username, status, role, email_verified)
-     VALUES ('test-user', ?, 'x', 'test-user-gh', 'approved', 'member', 1)`,
+     VALUES ('test-user', ?, 'x', 'nemarAdmin', 'approved', 'member', 1)`,
     [EMAIL],
   );
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();

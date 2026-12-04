@@ -61,7 +61,7 @@ export async function readDatasetLineage(
     repo: string;
     attestation: string | null;
     ref?: string;
-    /** An `on` mirror's own snapshot DOI, for the server's automatic acknowledgment (ADR 0153). */
+    /** An `on` mirror's own snapshot DOI, for the server's automatic acknowledgment (ADR 0157). */
     mirrorUpstream?: string | null;
   },
 ): Promise<{ ok: true; result: LineageResult } | { ok: false }> {

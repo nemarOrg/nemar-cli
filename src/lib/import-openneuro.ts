@@ -2203,7 +2203,7 @@ function reportFailureWords(err: unknown): string {
 }
 
 /**
- * Report finalize's size-checked tree check to the server (ADR 0152) through the import-state
+ * Report finalize's size-checked tree check to the server (ADR 0156) through the import-state
  * callback, which takes the onboard workflow's webhook token. Tried {@link REPORT_ATTEMPTS} times
  * with a doubling pause; each failure is logged with its cause. A check that cannot be recorded
  * THROWS: without it the server never publishes the import and an approval is refused as
@@ -2287,7 +2287,7 @@ export async function finalizeImport(
   // published empty pre-fix). Catches a manual finalize re-run against a stale
   // pre-guard empty manifest. A truly metadata-only dataset (0 annexed files)
   // passes through and publishes with no data, as intended.
-  // The size-checked tree check this run made (ADR 0152): the commit whose tree it read and how
+  // The size-checked tree check this run made (ADR 0156): the commit whose tree it read and how
   // many annexed keys it proved present. Reported to the server below; it is what lets the server
   // publish the import by itself. `--skip-data` copies nothing and proves nothing.
   let dataVerified: { commit: string; keys: number } | null = null;
@@ -2478,7 +2478,7 @@ export async function finalizeImport(
     console.error(chalk.red(decision.abortReason));
     process.exit(1);
   }
-  // Step 10: Request publication (ADR 0152). Finalize never approves a mirror: the server
+  // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
   // publishes it when its data is verified (reported above), BIDS validation is green and the
   // identifier screen is clear or acknowledged.
   //

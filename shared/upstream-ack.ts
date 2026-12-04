@@ -38,12 +38,13 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
 
 /**
  * The most requests one call of the route reads or records. Twenty, not the hundred first planned,
- * because of the Worker's per-invocation subrequest budget (1,000): each request that passes the
- * database checks costs about eight GitHub calls (the main ref, the screened tree, the description,
- * up to four README names, the enrichment) plus the registry records its lineage names (up to
- * ten, cached per DOI), and an applied mirror about five more for its release (ADR 0153: `main`,
- * a comparison, a token, the dispatch), so twenty (about 500) stays inside the budget and a
- * hundred might not.
+ * because of the Worker's per-invocation subrequest budget: each request that passes the database
+ * checks costs about eight GitHub calls (the main ref, the screened tree, the description, up to four
+ * README names, the enrichment) plus the registry records its lineage names (up to ten, cached per
+ * DOI), and an applied mirror about five more for its release (ADR 0156 and 0157: `main`, a
+ * comparison, a token, the dispatch). The budget was taken to be a tenth of the real 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), so twenty
+ * (about 500) is conservative.
  */
 export const ACK_BATCH_MAX = 20;
 
@@ -82,7 +83,7 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
   "nirx-header-date",
   "brainvision-segment-date",
   "acq-time-dated",
-  // Owner decision of 2026-12-03 (ADR 0153): the FIF reader's measurement date, the NIfTI DICOM
+  // Owner decision of 2026-12-03 (ADR 0157): the FIF reader's measurement date, the NIfTI DICOM
   // extension's dates and the MEF3 start date, as the other readers' dates.
   "fif-meas-date",
   "nifti-dicom-date",
@@ -96,7 +97,7 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
  * corrupt recording, never the EDF/BDF header reasons (an unread patient or recording field stays
  * with a person), never a time shortfall (`time`: the registry stops a file or a dataset on the
  * clock, outside any reader) and never a recording of a format the scanner reads that was not read
- * at all (`recordings-unread`): either can hide a person field of any reader (ADR 0153, lead
+ * at all (`recordings-unread`): either can hide a person field of any reader (ADR 0157, lead
  * ruling 2026-12-03). An unread FORMAT is another matter, acknowledged on its own. Never a
  * sidecar, table, text or code file, the history, a submodule, the manifest or the deadline.
  */
@@ -113,7 +114,7 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
 /**
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
- * NIRx, BrainVision, and FIF, NIfTI and MEF3 since the owner's decision of 2026-12-03, ADR 0153).
+ * NIRx, BrainVision, and FIF, NIfTI and MEF3 since the owner's decision of 2026-12-03, ADR 0157).
  * A reader joins only if no credited incomplete reason can hide a person field it did not read:
  * FIF, NIfTI and MEF3 report those as `person-field-unread` (MEF3 an encrypted section as
  * `encrypted`), neither of which is ever credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
@@ -492,7 +493,7 @@ export interface ScreenFacts {
   /**
    * Incomplete reasons a second screen may clear, let through here so that every other check
    * decides first; they come back in `credited.reasons`, and the caller (the server's
-   * acknowledgment of a mirror, ADR 0153) re-screens instead of acknowledging. Never credited.
+   * acknowledgment of a mirror, ADR 0157) re-screens instead of acknowledging. Never credited.
    */
   rereadable?: ReadonlySet<string>;
 }
@@ -602,7 +603,7 @@ export function treeEligibility(paths: readonly string[] | null): Eligibility {
  * design and does not flag. It can show a face, so a request holding one is reviewed individually
  * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own. The
  * pattern lives in `identifier-scan.ts`, where the screen counts these files over the tree and the
- * history (`bids_photo_files`, ADR 0153).
+ * history (`bids_photo_files`, ADR 0157).
  */
 export { BIDS_PHOTO_FILE };
 
@@ -732,8 +733,8 @@ export interface AckResult {
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
   /**
-   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0152
-   * and 0153), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
+   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0156
+   * and 0157), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
    */
   release?: string;
 }

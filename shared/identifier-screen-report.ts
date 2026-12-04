@@ -184,7 +184,7 @@ export interface DatasetRecord {
   /**
    * Version 2, optional: BIDS photographs (`*_photo.<image>`) over the screened tree and its
    * history, which the path scan accepts and never flags. Written by the publication screen when it
-   * read the history (ADR 0153); absent when it did not count them, which is not zero.
+   * read the history (ADR 0157); absent when it did not count them, which is not zero.
    */
   bids_photo_files?: number;
   /** Version 2: the version of each reader the scanner had. */
@@ -493,7 +493,7 @@ const V2_SCAN_KEYS = ["read_by_format", "companion_missing", "readers"] as const
  * Version-2 keys a scan may leave out, so a report without one reads as before.
  * `companion_name_mismatch` is written only when non-zero. `bids_photo_files` is written whenever
  * the screen read the history, zero included, and the zero matters: an absent count is not zero,
- * and the server's acknowledgment of a mirror refuses a screen without one (ADR 0153).
+ * and the server's acknowledgment of a mirror refuses a screen without one (ADR 0157).
  */
 const V2_OPTIONAL_SCAN_KEYS = ["companion_name_mismatch", "bids_photo_files"] as const;
 

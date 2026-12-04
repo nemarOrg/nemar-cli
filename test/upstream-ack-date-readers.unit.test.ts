@@ -1,5 +1,5 @@
 /**
- * The owner's decision of 2026-12-03 (ADR 0153): the recording dates of the FIF, NIfTI and MEF3
+ * The owner's decision of 2026-12-03 (ADR 0157): the recording dates of the FIF, NIfTI and MEF3
  * readers are acknowledged under the credited rule like the other date readers', by the batch
  * acknowledgment and the server's own alike. Dates only, never names: the credited kinds are an
  * explicit allowlist here, so a birthdate or name kind can never slip in by its spelling.
