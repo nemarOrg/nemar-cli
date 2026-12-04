@@ -24,15 +24,25 @@ runs:
             # setsid detaches it from this step, so the runner does not stop it when the step ends.
             # A fresh `apt-get update` first, because a cached git-annex install runs none.
             # The install includes a download from the runner's apt mirror, which can crawl at about
-            # 50 kB/s, so it gets 300 seconds (600 on the last attempt) and the update keeps 60. A
-            # timeout that kills the install mid-configuration leaves dpkg interrupted, and every
-            # later apt call then fails at once until `dpkg --configure -a` runs, so each retry
-            # recovers dpkg first (#2771). The whole loop has a 780-second deadline: each command's
-            # limit is cut to the time left, and when none is left the loop writes failed, so the
-            # wait phase below reports it well inside a 20-minute job. `-k 10` makes each limit
-            # hard: a command that ignores SIGTERM gets SIGKILL 10 seconds later.
+            # 50 kB/s, so it gets 300 seconds (600 on the last attempt, which the deadline below
+            # cuts to the time left) and the update keeps 60. A timeout that kills the install
+            # mid-configuration leaves dpkg interrupted, and every later apt call then fails at once
+            # until `dpkg --configure -a` runs, so each retry recovers dpkg first (#2771). The whole loop has a 330-second deadline: each command's
+            # limit is cut to the time left, and when none is left the loop writes failed. `-k 10`
+            # makes each limit hard: a command that ignores SIGTERM gets SIGKILL 10 seconds later.
+            #
+            # The deadline is sized so a job whose install SUCCEEDS just before it still runs its
+            # tests inside its 20-minute limit (unit-pure shards in test.yml, test-gate shards in
+            # deploy-backend.yml), with two minutes to spare. Slowest of 72 green unit-pure shard
+            # jobs (12 runs on 2026-12-04) and 17 green test-gate shard jobs (deploy-backend runs
+            # 47246092546, 47245995667, 47058223808), in seconds: job start to this step 53
+            # (run 47256872567), this step to the wait step 18 (47245995667), wait step to the
+            # test step 17 (47256896559), test step 464 (run 47255231330, job 144780900118), test
+            # step end to job end 10 (47256896559). Worst case: 53 + 18 + wait bound 390 + 17 +
+            # 464 x 1.25 = 580 + 10 = 1068 s, under 18 minutes (1080 s). The third user,
+            # nightly-tests.yml, has a 50-minute limit, so the same 390 seconds fit it with more room.
             setsid bash -c '
-              deadline=$(( $(date +%s) + 780 ))
+              deadline=$(( $(date +%s) + 330 ))
               # bounded LIMIT COMMAND...: run COMMAND as root under LIMIT or the time left, if less.
               bounded() {
                 local limit=$1 left=$(( deadline - $(date +%s) ))
@@ -43,7 +53,7 @@ runs:
               }
               for attempt in 1 2 3 4 5; do
                 if [ "$(date +%s)" -ge "$deadline" ]; then
-                  echo "the 780-second deadline passed before apt attempt $attempt" >&2
+                  echo "the 330-second deadline passed before apt attempt $attempt" >&2
                   break
                 fi
                 if [ "$attempt" -gt 1 ]; then
@@ -63,9 +73,10 @@ runs:
           wait)
             # Bounded, so a lost background process fails the job with an error instead of hanging
             # it until the job's timeout cancels it. The start loop writes its status by its
-            # 780-second deadline plus at most a 10-second kill and a 5-second sleep, and this phase
-            # starts after it, so 840 seconds leaves room and still ends inside a 20-minute job.
-            for _ in $(seq 1 840); do
+            # 330-second deadline plus at most a 10-second kill and a 5-second sleep, and this phase
+            # starts after it, so the bound is that deadline plus 60 seconds: 390. The start phase's
+            # comment shows the arithmetic that keeps a 20-minute job inside its limit.
+            for _ in $(seq 1 390); do
               [ -f "$status" ] && break
               sleep 1
             done

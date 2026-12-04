@@ -32,6 +32,14 @@ const START_LOOP: string = sliced;
 
 const CLOCK_START = 1000;
 
+// The start loop's deadline and the wait phase's bound, read from the action itself.
+const DEADLINE = Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(START_LOOP)?.[1]);
+const WAIT_BOUND = Number(/for _ in \$\(seq 1 (\d+)\); do/.exec(STEP)?.[1]);
+if (!(DEADLINE > 0 && WAIT_BOUND > 0))
+  throw new Error("could not read the deadline or the wait bound");
+// The kill grace and the sleep the wait bound allows beyond the deadline.
+const WAIT_ALLOWANCE = 60;
+
 const STUBS: Record<string, string> = {
   sudo: `#!/bin/bash\nexec "$@"\n`,
   // Records its whole command line, then drops `-k N` and the limit and runs the rest.
@@ -192,19 +200,25 @@ describe("german-locale start phase", () => {
     // A recovery before each of attempts 2 to 5, none before attempt 1.
     expect(indexes(r.calls, isRecovery)).toHaveLength(4);
     expect(isRecovery(r.calls[0] ?? "")).toBe(false);
-    expect(r.calls).toContain(`timeout -k 10 600 ${INSTALL}`);
+    // The last attempt asks for 600 seconds and gets the deadline's 330 (the stand-in clock
+    // does not move, so all of it is left).
+    expect(r.calls.filter((l) => l.startsWith("timeout ") && l.endsWith(INSTALL))).toEqual([
+      ...Array(4).fill(`timeout -k 10 300 ${INSTALL}`),
+      `timeout -k 10 330 ${INSTALL}`,
+    ]);
     expect(r.stderr).toContain("apt attempt 5 failed or timed out");
   });
 
   test("the deadline cuts each limit to the time left, then stops the loop with failed", () => {
-    // Each failing install takes 300 seconds: attempt 3 starts 600 seconds in, with 180 left.
-    const r = runStartLoop(99, 300);
+    // Each failing install takes 200 seconds: attempt 2 starts 200 seconds into the 330-second
+    // deadline, with 130 left, and attempt 3 finds none left.
+    const r = runStartLoop(99, 200);
     expect(r.status).toBe("failed");
-    expect(indexes(r.calls, isInstall)).toHaveLength(3);
-    expect(r.calls).toContain(`timeout -k 10 180 ${INSTALL}`);
-    expect(r.stderr).toContain("deadline passed before apt attempt 4");
-    expect(r.stderr).not.toContain("apt attempt 4 failed");
-    expect(r.stderr).not.toContain("apt attempt 5");
+    expect(indexes(r.calls, isInstall)).toHaveLength(2);
+    expect(r.calls).toContain(`timeout -k 10 130 ${INSTALL}`);
+    expect(r.stderr).toContain("the 330-second deadline passed before apt attempt 3");
+    expect(r.stderr).not.toContain("apt attempt 3 failed");
+    expect(r.stderr).not.toContain("apt attempt 4");
   });
 });
 
@@ -222,19 +236,23 @@ describe("german-locale wait phase", () => {
     expect(r.stdout).not.toContain("::error::");
   });
 
-  test("no status fails the step once the 840-second bound runs out", () => {
+  test("no status fails the step once the 390-second bound runs out", () => {
     const r = runWait(null);
     expect(r.exitCode).toBe(1);
     expect(r.stdout).toContain("::error::the German locale did not install");
-    expect(r.sleeps).toBe(840);
-    // 840 stand-in sleeps are 840 process spawns: about 5 seconds.
+    expect(r.sleeps).toBe(WAIT_BOUND);
+    // 390 stand-in sleeps are 390 process spawns: about 2 seconds.
   }, 30_000);
 
   test("the start loop's deadline, plus a kill and a sleep, ends inside the wait bound", () => {
-    const deadline = Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(START_LOOP)?.[1]);
-    const bound = Number(/for _ in \$\(seq 1 (\d+)\); do/.exec(STEP)?.[1]);
-    expect(bound).toBe(840);
-    expect(deadline).toBeGreaterThan(0);
-    expect(deadline + 10 + 5).toBeLessThan(bound);
+    expect(DEADLINE).toBe(330);
+    expect(WAIT_BOUND).toBe(390);
+    expect(DEADLINE + 10 + 5).toBeLessThan(WAIT_BOUND);
+  });
+
+  test("the wait bound is the start deadline plus the 60-second allowance", () => {
+    // The job-limit arithmetic in the action's comments budgets the wait bound as the deadline
+    // plus 60 seconds (kill grace and sleep); a change to one number alone breaks it.
+    expect(WAIT_BOUND).toBe(DEADLINE + WAIT_ALLOWANCE);
   });
 });
