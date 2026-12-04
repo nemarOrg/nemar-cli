@@ -23,17 +23,34 @@ runs:
             rm -f "$status"
             # setsid detaches it from this step, so the runner does not stop it when the step ends.
             # A fresh `apt-get update` first, because a cached git-annex install runs none.
-            # The install generates every de_* locale, which takes over 60 seconds on a loaded
-            # runner, so it gets 300 seconds (600 on the last attempt). A timeout that kills it
-            # mid-configuration leaves dpkg interrupted, and every later apt call then fails at once
-            # until `dpkg --configure -a` runs, so each retry recovers dpkg first (#2771).
+            # The install includes a download from the runner's apt mirror, which can crawl at about
+            # 50 kB/s, so it gets 300 seconds (600 on the last attempt) and the update keeps 60. A
+            # timeout that kills the install mid-configuration leaves dpkg interrupted, and every
+            # later apt call then fails at once until `dpkg --configure -a` runs, so each retry
+            # recovers dpkg first (#2771). The whole loop has a 780-second deadline: each command's
+            # limit is cut to the time left, and when none is left the loop writes failed, so the
+            # wait phase below reports it well inside a 20-minute job. `-k 10` makes each limit
+            # hard: a command that ignores SIGTERM gets SIGKILL 10 seconds later.
             setsid bash -c '
+              deadline=$(( $(date +%s) + 780 ))
+              # bounded LIMIT COMMAND...: run COMMAND as root under LIMIT or the time left, if less.
+              bounded() {
+                local limit=$1 left=$(( deadline - $(date +%s) ))
+                shift
+                [ "$left" -gt 0 ] || return 124
+                [ "$left" -lt "$limit" ] && limit=$left
+                sudo timeout -k 10 "$limit" "$@"
+              }
               for attempt in 1 2 3 4 5; do
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "the 780-second deadline passed before apt attempt $attempt" >&2
+                  break
+                fi
                 if [ "$attempt" -gt 1 ]; then
-                  sudo timeout 120 dpkg --configure -a || echo "dpkg --configure -a failed before attempt $attempt" >&2
+                  bounded 120 dpkg --configure -a || echo "dpkg --configure -a failed before attempt $attempt" >&2
                 fi
                 install_limit=300; [ "$attempt" -eq 5 ] && install_limit=600
-                if sudo timeout 60 apt-get -o DPkg::Lock::Timeout=60 update && sudo timeout "$install_limit" apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
+                if bounded 60 apt-get -o DPkg::Lock::Timeout=60 update && bounded "$install_limit" apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
                   echo ok > "$0"; exit 0
                 fi
                 echo "apt attempt $attempt failed or timed out" >&2
@@ -44,11 +61,11 @@ runs:
             echo "German locale install started in the background"
             ;;
           wait)
-            # Bounded, so a lost background process fails the job instead of hanging it. The bound
-            # covers the start phase's worst case: 60+300+5 for attempt 1, 120+60+300+5 for each
-            # of attempts 2 to 4, and 120+60+600+5 for attempt 5, 2605 seconds in all. A job whose
-            # timeout-minutes is shorter ends first, which fails it just the same.
-            for _ in $(seq 1 2700); do
+            # Bounded, so a lost background process fails the job with an error instead of hanging
+            # it until the job's timeout cancels it. The start loop writes its status by its
+            # 780-second deadline plus at most a 10-second kill and a 5-second sleep, and this phase
+            # starts after it, so 840 seconds leaves room and still ends inside a 20-minute job.
+            for _ in $(seq 1 840); do
               [ -f "$status" ] && break
               sleep 1
             done
