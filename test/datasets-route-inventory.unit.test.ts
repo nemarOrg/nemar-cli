@@ -143,7 +143,7 @@ describe("datasets route inventory", () => {
     const actual: Record<string, string[]> = {};
     for (const r of datasetRoutes.routes) {
       const key = `${r.method} ${r.path}`;
-      (actual[key] ??= []).push(labelOf(r.handler));
+      actual[key] = [...(actual[key] ?? []), labelOf(r.handler)];
     }
     expect(actual).toEqual(EXPECTED_CHAINS);
   });

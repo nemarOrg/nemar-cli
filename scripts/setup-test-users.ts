@@ -13,7 +13,7 @@
  * Cleanup: bun run scripts/setup-test-users.ts --cleanup
  */
 
-import { createHash, randomBytes } from "crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 const TEST_USERS = [
   {
@@ -67,7 +67,7 @@ const TEST_USERS = [
 ];
 
 function generateApiKey(): { key: string; hash: string; prefix: string } {
-  const key = "nemar_test_" + randomBytes(32).toString("hex");
+  const key = `nemar_test_${randomBytes(32).toString("hex")}`;
   const hash = createHash("sha256").update(key).digest("hex");
   const prefix = key.slice(0, 16);
   return { key, hash, prefix };
@@ -103,7 +103,7 @@ async function main() {
     const revokedAt = user.status === "revoked" ? ", datetime('now')" : ", NULL";
 
     console.log(
-      `INSERT INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at)`,
+      "INSERT INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at)",
     );
     console.log(
       `VALUES ('${user.username}', '${user.email}', '${user.github_username}', '${user.status}', '${user.role}', ${user.email_verified}${approvedAt}${revokedAt});`,
@@ -118,7 +118,7 @@ async function main() {
       const apiKey = generateApiKey();
       credentials[user.username] = apiKey.key;
 
-      console.log(`INSERT INTO tokens (user_id, api_key_hash, api_key_prefix)`);
+      console.log("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix)");
       console.log(
         `SELECT id, '${apiKey.hash}', '${apiKey.prefix}' FROM users WHERE username = '${user.username}';`,
       );
@@ -131,7 +131,7 @@ async function main() {
   console.log("=".repeat(60));
   console.log();
   for (const [username, key] of Object.entries(credentials)) {
-    const envVar = username.toUpperCase().replace(/-/g, "_") + "_API_KEY";
+    const envVar = `${username.toUpperCase().replace(/-/g, "_")}_API_KEY`;
     console.log(`${envVar}=${key}`);
   }
   console.log();

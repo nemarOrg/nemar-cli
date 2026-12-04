@@ -13,6 +13,39 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.69 - 2026-12-03
+
+**Deploy note.**
+No migration and no binding.
+One compute change ships (#2586): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b3`, which makes every eligible dataset a floor candidate again, so a corpus-wide floor re-run starts under the existing daily caps once production runs it (owner confirmed on 2026-12-03).
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.6 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88`) right after the deploy and before the next 03:00 UTC pipeline dispatch, with no admin `queue` run or registered-runner dispatch in between: a b3 job run on the b2 image reports the b2 tuple, and its `tuple_mismatch` hold does not clear by time, so it would stop the whole b3 re-run until its stamp rows are removed by hand (repinning before the deploy does the same to b2 jobs).
+A b2 `nemar-floor` or `nemar-ica` job still running at the deploy stores no quality plugins or checkpoint map when it finishes, so the quality route shows no views for that derivative; derivatives stored before the deploy are unaffected.
+The rest is CI and test tooling, plus one behavior-identical edit in `backend/src/services/zenodo.ts` (five `else` branches after a `throw` removed for Biome's `noUselessElse`).
+The CLI changes nothing for users either; updating is optional.
+Pull request CI is stricter from now on: a contributor's PR can now fail on lint in `backend/`, `shared/`, `scripts/` or a test directory, on a type error in `backend/src`, or on a test that imports a missing name; run `bun run lint` and `bun run typecheck` before pushing.
+
+### Changed
+
+- **nemar-floor and nemar-ica 1.0.0-b3 in the registry (#2586; ADR 0152 accepted).**
+  `nemar-floor` writes a dataset decisions file (`desc-nemarfloor_decisions.json`) and `nemar-ica` starts from the stored floor, refusing as `floor_refused` in `preprocess` a recording the floor's decisions refuse; one `line_noise` step (ZapLine-plus, eegprep 0.5.0) replaces `line_noise_50` and `line_noise_60`.
+  nemar-ica's exit 17 (`ica_data_gated`) ends a stamp as `nothing_to_process`; the quality route's recording record cap rises from 512 KiB to 4 MiB.
+  Follow-ups: website quality-panel fixtures (nemarOrg/website#642) and docs (nemarOrg/docs#158).
+- **Biome lints the whole repository in CI (#2708; closes #1890, #936).**
+  `bun run lint` (and `lint:fix`, `format`) now checks `src/`, `backend/src/`, `backend/scripts/`, `backend/test/`, `shared/`, `scripts/` and `test/`, where it used to check `src/` only; `backend/package.json` gains a `lint` script.
+  `biome.json` turns `noDelete` off in the two test directories, which delete environment keys and globals on purpose, and back on under `src/`, `shared/` and `scripts/`.
+  A pull request that changes only `biome.json` or only a script now runs the lint job, and `test/lint-coverage.unit.test.ts` pins the linted paths, the flags, the ignore list and the rule scopes by running Biome on fixtures.
+- **Test imports are checked, and clean test files are type-checked (#2710; closes #1444).**
+  `scripts/ci/test-import-check.ts` fails CI when a file in `test/` or `backend/test/` imports a module or a name that does not exist, including literal `import()`, `require()` and `mock.module()` specifiers; a dangling import such as the `LIVE_TARGET_BLOCKED` one that once killed five live suites no longer survives every gate.
+  `tsconfig.test.json` (417 root test files) and `backend/tsconfig.test.json` (144 backend test files) list the test files that compile clean today, under a count floor in `test/test-typecheck-ratchet.unit.test.ts`; the others still carry about 1,580 unrelated type errors, and `backend/src` about 81 conflicts between `bun-types` and `@cloudflare/workers-types` when checked with Bun's types.
+  The PR lint job and the deploy's static gate now run the whole `bun run typecheck` (root, `backend/src`, both test lists and the import check; #2712 for the deploy gate), so a `backend/src` type error fails the pull request instead of the backend deploy after merge.
+  The husky pre-commit hook runs that check once (it used to compile `backend/` twice), about 10 seconds longer than before this release.
+- **ADR 0150 accepted with the index gate reading (#2706).**
+  The 2026-12-02 reading was 25.9%, under the 30% bar, so no path index is built; the 206 CPU follow-up is #2707.
+- **An NLM outage no longer blocks a release (#2729).**
+  The two tests in `test/datacite.integration.test.ts` that call NLM's MeSH lookup API now probe it first and are skipped, with a GitHub warning, on a network error, a 60-second timeout, a 429 or a 5xx; NLM reset every connection for more than two hours on 2026-12-03 and held this release.
+  The invalid-term test now also asserts NLM's own "no match" answer, so it cannot pass on a swallowed failure.
+  Enrichment itself still strips valid MeSH tags while NLM is down (#2730); a local MeSH mirror is planned in #2731.
+
 ## 0.10.68 - 2026-12-03
 
 **Deploy note.**

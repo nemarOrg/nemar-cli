@@ -60,6 +60,7 @@ jobs:
       agentdocs: ${{ steps.filter.outputs.agentdocs }}
       neurobagel_deploy: ${{ steps.filter.outputs.neurobagel_deploy }}
       workflows: ${{ steps.filter.outputs.workflows }}
+      lint_paths: ${{ steps.filter.outputs.lint_paths }}
       # The ONE predicate for "lint and the pure unit tier are due", read by `lint`,
       # `unit-pure-shard` and `unit-pure` so the three cannot disagree. It was the same nine-term
       # condition copied into each. A skipped filter step (the release bot's version commits)
@@ -119,6 +120,13 @@ jobs:
               - 'src/**'
               - 'package.json'
               - 'tsconfig.json'
+              # The root test type-check ratchet (#1444), read by `lint` and by
+              # test/test-typecheck-ratchet.unit.test.ts; without this entry a change to the
+              # list alone matched no filter. backend/tsconfig.test.json rides `backend`.
+              - 'tsconfig.test.json'
+              # The Biome config, read by `lint` and by test/lint-coverage.unit.test.ts
+              # (unit-pure); without this a biome.json-only change matched no filter.
+              - 'biome.json'
               # The BIDS validator pin, read by src/lib/bids-validator.ts and by the backend.
               # Without this entry a pull request that changes only the pin (the monthly
               # bump) matches no filter, so lint and unit-pure skip, and a skipped job
@@ -223,6 +231,11 @@ jobs:
             # It is wired into `lint` as well, but only to keep the two `if:` conditions
             # identical; that is convention, not a requirement: a job skipped by its
             # `if:` reports Success and does not block a required check.
+            # Every script `bun run lint` reads (#1890). Most of scripts/ matches no other
+            # filter, and a script change must not start the backend jobs that `cli` does,
+            # so this output starts the `lint` job and nothing else.
+            lint_paths:
+              - 'scripts/**'
             workflows:
               - '.github/workflows/**'
               - '.github/dataset-workflows/**'
@@ -747,7 +760,7 @@ jobs:
     # (A job skipped by its `if:` reports Success and does not block a required check.
     # Only a skipped WORKFLOW leaves its checks pending, which is why `pull_request`
     # above has no paths-ignore.)
-    if: needs.changes.outputs.unit_pure_due == 'true'
+    if: needs.changes.outputs.unit_pure_due == 'true' || needs.changes.outputs.lint_paths == 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -760,30 +773,33 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - name: Type check
-        run: bun run tsc --noEmit
+      # `bun run typecheck` is the whole type check: the root config, backend/src, the two test
+      # ratchet configs and the import check (#1444). The test trees are not type-checked as a
+      # whole: most test files carry unrelated type errors, and `bun-types` and
+      # `@cloudflare/workers-types` disagree about globals like `Request`, `fetch` and `caches`
+      # inside backend/src. So tsconfig.test.json and backend/tsconfig.test.json list the test
+      # files that compile clean, root and backend apart, under a count floor in
+      # test/test-typecheck-ratchet.unit.test.ts; and scripts/ci/test-import-check.ts checks every
+      # relative import in test/ and backend/test/ against its module's exports, which a type
+      # error elsewhere cannot hide. backend/src and the backend list need workers-types, hence
+      # the backend install.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bun install
 
+      - name: Type check
+        run: bun run typecheck
+
+      # `bun run lint` is the full `biome check` of src/, backend/src/, backend/scripts/,
+      # backend/test/, shared/, scripts/ and test/ (#1890, #936); it used to read only src/.
+      # Biome's `noUndeclaredVariables` catches a test that would die at module scope on an
+      # undeclared name (`ReferenceError: LIVE_TARGET_BLOCKED is not defined` once killed five
+      # live suites); an import declares its binding, so a dangling import is the step above's.
+      # biome.json turns `noDelete` off for test dirs and back on under src/, shared/ and
+      # scripts/: tests delete env keys and globals on purpose, and assigning `undefined`
+      # instead stores the string "undefined".
       - name: Lint
         run: bun run lint
-
-      # `test/` and `backend/test/` are NOT type-checked -- `tsconfig.json` includes
-      # only `src` and `shared`, and widening it is a real project rather than a flag:
-      # 82 root test files import backend sources, so the test tier needs BOTH
-      # `bun-types` and `@cloudflare/workers-types`, and those two disagree about
-      # globals like `Request`, `fetch` and `caches` (582 errors when combined).
-      #
-      # This is the cheap half of that, and it is the half that actually bit: five live
-      # suites once died at module scope with `ReferenceError: LIVE_TARGET_BLOCKED is
-      # not defined`, because a script's "already imported?" check was satisfied by a
-      # comment it had just inserted. Biome needs no type information to see an
-      # identifier that is never declared, and it names the file and the line.
-      #
-      # `--only` rather than a full `biome check` on the test dirs: those carry
-      # pre-existing style findings (non-null assertions, `delete`, string concat) that
-      # would fail the job for reasons unrelated to this guard, and fixing them is a
-      # separate change from installing the guard.
-      - name: Lint tests for undeclared identifiers
-        run: bunx biome lint --only=correctness/noUndeclaredVariables test/ backend/test/
 
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.
@@ -985,17 +1001,6 @@ jobs:
       # (NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT, NEMAR_REQUIRE_PROCESS_QUEUES and
       # NEMAR_REQUIRE_PROCESS_RECIPES below), which is
       # deliberate: a broken checkout must not quietly disable the comparison.
-      #
-      # PINNED, temporarily, to nemar-process `dev` as it stood before its floor-then-ica epic
-      # (nemarOrg/nemar-process#148, epic branch epic/floor-then-ica) merges there. That epic declares
-      # `nemar-floor` and `nemar-ica` `1.0.0-b3`, eegprep 172b4d48 and one `line_noise` checkpoint
-      # step, while this repository's `dev` still declares `1.0.0-b2`, eegprep 4df5bbe8 and
-      # `line_noise_50`/`line_noise_60`, so `ref: dev` would fail the recipe drift test the moment
-      # #148 merges. The b3 registry (#2586) sets this back to `ref: dev` and removes this PINNED
-      # block when it merges with the released image (the release checklist on #2584). While pinned,
-      # the schema and fixture, queue-template and `cli.py` comparisons above also check `a1c49189`:
-      # a nemar-process `dev` change to one of those before the pin returns needs either a bump of
-      # this pin to a pre-epic commit that carries it, or to wait.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
@@ -1010,7 +1015,7 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: a1c49189a67b022f0107ba04673bb83961b98379
+          ref: dev
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason

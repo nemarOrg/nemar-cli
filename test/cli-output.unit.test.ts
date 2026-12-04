@@ -44,9 +44,12 @@ describe("requireAuth", () => {
   test("unauthenticated: prints the exact two-line error and exits 1", () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-cfg-empty-"));
     const result = runHarness(
-      `import { requireAuth } from ${JSON.stringify(join(LIB_DIR, "cli-output.ts"))};\n` +
-        `requireAuth();\n` +
-        `console.log("PASSED_GUARD");\n`,
+      [
+        `import { requireAuth } from ${JSON.stringify(join(LIB_DIR, "cli-output.ts"))};`,
+        "requireAuth();",
+        'console.log("PASSED_GUARD");',
+        "",
+      ].join("\n"),
       configDir,
     );
     rmSync(configDir, { recursive: true, force: true });
@@ -59,11 +62,14 @@ describe("requireAuth", () => {
   test("authenticated (real config store with apiKey): continues, exit 0", () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-cfg-authed-"));
     const result = runHarness(
-      `import { setConfig } from ${JSON.stringify(join(LIB_DIR, "config.ts"))};\n` +
-        `import { requireAuth } from ${JSON.stringify(join(LIB_DIR, "cli-output.ts"))};\n` +
-        `setConfig("apiKey", "nemar_test_key_for_guard");\n` +
-        `requireAuth();\n` +
-        `console.log("PASSED_GUARD");\n`,
+      [
+        `import { setConfig } from ${JSON.stringify(join(LIB_DIR, "config.ts"))};`,
+        `import { requireAuth } from ${JSON.stringify(join(LIB_DIR, "cli-output.ts"))};`,
+        'setConfig("apiKey", "nemar_test_key_for_guard");',
+        "requireAuth();",
+        'console.log("PASSED_GUARD");',
+        "",
+      ].join("\n"),
       configDir,
     );
     rmSync(configDir, { recursive: true, force: true });
