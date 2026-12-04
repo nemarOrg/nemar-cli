@@ -7,6 +7,7 @@
  * do.
  */
 
+import type { RequestOptions } from "../api/client.js";
 import { getFacets } from "../api/datasets.js";
 import { writeCompletionCache } from "./cache.js";
 
@@ -16,8 +17,10 @@ import { writeCompletionCache } from "./cache.js";
  * this directly. The opportunistic caller below does not want that and
  * swallows the rejection instead.
  */
-export async function refreshCompletionCache(): Promise<void> {
-  const facets = await getFacets();
+export async function refreshCompletionCache(
+  options: Pick<RequestOptions, "retryTransient"> = {},
+): Promise<void> {
+  const facets = await getFacets(options);
   writeCompletionCache(facets);
 }
 
@@ -30,7 +33,8 @@ export async function refreshCompletionCache(): Promise<void> {
  * case 7), and must not surface as an unhandled promise rejection either.
  */
 export function triggerOpportunisticRefresh(): void {
-  refreshCompletionCache().catch((err) => {
+  // Sent once: a retry would print a line and hold a timer on a read nobody waits for.
+  refreshCompletionCache({ retryTransient: false }).catch((err) => {
     if (process.env.VERBOSE) {
       process.stderr.write(
         `[completion] opportunistic refresh failed: ${err instanceof Error ? err.message : err}\n`,

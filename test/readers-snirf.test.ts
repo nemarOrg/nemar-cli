@@ -191,7 +191,7 @@ describe("partial, never clean", () => {
       const { result, limited } = await scan(bytes, { limits });
       expect(limited).toBe(true);
       expect(result.coverage).toBe("partial");
-      // A cut walk can leave a metaDataTags group unread (ADR 0153): never `limit`, never credited.
+      // A cut walk can leave a metaDataTags group unread (ADR 0157): never `limit`, never credited.
       expect(result.incomplete).toBe("person-field-unread");
       if (result.findings.length > 0) sawFindings = true;
     }
@@ -214,7 +214,7 @@ describe("partial, never clean", () => {
   });
 });
 
-describe("a metaDataTags entry left unread is person-field-unread (ADR 0153)", () => {
+describe("a metaDataTags entry left unread is person-field-unread (ADR 0157)", () => {
   // Each file is a minimal SNIRF with one change in /nirs/metaDataTags (fixtures README). Read as
   // generic HDF5, the same bytes keep the walker's reason: only the SNIRF reader, a date reader,
   // says a person field went unread.

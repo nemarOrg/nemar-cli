@@ -20,7 +20,7 @@
  *  3. The edge cache, under a key that carries the dataset's epoch (`dataset_quality_epochs`, which every
  *     change to a gate column advances) and the derivative key, so an entry is never read before the gate
  *     and never outlives a change of the dataset or of its current derivative.
- *  4. The recording's record (at most 512 KiB), projected and checked whole (`recordingViews`): the
+ *  4. The recording's record (at most `QUALITY_RECORD_MAX_BYTES`, 4 MiB), projected and checked whole (`recordingViews`): the
  *     record's integers, its identity (the derivative row's dataset and the recording asked for), every
  *     plugin view's plugin against the `quality` plugins the derivative row recorded for its recipe version
  *     when it was made (`compute_derivatives.quality_plugins`; a row without them serves nothing), the

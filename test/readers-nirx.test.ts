@@ -266,7 +266,7 @@ describe("FileName, companions and coverage", () => {
     const big = `${text(HDR)}\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
     const r = await scan(encode(big), `sourcedata/sub-01/${HDR}`);
     expect(r.coverage).toBe("partial");
-    // The unread rest can hold a subject block (ADR 0153): never `limit`, never credited.
+    // The unread rest can hold a subject block (ADR 0157): never `limit`, never credited.
     expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["nirx-header-date"]);
   });
@@ -423,7 +423,7 @@ describe("review round 1: no not-applicable evasion, encodings, bounds", () => {
     );
     expect(bytes.length).toBeLessThan(TEXT_HEADER_MAX_BYTES);
     const r = await scan(bytes, "x.inf");
-    // A contact field of the subject block cut short is a person field unread (ADR 0153).
+    // A contact field of the subject block cut short is a person field unread (ADR 0157).
     expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 });
@@ -518,7 +518,7 @@ describe("one person-field rule for every reader (shared/readers/person-fields.t
   });
 });
 
-describe("a person field left unread is person-field-unread, never a credited reason (ADR 0153)", () => {
+describe("a person field left unread is person-field-unread, never a credited reason (ADR 0157)", () => {
   const CONFIG = "2025-10-29_002_config.hdr";
   const long = "Quintavius Hollberry ".repeat(250);
 

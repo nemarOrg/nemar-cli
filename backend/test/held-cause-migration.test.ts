@@ -1,5 +1,5 @@
 /**
- * Migration 0178 (ADR 0153, #2715): a held mirror's cause and the server's own acknowledgment, on
+ * Migration 0178 (ADR 0157, #2715): a held mirror's cause and the server's own acknowledgment, on
  * `publication_requests`.
  *
  * Runs against a real in-memory SQLite database via bun:sqlite (no mocks), applying every

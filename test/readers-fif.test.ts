@@ -380,7 +380,7 @@ describe("bounds", () => {
   });
 
   // A bound stops the walk only before the measurement info closes (the walk ends there), so its
-  // subject block may be unread: `person-field-unread`, never a credited `limit` (ADR 0153).
+  // subject block may be unread: `person-field-unread`, never a credited `limit` (ADR 0157).
   test("a lowered inflation cap makes a .fif.gz partial (person-field-unread), never clean", async () => {
     const { result } = await scan(ICA, { ...FIF_READER.limits, maxInflatedBytes: 8 * 1024 });
     expect(result.coverage).toBe("partial");
@@ -403,7 +403,7 @@ describe("bounds", () => {
       expect(stopped.incomplete).toBe("person-field-unread");
     }
     const cut = await at({ maxStringBytes: 8 });
-    // A name cut short is a person field unread, which no acknowledgment credits (ADR 0153).
+    // A name cut short is a person field unread, which no acknowledgment credits (ADR 0157).
     expect(cut.incomplete).toBe("person-field-unread");
     expect([...cut.cut]).toContain("fif.subject.first_name");
   });

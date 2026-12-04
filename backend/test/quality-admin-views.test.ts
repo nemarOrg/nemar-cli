@@ -28,6 +28,7 @@ import { Miniflare } from "miniflare";
 import {
   QUALITY_ADMIN_ROUTE_WORDS,
   QUALITY_RECORD_FORMAT,
+  QUALITY_RECORD_MAX_BYTES,
   qualityAdminFilePath,
   qualityAdminRecordPath,
   qualityRecordPath,
@@ -630,7 +631,7 @@ describe("the file checks of the public route", () => {
     const { stampId, key } = await derivative();
     // Valid JSON one byte over the bound, so only the bound refuses it.
     const padded = JSON.stringify({ ...RECORD, pad: "" });
-    const over = 512 * 1024 + 1 - new TextEncoder().encode(padded).byteLength;
+    const over = QUALITY_RECORD_MAX_BYTES + 1 - new TextEncoder().encode(padded).byteLength;
     await bucket.put(
       `d/${key}/${RECORD_PATH}`,
       JSON.stringify({ ...RECORD, pad: "x".repeat(over) }),

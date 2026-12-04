@@ -61,7 +61,7 @@
  * AppleDouble or AppleSingle file (`._name.nii.gz`), which is another format (`not-applicable`). A
  * file shorter than its header is `partial` (`corrupt`); a gzip name or comment past 64 KiB, or a
  * prefix that inflates past `maxInflatedBytes`, is `partial` (`limit`). Every `limit` and
- * `unsupported-filter` is reported as `person-field-unread` (ADR 0153, lead ruling 2026-12-03):
+ * `unsupported-filter` is reported as `person-field-unread` (ADR 0157, lead ruling 2026-12-03):
  * what such a read leaves
  * unread is a header text field, a gzip name or comment, or an extension (a DICOM extension's
  * patient elements, AFNI or comment text), each of which can name a person, so no acknowledgment
@@ -121,7 +121,7 @@ const ECODE_COMMENT = 6;
  * b-values (20), spherical directions (22), tensor components (24) and spherical-harmonic orders
  * (26), and variable frame timing (34). Skipped unread, they leave no text behind. Any other code
  * this reader does not parse (XCEDE 8, MIND's identifier 18, CIFTI-2 32, a code not in the
- * registry, ...) can carry text, so leaving it unread is `person-field-unread` (ADR 0153, #2826).
+ * registry, ...) can carry text, so leaving it unread is `person-field-unread` (ADR 0157, #2826).
  */
 export const NIFTI_BINARY_ECODES: ReadonlySet<number> = new Set([20, 22, 24, 26, 34]);
 
@@ -428,14 +428,14 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
   };
   if (format === "analyze") {
     // ANALYZE 7.5's `data_history` holds `patient_id` (bytes 283 to 292), `originator`, `generated`
-    // and `scannum`, which this reader does not read: a person field unread (ADR 0153).
+    // and `scannum`, which this reader does not read: a person field unread (ADR 0157).
     header.incomplete = "person-field-unread";
     return header;
   }
   if (format === "nifti2" && !MAGIC2.some((m) => startsWith(bytes, 4, m))) {
     // A 540-byte header without NIfTI-2's magic: its fields are read, nothing after them. Its
     // extensions, if any, are unread, and an extension can hold DICOM patient elements or free
-    // text (ADR 0153): never a credited reason.
+    // text (ADR 0157): never a credited reason.
     header.incomplete = "person-field-unread";
     return header;
   }

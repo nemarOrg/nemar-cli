@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPUTE_RECIPES,
+  NEMAR_ICA_GATED_EXITS,
   PIPELINE_LIVE_STAMP_STATES,
   PIPELINE_STAMP_STATES,
   RECIPE_DATASET_ROOT,
@@ -35,6 +36,7 @@ import {
   declaredCheckpoints,
   defaultInput,
   findRecipe,
+  isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
@@ -220,11 +222,10 @@ describe("the registry", () => {
 });
 
 /**
- * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.2) reports as
+ * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.6) reports as
  * `nemar-recipe version`, as `test/fixtures/nemar-recipe-version.json` records it: versions, digests, inputs and
- * checkpoints. The file is ASSEMBLED, not printed by the image (its `provenance` says how): the source output at the
- * commit and lock the image's labels name, with the flavor and the amica15 digest read from the image's layers. The
- * registry's tuple is a copy of it, and the inputs the registry lists are the ones the recipe says it reads.
+ * checkpoints. The image printed it (its `provenance` says how). The registry's tuple is a copy of it, and the inputs
+ * the registry lists are the ones the recipe says it reads.
  */
 const IMAGE_VERSION = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version.json"), "utf8"),
@@ -775,15 +776,16 @@ describe("checkpoint maps (ADR 0134)", () => {
     "flatline",
     "drift",
     "line_noise_measure",
-    "line_noise_50",
-    "line_noise_60",
+    "line_noise",
     "qc_amplitude",
     "bad_channels",
     "bad_windows",
     "qc",
   ];
   const ICA_STEP_ORDER = [
-    ...FLOOR_STEP_ORDER,
+    ...FLOOR_STEP_ORDER.slice(0, 2),
+    "floor_decisions",
+    ...FLOOR_STEP_ORDER.slice(2),
     "ica_eligibility",
     "iclabel_locations",
     "asr",
@@ -824,8 +826,7 @@ describe("checkpoint maps (ADR 0134)", () => {
           "flatline",
           "drift",
           "line_noise_measure",
-          "line_noise_50",
-          "line_noise_60",
+          "line_noise",
           "qc_amplitude",
           "bad_channels",
           "bad_windows",
@@ -897,6 +898,7 @@ describe("checkpoint maps (ADR 0134)", () => {
       }
     }
     const ica = findRecipe("nemar-ica");
+    expect(ica && checkpointOfStep(ica, "floor_decisions")).toBe("preprocess");
     expect(ica && checkpointOfStep(ica, "ica_eligibility")).toBe("preprocess");
     expect(ica && checkpointOfStep(ica, "iclabel_locations")).toBe("preprocess");
     const floor = findRecipe("nemar-floor");
@@ -948,5 +950,25 @@ describe("checkpoint maps (ADR 0134)", () => {
     expect(recipeCheckpointMap("nemar-floor", `${floor?.version}-other`)).toBeNull();
     expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
     expect(recipeCheckpointMap(undefined, undefined)).toBeNull();
+  });
+});
+
+describe("nemar-ica's data-gate exit is terminal (nemar-process#150, #2584)", () => {
+  const ica = findRecipe("nemar-ica");
+  const floor = findRecipe("nemar-floor");
+  if (ica === null || floor === null) throw new Error("the recipes are in the registry");
+  const ended = (recipe: NonNullable<typeof ica>, exit: number) =>
+    isNothingToProcess(recipe, "runtime_error", "entry_failed", exit);
+
+  test("17, the dataset the gate ruled out whole, ends nemar-ica's stamp, and 4 stays a failure", () => {
+    expect(NEMAR_ICA_GATED_EXITS).toEqual({ 17: "ica_data_gated" });
+    expect([...ica.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7, 17]);
+    expect([3, 7, 17].map((exit) => ended(ica, exit))).toEqual([true, true, true]);
+    expect([4, 18].map((exit) => ended(ica, exit))).toEqual([false, false]);
+  });
+
+  test("the floor has no data gate: 17 is not terminal for it", () => {
+    expect([...floor.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7]);
+    expect(ended(floor, 17)).toBe(false);
   });
 });

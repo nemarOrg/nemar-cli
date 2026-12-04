@@ -62,7 +62,7 @@ Root cause of the holds (origin/dev 22bf51cb): finalize waits at most 45 minutes
 
 ## 3. Numbers reserved for this epic
 
-ADR 0152 (P1), 0153 (P2), 0154 (P3), 0155 (F1). Migrations 0177 (P1: the release claim and `data_verified_at`), 0178 (P2), 0179 (P4).
+ADR 0156 (P1), 0157 (P2), 0158 (P3), 0159 (F1), as the program assigned them after `dev` took 0152, 0153 and 0155. Migrations 0177 (P1: the release claim and `data_verified_at`), 0178 (P2), 0179 (P4).
 If `dev` takes one first, the PR that collides renumbers and records it in its body.
 
 ## Appendix: pack review
@@ -75,4 +75,4 @@ Important and nits: P4 stores snapshot times in their own table (no job row at d
 
 ### Design review (Opus xhigh, 2026-12-03): 22 findings, all accepted
 Critical: P1 releases through the approve-dispatch path (Object Lock pages after publish_doi), the existing lease is the only claim and the job must be `complete`, recovery is limited to this attempt's finalize-stage orphans and keeps `last_error`; P2 sends already-pushed scrub cases to the admin correction tooling; P3 uses the `client_payload` group and a per-dataset dispatch lease.
-Important and nits: finalize never approves a mirror (ADR 0152 supersedes the wait); one re-screen for stale or unreported screens; BIDS-pending re-checked on the tick, `bids-failed` a cause; P2 reuses `shared/upstream-ack.ts` eligibility, photographs and faces stay held for a person (lead ruling within the amendment), lineage derives the mirror's OpenNeuro DOI; fast first retry on the */30 tick; safe per-cause quarantine recovery with ADR 0051 append; back-off on queued runs; org PR before the epic PR; snapshot times keyed with `first_seen_at`, first imports only, re-pulls and backlog separate; reader FP per dataset and partial-read classification; FIF birthday goes to the owner with a measurement; reader spec nits; every trigger production-only; the ack recorded under the clicker; the admin mail line; availability staleness stated.
+Important and nits: finalize never approves a mirror (ADR 0156 supersedes the wait); one re-screen for stale or unreported screens; BIDS-pending re-checked on the tick, `bids-failed` a cause; P2 reuses `shared/upstream-ack.ts` eligibility, photographs and faces stay held for a person (lead ruling within the amendment), lineage derives the mirror's OpenNeuro DOI; fast first retry on the */30 tick; safe per-cause quarantine recovery with ADR 0051 append; back-off on queued runs; org PR before the epic PR; snapshot times keyed with `first_seen_at`, first imports only, re-pulls and backlog separate; reader FP per dataset and partial-read classification; FIF birthday goes to the owner with a measurement; reader spec nits; every trigger production-only; the ack recorded under the clicker; the admin mail line; availability staleness stated.

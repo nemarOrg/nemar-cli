@@ -85,7 +85,7 @@ SHA-256:
 - `numeric-identifiers.h5`: `370d1933faf01604796f29cf0400fa01012b688c44e4076336cfb9b41674e234`
 - `skipped-identifier.h5`: `2543fed6b19458bade2b68f364b595387863957f328cbcc41db471ba44cfb0b7`
 
-## SNIRF variants for unread person fields (epic #2713, ADR 0153)
+## SNIRF variants for unread person fields (epic #2713, ADR 0157)
 
 `scripts/dev/hdf5-oracle.py --person-field-variants test/fixtures/hdf5` writes these four synthetic SNIRF files with h5py 3.16.0; every value is made up.
 Each is a minimal SNIRF 1.1 layout (`formatVersion`, `/nirs/metaDataTags` with the required tags and a day-precise `MeasurementDate`, a 200-sample `data1`, a probe) with one change in `/nirs/metaDataTags`.

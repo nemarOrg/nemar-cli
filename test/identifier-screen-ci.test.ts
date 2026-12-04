@@ -898,7 +898,7 @@ describe("the screen: a history walk that failed", () => {
       const config = inProcessConfig(repo);
       const none = await runScreen(config, { scannerRevision: "abcdef1" });
       expect(none.report.scan?.bids_photo_files).toBe(0);
-      // A photograph committed and then removed: only the history holds it (ADR 0153).
+      // A photograph committed and then removed: only the history holds it (ADR 0157).
       repo.file("sub-01/eeg/sub-01_photo.jpg", "jpeg");
       repo.commit("electrode photograph");
       repo.remove("sub-01/eeg/sub-01_photo.jpg");

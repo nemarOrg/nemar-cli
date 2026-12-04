@@ -478,7 +478,7 @@ describe("bounds and partial reads", () => {
     expect(dv.getInt32(352, true)).toBe(112);
     expect((await scan(long)).result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
     // The magic zeroed: the four text fields are still screened, nothing after them. ANALYZE's
-    // `patient_id` (bytes 283 to 292) is not one of them: a person field unread (ADR 0153).
+    // `patient_id` (bytes 283 to 292) is not one of them: a person field unread (ADR 0157).
     const analyze = patched(await inflate(load("freetext-edited.nii.gz")), 344, [0, 0, 0, 0]);
     const read = (await scan(analyze)).result;
     expect(read).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
@@ -651,7 +651,7 @@ describe("headers and gzip, round 1", () => {
     const bytes = load("nifti2-bigendian.nii");
     const { result } = await scan(bytes);
     expect(result).toEqual({ findings: [], coverage: "complete" });
-    // Without the magic its extensions are not read, and one can name a person (ADR 0153).
+    // Without the magic its extensions are not read, and one can name a person (ADR 0157).
     const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
     expect((await scan(nomagic)).result).toMatchObject({
       coverage: "partial",

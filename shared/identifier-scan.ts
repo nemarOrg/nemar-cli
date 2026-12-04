@@ -1168,7 +1168,7 @@ const TOOLING_DEBRIS =
  * A BIDS photograph by its name (`*_photo.<image>`: electrode or head photographs, which can show a
  * face). The path scan accepts the common ones as BIDS files ({@link BIDS_PHOTO}) and never flags
  * them; this is the wider rule a mirror's automatic acknowledgment and the batch acknowledgment
- * hold a request for (ADR 0153, lead ruling 2026-11-25).
+ * hold a request for (ADR 0157, lead ruling 2026-11-25).
  */
 export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
 

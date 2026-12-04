@@ -680,7 +680,7 @@ describe("checkDatasetQualityDocument, against the fixture's run", () => {
   test("an identity that is not the stamp's (MUTATION: drop any one comparison)", async () => {
     const ctx = await fixtureContext();
     const doc = encode(DOCUMENT);
-    expect(await refusal(doc, { stamp: { ...ctx.stamp, recipeVersion: "1.0.0-b3" } })).toBe(
+    expect(await refusal(doc, { stamp: { ...ctx.stamp, recipeVersion: "1.0.0-b2" } })).toBe(
       "identity_mismatch",
     );
     expect(await refusal(doc, { stamp: { ...ctx.stamp, version: "v1.0.1" } })).toBe(
@@ -883,7 +883,7 @@ describe("recordQualityEntry over the fixture's recording", () => {
       }),
     );
     expect(entry.metrics.lineNoiseBeforeDb.value).toBe(7.48);
-    expect(entry.metrics["nemar-quality:percentBrainComponents"].value).toBe(44.4444);
+    expect(entry.metrics["nemar-quality:percentBrainComponents"].value).toBe(55);
   });
 
   test("a plugin that did not run reports nothing (MUTATION: merge every plugin step)", async () => {
@@ -934,7 +934,7 @@ describe("recordQualityEntry over the fixture's recording", () => {
     expect(
       await reasonOf(
         recordWith((r) => {
-          r.extensions.nemar.recipe.version = "1.0.0-b3";
+          r.extensions.nemar.recipe.version = "1.0.0-b2";
         }),
       ),
     ).toBe("identity_mismatch");

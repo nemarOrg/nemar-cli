@@ -46,7 +46,7 @@
  * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found,
  * and since the walk ends when the measurement info closes, a bound can only stop it before then,
  * with the subject block, the description or a name possibly unread: `person-field-unread`
- * (ADR 0153), never `limit`. A file that does not start with a FIF file id, a tag that runs past
+ * (ADR 0157), never `limit`. A file that does not start with a FIF file id, a tag that runs past
  * the end of the file or has a negative size, a block that closes with none open, an integer tag
  * of the wrong size (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8),
  * a jump backward in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial`
@@ -55,7 +55,7 @@
  * past the text rules' 4,096 characters, or one of these tags given twice in its block (MNE-Python
  * keeps the last, so the earlier is never screened), is `partial` (`person-field-unread`),
  * whatever else stopped the walk: a field that can hold a person and was not read is never one the
- * acknowledgment's credited partial reads cover (ADR 0153, lead ruling 2026-12-03). Blocks after
+ * acknowledgment's credited partial reads cover (ADR 0157, lead ruling 2026-12-03). Blocks after
  * the measurement info are not read (#2829).
  */
 

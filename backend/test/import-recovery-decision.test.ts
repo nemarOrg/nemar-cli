@@ -105,7 +105,7 @@ describe("classifyRecovery (#808 upstream-inaccessible override)", () => {
   });
 });
 
-// ADR 0152: a job that failed only after this attempt requested publication is the server's to
+// ADR 0156: a job that failed only after this attempt requested publication is the server's to
 // release, never quarantined (and never, with auto-rollback on, deleted).
 const ATTEMPT = "2026-12-03 03:00:00";
 const awaiting = (
@@ -121,7 +121,7 @@ const awaiting = (
   },
 });
 
-describe("awaiting_publication (ADR 0152)", () => {
+describe("awaiting_publication (ADR 0156)", () => {
   test("a finalize-stage generic orphan whose request was filed in this attempt awaits publication", () => {
     for (const lastError of [
       "stuck > 6h (scheduled sweep)",

@@ -1,6 +1,6 @@
 /**
  * An upstream re-pull's new version never passes through the approval's `data_unverified`
- * refusal (ADR 0152; ADR 0111: a re-pull is a reviewed delta merged on `main`, not a publication
+ * refusal (ADR 0156; ADR 0111: a re-pull is a reviewed delta merged on `main`, not a publication
  * request). The refusal lives in `runPublicationApproval`, and the only way into it is the
  * `/admin/publish/:id/approve` route. This pins both facts over the source, walking every runtime
  * import, so a re-pull module that one day reached the orchestrator, or a second caller, fails

@@ -120,6 +120,7 @@ describe("nemar admin users email-preferences and the identifier sweep", () => {
           support_tickets: false,
           compute_requests: false,
           storage_alerts: false,
+          mesh_alerts: false,
         },
       ]);
       expect(`${r.stdout}${r.stderr}`).toMatch(/Identifier sweep:\s+disabled/);

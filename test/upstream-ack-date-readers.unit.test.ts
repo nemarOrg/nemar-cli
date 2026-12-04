@@ -1,5 +1,5 @@
 /**
- * The owner's decision of 2026-12-03 (ADR 0153): the recording dates of the FIF, NIfTI and MEF3
+ * The owner's decision of 2026-12-03 (ADR 0157): the recording dates of the FIF, NIfTI and MEF3
  * readers are acknowledged under the credited rule like the other date readers', by the batch
  * acknowledgment and the server's own alike. Dates only, never names: the credited kinds are an
  * explicit allowlist here, so a birthdate or name kind can never slip in by its spelling.
@@ -15,7 +15,7 @@
  * elements and any extension left unread; SNIRF: a metaDataTags entry unread or a walk cut; NIRx
  * and BrainVision: a subject block, comment or marker description cut, a file past its byte limit,
  * or a file they cannot place; EDF: none, since it reads the fixed 256-byte header whole or fails,
- * and its annotations and signal labels are out of scope, #2827, as ADR 0153 says), and none of
+ * and its annotations and signal labels are out of scope, #2827, as ADR 0157 says), and none of
  * them may be credited.
  *
  * This table checks the declared constants only. The behavior is enforced by the reader tests

@@ -19,7 +19,7 @@
  * - Everything else: the generic HDF5 text rules (`hdf5-generic.ts`).
  *
  * Coverage ({@link snirfIncomplete}): every partial read but `corrupt` and `time` (neither credited
- * by an acknowledgment) is `person-field-unread` (ADR 0153, lead ruling 2026-12-03). A value
+ * by an acknowledgment) is `person-field-unread` (ADR 0157, lead ruling 2026-12-03). A value
  * listed but not read (a string over the walker's size rules or of a type it does not decode, any
  * value under an identifier-key name, text past the rules' bound) may be a `metaDataTags` entry,
  * which can name the subject; a walk the walker cut or skipped part of (a limit, a version, filter

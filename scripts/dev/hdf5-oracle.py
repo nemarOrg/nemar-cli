@@ -381,7 +381,7 @@ def a4_review(outdir: str) -> None:
 
 
 def person_field_variants(outdir: str) -> None:
-    """Four small SNIRF files (epic #2713, ADR 0153), each a minimal SNIRF 1.1 layout with one
+    """Four small SNIRF files (epic #2713, ADR 0157), each a minimal SNIRF 1.1 layout with one
     change in `/nirs/metaDataTags` that leaves a tag unread or read in part. Every value is made up."""
 
     def minimal(path: str):

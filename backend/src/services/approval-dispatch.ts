@@ -308,7 +308,7 @@ function errorMessage(err: unknown): string {
  * and of the review's override, the `repository_dispatch` and, for a dispatch that was definitely
  * not sent, the release of the claim. `POST /admin/publish/:id/approve-dispatch` calls it after its
  * own state gates (screen and review, which read no GitHub and write nothing), and so does the
- * server's release of a held import (`import-release.ts`, ADR 0152), with the account the release
+ * server's release of a held import (`import-release.ts`, ADR 0156), with the account the release
  * attributes the run to as `clicker`. One body of code, so the two cannot disagree about the lease,
  * the token or what a failure releases.
  *

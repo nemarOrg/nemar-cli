@@ -33,7 +33,7 @@ export interface ImportStateBody {
   workflow_run_url?: string;
   shards_total?: number;
   /**
-   * Finalize's size-checked tree check (ADR 0152): the commit whose tree it read and how many
+   * Finalize's size-checked tree check (ADR 0156): the commit whose tree it read and how many
    * annexed keys it proved present in the bucket. Sent together or not at all. A Worker that
    * predates them ignores both, so the workflow and the CLI may ship before this Worker does.
    */
@@ -140,7 +140,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
       if (status === "preparing") {
         // A fresh import attempt: unconditionally (re)seed the row, clearing any
         // prior terminal state so a re-import after rollback/quarantine heals.
-        // The attempt is stamped (ADR 0152): recovery reads it to tell this attempt's
+        // The attempt is stamped (ADR 0156): recovery reads it to tell this attempt's
         // publication request from an older one, and the approval's data gate applies to
         // the jobs that carry it. The previous attempt's data check is cleared with it: it
         // proved another run's copy.
@@ -166,7 +166,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         // 9th bind feeds the completed_at CASE on a fresh insert.
         //
         // A row this callback CREATES is an attempt nothing stamped yet (the workflow never posts
-        // `preparing`), so the insert stamps `attempt_started_at` (ADR 0152). Only the insert: an
+        // `preparing`), so the insert stamps `attempt_started_at` (ADR 0156). Only the insert: an
         // existing row's attempt began where it was stamped, and a later stage does not restart it.
         await c.env.DB.prepare(
           `INSERT INTO import_jobs
@@ -214,7 +214,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
           )
           .run();
       }
-      // Finalize's tree check (ADR 0152), recorded whatever the status did: it is a fact about
+      // Finalize's tree check (ADR 0156), recorded whatever the status did: it is a fact about
       // the bucket at a commit, and the monotonic guard above may have refused a status that
       // regresses (a re-run of finalize on a job already complete). Only a rolled-back job,
       // whose data is gone, is not given one, and a `preparing` post, which starts an attempt
@@ -247,7 +247,7 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
         .first<{ status: string }>();
       if (cur?.status === "failed") {
         // Recovery first, then the triage issue (epic #967 follow-up), in one task: a job recovery
-        // leaves `complete` awaiting publication (ADR 0152) did not fail, and must not open a public
+        // leaves `complete` awaiting publication (ADR 0156) did not fail, and must not open a public
         // failure issue. fileImportFailureIssueIfNeeded re-checks its own gate (genuine failure /
         // prod / non-sandbox / non-exemplar) against the status it is given. Best-effort: never
         // fails the webhook, which onboard-openneuro.yml needs to succeed.

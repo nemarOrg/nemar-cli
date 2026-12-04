@@ -687,7 +687,7 @@ describe("recording dates on a credited upstream", () => {
   });
 
   test("a recording field that can name a person, left unread, is person_field_unread: credit or not, never a re-run", async () => {
-    // A NIRx header past 1 MiB beside a credited reason (ADR 0153): the screen says the person
+    // A NIRx header past 1 MiB beside a credited reason (ADR 0157): the screen says the person
     // field went unread, and the batch names that, not "run the screen again".
     const r = parseScreenReport({
       version: 2,

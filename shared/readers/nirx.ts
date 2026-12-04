@@ -33,7 +33,7 @@
  *
  * Coverage: a file past 1 MiB, whose rest can hold a subject block, or a subject block's value (a
  * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
- * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0153); a date or file
+ * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0157); a date or file
  * name past that bound is `partial` (`limit`). A file without its own section is `partial`
  * (`person-field-unread`): its lines go through the free-text rules, never a name rule. A quoted
  * subject-block value left open (`Additional Notes="...` running on to later lines) is
@@ -258,7 +258,7 @@ export function scanNirxText(
       }
     }
     // A line outside the sections this reader places goes through no name rule, and any line
-    // may hold a name: a person field unread (ADR 0153), never the credited `unsupported-version`.
+    // may hold a name: a person field unread (ADR 0157), never the credited `unsupported-version`.
     return { findings, coverage: "partial", incomplete: "person-field-unread" };
   }
   let unmatched = false;

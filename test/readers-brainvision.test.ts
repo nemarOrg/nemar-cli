@@ -298,7 +298,7 @@ describe("what is not a BrainVision file, and what is too long", () => {
     const pad = `${edited}\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
     const r = await scan(encode(pad), "test.vhdr");
     expect(r.coverage).toBe("partial");
-    // The unread rest can hold a [Comment] line (ADR 0153): never `limit`, never credited.
+    // The unread rest can hold a [Comment] line (ADR 0157): never `limit`, never credited.
     expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-comment-name"]);
   });
@@ -316,7 +316,7 @@ describe("what is not a BrainVision file, and what is too long", () => {
     const over = `${head}\n${"; padding\n".repeat(Math.ceil(MARKER_FILE_MAX_BYTES / 10))}`;
     const r = await scan(encode(over), "test.vmrk");
     expect(r.coverage).toBe("partial");
-    // The unread rest can hold a marker description (ADR 0153).
+    // The unread rest can hold a marker description (ADR 0157).
     expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-segment-date"]);
   });
@@ -571,7 +571,7 @@ describe("review round 1: every free-text value is bounded", () => {
       expect(bytes.length).toBeLessThanOrEqual(MARKER_FILE_MAX_BYTES);
       const { r, ms } = await timed(bytes, "test.vmrk");
       expect(r.coverage).toBe("partial");
-      // A marker description cut short is a person field unread (ADR 0153).
+      // A marker description cut short is a person field unread (ADR 0157).
       expect(r.incomplete).toBe("person-field-unread");
       expect(ms).toBeLessThan(1000);
     }
@@ -629,7 +629,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
   });
 });
 
-describe("a field that can name a person left unread is person-field-unread (ADR 0153)", () => {
+describe("a field that can name a person left unread is person-field-unread (ADR 0157)", () => {
   const long = "Quintavius Hollberry ".repeat(250);
 
   test("a [Comment] line past 4 KiB; the same comment within the bound reads whole", async () => {

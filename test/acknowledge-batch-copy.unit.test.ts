@@ -1,6 +1,6 @@
 /**
  * The batch acknowledgment tells an administrator that acknowledging an OpenNeuro mirror
- * releases it for publication automatically (ADR 0152): the server's release dispatches the
+ * releases it for publication automatically (ADR 0156): the server's release dispatches the
  * approval of an acknowledged mirror, attributed to the acknowledging administrator. A help text
  * that still said "Nothing is approved" would hide a publication behind an acknowledgment.
  */

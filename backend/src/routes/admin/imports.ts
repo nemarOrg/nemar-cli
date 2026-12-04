@@ -224,7 +224,7 @@ export function registerImportRoutes(admin: AdminRouter): void {
           try {
             await db
               .prepare(
-                // The attempt starts here (ADR 0152): stamped, and any earlier data check cleared.
+                // The attempt starts here (ADR 0156): stamped, and any earlier data check cleared.
                 `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
                                          attempt_started_at)
                VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'), datetime('now'))
