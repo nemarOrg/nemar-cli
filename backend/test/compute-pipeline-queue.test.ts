@@ -673,8 +673,8 @@ describe("the dry run", () => {
     expect(dry.would_dispatch.map((d) => d.dataset_id)).toEqual(["nm000104", "nm000105"]);
     expect(dry.estimate_milli_per_job).toBe(recipeEstimateMilli(floor));
     expect(dry.estimate_milli_total).toBe(2 * recipeEstimateMilli(floor));
-    // 16 GB is 8 core-units over 6 hours: 48 SU.
-    expect(dry.estimate_milli_per_job).toBe(48_000);
+    // 8 GB is 4 core-units, the same as the 4 cores, over 6 hours: 24 SU.
+    expect(dry.estimate_milli_per_job).toBe(24_000);
     // S3c: a Tapis dry run also says whether Tapis is configured; the fixture environment configures it.
     expect(dry.config).toEqual({
       compute_enabled: true,
@@ -722,7 +722,7 @@ describe("the dry run", () => {
     expect(ok).toMatchObject({
       ok: true,
       would_dispatch: [{ dataset_id: "nm000104", version: "v1.0.0" }],
-      estimate_milli_total: 48_000,
+      estimate_milli_total: 24_000,
     });
     const blocked = await pipelineDryRun(env, { recipe: "nemar-floor", datasetId: "nm000105" });
     if (!blocked.ok) throw new Error("not ok");

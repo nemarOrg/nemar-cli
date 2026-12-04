@@ -348,7 +348,16 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     partition: "shared",
     nodes: 1,
     cores: 4,
-    memoryMb: 16384,
+    // What a runner's claim holds against its registration and its admission gate divides free memory by, so it
+    // sets how many floor jobs a runner admits at once; on Tapis it is what the job asks `shared` for. Cut from
+    // 16384 (2026-12): a production CPU runner's 72-recording job peaked at 354 MB resident on 97 s of CPU over
+    // 311 s of wall. From image 0.1.7 the floor runs w <= 8 recordings at once inside the job, w sized by the
+    // job's memory limit M with 256 + w * R <= M MiB, R = 1.25 * (256 + 88 * channels * samples / MiB) for the
+    // largest recording. At M = 8192, w = 8 while that recording is under about 6.4 M channel-samples, and one
+    // at a time fits up to about 72 M (16384 gave about 150 M): a larger recording lowers w, it does not need
+    // more than one recording's room. On Tapis `shared` 8192 MB is 4 core-units, the cores' own count, so a
+    // job is held 24 SU, not 48.
+    memoryMb: 8192,
     gpus: 0,
     // The runner's deadline for one job over a whole dataset, sized by card SZ (2026-11) for the 240 recordings of
     // the canary (nm000132 v1.1.1) with need = ceil((1.5 * N * T + O) / 60): a staging job measured only a mean of

@@ -502,7 +502,7 @@ describe("the claim", () => {
       memory_mb: number;
       minutes: number;
     };
-    expect(entry).toMatchObject({ id: jobId, cores: 4, memory_mb: 16384, minutes: FLOOR_MINUTES });
+    expect(entry).toMatchObject({ id: jobId, cores: 4, memory_mb: 8192, minutes: FLOOR_MINUTES });
     expect(entry.image.digest).toBe(RUNTIME_IMAGE_DIGEST);
     const job = await row(jobId);
     expect(job).toMatchObject({

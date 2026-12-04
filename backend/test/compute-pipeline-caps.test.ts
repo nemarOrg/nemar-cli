@@ -285,7 +285,7 @@ describe("(e) a dry run says what a live run would do", () => {
     expect(res.body).toMatchObject({
       dry_run: true,
       room: { daily_left: 50, live_left: 3, limited_by: "live_cap" },
-      estimate_milli_total: 3 * 48000,
+      estimate_milli_total: 3 * 24000,
     });
     expect(res.body.would_dispatch.map((d: any) => d.dataset_id)).toEqual(ids(3));
     expect(await count(env, STAMPS)).toBe(0);

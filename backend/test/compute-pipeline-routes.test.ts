@@ -192,8 +192,8 @@ describe("a dry run", () => {
       ok: true,
       dry_run: true,
       recipe: "nemar-floor",
-      estimate_milli_per_job: 48000,
-      estimate_milli_total: 96000,
+      estimate_milli_per_job: 24000,
+      estimate_milli_total: 48000,
       config: { compute_enabled: false, runtime_image: false, pipelines_account: true },
     });
     expect(eligible.body.would_dispatch.map((d: any) => d.dataset_id)).toEqual([

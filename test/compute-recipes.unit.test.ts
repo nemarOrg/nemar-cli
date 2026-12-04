@@ -276,11 +276,12 @@ describe("the registry's tuple is the image's (portable compute card Q1z)", () =
     expect([ica.gpus, ica.memoryMb]).toEqual([1, 13312]);
   });
 
-  test("minutes and memoryMb are card SZ's measurement of 2026-11: one job over the canary's 240 recordings with a 1.5 margin (MUTATION: memoryMb one step off)", () => {
+  test("minutes and memoryMb: card SZ's measurement of 2026-11, the floor's memory cut to 8192 in 2026-12 (MUTATION: memoryMb one step off)", () => {
     const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
-    // The floor: need 124 minutes, under the 360 kept. nemar-ica: need 786 minutes, to 840; P = 8240 MiB, to 13312.
-    expect([floor.minutes, floor.memoryMb]).toEqual([360, 16384]);
+    // The floor: need 124 minutes, under the 360 kept; 8192 MB from a production job's 354 MB peak and the
+    // in-job width rule. nemar-ica: need 786 minutes, to 840; P = 8240 MiB, to 13312.
+    expect([floor.minutes, floor.memoryMb]).toEqual([360, 8192]);
     expect([ica.minutes, ica.memoryMb]).toEqual([840, 13312]);
   });
 });
