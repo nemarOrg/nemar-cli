@@ -44,3 +44,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:01-08:00 | A4 PR #2777 (808eeeb8); r1 review started |
 | 2026-12-03T17:02-08:00 | A2 r2 delta: ready; two suggestions sent |
 | 2026-12-03T17:04-08:00 | A2 r2 fixes in (0cccf10d); blocked on index token; reminded lead |
+| 2026-12-03T17:05-08:00 | A5 PR #2778 (84b23341); r1 panel started |
+| 2026-12-03T17:05-08:00 | A4 r1: changes requested (critical: comment scan misses 2/3 of comments); all 9 accepted |
+| 2026-12-03T17:07-08:00 | A5 r1 reviewer 2 in: 2 important, 2 sugg; waiting on reviewer 1 |
+| 2026-12-03T17:09-08:00 | A5 r1 panel in; 9 findings accepted, sent back |
+| 2026-12-03T17:09-08:00 | A4 r1 fixes pushed (c429cd6d); r2 delta started |
+| 2026-12-03T17:10-08:00 | A4 r2: stated bounds put the 30-min tick at about 2,001 D1 queries vs 1,000; noted on #2775 and #2776; one comment fix sent |
+| 2026-12-03T17:10-08:00 | A4 r2 finding rejected with reason (verified index.ts:1341/1539); corrected #2775/#2776 comments |
