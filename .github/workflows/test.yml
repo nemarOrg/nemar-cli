@@ -1237,10 +1237,11 @@ jobs:
               echo "$line" >> "$out/memory.txt"
             done ) &
           sampler=$!
-          # #1349: no pure test may touch the real ~/.config/nemar. A test file that imports
-          # test/setup.ts gets a temporary NEMAR_CONFIG_DIR (it is not preloaded, so a file that does
-          # not import it gets none), and code that falls back to homedir() (the completion cache, the
-          # update check) writes there and swallows the error. The runner has no such directory, so
+          # #1349: no pure test may touch the real ~/.config/nemar. Every test process gets a
+          # temporary NEMAR_CONFIG_DIR from test/helpers/config-dir-preload.ts (bunfig.toml preloads
+          # it) unless it set one, but a child spawned with an environment built without it, and code
+          # that falls back to homedir() (the completion cache, the update check), still land there,
+          # the latter swallowing any error. The runner has no such directory, so
           # scripts/ci/home-sentinel.sh plants one below, before the first half (setup refuses one that
           # already exists): config.json unreadable, so a read by code that does not swallow the error
           # fails on the spot, and the directory writable, so a swallowed write lands where verify

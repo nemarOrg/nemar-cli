@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # A sentinel at $HOME/.config/nemar for the unit-pure tier (#1349).
 #
-# No pure test has any business with the developer's real configuration directory: a test file
-# that imports test/setup.ts gets a temporary NEMAR_CONFIG_DIR (setup.ts is not preloaded, so a
-# file that does not import it gets none), and the rest must set their own. Code that falls back
-# to homedir() (the completion cache, the update check) still lands here. In CI the runner has no
+# No pure test has any business with the developer's real configuration directory: every test
+# process gets a temporary NEMAR_CONFIG_DIR from test/helpers/config-dir-preload.ts (preloaded by
+# bunfig.toml) unless it set one, and so does a child it spawns with that environment. A child
+# spawned with an environment built without it, and code that falls back to homedir() (the
+# completion cache, the update check), still land here. In CI the runner has no
 # such directory, so the shard job plants one before its tests and checks it after them:
 #
 #   home-sentinel.sh setup  [state-file]   refuse (exit 2) if $HOME/.config/nemar exists; otherwise
