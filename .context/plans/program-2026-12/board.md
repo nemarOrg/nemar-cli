@@ -89,6 +89,10 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04: #2724 instance fix (seam in src/lib/import-openneuro.ts) handed to the OpenNeuro epic; G1 keeps the class guard.
 - 2026-12-04: G8 owner answers: owner-signed deploy tags, signed deploy-dev tags for staging, ed25519-sk single signer.
 
+## Rule: deployed dataset workflows
+
+A change to a workflow in nemarDatasets/.github that nemar-cli keeps an authoring copy of (`.github/dataset-workflows/`) lands together with its nemar-cli sync PR to dev, in the same lead window; `test/dataset-workflow-parity.test.ts` otherwise fails unit-pure shard 3 on every open PR (happened twice: .github#173 then #2752; .github#174 then #2824).
+
 ## Unplaced issues (no milestone until their group's slot exists)
 
 #627, #998 (G10); #2796, #1068, #1483 (G8 wave 2; #2796 needs a design before any reconversion, shared owner question: keep prior good stores during a --clean rebuild); #1656, #1679 (G6). #520 moved to 0.10.73 (G3a).
