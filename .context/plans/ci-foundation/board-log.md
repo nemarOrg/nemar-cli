@@ -135,3 +135,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:11-08:00 | Verified B3 #2847 exact head, seven-file scope and three authorized summary edits. Manager selected 281 tests green and lint exited 0 with 156 baseline warnings. #2410 is on dev; lead review requested. |
 | 2026-12-04T01:13-08:00 | Dispatched B2b and B6 round-1 fix batches in the two freed slots. Both get lead delta review. B5c remains the third active worker. |
 | 2026-12-04T01:16-08:00 | Verified three B5c review fixes on same-PR head b60c4b8f; targeted manager tests 39/39 and shell/workflow checks passed. Lead delta requested. |
+| 2026-12-04T02:12-08:00 | Reconciled G1b after interruption. Lead merged #2845 as f498099b. #2846 and #2847 have verified review fixes and unchanged patches after merging the epic base. Requested delta reviews. #2848 TypeScript scope question sent to lead. |
+| 2026-12-04T02:12-08:00 | Removed the clean merged B5c worktree using the documented symlink conversion. Retained its local branch as a recovery reference. |
