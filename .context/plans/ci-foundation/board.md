@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T10:09-08:00 |
-| Next tick | 2026-12-04T10:14-08:00 |
+| Last tick | 2026-12-04T10:12-08:00 |
+| Next tick | 2026-12-04T10:17-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 | B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | active | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Refresh pushed gate e35c2372 with dev 7c92e095 and verify weekly-summary, ADR and OpenNeuro. QB2G-ACK asks lead to clear one type-only parse site. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | review | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Gate 28ed795f pushed, synced to dev 7c92e095. Local gates passed. Lead seam review requested; lead owns epic fast-forward and final PR. |
 
 ## Questions
 
@@ -211,7 +211,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | stopped |
 | 01a24226-2c53-7a90-be8f-95aa5815784a | implementer r1 fixes continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:42-08:00 | reported |
 | 01a24233-7f9d-7a32-bc59-1137d8b12cb0 | gate implementer r1 | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T09:56-08:00 | reported |
-| 01a2423c-6cab-7d73-b8d8-db4f08e620c8 | gate continuation after dev advanced | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T10:06-08:00 | running |
+| 01a2423c-6cab-7d73-b8d8-db4f08e620c8 | gate continuation after dev advanced | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T10:06-08:00 | reported |
 
 ## Previous Codex handoff, 2026-12-04
 
