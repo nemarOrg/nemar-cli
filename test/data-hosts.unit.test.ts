@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import {
   DEV_DATA_HOST,
   PRODUCTION_DATA_HOST,
@@ -75,18 +76,18 @@ describe("the default data host derives from the API host", () => {
   test("with no apiUrl given, the API URL the CLI is using decides, not the build", () => {
     // Tests run from source, a production build: the old build default would allow
     // private.nemar.org here whatever API the key was meant for (#2822).
-    const saved = process.env.TEST_API_URL;
+    const saved = process.env[API_URL_OVERRIDE_ENV];
     try {
-      process.env.TEST_API_URL = STAGING_WORKER;
+      process.env[API_URL_OVERRIDE_ENV] = STAGING_WORKER;
       expect(allowedDataHosts({ env: {} })).toEqual([DEV_DATA_HOST]);
       expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env: {} })).toBe(false);
-      process.env.TEST_API_URL = "http://127.0.0.1:9";
+      process.env[API_URL_OVERRIDE_ENV] = "http://127.0.0.1:9";
       expect(allowedDataHosts({ env: {} })).toEqual([]);
-      process.env.TEST_API_URL = PRODUCTION_API;
+      process.env[API_URL_OVERRIDE_ENV] = PRODUCTION_API;
       expect(allowedDataHosts({ env: {} })).toEqual([PRODUCTION_DATA_HOST]);
     } finally {
-      if (saved === undefined) Reflect.deleteProperty(process.env, "TEST_API_URL");
-      else process.env.TEST_API_URL = saved;
+      if (saved === undefined) Reflect.deleteProperty(process.env, API_URL_OVERRIDE_ENV);
+      else process.env[API_URL_OVERRIDE_ENV] = saved;
     }
   });
 });

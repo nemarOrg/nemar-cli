@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import {
   asksForDataHost,
   credentialAnswer,
@@ -153,13 +154,13 @@ describe("as git runs it", () => {
     rmSync(signedOutDir, { recursive: true, force: true });
   });
 
-  /** `apiUrl` is the API the CLI believes it uses (`TEST_API_URL`), which decides the default
+  /** `apiUrl` is the API the CLI believes it uses (the API URL override), which decides the default
    *  data host; the helper sends that API nothing. null: the stored account's stand-in. */
   function env(config: string, hosts = "", apiUrl: string | null = null): Record<string, string> {
     return {
       ...cliBaseEnv(),
       ...spy.env,
-      ...(apiUrl === null ? {} : { TEST_API_URL: apiUrl }),
+      ...(apiUrl === null ? {} : { [API_URL_OVERRIDE_ENV]: apiUrl }),
       NEMAR_CONFIG_DIR: config,
       NEMAR_DATA_HOSTS: hosts,
       GIT_CONFIG_GLOBAL: "/dev/null",
