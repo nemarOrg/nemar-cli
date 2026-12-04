@@ -42,12 +42,13 @@ jobs:
   # test/unit-pure-timings.json, and the nightly logs for the rest) put the whole suite at about
   # 92 minutes serial, and those tables predicted the 379 files to within 1 percent.
   #
-  # SIX SHARDS AND 32 MINUTES. bun cuts the path-sorted file list into contiguous slices of about
+  # SIX SHARDS AND 33 MINUTES. bun cuts the path-sorted file list into contiguous slices of about
   # equal duration (`--timings`). On the seeded table the slowest slice is about 19.4 minutes with
   # 5 shards and 15.8 with 6, so 6 keeps the expected shard at most 20 minutes with room for the
-  # suite to grow (it went from 935 to 1305 files in three weeks). Limit: 16 expected x 1.5 = 24,
-  # plus 8 for a normal setup with a warm git-annex cache, which covers the 390 s German locale
-  # wait (a normal setup is under a minute) = 32. A cold-cache mirror stall in the git-annex
+  # suite to grow (it went from 935 to 1305 files in three weeks). Limit: 16 expected x 1.5 = 24
+  # (1440 s), plus a normal setup with a warm git-annex cache that waits the full 390 s for the
+  # German locale (53 + 18 + 390 + 17 + 10 = 488 s; a normal setup is under a minute), is 1928 s,
+  # just over 32 minutes, so 33 (1980 s). A cold-cache mirror stall in the git-annex
   # install can take about 28 minutes on its own (.github/actions/install-git-annex); that shard
   # is then cut at its limit, and it surfaces as a cancelled shard and the issue.
   #
@@ -65,7 +66,7 @@ jobs:
   nightly-shard:
     name: Full suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 33
     permissions:
       contents: read
     strategy:
