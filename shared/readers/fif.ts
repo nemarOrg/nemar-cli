@@ -48,8 +48,11 @@
  * or has a negative size, a block that closes with none open, an integer tag of the wrong size
  * (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8), a jump backward
  * in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial` (`corrupt`). A
- * name, id, comment or description tag that is not a string is `partial`
- * (`unsupported-datatype`).
+ * name, id, comment or description tag that is not a string, or a string of one of these (or of
+ * the gzip header's name or comment) cut at the string bound, is `partial`
+ * (`person-field-unread`), whatever else stopped the walk: a field that can hold a person and was
+ * not read is never one the acknowledgment's credited partial reads cover (ADR 0153, lead ruling
+ * 2026-12-03).
  */
 
 import type {
@@ -227,7 +230,7 @@ export interface FifRead {
 
 /** Why the walk stopped short; `limit` and `corrupt` are reader incomplete reasons. */
 class FifProblem extends Error {
-  constructor(readonly reason: "limit" | "corrupt" | "unsupported-datatype") {
+  constructor(readonly reason: "limit" | "corrupt" | "person-field-unread") {
     super(reason);
     this.name = "FifProblem";
   }
@@ -545,7 +548,8 @@ export async function readFif(
   let header = emptyHeader(null);
   let inflated: InflatedBytes | null = null;
   const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
-    const reason = incomplete ?? (cut.size > 0 ? "limit" : undefined);
+    // A person field cut short outranks every other reason: it is the one no credit may cover.
+    const reason = cut.size > 0 ? "person-field-unread" : incomplete;
     const base = { header, cut, ...state };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
@@ -628,7 +632,7 @@ async function walkTags(
     /** A string tag's text, or undefined (and `cut` noted) when it is longer than is read. */
     const text = async (field: string | null): Promise<string | undefined> => {
       if (tag.type !== FIFFT.STRING) {
-        if (field !== null) throw new FifProblem("unsupported-datatype");
+        if (field !== null) throw new FifProblem("person-field-unread");
         return undefined;
       }
       if (tag.size > bounds.maxStringBytes) {
@@ -1060,7 +1064,7 @@ export const FIF_READER: FormatReader = {
   async scan(src, path, limits): Promise<ReaderResult> {
     const read = await readFif(src, limits);
     const findings = scanFifHeader(read.header, path, read.cut);
-    const incomplete = read.incomplete ?? (read.cut.size > 0 ? "limit" : undefined);
+    const incomplete = read.cut.size > 0 ? "person-field-unread" : read.incomplete;
     return incomplete === undefined
       ? { findings, coverage: "complete" }
       : { findings, coverage: "partial", incomplete };

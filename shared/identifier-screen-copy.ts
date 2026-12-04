@@ -685,6 +685,12 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
     "On this machine, fetch the file's content (nemar dataset get) and run the screen again; for a deposit, upload the file's content again.",
     "content-absent",
   ),
+  "person-field-unread": reason(
+    "A field of a recording that can hold a person (a name, an id, a comment or a description) was not read, or was read only in part, so whether it names someone is unknown.",
+    "the recording's header fields that can name a person",
+    "Check the field by hand; an acknowledgment of a public upstream never covers it.",
+    "person-field-unread",
+  ),
 };
 
 const failure = (statement: string, read: string, remedy: string, name: string): Copy => ({

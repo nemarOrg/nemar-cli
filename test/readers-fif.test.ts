@@ -391,7 +391,7 @@ describe("bounds", () => {
     expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
   });
 
-  test("the tag, depth and string bounds each end the walk as limit", async () => {
+  test("the tag and depth bounds end the walk as limit; a cut person field is person-field-unread", async () => {
     const bytes = load(EDITED);
     const at = (bounds: Partial<typeof FIF_BOUNDS>) =>
       readFif(bufferSource(bytes), FIF_READER.limits, { ...FIF_BOUNDS, ...bounds });
@@ -399,7 +399,8 @@ describe("bounds", () => {
     expect((await at({ maxTags: 50 })).incomplete).toBe("limit");
     expect((await at({ maxDepth: 2 })).incomplete).toBe("limit");
     const cut = await at({ maxStringBytes: 8 });
-    expect(cut.incomplete).toBe("limit");
+    // A name cut short is a person field unread, which no acknowledgment credits (ADR 0153).
+    expect(cut.incomplete).toBe("person-field-unread");
     expect([...cut.cut]).toContain("fif.subject.first_name");
     // An unscanned field longer than the bound (the experimenter) cuts nothing.
     expect([...cut.cut].some((f) => f.includes("experimenter"))).toBe(false);
@@ -475,11 +476,19 @@ describe("the walk's error paths, on built files", () => {
     expect(await scanBuilt(bytes)).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
   });
 
-  test("a name tag that is not a string is unsupported-datatype", async () => {
+  test("a name tag that is not a string is a person field unread", async () => {
     const bytes = fifFile(...meas(...subjectBlock(tag(401, T.INT, int32(5)))));
     expect(await scanBuilt(bytes)).toMatchObject({
       coverage: "partial",
-      incomplete: "unsupported-datatype",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("a name tag over 64 KiB is a person field unread, never limit", async () => {
+    const bytes = fifFile(...meas(...subjectBlock(name(403, "M".repeat(70_000)))));
+    expect(await scanBuilt(bytes)).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
     });
   });
 
@@ -558,15 +567,15 @@ describe("the walk's error paths, on built files", () => {
     ]);
   });
 
-  test("a gzip file name over 64 KiB is cut: partial (limit), the walk still read", async () => {
+  test("a gzip file name over 64 KiB is cut: partial (person-field-unread), the walk still read", async () => {
     const fif = fifFile(...meas(...subjectBlock(name(403, "Marlow"))));
     const gz = gzipWith(`/home/qmarlow/${"a".repeat(70_000)}`, fif);
     const read = await readFif(bufferSource(gz), FIF_READER.limits);
-    expect(read.incomplete).toBe("limit");
+    expect(read.incomplete).toBe("person-field-unread");
     expect([...read.cut]).toEqual(["gzip.fname"]);
     expect(read.header.gzip?.name?.length).toBe(64 * 1024);
     const result = await scanBuilt(gz);
-    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(kinds(result.findings)).toContain("fif-subject-name/identifier/fif.subject.last_name");
   });
 });
