@@ -3,7 +3,7 @@
 **Status:** proposed
 **Date:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
-**Supersedes:** nothing
+**Supersedes:** nothing; changes the dispatch-lost mechanism ADR 0053 describes
 
 Epic #2713, issue #2716.
 The owner's decision of 2026-12-03: no pace cap; back off only on upstream or GitHub rate signals.
@@ -17,39 +17,64 @@ By cause: 15 `not_found_dataset`, 12 `reached_complete`, 23 `unambiguous_orphan`
 
 ## Decision
 
-1. **No pace.**
+1. **No pace, one dataset per run.**
    Each 30-minute tick dispatches every eligible dataset, one id per `repository_dispatch`.
-   The workflow's group is `onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}`: two runs of one dataset wait for each other, different datasets run at once.
-   A manual batch of several ids is its own group; the server never sends a dataset it has in flight, so a manual batch is started only for ids the importer is not running.
-   `AUTO_IMPORT_MIN_INTERVAL_MIN` stays as an emergency brake: unset or `0` means none, and production sets none.
-2. **The lease.**
-   A dispatch writes its slot reservation (`audit_log`, `auto_import_dispatch`, keyed by source id) before it sends, with `dispatched_until`, 3 hours on, and clears the job's `workflow_run_url` when it stamps the attempt.
-   Until then, the dataset is no candidate of the tick, the fast first retry or the daily engine.
-   The lease ends at the run's first import-state callback (each carries its run URL) or when GitHub refuses the dispatch with an HTTP status (`auto_import_dispatch_refused`); a dispatch with no answer keeps it.
-   No migration: the lease is audit rows and an existing column.
-3. **Back-off, not a cap.**
-   A GitHub 403 or 429, an OpenNeuro 429 or 5xx, or more than 40 queued runs in `nemarDatasets/.github` (one `GET .../actions/runs?status=queued&per_page=1` per tick) records a back-off (`auto_import_backoff`: 15 minutes, doubling to 2 hours), and the tick dispatches nothing until it ends.
-   A tick that runs to its end clears it (`auto_import_backoff_cleared`).
-   A queue read that fails without a rate signal skips the tick.
-   A tick dispatches at most 40 minus the queued count: runs queued past what starts within the stuck sweep's six hours would be marked failed and quarantined.
-   The tick stops at the first failed dispatch.
-4. **Fast first retry.**
-   The first retry of a failed import (a mirror lag, a transient copy failure; `recovery_attempts = 0`, not `incomplete`) is dispatched by the tick 30 to 60 minutes after the failure, without reading the bucket first; later retries keep the daily engine, which reads it.
-   `MAX_RECOVERY_DISPATCHES_PER_TICK` is 25, a rate safeguard equal to the candidate batch.
-5. **Quarantines recover by cause, once each** (`recoverQuarantinedImports`, run by the tick after discovery, 25 a tick, each decision audited as `import_quarantine_recovered`):
+   The workflow's group is `onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}`.
+   Every dispatcher sends one id per run: the server, and the CLI (`admin import openneuro`, `rework recover --apply`), which fans a list out into one `gh workflow run` per id.
+   So two runs of one dataset share a group and wait for each other, and different datasets run at once.
+   `AUTO_IMPORT_MIN_INTERVAL_MIN` stays as an emergency brake: unset or `0` means none, and neither production nor staging sets it.
+2. **Release order, enforced.**
+   Once per tick the Worker reads the org copy of the workflow (an authenticated raw read of nemarDatasets/.github `main`).
+   Until that copy carries the per-dataset group, a tick sends at most one dispatch, and so does the daily sweep; a failed read counts as not carrying it.
+3. **The lease.**
+   A dispatch writes a reservation keyed by source id before it sends: `auto_import_dispatch` for a new import, `import_retry_dispatch` for a retry, each with `dispatched_until`, 3 hours on.
+   The job's `workflow_run_url` is cleared at the same time.
+   Until then the dataset is no candidate of the tick, the fast first retry or the daily engine.
+   The lease ends at the run's first import-state callback, since each one carries its run URL.
+   It also ends when GitHub refuses the dispatch with a 4xx (`auto_import_dispatch_refused`).
+   A dispatch with a 5xx or no answer keeps it, since GitHub may have queued the run.
+   No migration.
+4. **Back-off, not a cap.**
+   A back-off is recorded (`auto_import_backoff`: 15 minutes, doubling to 2 hours) on any of these:
+   - a GitHub 429;
+   - a GitHub 403 with rate evidence (`retry-after`, `x-ratelimit-remaining: 0`, or "secondary rate limit");
+   - an OpenNeuro 429 or 5xx;
+   - more than 40 queued runs in `nemarDatasets/.github` (one `GET .../actions/runs?status=queued&per_page=1` per tick).
+
+   While it runs, nothing is dispatched.
+   A 403 without rate evidence, or a queue read that fails without a rate signal, is logged as an error and stops the tick, with no back-off.
+   The budget is 40 minus (queued runs plus import jobs `preparing`, `copying` or `finalizing`).
+   Runs queued past what can start within the stuck sweep's six hours would be marked failed and quarantined.
+   A tick stops at its first failed dispatch.
+   A tick that had headroom and ran to its end clears an expired back-off (`auto_import_backoff_cleared`); a tick with no headroom clears nothing.
+   The daily retry sweep reads the same back-off and budget and stops at its first failed dispatch.
+5. **The retry lanes.**
+   The first retry of a failure (`recovery_attempts = 0`, not `incomplete`, not a copy OpenNeuro refused) is dispatched by the tick 30 to 60 minutes after the failure, without reading the bucket first.
+   Later retries keep the daily engine, which reads it; `MAX_RECOVERY_DISPATCHES_PER_TICK` is 25.
+   Before every retry dispatch a lane claims the job with one conditional UPDATE: on the `recovery_attempts` it read, and only if the dataset is unleased.
+   It dispatches only when exactly one row changed.
+   The claim also moves a quarantined job to `failed`, so the retried run's own failure is recorded (the callback never writes over a quarantine) and recovery, the parks and the failure issue see it (#2161).
+   A retry that fails upstream again sends no second mail.
+   A job whose attempt started after its failure is in neither lane for six hours: another dispatch went for it.
+6. **Quarantines recover by cause, once each.**
+   The tick runs `recoverQuarantinedImports` after discovery, at most 25 jobs a tick, and records each decision as `import_quarantine_recovered`:
    - `reached_complete` becomes `incomplete` with `integrity_checked_at` cleared, so the daily engine reads the bucket and recovers or re-sends it; never straight to `complete`;
-   - `not_found_dataset` is re-checked against the tick's discovery: listed, it becomes `failed`; not listed, " (not found upstream on YYYY-MM-DD)" is appended to `last_error` (ADR 0051);
-   - a copy whose every failed object is refused (HeadObject 403, then `curl exit 22` on the versioned URL) gets the upstream marker appended, joining that lane;
+   - `not_found_dataset` is decided only from an exact discovery scan: listed, it becomes `failed`; not listed, " (not listed by OpenNeuro's in-scope discovery on YYYY-MM-DD)" is appended to `last_error` (ADR 0051), since the in-scope scan cannot tell a deletion from a change of modality;
+   - a copy whose every failed object is refused (HeadObject 403, then `curl exit 22` on the versioned URL) gets the upstream marker appended and waits the engine's base back-off of 6 hours;
    - a prepare or copy failure with no failure line, or recovery's generic `unambiguous_orphan` before finalize, becomes `failed`;
    - upstream and mirror-lag quarantines stay in their lane; anything else is listed for a person.
-6. `recoverRow` sets `stage` to `finalize` and appends "recovered" to `last_error` once.
+
+   The read selects only texts a cause acts on, so the jobs it leaves alone never fill its bound.
+7. `recoverRow` sets `stage` to `finalize` and appends "recovered" to `last_error` once.
 
 ## Consequences
 
-The importer runs at the rate GitHub and OpenNeuro allow, and a backlog drains 40 runs a tick.
+The importer runs at the rate GitHub and OpenNeuro allow; a backlog drains as fast as runs start.
 Every quarantine is retried, reclassified as reached, or listed with a cause; a recovered job that fails the same way is not recovered again.
-The org copy of `onboard-openneuro.yml` must be updated by the owner before this ships: until then the live parity test fails, and the old single group cancels all but one pending run.
-A dispatch refused for a reason that is not a rate signal stops its tick, and the next tick tries again.
+Until the owner merges the org copy of the workflow, the importer sends one dataset a tick, as before; the live parity test fails until then.
+ADR 0053's dispatch-lost alarm now has these causes: GitHub refuses the dispatch (403 or 422), the workflow was renamed or removed, or the job write after an accepted dispatch keeps failing.
+Its old first cause, one never-attempted dataset re-picked every tick, is gone: the lease holds such a dataset for 3 hours.
+The prepare side of #2161 (a marker written before the remote is recorded) is the CLI's and stays open.
 
 ## Alternatives considered
 
