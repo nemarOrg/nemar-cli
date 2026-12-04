@@ -29,6 +29,7 @@ import webhooks from "../src/routes/webhooks";
 import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import { sweepIdentifierScreens } from "../src/services/identifier-screen";
 import {
+  CI_RECHECK_LIMIT,
   IMPORTER_HOLD_PREFIX,
   RELEASE_AUDIT_ACTION,
   RELEASE_SWEEP_LIMIT,
@@ -672,6 +673,39 @@ describe("BIDS validation", () => {
       .get(id) as { status: string; block_reason: string };
     expect(r).toEqual({ status: "blocked", block_reason: "bids_validation_failed" });
     expect(dispatches).toEqual([]);
+  });
+});
+
+describe("the CI re-check rotates", () => {
+  test("21 requests still pending: the 21st is re-checked on the next run", async () => {
+    // Oldest `updated_at` first: the 21st is the newest, outside the first run's window.
+    const ids: string[] = [];
+    for (let n = 1; n <= CI_RECHECK_LIMIT + 1; n++) {
+      const ds = `on0006${String(n).padStart(2, "0")}`;
+      seed({
+        dataset: ds,
+        status: "blocked",
+        blockReason: "bids_validation_pending",
+        screen: null,
+      });
+      db.run(
+        "UPDATE publication_requests SET updated_at = datetime('now', ?) WHERE dataset_id = ?",
+        [`-${100 - n} minutes`, ds],
+      );
+      runs[ds] = "running";
+      ids.push(ds);
+    }
+    const last = ids.at(-1) as string;
+    expect((await recheckCiPendingMirrors(env())).checked).toBe(CI_RECHECK_LIMIT);
+    // Its validation went green meanwhile; the first 20 are still running.
+    runs[last] = "success";
+    const second = await recheckCiPendingMirrors(env());
+    expect(second.unblocked).toBe(1);
+    const r = db
+      .query("SELECT status, auto_release_tried_at FROM publication_requests WHERE dataset_id = ?")
+      .get(last) as { status: string; auto_release_tried_at: string | null };
+    // Released to the screen, and first in the release half's window.
+    expect(r).toEqual({ status: "requested", auto_release_tried_at: null });
   });
 });
 
