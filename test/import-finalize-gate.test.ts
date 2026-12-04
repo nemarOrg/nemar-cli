@@ -226,11 +226,17 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
  * `finalizeImport` itself, so the gate is proven wired in, not only correct on its own. It runs in
  * a child process because finalize ends a failure with `process.exit(1)`.
  *
- * Nothing reaches GitHub, AWS or an API: the child's git config rewrites
- * `https://github.com/nemarDatasets/` to a local bare origin (GIT_CONFIG_GLOBAL, no system
- * config), its GitHub token is a dummy, its AWS endpoint is the S3 stand-in, and its API URL is a
- * closed port. `nemar-s3` is an S3 remote record in the origin's git-annex branch, which
- * `enableremote` sets up without a request.
+ * Nothing leaves loopback: the child's git config rewrites `https://github.com/nemarDatasets/` to a
+ * local bare origin (GIT_CONFIG_GLOBAL, no system config), its GitHub token is a dummy, its API URL
+ * is a closed port, and every S3 request goes to the stand-in. The `aws` listing finds it through
+ * `AWS_ENDPOINT_URL_S3`, which git-annex ignores; so the `nemar-s3` record in the origin's
+ * git-annex branch names the stand-in itself (`host=127.0.0.1`, its port, `protocol=http`,
+ * `requeststyle=path`), and finalize's `enableremote` keeps it there through the test-only
+ * `s3TestEndpoint`; `NEMAR_TEST_S3_ENDPOINT` sends NEMAR's own read of the bucket's annex-uuid
+ * marker, made to vouch for the enabled remote, to the stand-in too. Without them, both a
+ * git-annex that checks the bucket at `enableremote` and that read went to AWS (#2724).
+ * git-annex 10.20261113 makes no request at `enableremote`; the marker read is the request the
+ * stand-in sees, and the test asserts it.
  */
 describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
   const FINAL_ID = "on099998";
@@ -257,7 +263,8 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
     const gitconfig = join(root.root, "gitconfig");
     writeFileSync(
       gitconfig,
-      `[url "file://${origins}/"]\n\tinsteadOf = https://github.com/nemarDatasets/\n[init]\n\tdefaultBranch = main\n`,
+      // git-annex refuses a loopback address for a special remote unless it is allowed.
+      `[url "file://${origins}/"]\n\tinsteadOf = https://github.com/nemarDatasets/\n[init]\n\tdefaultBranch = main\n[annex "security"]\n\tallowed-ip-addresses = 127.0.0.1\n`,
     );
 
     // The dataset as prepare and copy left it: two annexed keys, nemar-s3 recorded in the branch.
@@ -278,7 +285,7 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
       await ok(
         ["git", "hash-object", "-w", "--stdin"],
         work,
-        `${remoteUuid} bucket=nemar datacenter=us-east-2 encryption=none fileprefix=${S3_PREFIX} name=nemar-s3 type=S3 timestamp=1790000000s\n`,
+        `${remoteUuid} bucket=nemar datacenter=us-east-2 encryption=none fileprefix=${S3_PREFIX} host=127.0.0.1 name=nemar-s3 port=${new URL(stand.url).port} protocol=http requeststyle=path signature=v4 type=S3 timestamp=1790000000s\n`,
       )
     ).trim();
     const index = join(root.root, "annex-index");
@@ -310,8 +317,10 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
     // fixture's artifact; doing it here keeps it out of the before/after comparison below.
     await ok(["git", "annex", "init", "-q", "origin"], origin);
 
-    // The copy landed one key; the other never reached the bucket.
+    // The copy landed one key; the other never reached the bucket. The annex-uuid marker is the one
+    // prepare's initremote wrote, which finalize reads to vouch for the enabled remote.
     stand.putObject("nemar", `${S3_PREFIX}${backed}`, new Uint8Array(150));
+    stand.putObject("nemar", `${S3_PREFIX}annex-uuid`, new TextEncoder().encode(`${remoteUuid}\n`));
 
     childEnv = {
       HOME: home,
@@ -322,6 +331,7 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
       AWS_EC2_METADATA_DISABLED: "true",
       AWS_MAX_ATTEMPTS: "1",
       AWS_ENDPOINT_URL_S3: stand.url,
+      NEMAR_TEST_S3_ENDPOINT: stand.url,
       AWS_PROFILE: "finalize-wiring",
       GH_TOKEN: "dummy-token-for-a-local-origin",
       GIT_CONFIG_GLOBAL: gitconfig,
@@ -350,7 +360,7 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
       script,
       [
         `import { finalizeImport } from ${JSON.stringify(join(import.meta.dir, "../src/lib/import-openneuro.ts"))};`,
-        'await finalizeImport("ds099998", { workDir: process.env.FINALIZE_WORKDIR }, JSON.parse(process.env.FINALIZE_MANIFEST));',
+        'await finalizeImport("ds099998", { workDir: process.env.FINALIZE_WORKDIR, s3TestEndpoint: process.env.NEMAR_TEST_S3_ENDPOINT }, JSON.parse(process.env.FINALIZE_MANIFEST));',
         'console.log("FINALIZE-RETURNED");',
         "",
       ].join("\n"),
@@ -381,5 +391,8 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
     expect(all).not.toContain("FINALIZE-RETURNED");
     // The origin's git-annex branch was not pushed: no key was advertised.
     expect(await ok(["git", "rev-parse", "refs/heads/git-annex"], origin)).toBe(before);
+    // The enabled remote was vouched for against the stand-in, with the dummy key.
+    const marker = stand.calls("GetObject").filter((e) => e.key === `${S3_PREFIX}annex-uuid`);
+    expect(marker.map((e) => [e.status, e.keyId])).toEqual([[200, "ASIATESTDUMMY000001"]]);
   }, 180_000);
 });
