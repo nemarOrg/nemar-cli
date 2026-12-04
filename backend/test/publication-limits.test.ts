@@ -7,7 +7,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import {
   ACKNOWLEDGMENT_MAX_LENGTH,
@@ -22,12 +22,34 @@ import { acknowledgeIdentifierScreenSchema } from "../src/services/publication-o
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { seedScreenedRequest, seedUser } from "./helpers/publication-review";
+import { withFakeResend } from "./helpers/resend";
 
 const ADMIN_KEY = "limits-admin-0123456789abcdef0123456789abcdef";
 const DATASET = "nm000497";
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+
+/**
+ * Every send of this file goes to a local Resend (helpers/resend.ts), the ones a test does not
+ * assert on included; a test that reads mail opens its own `withFakeResend` inside this one, which
+ * takes its sends while it runs. Nothing leaves loopback: without this, those sends went to the
+ * real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
 
 beforeEach(async () => {
   db = freshDb();
