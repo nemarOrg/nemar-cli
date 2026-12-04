@@ -61,7 +61,9 @@
  * D1_QUERIES_PER_INVOCATION (1,000), with 13 of the 17 jobs unstated. The 800 is a subrequest figure and so
  * an upper bound on that job's D1 share, not its D1 count, and statements sent in one batch count as one
  * query. So the sum says only that the stated bounds do not, on their own, show the tick inside the D1
- * allowance (#2776).
+ * allowance (#2776). The observer's settle pass (about 900 D1 queries stated in compute-observer.ts, #2775)
+ * is not in this table: it runs on the daily tick, through the tenant sweep's "week" mode, and in the
+ * observer's POST route, never on the 30-minute tick.
  */
 
 /** Subrequests one invocation may make on Workers Paid (the default; this Worker sets no `[limits]`). */
