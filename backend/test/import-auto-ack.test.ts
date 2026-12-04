@@ -683,6 +683,34 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain("acknowledged: mef3-start-date");
   });
 
+  test("a mirror short only on time is never acknowledged: no-rule, screen_incomplete", async () => {
+    // A time shortfall stops a file or the dataset on the clock, outside any reader, so it can
+    // hide a person field of any reader (ADR 0153, lead ruling 2026-12-03). Its twin with a
+    // credited size limit on the same reader is acknowledged.
+    const short = (reason: string) =>
+      report(MIRROR, "unchecked", {
+        kinds: { "snirf-measurement-date": 1 },
+        formats: {},
+        partial: {
+          reasons: [reason],
+          byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
+        },
+      });
+    const id = seed({ screen: short("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete",
+    });
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const credited = seed({ screen: short("limit") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
+  });
+
   test("a direct identifier is never acknowledged: direct-identifier", async () => {
     const id = seed({
       screen: report(MIRROR, "direct-identifiers", { kinds: { "edf-patient-name": 1 } }),

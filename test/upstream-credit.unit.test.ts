@@ -341,7 +341,6 @@ describe("partial reads: date readers only (review round 1)", () => {
       "external-link",
       "limit",
       "recordings-unread",
-      "time",
       "unsupported-datatype",
       "unsupported-filter",
       "unsupported-version",
@@ -370,6 +369,8 @@ describe("partial reads: date readers only (review round 1)", () => {
       "edf-headers-unread",
       "edf-headers-sampled",
       "edf-headers-oversize",
+      // A time shortfall can hide a person field of any reader (ADR 0153, lead ruling 2026-12-03).
+      "time",
     ]) {
       expect(others).toContain(must);
     }

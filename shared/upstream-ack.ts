@@ -91,16 +91,17 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
 
 /**
  * The incomplete reasons a batch acknowledgment covers when the dataset credits its upstream: a
- * recording one of {@link ACK_DATE_READERS} read only in part (a size or time limit, a version,
- * filter or data type it does not parse, a companion, link or content missing) or could not read.
- * Never an encrypted or corrupt recording, never the EDF/BDF header reasons (an unread patient or
- * recording field stays with a person), and never a sidecar, table, text or code file, the
- * history, a submodule, the manifest or the deadline.
+ * recording one of {@link ACK_DATE_READERS} read only in part (a size limit, a version, filter or
+ * data type it does not parse, a companion, link or content missing) or could not read. Never an
+ * encrypted or corrupt recording, never the EDF/BDF header reasons (an unread patient or recording
+ * field stays with a person), never a time shortfall (`time`: the registry stops a file or a
+ * dataset on the clock, outside any reader, so it can hide a person field of any reader; ADR 0153,
+ * lead ruling 2026-12-03), and never a sidecar, table, text or code file, the history, a
+ * submodule, the manifest or the deadline.
  */
 export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
   "recordings-unread",
   "limit",
-  "time",
   "companion-missing",
   "unsupported-version",
   "unsupported-filter",
