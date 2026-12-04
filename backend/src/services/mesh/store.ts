@@ -294,13 +294,14 @@ export interface MeshSource {
 /**
  * Open a `loading` release for `source`. When another release is already loading, answers its
  * generation as `alreadyLoading` instead: the partial unique index on `loading` decides, so two
- * callers racing cannot both open one.
+ * callers racing cannot both open one. `raced` means that loading release was activated or
+ * abandoned between the refused insert and the read that names it; the caller may simply retry.
  */
 export async function beginMeshGeneration(
   db: D1Database,
   source: MeshSource,
   now: Date,
-): Promise<{ generation: number } | { alreadyLoading: number }> {
+): Promise<{ generation: number } | { alreadyLoading: number } | { raced: true }> {
   const at = now.toISOString();
   const inserted = await db
     .prepare(
@@ -314,9 +315,9 @@ export async function beginMeshGeneration(
   const loading = await db
     .prepare("SELECT generation FROM mesh_releases WHERE state = 'loading'")
     .first<{ generation: number }>();
-  if (!loading) {
-    throw new Error("mesh_releases refused a loading release, but none is loading");
-  }
+  // No test forces this branch: it needs another writer to end the loading release exactly
+  // between the two statements above, and D1 offers no hook to pause between them.
+  if (!loading) return { raced: true };
   return { alreadyLoading: loading.generation };
 }
 
