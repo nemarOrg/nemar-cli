@@ -72,6 +72,7 @@
     "test/helpers/logs.test.ts",
     "test/helpers/logs.ts",
     "test/helpers/miniflare-d1.ts",
+    "test/helpers/miniflare-lifecycle.ts",
     "test/helpers/neurobagel-upstream.ts",
     "test/helpers/oidc-end-scan.ts",
     "test/helpers/oidc-secret.ts",

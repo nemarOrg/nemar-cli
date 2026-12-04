@@ -9,10 +9,14 @@
  * the rest of the file, which is how one slow test in `compute-ledger-race.test.ts` failed the 18 tests
  * after it in the 0.10.69 deploy gate.
  *
- * So before each test the instance is probed with a bounded request; when the probe fails, the dead
- * instance is disposed, a new one is started, and the caller's own setup (migrations, seed) runs on it
- * again, with one line logged that names the file and the reason. The test that timed out still fails;
- * only the tests after it are spared. Nothing is skipped or retried, and no test body runs twice.
+ * Before each test the instance gets a binding probe followed by an unbounded synchronous proxy read.
+ * The CI job timeout caps a hang in that read, and the guard child has a 45-second timeout.
+ * A warm R2 list can succeed with stale reply IDs. The guard reproduced this state by deliberately
+ * withholding one reply. The natural trigger remains unverified (#2434).
+ * When either probe fails, the dead instance is disposed, a new one is started, and the caller's
+ * own setup (migrations, seed) runs on it again, with one line logged that names the file and the
+ * reason. The test that timed out still fails; only the tests after it are spared. Nothing is skipped
+ * or retried, and no test body runs twice.
  *
  * Anything a file captured from the old instance (a bucket, a D1 binding) is dead after a replacement:
  * read it from `current` in the test or in a `beforeEach` registered after this helper's.
@@ -48,8 +52,8 @@ export const MINIFLARE_DISPOSE_BUDGET_MS = 5_000;
 export const MINIFLARE_HOOK_MARGIN_MS = 1_000;
 
 /**
- * The budget of a `beforeEach` that may replace an instance: a probe, a dispose and a start, each
- * bounded inside the helper, plus the hook margin.
+ * The budget of a `beforeEach` that may replace an instance: the timed portions of the probe,
+ * disposal and start, plus the hook margin. The synchronous read can block the hook timer.
  */
 export const MINIFLARE_RECOVERY_BUDGET_MS =
   MINIFLARE_PROBE_BUDGET_MS +
@@ -102,13 +106,23 @@ async function within<T>(work: Promise<T>, ms: number, what: string): Promise<T>
   }
 }
 
-/** The reason an instance does not answer its probe within the budget, or null when it answers. */
+/** The reason either probe failed, or null when both succeed. */
 async function probeFailure<S extends MiniflareInstance>(
   spec: MiniflareSpec<S>,
   instance: S,
 ): Promise<string | null> {
   try {
-    await within(spec.probe(instance), MINIFLARE_PROBE_BUDGET_MS, "the probe");
+    const worker = await within(
+      spec.probe(instance).then(() => instance.mf.getWorker()),
+      MINIFLARE_PROBE_BUDGET_MS,
+      "the probe",
+    );
+    // Miniflare's proxy treats an undefined descriptor as a cache miss, so this read forces a
+    // synchronous round trip every time. A normal property read on a worker can instead invoke RPC.
+    // This runs after the binding probe answers. Miniflare uses Atomics.wait() without a timeout,
+    // blocking the thread and its timers. The CI job timeout caps a hang, and the regression
+    // guard runs in a child with a 45-second timeout.
+    Object.getOwnPropertyDescriptor(worker, "__nemarMiniflareHealthProbe");
     return null;
   } catch (err) {
     return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -173,7 +187,8 @@ export class MiniflareKeeper<S extends MiniflareInstance> {
 
   /**
    * Probe the instance; when it does not answer, dispose it, start a new one and run the setup again.
-   * Each step has its own bound (probe, dispose, start), so the whole fits `MINIFLARE_RECOVERY_BUDGET_MS`.
+   * The timed waits are budgeted by `MINIFLARE_RECOVERY_BUDGET_MS`. The synchronous proxy read
+   * can block the hook beyond that budget.
    */
   async ensureAlive(): Promise<boolean> {
     const dead = this.#current;
