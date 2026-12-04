@@ -28,7 +28,7 @@ Step numbers 0 to 17 are fixed, because code comments cite them; a step added la
 - Step 15c: rebuild the archive, before the flip.
 - Step 16: screen from inside (with the census of prefixes nothing else lists), make public (box), verify from outside.
 - Step 17: afterwards.
-- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0159, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
+- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0153, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
 
 ## Setup
 
@@ -1417,9 +1417,9 @@ Read-only plans made on 2026-10-04: nm000186 has 3 tags and 176 keys (541 MB to 
 Those plan files predate `patchesSha256` and are refused by every later stage, so plan again.
 The Zarr copy of nm000348 holds none of the removed members, and its zarr stage run is a clean proof with nothing to remove.
 
-## FIF recordings (ADR 0159)
+## FIF recordings (ADR 0153)
 
-Since ADR 0159 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
+Since ADR 0153 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
 What differs:
 
 - **Plan (step 1).**
@@ -1504,7 +1504,7 @@ bun run $T/plan/build-git-plan.ts --repo $W/clone --dataset $D --out $W/git-plan
 What step 1 should show, from the read-only check of 2026-12-03 (`v1.0.0` only, counts only): on007523, a scrub for every file with a surname (503) or a birthday (233), their union; on004078, all 1,440; on007353, the 240 files MNE-Python did not anonymize, and none of its 995 anonymized ones (their shifted birthdays carry the marks).
 A count far from these is a stop: read why before planning again, and never go on with a plan whose `needScrub` is 0 on these datasets.
 Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
-An `on` mirror's re-pull reads upstream's unscrubbed files again: until a release whose importer scrubs FIF (ADR 0159) runs the re-pull, hold the re-pull of these three (step 8c), because an older importer would copy the originals back.
+An `on` mirror's re-pull reads upstream's unscrubbed files again: until a release whose importer scrubs FIF (ADR 0153) runs the re-pull, hold the re-pull of these three (step 8c), because an older importer would copy the originals back.
 
 ## Residuals: what this procedure does not remove
 

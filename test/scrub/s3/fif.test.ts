@@ -1,5 +1,5 @@
 /**
- * The S3 stages on FIF recordings (ADR 0159), run as the real CLIs against the S3 stand-in: the
+ * The S3 stages on FIF recordings (ADR 0153), run as the real CLIs against the S3 stand-in: the
  * TypeScript plan finds FIF files (never a silent `needScrub=0`) and writes their range patches,
  * the REAL Python hash stage computes the new keys, the TypeScript assemble builds the objects
  * (a single put, and a multipart whose first part is the patched 8 MiB and whose rest is copied

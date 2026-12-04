@@ -1,8 +1,9 @@
-# ADR 0159: A FIF recording's identifying subject values are replaced in place, size for size, by the import and by every correction
+# ADR 0153: A FIF recording's identifying subject values are replaced in place, size for size, by the import and by every correction
 
 **Status:** accepted
 **Date:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
+**Number:** the program assigned this decision ADR 0159; it carries 0153, the next free number on the epic branch when it was pushed, and is renumbered 0159 when the epic merges into `dev`.
 
 Epic #2713 (the OpenNeuro 24-hour plan), card F1.
 Extends ADR 0085 (a privacy correction scrubs every version in place) and ADR 0089 (an import scrubs before it copies) from EDF and BDF to FIF, and builds on the FIF reader of card R1 (`shared/readers/fif.ts`, PR #2725).

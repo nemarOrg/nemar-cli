@@ -90,7 +90,7 @@ describe("plan", () => {
       seedObject(standin, b);
       seedObject(standin, d);
       seedManifest(standin, "v1.0.0", [a, d], {
-        // A file the scrub does not read (a FIF file is read since ADR 0159; a photo never).
+        // A file the scrub does not read (a FIF file is read since ADR 0153; a photo never).
         "sub-01/eeg/sub-01_photo.jpg": { key: `SHA256E-s10--${"a".repeat(64)}.jpg`, size: 10 },
       });
       seedManifest(standin, "v1.0.1", [a, b]);

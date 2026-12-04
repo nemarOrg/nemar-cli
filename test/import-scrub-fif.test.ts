@@ -1,5 +1,5 @@
 /**
- * The importer's identifier scrub on FIF recordings (ADR 0159, extending ADR 0089), driven through
+ * The importer's identifier scrub on FIF recordings (ADR 0153, extending ADR 0089), driven through
  * `prepareImportedTreeForCopy`, the call `prepareImport` makes for its step 5b.
  *
  * As in `test/import-scrub.test.ts`, nothing stands in for business logic: the trees are real

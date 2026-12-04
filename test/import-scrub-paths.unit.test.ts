@@ -11,7 +11,7 @@ import { JSON_PATH, RECORDING_PATH, SCANS_TABLE_PATH } from "../src/lib/import-s
 const matching = (re: RegExp, paths: string[]) => paths.filter((p) => re.test(p));
 
 describe("the scrub's path rules", () => {
-  test("a recording is EDF, BDF or FIF (ADR 0159) by extension, in any case", () => {
+  test("a recording is EDF, BDF or FIF (ADR 0153) by extension, in any case", () => {
     expect(
       matching(RECORDING_PATH, [
         "sub-01/eeg/sub-01_task-rest_eeg.edf",

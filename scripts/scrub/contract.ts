@@ -122,7 +122,7 @@ export function recordingFormat(filePath: string): RecordingFormat | null {
   return null;
 }
 
-/** True for a path or key the scrub reads: an EDF, BDF, FIF or `.fif.gz` file (ADR 0159). */
+/** True for a path or key the scrub reads: an EDF, BDF, FIF or `.fif.gz` file (ADR 0153). */
 export function isScrubRecording(filePath: string): boolean {
   return recordingFormat(filePath) !== null;
 }
@@ -248,13 +248,13 @@ export interface PlanKey {
 }
 
 /**
- * `patches.json`, version 1 (EDF and BDF only, before ADR 0159): oldKey -> the scrubbed 256-byte
+ * `patches.json`, version 1 (EDF and BDF only, before ADR 0153): oldKey -> the scrubbed 256-byte
  * header as lowercase hex (512 characters). Still read, so a plan made before FIF still loads.
  */
 export type PatchesFileV1 = Record<string, string>;
 
 /**
- * `patches.json`, version 2 (ADR 0159): per old key, the format and the byte ranges the new content
+ * `patches.json`, version 2 (ADR 0153): per old key, the format and the byte ranges the new content
  * replaces, each with its offset, its length, the new bytes as lowercase hex and their sha256.
  * An EDF or BDF patch is one range, offset 0 and 256 bytes (the header); a FIF patch is one range
  * per replaced tag's data, sorted and disjoint, and names the BIDS subject label the rules read the
