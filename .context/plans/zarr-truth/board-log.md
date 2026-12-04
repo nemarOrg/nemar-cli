@@ -36,6 +36,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:54-08:00 | D24: B2 keeps per-code counts (codes, codes_truncated) in zarr_data_failures and drops the five examples: ADR 'Operational rows carry counts and pointers, not per-file lists' rejects truncated per-file lists in this column; reasons per recording stay at detail_ref, the published index (C3 publishes it for total failures). Detail response only, as #1805 asks. My card missed the ADR | manager |  |
 | 2026-12-03T19:57-08:00 | D25: B2 deviations accepted (catalog.ts projection, code cut 64, caps declared once, three tests updated, detail only per #1805) | manager |  |
 | 2026-12-03T20:29-08:00 | D26: seam r1 of #2808 triage: F1 (Critical, #1806 unmet) fixed by keeping the epic open (PR says Part of #2754) and commenting on #1806; F2 fix in S1; F3 owner step 0 (staging exits 77 at dev merge) and step 1 reworded in the PR body; F4 docs PR D1 in nemarOrg/docs; F5 hash-lock filed #2809, non-finite stores filed #2810 (wave 2, needs reconversion), --verify-deploy origin check fixed in S1 (code this epic touched); F6, F7, F8 in S1. Substantial (a contract key), so a seam delta reviews S1 | manager |  |
+| 2026-12-03T20:33-08:00 | D27: lead: merge dev (G1a, 5a18112f) into the epic so #2808 runs under the new guards; the lead holds the #2808 merge until the owner confirms the staging steps right after it; #1806 to 0.10.76 accepted | lead |  |
 
 ## Log
 
@@ -108,3 +109,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:20-08:00 | 20:20 #1806 moved from 0.10.75 to 0.10.76: its first acceptance item is a production measurement (R1) the owner has not run; the epic closes without it (brief rule: work that misses a slot moves to the next milestone) |
 | 2026-12-03T20:21-08:00 | 20:21 merged origin/dev into the epic (clean, 41cc1b94); opened epic-to-dev PR #2808; seam review started |
 | 2026-12-03T20:29-08:00 | 20:29 seam r1 on #2808: not-ready; triage D26; S1 and D1 dispatched; filed #2809 and #2810 |
+| 2026-12-03T20:33-08:00 | 20:33 merged origin/dev (14 commits, G1a) into the epic cleanly as ceb6f47e; #2808's Tests run restarts on it |
