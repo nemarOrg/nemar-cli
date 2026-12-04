@@ -43,7 +43,7 @@ a daily check reports any job that is late or failing within a day.
   a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its cadence.
 - **Three sources.**
   *Worker:* `heartbeatHandlers` wraps the scheduled handler inside the D1 guard;
-  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`) at its start,
+  each tick writes its row and its trigger's heartbeat (`tick-30m`, `tick-daily`) at its start, without waiting for that write before the jobs run,
   each job's call is `beat("<id>", () => job(env))`, which returns the job's own promise unchanged and upserts the job's row in one statement when it settles,
   and the tick's row is completed once every job has settled.
   A failed ledger write is logged and changes no job's outcome.
@@ -81,6 +81,9 @@ a daily check reports any job that is late or failing within a day.
 - Adding a scheduled job now means adding a registry entry; the tests make forgetting it fail.
 - The weekly report shows, for the first time, how many D1 statements each tick spends.
 - Residuals, stated so nobody assumes more:
+  a job that catches its own failure and resolves is recorded `ok`, because only a rejection reaches the ledger as `failed`,
+  so a call site wraps the raw job call in `beat` and chains its own `.catch` after it, never inside;
+  wrapping a job in `beat` marks its promise handled, so a job with no `.catch` of its own no longer raises an unhandled rejection and its failure shows only in the ledger;
   #2776 is measured, not answered (whether a tick fits is known after the first production week, and cutting one is other work);
   a job that settles but keeps D1 work running after it reports has that work counted in the tick, not the job;
   a stolen push token can report a false `ok` for its own source's jobs;
