@@ -19,11 +19,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T09:11-08:00 |
-| Next tick | 2026-12-04T09:16-08:00 |
+| Last tick | 2026-12-04T09:17-08:00 |
+| Next tick | 2026-12-04T09:22-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
-| Handoff | B6 merged and QB7 closed with owner option (a). B7 review fixes queued. Next gate is the dev merge, migration and OpenNeuro cron seam. |
+| Handoff | B6 merged. B7 final fix head f3aee0aa awaits lead delta and Tests; QB7 closed. Seam authorization and dev sync are next. |
 | Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 | Seam prep | Refreshed dev 175750bd. Dry merge still flags ADR index, both weekly services, decisions test and typecheck ratchet. Migration 0184 free on dev. Recheck open epics and wait for seam token/card. |
@@ -85,7 +85,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  | claude-opus | done | B4,B5 | 2856 | r1 Claude: 2 fixed. Lead r2 at 61cdf18c: ready on green CI, no new findings. | 2026-12-04T08:21-08:00 | 1d | #2856 squash merged as 73ed2098. Reviewed head 61cdf18c, every applicable check passed, Tests 47381983325 completed/success. |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | done | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 squash merged as 74dcce65. Reviewed head 09ab0f90 passed all applicable checks and Tests 47371313529 completed/success. |
-| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | codex | active | B4,B8 | 2857 | r1 Claude at ad46ae19: 2 Important and 2 suggestions accepted, delta required. QB7 answered (a). | 2026-12-04T08:41-08:00 | 1d | #2857 review-fix worker running on the branch merged with B6. Sol medium rollout verified. Delta review after final push. |
+| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | review | B4,B8 | 2857 | r1 Claude: 4 fixed at f3aee0aa, r2 pending. QB7 owner counts-only. | 2026-12-04T08:41-08:00 | 1d | #2857 head f3aee0aa includes B6. Four scoped fixes and mutants verified. Await Claude delta and Tests 47385075014. |
 
 ## Questions
 
@@ -156,4 +156,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241ef-5218-7031-87cb-8c6b04c7356d | implementer | codex | gpt-6.2-sol medium | B7 | 2026-12-04T08:43-08:00 | done |
 | 01a241fa-47c8-7233-83c4-7dc7409a4567 | implementer | codex | gpt-6.2-sol xhigh | B6 r1 fixes | 2026-12-04T08:55-08:00 | done |
 | 01a24200-a5ab-7ce3-bdbc-2029b3dd15eb | implementer | codex | gpt-6.2-sol medium | B7 timing | 2026-12-04T09:02-08:00 | done |
-| 01a24209-346c-7051-866d-94cc2a58fe94 | implementer | codex | gpt-6.2-sol medium | B7 r1 fixes | 2026-12-04T09:11-08:00 | active |
+| 01a24209-346c-7051-866d-94cc2a58fe94 | implementer | codex | gpt-6.2-sol medium | B7 r1 fixes | 2026-12-04T09:11-08:00 | done |

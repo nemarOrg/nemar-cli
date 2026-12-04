@@ -215,3 +215,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:09-08:00 | Squash merged B6 #2856 as 73ed2098 after two lead review rounds and completed/success exact-head Tests 47381983325. Confirmed MERGED, fast-forwarded epic, removed clean B6 worktree. |
 | 2026-12-04T09:09-08:00 | Observed owner QB7 (a) and B7 round-1 review on ad46ae19. Queued both unknown-data fixes, the docblock, and index-prefix reuse on the B7 worktree, to include the merged B6 epic base. |
 | 2026-12-04T09:11-08:00 | Verified B7 review-fix Sol medium rollout, and merge 6ad28e58 contains exact B6 squash 73ed2098. Refreshed dev 175750bd and confirmed five dry-run conflict paths for seam; no edits applied. |
+| 2026-12-04T09:17-08:00 | Verified B7 #2857 f3aee0aa and its clean B6 base merge with all four dispositions, no worktree changes, local gates and fixture mutations. Requested lead delta. |
