@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:28-08:00 |
-| Next tick | 2026-12-04T08:38-08:00 |
+| Last tick | 2026-12-04T08:31-08:00 |
+| Next tick | 2026-12-04T08:41-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 27 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 28 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -89,10 +89,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | done | B2 | 2847 | Lead r2 all r1 items fixed. Both stale timing rows addressed at a7c98976 and verified; no third review. | 2026-12-04T00:49-08:00 | 8h | Merged 4ba8f4aa (Tests 47371507650 success at a7c98976); #2849 included. Preserve Release A assertions at dev sync. |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | done | B2 | 2848 | Lead r2 cleared all r1 fixes. Header-only nit fixed and independently verified at ba03ac55; no third review. | 2026-12-04T00:56-08:00 | 8h | Merged 5ff5f7c0 (Tests 47373530758 success at ba03ac55 and publish passed). B2c now unblocked. |
-| B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | blocked | B2b | - | - | 2026-12-04T08:25-08:00 | 4h | Adding the guard as a TypeScript root reproduces 61 diagnostics in 10 product files and 2 stand-ins. Parent passes. Clean worktree, no PR. Lead scope ruling requested. |
+| B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | codex | active | B2b | - | - | 2026-12-04T08:25-08:00 | 4h | Caller and recovery migration resumed under lead ruling. Guard registration belongs to B2d, after this PR merges. |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | - | todo | B2c | - | - | - | 4h | Run after B2c merges. Keep runtime coverage and test compiler settings intact. |
 
 ## Questions
 
@@ -104,7 +105,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB2B-TS | B2b | How should #2848 handle the guard TypeScript registration that exposes 61 out-of-scope errors? | Register helper, retain runtime guard (Recommended) / Grant bounded same-epic scope for both entries | none | 2026-12-04T02:45-08:00 | closed | Register the helper in B2b. Register the guard with zero new diagnostics in B2c, inside #2813. (lead, 2026-12-04T07:57-08:00) |
 | GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | closed | Carry both dev assertions into the renamed unit-pure test with loopback services and fail-closed fetch; demonstrate each assertion fails on its individual reverted behavior. (lead, 2026-12-04T08:04-08:00) |
 | GATE-A9 | A9 | May G1b open its final PR with A9 held if Q1 is still open when the remaining phases finish? | Keep A9 held and open G1b final PR (Recommended) / Hold the final PR for Q1 | none | 2026-12-04T12:00 | closed | Open the epic-to-dev PR with A9 held as a draft targeting dev. Q1 stays pending. A9 ships separately in a later release. (lead, 2026-12-04T08:18-08:00) |
-| QB2C-TS | B2c | May B2c continue the caller migration while the lead resolves the guard registration’s 61 transitive TypeScript diagnostics? | Continue caller migration; assign guard scope inside #2813 (Recommended) / Keep B2c atomic and grant a bounded dependency fix | none | 2026-12-04T09:00 | open |  |
+| QB2C-TS | B2c | May B2c continue the caller migration while the lead resolves the guard registration’s 61 transitive TypeScript diagnostics? | Continue caller migration; assign guard scope inside #2813 (Recommended) / Keep B2c atomic and grant a bounded dependency fix | none | 2026-12-04T09:00 | closed | Run the caller migration in B2c. B2d fixes type boundaries and registers the guard after B2c merges, within #2813. (lead, 2026-12-04T08:31-08:00) |
 
 ## Proposals
 
@@ -198,6 +199,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241c7-8028-7df2-93cc-86a73d1318d9 | round 2 final fixes | codex | gpt-6.2-sol medium | B6 | 2026-12-04T08:00-08:00 | reported |
 | 01a241d2-59db-78c1-a546-d31e3cb2ee11 | round 2 final comment | codex | gpt-6.2-sol medium | B2b | 2026-12-04T08:10-08:00 | reported |
 | 01a241df-7232-79e0-8b26-090b0d22387a | implementer r1 | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:25-08:00 | reported |
+| 01a241e5-7272-7602-a193-7fadf87eac59 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:32-08:00 | running |
 
 ## Codex handoff, 2026-12-04
 

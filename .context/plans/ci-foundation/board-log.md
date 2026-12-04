@@ -58,6 +58,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T07:57-08:00 | B2b registers the helper only. B2c explicitly owns registering the lifecycle guard with zero new diagnostics. Lead mailbox line 16. | lead |  |
 | 2026-12-04T08:04-08:00 | Lead inbox line 20: B3 final sync preserves queue headroom and snapshot time checks in the renamed unit-pure test. Each needs an individual revert receipt. Remove the 0162 stale gap. | lead |  |
 | 2026-12-04T08:18-08:00 | Lead inbox line 22: A9 #2772 stays outside G1b, held for owner Q1. Open the epic-to-dev PR without #1280 and record the hold in its body. | lead |  |
+| 2026-12-04T08:31-08:00 | Lead inbox line 23: B2c proceeds with caller migration. Post-B2c B2d owns the type-boundary correction and guard registration within #2813. Final PR waits on both. | lead |  |
 
 ## Log
 
@@ -158,3 +159,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:25-08:00 | Dispatched B2c from 5ff5f7c0 after B2b merged. Verified rollout model, effort, and cwd. 40 GiB free. |
 | 2026-12-04T08:25-08:00 | Removed clean merged g1b-b2b worktree; retained local branch and scratch evidence. |
 | 2026-12-04T08:28-08:00 | B2c reproduced 61 transitive diagnostics on the exact parent. Root typecheck passed before the single-entry probe. Worker restored it and stopped without a commit or PR, per the card. |
+| 2026-12-04T08:31-08:00 | B2c resumed in the original clean worktree. Verified new Codex Sol medium rollout. Lead-authorized B2d card is queued after B2c. |
