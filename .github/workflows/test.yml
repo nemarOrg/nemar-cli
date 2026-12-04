@@ -801,6 +801,49 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # wrangler applies D1 migrations by file name in string order, so a migration numbered at or
+      # below one the base already has runs out of order, and an applied one renamed, deleted or
+      # edited diverges from every deployed database (#2128; `.rules/ci_cd.md`, "Migration
+      # numbers"). The checkout is shallow, so the trees are fetched here. On a pull request the
+      # head is the merge commit built from `pull_request.base.sha`, so that commit is `--base`,
+      # and the base branch's tip at run time is `--tip`: a number the base gained after the merge
+      # commit was built still refuses ours, with a message to merge the base in. On a push the
+      # base is the previous tip; a push that creates a branch passes without a check. Only `dev`
+      # and `main` hold migrations that a database has applied; against any other base (an epic
+      # branch) `--base-unapplied` allows edits, renames and deletes, and `--known` the `dev` tip
+      # so merging `dev` into the epic does not make `dev`'s files new. Every value comes in
+      # through `env:`, never `${{ }}` in the script.
+      - name: Migration numbers above the base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            target="$BASE_REF"
+          else
+            target="$REF_NAME"
+          fi
+          args=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+${BASE_SHA}:refs/remotes/origin/migration-base"
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/migration-tip"
+            args+=(--tip refs/remotes/origin/migration-tip)
+          elif [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "::notice::new branch: no previous tip to compare"
+            exit 0
+          else
+            git fetch --no-tags --depth=1 origin "+${BEFORE_SHA}:refs/remotes/origin/migration-base"
+          fi
+          if [ "$target" != "dev" ] && [ "$target" != "main" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/dev:refs/remotes/origin/migration-dev"
+            args+=(--base-unapplied --known refs/remotes/origin/migration-dev)
+          fi
+          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base ${args[@]+"${args[@]}"}
+
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.
   # Auto-classified as every non-e2e file that does NOT hit the live backend
