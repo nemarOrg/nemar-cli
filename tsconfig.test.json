@@ -401,6 +401,7 @@
     "test/upload-success-next-steps.test.ts",
     "test/upload-track-data.unit.test.ts",
     "test/upload-transfer-recovery.unit.test.ts",
+    "test/upstream-ack-date-readers.unit.test.ts",
     "test/upstream-measure.unit.test.ts",
     "test/upstream-staleness.unit.test.ts",
     "test/user-dataset-args.unit.test.ts",

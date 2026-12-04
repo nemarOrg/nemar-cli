@@ -1165,6 +1165,21 @@ const TOOLING_DEBRIS =
   /(^|\/)(\.idea|\.vscode|__pycache__|\.ipynb_checkpoints|\.DS_Store|Thumbs\.db)(\/|$)|\.pyc$/;
 
 /**
+ * A BIDS photograph by its name (`*_photo.<image>`: electrode or head photographs, which can show a
+ * face). The path scan accepts the common ones as BIDS files ({@link BIDS_PHOTO}) and never flags
+ * them; this is the wider rule a mirror's automatic acknowledgment and the batch acknowledgment
+ * hold a request for (ADR 0153, lead ruling 2026-11-25).
+ */
+export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
+
+/** How many of `paths` are BIDS photographs ({@link BIDS_PHOTO_FILE}). */
+export function bidsPhotoCount(paths: Iterable<string>): number {
+  let n = 0;
+  for (const p of paths) if (BIDS_PHOTO_FILE.test(p)) n++;
+  return n;
+}
+
+/**
  * Screen a list of dataset-relative paths. Images and documents outside the BIDS photo
  * convention can show a name on screen or be a consent form; editor and interpreter
  * debris carries local user names and machine paths; an all-letter `sub-` label that is

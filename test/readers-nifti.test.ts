@@ -294,7 +294,7 @@ describe("the DICOM extension, round 1", () => {
     ]);
   });
 
-  test("a deflated transfer syntax is partial (unsupported-filter), its dataset unread", async () => {
+  test("a deflated transfer syntax is partial (person-field-unread): its patient elements are unread", async () => {
     const le = (n: number, bytes: number) =>
       Array.from({ length: bytes }, (_, i) => (n >> (8 * i)) & 0xff);
     const uid = "1.2.840.10008.1.2.1.99";
@@ -303,7 +303,7 @@ describe("the DICOM extension, round 1", () => {
     expect((await scan(withExtension(2, data))).result).toEqual({
       findings: [],
       coverage: "partial",
-      incomplete: "unsupported-filter",
+      incomplete: "person-field-unread",
     });
   });
 
@@ -395,14 +395,14 @@ describe("bounds and partial reads", () => {
     expect(cached.tally.bytes).toBeLessThan(bytes.length);
   });
 
-  test("a non-text extension past 1 MiB is partial (limit); the same within it is complete", async () => {
+  test("a non-text extension past 1 MiB is partial (person-field-unread); the same within it is complete", async () => {
     // CIFTI (32) is skipped unread, so the region it may reach stays 1 MiB.
     const within = await scan(withExtension(32, new Uint8Array(4096)));
     expect(within.result.coverage).toBe("complete");
     const past = withExtension(32, new Uint8Array(NIFTI_MAX_HEADER_BYTES));
     const { src, ends } = logged(past);
     const result = await NIFTI_READER.scan(src, PATH, NIFTI_READER.limits);
-    expect(result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(Math.max(...ends)).toBeLessThanOrEqual(NIFTI_MAX_HEADER_BYTES);
     // The twin whose one extension claims to run 16 bytes past vox_offset: its head says so before
     // the cap is reached, so it is corrupt, not a limit.
@@ -415,7 +415,7 @@ describe("bounds and partial reads", () => {
     });
   });
 
-  test("a 7.5 MB comment extension (a PAR header, as in ds003688) is read to its end; past 16 MiB it is a limit", async () => {
+  test("a 7.5 MB comment extension (a PAR header, as in ds003688) is read to its end; past 16 MiB it is a person field unread", async () => {
     // Lead ruling on #2727: a text extension is read to its end, up to 16 MiB from the file start.
     const text = new Uint8Array(7_565_000).fill(0x2e);
     const mail = new TextEncoder().encode(" q.marlow@example.org ");
@@ -434,7 +434,10 @@ describe("bounds and partial reads", () => {
     );
     expect((await scan(gz)).result.findings.length).toBe(1);
     const huge = withExtension(6, new Uint8Array(NIFTI_MAX_TEXT_EXTENSION_BYTES));
-    expect((await scan(huge)).result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect((await scan(huge)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
   });
 
   test("a DICOM element running past its extension is corrupt, and what came before it still fires", async () => {
@@ -498,7 +501,7 @@ describe("bounds and partial reads", () => {
     expect(gz.result.findings.length).toBe(4);
   });
 
-  test("a gzip name past 64 KiB, or a prefix past the inflate limit, is partial (limit)", async () => {
+  test("a gzip name past 64 KiB, or a prefix past the inflate limit, is partial (person-field-unread)", async () => {
     // freetext-edited.nii.gz with its FNAME and FCOMMENT replaced by one 70,000-byte FNAME.
     const base = load("freetext-edited.nii.gz");
     const afterComment = base.indexOf(0, base.indexOf(0, 10) + 1) + 1;
@@ -507,7 +510,10 @@ describe("bounds and partial reads", () => {
     long[3] = 0x08;
     long.fill(0x61, 10, 10 + 70_000);
     long.set(base.subarray(afterComment), 10 + 70_001);
-    expect((await scan(long)).result).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    expect((await scan(long)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
     // The twin with a short FNAME is read.
     const short = new Uint8Array(10 + 2 + base.length - afterComment);
     short.set(base.subarray(0, 10));
@@ -519,7 +525,7 @@ describe("bounds and partial reads", () => {
     const limits = { ...NIFTI_READER.limits, maxInflatedBytes: 100 };
     expect((await scan(load("example4d.nii.gz"), { limits })).result).toMatchObject({
       coverage: "partial",
-      incomplete: "limit",
+      incomplete: "person-field-unread",
     });
   });
 });

@@ -14,7 +14,7 @@
  * Pure: no network, no database. The route reads the facts and passes them in.
  */
 
-import type { FindingKind } from "./identifier-scan";
+import { BIDS_PHOTO_FILE, type FindingKind } from "./identifier-scan";
 import type { ScreenReport } from "./identifier-screen-report";
 import { EXCLUDED_NAME_CLASSES, excludedImageCount } from "./image-name-class";
 import {
@@ -41,7 +41,9 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
  * because of the Worker's per-invocation subrequest budget (1,000): each request that passes the
  * database checks costs about eight GitHub calls (the main ref, the screened tree, the description,
  * up to four README names, the enrichment) plus the registry records its lineage names (up to
- * ten, cached per DOI), so twenty stays well inside the budget and a hundred might not.
+ * ten, cached per DOI), and an applied mirror about five more for its release (ADR 0153: `main`,
+ * a comparison, a token, the dispatch), so twenty (about 500) stays inside the budget and a
+ * hundred might not.
  */
 export const ACK_BATCH_MAX = 20;
 
@@ -80,6 +82,10 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
   "nirx-header-date",
   "brainvision-segment-date",
   "acq-time-dated",
+  // Owner decision of 2026-12-03 (ADR 0153): the FIF reader's measurement date and the NIfTI DICOM
+  // extension's dates, as the other readers' dates. MEF3's joins when its reader does.
+  "fif-meas-date",
+  "nifti-dicom-date",
 ]);
 
 /**
@@ -105,7 +111,9 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
 /**
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
- * NIRx, BrainVision). A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
+ * NIRx, BrainVision, and FIF and NIfTI since the owner's decision of 2026-12-03, ADR 0153). A
+ * reader joins only if no credited incomplete reason can hide a person field it did not read: FIF
+ * and NIfTI report those as `person-field-unread`, which is never credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
  * with a person, as the report's per-reader tally (`read_by_format`) shows it.
  */
 export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
@@ -113,6 +121,8 @@ export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
   "snirf",
   "nirx",
   "brainvision",
+  "fif",
+  "nifti",
 ]);
 
 /**
@@ -224,7 +234,7 @@ const INDIVIDUAL =
  */
 export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
   "public-upstream-acknowledgment": ack(
-    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx or BrainVision recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
+    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, FIF measurement dates, NIfTI DICOM dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx, BrainVision, FIF or NIfTI recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
     `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
@@ -576,9 +586,11 @@ export function treeEligibility(paths: readonly string[] | null): Eligibility {
 /**
  * A BIDS photograph (`*_photo.<image>`: electrode or head photographs), which the screen accepts by
  * design and does not flag. It can show a face, so a request holding one is reviewed individually
- * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own.
+ * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own. The
+ * pattern lives in `identifier-scan.ts`, where the screen counts these files over the tree and the
+ * history (`bids_photo_files`, ADR 0153).
  */
-export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
+export { BIDS_PHOTO_FILE };
 
 /**
  * The lineage check: a compatible outcome with at least one source read from its own record. The
@@ -705,6 +717,11 @@ export interface AckResult {
   reason?: string;
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
+  /**
+   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0152
+   * and 0153), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
+   */
+  release?: string;
 }
 
 /** An entry of an apply: what the dry run showed for one request. */
