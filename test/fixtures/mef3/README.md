@@ -12,7 +12,7 @@ The committed oracle files were printed by biosigio 1.2.14 with its `mef3` extra
 pymef reads a whole segment, so every `.tmet` keeps its `.tidx` and `.tdat` beside it; the reader itself opens only the `.tmet`.
 CI does not run Python; the tests read the committed JSON.
 
-The 18 segment files and 6 oracle files total 260,903 bytes.
+The 21 segment files and 7 oracle files total 281,138 bytes.
 They are committed as plain git blobs, not git-annex pointers (`git -c annex.largefiles=nothing add`).
 
 ## Real segments
@@ -36,7 +36,7 @@ SHA-256 of the `.tmet` files:
 
 ## Edited copies
 
-Four copies of the ds004624 segment, under `edited/` in a session directory of the real session's name (so the session name the header holds is the directory's own, as in the real file), each with its files renamed to its own segment name (pymef finds the files by the directory's name).
+Five copies of the ds004624 segment, under `edited/` in a session directory of the real session's name (so the session name the header holds is the directory's own, as in the real file), each with its files renamed to its own segment name (pymef finds the files by the directory's name).
 The values are made up.
 `scripts/dev/mef3-oracle.py --edit` wrote them; it overwrites fields of the `.tmet` at their MEF 3.0 offsets and leaves the CRCs as they were (pymef does not check them):
 
@@ -47,7 +47,9 @@ python3 -I scripts/dev/mef3-oracle.py --edit $A $E/subject.timd/subject-000000.s
 python3 -I scripts/dev/mef3-oracle.py --edit $A $E/freetext.timd/freetext-000000.segd "recording_location=Ward 4, phone +1 555 010 0123" "session_description=copied from /Users/amarlow/mef" "channel_description=ask avery.marlow@example.org"
 python3 -I scripts/dev/mef3-oracle.py --edit $A $E/offset.timd/offset-000000.segd recording_time_offset=31536000000000
 python3 -I scripts/dev/mef3-oracle.py --edit $A $E/encrypted.timd/encrypted-000000.segd section_3_encryption=2 subject_name_1=Avery
+python3 -I scripts/dev/mef3-oracle.py --edit $A $E/utf8.timd/utf8-000000.segd "recording_location=Ward"$'\xff'"4"
 # then, in each new segment directory, rename the three files to <name>-000000.<ext>
+# (and delete a copied .oracle.json; regenerate it with the oracle)
 ```
 
 | Segment | Edit | What it tests |
@@ -56,3 +58,4 @@ python3 -I scripts/dev/mef3-oracle.py --edit $A $E/encrypted.timd/encrypted-0000
 | `freetext.timd/freetext-000000.segd` | A phone number in `recording_location`, a home path in `session_description`, an email address in `channel_description` | Three `mef3-freetext` (review) |
 | `offset.timd/offset-000000.segd` | `recording_time_offset` set to 365 days | A reader adds the offset back to the negative times: the start date shown, and pymef's, is a year later |
 | `encrypted.timd/encrypted-000000.segd` | `section_3_encryption` set to 2 (level 2), a name in `subject_name_1` | Section 3 is not read: `partial` (`encrypted`), no finding; pymef, given no password, prints the section's bytes as text. The only encrypted file here: no public MEF3 is encrypted (above) |
+| `utf8.timd/utf8-000000.segd` | `recording_location` is `Ward`, the byte 0xFF (not UTF-8), `4` | The reader and the oracle both decode it as `Ward`, U+FFFD, `4` |

@@ -20,7 +20,8 @@ on are public or edited with made-up values. Never run it on a deposit.
 
 `--edit` writes the edited fixtures (`test/fixtures/mef3/README.md`): it copies a segment
 directory and overwrites fields of its `.tmet` in place, at their MEF 3.0 offsets, with the
-standard library only. A text field is written as UTF-8 and padded with NULs to its length; a
+standard library only. A text field is written as UTF-8 (a byte that is not UTF-8 on the command line, as
+the shell's `$'\xff'` gives it, is written as that byte) and padded with NULs to its length; a
 number in its own width, little-endian. The CRCs are left as they were (pymef does not check them).
 """
 
@@ -95,7 +96,8 @@ def edit(source: Path, target: Path, assignments: list[str]) -> None:
         name, _, value = assignment.partition("=")
         if name in TEXT_FIELDS:
             offset, size = TEXT_FIELDS[name]
-            encoded = value.encode("utf-8")
+            # surrogateescape: a byte that is not UTF-8 on the command line is written as that byte.
+            encoded = value.encode("utf-8", "surrogateescape")
             if len(encoded) >= size:
                 sys.exit(f"{name} is longer than {size - 1} bytes")
             data[offset : offset + size] = encoded.ljust(size, b"\0")

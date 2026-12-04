@@ -151,7 +151,7 @@ describe("registration and copy", () => {
 
 describe("the fields equal pymef's", () => {
   test("every fixture has its oracle file", () => {
-    expect(TMETS.length).toBe(6);
+    expect(TMETS.length).toBe(7);
     for (const tmet of TMETS) expect(FILES).toContain(`${tmet}.oracle.json`);
   });
 
@@ -306,6 +306,17 @@ describe("the real and edited files", () => {
     expect(
       text.result.findings.filter((f) => f.kind === "mef3-freetext").map((f) => f.field),
     ).toEqual(["mef3.recording_location"]);
+  });
+
+  test("a byte that is not UTF-8 decodes to U+FFFD, as the oracle decodes it", async () => {
+    // The edited copy holds `Ward`, the byte 0xFF, `4` in recording_location (section 3).
+    const m = metadataOf(load(EDITED("utf8")));
+    expect(m.section3?.recordingLocation).toBe("Ward\uFFFD4");
+    const oracle = JSON.parse(readFileSync(join(DIR, `${EDITED("utf8")}.oracle.json`), "utf8"));
+    expect(oracle.recording_location).toBe("Ward\uFFFD4");
+    const { result } = await scan(load(EDITED("utf8")), EDITED("utf8"));
+    expect(result.coverage).toBe("complete");
+    expect(kinds(result.findings)).toEqual(["mef3-start-date/review"]);
   });
 
   test("the decrypted mark (-1, -2) some writers leave on disk is in the clear", () => {
@@ -542,7 +553,7 @@ describe("shape and bounds", () => {
     const { outcome, opened } = await screenSession(FILES.filter((f) => !f.endsWith(".json")));
     expect(opened.sort()).toEqual([...TMETS].sort());
     expect(opened.some((p) => p.endsWith(".tdat") || p.endsWith(".tidx"))).toBe(false);
-    expect(outcome.tallies.mef3).toEqual({ files: 6, read: 5, partial: 1, failed: 0 });
+    expect(outcome.tallies.mef3).toEqual({ files: 7, read: 6, partial: 1, failed: 0 });
     expect([...outcome.reasons]).toEqual(["encrypted"]);
     expect(outcome.companionMissing).toBe(0);
   });

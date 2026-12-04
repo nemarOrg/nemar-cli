@@ -11,7 +11,7 @@
  * MEF 3.0 specification; `meflib.h` of the reference library, as pymef ships its constants):
  * section 1 says whether sections 2 and 3 are encrypted; section 2 holds the channel and session
  * descriptions; section 3 the recording time offset and the subject's names, ID and recording
- * location. Text is UTF-8 up to its first NUL. Times are microseconds since 1970 (UTC); a negative
+ * location. Text is UTF-8 up to its first NUL (a byte that is not UTF-8 reads as U+FFFD). Times are microseconds since 1970 (UTC); a negative
  * time is MEF3's mark that the recording time offset was subtracted from it, and a MEF3 reader
  * shows `-time + offset` (meflib's `remove_recording_time_offset`).
  *
