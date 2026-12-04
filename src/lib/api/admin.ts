@@ -1582,6 +1582,8 @@ export interface AdminAlertPreferences {
   compute_requests: boolean;
   /** #2497 (ADR 0145): bucket-policy near-cap, full and incomplete-rollback alerts. */
   storage_alerts: boolean;
+  /** The local MeSH mirror is empty, stale, cannot check NLM, or refused NLM's newest file. */
+  mesh_alerts: boolean;
 }
 
 /**
