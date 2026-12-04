@@ -21,7 +21,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | 0.10.69 release | lead | release PR #2748 | dev -> main | CI | 2026-12-03 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | feature/issue-2755-epic-g1a-ci-guards (epic #2755) | running | 2026-12-03 |
-| G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | (manager creates) | starting | |
+| G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757) | running | 2026-12-03 |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | (manager creates) | starting | |
 | MeSH mirror #2731 | mesh-mirror-manager | (own epic) | (manager creates) | running | |
 | OpenNeuro 24 h #2713 | other session | (own epic) | feature/issue-2713-epic-openneuro-24h | running | |
@@ -38,11 +38,12 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | File | Holder | Since | Expires |
 | --- | --- | --- | --- |
 | `.github/workflows/test.yml` | g1-ci-foundation (G1a, epic #2755) | 2026-12-03 | G1a epic-to-dev merge |
+| `backend/src/index.ts` | g2-reliability-floor (card A2, entry and default-export wrap only) | 2026-12-03 | G2a epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
 
 ## Counters
 
-- ADR numbers: next free on dev is 0153; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
+- ADR numbers: 0153 assigned to g2-reliability-floor (transient condition answers 503 with Retry-After); next free is 0154; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
 - D1 migrations: dev's highest is 0176; the OpenNeuro epic holds 0177 to 0179; number at the gate, above the highest on dev and on any open epic branch.
 
 ## Owner queue
@@ -50,6 +51,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | Item | From | Ask | Decide by |
 | --- | --- | --- | --- |
 | Repin production `COMPUTE_RUNTIME_IMAGE` to nemar-process v0.1.6 right after the 0.10.69 deploy, before 03:00 UTC | release #2748 | owner step | at deploy |
+| G2 A0 reads R3 (Workers Logs, dashboard; before 2026-12-04 12:00 UTC) and R1, R2, R4 (Analytics Engine and D1 analytics, need an Analytics-read token); commands in G2's reads/A0-production-reads.md | g2 | owner read | 2026-12-04 12:00 UTC (R3) |
 | nemar-infisical PR #5 merge and H1 checklist | infisical | owner merge | open |
 
 ## Closed-on-dev ledger
@@ -63,3 +65,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 
 - 2026-12-03: program set up; milestones 0.10.70 to 0.10.80 created; G1, G2, G8 wave 1 managers started.
 - 2026-12-03: G1 started epic #2755; dev D1 read for #1057 run by the lead (nemarAdmin unused; test-user is id 3).
+- 2026-12-03: G2 started epic #2757; lead ran R5 (Time Travel available on nemar-db); R1-R4 queued for the owner.
