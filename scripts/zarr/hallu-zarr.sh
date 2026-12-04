@@ -1085,8 +1085,8 @@ deploy_scan() {
 # tags are fetched into its quarantine, and the same scan a run makes is made there.
 # The clone's refs, HEAD and index, the queue and DEPLOYED_FILE are untouched. Exit 0
 # when a run would deploy, 77 when it would refuse. A clone whose origin is not
-# nemarOrg/nemar-cli is refused the way a run refuses it, and nothing is fetched
-# from that origin.
+# nemarOrg/nemar-cli is reported the way a run refuses it, check_clone_origin's
+# exit 1 (not a deploy refusal), and nothing is fetched from that origin.
 if [[ -n "$VERIFY_DEPLOY" ]]; then
   vd_rc=0
   deploy_check_anchor
@@ -1109,8 +1109,8 @@ if [[ -n "$VERIFY_DEPLOY" ]]; then
   deploy_origin_problem
   if [[ -n "$ORIGIN_PROBLEM" ]]; then
     echo "origin problem: $ORIGIN_PROBLEM"
-    echo "verdict: the next run refuses to deploy (exit $EXIT_DEPLOY_UNVERIFIED)"
-    exit "$EXIT_DEPLOY_UNVERIFIED"
+    echo "verdict: the next run refuses to run (exit 1)"
+    exit 1
   fi
   vd_tmp="$(mktemp -d "${TMPDIR:-/tmp}/zarr-verify-deploy.XXXXXX")" || {
     echo "cannot make a temporary directory" >&2
