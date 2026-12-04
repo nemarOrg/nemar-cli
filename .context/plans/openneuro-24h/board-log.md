@@ -64,6 +64,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:41-08:00 | S3 fixes credited-path and person-field gaps in touched readers (unplaced files, NIfTI text extensions closing #2826, NIRx continuation lines, FIF duplicates and experimenter); unread unknown keys (#2828) and FIF blocks after meas info (#2829) are coverage issues for all datasets, filed | lead |  |
 | 2026-12-03T21:43-08:00 | anonymized_name takes the subject-ID rule (a code is allowed, a name is not); already_in_flight is in-flight (code fix, test unchanged) | lead |  |
 | 2026-12-03T21:56-08:00 | Docs: one regenerated identifier-screening block from the final epic head (S2 mef3-subject-name, S3 person-field-unread copy) plus docs#165, merged when Release A deploys | lead |  |
+| 2026-12-03T22:08-08:00 | website#643's contract drift test is strict in CI per the website convention; it merges after Release A reaches dev | lead |  |
+| 2026-12-03T22:15-08:00 | Owner: merge and deploy nemar-observability#129 now | owner |  |
 
 ## Log
 
@@ -156,3 +158,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:56-08:00 | S3 r1 fixes ready (349d4997), pushing; generated docs change deferred to the release docs PR |
 | 2026-12-03T22:03-08:00 | S2 CI: parity (needs P3's workflow; synced in S2) + live check-github flake (issue 2831) |
 | 2026-12-03T22:04-08:00 | P5b r1 fixes 18b8993; observability#129 opened; review started |
+| 2026-12-03T22:07-08:00 | F1 verified at 1f8ce25c; held for dev |
+| 2026-12-03T22:08-08:00 | P5b reviews in; last fix round sent |
+| 2026-12-03T22:15-08:00 | nemar-observability#129 merged with owner authority; website#643 verified-ready, red by design until dev |
+| 2026-12-03T22:28-08:00 | S2 CI: only live api-test red; dev D1 lost test-user-gh's link (probe), #2831 updated; program lead asked |

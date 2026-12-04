@@ -68,12 +68,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | - | done | P1 | 2759 | r1 code+auth, errors+seams 16 fixed (1 Critical); r2 delta 5 fixed (lead verified 64787939, 186 tests, credit tables) | 2026-12-03 15:30 | 2d | merged 5c8266ef |
 | P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | claude-opus | review | P1,P2 | 2758 | r1 code+concurrency, errors+seams 20+ fixed; r2 delta 4 fixed (lead verified 5b42411f, 163 tests) | 2026-12-03 15:30 | 2d | c2bc939c fixes; org #174 merged; waits S2 then merges the epic in, CI, merge |
 | P5a | observability section (#2718) |  | implement |  | - | done | P4 | 128 | r1 code+tests+errors 7 fixed (lead verified c71f784) | 2026-12-03 15:40 | 1d | merged 4b6da826 (observability) |
-| P5b | website card and admin list (#2718) |  | implement |  | claude-worker | review | P4,P2 | website#643 | r1 code+tests+errors 12 fixed (18b8993) | 2026-12-03 20:32 | 1d | r2 delta on 643 + r1 on observability#129; merge both on green |
+| P5b | website card and admin list (#2718) |  | implement |  | claude-worker | review | P4,P2 | website#643 | r1 12 fixed; r2 delta 1 Important 2 Suggestion; obs129 r1 1 Important 2 Suggestion (fixing; lead verifies) | 2026-12-03 20:32 | 1d | obs#129 merged; website#643 (8ca456b) merges after the epic reaches dev |
 | REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  |  |  | 2d | owner at C2 |
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
-| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 | r1 code+integrity, runbook+seams 15 fixed + 1 bug; r2 delta 1 Important 4 Suggestion (fixing; lead verifies) | 2026-12-03 18:10 | 3d | r2 fixes; lead verifies; held for dev |
+| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 | r1 code+integrity, runbook+seams 15 fixed + 1 bug; r2 delta 5 fixed (lead verified 1f8ce25c, 46 tests) | 2026-12-03 18:10 | 3d | held: retarget to dev after the epic merges (S3 fif.ts conflict noted), ADR 0159, Release B |
 | T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | - | done | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merged de64cfc3 |
-| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 | r1 code+integrity, errors+seams 14 fixed; r2 delta 5 fixed (lead verified 711ce99c, 231 tests, race 10/10) | 2026-12-03T20:52-08:00 |  | sync deployed workflow copy (breaks S2/P3 cycle); rerun; merge |
+| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 | r1 code+integrity, errors+seams 14 fixed; r2 delta 5 fixed (lead verified 711ce99c, 231 tests, race 10/10) | 2026-12-03T20:52-08:00 |  | all code checks green; blocked by dev env seed (#2831: test-user-gh unregistered); program lead asked to re-seed |
 | S3 | Every date reader reports an unread person field |  |  |  | claude-worker | review |  | 2825 | r1 readers+integrity, errors+seams 12 fixed (349d4997) | 2026-12-03 21:55 |  | push; merge epic after S2; r2 delta |
 
 ## Questions
@@ -132,7 +132,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2759-b | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | done |
 | impl-T1 | implementer | claude-worker | Opus medium | T1 | 2026-12-03 18:00 | closed |
 | rev-2783 | r1 code+tests | claude-opus | Opus medium | T1 | 2026-12-03 18:30 | done |
-| impl-F1 | implementer | claude-worker | Opus high | F1 | 2026-12-03 18:10 | running |
+| impl-F1 | implementer | claude-worker | Opus high | F1 | 2026-12-03 18:10 | idle |
 | rev-2758-r2 | r2 delta | claude-opus | Opus medium | P3 | 2026-12-03 18:40 | done |
 | rev-2759-r2 | r2 delta | claude-opus | Opus medium | P2 | 2026-12-03 18:55 | done |
 | rev-docs160 | docs review | claude-opus | Opus medium | P2 | 2026-12-03 19:10 | done |
@@ -148,4 +148,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2825-a | r1 review | claude-opus | Opus medium | S3 | 2026-12-03 22:20 | done |
 | rev-2825-b | r1 review | claude-opus | Opus medium | S3 | 2026-12-03 22:20 | done |
 | rev-2820-r2 | r2 delta | claude-opus | Opus medium | S2b | 2026-12-03 22:45 | done |
-| rev-643-r2 | r2 delta + obs129 r1 | claude-opus | Opus medium | P5b | 2026-12-03 23:10 | running |
+| rev-643-r2 | r2 delta + obs129 r1 | claude-opus | Opus medium | P5b | 2026-12-03 23:10 | done |
