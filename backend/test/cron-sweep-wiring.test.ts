@@ -86,6 +86,10 @@ const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
  *                   `scheduled()` (which returns before the daily block), inside
  *                   that branch's own `if (!isNonProductionEnv(env)) {` guard: a
  *                   production-only job whose cadence the daily tick cannot meet
+ *  - `own-cron-prod-only` driven from a branch of `scheduled()` keyed on the job's OWN cron
+ *                   string (named in {@link OWN_CRON_BRANCH}), inside that branch's own
+ *                   `if (!isNonProductionEnv(env)) {` guard; the branch returns before the daily
+ *                   section, so the job gets an invocation (and a subrequest budget) to itself
  */
 const SWEEP_WIRING: Record<
   string,
@@ -96,6 +100,7 @@ const SWEEP_WIRING: Record<
   | "tick-prod-only"
   | "nonprod-only"
   | "tick-and-daily-prod-only"
+  | "own-cron-prod-only"
 > = {
   archiveRetrySweep: "prod-only",
   manifestIntegritySweep: "prod-only",
@@ -210,6 +215,11 @@ const SWEEP_WIRING: Record<
   // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
   runComputeDerivativesTickCron: "tick-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
+  // The MeSH mirror's sync: its download and parse run in an invocation of their own
+  // (production's "20 5 * * *"), not in the daily or 30-minute tick, whose subrequest budgets
+  // other jobs depend on. Its alert mails the admins, so it is production-only there and absent
+  // from DEV_CRON_ALLOWLIST; it also refuses outside production on its own.
+  runMeshSyncCron: "own-cron-prod-only",
   // #1789: tombstones the live integration tests' accounts. It runs ONLY outside production,
   // from a section of scheduledCleanup (`cleanUpLiveTestAccounts`); the dedicated block at the
   // foot of this file pins the call site, the section function and the sweep's own guard.
@@ -247,6 +257,11 @@ const SWEEP_WIRING: Record<
   availabilityReportSweepWhere: "helper",
   availabilityReportSweepCandidateQuery: "helper",
   availabilityReportSweepRemainingQuery: "helper",
+};
+
+/** For each `own-cron-prod-only` job, the constant its branch of `scheduled()` compares `event.cron` to. */
+const OWN_CRON_BRANCH: Record<string, string> = {
+  runMeshSyncCron: "MESH_SYNC_CRON",
 };
 
 /**
@@ -367,6 +382,22 @@ function tickProdOnlyBlockLines(lines: string[]): string[] {
   return blockAfter(branch.body, "if (!isNonProductionEnv(env)) {").body;
 }
 
+/**
+ * A job's own cron branch, `if (event.cron === <constant>) {`: its body, the code inside its
+ * production guard, and where it opens.
+ */
+function ownCronBranch(
+  lines: string[],
+  constant: string,
+): { body: string[]; guarded: string[]; start: number } {
+  const branch = blockAfter(lines, `if (event.cron === ${constant}) {`);
+  return {
+    body: branch.body,
+    guarded: blockAfter(branch.body, "if (!isNonProductionEnv(env)) {").body,
+    start: branch.start,
+  };
+}
+
 const indexLines = readFileSync(INDEX_PATH, "utf-8").split("\n");
 const allCode = codeLines(indexLines).join("\n");
 // DEV_CRON_ALLOWLIST lives in services/cron-safety.ts: index.ts exports only its default handler (#1324).
@@ -434,6 +465,44 @@ describe("every sweep service is declared and driven", () => {
 
   for (const [name, kind] of Object.entries(SWEEP_WIRING)) {
     if (kind === "helper" || kind === "cron-wrapped" || kind === "nonprod-only") continue;
+
+    if (kind === "own-cron-prod-only") {
+      const constant = OWN_CRON_BRANCH[name];
+
+      test(`${name} names the cron constant its own branch is keyed on`, () => {
+        expect(constant).toBeDefined();
+      });
+
+      test(`${name} is wrapped in ctx.waitUntil inside its own cron branch's production guard`, () => {
+        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        expect(isScheduled(guarded, name)).toBe(true);
+      });
+
+      test(`${name} is called ONLY inside its own cron branch's production guard`, () => {
+        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        expect(callCount(guarded, name)).toBe(1);
+        expect(callCount(allCode, name)).toBe(1);
+      });
+
+      test(`${name}'s branch returns before the daily section, which every other cron string reaches`, () => {
+        const branch = ownCronBranch(indexLines, constant);
+        const indent = " ".repeat(
+          indexLines[branch.start].length - indexLines[branch.start].trimStart().length + 2,
+        );
+        expect(branch.body.at(-1)).toBe(`${indent}return;`);
+        const daily = indexLines.findIndex(
+          (l) => l.trim() === "const prodOnlyJobs = !isNonProductionEnv(env);",
+        );
+        expect(daily).toBeGreaterThan(branch.start);
+      });
+
+      test(`${name} is NOT in DEV_CRON_ALLOWLIST`, () => {
+        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
+        expect(allowlist).toContain("DEV_CRON_ALLOWLIST");
+        expect(allowlist).not.toContain(`"${name}"`);
+      });
+      continue;
+    }
 
     if (kind === "tick-and-daily-prod-only") {
       test(`${name} is wrapped in ctx.waitUntil in BOTH the tick's guard and the prod-only block`, () => {
