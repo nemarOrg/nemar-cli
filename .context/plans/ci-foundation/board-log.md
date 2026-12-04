@@ -132,3 +132,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:07-08:00 | Verified B6 #2846 exact head, scoped process helper and guard, four revert receipts, pinned Bun 1.4.3 manager run (206/206). Lead r1 requested. |
 | 2026-12-04T01:09-08:00 | Verified B2b #2848 exact head and two-file scope. Recovered R2 guard passed on manager run, five loaded compute-derivatives runs recorded, full lifecycle awaits normal Linux process discovery. |
 | 2026-12-04T01:11-08:00 | Verified B3 #2847 exact head, seven-file scope and three authorized summary edits. Manager selected 281 tests green and lint exited 0 with 156 baseline warnings. #2410 is on dev; lead review requested. |
+| 2026-12-04T01:13-08:00 | Dispatched B2b and B6 round-1 fix batches in the two freed slots. Both get lead delta review. B5c remains the third active worker. |
