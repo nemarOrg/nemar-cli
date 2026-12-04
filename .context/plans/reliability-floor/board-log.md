@@ -144,3 +144,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:40-08:00 | B2 routing-only continuation started on local 19350c91. Verified Sol xhigh and B2 cwd from its rollout. Evidence: g2-reliability-floor/B2/continuation-2. |
 | 2026-12-04T00:46-08:00 | Observed #2843 at 0f45dc9e and Tests run 47300309043. Authorized scope, final quick gates and original-intent mutations verified. GitHub connector refused metadata update with 403 Resource not accessible by integration; escalated without retrying. |
 | 2026-12-04T00:48-08:00 | Lead extended #2843 and marked it ready; read back state and continuation on the expected head. Requested Claude round 1. |
+| 2026-12-04T00:51-08:00 | Observed Claude round 1 on #2843 head 0f45dc9e (PR comment 7406449243). Five scoped fixes accepted. Dispatching with one push and delta review after gates. |
