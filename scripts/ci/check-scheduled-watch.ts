@@ -8,7 +8,8 @@ import { env } from "node:process";
 
 const LABEL = "scheduled-watch";
 const TITLE = "Scheduled jobs: the daily check has not run";
-const MAX_AGE_MS = 27 * 60 * 60 * 1_000;
+const MAX_AGE_MS = 26 * 60 * 60 * 1_000;
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1_000;
 const TEST_NOW = env.SCHEDULED_WATCH_TEST_NOW;
 
 type Reason = "healthy" | "stale" | "never" | "unreadable";
@@ -16,6 +17,15 @@ type Verdict = { reason: Reason; timestamp: string | null };
 type Issue = { number: number; body: string | null; pull_request?: unknown };
 type Comment = { body: string; user: { login: string } | null };
 type Send = (path: string, method?: string, body?: object) => Promise<Response>;
+
+class IssueApiError extends Error {
+  constructor(
+    readonly operation: "lookup" | "write",
+    readonly status: number | "unavailable",
+  ) {
+    super("Issue API request failed");
+  }
+}
 
 async function retryRead<T>(read: () => Promise<T>, delay: number): Promise<T> {
   for (let attempt = 1; ; attempt++) {
@@ -46,8 +56,10 @@ async function readHeartbeat(): Promise<Verdict> {
     }, 30_000);
     if (timestamp === null) return { reason: "never", timestamp };
     const now = TEST_NOW === undefined ? Date.now() : Date.parse(TEST_NOW);
+    const age = now - Date.parse(timestamp);
+    if (age < -MAX_FUTURE_SKEW_MS) return { reason: "unreadable", timestamp };
     return {
-      reason: now - Date.parse(timestamp) <= MAX_AGE_MS ? "healthy" : "stale",
+      reason: age <= MAX_AGE_MS ? "healthy" : "stale",
       timestamp,
     };
   } catch {
@@ -81,7 +93,7 @@ async function* pages<T>(send: Send, path: string): AsyncGenerator<T[]> {
   for (let page = 1; ; page++) {
     const result = await retryRead(async () => {
       const response = await send(`${path}${separator}per_page=100&page=${page}`);
-      if (!response.ok) throw new Error("GitHub lookup failed");
+      if (!response.ok) throw new IssueApiError("lookup", response.status);
       const items: unknown = await response.json();
       if (!Array.isArray(items)) throw new Error("Invalid GitHub list");
       return { items: items as T[], more: response.headers.get("link")?.includes('rel="next"') };
@@ -100,14 +112,18 @@ function readReason(body: string | null): Reason | undefined {
 
 async function issueWrite(send: Send, path: string, method: string, body: object): Promise<void> {
   // Writes are attempted once. A later run reads the server state before writing again.
-  const response = await send(path, method, body);
-  if (!response.ok) throw new Error("GitHub write failed");
+  const response = await send(path, method, body).catch(() => {
+    throw new IssueApiError("write", "unavailable");
+  });
+  if (!response.ok) throw new IssueApiError("write", response.status);
 }
 
 async function ensureLabel(send: Send): Promise<void> {
   const label = await retryRead(async () => {
     const response = await send(`/labels/${LABEL}`);
-    if (!response.ok && response.status !== 404) throw new Error("GitHub label lookup failed");
+    if (!response.ok && response.status !== 404) {
+      throw new IssueApiError("lookup", response.status);
+    }
     return response;
   }, 5_000);
   if (label.status === 404) {
@@ -175,6 +191,9 @@ console.log(
 try {
   await updateIssue(verdict);
   process.exitCode = verdict.reason === "healthy" ? 0 : 1;
-} catch {
+} catch (error) {
+  const failure =
+    error instanceof IssueApiError ? error : new IssueApiError("lookup", "unavailable");
+  console.log(`issue update failed: ${failure.operation} ${failure.status}`);
   process.exitCode = 1;
 }
