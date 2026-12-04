@@ -383,17 +383,33 @@ export function canonicalValue(value: unknown): string {
 }
 
 /**
+ * A git-held FIF file as the import scrub leaves it (ADR 0159), or nothing: a file the scrub would
+ * leave alone or refuse, and a file whose read throws (hostile bytes the reader does not class as
+ * damaged), which is then unexplained, never a failed re-pull plan. `plan` is the import's planner;
+ * a test hands in one that throws to reach the last case, which no known file does.
+ */
+export async function fifPatched(
+  path: string,
+  bytes: Buffer,
+  plan: typeof planFifPatch = planFifPatch,
+): Promise<Buffer[]> {
+  try {
+    const p = await plan(bufferSource(bytes), path);
+    if (p.incomplete || p.refused || p.ranges.length === 0) return [];
+    return [Buffer.from(applyPatchRanges(bytes, p.ranges))];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The patched content of a git-held recording, as the import scrub leaves it: for an EDF or BDF
  * file, for each date setting the scrub may have run with (a first import sets dates; a re-import
  * does not); for a FIF file, ADR 0159's patch at its path, which sets no date. Empty when the scrub
  * would leave the recording alone or would refuse it.
  */
 async function patchedRecordings(path: string, bytes: Buffer): Promise<Buffer[]> {
-  if (/\.fif(\.gz)?$/i.test(path)) {
-    const plan = await planFifPatch(bufferSource(bytes), path);
-    if (plan.incomplete || plan.refused || plan.ranges.length === 0) return [];
-    return [Buffer.from(applyPatchRanges(bytes, plan.ranges))];
-  }
+  if (/\.fif(\.gz)?$/i.test(path)) return fifPatched(path, bytes);
   const out: Buffer[] = [];
   if (bytes.length < EDF_HEADER_BYTES) return out;
   for (const dates of [true, false]) {
