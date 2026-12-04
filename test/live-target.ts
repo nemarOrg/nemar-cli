@@ -25,7 +25,7 @@ import { PRODUCTION_HOSTS, isProductionHostname } from "../src/lib/production-ho
 
 /** Hosts that ARE production: the one list in `src/lib/production-hosts.ts`, which the
  *  data host derivation also reads and the CI deny step copies. It holds `data.nemar.org`, which
- *  the six hand-rolled guards this generalises all check for too (it fronts the same data
+ *  the six hand-rolled guards this generalizes all check for too (it fronts the same data
  *  plane), and `nemar-api.sccn-org.workers.dev`, the production Worker's own name. */
 export const PRODUCTION_API_HOSTS = PRODUCTION_HOSTS;
 
