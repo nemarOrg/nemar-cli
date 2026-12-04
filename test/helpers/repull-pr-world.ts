@@ -21,7 +21,6 @@
  */
 
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +54,7 @@ import {
   refsOf,
   startLatestSnapshotStandin,
 } from "./repull-fixture";
+import { installWorkerdMd5 } from "./workerd-md5";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts");
 /** The privacy ledger's path in a dataset repository (ADR 0085). */
@@ -243,31 +243,6 @@ export function prKey(w: RepullWorld): string {
   return `${w.fx.datasetId}#${w.row().pr_number}`;
 }
 
-/**
- * workerd's WebCrypto digests MD5, which the s3-lock route needs for PutObjectRetention's
- * `Content-MD5`; Bun's does not ("Unrecognized algorithm name"). The world runs the Worker's routes
- * in this process, so it gives Bun's `crypto.subtle.digest` that one algorithm, through
- * `node:crypto`, for as long as the world runs: the runtime the Worker has, not a stand-in for any
- * NEMAR code. Every other algorithm is Bun's own.
- */
-function withWorkerdMd5(): () => void {
-  const subtle = crypto.subtle as { digest: SubtleCrypto["digest"] };
-  const real = subtle.digest.bind(crypto.subtle);
-  subtle.digest = (async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
-    const name = typeof algorithm === "string" ? algorithm : algorithm.name;
-    if (name.toUpperCase() !== "MD5") return real(algorithm, data);
-    const bytes =
-      data instanceof ArrayBuffer
-        ? new Uint8Array(data)
-        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    const out = createHash("md5").update(bytes).digest();
-    return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-  }) as SubtleCrypto["digest"];
-  return () => {
-    subtle.digest = real;
-  };
-}
-
 /** `<bucket>.s3[.<region>].amazonaws.com`: the bucket is the host's leading labels. */
 const AWS_S3_VIRTUAL_HOSTED = /^(.+)\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/;
 /** `s3[.<region>].amazonaws.com`: the bucket is the first segment of the path. */
@@ -332,7 +307,7 @@ export async function startRepullWorld(
     cliEntry?: string;
   } = {},
 ): Promise<RepullWorld> {
-  const restoreDigest = withWorkerdMd5();
+  const restoreDigest = installWorkerdMd5();
   const gh = startGitHubStandin();
   const openNeuro = startLatestSnapshotStandin(TAG_B);
   const s3 = startS3Standin({ region: REGION });
