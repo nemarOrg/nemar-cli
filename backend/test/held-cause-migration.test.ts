@@ -85,7 +85,7 @@ describe("migration 0178: held cause and the automated acknowledgment", () => {
     db.close();
   });
 
-  test("the columns do not exist before it, and a row from then reads them back NULL, NULL, 0", () => {
+  test("the columns do not exist before it, and a row from then reads them back NULL, and the flag 0", () => {
     const file = migrations().find((f) => f.startsWith("0178_"));
     expect(file).toBe("0178_publication_requests_held_cause.sql");
     const db = freshDb(file);
@@ -106,10 +106,16 @@ describe("migration 0178: held cause and the automated acknowledgment", () => {
     expect(
       db
         .prepare(
-          "SELECT held_cause, held_since, identifier_screen_ack_automated FROM publication_requests WHERE id = 1",
+          "SELECT held_cause, held_detail, held_at, held_since, identifier_screen_ack_automated FROM publication_requests WHERE id = 1",
         )
         .get(),
-    ).toEqual({ held_cause: null, held_since: null, identifier_screen_ack_automated: 0 });
+    ).toEqual({
+      held_cause: null,
+      held_detail: null,
+      held_at: null,
+      held_since: null,
+      identifier_screen_ack_automated: 0,
+    });
     db.close();
   });
 

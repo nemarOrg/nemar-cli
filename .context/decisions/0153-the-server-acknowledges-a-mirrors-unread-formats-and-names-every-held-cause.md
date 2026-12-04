@@ -52,6 +52,10 @@ The per-screen admin mail says a mirror may be published automatically when it i
 ## Consequences
 
 - A mirror held only for unread formats or image and document files on a CC0 or other compatible OpenNeuro snapshot is published minutes after its screen reports, with no person in the path.
+- **Dates only, never names** (lead ruling of 2026-12-03): a reader joins `ACK_DATE_READERS` only if no credited incomplete reason (`ACK_CREDITED_INCOMPLETE`) can hide a person field it did not read.
+  The FIF reader reports a name, id, comment or description tag that is not a string, or a string of one cut at the string bound (the gzip header's name and comment too), as `person-field-unread`, which is never credited; its other partial reads keep their reasons.
+  When MEF3 joins, `encrypted` is never credited, since section 3 holds the subject's names; NIfTI's DICOM extension the same for its patient elements.
+  `test/upstream-ack-date-readers.unit.test.ts` holds the credited kinds to an explicit allowlist and each date reader's person-field reasons out of the credited ones.
 - The FIF, NIfTI and MEF3 recording dates (`fif-meas-date`, `nifti-dicom-date`, `mef3-start-date`) and their readers join `ACK_CREDITED_KINDS` and `ACK_DATE_READERS` as those readers land (owner decision of 2026-12-03): FIF's with its reader (#2725), NIfTI's and MEF3's when theirs merge, which `test/upstream-ack-date-readers.unit.test.ts` enforces; they apply to the batch acknowledgment and this one alike.
 - An automatic acknowledgment is the import administrator's act on the record; reading `identifier_screen_ack_automated` is how a person tells it from their own.
 - Every evaluation costs about a dozen GitHub and registry reads; the tick bounds how often a refused one is repeated.

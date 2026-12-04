@@ -15,12 +15,13 @@
 --   held_since                       when the server first held the request (the Worker's clock);
 --                                    kept across later causes, so the queue's hours are the
 --                                    request's whole wait.
+--   identifier_screen_ack_automated  1 when the recorded acknowledgment is the server's own act
+--                                    for a mirror (`identifier_screen_ack_by` is then the import's
+--                                    administrator account, the release's attribution, ADR
+--                                    0152); 0 for a person's.
 --
 -- A re-screen clears the cause, its detail and its time with the rest of the screen's columns
 -- (`RESET_SCREEN_COLUMNS_SQL`); `held_since` stays.
---   identifier_screen_ack_automated  1 when the recorded acknowledgment is the server's own act
---                                    for a mirror (`identifier_screen_ack_by` is then the import's
---                                    administrator account, the release's attribution, ADR 0152); 0 for a person's.
 --
 -- The flag is read only beside `identifier_screen_ack_at`. The trigger keeps it true to the
 -- acknowledgment on record whoever writes the columns: an UPDATE that sets or clears

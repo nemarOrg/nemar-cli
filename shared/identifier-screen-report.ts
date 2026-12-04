@@ -479,7 +479,12 @@ function checkStatusOf(version: ReportVersion, record: DatasetRecord | Preflight
 
 /** The keys a version-2 scan adds to version 1's. */
 const V2_SCAN_KEYS = ["read_by_format", "companion_missing", "readers"] as const;
-/** Version-2 keys a scan carries only when they are non-zero: a report without one reads as before. */
+/**
+ * Version-2 keys a scan may leave out, so a report without one reads as before.
+ * `companion_name_mismatch` is written only when non-zero. `bids_photo_files` is written whenever
+ * the screen read the history, zero included, and the zero matters: an absent count is not zero,
+ * and the server's acknowledgment of a mirror refuses a screen without one (ADR 0153).
+ */
 const V2_OPTIONAL_SCAN_KEYS = ["companion_name_mismatch", "bids_photo_files"] as const;
 
 function parseRecord(x: unknown, version: ReportVersion): DatasetRecord {
