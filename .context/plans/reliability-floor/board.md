@@ -13,15 +13,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Key | Value |
 |---|---|
-| Plan | plan.md |
+| Plan | plan-g2b.md |
 | Repo | nemarOrg/nemar-cli |
-| Integration branch | feature/issue-2757-epic-reliability-floor |
+| Integration branch | feature/issue-2804-epic-heartbeat-ledger |
 | Manager id | g2-reliability-floor |
-| State | paused |
-| Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:26-08:00 |
-| Next tick | - |
-| Stop when | every step done, or all remaining work waits on the owner |
+| State | running |
+| Cadence | Headless ticks, at most 10 minutes between checks |
+| Last tick | 2026-12-04T00:30-08:00 |
+| Next tick | 2026-12-04T00:35-08:00 |
+| Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 2 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -74,10 +74,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
-| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | claude-worker | blocked | B1 | 2843 |  | 2026-12-04T00:15 | 1d | DRAFT #2843 f9e6b492: stopped on its stop condition (5 existing tests fail on the beat wrap); lead's leave + timings token needed; no review yet; see handoff-g2b.md |
+| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | active | B1 | 2843 |  | 2026-12-04T00:15 | 1d | Codex continuation on draft #2843. Lead granted original-intent test edits, heartbeat error fix and timings row. Request round 1 after final gates and push. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | after B2 merges; B4's index.ts token not yet asked of the lead; QB1 (a); QB2 open: backup stays unwired |
-| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | claude-worker | review | B1 | 2842 |  | 2026-12-04T00:15 | 1d | #2842 head 2fdc664b, scope verified; NO review yet (Claude r1 panel via the lead); CI red expected: B2's 2 registry tests + ci-tier-routing (timings line, hot file); see handoff-g2b.md |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | After B2 merges. Lead granted the narrow index.ts token. QB1 (a), QB2 open: backup stays unwired. |
+| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | claude-worker | review | B1 | 2842 |  | 2026-12-04T00:15 | 1d | #2842 2fdc664b; Claude round 1 underway with lead. B2 must merge before base update. Add one measured timings row in B5 continuation. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B5 |  |  |  | 1d | after B5 merges (card B9: depends on B5; board said B4) |
@@ -134,3 +134,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a2c35ef1 | implementer | claude-worker | Opus medium | B3 | 2026-12-04T04:40 | done |
 | abf749d9 | implementer | claude-worker | Opus high | B2 | 2026-12-04T00:15 | done |
 | a80d972c | implementer | claude-worker | Opus high | B5 | 2026-12-04T00:15 | done |
+| 01a2402c-6962-7163-b427-6191a80241a3 | implementer | codex | gpt-6.2-sol xhigh | B2 | 2026-12-04T00:29-08:00 | active |

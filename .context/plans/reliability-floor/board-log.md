@@ -32,6 +32,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:23-08:00 | Lead: parity drift from nemarDatasets/.github#174; #2824 syncs dev; then merge dev into the G2b epic and update phase branches (merge). Storing-tick timeout is G1b's Miniflare class (#2821): rerun once, forward the job id. Budget holds at 50 until 08:00 UTC | lead |  |
 | 2026-12-04T00:09-08:00 | B2 registers the MeSH trigger: WorkerTick 'mesh', trigger entry tick-mesh ('20 5 * * *', daily, production), job mesh-sync as the 45th beat site; B1's trigger-table test updated. OpenNeuro's '15,45 * * * *' is wired at the epic gate after its dev merge | manager | card B2's stop condition delegates it to the manager; lead: wrap every scheduled() site present at the gate |
 | 2026-12-04T00:16-08:00 | Routing amendment: implementers split about half Claude, half Codex from the next dispatch (Opus medium -> gpt-6.2-sol medium; Opus high/xhigh -> gpt-6.2-sol xhigh), fully Codex if Claude refuses for usage; reviews stay Claude Opus medium; advisors may go to Sol xhigh | owner | relayed by the lead 2026-12-04; full text in manager-brief-common.md |
+| 2026-12-04T00:29-08:00 | Lead cleared B2 five test edits with original intent retained, the heartbeat error-preservation fix, and one measured timings row each for B2 and B5. B4 has its narrow index.ts token. B5 round 1 underway with lead. | lead |  |
 
 ## Log
 
@@ -135,3 +136,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:25-08:00 | B5 #2842 (2fdc664b) up, scope inside the card; B2 stopped on its stop condition (5 existing text/count tests fail on the beat wrap); asked to push and open a draft PR; the leave is a card change for the lead |
 | 2026-12-04T00:26-08:00 | B2 draft #2843 (f9e6b492) pushed by its worker; both Claude workers done, none running |
 | 2026-12-04T00:26-08:00 | HANDOFF to the Codex manager (owner decision via lead): read handoff-g2b.md beside this board; lease released with tick --state paused; Agents today 2/50 |
+| 2026-12-04T00:30-08:00 | Resumed Claude handoff on Codex. Verified B2 and B5 worktrees and PR heads. B2 thread rollout confirms gpt-6.2-sol xhigh and the correct worktree. Evidence: g2-reliability-floor/B2/continuation-1. |
