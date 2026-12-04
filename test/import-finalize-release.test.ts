@@ -50,6 +50,9 @@ describe("finalize reports its data check last", () => {
   let reindexStatus = 200;
   /** How long the reindex stand-in holds its answer, in ms. */
   let reindexStallMs = 0;
+  /** The reindex stand-in commits a placeholder participants.tsv to origin, as enrichment does. */
+  let enrichmentAddsParticipants = false;
+  let originPath: string;
   let childEnv: Record<string, string>;
   let head: string;
 
@@ -82,6 +85,14 @@ describe("finalize reports its data check last", () => {
             return Response.json({ ok: denyStatus === 200 }, { status: denyStatus });
           case `POST /admin/datasets/${ID}/reindex`:
             if (reindexStallMs > 0) await Bun.sleep(reindexStallMs);
+            if (enrichmentAddsParticipants) {
+              const tmp = mkdtempSync(join(root.root, "enrich-"));
+              await ok(["git", "clone", "-q", originPath, tmp], root.root);
+              writeFileSync(join(tmp, "participants.tsv"), "participant_id\nsub-01\n");
+              await ok(["git", "add", "participants.tsv"], tmp);
+              await ok(["git", "commit", "-qm", "[nemar] placeholder participants.tsv"], tmp);
+              await ok(["git", "push", "-q", "origin", "main"], tmp);
+            }
             if (reindexStatus !== 200) {
               return Response.json({ error: "enrichment failed" }, { status: reindexStatus });
             }
@@ -115,6 +126,7 @@ describe("finalize reports its data check last", () => {
     await ok(["git", "commit", "-qm", "prepared"], work);
     head = (await ok(["git", "rev-parse", "HEAD"], work)).trim();
     const origin = join(origins, `${ID}.git`);
+    originPath = origin;
     await ok(["git", "init", "-q", "--bare", "-b", "main", origin], root.root);
     await ok(["git", "push", "-q", origin, "main", "git-annex"], work);
     await ok(["git", "annex", "init", "-q", "origin"], origin);
@@ -153,6 +165,7 @@ describe("finalize reports its data check last", () => {
     importStateStatus = 200;
     reindexStatus = 200;
     reindexStallMs = 0;
+    enrichmentAddsParticipants = false;
   });
 
   async function finalize(
@@ -287,5 +300,19 @@ describe("finalize reports its data check last", () => {
       `✖ the data check could not be recorded (HTTP 500 {"ok":false}). Run finalize again: nemar admin import openneuro ${SOURCE} --phase finalize.`,
     );
     expect(all).not.toContain("an admin approves it");
+  }, 180_000);
+
+  // Last: it moves origin's head for good.
+  test("a placeholder participants.tsv enrichment commits is inside the data check, so it is not data-moved", async () => {
+    enrichmentAddsParticipants = true;
+    const { code, all } = await finalize({ version: 1, historyHoldsOriginals: false });
+    expect(code, all).toBe(0);
+    const originHead = (await ok(["git", "rev-parse", "main"], originPath)).trim();
+    expect(originHead).not.toBe(head);
+    expect(await ok(["git", "ls-tree", "--name-only", originHead], originPath)).toContain(
+      "participants.tsv",
+    );
+    // The check read the head the enrichment left: the screen's head is the checked commit.
+    expect(JSON.parse(reports()[0]?.body ?? "{}").data_verified_commit).toBe(originHead);
   }, 180_000);
 });
