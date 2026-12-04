@@ -74,7 +74,7 @@
  *   d1-overloaded      D1 refused a statement as overloaded, and the failure became a 503
  *   queue-retry        a queue message was handed back with `message.retry(...)` because of a failure:
  *                      an unreadable row, an unavailable check, a failed outcome or give-up record, a
- *                      failed event store
+ *                      failed event store; on the last allowed attempt this dead-letters the message
  *   queue-give-up      a queue message was given up on and recorded `failed` (the outbox's final attempt,
  *                      a limit refusal on the final attempt, or a categorized message without an account)
  *   queue-acked-after-error  a queue message was acknowledged after an error that is not a give-up: a
@@ -116,6 +116,9 @@
  *    skipped for a stated reason (unsubscribed, address changed and the like), a message that already
  *    has an outcome, a delivered send, a malformed or ignored delivery event acknowledged by design, and
  *    a message `queue-dispatch.ts` does not recognize (acknowledged and logged);
+ *  - per-message queue points share the `queue` cap (20 per isolate per minute) with queue handler
+ *    throws, so a per-message storm (the events consumer takes batches of 25) can push a handler throw
+ *    past the cap: its reason is lost, though not its count, which `double2` carries;
  *  - an invocation killed for exceeding its CPU or memory limit (errors 1101 and 1102) runs no code of
  *    ours afterwards, so only Workers Metrics counts it;
  *  - a stream that fails after its status was sent (a 200 or 206 whose body errors) is not a 5xx here;

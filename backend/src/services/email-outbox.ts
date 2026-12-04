@@ -30,7 +30,8 @@
  * - Every message retried, given up on, or acknowledged after an error writes one point to the error
  *   record (`middleware/server-errors.ts`, `recordQueueMessageFailure`), after its ack or retry, so a
  *   failed send is countable although production keeps only a fifth of the logs. A limit refusal that
- *   is retried, a skip, a message that already has an outcome and a delivered send write nothing.
+ *   is retried, a skip, a message that already has an outcome (acknowledged and logged by design) and
+ *   a delivered send write nothing.
  */
 
 import {

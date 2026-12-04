@@ -48,7 +48,7 @@ This ADR records the decision; the module comment of `backend/src/middleware/ser
 - **Privacy.** The dataset holds private dataset ids (`index1`, `blob6`) and paths that can name private files (`blob3`).
   A public page, nemar-observability's included, may show only aggregate counts from it, never a dataset id or a path; ids and paths are for admin-only views.
 - **Not recorded.** No IP address, no query string, no other header, no body.
-  Nor: a job handed to `waitUntil` with its own `.catch` (most scheduled jobs), a queue message retried, given up on, or logged and acknowledged without a throw (`handleOutboxBatch`), an invocation killed for CPU or memory (errors 1101 and 1102, which only Workers Metrics counts), a stream that fails after its status was sent, a suppressed count still held when its isolate is evicted, and a failure inside the module itself, which is swallowed so recording never changes a response or masks an error.
+  Nor: a job handed to `waitUntil` with its own `.catch` (most scheduled jobs), a queue message retried, given up on, or logged and acknowledged without a throw (`handleOutboxBatch`) (closed by the 2026-12-03 amendment, #2672), an invocation killed for CPU or memory (errors 1101 and 1102, which only Workers Metrics counts), a stream that fails after its status was sent, a suppressed count still held when its isolate is evicted, and a failure inside the module itself, which is swallowed so recording never changes a response or masks an error.
 - The layout, the reasons and the counting formula are a contract with whoever reads the dataset and change only together with them.
 
 ## Consequences
@@ -72,9 +72,10 @@ This ADR records the decision; the module comment of `backend/src/middleware/ser
 - #2639 (`head_sampling_rate = 0.2` and its test; merged 2026-12-02 UTC), #2640 (logger removed; merged 2026-12-03 UTC), #2668 (`server-errors.ts`, the binding, `backend/test/server-errors.test.ts`; merged 2026-12-03 UTC).
 - ADR 0118, decision 12, and its amendments of 2026-12-02: what the Worker prints of a secret path.
 
-## Amendment 2026-12-03 (#1508, epic #2757): three D1 reasons and their own cap
+## Amendment 2026-12-03 (#1508, #2672, epic #2757): six reasons, three D1 reasons with their own cap and three per-message queue reasons
 
-The ADR "A transient backend condition answers 503 with Retry-After" turns a request that D1 refused for a transient condition into a 503 with `Retry-After`, and the error record names the cause.
+The ADR "A transient backend condition answers 503 with Retry-After" turns a request that D1 refused for a transient condition into a 503 with `Retry-After`, and the error record names the cause (#1508).
+Per-message queue failures, which only the sampled logs saw, are recorded too (#2672).
 
 - **Reasons.** Three join the vocabulary: `d1-export` (D1 refused a statement while a long-running export held it), `d1-reset` (the database object was reset or its connection lost) and `d1-overloaded` (D1 refused a statement as overloaded).
   Each is written only for a request's response; a queue, email or scheduled handler that fails on a transient D1 condition keeps its `exception:<name>` reason.
@@ -86,7 +87,9 @@ The ADR "A transient backend condition answers 503 with Retry-After" turns a req
   `queue-retry` (handed back with `message.retry(...)` because of a failure: an unreadable row, an unavailable check, a failed outcome or give-up record, a failed event store),
   `queue-give-up` (given up on and recorded `failed`)
   and `queue-acked-after-error` (acknowledged after an error that is not a give-up: a send that threw and was recorded `failed` or `unknown`, a missing broadcast row, an outcome record that could not be written).
-  Each point has kind `queue`, the batch's queue name as its path (`nemar-email-outbox`, `nemar-email-outbox-dev`, `nemar-email-events`: the name comes from the batch, not a constant), status 500, and counts under the existing `queue` cap of 20 points per isolate per minute, so the worst case above is unchanged.
+  Each point has kind `queue`, the batch's `batch.queue` as its path (the name differs by environment, so it comes from the batch, not a constant), status 500, and counts under the existing `queue` cap of 20 points per isolate per minute, so the worst case above is unchanged.
+  That cap is shared with handler throws, so a per-message storm (the events consumer takes batches of 25) can push a handler throw past the cap: its reason is then lost, though not its count, which `double2` carries.
+  No new cap is added.
   It is written after the message's ack or retry is decided and never changes it.
   Not recorded, because nothing failed: a limit refusal that is retried (pacing; its final give-up is `queue-give-up`), a skip for a stated reason (unsubscribed and the like), a message that already has an outcome, a delivered send, and a malformed or ignored event acknowledged by design.
 - The layout and the counting formula are unchanged; readers of the dataset learn the six reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.
