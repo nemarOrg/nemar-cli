@@ -116,9 +116,10 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
  * NIRx, BrainVision, and FIF, NIfTI and MEF3 since the owner's decision of 2026-12-03, ADR 0157).
  * A reader joins only if no credited incomplete reason can hide a person field it did not read:
- * FIF, NIfTI and MEF3 report those as `person-field-unread` (MEF3 an encrypted section as
- * `encrypted`), neither of which is ever credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
- * with a person, as the report's per-reader tally (`read_by_format`) shows it.
+ * each reports those as `person-field-unread` (MEF3 an encrypted section as `encrypted`), neither
+ * of which is ever credited (ADR 0157 names each reader's cases). A shortfall of any other reader
+ * (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays with a person, as the report's per-reader tally
+ * (`read_by_format`) shows it.
  */
 export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
   "edf",
@@ -173,6 +174,7 @@ export const NOT_ELIGIBLE_REASONS = [
   "screen_state",
   "finding_kind",
   "screen_incomplete",
+  "person_field_unread",
   "screen_stale",
   "head_unverified",
   "tree_unreadable",
@@ -342,6 +344,11 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "The screen did not read everything it reads, and what it left unread is not only the partial reads of date-bearing recordings a batch acknowledgment covers: a recording read stopped on time or not read at all, a field of a recording that can name a person, a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
     READ_SCREEN,
     "Run the screen again; if it stays incomplete, review the request individually.",
+  ),
+  "not_eligible:person_field_unread": ack(
+    "A recording field that can name a person (a name, an id, a comment or a description) was not read, or was read only in part. No acknowledgment covers it, and running the screen again will not clear it.",
+    READ_SCREEN,
+    "Check that field by hand in the recording's header, then review the request individually: nemar admin dataset publish show <dataset-id>.",
   ),
   "not_eligible:screen_stale": ack(
     "The screen read a commit that is no longer the repository's main branch.",
@@ -542,6 +549,12 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
   const reasons: string[] = [];
   if (scan.incomplete !== false) {
     const listed = scan.incomplete_reasons ?? [];
+    // A person field a date reader left unread (ADR 0157) is named on its own: no acknowledgment
+    // covers it and a re-run reads the same bytes, so "run the screen again" would mislead, and a
+    // mirror's one re-screen is not spent on it.
+    if (listed.includes("person-field-unread")) {
+      return { eligible: false, reason: "person_field_unread" };
+    }
     const passes = (r: string) => ACK_CREDITED_INCOMPLETE.has(r) || f.rereadable?.has(r) === true;
     if (listed.length === 0 || !listed.every(passes)) {
       return { eligible: false, reason: "screen_incomplete" };

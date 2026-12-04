@@ -260,6 +260,7 @@ export function causeOfRefusal(
     case "finding_kind":
       return findingsCause(report);
     case "screen_incomplete":
+    case "person_field_unread":
     case "tree_unreadable":
     case "reason_too_long":
     case "evaluation_failed":
