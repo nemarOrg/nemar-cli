@@ -224,6 +224,18 @@ const HEALTHY = {
       },
       attention: [] as string[],
     },
+    // #1967: a quiet support ticket week, work waiting and nothing escalated and idle.
+    tickets: {
+      open: 3,
+      pending: 2,
+      escalated: 1,
+      unassigned: 4,
+      arrived: 6,
+      oldestOpenDays: 11,
+      escalatedIdle: 0,
+      filtered: { bulk: 0, auto_reply: 0, bounce: 0, rate_limited: 0 },
+      spam: 0,
+    },
     errors: [],
   },
   issue: null,
