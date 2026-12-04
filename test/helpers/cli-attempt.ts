@@ -1,7 +1,7 @@
 import { afterEach, test as bunTest } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ABANDONED = Symbol("Bun already ended this attempt");
@@ -45,6 +45,16 @@ type Register = (name: string, body: () => Promise<void>, timeout?: number) => v
 
 /** One owner per Bun invocation of the test body, including each built-in retry. */
 export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) {
+  // Resolve the parent cache before giving commands an attempt-local HOME.
+  const platform = process.platform;
+  const denoDir =
+    process.env.DENO_DIR ||
+    (platform === "darwin"
+      ? join(homedir(), "Library", "Caches", "deno")
+      : platform === "win32"
+        ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "deno")
+        : join(homedir(), ".cache", "deno"));
+
   const scope = new AsyncLocalStorage<Attempt>();
   let active: Attempt | undefined;
 
@@ -62,10 +72,12 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
       for (const [proc] of commands) {
         proc.kill("SIGTERM");
         // The detached supervisor's PID names our group even if the supervisor died.
-        try {
-          process.kill(-proc.pid, "SIGKILL");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        if (proc.pid > 1) {
+          try {
+            process.kill(-proc.pid, "SIGKILL");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          }
         }
       }
       await Promise.race([
@@ -146,7 +158,7 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
         GIT_CONFIG_GLOBAL: join(attempt.dir, "gitconfig"),
         GIT_CONFIG_NOSYSTEM: "1",
         TMPDIR: process.env.TMPDIR,
-        DENO_DIR: process.env.DENO_DIR,
+        DENO_DIR: denoDir,
         TEST_API_URL: process.env.TEST_API_URL,
         NEMAR_CONFIG_DIR: configDir,
         NEMAR_NO_BROWSER: "1",
