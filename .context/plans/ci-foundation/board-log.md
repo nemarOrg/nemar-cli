@@ -150,3 +150,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:13-08:00 | B3 #2847 merged into #2813 at 4ba8f4aa. Lead delta and timing fixes verified; Tests 47371507650 completed/success at a7c98976, publish passed. |
 | 2026-12-04T08:14-08:00 | Removed clean merged g1b-b3 worktree; retained its local pre-squash branch and scratch evidence. |
 | 2026-12-04T08:14-08:00 | Verified #2848 final comment diff, actual 45 s child timeout and exact PR head ba03ac55. Fresh Tests 47373530758 running. |
+| 2026-12-04T08:16-08:00 | B6 #2846 merged into #2813 at 2c974bb3. Lead delta and two focused fixes verified; Tests 47371613938 completed/success at acfe584a. |
+| 2026-12-04T08:16-08:00 | Removed clean merged g1b-b6 worktree; retained local branch and scratch evidence. |
+| 2026-12-04T08:17-08:00 | Asked the lead whether A9 should hold final PR opening if Q1 is still open. |

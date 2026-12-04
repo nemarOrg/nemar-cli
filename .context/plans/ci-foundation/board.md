@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:14-08:00 |
-| Next tick | 2026-12-04T08:24-08:00 |
+| Last tick | 2026-12-04T08:17-08:00 |
+| Next tick | 2026-12-04T08:27-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -92,7 +92,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
-| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | codex | review | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Wait for exact-head Tests 47371613938; then check and squash on the full gate. |
+| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 
 ## Questions
 
@@ -103,6 +103,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q3 | A11 | Publish check cancelled by GitHub after a successful publish (version on npm): accept as green for phase merges when every Tests check passes? | Accept with the npm read-back, logged per PR (Recommended) / Merge the epic into each PR branch for fresh runs | Merge the epic into each PR branch for fresh runs | 2026-12-03T18:45 | closed | Accept with the npm read-back, logged per PR (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | QB2B-TS | B2b | How should #2848 handle the guard TypeScript registration that exposes 61 out-of-scope errors? | Register helper, retain runtime guard (Recommended) / Grant bounded same-epic scope for both entries | none | 2026-12-04T02:45-08:00 | closed | Register the helper in B2b. Register the guard with zero new diagnostics in B2c, inside #2813. (lead, 2026-12-04T07:57-08:00) |
 | GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | closed | Carry both dev assertions into the renamed unit-pure test with loopback services and fail-closed fetch; demonstrate each assertion fails on its individual reverted behavior. (lead, 2026-12-04T08:04-08:00) |
+| GATE-A9 | A9 | May G1b open its final PR with A9 held if Q1 is still open when the remaining phases finish? | Keep A9 held and open G1b final PR (Recommended) / Hold the final PR for Q1 | none | 2026-12-04T12:00 | open |  |
 
 ## Proposals
 
