@@ -15,12 +15,23 @@ import { dispatchQueueBatch } from "../src/services/queue-dispatch";
 import type { Bindings } from "../src/types/bindings";
 import { type BindingMessage, bindingError, recordingBinding } from "./helpers/cloudflare-email";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
-import { recordingBatch } from "./helpers/queue-binding";
+import { type RecordedMessage, recordingBatch } from "./helpers/queue-binding";
 
 const OUTBOX = "nemar-email-outbox-dev";
 const EVENTS = "nemar-email-events";
 /** A transient D1 refusal, in D1's own words (`lib/d1-guard.ts` lists it). */
 const D1_RESET = "Network connection lost";
+/** A hard bounce, in Cloudflare's documented event shape. */
+const BOUNCE = {
+  type: "cf.email.sending.message.bounced",
+  payload: { eventId: "evt-1", recipient: "user@example.net", bounce: { type: "hard" } },
+  metadata: { eventTimestamp: "2026-06-01T02:48:57.132Z" },
+};
+
+/** A batch hook that refuses every D1 batch (the outcome writes run as one batch). */
+const failEveryBatch = (): never => {
+  throw new Error(D1_RESET);
+};
 
 function recorder(): { binding: AnalyticsEngineDataset; points: AnalyticsEngineDataPoint[] } {
   const points: AnalyticsEngineDataPoint[] = [];
@@ -169,6 +180,111 @@ describe("the outbox writes one point per failed message", () => {
     expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 60 } });
     expect(points).toEqual([point(OUTBOX, "queue-retry")]);
   });
+
+  test("a send whose outcome is unknown is recorded unknown and acked: queue-acked-after-error", async () => {
+    const { db, env, points } = setup({
+      failure: () => bindingError("E_INTERNAL_SERVER_ERROR", "boom"),
+    });
+    seedBroadcast(db, 1);
+    const { batch, recorded } = batchOf(OUTBOX, [msg("a@nemar.test")]);
+    await quiet(() => dispatchQueueBatch(batch, env));
+    expect(recorded[0]).toMatchObject({ acked: true, retried: null });
+    expect(db.query("SELECT unknown_count FROM broadcast_emails").get()).toEqual({
+      unknown_count: 1,
+    });
+    expect(points).toEqual([point(OUTBOX, "queue-acked-after-error")]);
+  });
+
+  test("a delivered send whose outcome record fails is acked: queue-acked-after-error", async () => {
+    const { db, env, sent, points } = setup();
+    seedBroadcast(db, 1);
+    const broken = { ...env, DB: interceptingD1(env.DB, () => {}, failEveryBatch) };
+    const { batch, recorded } = batchOf(OUTBOX, [msg("a@nemar.test")]);
+    await quiet(() => dispatchQueueBatch(batch, broken));
+    expect(sent.length).toBe(1);
+    expect(recorded[0]).toMatchObject({ acked: true, retried: null });
+    expect(points).toEqual([point(OUTBOX, "queue-acked-after-error")]);
+  });
+
+  test("an outcome check that fails is retried: queue-retry", async () => {
+    const { db, env, sent, points } = setup();
+    seedBroadcast(db, 1);
+    const broken = {
+      ...env,
+      DB: interceptingD1(env.DB, (sql) => {
+        if (sql.includes("FROM broadcast_outcomes")) throw new Error(D1_RESET);
+      }),
+    };
+    const { batch, recorded } = batchOf(OUTBOX, [msg("a@nemar.test")]);
+    await quiet(() => dispatchQueueBatch(batch, broken));
+    expect(sent).toEqual([]);
+    expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 60 } });
+    expect(points).toEqual([point(OUTBOX, "queue-retry")]);
+  });
+
+  test("a preference read that fails on attempt 1 is retried: queue-retry", async () => {
+    const { db, env, sent, points } = setup();
+    seedBroadcast(db, 1, "news");
+    const broken = {
+      ...env,
+      DB: interceptingD1(env.DB, (sql) => {
+        if (sql.includes("email_preferences") && sql.includes("FROM users")) {
+          throw new Error(D1_RESET);
+        }
+      }),
+    };
+    const { batch, recorded } = batchOf(OUTBOX, [msg("broadcastadmin@nemar.test", 1, 1)], 1);
+    await quiet(() => dispatchQueueBatch(batch, broken));
+    expect(sent).toEqual([]);
+    expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 60 } });
+    expect(points).toEqual([point(OUTBOX, "queue-retry")]);
+  });
+
+  test("a skipped record that fails is retried: queue-retry", async () => {
+    const { db, env, sent, points } = setup();
+    seedBroadcast(db, 1, "news");
+    const broken = { ...env, DB: interceptingD1(env.DB, () => {}, failEveryBatch) };
+    const { batch, recorded } = batchOf(OUTBOX, [msg("broadcastadmin@nemar.test", 1, 1)]);
+    await quiet(() => dispatchQueueBatch(batch, broken));
+    expect(sent).toEqual([]);
+    expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 60 } });
+    expect(points).toEqual([point(OUTBOX, "queue-retry")]);
+  });
+});
+
+describe("a point is written only after the message's ack or retry", () => {
+  /** A binding that records, at each write, what had already been decided for the batch's messages. */
+  function decisionAtWrite(recorded: readonly RecordedMessage[]) {
+    const seen: { acked: boolean; retried: boolean }[] = [];
+    const binding = {
+      writeDataPoint: () => {
+        seen.push({ acked: recorded[0].acked, retried: recorded[0].retried !== null });
+      },
+    } as AnalyticsEngineDataset;
+    return { binding, seen };
+  }
+
+  test("the outbox: a missing row is already acked when its point is written", async () => {
+    const { env } = setup();
+    const { batch, recorded } = batchOf(OUTBOX, [msg("a@nemar.test", 99)]);
+    const { binding, seen } = decisionAtWrite(recorded);
+    await quiet(() => dispatchQueueBatch(batch, { ...env, ANALYTICS_ERRORS: binding }));
+    expect(seen).toEqual([{ acked: true, retried: false }]);
+  });
+
+  test("the events consumer: a failed store is already retried when its point is written", async () => {
+    const { env } = setup();
+    const broken = {
+      ...env,
+      DB: interceptingD1(env.DB, (sql) => {
+        if (sql.includes("email_delivery_events")) throw new Error(D1_RESET);
+      }),
+    };
+    const { batch, recorded } = batchOf(EVENTS, [BOUNCE]);
+    const { binding, seen } = decisionAtWrite(recorded);
+    await quiet(() => dispatchQueueBatch(batch, { ...broken, ANALYTICS_ERRORS: binding }));
+    expect(seen).toEqual([{ acked: false, retried: true }]);
+  });
 });
 
 describe("the outbox writes nothing when nothing failed", () => {
@@ -229,12 +345,6 @@ describe("the outbox writes nothing when nothing failed", () => {
 });
 
 describe("the email-event consumer", () => {
-  const bounce = {
-    type: "cf.email.sending.message.bounced",
-    payload: { eventId: "evt-1", recipient: "user@example.net", bounce: { type: "hard" } },
-    metadata: { eventTimestamp: "2026-06-01T02:48:57.132Z" },
-  };
-
   test("a store that throws is retried: queue-retry with the events queue's name", async () => {
     const { env, points } = setup();
     const broken = {
@@ -243,7 +353,7 @@ describe("the email-event consumer", () => {
         if (sql.includes("email_delivery_events")) throw new Error(D1_RESET);
       }),
     };
-    const { batch, recorded } = batchOf(EVENTS, [bounce]);
+    const { batch, recorded } = batchOf(EVENTS, [BOUNCE]);
     await quiet(() => dispatchQueueBatch(batch, broken));
     expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 30 } });
     expect(points).toEqual([point(EVENTS, "queue-retry")]);
@@ -252,7 +362,7 @@ describe("the email-event consumer", () => {
   test("a stored event and a malformed event acked by design write nothing", async () => {
     const { db, env, points } = setup();
     const { batch, recorded } = batchOf(EVENTS, [
-      bounce,
+      BOUNCE,
       { type: "cf.email.sending.message.bounced" },
     ]);
     await quiet(() => dispatchQueueBatch(batch, env));
@@ -270,8 +380,7 @@ describe("the queue cap", () => {
     const first = batchOf(OUTBOX, bodies);
     await quiet(() => dispatchQueueBatch(first.batch, env));
     expect(first.recorded.every((r) => r.acked)).toBe(true);
-    expect(points.length).toBe(20);
-    expect(points.every((p) => p.doubles?.[1] === 0)).toBe(true);
+    expect(points).toEqual(Array(20).fill(point(OUTBOX, "queue-acked-after-error")));
 
     setSystemTime(new Date("2026-12-03T12:01:00Z"));
     await quiet(() => dispatchQueueBatch(batchOf(OUTBOX, [msg("late@nemar.test", 99)]).batch, env));
