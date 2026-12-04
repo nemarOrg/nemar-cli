@@ -199,3 +199,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:22-08:00 | Verified B6 worker thread 01a241dc-cb42-7d81-9fa6-2a50004ea7e4 in its rollout as Sol xhigh in the named worktree. |
 | 2026-12-04T08:26-08:00 | B6 live scope preflight: asked lead to clear evidence-driven daily-check result/budget and existing test fixture adjustments, and to rule on credential labels and expiry dates in its public issue before claiming scope. |
 | 2026-12-04T08:28-08:00 | Queued the B6 privacy and scope ruling to the live thread without resuming it. Will confirm application in the report before requesting review, or continue from the same worktree. |
+| 2026-12-04T08:32-08:00 | Observed #2856 B6 at 37d7b5e6. Initial tests and push verified; approval race left credential labels and dates in the proposed issue. No review requested. Dispatched one same-branch privacy continuation. |
