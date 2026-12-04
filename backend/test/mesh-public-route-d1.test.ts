@@ -13,7 +13,7 @@
  * CI TIER: unit-pure. Offline: no network at all.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   meshErrorSchema,
@@ -30,6 +30,7 @@ import {
   type MeshSource,
   activateMeshGeneration,
   beginMeshGeneration,
+  readMeshMirrorState,
   writeMeshDescriptorBatch,
 } from "../src/services/mesh/store";
 import type { Bindings } from "../src/types/bindings";
@@ -58,6 +59,10 @@ let mf: Miniflare;
 let currentDb: D1Database;
 let staleDb: D1Database;
 let emptyDb: D1Database;
+/** Its release table is gone, so the mirror's state cannot be read. */
+let stateBrokenDb: D1Database;
+/** Loaded, then its label index is dropped, so the state reads and a contains lookup fails. */
+let searchBrokenDb: D1Database;
 let originalCaches: unknown;
 
 function sourceFor(year: number): MeshSource {
@@ -97,14 +102,24 @@ beforeAll(async () => {
       CURRENT: "mesh-public-current",
       STALE: "mesh-public-stale",
       EMPTY: "mesh-public-empty",
+      STATE_BROKEN: "mesh-public-state-broken",
+      SEARCH_BROKEN: "mesh-public-search-broken",
     },
   });
   currentDb = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
   staleDb = (await mf.getD1Database("STALE")) as unknown as D1Database;
   emptyDb = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
-  for (const db of [currentDb, staleDb, emptyDb]) await applyMigrations(db, migrationFiles());
+  stateBrokenDb = (await mf.getD1Database("STATE_BROKEN")) as unknown as D1Database;
+  searchBrokenDb = (await mf.getD1Database("SEARCH_BROKEN")) as unknown as D1Database;
+  for (const db of [currentDb, staleDb, emptyDb, stateBrokenDb, searchBrokenDb]) {
+    await applyMigrations(db, migrationFiles());
+  }
   await loadAs(currentDb, CURRENT_YEAR);
   await loadAs(staleDb, STALE_YEAR);
+  await loadAs(stateBrokenDb, CURRENT_YEAR);
+  await stateBrokenDb.prepare("DROP TABLE mesh_releases").run();
+  await loadAs(searchBrokenDb, CURRENT_YEAR);
+  await searchBrokenDb.prepare("DROP TABLE mesh_label_fts").run();
 });
 
 afterAll(async () => {
@@ -112,10 +127,15 @@ afterAll(async () => {
   await mf.dispose();
 });
 
-function call(path: string, db: D1Database = currentDb, mount = ""): Promise<Response> {
+function call(
+  path: string,
+  db: D1Database = currentDb,
+  mount = "",
+  origin = FOREIGN_ORIGIN,
+): Promise<Response> {
   return worker.fetch(
     new Request(`https://api.nemar.org${mount}${path}`, {
-      headers: { Origin: FOREIGN_ORIGIN, "CF-Connecting-IP": "203.0.113.41" },
+      headers: { Origin: origin, "CF-Connecting-IP": "203.0.113.41" },
     }),
     // Not `development`: that environment skips the rate limiter.
     { DB: db, ENVIRONMENT: "test", API_BASE_URL: "https://api.nemar.org" } as unknown as Bindings,
@@ -127,11 +147,11 @@ const lookup = (query: string, db?: D1Database, mount?: string) =>
   call(`${LOOKUP}?${query}`, db, mount);
 
 /** What every answer of the two routes carries, whatever its status. */
-function expectAttribution(res: Response, version: string): void {
+function expectAttribution(res: Response, version: string, allowOrigin = "*"): void {
   expect(res.headers.get("X-MeSH-Attribution")).toBe(MESH_ACKNOWLEDGMENT);
   expect(res.headers.get("X-MeSH-Version")).toBe(version);
   expect(res.headers.get("Link")).toBe(`<${MESH_TERMS_URL}>; rel="license"`);
-  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe(allowOrigin);
   const exposed = (res.headers.get("Access-Control-Expose-Headers") ?? "").split(",");
   for (const name of ["X-MeSH-Attribution", "X-MeSH-Version", "X-MeSH-Freshness", "Link"]) {
     expect(exposed).toContain(name);
@@ -146,9 +166,35 @@ async function expectInvalid(query: string): Promise<string> {
   expect(res.status).toBe(400);
   expectAttribution(res, String(CURRENT_YEAR));
   expect(res.headers.get("Cache-Control")).toBe("no-store");
+  expect(res.headers.get("X-MeSH-Notice")).toBeNull();
   const body = (await res.json()) as { error: string; message: string };
   expect(body.error).toBe("invalid_request");
   return body.message;
+}
+
+/** `request`'s answer, with what it logged as an error kept from the test output. */
+async function loggingErrors(
+  request: () => Promise<Response>,
+): Promise<{ res: Response; logged: string[] }> {
+  const spy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const res = await request();
+    return { res, logged: spy.mock.calls.map((args) => String(args[0])) };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+/** A database error answered as an unavailable mirror, with an empty mirror's headers. */
+async function expectUnreadable(res: Response): Promise<void> {
+  expect(res.status).toBe(503);
+  expectAttribution(res, "none");
+  expect(res.headers.get("X-MeSH-Freshness")).toBe("empty");
+  expect(res.headers.get("X-MeSH-Source-Last-Modified")).toBeNull();
+  expect(res.headers.get("X-MeSH-Notice")).toBeNull();
+  expect(res.headers.get("Retry-After")).toBe("3600");
+  expect(res.headers.get("Cache-Control")).toBe("no-store");
+  expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
 }
 
 const uis = async (res: Response) =>
@@ -229,7 +275,48 @@ describe("GET /mesh/lookup/descriptor", () => {
     expect(res.headers.get("X-MeSH-Freshness")).toBe("empty");
     expect(res.headers.get("Retry-After")).toBe("3600");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("X-MeSH-Notice")).toBeNull();
     expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
+  });
+
+  test("an unreadable mirror state answers 503 unavailable, attributed as empty", async () => {
+    const { res, logged } = await loggingErrors(() =>
+      lookup("label=electroencephalography", stateBrokenDb),
+    );
+    await expectUnreadable(res);
+    expect(logged).toEqual(["[mesh] reading the mirror state failed:"]);
+  });
+
+  test("a failing lookup answers 503 unavailable, attributed as empty, never a miss", async () => {
+    // The state reads (exact lookups still work); only the dropped label index fails.
+    expect((await lookup("label=electroencephalography", searchBrokenDb)).status).toBe(200);
+    const { res, logged } = await loggingErrors(() =>
+      lookup("match=contains&label=encephalog", searchBrokenDb),
+    );
+    await expectUnreadable(res);
+    expect(logged).toEqual(["[mesh] the descriptor lookup failed:"]);
+  });
+
+  test("year is judged against the served release's year, not the clock's", async () => {
+    const served = await lookup(`label=electroencephalography&year=${STALE_YEAR}`, staleDb);
+    expect(served.status).toBe(200);
+    expect(await served.text()).toBe(NLM_EEG_BODY);
+    const thisYear = await lookup(`label=electroencephalography&year=${CURRENT_YEAR}`, staleDb);
+    expect(thisYear.status).toBe(400);
+    expectAttribution(thisYear, String(STALE_YEAR));
+    expect(((await thisYear.json()) as { message: string }).message).toContain("year");
+  });
+
+  test("a NEMAR page keeps its reflected origin, with the attribution exposed", async () => {
+    const res = await call(
+      `${LOOKUP}?label=electroencephalography`,
+      currentDb,
+      "",
+      "https://nemar.org",
+    );
+    expect(res.status).toBe(200);
+    expectAttribution(res, String(CURRENT_YEAR), "https://nemar.org");
+    expect(res.headers.get("Access-Control-Allow-Credentials")).toBe("true");
   });
 
   test("a stale release still answers, with the notice", async () => {
@@ -258,20 +345,19 @@ describe("GET /mesh", () => {
     const res = await call("/mesh");
     expect(res.status).toBe(200);
     expectAttribution(res, String(CURRENT_YEAR));
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(typeof body.loaded_at).toBe("string");
-    expect(body.descriptor_count).toBeGreaterThan(0);
-    expect(body.term_count).toBeGreaterThan(0);
-    expect({ ...body, loaded_at: null, descriptor_count: null, term_count: null }).toEqual({
+    expect(res.headers.get("X-MeSH-Notice")).toBeNull();
+    const active = (await readMeshMirrorState(currentDb)).active;
+    if (!active) throw new Error("the current release is not served");
+    expect(await res.json()).toEqual({
       service: "NEMAR MeSH mirror",
       acknowledgment: MESH_ACKNOWLEDGMENT,
       terms_url: MESH_TERMS_URL,
       mesh_version: CURRENT_YEAR,
       source_url: sourceFor(CURRENT_YEAR).url,
       source_last_modified: LAST_MODIFIED,
-      loaded_at: null,
-      descriptor_count: null,
-      term_count: null,
+      loaded_at: active.activatedAt,
+      descriptor_count: (await meshFixtureRecords()).length,
+      term_count: active.termCount,
       freshness: "current",
       endpoints: { lookup_descriptor: LOOKUP },
     });
@@ -289,6 +375,7 @@ describe("GET /mesh", () => {
     const res = await call("/mesh", emptyDb);
     expect(res.status).toBe(200);
     expectAttribution(res, "none");
+    expect(res.headers.get("X-MeSH-Notice")).toBeNull();
     expect(await res.json()).toEqual({
       service: "NEMAR MeSH mirror",
       acknowledgment: MESH_ACKNOWLEDGMENT,
@@ -302,6 +389,14 @@ describe("GET /mesh", () => {
       freshness: "empty",
       endpoints: { lookup_descriptor: LOOKUP },
     });
+  });
+});
+
+describe("GET /mesh on an unreadable mirror", () => {
+  test("answers 503 unavailable, attributed as empty", async () => {
+    const { res, logged } = await loggingErrors(() => call("/mesh", stateBrokenDb));
+    await expectUnreadable(res);
+    expect(logged).toEqual(["[mesh] reading the mirror state failed:"]);
   });
 });
 
