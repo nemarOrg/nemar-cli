@@ -13,6 +13,55 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.70 - 2026-12-04
+
+**Deploy note.**
+One migration, `0180_mesh_mirror.sql` (the MeSH mirror's tables and an FTS5 trigram index), and one new production cron trigger, `"20 5 * * *"` (MeSH sync); no new binding and no new secret.
+The D1 backup already keeps the mirror's tables as schema only and skips its rows and FTS5 shadow tables (nemarOrg/nemar-db-backup#6, merged 2026-12-04), so 0180 can reach production.
+The owner has steps on the processing host on both sides of the release, because the host now runs only owner-signed deploy tags (ADR 0154):
+(a) before the release reaches `main`, create the ed25519-sk deploy signing key, check git 2.34 or later and OpenSSH 8.2 or later on the host, place `~/.config/nemar/zarr-deploy-allowed-signers`, and remove `ZARR_DRIVER_REF=main` from the production cron line;
+(b) right after auto-tag creates `v0.10.70`, sign and push `deploy/v0.10.70` (commands in `.rules/release-and-repull.md`) and confirm it with `hallu-zarr.sh --verify-deploy`.
+Until both are done, every host run exits 77 without touching the queue.
+After the deploy:
+run the first MeSH sync with `nemar admin mesh sync` (the 05:20 UTC cron would otherwise do it over two daily runs), then `nemar admin mesh status` should show MeSH 2026, 31,110 descriptors and freshness `current`;
+the first Zarr reconcile counts every legacy failed row as stale and re-arms at most 25 unattended, so above that preview with `hallu-zarr.sh --preview-engine-bump` and release with `touch /mnt/local/zarr-state/.zarr-engine-bump-ack`;
+run `python3 scripts/zarr/find_source_drift.py --sleep 0.5 --out drift.json` once and the requeue commands it prints;
+and expect a one-time fidelity re-sweep of every stamped dataset at the normal 25 per run.
+Every Worker host gains a D1 guard: under a transient D1 condition a read can take about 1.5 s longer, and a request that still fails answers 503 with `Retry-After` instead of 500.
+The CLI adds `nemar admin mesh` and now waits out a 503 with `Retry-After` on reads; updating is recommended for admins.
+
+### Changed
+
+- **A transient D1 condition answers 503 with `Retry-After`, never a bare 500 (#2800; ADR 0153; part of #2757).**
+  One guard at the D1 binding (`backend/src/lib/d1-guard.ts`) retries a read refused by the export lock or a storage reset within 1,500 ms per request (10 s for queue, scheduled and email handlers) and never retries a write; a request that still fails answers 503 with `Retry-After` 10 (30 for an overload), `Cache-Control: no-store` and a fixed JSON body, and the error record names the cause (`d1-export`, `d1-reset`, `d1-overloaded`).
+  During a D1 failure a cookie or session request that used to answer 401 now answers 503, so a client that re-authenticates on 401 no longer does so then.
+  Every response at or above 500 now leaves with `Cache-Control: no-store` (the catalog's 500 was cacheable; #2698).
+  Per-message failures of the broadcast outbox and the email-event consumer reach the error record (`queue-retry`, `queue-give-up`, `queue-acked-after-error`; #2672), and `backend/src/lib/invocation-budget.ts` states one per-invocation budget (10,000 subrequests, 1,000 D1 queries; #2591).
+  ADR 0004 is amended: D1 Time Travel is the recovery timeline and one daily export with retries is the offline copy.
+- **The CLI waits out a 503 with `Retry-After` on a read (#2800; #1995).**
+  A GET or HEAD that gets a 503 with a numeric `Retry-After` is retried at most twice, waiting up to 30 s each time, after `NEMAR answered 503; retrying in N s (1 of 2).` on stderr; a write and a bare 5xx are never retried, and the completion refresh, the compute wait and the ORCID wait opt out.
+- **The processing host deploys only owner-signed tags (#2808; ADR 0154; #1379).**
+  `hallu-zarr.sh` converts only from a `deploy/vX.Y.Z` tag signed by the owner's key; a merge to `main` or the release tag changes nothing there, and any `ZARR_DRIVER_REF` exits 77 unless `ZARR_DEPLOY_UNVERIFIED=1`.
+- **Zarr conversion records the truth about failures (#2808; part of #2754).**
+  A host condition (the MaxShield probe, Signal-Space Separation, the EEGLAB header read) is re-raised instead of being recorded as a property of the recording (#1833, #2192).
+  A total failure that serves nothing publishes its failures, zero discovery never reports ready or removes anything, and a run that would leave a serving dataset with zero stores refuses without `--ack-remove-all-stores` (#1802).
+  Every index callback restates the index's failures (#1666), and the dataset detail's `zarr_data_failures` carries per-code counts (`codes`, at most 20, and `codes_truncated`; #1805).
+  A failed or `data_failed` dataset is retried once when the engine or biosigIO release that failed it changes, behind the requeue limit and ack (ADR 0160, partly superseding ADR 0033); fidelity verdicts carry a logic version and re-arm when it changes (#1567); the push webhook stamps `zarr_requeue_at` when a recording path changes on `main` (part of #1803).
+- **CI guards (#2801; G1a, #2755).**
+  A D1 migration numbered at or below the base's highest, or an edit, rename or delete of an applied one, fails the `lint` job (#2128).
+  Unit-pure shards run in a network namespace with only loopback (part of #2724) and behind a sentinel at `$HOME/.config/nemar` that fails the shard on any read or write (#1349).
+  The dev seed names no GitHub login a stranger holds or could register, and `scripts/setup-test-users.ts` is deleted (#1057); test dataset ids come from a counter that refuses the reserved band (#2424).
+  Also: one workerd MD5 test shim (#2679), the retired QA sync script deleted (#1764), a bounded German-locale install (#2771), an npm preview publish rerun that skips when already published, and measured budgets for the repull pipeline-run tests (#2751).
+- **The onboard-openneuro authoring copy matches the deployed workflow again (#2824).**
+  `.github/dataset-workflows/onboard-openneuro.yml` takes nemarDatasets/.github#174's per-dataset concurrency group, so `test/dataset-workflow-parity.test.ts` passes again.
+
+### Added
+
+- **A local MeSH mirror in D1 (#2807; ADR 0155; closes #2731, #2730).**
+  Migration 0180 stores NLM's yearly descriptor release; enrichment asks the mirror first, then NLM, then EBI OLS4 only when NLM is down, and an `unchecked` answer keeps the keyword's scheme instead of stripping it, so an NLM outage no longer removes valid MeSH tags.
+  `GET /mesh/lookup/descriptor` (NLM's answer shape, preferred labels, `match` of `exact`, `contains` or `startswith`) and `GET /mesh` are public on api.nemar.org, with NLM attribution and the MeSH version on every answer.
+  `nemar admin mesh sync` and `nemar admin mesh status` run and inspect the sync (`--force` loads a new year at once); a production-only daily cron at 05:20 UTC keeps it current, and the `mesh_alerts` alert category (`--mesh-alerts`) reports a stale mirror.
+
 ## 0.10.69 - 2026-12-03
 
 **Deploy note.**
