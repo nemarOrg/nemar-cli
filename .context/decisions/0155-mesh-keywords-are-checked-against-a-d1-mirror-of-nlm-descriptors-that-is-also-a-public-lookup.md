@@ -92,6 +92,7 @@ The epic's manager decided the rest under the owner's grant, each recorded on th
 
 ## Receipts
 
-Epic #2731 and its phases #2730 (PR #2750), #2732 (PR #2756), #2733 (PR #2780), #2734 (PR #2779), #2735 (PR #2787) and #2736;
+Epic #2731 and its phases #2730 (PR #2750), #2732 (PR #2756), #2733 (PR #2780), #2734 (PR #2779), #2735 (PR #2787) and #2736 (PR #2794);
+this ADR in PR #2795;
 the plan and board in `.context/plans/mesh-mirror/` on the epic branch;
 NLM's terms at https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html.
