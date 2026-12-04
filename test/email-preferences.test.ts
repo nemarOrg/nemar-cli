@@ -30,6 +30,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -48,6 +49,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -71,6 +73,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -116,6 +119,13 @@ describe("parseEmailPreferences", () => {
     expect(parseEmailPreferences(null).storage_alerts).toBe(true);
   });
 
+  test("an explicit mesh_alerts: false is honored, and a row that predates it opts in", () => {
+    // MeSH mirror alerts are their own category, opted in by default.
+    expect(parseEmailPreferences(JSON.stringify({ mesh_alerts: false })).mesh_alerts).toBe(false);
+    expect(parseEmailPreferences(JSON.stringify({ storage_alerts: false })).mesh_alerts).toBe(true);
+    expect(parseEmailPreferences(null).mesh_alerts).toBe(true);
+  });
+
   test("an explicit identifier_sweep: false is honored, and a row that predates it opts in", () => {
     // Epic #1610 phase 5 (ADR 0088): the identifier sweep's weekly report. Same
     // default as dataset_anonymity above, and the same control in both directions.
@@ -140,6 +150,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -156,6 +167,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -172,6 +184,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -188,6 +201,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -204,6 +218,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -222,6 +237,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -264,6 +280,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 
@@ -283,6 +300,7 @@ describe("parseEmailPreferences", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
     });
   });
 });
