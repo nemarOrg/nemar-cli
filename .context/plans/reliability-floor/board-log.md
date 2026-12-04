@@ -165,3 +165,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:43-08:00 | B5 clean merged worktree removed without force. B4 worker verified Sol xhigh and cwd, but child preflight and Git never started: sandbox-exec sandbox_apply Operation not permitted. Worktree remains clean at 32045f88. |
 | 2026-12-04T01:44-08:00 | Continued the independent B9 on base 32045f88 while B4 awaits approved sandbox remediation. Verified Sol medium and the B9 cwd in its own rollout. |
 | 2026-12-04T01:46-08:00 | Lead provided a working workspace-write launch outside the nested sandbox for B4. Verified thread, cwd and Sol xhigh independently. B9 separately reproduced nested sandbox_apply refusal before edits; reuse its clean worktree via lead launch after B4 frees the Codex slot. |
+| 2026-12-04T01:51-08:00 | Counted the B4 workspace-write recovery launch performed by the lead. Active B4 code exists in the phase worktree; no PR or gate claim yet. |
