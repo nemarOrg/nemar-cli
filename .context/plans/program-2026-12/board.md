@@ -23,7 +23,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | feature/issue-2755-epic-g1a-ci-guards (epic #2755) | running | 2026-12-03 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757) | running | 2026-12-03 |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | feature/issue-2754-epic-zarr-truth (epic #2754) | running | 2026-12-04 |
-| MeSH mirror #2731 | mesh-mirror-manager | (own epic) | (manager creates) | running | |
+| MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror | running, epic-to-dev expected 2026-12-04 after G1a | 2026-12-04 |
 | OpenNeuro 24 h #2713 | on-streamline session (asked for release grouping) | (own epic) | feature/issue-2713-epic-openneuro-24h | running | |
 | Compute program | compute driver | (own) | various | running | |
 | Cost loop #2633, publication queue | paused, owned | | | paused | |
@@ -40,13 +40,17 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | `.github/workflows/test.yml` | g1-ci-foundation (G1a, epic #2755) | 2026-12-03 | G1a epic-to-dev merge |
 | `backend/src/index.ts` | g2-reliability-floor (card A2, entry and default-export wrap only) | 2026-12-03 | G2a epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
+| `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line | 2026-12-04 | MeSH epic-to-dev merge |
+| `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
+| `backend/wrangler-sccn.toml` | mesh-mirror-manager: production cron "20 5 * * *" only | 2026-12-04 | MeSH epic-to-dev merge |
+| `shared/openapi.json` | mesh-mirror-manager: P5 entry only | 2026-12-04 | MeSH epic-to-dev merge |
 | `.context/decisions/README.md` | shared, append-only (own rows; G2 may reword the 0004 and 0097 rows it amends) | 2026-12-03 | standing |
 | `backend/src/index.ts` (A6 line) | g2-reliability-floor: one `noStoreServerErrors` app.use line plus import | 2026-12-04 | G2a epic-to-dev merge |
 
 ## Counters
 
-- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); next free is 0155; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
-- D1 migrations: dev's highest is 0176; the OpenNeuro epic holds 0177 to 0179; number at the gate, above the highest on dev and on any open epic branch.
+- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); 0155 mesh-mirror-manager (MeSH mirror); next free is 0156; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
+- D1 migrations: dev's highest is 0176; the OpenNeuro epic holds 0177 to 0179; MeSH holds 0180; number at the gate, above the highest on dev and on any open epic branch.
 
 ## Owner queue
 
@@ -84,3 +88,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 
 - G3: `s3Cfg` in backend/src/services/dataset-reindex.ts duplicates `s3OptionsFromEnv` but drops `S3_ENDPOINT_URL` (hand-kept copy, P8).
 - 2026-12-04 01:50 UTC: 0.10.69 merged to main (b6412aa2); owner repins COMPUTE_RUNTIME_IMAGE after deploy.
+- 2026-12-04: MeSH epic placed in 0.10.71; D1 export must skip the mirror's derived and FTS5 tables (told G2).
