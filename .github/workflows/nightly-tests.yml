@@ -90,6 +90,13 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). The script comes from the dev checkout above, so a run whose dev lacks it fails
+      # here, before any test.
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:

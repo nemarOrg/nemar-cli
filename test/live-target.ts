@@ -21,10 +21,13 @@
  * observe it, it has already happened.
  */
 
-/** Hosts that ARE production. `data.nemar.org` is included because the six
- *  hand-rolled guards this generalises all check for it too: it fronts the same
- *  data plane, so pointing a live suite at it is the same mistake. */
-export const PRODUCTION_API_HOSTS = ["api.nemar.org", "data.nemar.org"] as const;
+import { PRODUCTION_HOSTS, isProductionHostname } from "../src/lib/production-hosts";
+
+/** Hosts that ARE production: the one list in `src/lib/production-hosts.ts`, which the
+ *  data host derivation also reads and the CI deny step copies. It holds `data.nemar.org`, which
+ *  the six hand-rolled guards this generalizes all check for too (it fronts the same data
+ *  plane), and `nemar-api.sccn-org.workers.dev`, the production Worker's own name. */
+export const PRODUCTION_API_HOSTS = PRODUCTION_HOSTS;
 
 /**
  * Where a blocked run is pointed instead.
@@ -97,11 +100,10 @@ export function pointsAtProduction(url: string): boolean {
   const readable =
     (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname !== "";
   if (!readable) return true;
-  // A single trailing dot is stripped: `api.nemar.org.` is the same DNS name, and
+  // The check strips a single trailing dot: `api.nemar.org.` is the same DNS name, and
   // WHATWG `URL` keeps the dot in `hostname`, so an equality check would have let
   // the one readable-but-equivalent spelling through.
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  return PRODUCTION_API_HOSTS.some((h) => host === h);
+  return isProductionHostname(parsed.hostname);
 }
 
 /**

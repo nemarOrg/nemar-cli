@@ -35,7 +35,8 @@ function indexedFiles(readme: string): string[] {
  * branch, and delete it in the first change that brings the file.
  */
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([146]);
+// 0154 to 0161: numbers the lead assigned to ADRs on other branches before giving this branch 0162 (#2822); delete each in the change that brings its file
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 154, 155, 156, 157, 158, 159, 160, 161]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {

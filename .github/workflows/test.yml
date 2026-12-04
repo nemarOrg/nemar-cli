@@ -1609,6 +1609,13 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
@@ -1779,6 +1786,13 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         if: env.FORK_PR != 'true'
         uses: denoland/setup-deno@v2
@@ -1837,6 +1851,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
@@ -1941,6 +1962,12 @@ jobs:
         with:
           bun-version: 1.4.3
 
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
+
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
@@ -2016,6 +2043,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). Right after Setup Bun, before anything runs the repository's code.
+      - name: Deny production hosts
+        if: env.FORK_PR != 'true'
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         if: env.FORK_PR != 'true'
