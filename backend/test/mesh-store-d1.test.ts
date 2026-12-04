@@ -350,6 +350,34 @@ describe("activating a generation", () => {
     expect(state.active?.generation).toBe(second);
     expect(state.unpurged.map((r) => r.generation)).toEqual([first]);
   });
+
+  test("an activation that loses a race with an abandon leaves the first release served", async () => {
+    const db = await freshD1();
+    const first = await activeGeneration(db);
+    const second = await begin(db);
+    await load(db, second);
+    // The activation reads the release as loading before its transaction; the abandon can land
+    // in between, and then the transaction must neither retire the first release nor serve the
+    // second. Whichever wins, exactly one release is active.
+    const [activation, abandon] = await Promise.all([
+      activateMeshGeneration(db, second, NOW, TEST_FLOORS),
+      abandonMeshGeneration(db, second, "etag changed mid-load", NOW),
+    ]);
+    expect(await count(db, "SELECT COUNT(*) AS n FROM mesh_releases WHERE state = 'active'")).toBe(
+      1,
+    );
+    const state = await readMeshMirrorState(db);
+    if (activation.activated) {
+      expect(abandon).toEqual({ abandoned: false });
+      expect(state.active?.generation).toBe(second);
+      expect((await releaseRow(db, first))?.state).toBe("retired");
+    } else {
+      expect(activation).toEqual({ activated: false, reason: "not_loading" });
+      expect(abandon).toEqual({ abandoned: true });
+      expect(state.active?.generation).toBe(first);
+      expect((await releaseRow(db, second))?.state).toBe("abandoned");
+    }
+  });
 });
 
 describe("purging a retired generation", () => {
