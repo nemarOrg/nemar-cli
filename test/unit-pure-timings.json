@@ -376,6 +376,7 @@
     "backend/test/mesh-descriptor-xml.test.ts": 116,
     "backend/test/mesh-live-sources.test.ts": 232,
     "backend/test/mesh-lookup-d1.test.ts": 2600,
+    "backend/test/mesh-public-route-d1.test.ts": 3000,
     "backend/test/mesh-store-d1.test.ts": 13870,
     "backend/test/mesh-sync-d1.test.ts": 8020,
     "backend/test/mesh-validate-mirror-d1.test.ts": 1365,
