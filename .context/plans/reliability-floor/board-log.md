@@ -27,3 +27,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:10-08:00 | Advisor ruling received; card A2 revised per ranked changes 1-8 |
 | 2026-12-03T16:11-08:00 | A2 dispatched (Opus high); A1 r1 review dispatched (#2761 and nemar-db-backup#6) |
 | 2026-12-03T16:15-08:00 | A1 r1 review in; owner questions Q1 and Q2 posted on #2757 (issuecomment-7396565975) |
+| 2026-12-03T16:16-08:00 | Deviation: A1 r1 fix round runs beside A2 and A5 (3 implementers for about an hour); no new card dispatches until one of the three reports |
+| 2026-12-03T16:24-08:00 | A1 r1 fixes pushed; r2 delta review started |
+| 2026-12-03T16:25-08:00 | A1 r2: all round-1 findings fixed; one suggestion (scratch OUT_ROOT in emergency export) sent as a final one-line fix |
+| 2026-12-03T16:45-08:00 | A2 reported #2769 (head 32e3fc0f); scope verified (index.ts entry lines only); r1 panel of 2 started; index token asked |
+| 2026-12-03T16:45-08:00 | A4 dispatched |
