@@ -31,6 +31,7 @@
 
 import { createHash } from "node:crypto";
 import { changeLogEntry } from "../../../scripts/scrub/ledger.js";
+import { bufferSource } from "../../../shared/identifier-readers.js";
 import { EDF_HEADER_BYTES } from "../../../shared/identifier-scan.js";
 import {
   JsonBlankUnverified,
@@ -45,6 +46,7 @@ import {
   type ProvenanceChange,
   provenanceReadmeNote,
 } from "../../../shared/privacy-correction-text.js";
+import { applyPatchRanges, planFifPatch } from "../../../shared/scrub/fif-patch.js";
 import {
   NEMAR_BIDSIGNORE_ENTRY,
   withBidsignoreEntry,
@@ -381,11 +383,29 @@ export function canonicalValue(value: unknown): string {
 }
 
 /**
- * The patched content of a git-held recording, as the import scrub leaves it, for each date
- * setting the scrub may have run with (a first import sets dates; a re-import does not). Null when
- * the scrub would leave the header alone.
+ * A git-held FIF file as the import scrub leaves it (ADR 0159), or nothing: a file the scrub would
+ * leave alone or refuse, and a file whose read throws, which is then unexplained, never a failed
+ * re-pull plan.
  */
-function patchedRecordings(bytes: Buffer): Buffer[] {
+async function fifPatched(path: string, bytes: Buffer): Promise<Buffer[]> {
+  // Untested defense: no input is known to make the in-memory reader throw.
+  try {
+    const p = await planFifPatch(bufferSource(bytes), path);
+    if (p.incomplete || p.refused || p.ranges.length === 0) return [];
+    return [Buffer.from(applyPatchRanges(bytes, p.ranges))];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The patched content of a git-held recording, as the import scrub leaves it: for an EDF or BDF
+ * file, for each date setting the scrub may have run with (a first import sets dates; a re-import
+ * does not); for a FIF file, ADR 0159's patch at its path, which sets no date. Empty when the scrub
+ * would leave the recording alone or would refuse it.
+ */
+async function patchedRecordings(path: string, bytes: Buffer): Promise<Buffer[]> {
+  if (/\.fif(\.gz)?$/i.test(path)) return fifPatched(path, bytes);
   const out: Buffer[] = [];
   if (bytes.length < EDF_HEADER_BYTES) return out;
   for (const dates of [true, false]) {
@@ -408,12 +428,12 @@ function patchedRecordings(bytes: Buffer): Buffer[] {
  * `x.bytes` and `ours.bytes` are null when the blob was not read (missing past the bound); a
  * recognizer that needs bytes it does not have answers null, which counts the path unexplained.
  */
-export function explainEdit(
+export async function explainEdit(
   path: string,
   x: Side,
   ours: Side,
   ctx: ExplainContext,
-): EditName | null {
+): Promise<EditName | null> {
   if (identity(x) === identity(ours)) return "identical";
   const name = baseName(path);
   const root = isRootPath(path);
@@ -424,7 +444,7 @@ export function explainEdit(
       return "annexed-from-git";
     }
     if (RECORDING_PATH.test(path) && keyDigest(ours.key)?.backend === "SHA256E") {
-      for (const patched of patchedRecordings(x.bytes)) {
+      for (const patched of await patchedRecordings(path, x.bytes)) {
         if (keyMatchesBytes(ours.key, patched)) return "scrubbed-git-held";
       }
     }

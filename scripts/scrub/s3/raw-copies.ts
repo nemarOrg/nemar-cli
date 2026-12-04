@@ -7,7 +7,7 @@
  * maintainer's decision of 2026-10-06 is "Delete the raw copies after verifying they match", so
  * each raw VERSION must match, by what its kind can be compared with:
  *
- * - a raw recording (`.edf`, `.bdf`) is byte for byte an annex key of the plan: its sha256 is the
+ * - a raw recording (`.edf`, `.bdf`, `.fif`, `.fif.gz`; `rawKindOf`, ADR 0159) is byte for byte an annex key of the plan: its sha256 is the
  *   sha256 a key of `plan.keys` names, and its size is that key's size. An annex key names its
  *   bytes (git-annex stores content under the sha256 and size of the content), and that is what
  *   this rests on: the plan read a clean key's header and size, not its whole body, and only a key

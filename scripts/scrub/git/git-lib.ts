@@ -1008,7 +1008,12 @@ function setDiffSize(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   return n;
 }
 
-const EDF_PATH = /\.(edf|bdf)$/i;
+/**
+ * A recording the S3 plan reads (`isScrubRecording`): EDF, BDF, FIF and `.fif.gz` (ADR 0159). The
+ * name and the failure words (`edf-key-unaccounted`, `edf-path-not-a-pointer`, `edfKeys`) predate
+ * FIF and are kept, so a proof from before still reads; they cover every such recording.
+ */
+const EDF_PATH = /\.(edf|bdf|fif|fif\.gz)$/i;
 /** Regular files and symlinks: the modes an annex pointer or an annexed link can have. */
 const POINTER_MODES = new Set(["100644", "100755", "120000"]);
 /** A pointer file or a symlink target is a line long; a bigger blob at an EDF path is content. */
@@ -1325,7 +1330,7 @@ export async function verifyRewrite(opts: VerifyOptions): Promise<VerifyResult> 
     fail("tip-paths-mismatch", pathDiffs);
   }
 
-  // Every EDF/BDF key in every commit of every ref is accounted for. A key counts when it is a
+  // Every recording key (EDF, BDF, FIF) in every commit of every ref is accounted for. A key counts when it is a
   // NEW key, or the S3 plan READ its header and found nothing to scrub; an old key, a key the
   // plan never saw and one it could not read all fail, and so does an EDF path that is content.
   const accounted = new Set([

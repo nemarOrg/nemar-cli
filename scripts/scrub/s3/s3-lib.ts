@@ -622,36 +622,82 @@ export interface AssemblyLayout {
   copiedBytes: number;
 }
 
+/** The bytes of an object a patch replaces: from the first range's start to the last's end. */
+export interface PatchSpan {
+  start: number;
+  /** Exclusive. */
+  end: number;
+}
+
+/** An EDF or BDF patch: the 256-byte header. */
+export const HEADER_SPAN: Readonly<PatchSpan> = { start: 0, end: EDF_HEADER_BYTES };
+
 /**
- * How one new object is built from an old one of `size` bytes.
+ * A patch that starts this far into an object is uploaded in a window of its own, after the bytes
+ * before it are copied server side; one that starts nearer the start is in part 1.
+ */
+export const DEEP_PATCH_BYTES = 64 * MIB;
+/** The largest window of patched bytes one assembly uploads (read whole into memory first). */
+export const MAX_UPLOAD_WINDOW_BYTES = 128 * MIB;
+
+/**
+ * How one new object is built from an old one of `size` bytes whose patch replaces bytes in `span`
+ * (the EDF header by default).
  *
- * Up to {@link SINGLE_PUT_MAX} it is one put-object of the patched content. Above it, part 1
- * is the first {@link FIRST_PART_BYTES} (the whole object when it is under that plus the 5 MiB
- * minimum, so the remainder is never a runt non-final part) and is uploaded patched; the rest
- * is `upload-part-copy` in ranges of at most `maxCopyPart`. Every non-final part is at least
+ * Up to {@link SINGLE_PUT_MAX} it is one put-object of the patched content. Above it, the bytes
+ * holding the patch are read, patched and uploaded as one part, and every other byte is
+ * `upload-part-copy` in ranges of at most `maxCopyPart`. For a patch that starts within
+ * {@link DEEP_PATCH_BYTES} of the start (the EDF header, a FIF measurement info that comes first),
+ * the uploaded part is part 1, from byte 0 to at least {@link FIRST_PART_BYTES} and past the patch
+ * (the whole object when the rest would be under the 5 MiB minimum, so the remainder is never a
+ * runt); a deeper patch (a FIF measurement info written after the data) is preceded by copied parts
+ * of `maxCopyPart` each and a last one of at least 5 MiB (the window starts lower when it would be
+ * less), so none is a runt either. Every non-final part is at least
  * {@link MIN_PART_BYTES}, which S3 enforces at completion.
  */
 export function planAssembly(
   size: number,
   maxCopyPart: number = MAX_COPY_PART_BYTES,
+  span: Readonly<PatchSpan> = HEADER_SPAN,
 ): AssemblyLayout {
   if (!Number.isInteger(size) || size < EDF_HEADER_BYTES) throw new StageError("size-too-small");
   if (maxCopyPart < MIN_PART_BYTES || maxCopyPart > MAX_COPY_PART_BYTES) {
     throw new StageError("bad-part-size", EXIT.usage);
   }
+  if (
+    !Number.isInteger(span.start) ||
+    !Number.isInteger(span.end) ||
+    span.start < 0 ||
+    span.end <= span.start ||
+    span.end > size
+  ) {
+    throw new StageError("bad-patch-span");
+  }
   if (size <= SINGLE_PUT_MAX) {
     return { mode: "put", parts: [], uploadedBytes: size, copiedBytes: 0 };
   }
-  const first = size < FIRST_PART_BYTES + MIN_PART_BYTES ? size : FIRST_PART_BYTES;
-  const parts: PartSpec[] = [{ number: 1, kind: "upload", start: 0, end: first - 1 }];
-  let start = first;
+  // The uploaded window [from, to): from 0, or from the MiB before a deep patch, moved down by
+  // what would otherwise be a runt copied part (under 5 MiB) just before the window.
+  let from = span.start < DEEP_PATCH_BYTES ? 0 : Math.floor(span.start / MIB) * MIB;
+  const runt = from % maxCopyPart;
+  if (runt > 0 && runt < MIN_PART_BYTES) from -= runt;
+  let to = Math.max(span.end, from + FIRST_PART_BYTES);
+  if (size - to < MIN_PART_BYTES) to = size;
+  if (to - from > MAX_UPLOAD_WINDOW_BYTES) throw new StageError("patch-span-too-large");
+  const parts: PartSpec[] = [];
+  for (let start = 0; start < from; start += maxCopyPart) {
+    const end = Math.min(start + maxCopyPart, from) - 1;
+    parts.push({ number: parts.length + 1, kind: "copy", start, end });
+  }
+  parts.push({ number: parts.length + 1, kind: "upload", start: from, end: to - 1 });
+  let start = to;
   while (start < size) {
     const end = Math.min(start + maxCopyPart, size) - 1;
     parts.push({ number: parts.length + 1, kind: "copy", start, end });
     start = end + 1;
   }
   if (parts.length > MAX_PARTS) throw new StageError("too-many-parts");
-  return { mode: "multipart", parts, uploadedBytes: first, copiedBytes: size - first };
+  return { mode: "multipart", parts, uploadedBytes: to - from, copiedBytes: size - (to - from) };
 }
 
 /** S3 calls one new object costs at most (a skipped, already-assembled object costs fewer). */
@@ -677,23 +723,25 @@ export function callsFor(layout: AssemblyLayout): Record<string, number> {
 
 /**
  * The byte windows the verify stage compares between an old and a new object: `n` evenly
- * spaced windows of `len` bytes plus the final `len` bytes. Windows start at or after the
- * header, because the first 256 bytes differ by design and are checked on their own.
+ * spaced windows of `len` bytes plus the final `len` bytes. Windows start at or after `from`: the
+ * EDF header by default, because its first 256 bytes differ by design and are checked on their
+ * own; a FIF object is sampled from 0, and each window is compared with the patch applied to it.
  */
 export function sampleRanges(
   size: number,
   n: number = DEFAULT_SAMPLES,
   len: number = SAMPLE_BYTES,
+  from: number = EDF_HEADER_BYTES,
 ): Array<[number, number]> {
-  if (size <= EDF_HEADER_BYTES) return [];
-  const usable = size - EDF_HEADER_BYTES;
+  if (size <= from) return [];
+  const usable = size - from;
   const starts = new Set<number>();
   if (usable <= len) {
-    starts.add(EDF_HEADER_BYTES);
+    starts.add(from);
   } else {
     const span = usable - len;
-    for (let i = 0; i < n; i++) starts.add(EDF_HEADER_BYTES + Math.floor((i * span) / n));
-    starts.add(EDF_HEADER_BYTES + span);
+    for (let i = 0; i < n; i++) starts.add(from + Math.floor((i * span) / n));
+    starts.add(from + span);
   }
   return [...starts]
     .sort((a, b) => a - b)
