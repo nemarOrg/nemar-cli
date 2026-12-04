@@ -1,7 +1,8 @@
 # ADR 0162: The default data host derives from the API host
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-04
+**Accepted:** 2026-12-04
 **Owner:** Seyed Yahya Shirazi
 
 Issue #2822, epic #2813.
