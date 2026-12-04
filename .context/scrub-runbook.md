@@ -1223,7 +1223,7 @@ aws s3api list-objects-v2 --bucket nemar --prefix "$D/" --delimiter / --output j
 ```
 
 Expect only `objects/`, `version/`, `archives/` (none for a dataset over the archive policy), `zarr/` (none without a Zarr copy) and `corrections/`, plus anything the maintainer has named, and `loose_objects` 0.
-Anything else, such as `qa/` (pipeline QA output that `scripts/hallu-qa-sync.sh` copies from Hallu) or `staging/` (an import's staging area, which a finished import removes): it is counted below; stop and ask before the flip.
+Anything else, such as `qa/` (pipeline QA output that the `scripts/hallu-qa-sync.sh` job copied from Hallu until it was retired on 2026-10-13) or `staging/` (an import's staging area, which a finished import removes): it is counted below; stop and ask before the flip.
 
 Then the history and the staging copies, counts only (`staging/` is excluded from public read by the bucket policy, `backend/src/services/bucket-policy.ts`, but it is a copy NEMAR controls):
 
@@ -1432,7 +1432,7 @@ None of them is solved, and none may be reported as solved.
    A branch is not this: it is deleted before the clone ("Before each dataset", item 7).
 2. **The Hallu copies.**
    `scripts/hallu-sync.sh` (hourly, by its header; the live crontab is UNVERIFIED) keeps, for every public `nm` dataset, a clone with its annexed content under `/data/qumulo/openneuro/<id>` and the archive zip as `zip_files/<id>.zip`, readable by the `nemar` group, and never deletes a dataset that goes private (it removes only an incomplete download).
-   `processed/<id>/` holds the pipeline's QA output, which `scripts/hallu-qa-sync.sh` copies to `s3://nemar/<id>/qa/` (step 16 lists that prefix).
+   `processed/<id>/` holds the pipeline's QA output, which `scripts/hallu-qa-sync.sh` copied to `s3://nemar/<id>/qa/` until it was retired on 2026-10-13 (step 16 lists that prefix).
    Decided by the maintainer on 2026-10-06: "Leave the Hallu copies."
    What the operator will see: at first, nothing.
    The sync compares the version it recorded with the catalog's latest version, and a scrub keeps the version numbers, so it logs `[SKIP] <id>: data up to date` and keeps the pre-scrub clone and zip without an error.
