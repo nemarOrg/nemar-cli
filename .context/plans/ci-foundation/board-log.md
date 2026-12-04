@@ -41,6 +41,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:27-08:00 | Lead: #2420 card B5c with both parts; fail open means the full gate runs whenever any condition is unproven; advisor before dispatch; merges into the epic only after the lead reads the diff; ships after S1 and B2 | lead |  |
 | 2026-12-03T21:53-08:00 | S1 deviations accepted: deny step after Setup Bun (its Bun proof needs bun; Setup Bun handles no key); TOLERATED_GAPS 154-161 for ADR 0162 (lead to confirm the numbers are held); two message lines in dataset.ts; tests use API_URL_OVERRIDE_ENV. Nightly canary only possible after epic-to-dev (nightly checks out dev) | manager |  |
 | 2026-12-03T21:53-08:00 | Lead: ADR 0154-0161 are held on other branches (G8 0154/0160, MeSH 0155, OpenNeuro 0156-0159, G2b 0161); TOLERATED_GAPS with delete-on-arrival comments is right (0153 is on dev and not in the set); nightly and passwordless first exercise the deny after epic-to-dev and after the release; Docker image on the owner's cleanup list | lead |  |
+| 2026-12-03T23:25-08:00 | Lead: #2837 (live OpenNeuro count in auto-import-tag integration test) joins B3 and the quarantine list; the tracked row lands in B3's PR | lead |  |
 
 ## Log
 
