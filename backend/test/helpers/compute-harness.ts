@@ -40,7 +40,7 @@ export interface ComputeHarness {
   db: Database;
   /**
    * Only with `withD1`: a Miniflare D1 with every migration applied. It is never reset, except that a
-   * new instance (see `reset`) starts from the migrations again.
+   * new instance (see `reset`) starts from the migrations and the caller's `setup` again.
    */
   d1?: D1Database;
   /** Bindings: production-shaped (`ENVIRONMENT` is `production`) unless overridden. */
@@ -86,11 +86,31 @@ async function listKeys(bucket: R2Bucket): Promise<string[]> {
   return out.sort();
 }
 
+/** One Miniflare instance of the harness: what `setup` receives, and what a replacement renews. */
+export interface ComputeHarnessInstance {
+  mf: Miniflare;
+  records: R2Bucket;
+  results: R2Bucket;
+  d1?: D1Database;
+}
+
+export interface ComputeHarnessOptions {
+  /** A Miniflare D1 with every migration applied, as `d1`. */
+  withD1?: boolean;
+  /**
+   * Seed the instance. It runs after the migrations on the first start and again on every replacement
+   * (`reset`), within the start budget, so D1 rows a suite seeds belong here: a row seeded once in a
+   * `beforeAll` is gone after a replacement. Objects put in a bucket here do not outlast the next `reset`,
+   * which empties both buckets.
+   */
+  setup?: (instance: ComputeHarnessInstance) => Promise<void>;
+}
+
 export async function startComputeHarness(
-  opts: { withD1?: boolean } = {},
+  opts: ComputeHarnessOptions = {},
 ): Promise<ComputeHarness> {
   const start = () =>
-    retryInfrastructure("miniflare", async () => {
+    retryInfrastructure("miniflare", async (): Promise<ComputeHarnessInstance> => {
       const mf = new Miniflare({
         modules: true,
         script: "export default { fetch() { return new Response('ok') } }",
@@ -108,7 +128,9 @@ export async function startComputeHarness(
           d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
           await applyMigrations(d1, migrationFiles());
         }
-        return { mf, records, results, d1 };
+        const instance = { mf, records, results, d1 };
+        await opts.setup?.(instance);
+        return instance;
       } catch (err) {
         await mf.dispose().catch(() => {});
         throw err;
