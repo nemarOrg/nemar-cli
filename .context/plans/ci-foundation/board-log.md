@@ -53,6 +53,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:47-08:00 | B3 lead granted the import-count window fix in weekly summary, tied to facts.windowStart and keeping the inclusive boundary. All six items proceed; gatherPublishMetrics and ticket work stay outside scope. | lead |  |
 | 2026-12-04T00:49-08:00 | B3 item 4 authorization includes the import-count query constant, its gatherImports binding and removal of the unused window modifier exclusively. Continuation uses the existing branch. | lead |  |
 | 2026-12-04T00:51-08:00 | Lead authorized B2b to fix the demonstrated R2-only probe gap with a real-channel guard. Ten loaded runs did not reproduce the natural trigger; do not continue investigating it. B2c starts after B2b merges. | lead |  |
+| 2026-12-04T01:16-08:00 | Include #2849 in B3 on #2847, as authorized by the lead, since this is the version-dependent refusal found during B3 item 1. Keep #2377 referenced with #2410 evidence. | manager |  |
 
 ## Log
 
@@ -133,3 +134,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:09-08:00 | Verified B2b #2848 exact head and two-file scope. Recovered R2 guard passed on manager run, five loaded compute-derivatives runs recorded, full lifecycle awaits normal Linux process discovery. |
 | 2026-12-04T01:11-08:00 | Verified B3 #2847 exact head, seven-file scope and three authorized summary edits. Manager selected 281 tests green and lint exited 0 with 156 baseline warnings. #2410 is on dev; lead review requested. |
 | 2026-12-04T01:13-08:00 | Dispatched B2b and B6 round-1 fix batches in the two freed slots. Both get lead delta review. B5c remains the third active worker. |
+| 2026-12-04T01:16-08:00 | Verified three B5c review fixes on same-PR head b60c4b8f; targeted manager tests 39/39 and shell/workflow checks passed. Lead delta requested. |
