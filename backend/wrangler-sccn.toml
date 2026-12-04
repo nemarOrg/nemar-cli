@@ -134,7 +134,7 @@ mode = "smart"
 #                  only "0 4 * * *", and auto-import fires solely on the cron
 #                  string matching AUTO_IMPORT_CRON, so it never runs in dev.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]
