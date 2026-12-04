@@ -17,9 +17,13 @@
  *
  * The rules (card R3; owner decision of 2026-12-03):
  *
- * - `subject_name_1` and `subject_name_2`: any value that is not a placeholder
+ * - `subject_name_1`, `subject_name_2` and `anonymized_name`: any value that is not a placeholder
  *   ({@link MEF3_PLACEHOLDERS}, or the BIDS subject label of the path) is `mef3-subject-name`
- *   (identifier).
+ *   (identifier). `anonymized_name` is meant to hold a label, but nothing stops a writer putting a
+ *   name in it (round 1 review, lead ruling 2026-12-03).
+ * - Bytes after the first NUL of `subject_name_1`, `subject_name_2` or `subject_ID`: a field
+ *   blanked by writing a NUL at its first byte still ships the name behind it, so any non-zero
+ *   byte there is `mef3-subject-name` (identifier), whatever the visible text.
  * - `subject_ID`: the one rule for a recording's own subject identifier (`readSubjectId`, as
  *   SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label or a short code; a
  *   name (a word of letters the name test flags, `Marlow`) is `mef3-subject-name` (identifier);
@@ -41,8 +45,8 @@
  *   the epoch put a recording, is not a finding, and neither is a real 1 January). A time the file marks as offset (negative) while the offset is not in it
  *   (section 3 encrypted, or no offset entered) is already offset: what the reader would show is
  *   not the acquisition date, so it is not a finding.
- * - Not scanned: `anonymized_name` (the anonymized label), `channel_name` (the electrode's
- *   label), `reference_description` and every number. An experimenter or operator names no participant, and MEF3 has no field for one.
+ * - Not scanned: `channel_name` (the electrode's label), `reference_description` and every
+ *   number. An experimenter or operator names no participant, and MEF3 has no field for one.
  *
  * An encrypted section 2 or 3 (encryption level above 0; the screen has no password) is never
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
@@ -130,6 +134,11 @@ export interface Mef3Section3 {
   subjectName2: string;
   subjectId: string;
   recordingLocation: string;
+  /**
+   * The subject fields that hold a non-zero byte after their first NUL, by field word
+   * (`subject_name_1`, `subject_name_2`, `subject_ID`), each with that text (NULs as spaces).
+   */
+  hiddenAfterNul: Array<[field: string, text: string]>;
 }
 
 /** A `.tmet` file's fields, as far as they could be read. Values, never put in a report. */
@@ -177,6 +186,19 @@ function textAt(bytes: Uint8Array, [offset, length]: readonly [number, number]):
   const field = bytes.subarray(offset, offset + length);
   const nul = field.indexOf(0);
   return UTF8.decode(nul < 0 ? field : field.subarray(0, nul));
+}
+
+/** The text after a field's first NUL when any byte there is not zero (NULs as spaces), or null. */
+function textAfterNul(
+  bytes: Uint8Array,
+  [offset, length]: readonly [number, number],
+): string | null {
+  const field = bytes.subarray(offset, offset + length);
+  const nul = field.indexOf(0);
+  if (nul < 0) return null;
+  const rest = field.subarray(nul + 1);
+  if (rest.every((b) => b === 0)) return null;
+  return UTF8.decode(rest.map((b) => (b === 0 ? 0x20 : b))).trim();
 }
 
 /** A stored time, or null for meflib's no-entry value or a time past a safe integer. */
@@ -236,6 +258,16 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
           subjectName2: textAt(bytes, AT.subjectName2),
           subjectId: textAt(bytes, AT.subjectId),
           recordingLocation: textAt(bytes, AT.recordingLocation),
+          hiddenAfterNul: (
+            [
+              ["subject_name_1", AT.subjectName1],
+              ["subject_name_2", AT.subjectName2],
+              ["subject_ID", AT.subjectId],
+            ] as const
+          ).flatMap(([field, range]): Array<[string, string]> => {
+            const hidden = textAfterNul(bytes, range);
+            return hidden === null ? [] : [[field, hidden]];
+          }),
         };
   const storedStartTime = bytes.length >= AT.startTime + 8 ? timeAt(view, AT.startTime) : null;
   const storedEndTime = bytes.length >= AT.endTime + 8 ? timeAt(view, AT.endTime) : null;
@@ -384,6 +416,25 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
       });
     }
     out.push(...subjectIdFindings(s3.subjectId, "mef3.subject_ID", path));
+    // A field blanked at its first byte still holds what came after: never read as empty.
+    for (const [word, hidden] of s3.hiddenAfterNul) {
+      const field = `mef3.${word}`;
+      if (out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) continue;
+      out.push({
+        kind: "mef3-subject-name",
+        severity: "identifier",
+        field,
+        shape: shapeOf(hidden),
+      });
+    }
+  }
+  if (!isMef3Placeholder(metadata.anonymizedName, path)) {
+    out.push({
+      kind: "mef3-subject-name",
+      severity: "identifier",
+      field: "mef3.anonymized_name",
+      shape: shapeOf(metadata.anonymizedName.trim()),
+    });
   }
   const sessionHit = sessionNameHit(metadata.sessionName, path);
   if (sessionHit !== null) {

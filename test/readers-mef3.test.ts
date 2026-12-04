@@ -451,11 +451,56 @@ describe("the rules", () => {
     expect(fires("tel +1 555 010 0123")).toEqual(["mef3-freetext/review"]);
   });
 
-  test("anonymized_name, channel_name and reference_description are not scanned", () => {
-    let bytes = withText(base, 564, 256, "Avery Marlow");
-    bytes = withText(bytes, 52, 256, "a.marlow@example.org");
+  test("channel_name and reference_description are not scanned", () => {
+    let bytes = withText(base, 52, 256, "a.marlow@example.org");
     bytes = withText(bytes, 6664, 2048, "/Users/amarlow");
     expect(scanMef3Metadata(metadataOf(bytes), PATH)).toEqual([]);
+  });
+
+  test("anonymized_name: the subject-name rule, any value but a placeholder or the label", () => {
+    const found = (value: string) =>
+      scanMef3Metadata(metadataOf(withText(base, 564, 256, value)), PATH);
+    const named = found("Avery Marlow");
+    expect(kinds(named)).toEqual(["mef3-subject-name/identifier"]);
+    expect(named[0]?.field).toBe("mef3.anonymized_name");
+    for (const placeholder of ["", "not_entered", "anonymized", "sub-2"]) {
+      expect(found(placeholder), placeholder).toEqual([]);
+    }
+  });
+
+  test("a subject field blanked at its first byte still fires on what follows the NUL", () => {
+    // A NUL written over the first byte of a name: the visible text is empty, the name is not.
+    const blanked = (offset: number, name: string) => {
+      const bytes = withText(base, offset, 128, `x${name}`);
+      bytes[offset] = 0;
+      return scanMef3Metadata(metadataOf(bytes), PATH);
+    };
+    for (const [offset, field] of [
+      [SUBJECT_NAME_1, "mef3.subject_name_1"],
+      [SUBJECT_NAME_2, "mef3.subject_name_2"],
+      [SUBJECT_ID, "mef3.subject_ID"],
+    ] as const) {
+      const found = blanked(offset, "Marlow");
+      expect({ field, kinds: kinds(found), at: found.map((f) => f.field) }).toEqual({
+        field,
+        kinds: ["mef3-subject-name/identifier"],
+        at: [field],
+      });
+      expect(JSON.stringify(found)).not.toContain("Marlow");
+    }
+    // A placeholder with NULs after it, and a name followed by more of itself: one finding.
+    expect(
+      scanMef3Metadata(metadataOf(withText(base, SUBJECT_NAME_1, 128, "not_entered")), PATH),
+    ).toEqual([]);
+    const both = withText(base, SUBJECT_NAME_1, 128, "Avery");
+    both[SUBJECT_NAME_1 + 10] = 0x4d;
+    expect(kinds(scanMef3Metadata(metadataOf(both), PATH))).toEqual([
+      "mef3-subject-name/identifier",
+    ]);
+    // Text after the NUL of a field that is not a subject's (the recording location) is not read.
+    const location = withText(base, RECORDING_LOCATION, 512, "Ward 4");
+    location[RECORDING_LOCATION + 20] = 0x4d;
+    expect(scanMef3Metadata(metadataOf(location), PATH)).toEqual([]);
   });
 
   test("start time: a day is a date finding; 1 January, no time and an offset not in the file are not", () => {

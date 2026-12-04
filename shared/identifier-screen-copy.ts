@@ -403,9 +403,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nifti-dicom-date",
   ),
   "mef3-subject-name": kind(
-    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, or its subject ID or session name holds a name.",
+    "A subject name field of a MEF3 file (subject_name_1, subject_name_2 or anonymized_name) holds a value that is not a placeholder, a subject name or subject ID holds text after the NUL that ends it, or its subject ID or session name holds a name.",
     MEF3,
-    "Blank the field in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "Blank the whole field, every byte of it, in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
     "mef3-subject-name",
   ),
   "mef3-subject-id": kind(
