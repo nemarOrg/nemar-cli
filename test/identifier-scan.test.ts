@@ -300,9 +300,9 @@ describe("coverage and summaries", () => {
       "participants.tsv",
     ]);
     // The EEGLAB reader reads the .set and claims the .fdt beside it (card A5); the FIF reader
-    // reads the .fif.gz (card R1).
-    expect(cov.byReader).toEqual({ edf: 2, eeglab: 1, fif: 1 });
-    expect(cov.unscreened).toEqual({ ".nii.gz": 1 });
+    // reads the .fif.gz (card R1) and the NIfTI reader the .nii.gz (card R2).
+    expect(cov.byReader).toEqual({ edf: 2, eeglab: 1, fif: 1, nifti: 1 });
+    expect(cov.unscreened).toEqual({});
   });
 
   test("summaries carry counts, and shapes carry no letters or digits", () => {
