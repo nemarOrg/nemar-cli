@@ -48,6 +48,7 @@ describe("zarrFailureColumns (#774)", () => {
     expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
+      codes: { maxshield: 1 },
     });
     expect(f.hadErrors).toBe(true);
   });
@@ -128,8 +129,9 @@ describe("zarrFailureColumns (#774)", () => {
 
   test("stored payload size is independent of the entries (counts + pointer only)", () => {
     // Successor to the old per-entry sanitize/length-cap test: since #1189
-    // nothing from an entry is stored at all, so a huge or malformed item
-    // cannot bloat the row -- only the entry count and the pointer land.
+    // nothing from an entry is stored but its code, counted (#1805), so a huge
+    // or malformed item cannot bloat the row: a long code is cut to 64
+    // characters and every other field is dropped.
     const f = zarrFailureColumns({
       errors: 3,
       data_failures: [
@@ -138,12 +140,15 @@ describe("zarrFailureColumns (#774)", () => {
         { code: "x".repeat(200) },
       ],
     });
+    const cutCode = `${"x".repeat(63)}…`;
     expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
       count: 3,
       detail_ref: "zarr/index.json",
+      codes: { c: 1, [cutCode]: 1 },
     });
-    expect((f.dataFailuresJson as string).length).toBeLessThan(100);
+    expect((f.dataFailuresJson as string).length).toBeLessThan(150);
     expect(f.dataFailuresJson).not.toContain("x".repeat(64));
+    expect(f.dataFailuresJson).not.toContain("huge");
   });
 });
 
@@ -237,6 +242,7 @@ describe("migration 0046 + zarr-ready handler SQL", () => {
     expect(JSON.parse(r.zarr_data_failures as string)).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
+      codes: { maxshield: 1 },
     });
     expect(r.zarr_failed_at).not.toBeNull();
   });

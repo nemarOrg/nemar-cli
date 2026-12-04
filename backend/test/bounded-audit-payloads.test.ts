@@ -215,7 +215,7 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     return out;
   }
 
-  test("a failed run stores a count and pointer, independent of entry count", async () => {
+  test("a failed run stores counts and a pointer, independent of entry count", async () => {
     const df = failures(877);
     expect(byteLength(JSON.stringify(df))).toBeGreaterThan(95_000); // fixture reaches the boundary
     const res = await post({
@@ -229,8 +229,13 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     expect(res.status).toBe(200);
 
     const stored = row().zarr_data_failures as string;
+    // Counts and a pointer, per-code counts included (#1805); nothing per file.
     expect(byteLength(stored)).toBeLessThan(100);
-    expect(JSON.parse(stored)).toEqual({ count: 877, detail_ref: "zarr/index.json" });
+    expect(JSON.parse(stored)).toEqual({
+      count: 877,
+      detail_ref: "zarr/index.json",
+      codes: { mixed_sample_rates: 877 },
+    });
     expect(stored).not.toContain("sub-0000");
     expect(row().zarr_failure_count).toBe(877);
   });
@@ -248,6 +253,7 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
     expect(JSON.parse(row().zarr_data_failures as string)).toEqual({
       count: 2,
       detail_ref: "zarr/index.json",
+      codes: { mixed_sample_rates: 2 },
     });
     expect(row().zarr_failed_at).not.toBeNull();
   });
@@ -285,6 +291,7 @@ describe("zarr-ready callback zarr_data_failures (#1189, real handler)", () => {
       detail_ref: "zarr/index.json",
       pending: 1,
       discovered: 3,
+      codes: { mixed_sample_rates: 1 },
     });
   });
 

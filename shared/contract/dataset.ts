@@ -244,6 +244,13 @@ export const catalogItemSchema = catalogItemObjectSchema.superRefine((val, ctx) 
 export type CatalogItem = z.infer<typeof catalogItemObjectSchema>;
 
 /**
+ * Most codes the failure-code summary inside `zarr_data_failures` carries
+ * (#1805). The writer (`zarrFailureColumns`) enforces it; the contract below
+ * documents it and does not check it.
+ */
+export const ZARR_FAILURE_CODES_MAX = 20;
+
+/**
  * GET /datasets/:id detail. Backend returns `SELECT d.* , participants,
  * latest_version, owner_username, owner_github` — a superset of the catalog row
  * (#853/#864 parity). Unlike the list query, the detail query does NOT COALESCE
@@ -324,6 +331,14 @@ export const datasetDetailSchema = catalogItemObjectSchema
          */
         events_upload_failed: z.literal(true).optional(),
         manifest_upload_failed: z.literal(true).optional(),
+        /**
+         * Failures per code over the published index's `failures` list (#1805):
+         * at most ZARR_FAILURE_CODES_MAX codes, highest count first, ties by code; an entry with no
+         * code counts under "uncoded". Present only when the list has an entry.
+         */
+        codes: z.record(z.string(), z.number().int().nonnegative()).optional(),
+        /** More codes existed than `codes` carries. Present only when true. */
+        codes_truncated: z.literal(true).optional(),
       })
       .passthrough()
       .nullable()
