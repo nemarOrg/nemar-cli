@@ -1,5 +1,5 @@
 /**
- * How an import's finalize hands its publication to the server (ADR 0152, which supersedes ADR
+ * How an import's finalize hands its publication to the server (ADR 0156, which supersedes ADR
  * 0089's wait for the identifier screen).
  *
  * Finalize never approves a mirror. It requests publication, records the importer's own holds on

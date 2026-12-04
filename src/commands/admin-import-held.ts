@@ -1,6 +1,6 @@
 /**
  * `nemar admin import held`: the held OpenNeuro mirror imports, each with its one cause (epic
- * #2713, #2715, ADR 0153), from `GET /admin/imports/held`.
+ * #2713, #2715, ADR 0157), from `GET /admin/imports/held`.
  *
  *   nemar admin import held           one line per held mirror, longest held first
  *   nemar admin import held --json    the route's answer as it came

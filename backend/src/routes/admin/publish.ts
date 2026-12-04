@@ -704,7 +704,7 @@ export function registerPublishRoutes(admin: AdminRouter): void {
 
     // The claim, the dispatch token, the head check, the records of the acknowledgment and the
     // override, the dispatch and the claim's release are one service (`claimAndDispatchApproval`),
-    // shared with the server's release of a held import (ADR 0152).
+    // shared with the server's release of a held import (ADR 0156).
     const answer = await claimAndDispatchApproval(c.env, {
       datasetId,
       request,

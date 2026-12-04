@@ -2,5 +2,5 @@
 # stash is shared by every worktree of this repository, so concurrent commits in parallel
 # worktrees can pop each other's work (.memory/git-stash-shared-across-worktrees.md).
 bunx lint-staged --no-stash
+# The root `typecheck` already compiles backend/ (`tsc --noEmit -p backend`).
 bun run typecheck
-cd backend && bun run typecheck

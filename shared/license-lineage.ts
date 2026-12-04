@@ -202,7 +202,7 @@ export type Resolver = (typeof RESOLVERS)[number];
 
 /**
  * Where a source was declared. `mirror` is not a declaration: it is the snapshot an OpenNeuro
- * mirror (`on` id) was imported from, which NEMAR knows from its own records (ADR 0153) and adds
+ * mirror (`on` id) was imported from, which NEMAR knows from its own records (ADR 0157) and adds
  * only for the server's automatic acknowledgment of that mirror; it is never a dataset's credit.
  */
 export const SOURCE_ORIGINS = [
@@ -997,7 +997,7 @@ export interface SourceInputs {
   readme: string | null;
   /**
    * The DOI of the OpenNeuro snapshot an `on` mirror was imported from
-   * (`10.18112/openneuro.<ds>.v<tag>`), origin `mirror`; absent for every other reader (ADR 0153).
+   * (`10.18112/openneuro.<ds>.v<tag>`), origin `mirror`; absent for every other reader (ADR 0157).
    */
   mirrorUpstream?: string | null;
 }

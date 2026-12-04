@@ -17,15 +17,17 @@
  * recorded reason on the request, which counts only for the administrator who gave it (ADR 0086).
  * But for an OpenNeuro mirror (an `on` dataset) whose import is complete and whose data check is
  * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: right after recording
- * it, the route asks the server's release (ADR 0152, `services/import-release.ts`), which
+ * it, the route asks the server's release (ADR 0156, `services/import-release.ts`), which
  * dispatches the approval attributed to the acknowledging administrator; a mirror the release
- * holds then is tried again by its 30-minute tick.
+ * holds then is tried again by the release sweep, every 30 minutes on its own cron.
  *
- * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget (1,000).
+ * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget
+ * (`SUBREQUESTS_PER_INVOCATION` in `lib/invocation-budget.ts`, of which the route takes a tenth: see
+ * the comment on `ACK_BATCH_MAX`).
  * Network reads per eligible-looking request: the repository's `main` ref, the screened commit's
  * recursive tree, up to six repository files and the registry records (up to ten sources, cached
  * per DOI), and for recording dates up to two access reads: about twenty. An apply then asks the
- * release for each request it acknowledged (ADR 0152 and 0153), which for an `on` mirror reads
+ * release for each request it acknowledged (ADR 0156 and 0157), which for an `on` mirror reads
  * `main` again, at most one comparison and one GitHub App token, and dispatches once: about five
  * more. Twenty requests at about twenty-five each is about 500, inside the budget with GitHub's
  * retries; a request that fails a database-only check reads nothing. The command pages at the
@@ -457,7 +459,7 @@ export function registerUpstreamAckRoutes(admin: AdminRouter): void {
         console.error(`[acknowledge-batch] ${e.dataset_id}: record threw ${errorClass(err)}`);
         return { ...ev.result, outcome: "not_recorded:write_failed" };
       }
-      // ADR 0152 and 0153: an acknowledged mirror is released now, not on the next tick. Never
+      // ADR 0156 and 0157: an acknowledged mirror is released now, not on the next tick. Never
       // throws; anything but an `on` request in production answers without doing anything
       // (`not-mirror`, `non-production`), and the outcome is reported beside the acknowledgment.
       const release = await releaseHeldImport(c.env, row.dataset_id, "acknowledgment");

@@ -252,7 +252,7 @@ const NOT_SCREEN_HOLDS: ReadonlySet<HeldCause> = new Set<HeldCause>([
 /**
  * Why a snapshot is still not public 24 hours after its clock started. The order is the order a
  * person would look: a request held by the identifier screen first, then what the import's last
- * error says, then whether anything was dispatched at all. The request's own held cause (ADR 0153)
+ * error says, then whether anything was dispatched at all. The request's own held cause (ADR 0157)
  * is carried on the miss beside this (`held_cause`), and one about the screen's verdict or what it
  * covers is a screen hold here too; the others ({@link NOT_SCREEN_HOLDS}) leave the order above to
  * decide.

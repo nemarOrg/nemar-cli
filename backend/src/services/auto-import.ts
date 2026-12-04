@@ -250,7 +250,7 @@ export async function autoImportTick(env: Bindings): Promise<void> {
   // Pinned to the tag discovery found, never the mirror's default HEAD (ADR 0111 decision 10). A
   // workflow older than the pin ignores the key; the CLI resolves the latest tag itself then.
   await triggerOpenNeuroOnboard(picked.id, token, { tag: picked.latestTag });
-  // The dispatch starts an attempt (ADR 0152), the first one included: the job row is upserted
+  // The dispatch starts an attempt (ADR 0156), the first one included: the job row is upserted
   // with the attempt stamped and any earlier attempt's data check cleared. After the dispatch, so
   // a dispatch GitHub refused leaves no row behind for the stuck sweep to quarantine; a new row is
   // `preparing` at `prepare`, which the workflow's own callbacks move on. An existing row keeps its

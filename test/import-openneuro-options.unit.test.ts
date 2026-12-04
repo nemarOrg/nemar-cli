@@ -1,5 +1,5 @@
 /**
- * `nemar admin import openneuro` no longer takes `--screen-wait-minutes` (ADR 0152): finalize does
+ * `nemar admin import openneuro` no longer takes `--screen-wait-minutes` (ADR 0156): finalize does
  * not wait for the identifier screen, so the option would be accepted and do nothing. Commander
  * refuses it as an unknown option instead.
  */

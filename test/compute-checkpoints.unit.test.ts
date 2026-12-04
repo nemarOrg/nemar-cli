@@ -637,6 +637,9 @@ describe("the progress vectors file", () => {
         row("g.set", "failed", "internal_error", "record"),
         row("h.set", "failed", "step_failed", "iclabel_locations"),
         row("i.set", "succeeded", null, null, [{ step: "nemar-quality", code: "plugin_failed" }]),
+        // a recording the stored floor's decisions refuse (nemar-ica 1.0.0-b3): passed at import, failed at
+        // preprocess, the step kept
+        row("j.set", "failed", "floor_refused", "floor_decisions"),
       ],
     },
     {

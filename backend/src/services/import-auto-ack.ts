@@ -1,11 +1,11 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * names why every held mirror is held (ADR 0153, epic #2713, #2715).
+ * names why every held mirror is held (ADR 0157, epic #2713, #2715).
  *
  * A mirror (`on` id) is a copy of an OpenNeuro snapshot whose bytes are public upstream under the
  * upstream's license. When its identifier screen needs an acknowledgment, the server records one
  * itself, under the rules of the batch acknowledgment (ADR 0086, amendments of 2026-11-25 and
- * 2026-11-28), and the release (`import-release.ts`, ADR 0152) then publishes it. The rules are
+ * 2026-11-28), and the release (`import-release.ts`, ADR 0156) then publishes it. The rules are
  * not new: `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and
  * `buildAckReason` from `shared/upstream-ack.ts`, so a photo, face or questionnaire file, a BIDS
  * photograph, a direct identifier, a free-text finding or an unread sidecar is never acknowledged
@@ -606,8 +606,22 @@ export type MirrorAckDecision =
   | { kind: "held"; cause: HeldCause; detail: string }
   /** The screened commit is no longer `main`: the release re-screens once. */
   | { kind: "stale" }
+  /**
+   * Every check passed but some gaps are ones a second read may fill
+   * ({@link MIRROR_RESCREEN_REASONS}, listed in `reasons`): held as `cause` and `detail`, and the
+   * release re-screens once if the request's one re-screen is not spent.
+   */
+  | { kind: "transient"; cause: HeldCause; detail: string; reasons: string[] }
   /** A read failed (GitHub, a registry): nothing concluded, tried again on the tick. */
   | { kind: "retry"; cause: HeldCause; detail: string };
+
+/**
+ * The incomplete reasons a second screen may clear: a file or a dataset stopped on the clock
+ * (`time`), and a recording of a readable format that was not read (`recordings-unread`). Both are
+ * transient (their remedy is to read again) and neither is ever credited (ADR 0157, lead ruling
+ * 2026-12-03), so a mirror short only on these is re-screened once before it is held.
+ */
+export const MIRROR_RESCREEN_REASONS: ReadonlySet<string> = new Set(["time", "recordings-unread"]);
 
 const retry = (cause: HeldCause, why: string): MirrorAckDecision => ({
   kind: "retry",
@@ -636,6 +650,8 @@ export async function evaluateMirrorAck(
     screenState: readStoredState(row.identifier_screen_status),
     report,
     exclusions: mirrorExclusions(datasetId),
+    // Let through so every other check decides first: no workflow run on a mirror held anyway.
+    rereadable: MIRROR_RESCREEN_REASONS,
   });
   const held = (
     why: NotEligibleReason,
@@ -646,6 +662,13 @@ export async function evaluateMirrorAck(
     detail: why,
   });
   if (!screen.eligible) return held(screen.reason);
+  // The gaps a second screen may clear are never credited: what the rest of the rule weighs is
+  // the screen without them, and if any is there the release re-screens instead.
+  const rereadable = screen.credited.reasons.filter((r) => MIRROR_RESCREEN_REASONS.has(r));
+  const credited: CreditedNeed = {
+    kinds: screen.credited.kinds,
+    reasons: screen.credited.reasons.filter((r) => !MIRROR_RESCREEN_REASONS.has(r)),
+  };
   if (!report?.head || !report.scan) return held("no_screen");
   const photo = photoRefusal(report);
   if (photo) return { kind: "held", ...photo };
@@ -712,14 +735,14 @@ export async function evaluateMirrorAck(
   if (read.result.sources.some((s) => s.status === "fetch_failed")) {
     return retry("license-unknown", "a registry did not answer");
   }
-  const lineage = lineageEligibility(read.result, screen.credited);
-  if (!lineage.eligible) return held(lineage.reason, screen.credited);
+  const lineage = lineageEligibility(read.result, credited);
+  if (!lineage.eligible) return held(lineage.reason, credited);
   // The reason names the mirror's own snapshot, or nothing is acknowledged. Final, not retried:
   // the dataset's own declaration names another source first.
   if (lineage.source.id.toLowerCase() !== upstream.doi.toLowerCase()) {
     return { kind: "held", cause: "license-unknown", detail: "not_own_upstream" };
   }
-  if (needsCredit(screen.credited)) {
+  if (needsCredit(credited)) {
     let access: string;
     try {
       access = await readUpstreamAccess(lineage.source);
@@ -730,10 +753,14 @@ export async function evaluateMirrorAck(
     // (ADR 0053): a mirror is asked again, and held as `dates` only on a record that says the
     // upstream is not open.
     if (access === "unknown") return retry("dates", "upstream access unknown");
-    if (access !== "open") return held("upstream_access", screen.credited);
+    if (access !== "open") return held("upstream_access", credited);
+  }
+  if (rereadable.length > 0) {
+    const cause = causeOfRefusal("screen_incomplete", report, null) ?? "no-rule";
+    return { kind: "transient", cause, detail: "screen_incomplete", reasons: rereadable };
   }
   const reason = reasonEligibility(
-    buildAckReason(report, lineage.source, lineage.others, screen.credited),
+    buildAckReason(report, lineage.source, lineage.others, credited),
   );
   if (!reason.eligible) return held(reason.reason);
   const details = {
@@ -754,7 +781,7 @@ export async function evaluateMirrorAck(
   return {
     kind: "acknowledge",
     reason: reason.reason,
-    cause: acknowledgedCause(report, screen.credited),
+    cause: acknowledgedCause(report, credited),
     details,
   };
 }
@@ -862,6 +889,8 @@ export type AutoAckOutcome =
   | { kind: "acknowledged"; clicker: number }
   | { kind: "held"; cause: HeldCause }
   | { kind: "stale" }
+  /** Held for gaps a second screen may clear (`reasons`): the release re-screens once if it may. */
+  | { kind: "transient"; reasons: string[] }
   | { kind: "retry" };
 
 /**
@@ -897,6 +926,13 @@ export async function autoAcknowledgeMirror(
       console.log(`[import-auto-ack] ${datasetId}: held, ${decision.cause} (${decision.detail})`);
       await stampHeldCause(env.DB, row.id, decision.cause, decision.detail);
       return { kind: "held", cause: decision.cause };
+    case "transient":
+      // Held as it is until a re-screen starts, which restamps it; held for good if none may.
+      console.log(
+        `[import-auto-ack] ${datasetId}: transient, ${decision.cause} (${decision.detail})`,
+      );
+      await stampHeldCause(env.DB, row.id, decision.cause, decision.detail);
+      return { kind: "transient", reasons: decision.reasons };
     case "acknowledge": {
       let recorded = false;
       try {

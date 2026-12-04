@@ -20,10 +20,16 @@
  * - `subject_name_1` and `subject_name_2`: any value that is not a placeholder
  *   ({@link MEF3_PLACEHOLDERS}, or the BIDS subject label of the path) is `mef3-subject-name`
  *   (identifier).
+ * - Bytes after the first NUL of `subject_name_1`, `subject_name_2`, `subject_ID` or
+ *   `anonymized_name`: a field blanked by writing a NUL at its first byte still ships the name
+ *   behind it, so any non-zero byte there is `mef3-subject-name` (identifier), whatever the
+ *   visible text (lead ruling 2026-12-03).
  * - `subject_ID`: the one rule for a recording's own subject identifier (`readSubjectId`, as
  *   SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label or a short code; a
  *   name (a word of letters the name test flags, `Marlow`) is `mef3-subject-name` (identifier);
- *   any other text is `mef3-subject-id` (review).
+ *   any other text is `mef3-subject-id` (review). `anonymized_name` takes the same rule's name
+ *   reading (lead ruling 2026-12-03): a name there is `mef3-subject-name`; it is meant to hold a
+ *   code, so any other text (`MAYO_017`) is nothing.
  * - `session_name` ({@link sessionNameHit}; lead ruling on review round 2): split on `_`, `,`, `;`
  *   and whitespace. A `sub-<value>` part is read as a subject identifier: a value that reads as
  *   a name (`readSubjectId`) and is not the path's own BIDS subject label fires. A part keyed by
@@ -41,18 +47,23 @@
  *   the epoch put a recording, is not a finding, and neither is a real 1 January). A time the file marks as offset (negative) while the offset is not in it
  *   (section 3 encrypted, or no offset entered) is already offset: what the reader would show is
  *   not the acquisition date, so it is not a finding.
- * - Not scanned: `anonymized_name` (the anonymized label), `channel_name` (the electrode's
- *   label), `reference_description` and every number. An experimenter or operator names no participant, and MEF3 has no field for one.
+ * - Not scanned: `channel_name` (the electrode's label), `reference_description` and every
+ *   number. An experimenter or operator names no participant, and MEF3 has no field for one.
  *
  * An encrypted section 2 or 3 (encryption level above 0; the screen has no password) is never
  * decrypted: the read is `partial` (`encrypted`), with the findings of the parts in the clear.
- * A file shorter than the metadata layout is `partial` (`corrupt`), with the findings of the parts
- * it holds; another MEF version or byte order is `partial` (`unsupported-version`); a `.tmet`
- * whose type string is not `tmet` is another format (`not-applicable`).
+ * Every other read that leaves a field that can name a person unread (a subject name or ID, the
+ * session name or description, the recording location or the channel description) is `partial`
+ * (`person-field-unread`), never a reason an acknowledgment credits (ADR 0157, lead ruling
+ * 2026-12-03): a file that stops inside one of those fields, with the findings of the fields it
+ * holds (each field decides on its own); another MEF version or byte order, read not at all; and a
+ * read refused past the byte limit. A file short only of what follows those fields, or too short to
+ * hold its type string and version, is `partial` (`corrupt`); a `.tmet` whose type string is not
+ * `tmet` is another format (`not-applicable`).
  */
 
 // Types only: the registry imports the readers, so a runtime import back would be a cycle.
-import type { FormatReader, ReaderLimits, ReaderResult } from "../identifier-readers";
+import type { FormatReader, RangeSource, ReaderLimits, ReaderResult } from "../identifier-readers";
 import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { bidsSubjectLabel, readSubjectId } from "./snirf";
@@ -90,6 +101,23 @@ const AT = {
   recordingLocation: [13_724, 512],
 } as const;
 
+/**
+ * The fields that can name a person, each decided on its own: one the file stops inside is unread
+ * (`person-field-unread`), whatever else the file holds.
+ */
+const PERSON_FIELDS: ReadonlyArray<readonly [number, number]> = [
+  AT.sessionName,
+  AT.anonymizedName,
+  AT.channelDescription,
+  AT.sessionDescription,
+  AT.subjectName1,
+  AT.subjectName2,
+  AT.subjectId,
+  AT.recordingLocation,
+];
+/** Where section 3's own fields start being read: the recording time offset and the GMT offset. */
+const SECTION3_HEAD_BYTES = AT.gmtOffset + 4;
+
 /** meflib's "no entry" for a time: the smallest 64-bit integer. */
 const UUTC_NO_ENTRY = -(2n ** 63n);
 /** The only byte order meflib writes and reads: little-endian. */
@@ -112,6 +140,7 @@ export const MEF3_PLACEHOLDERS: ReadonlySet<string> = new Set([
   "anonymized",
 ]);
 
+/** A section's fields as far as the file holds them: a field it stops inside reads as "". */
 export interface Mef3Section2 {
   channelDescription: string;
   sessionDescription: string;
@@ -126,6 +155,11 @@ export interface Mef3Section3 {
   subjectName2: string;
   subjectId: string;
   recordingLocation: string;
+  /**
+   * The subject fields that hold a non-zero byte after their first NUL, by field word
+   * (`subject_name_1`, `subject_name_2`, `subject_ID`), each with that text (NULs as spaces).
+   */
+  hiddenAfterNul: Array<[field: string, text: string]>;
 }
 
 /** A `.tmet` file's fields, as far as they could be read. Values, never put in a report. */
@@ -146,14 +180,19 @@ export interface Mef3Metadata {
   channelName: string;
   sessionName: string;
   anonymizedName: string;
+  /** The text after `anonymized_name`'s first NUL when any byte there is not zero, or null. */
+  anonymizedNameAfterNul: string | null;
   /** Section 1, or null when the file stops before it. Above 0: encrypted at that level. */
   section2Encryption: number | null;
   section3Encryption: number | null;
   /** Null when encrypted or past the end of the file. */
   section2: Mef3Section2 | null;
   section3: Mef3Section3 | null;
-  /** Why a part was not read. */
-  unread?: "encrypted" | "corrupt";
+  /**
+   * Why a part was not read: encrypted; a field that can name a person past the end of the file;
+   * or only what follows those fields past it (`corrupt`).
+   */
+  unread?: "encrypted" | "person-field-unread" | "corrupt";
 }
 
 export type Mef3Reading =
@@ -170,6 +209,19 @@ function textAt(bytes: Uint8Array, [offset, length]: readonly [number, number]):
   const field = bytes.subarray(offset, offset + length);
   const nul = field.indexOf(0);
   return UTF8.decode(nul < 0 ? field : field.subarray(0, nul));
+}
+
+/** The text after a field's first NUL when any byte there is not zero (NULs as spaces), or null. */
+function textAfterNul(
+  bytes: Uint8Array,
+  [offset, length]: readonly [number, number],
+): string | null {
+  const field = bytes.subarray(offset, offset + length);
+  const nul = field.indexOf(0);
+  if (nul < 0) return null;
+  const rest = field.subarray(nul + 1);
+  if (rest.every((b) => b === 0)) return null;
+  return UTF8.decode(rest.map((b) => (b === 0 ? 0x20 : b))).trim();
 }
 
 /** A stored time, or null for meflib's no-entry value or a time past a safe integer. */
@@ -208,26 +260,41 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
   const encrypted2 = (section2Encryption ?? 0) > 0;
   const encrypted3 = (section3Encryption ?? 0) > 0;
   if (encrypted2 || encrypted3) unread = "encrypted";
+  // A file cut short: each field that can name a person decides on its own. One the file stops
+  // inside is unread; a file short only of what follows them is `corrupt`, its fields all read.
+  if (PERSON_FIELDS.some((range) => !has(range))) unread ??= "person-field-unread";
   if (!has(AT.section2) || !has(AT.section3)) unread ??= "corrupt";
+  /** A field's text, or "" when the file stops inside it (counted above). */
+  const text = (range: readonly [number, number]) => (has(range) ? textAt(bytes, range) : "");
 
   const section2: Mef3Section2 | null =
-    encrypted2 || !has(AT.section2)
+    encrypted2 || bytes.length <= AT.section2[0]
       ? null
       : {
-          channelDescription: textAt(bytes, AT.channelDescription),
-          sessionDescription: textAt(bytes, AT.sessionDescription),
-          referenceDescription: textAt(bytes, AT.referenceDescription),
+          channelDescription: text(AT.channelDescription),
+          sessionDescription: text(AT.sessionDescription),
+          referenceDescription: text(AT.referenceDescription),
         };
   const section3: Mef3Section3 | null =
-    encrypted3 || !has(AT.section3)
+    encrypted3 || bytes.length < SECTION3_HEAD_BYTES
       ? null
       : {
           recordingTimeOffset: timeAt(view, AT.recordingTimeOffset),
           gmtOffset: view.getInt32(AT.gmtOffset, true),
-          subjectName1: textAt(bytes, AT.subjectName1),
-          subjectName2: textAt(bytes, AT.subjectName2),
-          subjectId: textAt(bytes, AT.subjectId),
-          recordingLocation: textAt(bytes, AT.recordingLocation),
+          subjectName1: text(AT.subjectName1),
+          subjectName2: text(AT.subjectName2),
+          subjectId: text(AT.subjectId),
+          recordingLocation: text(AT.recordingLocation),
+          hiddenAfterNul: (
+            [
+              ["subject_name_1", AT.subjectName1],
+              ["subject_name_2", AT.subjectName2],
+              ["subject_ID", AT.subjectId],
+            ] as const
+          ).flatMap(([field, range]): Array<[string, string]> => {
+            const hidden = has(range) ? textAfterNul(bytes, range) : null;
+            return hidden === null ? [] : [[field, hidden]];
+          }),
         };
   const storedStartTime = bytes.length >= AT.startTime + 8 ? timeAt(view, AT.startTime) : null;
   const storedEndTime = bytes.length >= AT.endTime + 8 ? timeAt(view, AT.endTime) : null;
@@ -240,15 +307,16 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
     storedEndTime,
     startTime: shownTime(storedStartTime, section3),
     endTime: shownTime(storedEndTime, section3),
-    channelName: header ? textAt(bytes, AT.channelName) : "",
-    sessionName: header ? textAt(bytes, AT.sessionName) : "",
-    anonymizedName: header ? textAt(bytes, AT.anonymizedName) : "",
+    channelName: text(AT.channelName),
+    sessionName: text(AT.sessionName),
+    anonymizedName: text(AT.anonymizedName),
+    anonymizedNameAfterNul: has(AT.anonymizedName) ? textAfterNul(bytes, AT.anonymizedName) : null,
     section2Encryption,
     section3Encryption,
     section2,
     section3,
   };
-  if (!header) unread = "corrupt";
+  if (!header) unread ??= "corrupt";
   if (unread !== undefined) metadata.unread = unread;
   return { kind: "metadata", metadata };
 }
@@ -376,6 +444,30 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
       });
     }
     out.push(...subjectIdFindings(s3.subjectId, "mef3.subject_ID", path));
+    // A field blanked at its first byte still holds what came after: never read as empty.
+    for (const [word, hidden] of s3.hiddenAfterNul) {
+      const field = `mef3.${word}`;
+      if (out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) continue;
+      out.push({
+        kind: "mef3-subject-name",
+        severity: "identifier",
+        field,
+        shape: shapeOf(hidden),
+      });
+    }
+  }
+  // The anonymized label is a code by design (`MAYO_017`): only the rule's name reading fires.
+  out.push(
+    ...subjectIdFindings(metadata.anonymizedName, "mef3.anonymized_name", path).filter(
+      (f) => f.kind === "mef3-subject-name",
+    ),
+  );
+  if (metadata.anonymizedNameAfterNul !== null) {
+    const field = "mef3.anonymized_name";
+    if (!out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) {
+      const shape = shapeOf(metadata.anonymizedNameAfterNul);
+      out.push({ kind: "mef3-subject-name", severity: "identifier", field, shape });
+    }
   }
   const sessionHit = sessionNameHit(metadata.sessionName, path);
   if (sessionHit !== null) {
@@ -410,6 +502,16 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
   return out;
 }
 
+/** A read that left every field that can name a person unread, with no finding. */
+const personFieldUnread = (): ReaderResult => ({
+  findings: [],
+  coverage: "partial",
+  incomplete: "person-field-unread",
+});
+
+/** The registry's `LimitExceeded`, by name: this module imports the registry only as types. */
+const isLimitError = (e: unknown) => e instanceof Error && e.name === "LimitExceeded";
+
 export const MEF3_READER: FormatReader = {
   id: "mef3",
   extensions: [TMET],
@@ -420,11 +522,20 @@ export const MEF3_READER: FormatReader = {
     // never opened. Neither is required: a segment without them holds nothing more to screen.
     return pairByName(stem(path, TMET), [], [".tdat", ".tidx"], siblings);
   },
-  async scan(src, path): Promise<ReaderResult> {
-    // One read of the whole layout; a source past its limits throws, which counts the file
-    // `partial` (`limit`) before anything was found.
-    const reading = readMef3Metadata(await src.read(0, MEF3_METADATA_BYTES));
+  async scan(src: RangeSource & { readonly limited?: boolean }, path): Promise<ReaderResult> {
+    // One read of the whole layout. A source past its limits refuses it, and nothing is read:
+    // the subject's fields among it, so the file is a person field unread, never `limit`.
+    let bytes: Uint8Array;
+    try {
+      bytes = await src.read(0, MEF3_METADATA_BYTES);
+    } catch (e) {
+      if (isLimitError(e) && src.limited === true) return personFieldUnread();
+      throw e;
+    }
+    const reading = readMef3Metadata(bytes);
     if (reading.kind === "not-mef3") return { findings: [], coverage: "not-applicable" };
+    // Another version or byte order: none of its fields were read, the subject's included.
+    if (reading.kind === "unsupported-version") return personFieldUnread();
     if (reading.kind !== "metadata") {
       return { findings: [], coverage: "partial", incomplete: reading.kind };
     }
