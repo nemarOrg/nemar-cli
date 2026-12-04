@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T10:04-08:00 |
-| Next tick | 2026-12-04T10:09-08:00 |
+| Last tick | 2026-12-04T10:06-08:00 |
+| Next tick | 2026-12-04T10:11-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 35 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 36 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 | B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | active | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Dev advanced to 7c92e095 after G2b. Keep the verified gate work and merge current dev on the same branch once the initial worker exits. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | active | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Refresh pushed gate e35c2372 with dev 7c92e095 and verify weekly-summary, ADR and OpenNeuro. QB2G-ACK asks lead to clear one type-only parse site. |
 
 ## Questions
 
@@ -109,6 +109,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB2C-TS | B2c | May B2c continue the caller migration while the lead resolves the guard registration’s 61 transitive TypeScript diagnostics? | Continue caller migration; assign guard scope inside #2813 (Recommended) / Keep B2c atomic and grant a bounded dependency fix | none | 2026-12-04T09:00 | closed | Run the caller migration in B2c. B2d fixes type boundaries and registers the guard after B2c merges, within #2813. (lead, 2026-12-04T08:31-08:00) |
 | QB2C-0141 | B2c | May B2c make the migration 0141 scenarios independently recreate their existing state on both engines? | Authorize a test-only per-scenario fixture (Recommended) / Preserve the atomic 0141 scenario and test recovery around it | none | 2026-12-04T09:00 | closed | Granted: recreate migration 0141 pre-state per case on SQLite and D1, preserve all assertions, and run separately and in order. Escalate any other coupled caller individually. (owner, 2026-12-04T08:40-08:00) |
 | QB2D-IMPORTS | B2d | May B2d align the types in four more files reached through the lifecycle fixture on the merged B2c parent? | Authorize the four files for type-only fixes (Recommended) / Specify a narrower boundary that keeps the gate and runtime coverage | none | 2026-12-04T10:00-08:00 | closed | Granted: type-only changes in the four named files for seven diagnostics. Preserve bytes, hashing, routing and parsing. Keep both compilers, runtime coverage and ratchet gates. (owner, 2026-12-04T09:26-08:00) |
+| QB2G-ACK | GATE-B | May the G1b gate include the existing typed JSON reader at the one newly reached OpenNeuro auto-ack parse call site? | Authorize the one type-only call-site change (Recommended) / Specify another route to both clean compilers | none | 2026-12-04T11:00-08:00 | open |  |
 
 ## Proposals
 
@@ -209,7 +210,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24218-13c3-73e2-9b2b-ba159eca5690 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:26-08:00 | reported |
 | 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | stopped |
 | 01a24226-2c53-7a90-be8f-95aa5815784a | implementer r1 fixes continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:42-08:00 | reported |
-| 01a24233-7f9d-7a32-bc59-1137d8b12cb0 | gate implementer r1 | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T09:56-08:00 | running |
+| 01a24233-7f9d-7a32-bc59-1137d8b12cb0 | gate implementer r1 | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T09:56-08:00 | reported |
+| 01a2423c-6cab-7d73-b8d8-db4f08e620c8 | gate continuation after dev advanced | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T10:06-08:00 | running |
 
 ## Previous Codex handoff, 2026-12-04
 
