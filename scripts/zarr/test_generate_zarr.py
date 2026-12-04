@@ -21430,6 +21430,51 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         )
         self.assertEqual(len(self.store_objects()), 4, "a deferral removes no object")
 
+    def test_a_lost_race_that_reaches_ready_reports_its_own_write(self):
+        """The retry's ETag in the callback is the one its own PUT returned, not
+        the competitor's. In process, the window opened by wrapping the real read
+        (the precedent `publish_competitor_before` uses); the competitor serves no
+        raw store, so the re-merge publishes."""
+        head = self.commit(self.VHDR)
+        self.serve(self.DERIVED, source_commit=head, failures=(self.VHDR,))
+        competitor: dict[str, bytes] = {}
+        original = generate_zarr.read_index_with_etag
+
+        def read_then_publish(bucket, dataset_id):
+            index, etag = original(bucket, dataset_id)
+            if not competitor:
+                doc = json.loads(self.index_bytes() or b"{}")
+                doc["competitor_round"] = 1
+                competitor["bytes"] = json.dumps(doc).encode()
+                with open(os.path.join(self.zarr, "index.json"), "wb") as fh:
+                    fh.write(competitor["bytes"])
+            return index, etag
+
+        generate_zarr.read_index_with_etag = read_then_publish
+        self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        log = out.getvalue()
+        self.assertEqual(rc, 0, log)
+        self.assertIn("re-reading and re-merging once", log)
+        with open(self.callback) as fh:
+            body = json.load(fh)
+        self.assertEqual(body["status"], "ready")
+        published = self.index_bytes() or b""
+        self.assertNotIn(b"competitor_round", published, "the retry's write is what survives")
+        self.assertEqual(body["index_etag"], hashlib.md5(published).hexdigest())
+        self.assertNotEqual(body["index_etag"], hashlib.md5(competitor["bytes"]).hexdigest())
+        puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
+        self.assertEqual(len(puts), 2)
+
     # --- the publish retry --------------------------------------------------
 
     def test_a_retry_against_a_newer_serving_index_is_abandoned(self):
