@@ -57,7 +57,10 @@ It pulls the GitHub sources, probes the Worker's own credentials (B6), evaluates
 **Where it reports within a day:** one tracking issue on `nemarDatasets/.github`, the repository and credential of the weekly report, titled "Scheduled jobs late or failing", mentioning `@nemarAdmin` when opened and in a comment whenever a problem is added (QB1).
 The body is rewritten to the current state each day (ADR 0053's shape) and the issue closes only when every read succeeded and nothing is late, failing or over the threshold (ADR 0052).
 It is production-only, refuses outside production on its own, and is not in `DEV_CRON_ALLOWLIST`; ledger writes themselves are harmless on the dev Worker.
-**Who watches the checker:** `scheduled-watch.yml` in nemar-cli (B9) reads a public `GET /webhooks/heartbeat` that answers only `{ "last_check_at": ... }`, fails red and opens one issue with the built-in `GITHUB_TOKEN` when the check is older than 27 hours or unreadable; the check pulls the watcher's runs in turn.
+**Who watches the checker:** `scheduled-watch.yml` in nemar-cli (B9) reads a public `GET /webhooks/heartbeat` that answers only `{ "last_check_at": ... }`.
+It fails red and opens one issue with the built-in `GITHUB_TOKEN` when the check is older than 26 hours or unreadable.
+At the 15:00 UTC watch, 13:00 UTC yesterday is the freshness limit and 12:00 UTC yesterday is stale, per the lead's 2026-12-04 review ruling.
+The check pulls the watcher's runs in turn.
 
 **The weekly report** (ADR 0054: the Monday issue on `nemarDatasets/.github`, public, counts and fixed words only).
 Four new sections, each `null` (unknown, attention) when its read fails, all decided in `shared/contract/weekly-attention.ts` so the CLI's exit code agrees:

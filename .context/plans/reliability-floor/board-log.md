@@ -182,3 +182,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T02:26-08:00 | B9 round-1 wait reached 20 minutes. Green Tests cannot clear the review gate; one status reminder sent. B4 integration-dev shard 1/6 still running. |
 | 2026-12-04T02:28-08:00 | Paused under the owner stop condition: B4 and B9 are open and ready with all checks green and successful exact-head Tests, but neither lead round-1 record has returned. B6/B7 wait on B4; epic-to-dev and release remain lead-owned. |
 | 2026-12-04T07:57-08:00 | Resumed owner-authorized Codex lease. Observed B9 r1 at 780bff29 on #2853 and opened a scoped Sol medium fix dispatch. B4 #2854 still awaits the lead review already running. |
+| 2026-12-04T07:58-08:00 | Verified B9 fix round thread 01a241c7-1e82-7f00-96ed-42628b1ce561 from its rollout: Sol medium in the existing B9 worktree. |
+| 2026-12-04T07:58-08:00 | Dry-run merge 624d0695 vs dev cd0a7cc8 found ADR index, weekly sweep and formatter, weekly decisions test, and typecheck ratchet conflicts. Verified dev has migration through 0183 and the production-only held-import waitUntil. |
+| 2026-12-04T08:00-08:00 | Observed B4 Claude r1 on #2854 at 083a4c9e. Retitled the PR; prepared three scoped fixes for the next free Codex slot. The lead waived a delta review for the small fixes. |
+| 2026-12-04T08:00-08:00 | Recorded the approved 26-hour watcher boundary in B9 and the plan on the board branch. |
