@@ -3300,7 +3300,15 @@ def power_line_frequency_for(
         if not isinstance(data, dict):
             continue
         v = data.get("PowerLineFrequency")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        # Finite only: Python's JSON parser accepts `Infinity`, `-Infinity`, `NaN`
+        # and an overflowing `1e999`, and a non-finite value in the store root is
+        # not JSON a strict reader can parse (#2192).
+        if (
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+            and v > 0
+        ):
             plf = float(v)
     return plf
 
@@ -8122,7 +8130,16 @@ def embed_attr(meta_path: str, key: str, value: object) -> None:
 
     Reads `meta_path`, sets `attributes[key] = value`, and writes back in place.
     Preserves all other fields. Use `embed_root_attr` for the store-root shorthand.
+
+    Refuses, with a `ValueError` naming `key` and before the file is touched, a
+    `value` that is not strict JSON (a NaN or an infinity anywhere in it): a
+    strict reader could not parse the document it would produce (#2192). Only
+    the embedded value is checked, never what biosigIO already wrote.
     """
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError as exc:
+        raise ValueError(f"attribute {key!r} is not strict JSON: {exc}") from exc
     with open(meta_path, encoding="utf-8") as fh:
         doc = json.load(fh)
     doc.setdefault("attributes", {})[key] = value

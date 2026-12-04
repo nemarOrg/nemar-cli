@@ -4,7 +4,9 @@ plan_patches is exercised with a real resolver function, not a fake)."""
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from patch_power_line_frequency import (  # type: ignore[import-not-found]  # no
     set_value_descriptions,
     store_meta_key,
 )
+from generate_zarr import power_line_frequency_for  # type: ignore[import-not-found]  # noqa: E402
 
 
 class TestStoreMetaKey(unittest.TestCase):
@@ -71,6 +74,34 @@ class TestPlanPatches(unittest.TestCase):
 
         out = plan_patches(stores, resolve)
         self.assertEqual(out, [("sub-01/eeg/sub-01_eeg.zarr", "sub-01/eeg/sub-01_eeg.set", 60.0)])
+
+
+class TestPlanPatchesRefusesNonFinite(unittest.TestCase):
+    """#2192: the patch script resolves through the converter's own
+    `power_line_frequency_for`, so a sidecar holding a non-finite value plans no
+    patch, and the store root it would have written never gets one."""
+
+    def test_only_the_finite_sidecar_is_planned(self):
+        literals = ("Infinity", "-Infinity", "NaN", "1e999", "60")
+        stores, head = [], set()
+        with tempfile.TemporaryDirectory() as repo:
+            for i, literal in enumerate(literals):
+                rec = f"sub-{i:02d}/eeg/sub-{i:02d}_task-rest_eeg.set"
+                sidecar = rec.replace(".set", ".json")
+                os.makedirs(os.path.join(repo, os.path.dirname(rec)))
+                with open(os.path.join(repo, sidecar), "w", encoding="utf-8") as fh:
+                    fh.write('{"PowerLineFrequency": %s}' % literal)
+                head.add(sidecar)
+                stores.append({"path": rec, "zarr": rec.replace(".set", ".zarr")})
+
+            def resolve(path: str):
+                return power_line_frequency_for(repo, path, head, "HEAD")
+
+            out = plan_patches(stores, resolve)
+        self.assertEqual(
+            out,
+            [("sub-04/eeg/sub-04_task-rest_eeg.zarr", "sub-04/eeg/sub-04_task-rest_eeg.set", 60.0)],
+        )
 
 
 class TestEventsMetaKey(unittest.TestCase):

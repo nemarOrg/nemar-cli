@@ -1052,6 +1052,15 @@ class TestBidsSuffixModality(unittest.TestCase):
         self.assertIsNone(bids_suffix_modality("noextnounderscore"))
 
 
+# JSON literals Python's parser accepts that are not finite numbers (#2192).
+NON_FINITE_JSON_LITERALS = ("Infinity", "-Infinity", "NaN", "1e999")
+
+
+def _refuse_constant(name: str) -> object:
+    """`parse_constant` for a strict read: a NaN or an infinity is an error."""
+    raise ValueError(f"non-finite JSON constant {name}")
+
+
 class TestPowerLineFrequencyFor(unittest.TestCase):
     def _write(self, root: str, rel: str, body: dict) -> None:
         p = os.path.join(root, rel)
@@ -1102,6 +1111,58 @@ class TestPowerLineFrequencyFor(unittest.TestCase):
             self._write(d, "sub-01/eeg/sub-01_task-rest_eeg.json", {"PowerLineFrequency": "n/a"})
             head = {"sub-01/eeg/sub-01_task-rest_eeg.json"}
             self.assertIsNone(power_line_frequency_for(d, rec, head, "HEAD"))
+
+    def _write_raw(self, root: str, rel: str, text: str) -> None:
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_non_finite_value_is_refused(self):
+        # #2192: Python's JSON parser accepts all four, and each used to reach
+        # the store root as a value no strict reader can parse.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        for literal in NON_FINITE_JSON_LITERALS:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                self.assertIsNone(power_line_frequency_for(d, rec, {sidecar}, "HEAD"))
+
+    def test_a_non_finite_value_does_not_override_a_finite_ancestor(self):
+        # Refused like any other unusable value: the less specific sidecar's
+        # finite value still applies.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        for literal in NON_FINITE_JSON_LITERALS:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                self._write(d, "task-rest_eeg.json", {"PowerLineFrequency": 50})
+                head = {sidecar, "task-rest_eeg.json"}
+                self.assertEqual(power_line_frequency_for(d, rec, head, "HEAD"), 50.0)
+
+    def test_a_finite_value_embeds_exactly_as_before(self):
+        # The fix must not move a byte of a store that converts today: the store
+        # root after embedding 50 or 60.0 is `json.dump(doc)` of the same
+        # document, byte for byte, as it was before #2192.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        root = {"zarr_format": 3, "node_type": "group",
+                "attributes": {"format": "biosigio-zarr", "channel_groups": ["eeg_250hz"]}}
+        for literal, value in (("50", 50.0), ("60.0", 60.0)):
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                plf = power_line_frequency_for(d, rec, {sidecar}, "HEAD")
+                self.assertEqual(plf, value)
+                store = os.path.join(d, "rec.zarr")
+                os.makedirs(store)
+                meta = os.path.join(store, "zarr.json")
+                with open(meta, "w", encoding="utf-8") as fh:
+                    json.dump(root, fh)
+                embed_root_attr(store, "power_line_frequency", plf)
+                expected = {**root, "attributes": {**root["attributes"],
+                                                   "power_line_frequency": value}}
+                with open(meta, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), json.dumps(expected))
 
     def test_a_utf8_bom_sidecar_is_honored(self):
         # Behavior change (#1527): the strict UTF-8 read kept the BOM, so
@@ -1194,6 +1255,22 @@ class TestEmbedAttr(unittest.TestCase):
             with open(meta, encoding="utf-8") as fh:
                 doc = json.load(fh)
             self.assertEqual(doc["attributes"]["my_key"], "my_value")
+
+    def test_a_value_that_is_not_strict_json_is_refused_before_writing(self):
+        # #2192: the store root must stay parseable by a strict reader. The
+        # refusal names the key and leaves the file exactly as it was.
+        with tempfile.TemporaryDirectory() as d:
+            meta = os.path.join(d, "zarr.json")
+            self._make_zarr_json(meta, {"format": "biosigio-zarr"})
+            with open(meta, "rb") as fh:
+                before = fh.read()
+            for value in (float("nan"), float("inf"), float("-inf"), {"a": [1.0, float("nan")]}):
+                with self.subTest(repr(value)):
+                    with self.assertRaises(ValueError) as cm:
+                        embed_attr(meta, "k", value)
+                    self.assertIn("'k'", str(cm.exception))
+                    with open(meta, "rb") as fh:
+                        self.assertEqual(fh.read(), before)
 
     def test_embed_root_attr_delegates(self):
         """embed_root_attr must still work (it now delegates to embed_attr)."""
@@ -10520,6 +10597,28 @@ class TestRealRecordingV3Fields(unittest.TestCase):
             store = os.path.join(d, "plain_eeg.zarr")
             convert_recording(self.recording, None, store)
             self.assertNotIn("units_report", store_metadata(store))
+
+    def test_the_store_root_stays_strict_json_whatever_the_sidecar_says(self):
+        """#2192 end to end on a real store: the sidecar value is resolved by
+        `power_line_frequency_for` and embedded by `convert_recording`, and the
+        root `zarr.json` biosigIO and the converter wrote parses with a reader
+        that refuses non-finite constants."""
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        cases = [(lit, None) for lit in NON_FINITE_JSON_LITERALS]
+        cases += [("50", 50.0), ("60.0", 60.0)]
+        for literal, expected in cases:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                repo = os.path.join(d, "repo")
+                os.makedirs(os.path.join(repo, "sub-01", "eeg"))
+                with open(os.path.join(repo, sidecar), "w", encoding="utf-8") as fh:
+                    fh.write('{"PowerLineFrequency": %s}' % literal)
+                plf = power_line_frequency_for(repo, rec, {sidecar}, "HEAD")
+                store = os.path.join(d, "sub-01_task-rest_eeg.zarr")
+                convert_recording(self.recording, None, store, power_line_frequency=plf)
+                with open(os.path.join(store, "zarr.json"), encoding="utf-8") as fh:
+                    doc = json.loads(fh.read(), parse_constant=_refuse_constant)
+                self.assertEqual(doc["attributes"].get("power_line_frequency"), expected)
 
     def test_events_summary_matches_the_applied_events_tsv(self):
         with open(self.events) as fh:
