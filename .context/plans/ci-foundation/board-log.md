@@ -118,3 +118,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:39-08:00 | B3 original launcher 71059 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
 | 2026-12-04T00:39-08:00 | B2b original launcher 71579 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
 | 2026-12-04T00:39-08:00 | B5c original launcher 72239 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
+| 2026-12-04T00:45-08:00 | B3 stopped on the no-product-code gate. Verified evidence and clean head 098899ac. Item 4 import count binds SQLite wall-clock modifier; report now is separate. #2837 logs implicate preserved capture state across retries. |
+| 2026-12-04T00:45-08:00 | Epic push Tests passed at 098899ac (47297800435) and current 41b9da55 (47298768772). |
+| 2026-12-04T00:45-08:00 | Dispatched B6 from 41b9da55363c3f22f5eb494e666fb82566978b79 after B3 stopped. |
