@@ -12,7 +12,7 @@ import {
   datasetSearchEnvelopeSchema,
 } from "../../../shared/contract/index.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
-import { request } from "./client.js";
+import { type RequestOptions, request } from "./client.js";
 import { ApiError, isRouteNotFound } from "./errors.js";
 
 /** ORCID identifier format: XXXX-XXXX-XXXX-XXXX (last char may be X) */
@@ -410,13 +410,17 @@ export async function resolveSourceId(sourceId: string): Promise<ResolveSourceRe
  * open well after its output has already been rendered.
  */
 export async function getFacets(
-  options: { retryTransient?: boolean } = {},
+  options: Pick<RequestOptions, "retryTransient"> = {},
 ): Promise<DatasetFacetsEnvelope> {
+  // Five seconds per attempt (request()'s own limit, not a caller signal), so a retried read can
+  // still finish its wait; the options carry only `retryTransient` and cannot replace the limit.
   return request<DatasetFacetsEnvelope>(
     "/datasets/facets",
-    { signal: AbortSignal.timeout(5000), ...options },
+    { ...options },
     "optional",
     datasetFacetsEnvelopeSchema,
+    "json",
+    5000,
   );
 }
 

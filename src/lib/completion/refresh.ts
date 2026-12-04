@@ -7,6 +7,7 @@
  * do.
  */
 
+import type { RequestOptions } from "../api/client.js";
 import { getFacets } from "../api/datasets.js";
 import { writeCompletionCache } from "./cache.js";
 
@@ -17,7 +18,7 @@ import { writeCompletionCache } from "./cache.js";
  * swallows the rejection instead.
  */
 export async function refreshCompletionCache(
-  options: { retryTransient?: boolean } = {},
+  options: Pick<RequestOptions, "retryTransient"> = {},
 ): Promise<void> {
   const facets = await getFacets(options);
   writeCompletionCache(facets);
