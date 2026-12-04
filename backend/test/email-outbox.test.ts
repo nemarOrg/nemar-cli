@@ -82,7 +82,7 @@ describe("handleOutboxBatch", () => {
     const { db, env, sent } = setup();
     seedBroadcast(db, 2);
     const { batch, recorded } = recordingBatch([msg("a@nemar.test"), msg("b@nemar.test")]);
-    await handleOutboxBatch(batch.messages as never, env);
+    await handleOutboxBatch(batch.messages as never, env, batch.queue);
 
     expect(sent.map((m) => m.to)).toEqual(["a@nemar.test", "b@nemar.test"]);
     expect(sent[0].subject).toBe("[DEV] Maintenance window");
@@ -96,7 +96,7 @@ describe("handleOutboxBatch", () => {
     const { db, env } = setup();
     seedBroadcast(db, 3);
     const { batch } = recordingBatch([msg("a@nemar.test")]);
-    await handleOutboxBatch(batch.messages as never, env);
+    await handleOutboxBatch(batch.messages as never, env, batch.queue);
     expect(row(db)).toMatchObject({ status: "queued", delivered_count: 1 });
   });
 
@@ -104,7 +104,7 @@ describe("handleOutboxBatch", () => {
     const { db, env, sent } = setup();
     seedBroadcast(db, 1);
     const { batch, recorded } = recordingBatch([msg("outsider@example.org")]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
 
     expect(sent).toEqual([]);
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
@@ -118,7 +118,7 @@ describe("handleOutboxBatch", () => {
     const { db, env } = setup(() => bindingError("E_RECIPIENT_SUPPRESSED", "suppressed"));
     seedBroadcast(db, 1);
     const { batch, recorded } = recordingBatch([msg("a@nemar.test")]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
     expect(row(db)).toMatchObject({ status: "done", failure_count: 1, delivered_count: 0 });
     expect(JSON.parse(row(db)?.failed_recipients ?? "[]")).toEqual(["a***@nemar.test"]);
@@ -130,7 +130,7 @@ describe("handleOutboxBatch", () => {
       const { db, env } = setup(() => bindingError(code, "slow down"));
       seedBroadcast(db, 1);
       const { batch, recorded } = recordingBatch([msg("a@nemar.test")]);
-      await quiet(() => handleOutboxBatch(batch.messages as never, env));
+      await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
       expect(recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 300 } });
       expect(row(db)).toMatchObject({
         status: "queued",
@@ -145,7 +145,7 @@ describe("handleOutboxBatch", () => {
     const { db, env } = setup(() => bindingError("E_INTERNAL_SERVER_ERROR", "boom"));
     seedBroadcast(db, 1);
     const { batch, recorded } = recordingBatch([msg("a@nemar.test")]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
     expect(row(db)).toMatchObject({ status: "done", unknown_count: 1, failure_count: 0 });
   });
@@ -161,7 +161,7 @@ describe("handleOutboxBatch", () => {
     globalThis.setTimeout = ((fn: () => void, ms?: number) =>
       realSetTimeout(fn, ms === 10_000 ? 20 : ms)) as typeof setTimeout;
     try {
-      await quiet(() => handleOutboxBatch(batch.messages as never, env));
+      await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     } finally {
       globalThis.setTimeout = realSetTimeout;
     }
@@ -173,7 +173,7 @@ describe("handleOutboxBatch", () => {
     const { db, env } = setup(undefined, { EMAIL_PROVIDER: "cloudfare" });
     seedBroadcast(db, 1);
     const { batch, recorded } = recordingBatch([msg("a@nemar.test")]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
     expect(row(db)).toMatchObject({ failure_count: 1 });
   });
@@ -192,7 +192,7 @@ describe("handleOutboxBatch", () => {
       msg("bad@nemar.test"),
       msg("odd@nemar.test"),
     ]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(row(db)).toMatchObject({
       status: "done",
       delivered_count: 1,
@@ -204,7 +204,7 @@ describe("handleOutboxBatch", () => {
   test("a message whose row is missing is acked without sending", async () => {
     const { env, sent } = setup();
     const { batch, recorded } = recordingBatch([msg("a@nemar.test", 99)]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(sent).toEqual([]);
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
   });
@@ -285,7 +285,7 @@ describe("retry bounds and pacing", () => {
       const { db, env } = setup(() => bindingError("E_RATE_LIMIT_EXCEEDED"));
       seedBroadcast(db, 1);
       const { batch, recorded } = recordingBatch([msg("a@nemar.test")], attempts);
-      await quiet(() => handleOutboxBatch(batch.messages as never, env));
+      await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
       expect(recorded[0]).toMatchObject({
         acked: false,
         retried: { delaySeconds: limitRetryDelaySeconds(attempts) },
@@ -298,7 +298,7 @@ describe("retry bounds and pacing", () => {
     const { db, env } = setup(() => bindingError("E_DAILY_LIMIT_EXCEEDED"));
     seedBroadcast(db, 1);
     const { batch, recorded } = recordingBatch([msg("a@nemar.test")], OUTBOX_FINAL_ATTEMPT);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(recorded[0]).toMatchObject({ acked: true, retried: null });
     const r = row(db);
     expect(r).toMatchObject({ status: "done", failure_count: 1 });
@@ -313,7 +313,7 @@ describe("retry bounds and pacing", () => {
       msg("b@nemar.test"),
       msg("c@nemar.test"),
     ]);
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(sent.length).toBe(1); // only the first was tried
     for (const r of recorded)
       expect(r).toMatchObject({ acked: false, retried: { delaySeconds: 300 } });
@@ -327,7 +327,7 @@ describe("retry bounds and pacing", () => {
       [msg("a@nemar.test"), msg("b@nemar.test")],
       OUTBOX_FINAL_ATTEMPT,
     );
-    await quiet(() => handleOutboxBatch(batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(batch.messages as never, env, batch.queue));
     expect(recorded.every((r) => r.acked && r.retried === null)).toBe(true);
     expect(row(db)).toMatchObject({ status: "done", failure_count: 2 });
   });
@@ -338,12 +338,12 @@ describe("retry bounds and pacing", () => {
     const broken = { ...env, DB: failingDb(env.DB, { prepare: /SELECT subject/ }) };
 
     const first = recordingBatch([msg("a@nemar.test")], 1);
-    await quiet(() => handleOutboxBatch(first.batch.messages as never, broken));
+    await quiet(() => handleOutboxBatch(first.batch.messages as never, broken, first.batch.queue));
     expect(first.recorded[0]).toMatchObject({ acked: false, retried: { delaySeconds: 60 } });
     expect(row(db)?.failure_count).toBe(0);
 
     const last = recordingBatch([msg("a@nemar.test")], OUTBOX_FINAL_ATTEMPT);
-    await quiet(() => handleOutboxBatch(last.batch.messages as never, broken));
+    await quiet(() => handleOutboxBatch(last.batch.messages as never, broken, last.batch.queue));
     expect(last.recorded[0]).toMatchObject({ acked: true, retried: null });
     expect(row(db)).toMatchObject({ status: "done", failure_count: 1 });
     expect(JSON.parse(row(db)?.failed_recipients ?? "[]")).toEqual([
@@ -358,9 +358,9 @@ describe("idempotent outcomes", () => {
     const { db, env, sent } = setup();
     seedBroadcast(db, 2);
     const first = recordingBatch([msg("a@nemar.test")]);
-    await handleOutboxBatch(first.batch.messages as never, env);
+    await handleOutboxBatch(first.batch.messages as never, env, first.batch.queue);
     const again = recordingBatch([msg("A@nemar.test ")]); // same recipient, differently written
-    await quiet(() => handleOutboxBatch(again.batch.messages as never, env));
+    await quiet(() => handleOutboxBatch(again.batch.messages as never, env, again.batch.queue));
 
     expect(sent.length).toBe(1);
     expect(again.recorded[0]).toMatchObject({ acked: true, retried: null });
@@ -381,7 +381,7 @@ describe("idempotent outcomes", () => {
     };
     const { batch, recorded } = recordingBatch([msg("a@nemar.test")]);
     try {
-      await handleOutboxBatch(batch.messages as never, broken);
+      await handleOutboxBatch(batch.messages as never, broken, batch.queue);
     } finally {
       console.error = real;
     }

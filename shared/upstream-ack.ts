@@ -38,10 +38,11 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
 
 /**
  * The most requests one call of the route reads or records. Twenty, not the hundred first planned,
- * because of the Worker's per-invocation subrequest budget (1,000): each request that passes the
- * database checks costs about eight GitHub calls (the main ref, the screened tree, the description,
- * up to four README names, the enrichment) plus the registry records its lineage names (up to
- * ten, cached per DOI), so twenty stays well inside the budget and a hundred might not.
+ * because of the Worker's per-invocation subrequest budget: each request that passes the database
+ * checks costs about eight GitHub calls (the main ref, the screened tree, the description, up to four
+ * README names, the enrichment) plus the registry records its lineage names (up to ten, cached per
+ * DOI). The budget was taken to be a tenth of the real 10,000 subrequests (SUBREQUESTS_PER_INVOCATION
+ * in backend/src/lib/invocation-budget.ts), so twenty is conservative.
  */
 export const ACK_BATCH_MAX = 20;
 
