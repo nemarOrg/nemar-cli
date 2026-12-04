@@ -11,11 +11,12 @@
  *    401 that does not say which part failed.
  *  - BODY. At most 8 KiB (413 above), a strict JSON object; see `PUSH_BODY`. `job` must be a host line
  *    whose `pushSource` is the token's source, with `outcome` and `finished_at`; `finished_at` lies
- *    within the last 24 hours and at most 5 minutes ahead (no back-dating, no future). Every
- *    credential label must be listed for the token's source. A refusal is a 400 that names the field
- *    and never echoes a value. Nothing is written unless everything is valid, and then everything is
- *    written in one batch: the line's row by `beat`'s own upsert (`last_error` is `error` or the
- *    outcome word on a failure), each credential's row with `checked_at` now. The answer is 204.
+ *    within the last 24 hours and at most 5 minutes ahead. If supplied, `started_at` lies within
+ *    the seven days ending at `finished_at`. Credential labels must be listed for the token's
+ *    source. A refusal is a 400 that names the field and never echoes a value. A valid report is
+ *    handled in one batch: the line's row by `beat`'s upsert with an ordering guard (`last_error`
+ *    is `error` or the outcome word on a failure), each credential's row with `checked_at` now.
+ *    An older or equal job finish leaves the job row as it was. The answer is 204 either way.
  *
  * `GET /heartbeat`: public and never cached, `{ "last_check_at": <ISO-8601> | null }`, the last
  * success of the daily check (`heartbeat-check`), so a watcher outside the Worker can see the Worker
@@ -55,8 +56,17 @@ export const MAX_PUSHED_CREDENTIALS = 20;
 export const FINISHED_AT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const FINISHED_AT_MAX_AHEAD_MS = 5 * 60 * 1000;
 
+/** The longest a pushed job may have run, measured from its finish. */
+const STARTED_AT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** The daily check's ledger id, whose last success `GET /heartbeat` answers. */
 export const HEARTBEAT_CHECK_JOB_ID = "heartbeat-check";
+
+// Compare canonical UTC timestamps at the ledger's second precision in the upsert itself, so a
+// late arrival or replay can't replace a fresher row or change the consecutive failure count.
+const UPSERT_PUSHED_HEARTBEAT_SQL = `${UPSERT_HEARTBEAT_SQL}
+  WHERE job_heartbeats.last_finished_at IS NULL
+    OR excluded.last_finished_at > job_heartbeats.last_finished_at`;
 
 /** One credential's state into `credential_states`. Binds: label, source kind, state, expiry, checked. */
 export const UPSERT_CREDENTIAL_STATE_SQL = `INSERT INTO credential_states
@@ -164,11 +174,20 @@ function refusal(body: PushBody, source: string, nowMs: number): Refusal | null 
       return { field: "finished_at", error: "A job's report needs it" };
     }
     const finished = Date.parse(body.finished_at);
-    if (finished < nowMs - FINISHED_AT_MAX_AGE_MS || finished > nowMs + FINISHED_AT_MAX_AHEAD_MS) {
-      return { field: "finished_at", error: "Outside the last 24 hours" };
+    if (finished < nowMs - FINISHED_AT_MAX_AGE_MS) {
+      return { field: "finished_at", error: "More than 24 hours ago" };
     }
-    if (body.started_at !== undefined && Date.parse(body.started_at) > finished) {
-      return { field: "started_at", error: "After finished_at" };
+    if (finished > nowMs + FINISHED_AT_MAX_AHEAD_MS) {
+      return { field: "finished_at", error: "More than 5 minutes ahead" };
+    }
+    if (body.started_at !== undefined) {
+      const started = Date.parse(body.started_at);
+      if (started > finished) {
+        return { field: "started_at", error: "After finished_at" };
+      }
+      if (started < finished - STARTED_AT_MAX_AGE_MS) {
+        return { field: "started_at", error: "More than 7 days before finished_at" };
+      }
     }
     if (body.outcome === "ok" && body.error !== undefined) {
       return { field: "error", error: "An ok run carries no error" };
@@ -230,7 +249,7 @@ async function push(c: WebhookContext): Promise<Response> {
     const error = outcome === "ok" ? null : (body.error ?? outcome);
     statements.push(
       db
-        .prepare(UPSERT_HEARTBEAT_SQL)
+        .prepare(UPSERT_PUSHED_HEARTBEAT_SQL)
         .bind(line.id, line.source, started, finished, outcome, error, null, null),
     );
   }
@@ -247,7 +266,7 @@ async function push(c: WebhookContext): Promise<Response> {
   }
   await db.batch(statements);
   console.log(
-    `[heartbeat] push stored: source=${source} job=${body.job ?? "-"} outcome=${body.outcome ?? "-"} credentials=${body.credentials?.length ?? 0}`,
+    `[heartbeat] push accepted: source=${source} job=${body.job ?? "-"} outcome=${body.outcome ?? "-"} credentials=${body.credentials?.length ?? 0}`,
   );
   return c.body(null, 204);
 }

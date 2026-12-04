@@ -53,6 +53,7 @@ const MOUNTS = ["", "/nemar"] as const;
 const NOW = Date.parse("2026-12-04T12:00:00Z");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Requests queued for too long.";
 
 const ctx = {
@@ -236,6 +237,31 @@ describe.each([...MOUNTS])("POST /webhooks/heartbeat at mount %p", (mount: strin
     });
   });
 
+  test("acknowledges older job reports and equal-time replays without changing the ledger", async () => {
+    const hallu = await tokenFor("host:hallu");
+    expect((await post(mount, hallu, run({ finished_at: iso(NOW - 3 * MINUTE) }))).status).toBe(
+      204,
+    );
+    const failed = run({ outcome: "failed", error: "exit_3" });
+    expect((await post(mount, hallu, failed)).status).toBe(204);
+    const latest = row("hallu-zarr");
+    expect(latest).toMatchObject({
+      last_outcome: "failed",
+      last_finished_at: "2026-12-04 11:59:00",
+      last_ok_at: "2026-12-04 11:57:00",
+      consecutive_failures: 1,
+      last_error: "exit_3",
+    });
+
+    const olderOk = await post(mount, hallu, run({ finished_at: iso(NOW - 2 * MINUTE) }));
+    expect([olderOk.status, olderOk.text]).toEqual([204, ""]);
+    expect(row("hallu-zarr")).toEqual(latest);
+
+    const replay = await post(mount, hallu, failed);
+    expect([replay.status, replay.text]).toEqual([204, ""]);
+    expect(row("hallu-zarr")).toEqual(latest);
+  });
+
   test("(2) a token reports only its own source's lines, with the right key, inside the window", async () => {
     const hallu = await tokenFor("host:hallu");
     const nemaring = await tokenFor("host:nemaring");
@@ -274,27 +300,25 @@ describe.each([...MOUNTS])("POST /webhooks/heartbeat at mount %p", (mount: strin
     ];
     for (const token of wrong) {
       const res = await post(mount, token, run());
-      expect({ token, status: res.status, body: res.text }).toEqual({
-        token,
-        status: 401,
-        body: JSON.stringify({ error: "Invalid heartbeat token" }),
-      });
+      expect(res.status).toBe(401);
+      expect(res.text === JSON.stringify({ error: "Invalid heartbeat token" })).toBe(true);
     }
     for (const authorization of [hallu, `bearer ${hallu}`, `Bearer  ${hallu}`, `Basic ${hallu}`]) {
       const res = await send(mount, { method: "POST", authorization, body: JSON.stringify(run()) });
-      expect({ authorization, status: res.status }).toEqual({ authorization, status: 401 });
+      expect(res.status).toBe(401);
     }
     expect((await post(mount, undefined, run())).status).toBe(401);
 
-    // The window: no back-dating, no future.
-    for (const finished of [NOW - 48 * HOUR, NOW - 24 * HOUR - 1000, NOW + 6 * MINUTE]) {
+    // One millisecond outside each edge is refused, with a fixed message for each direction.
+    const outside = [
+      [NOW - 2 * DAY, "More than 24 hours ago"],
+      [NOW - DAY - 1, "More than 24 hours ago"],
+      [NOW + 5 * MINUTE + 1, "More than 5 minutes ahead"],
+    ] as const;
+    for (const [finished, error] of outside) {
       const window = { started_at: iso(finished - MINUTE), finished_at: iso(finished) };
       const res = await post(mount, hallu, run(window));
-      expect({ finished: iso(finished), status: res.status, body: answer(res.text) }).toEqual({
-        finished: iso(finished),
-        status: 400,
-        body: { field: "finished_at", error: "Outside the last 24 hours" },
-      });
+      expect([res.status, answer(res.text)]).toEqual([400, { field: "finished_at", error }]);
     }
     expect(snapshot()).toBe(before);
 
@@ -304,6 +328,30 @@ describe.each([...MOUNTS])("POST /webhooks/heartbeat at mount %p", (mount: strin
     expect((await post(mount, hallu, run({ finished_at: iso(NOW + 5 * MINUTE) }))).status).toBe(
       204,
     );
+  });
+
+  test("accepts a job duration of seven days and refuses a start one millisecond earlier", async () => {
+    const hallu = await tokenFor("host:hallu");
+    const finished = NOW - MINUTE;
+    const oldestStart = finished - 7 * DAY;
+    const tooOld = await post(
+      mount,
+      hallu,
+      run({ started_at: iso(oldestStart - 1), finished_at: iso(finished) }),
+    );
+    expect([tooOld.status, answer(tooOld.text)]).toEqual([
+      400,
+      { field: "started_at", error: "More than 7 days before finished_at" },
+    ]);
+    expect(row("hallu-zarr")).toBeNull();
+
+    const atLimit = await post(
+      mount,
+      hallu,
+      run({ started_at: iso(oldestStart), finished_at: iso(finished) }),
+    );
+    expect(atLimit.status).toBe(204);
+    expect(row("hallu-zarr")).toMatchObject({ last_started_at: "2026-11-27 11:59:00" });
   });
 
   test("(2b) a report that is not one is refused by field, never echoing a value", async () => {
