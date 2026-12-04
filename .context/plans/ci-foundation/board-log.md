@@ -39,6 +39,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:24-08:00 | S1 owner-class choices taken by the manager on the advisor's recommendation, lead may override before merge: NEMAR_DATA_HOSTS cannot add a production host under a non-production API; deny covers every production host; deny step in passwordless and e2e-upload now with self-proof; new ADR superseding 0114 in part; Zarr dev mapping in this PR | manager |  |
 | 2026-12-03T21:25-08:00 | Lead: ADR 0162 for S1 (default data host derives from the API host; 0114 clause marked superseded); advisor choices accepted; passwordless and e2e-upload deny accepted if the PR body names their first runs and the self-proof fails in one line naming step and host | lead |  |
 | 2026-12-03T21:27-08:00 | Lead: #2420 card B5c with both parts; fail open means the full gate runs whenever any condition is unproven; advisor before dispatch; merges into the epic only after the lead reads the diff; ships after S1 and B2 | lead |  |
+| 2026-12-03T21:53-08:00 | S1 deviations accepted: deny step after Setup Bun (its Bun proof needs bun; Setup Bun handles no key); TOLERATED_GAPS 154-161 for ADR 0162 (lead to confirm the numbers are held); two message lines in dataset.ts; tests use API_URL_OVERRIDE_ENV. Nightly canary only possible after epic-to-dev (nightly checks out dev) | manager |  |
+| 2026-12-03T21:53-08:00 | Lead: ADR 0154-0161 are held on other branches (G8 0154/0160, MeSH 0155, OpenNeuro 0156-0159, G2b 0161); TOLERATED_GAPS with delete-on-arrival comments is right (0153 is on dev and not in the set); nightly and passwordless first exercise the deny after epic-to-dev and after the release; Docker image on the owner's cleanup list | lead |  |
 
 ## Log
 
@@ -77,3 +79,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:18-08:00 | 2816 Tests run 47271203764 red only on dataset-workflow-parity (nemarDatasets/.github#174 at 04:58 UTC changed onboard-openneuro.yml); sync PR #2824 to dev pending; B4 issue 2823 filed, card B4 written |
 | 2026-12-03T21:25-08:00 | S1 dispatched to impl-s1 (security budget 2 of 6 used); lead gave ADR 0162 and accepted the advisor choices |
 | 2026-12-03T21:27-08:00 | #2824 on dev (a81ee200); epic fast-forwarded to dev e967c827 (0.10.70-dev3); 2816, 2817, 2821 updated by merge: heads c4903025, ba002821, 110c4df0; new Tests runs started |
+| 2026-12-03T21:34-08:00 | epic 2813 body: phases for #2822, #2823, B2b/B2c, #2420 added; Tests runs for the three refreshed heads queued (47273888343, 47273891552, 47273897389) |
+| 2026-12-03T21:47-08:00 | merged 2816 (B1, sharded nightly, #1438) into the epic as aa842f89; 2817 refreshed by merge (78fd24c9) to retest beside it |
+| 2026-12-03T21:53-08:00 | S1 impl done in 27 min: draft PR 2830 (+1304 -100, 26 files), revert checks for (a) (a2) (b) (c) (d) (f) logged; Docker image s1-deny-proof left on the laptop (rmi denied to the worker) |
+| 2026-12-03T22:00-08:00 | PR 2830 r1: 5 findings, all accepted, sent to impl-s1 (one push); residual noted in PR body: docs session host does not derive from the API |
+| 2026-12-03T22:03-08:00 | merged 2817 (B7, tracked quarantine list .context/flake-quarantine.md) into the epic as ab65aa9f |

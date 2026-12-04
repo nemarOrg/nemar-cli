@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T21:10-08:00 |
-| Next tick | 2026-12-03T21:40-08:00 |
+| Last tick | 2026-12-03T21:34-08:00 |
+| Next tick | 2026-12-03T22:04-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
 | Agents today | 50 | 50 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
-| Security agents S1 | 6 | 2 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
+| Security agents S1 | 6 | 4 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -82,9 +82,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | green (56 pass, 3 skip, CLEAN) at c1176887; seam reviewed; the lead merges to dev |
 | A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
 | B2 | Miniflare isolation 2434 | - | worker-hard | none | - | review | - | 2821 | - | 2026-12-03T20:40 | 6h | head 110c4df0 (epic merged in); r1 contract in (1 I, 1 M, 1 Minor); verification reviewer at 00:00 local, then one fix dispatch |
-| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | review | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | head c4903025 (epic merged in); gate-merge when its Tests run is green |
-| B7 | Tracked quarantine list | - | mechanical | none | - | review | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | head ba002821 (epic merged in); gate-merge when its Tests run is green |
-| S1 | No CI key reaches production 2822 | - | worker-hard | none | claude-worker | active | B1 | - | - | 2026-12-03T21:24 | 8h | impl-s1 (Opus high) dispatched; ADR 0162 sent; nightly part after B1 |
+| B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | done | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | merged aa842f89 (Tests 47273888343 green at c4903025) |
+| B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
+| S1 | No CI key reaches production 2822 | - | worker-hard | none | claude-worker | review | B1 | 2830 | r1 panel: contract 1 Moderate 1 Minor, verification 2 Moderate 1 Minor, all accepted (fixes to impl-s1); substantial (security guard), r2 delta follows | 2026-12-03T21:24 | 8h | fixes in progress; canary run 47276993918 in progress (api-test, e2e-sandbox, zenodo, integration-dev 6/6 passed so far) |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | todo | - | - | - | - | 3h | card ready (cards/B4.md); dispatch at the 00:00 budget reset |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B3.md); dispatch after B2 merges |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | card ready (cards/B2b.md); dispatch after B2 merges |
@@ -155,10 +155,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-a13 | implementer | claude-worker | Opus medium | A13 | 2026-12-03T19:40 | done |
 | rev-2803 | reviewer | - | Opus medium | A13 | 2026-12-03T19:45 | done |
 | impl-b2 | implementer | claude-worker | Opus high | B2 | 2026-12-03T20:40 | idle |
-| impl-b1 | implementer | claude-worker | Opus medium | B1 | 2026-12-03T20:50 | idle |
-| impl-b7 | implementer | claude-worker | Haiku max | B7 | 2026-12-03T20:55 | idle |
+| impl-b1 | implementer | claude-worker | Opus medium | B1 | 2026-12-03T20:50 | done |
+| impl-b7 | implementer | claude-worker | Haiku max | B7 | 2026-12-03T20:55 | done |
 | rev-2816 | reviewer | - | Opus medium | B1 | 2026-12-03T20:57 | done |
 | rev-2817 | reviewer | - | Opus medium | B7 | 2026-12-03T21:00 | done |
 | rev-2821-contract | reviewer | - | Opus medium | B2 | 2026-12-03T21:12 | done |
 | adv-s1 | advisor | claude-opus | Opus high | S1 | 2026-12-03T21:16 | done |
 | impl-s1 | implementer | claude-worker | Opus high | S1 | 2026-12-03T21:24 | active |
+| rev-2830-contract | reviewer | - | Opus medium | S1 | 2026-12-03T21:54 | done |
+| rev-2830-verify | reviewer | - | Opus medium | S1 | 2026-12-03T21:54 | done |
