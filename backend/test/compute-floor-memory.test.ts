@@ -57,7 +57,7 @@ describe("one worker's peak, as nemar-process computes it", () => {
 });
 
 describe("the grant at its boundaries (MUTATION: each named line of floorMemoryMb)", () => {
-  test("a small dataset gets the floor: one short recording needs 576 MiB by the rule, granted 2048 (MUTATION: drop the floor)", () => {
+  test("a small dataset gets the floor: one recording of 32 channels by 75,000 samples needs 828 MiB by the rule, granted 2048 (MUTATION: drop the floor)", () => {
     expect(floorMemoryMb(sizes(1, 32, 75_000), 4, REGISTRY)).toEqual({
       basis: "sized",
       memoryMb: FLOOR_MEMORY_MIN_MB,

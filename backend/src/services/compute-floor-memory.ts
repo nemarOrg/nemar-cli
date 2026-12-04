@@ -21,8 +21,9 @@
  * WHAT IS SIZED is what the job sizes: every store of the serving index with an EEG group (the Zarr input's
  * `eeg_stores`), each by the channel and sample counts of its ONE EEG group (`width.store_dimensions`). A store
  * above {@link FLOOR_LARGEST_CHANNEL_SAMPLES} is skipped `too_large` by the input before any read, so it sizes
- * nothing, as in the job; it still counts as a recording. A store whose size the index does not state (no EEG
- * group or more than one, or a count that is not a whole number) makes the job run one at a time, and this file
+ * nothing, as in the job; it still counts as a recording. A store with no EEG group is not a recording and is not
+ * counted. A store whose size the index does not state (more than one EEG group, or a count that is not a whole
+ * number) makes the job run one at a time, and this file
  * grants the registry's figure ({@link floorMemoryMb}'s `fallbackMb`), which is what every job had before.
  *
  * THE CONSTANTS ARE COPIES of nemar-process's, compared with a checkout by
@@ -53,7 +54,8 @@ export const FLOOR_LARGEST_CHANNEL_SAMPLES = Math.floor((2 * 1024 ** 3) / 24);
 /** The grant is rounded up to a multiple of this. */
 export const FLOOR_MEMORY_STEP_MB = 512;
 /**
- * The least a job is granted: a dataset of one short recording needs 576 MiB by the rule, and a production job of
+ * The least a job is granted: an empty recording needs 576 MiB by the rule (828 for 32 channels by 75,000
+ * samples), and a production job of
  * 72 recordings peaked at 354 MB one at a time; 2048 MiB keeps headroom for what the rule does not model (the
  * index the parent holds, read buffers) at an eighth of the registry's figure.
  */
