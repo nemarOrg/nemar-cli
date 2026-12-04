@@ -942,6 +942,7 @@
     "test/neuroschema-build-vendor.unit.test.ts": 2291,
     "test/never-data-paper.test.ts": 13,
     "test/nightly-workflow.unit.test.ts": 7600,
+    "test/no-shared-process-signal.unit.test.ts": 400,
     "test/no-verify-annex.unit.test.ts": 8395,
     "test/normalize-dataset.test.ts": 13127,
     "test/npm-publish-idempotent.unit.test.ts": 710,
