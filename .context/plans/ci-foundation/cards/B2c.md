@@ -26,6 +26,7 @@ The handoff's estimates of roughly 17 Miniflare D1 users and 70 harness callers 
 - `backend/test/helpers/{miniflare-lifecycle,compute-ledger,compute-engines,compute-harness,compute-lifecycle-fixture}.ts` as required for the existing lifecycle API and fixtures.
 - Test callers in `backend/test/` and `test/` identified by the inventory, limited to per-file setup, recovery hook registration, fresh binding access, and teardown. Existing per-test isolated instances can keep their lifecycle.
 - Extend `backend/test/miniflare-lifecycle.test.ts` or add a focused process-tier guard if the existing guard cannot cover the caller regression. No product code, workflow edits, or dependency changes.
+- `backend/tsconfig.test.json`, to register the existing lifecycle guard.
 
 ## Decided design
 
@@ -38,6 +39,7 @@ The handoff's estimates of roughly 17 Miniflare D1 users and 70 harness callers 
 - Provide an inventory with each caller's hook budget, seed ownership and disposition. Account for wrappers such as `startEngines` and any B2b migrations.
 - A real Miniflare recovery test demonstrates that the next test gets a live binding with its expected seed after replacement. Revert checks separately remove the setup migration and the adequate recovery hook budget. Quote each failing assertion and the restored result.
 - Run targeted tests for each changed caller group and the lifecycle guard, in passing sized batches that preserve per-file process isolation requirements where applicable. Report file and test counts and any intentional baseline skips.
+- Register `backend/test/miniflare-lifecycle.test.ts` in `backend/tsconfig.test.json` with zero new diagnostics. Run `bun run typecheck` after registration.
 
 ## Gates
 

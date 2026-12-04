@@ -54,6 +54,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:49-08:00 | B3 item 4 authorization includes the import-count query constant, its gatherImports binding and removal of the unused window modifier exclusively. Continuation uses the existing branch. | lead |  |
 | 2026-12-04T00:51-08:00 | Lead authorized B2b to fix the demonstrated R2-only probe gap with a real-channel guard. Ten loaded runs did not reproduce the natural trigger; do not continue investigating it. B2c starts after B2b merges. | lead |  |
 | 2026-12-04T01:16-08:00 | Include #2849 in B3 on #2847, as authorized by the lead, since this is the version-dependent refusal found during B3 item 1. Keep #2377 referenced with #2410 evidence. | manager |  |
+| 2026-12-04T07:57-08:00 | Owner handoff: run implementers on Codex Sol medium or xhigh in the existing three G1 slots. Lead owns Claude reviews, epic-to-dev merge, and releases. | owner |  |
+| 2026-12-04T07:57-08:00 | B2b registers the helper only. B2c explicitly owns registering the lifecycle guard with zero new diagnostics. Lead mailbox line 16. | lead |  |
 
 ## Log
 
@@ -138,3 +140,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T02:12-08:00 | Reconciled G1b after interruption. Lead merged #2845 as f498099b. #2846 and #2847 have verified review fixes and unchanged patches after merging the epic base. Requested delta reviews. #2848 TypeScript scope question sent to lead. |
 | 2026-12-04T02:12-08:00 | Removed the clean merged B5c worktree using the documented symlink conversion. Retained its local branch as a recovery reference. |
 | 2026-12-04T02:25-08:00 | Confirmed clean phase checks and completed/success Tests for #2846 and #2847 at their reviewed-request heads. Epic push Tests 47313182743 passed on f498099b. All remaining eligible work waits on the lead or the owner. |
+| 2026-12-04T07:57-08:00 | Lease taken at 07:56 PT. Inbox through line 19. B3 and B6 delta reviews require scoped fixes and a fresh gate. No third review. |
