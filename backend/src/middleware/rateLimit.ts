@@ -280,10 +280,9 @@ function boundedWait<T>(work: Promise<T>, what: string): Promise<T> {
   const stalled = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new CacheStallError(what)), RATE_LIMIT_WRITE_STALL_MS);
   });
-  // Bun and Workers disagree on the overload for a nullable timer handle.
-  return Promise.race([work, stalled]).finally(() =>
-    clearTimeout(timer as ReturnType<typeof setTimeout>),
-  );
+  return Promise.race([work, stalled]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
 }
 
 /**
