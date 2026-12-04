@@ -22,6 +22,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Lead: unit-pure-timings.json and the ADR index are shared append-only (own rows only); index.ts token extended to A6's line | lead |  |
 | 2026-12-03T17:44-08:00 | Lead merge-gate ruling: a phase PR is green when every Tests check passes and the only non-pass is a cancelled or E403 publish job whose exact version answers 200 on registry.npmjs.org; log it per PR | lead |  |
 | 2026-12-03T18:28-08:00 | A6: every 5xx leaves uncacheable (no Retry-After exception); Retry-After and other headers kept | manager |  |
+| 2026-12-03T19:07-08:00 | Lead: before each phase merge also require gh run list --commit <head> --workflow Tests to show a completed run with conclusion success | lead |  |
+| 2026-12-03T19:24-08:00 | Lead: #2800 merges after G1a's epic-to-dev lands on dev; then merge dev into the G2a epic again, rerun CI, report green with the seam outcome. G2b may start now on a new epic branch | lead |  |
+| 2026-12-03T19:39-08:00 | Lead: German-locale apt flake fixed by G1 #2774, reaches dev with G1a's #2801; docs#161 recorded for the owner window at the 0.10.72 production release | lead |  |
 
 ## Log
 
@@ -79,3 +82,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:35-08:00 | A3 r1 fixes pushed (cd4de296); r2 delta started |
 | 2026-12-03T18:36-08:00 | A3 r2 delta: ready |
 | 2026-12-03T18:36-08:00 | Filed #2792 (idempotency half of #2475, for the publication flow); G2a filed 3, will close at least 6 |
+| 2026-12-03T18:50-08:00 | Seam defect: epic tip fails invocation-budget scan on d1-guard.ts:28 ('1,000 ms'); A4 and A2 were each green alone; fix card A4b |
+| 2026-12-03T18:52-08:00 | A4b #2793 (de0ab98c) up; review started |
+| 2026-12-03T18:53-08:00 | A4b review: ready-with-fixes; sent back |
+| 2026-12-03T19:08-08:00 | A4b #2793 merged as 902755ae; base merged into #2788 and #2789 (gh pr update-branch, merge commit) |
+| 2026-12-03T19:22-08:00 | A6 #2788 merged 50650291; A3 #2789 merged 43f18744 (each on its own green Tests run) |
+| 2026-12-03T19:22-08:00 | Merged dev into the epic (0404f72b, no conflicts); targeted gates 350 pass, typecheck and lint clean; pushed |
+| 2026-12-03T19:23-08:00 | Epic-to-dev PR #2800 opened; seam review started |
+| 2026-12-03T19:24-08:00 | G2b planning delegated to a lead-tier planner (Opus high): plan and cards B* |
+| 2026-12-03T19:32-08:00 | Seam records fixed by manager: review table on #2757, deploy-note additions on #2800, #2776 figures refreshed; A7 dispatched for ADR wording, comments, zarr case and docs PR |
+| 2026-12-03T19:37-08:00 | A7: #2802 (1a7c0b16) and nemarOrg/docs#161 (7588c16, merges when the release reaches production); seam r2 started |
+| 2026-12-03T19:39-08:00 | docs#161 nit fixed (11ab0f4); merges at the production release (owner window) |
+| 2026-12-03T19:43-08:00 | G2b planned (plan-g2b.md, cards B1-B9), epic #2804 with owner questions QB1-QB7; no G2b implementer dispatched yet (tokens and numbers asked) |
