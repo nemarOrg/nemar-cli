@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:17-08:00 |
-| Next tick | 2026-12-04T08:27-08:00 |
+| Last tick | 2026-12-04T08:21-08:00 |
+| Next tick | 2026-12-04T08:31-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -75,7 +75,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A7 | Sweep closures and CODE items | - | reviewer | none | - | blocked | PS-A,PS-B | - | - | 2026-12-03T16:07 | 3h | 18 closed, 7 moved; remaining production reads are with the lead, outside G1b |
 | GATE-A | G1a epic-to-dev PR | - | reviewer | none | - | dropped | A1,A2,A3,A4,A5,A6,A7 | - | - | - | 1d | Superseded by EPIC-G1a (#2801), merged as 5a18112f |
 | A8 | Retire hallu QA sync script 1764 | - | worker-light | none | - | done | - | 2767 | r1 single: 3 Moderate comment fixes (not substantial) | 2026-12-03T16:31 | 2h | merged 8b7ad7e2; owner step on the processing host |
-| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | owner | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | Draft #2772 still targets dev; wait on Q1, default 2026-12-05T17:00, then retarget and refresh checks |
+| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | owner | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | Outside G1b by lead ruling. #2772 stays draft targeting dev. After Q1 answer or Dec 5 17:00 PT default, retarget and re-gate for a later release. |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
 | A11 | Idempotent npm preview publish | - | worker | none | - | done | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merged 01e5de74 |
@@ -103,7 +103,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q3 | A11 | Publish check cancelled by GitHub after a successful publish (version on npm): accept as green for phase merges when every Tests check passes? | Accept with the npm read-back, logged per PR (Recommended) / Merge the epic into each PR branch for fresh runs | Merge the epic into each PR branch for fresh runs | 2026-12-03T18:45 | closed | Accept with the npm read-back, logged per PR (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | QB2B-TS | B2b | How should #2848 handle the guard TypeScript registration that exposes 61 out-of-scope errors? | Register helper, retain runtime guard (Recommended) / Grant bounded same-epic scope for both entries | none | 2026-12-04T02:45-08:00 | closed | Register the helper in B2b. Register the guard with zero new diagnostics in B2c, inside #2813. (lead, 2026-12-04T07:57-08:00) |
 | GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | closed | Carry both dev assertions into the renamed unit-pure test with loopback services and fail-closed fetch; demonstrate each assertion fails on its individual reverted behavior. (lead, 2026-12-04T08:04-08:00) |
-| GATE-A9 | A9 | May G1b open its final PR with A9 held if Q1 is still open when the remaining phases finish? | Keep A9 held and open G1b final PR (Recommended) / Hold the final PR for Q1 | none | 2026-12-04T12:00 | open |  |
+| GATE-A9 | A9 | May G1b open its final PR with A9 held if Q1 is still open when the remaining phases finish? | Keep A9 held and open G1b final PR (Recommended) / Hold the final PR for Q1 | none | 2026-12-04T12:00 | closed | Open the epic-to-dev PR with A9 held as a draft targeting dev. Q1 stays pending. A9 ships separately in a later release. (lead, 2026-12-04T08:18-08:00) |
 
 ## Proposals
 

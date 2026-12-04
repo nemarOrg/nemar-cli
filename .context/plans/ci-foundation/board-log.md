@@ -57,6 +57,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T07:57-08:00 | Owner handoff: run implementers on Codex Sol medium or xhigh in the existing three G1 slots. Lead owns Claude reviews, epic-to-dev merge, and releases. | owner |  |
 | 2026-12-04T07:57-08:00 | B2b registers the helper only. B2c explicitly owns registering the lifecycle guard with zero new diagnostics. Lead mailbox line 16. | lead |  |
 | 2026-12-04T08:04-08:00 | Lead inbox line 20: B3 final sync preserves queue headroom and snapshot time checks in the renamed unit-pure test. Each needs an individual revert receipt. Remove the 0162 stale gap. | lead |  |
+| 2026-12-04T08:18-08:00 | Lead inbox line 22: A9 #2772 stays outside G1b, held for owner Q1. Open the epic-to-dev PR without #1280 and record the hold in its body. | lead |  |
 
 ## Log
 
