@@ -683,6 +683,34 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain("acknowledged: mef3-start-date");
   });
 
+  test("a mirror short only on unread recordings is never acknowledged; an unread format is", async () => {
+    // A recording of a format the scanner reads that was not read hides its person fields
+    // (ADR 0153, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        kinds: { "snirf-measurement-date": 1 },
+        formats: {},
+        partial: {
+          reasons: ["recordings-unread"],
+          byFormat: { snirf: { files: 2, read: 1, partial: 0, failed: 1 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete",
+    });
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const format = seed({ screen: report(MIRROR, "review", { formats: { ".set": 2 } }) });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(format)).toMatchObject({ held_cause: "unread-format" });
+    expect(row(format).identifier_screen_ack_reason).toContain("not read by NEMAR: .set");
+  });
+
   test("a mirror short only on time is never acknowledged: no-rule, screen_incomplete", async () => {
     // A time shortfall stops a file or the dataset on the clock, outside any reader, so it can
     // hide a person field of any reader (ADR 0153, lead ruling 2026-12-03). Its twin with a

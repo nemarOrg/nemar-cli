@@ -340,7 +340,6 @@ describe("partial reads: date readers only (review round 1)", () => {
       "content-absent",
       "external-link",
       "limit",
-      "recordings-unread",
       "unsupported-datatype",
       "unsupported-filter",
       "unsupported-version",
@@ -369,8 +368,10 @@ describe("partial reads: date readers only (review round 1)", () => {
       "edf-headers-unread",
       "edf-headers-sampled",
       "edf-headers-oversize",
-      // A time shortfall can hide a person field of any reader (ADR 0153, lead ruling 2026-12-03).
+      // A time shortfall or an unread recording can hide a person field of any reader (ADR 0153,
+      // lead ruling 2026-12-03).
       "time",
+      "recordings-unread",
     ]) {
       expect(others).toContain(must);
     }
@@ -397,7 +398,8 @@ describe("partial reads: date readers only (review round 1)", () => {
       });
       expect(screenEligibility(facts(r))).toEqual({ eligible: false, reason: "screen_incomplete" });
     }
-    // A failed read counts as a shortfall too: a ZIP that failed refuses, a SNIRF that failed does not.
+    // A failed read counts as a shortfall too, and its reason (`recordings-unread`) is never
+    // covered (ADR 0153, lead ruling 2026-12-03): a ZIP or a SNIRF that failed refuses.
     const zipFailed = report({
       kinds: { "image-or-document-file": 3 },
       reasons: ["recordings-unread"],
@@ -413,8 +415,18 @@ describe("partial reads: date readers only (review round 1)", () => {
       short: { snirf: { files: 5, partial: 0, failed: 1 }, zip: { files: 2, partial: 0 } },
     });
     expect(screenEligibility(facts(snirfFailed))).toEqual({
+      eligible: false,
+      reason: "screen_incomplete",
+    });
+    // The same SNIRF read in part under a size limit is covered.
+    const snirfLimit = report({
+      kinds: { "image-or-document-file": 3 },
+      reasons: ["limit"],
+      short: { snirf: { files: 5, partial: 1 }, zip: { files: 2, partial: 0 } },
+    });
+    expect(screenEligibility(facts(snirfLimit))).toEqual({
       eligible: true,
-      credited: { kinds: [], reasons: ["recordings-unread"] },
+      credited: { kinds: [], reasons: ["limit"] },
     });
     // A tally that leaves files unaccounted for (EDF headers sampled) places nothing.
     const unaccounted = report({
