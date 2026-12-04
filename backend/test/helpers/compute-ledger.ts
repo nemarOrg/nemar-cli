@@ -8,6 +8,7 @@
 
 import { Miniflare } from "miniflare";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./miniflare-lifecycle";
 
 /** A well-formed job id (`job_` and 24 lowercase hex digits), the same number giving the same id. */
 export function jobId(n: number): string {
@@ -19,17 +20,42 @@ export interface MiniflareD1 {
   dispose(): Promise<void>;
 }
 
-/** A Miniflare D1 with every migration applied, as the race and engine-parity suites need. */
-export async function miniflareD1(): Promise<MiniflareD1> {
+/** Start a Miniflare with one D1 (`DB`) and apply every migration; dispose it if a migration fails. */
+async function startMigratedD1(): Promise<{ mf: Miniflare; d1: D1Database }> {
   const mf = new Miniflare({
     modules: true,
     script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
     compatibilityDate: "2024-12-01",
     d1Databases: ["DB"],
   });
-  const d1 = await mf.getD1Database("DB");
-  await applyMigrations(d1, migrationFiles());
+  try {
+    const d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+    await applyMigrations(d1, migrationFiles());
+    return { mf, d1 };
+  } catch (err) {
+    await mf.dispose().catch(() => {});
+    throw err;
+  }
+}
+
+/** A Miniflare D1 with every migration applied, as the race and engine-parity suites need. */
+export async function miniflareD1(): Promise<MiniflareD1> {
+  const { mf, d1 } = await startMigratedD1();
   return { d1, dispose: () => mf.dispose() };
+}
+
+/**
+ * The same D1, kept for the calling file by `keepMiniflareForFile`: a test abandoned at its timeout
+ * takes workerd with it, and the next test gets a new instance with every migration applied again.
+ * Read `d1` in each test (or in a `beforeEach` registered after this call), never once in `beforeAll`.
+ */
+export function miniflareD1ForFile(): { readonly d1: D1Database } {
+  const kept = keepMiniflareForFile({ start: startMigratedD1, probe: ({ d1 }) => selectOne(d1) });
+  return {
+    get d1() {
+      return kept.current.d1;
+    },
+  };
 }
 
 interface TotalsRow {
