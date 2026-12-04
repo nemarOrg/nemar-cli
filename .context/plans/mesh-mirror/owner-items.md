@@ -33,6 +33,8 @@ Staging (`dev`) is not backed up, so merging the epic into `dev` does not wait o
 
 ## Q3. Verify the trigram tokenizer on remote D1 before the epic merges into `dev`
 
+Result, 2026-12-04 (run by the program lead with the owner's approval): on the throwaway D1 `mesh-trigram-probe`, the `CREATE VIRTUAL TABLE ... tokenize = 'trigram'` and the insert succeeded, and `SELECT rowid FROM t WHERE t MATCH 'encephalog'` returned exactly `[{"rowid":1}]`. The probe database is deleted (`d1 list` shows none). Remote D1 supports the tokenizer; migration 0180 stands.
+
 Why it gates the merge: migration `0180_mesh_mirror.sql` creates `mesh_label_fts USING fts5(label_norm, tokenize = 'trigram')`.
 Miniflare (workerd) accepts that tokenizer; remote D1 has not been tried.
 `deploy-backend.yml` runs `wrangler d1 migrations apply nemar-db-dev --remote` before the dev Worker deploy, so if remote D1 refuses the tokenizer, the first push to `dev` after this merge fails there, and so does every later push to `dev`, for every epic, until 0180 is edited.
@@ -71,7 +73,7 @@ Tracked in nemarOrg/docs#162 (the public lookup, `nemar admin mesh`, `--mesh-ale
 
 ## Q4. Re-enriching datasets stripped during the 2026-12-03 outage
 
-Out of this epic's scope by the program lead's ruling; filed as #2812 with read-only steps to find the affected datasets, for the owner to decide.
+Out of this epic's scope by the program lead's ruling; filed as #2812 with read-only steps to find the affected datasets. The owner said yes on 2026-12-04; the lead places it in a later patch milestone.
 
 ## After release (production steps, the owner's)
 
