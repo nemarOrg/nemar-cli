@@ -18,7 +18,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 
 | Stream | Manager | Milestones | Epic branch | State | Last tick |
 | --- | --- | --- | --- | --- | --- |
-| 0.10.69 release | lead | release PR #2748 | dev -> main | merged b6412aa2, deploying | 2026-12-04 |
+| 0.10.69 release | lead | release PR #2748 | dev -> main | done: backend live 2026-12-04 02:15:45 UTC | 2026-12-04 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | feature/issue-2755-epic-g1a-ci-guards (epic #2755) | running | 2026-12-03 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757) | running | 2026-12-03 |
@@ -96,3 +96,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04: MeSH epic placed in 0.10.71; D1 export must skip the mirror's derived and FTS5 tables (told G2).
 - 2026-12-04: OpenNeuro epic placed: Release A 0.10.72, Release B 0.10.74; ADRs 0156-0159; #2724 seam patch accepted by on-streamline.
 - 2026-12-04: three streams edit backend/src/index.ts and backend/wrangler-sccn.toml (G2, MeSH, OpenNeuro), and two edit src/commands/admin.ts (MeSH, OpenNeuro): each epic-to-dev merge rebases on dev and the lead checks those files at the gate. #2161, #1320, #1993 go into OpenNeuro P3's acceptance; #1370, #1904, #2693 are settled by production reads in Release A's first-24-hour watch.
+- 2026-12-04 02:15:45 UTC: 0.10.69 backend live (deploy run 47246092546; the first run 47245995667 failed its gate on the Miniflare D1 flake, sent to G1b as its first card). Owner repin of COMPUTE_RUNTIME_IMAGE due before 03:00 UTC.
