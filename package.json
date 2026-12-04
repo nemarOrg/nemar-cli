@@ -1,7 +1,7 @@
 {
   "name": "nemar-cli",
   "packageManager": "bun@1.4.3",
-  "version": "0.10.69",
+  "version": "0.10.70-dev8",
   "description": "CLI for NEMAR (Neuroelectromagnetic Data Archive and Tools Resource) dataset management",
   "type": "module",
   "main": "dist/index.js",
@@ -17,6 +17,7 @@
     "lint:scrub": "biome check scripts/scrub shared/identifier-scrub.ts test/scrub",
     "test:scrub": "bun test --preload ./test/scrub/helpers/temp-dirs-preload.ts --path-ignore-patterns='__run_every_scrub_suite__' test/scrub test/identifier-scan.test.ts test/identifier-scrub.test.ts test/identifier-dates.test.ts test/identifier-fleet.test.ts",
     "migrations:d1-check": "bun run scripts/d1-migration-check.ts",
+    "migrations:number-check": "bun run scripts/ci/migration-number-check.ts",
     "zarr:geometry-check": "bun run backend/scripts/zarr-geometry-conformance.ts",
     "lint:fix": "biome check --fix src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",
     "format": "biome format --write src/ backend/src/ backend/scripts/ backend/test/ shared/ scripts/ test/",

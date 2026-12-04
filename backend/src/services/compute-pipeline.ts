@@ -2172,8 +2172,10 @@ export interface RunRoom extends PipelineRoom {
 /**
  * The number of datasets a run over the eligible ones may try: the smallest of what was asked for, the
  * per-invocation bound (`COMPUTE_PIPELINE_RUN_PER_INVOCATION`: a Worker request cannot carry 100
- * dispatches, about 25 subrequests each against an allowance of about 1,000), what is left of the daily
- * cap, what is left of the pool's live cap and what is left of the tenant ceiling for the pipelines' class.
+ * dispatches, about 25 subrequests each, against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+ * lib/invocation-budget.ts); set against a figure a tenth of that, the bound is now conservative), what is
+ * left of the daily cap, what is left of the pool's live cap and what is left of the tenant ceiling for the
+ * pipelines' class.
  * The same clamp serves the live run and the dry run, so a preview is what a run would do (the hold's own
  * guard still decides what is made, so a run that races another is refused there). On a tie the first of
  * `COMPUTE_PIPELINE_LIMITED_BY` is named (limit, per_invocation, daily_cap, live_cap, tenant), so a run that

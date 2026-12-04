@@ -30,7 +30,7 @@ import type {
   CommunityMailPreferencesView,
 } from "../../../shared/contract/mail-categories.js";
 import type { OrcidNameLookupStatus } from "../../../shared/contract/publication.js";
-import { request } from "./client.js";
+import { type RequestOptions, request } from "./client.js";
 import { ApiError } from "./errors.js";
 
 // ============================================================================
@@ -153,8 +153,10 @@ export async function requestKeyRegeneration(email: string): Promise<{ message: 
  * (#895 / epic #896 #899). Validated against the shared contract so a future
  * shape drift fails loud here instead of silently.
  */
-export async function getCurrentUser(): Promise<ContractUser> {
-  const res = await request("/users/me", {}, true, userMeResponseSchema);
+export async function getCurrentUser(
+  options: Pick<RequestOptions, "retryTransient"> = {},
+): Promise<ContractUser> {
+  const res = await request("/users/me", { ...options }, true, userMeResponseSchema);
   return res.user;
 }
 

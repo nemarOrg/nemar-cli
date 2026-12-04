@@ -18,6 +18,7 @@ import { isNonProductionEnv } from "../../services/environment.js";
 import { getDatasetsToken } from "../../services/github-auth.js";
 import { triggerEnrichmentRun, triggerVersionDoiRun } from "../../services/github.js";
 import { handlePullRequestEvent } from "../../services/pr-review.js";
+import { ZARR_REQUEUE_AT_PATH } from "../../services/sweep-stamps.js";
 
 /**
  * Reasons a pull request was NOT reviewed that deserve a line in the Worker's log: each is a
@@ -270,12 +271,13 @@ function isInExcludedTree(p: string): boolean {
  *  it — including the `_events.tsv` early return, which used to short-circuit
  *  before any other check. Exported for unit testing.
  *
- *  NOT CALLED IN PRODUCTION, deliberately. The Actions dispatcher this gated was
- *  retired in #1109; conversion now runs on the SDSC Hallu cron
- *  (`scripts/zarr/hallu-zarr.sh`). It is kept because it is the executable
- *  statement of ADR 0027's raw-only contract, and `zarr-gate-superset.unit.test.ts`
- *  asserts it against the converter's `PRIMARY_EXTS` (#1103) — a same-repo check
- *  now that the converter lives here. Do not delete as dead code. */
+ *  The one rule for "a push changed a recording" (#1803): `shouldDispatchZarr`
+ *  applies it, and the push handler then stamps the dataset's Zarr requeue
+ *  request, which the Hallu cron's queue (`scripts/zarr/zarr_queue.py`) honors.
+ *  The Actions dispatcher it gated before was retired in #1109. It is also the
+ *  executable statement of ADR 0027's raw-only contract, and
+ *  `zarr-gate-superset.unit.test.ts` asserts it against the converter's
+ *  `PRIMARY_EXTS` (#1103). Call it; do not copy it. */
 export function isZarrTriggerPath(p: string): boolean {
   if (isInExcludedTree(p)) return false;
   // Every rule below compares lowercase, so a recording can't slip the gate on
@@ -334,10 +336,13 @@ function isBtiMember(lower: string): boolean {
   return parent.slice(parent.lastIndexOf("/") + 1).endsWith("_meg");
 }
 
-/** Decide whether a push event should fan out to Zarr conversion.
+/** Decide whether a push event changed a recording, so the dataset's Zarr
+ *  serving copy must be rebuilt.
  *
- *  Like `isZarrTriggerPath`, retained but NOT called in production since #1109
- *  retired the Actions dispatch path; see that function's note.
+ *  The push handler acts on a `dispatch: true` by stamping the dataset's Zarr
+ *  requeue request (`ZARR_REQUEUE_AT_PATH`), not by dispatching a workflow: the
+ *  Actions dispatch path was retired in #1109 and conversion is queued on the
+ *  Hallu cron, which reads the stamp off the public catalog row (#1803).
  *
  *  Parallels `shouldDispatchEnrichment` (same owner/dataset gate, same
  *  touched-path union over `commits[]` + `head_commit`), but:
@@ -347,10 +352,10 @@ function isBtiMember(lower: string): boolean {
  *    - matches a recording data file / companion / `_events.tsv` instead of the
  *      README/dataset_description enrichment paths.
  *
- *  Returns no file list: the workflow self-diffs HEAD against the last-converted
- *  commit recorded in `index.json`, so a giant PR can't overflow the dispatch
- *  payload and a missed delivery self-heals on the next data push. Exported for
- *  unit testing -- keep pure (no env, no I/O). */
+ *  Returns no file list: the converter self-diffs HEAD against the last-converted
+ *  commit recorded in `index.json`, so a giant push needs no list and a missed
+ *  delivery is caught by the next data push or by `scripts/zarr/find_source_drift.py`.
+ *  Exported for unit testing -- keep pure (no env, no I/O). */
 export function shouldDispatchZarr(
   event: PushEventPayload,
 ): { dispatch: false; reason: string } | { dispatch: true; datasetId: string; ref: string } {
@@ -385,6 +390,36 @@ export function shouldDispatchZarr(
     if (isZarrTriggerPath(p)) return { dispatch: true, datasetId, ref: "main" };
   }
   return { dispatch: false, reason: "no_data_or_events_paths_touched" };
+}
+
+/** What a push did to the dataset's Zarr requeue request, as the response reports it. */
+type ZarrRequeueOutcome = "requeued" | "unknown_dataset" | "not_applicable";
+
+/** Ask the Hallu conversion queue to rebuild one dataset's Zarr stores (#1803).
+ *
+ *  The same per-dataset lever the publication orchestrator pulls on
+ *  de-anonymization, and the same statement shape: a fresh timestamp at
+ *  `ZARR_REQUEUE_AT_PATH`, which `zarr_queue.py reconcile` honors once because it
+ *  records the value it acted on. A request that lands while the dataset is
+ *  converting stays outstanding until that run is done, so a push made mid-run is
+ *  not lost to it.
+ *
+ *  `unknown_dataset` when no row matched: a repository the archive has no row for
+ *  (yet) has nothing to rebuild, which is a log line, not an error. A database
+ *  error is thrown to the caller, which reports it without failing the delivery. */
+async function stampZarrRequeueOnPush(
+  db: D1Database,
+  datasetId: string,
+): Promise<Exclude<ZarrRequeueOutcome, "not_applicable">> {
+  const result = await db
+    .prepare(
+      `UPDATE datasets
+         SET sweep_stamps = json_set(COALESCE(sweep_stamps, '{}'), '${ZARR_REQUEUE_AT_PATH}', datetime('now'))
+       WHERE dataset_id = ?`,
+    )
+    .bind(datasetId)
+    .run();
+  return result.meta.changes === 1 ? "requeued" : "unknown_dataset";
 }
 
 export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
@@ -434,8 +469,9 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
       return c.json({ error: "Invalid signature" }, 401);
     }
 
-    // `push` drives enrichment and version DOIs; `pull_request` drives the dataset
-    // pull-request review (ADR 0092), which is itself off unless PR_REVIEW_ENABLED is "1".
+    // `push` drives enrichment, version DOIs and the Zarr requeue stamp; `pull_request` drives
+    // the dataset pull-request review (ADR 0092), which is itself off unless PR_REVIEW_ENABLED
+    // is "1".
     // Other events (release, …) land here without action so the App can subscribe to
     // them in advance of any future centralization phase.
     if (eventType !== "push" && eventType !== "pull_request") {
@@ -468,8 +504,8 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
     // is delivered here and treated as prod's own, so prod dispatches an
     // ENRICHMENT run for a repository it has no D1 row for.
     //
-    // Enrichment alone: zarr is not dispatched from here at all
-    // (`shouldDispatchZarr` is defined and never called, #1109), and the
+    // Enrichment is what this fence is for: the Zarr requeue stamp below writes
+    // only to a row that exists (prod has none for these repos), and the
     // version-DOI path already refuses this case because its anonymity check
     // treats an absent `datasets` row as anonymous (#1408).
     if (!isNonProductionEnv(c.env) && isDevOwnedDatasetId(payload.repository?.name ?? "")) {
@@ -573,15 +609,17 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
       }
     }
 
-    // Evaluate both decision functions. A given push delivery should only
-    // match one (branch pushes carry no tag ref; tag pushes carry no branch
-    // ref), but evaluating both keeps the handler symmetric for future
-    // phases of #601 and makes the response shape stable for observability
-    // tooling.
+    // Evaluate every decision function. Enrichment and version DOI should only
+    // match one push each (branch pushes carry no tag ref; tag pushes carry no
+    // branch ref), but evaluating all keeps the handler symmetric and makes the
+    // response shape stable for observability tooling. The Zarr decision can
+    // match alongside enrichment: one push to `main` may change a README and a
+    // recording.
     const enrichmentDecision = shouldDispatchEnrichment(payload);
     const versionDoiDecision = shouldDispatchVersionDoi(payload);
+    const zarrDecision = shouldDispatchZarr(payload);
 
-    if (!enrichmentDecision.dispatch && !versionDoiDecision.dispatch) {
+    if (!enrichmentDecision.dispatch && !versionDoiDecision.dispatch && !zarrDecision.dispatch) {
       // Surface whichever reason is more specific. The enrichment path's
       // reasons are richer (no_enrichment_paths_touched, wrong_owner, …)
       // but it bails at `ref_not_main_or_release` for any tag-shaped ref,
@@ -597,6 +635,38 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
 
     const dispatched: Record<string, unknown> = {};
     const errors: Record<string, string> = {};
+
+    // A recording changed on `main` (#1803): stamp the dataset's Zarr requeue
+    // request. Before any credential is fetched, because it needs none and a
+    // token outage must not lose it. A database error is logged and reported in
+    // `errors`, never a failed delivery: the same always-200 rule as the
+    // dispatches, and `scripts/zarr/find_source_drift.py` finds a dataset whose
+    // stamp was lost.
+    const zarrRequeue: { zarr_requeue?: ZarrRequeueOutcome; zarr_requeue_reason?: string } = {};
+    if (zarrDecision.dispatch) {
+      try {
+        const outcome = await stampZarrRequeueOnPush(c.env.DB, zarrDecision.datasetId);
+        zarrRequeue.zarr_requeue = outcome;
+        if (outcome === "unknown_dataset") {
+          console.warn(
+            `[github-webhook] zarr requeue not stamped for ${zarrDecision.datasetId} delivery=${deliveryId}: no dataset row`,
+          );
+        } else {
+          console.log(
+            `[github-webhook] zarr requeue stamped for ${zarrDecision.datasetId} delivery=${deliveryId}: a recording changed on main`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[github-webhook] zarr requeue stamp failed for ${zarrDecision.datasetId} delivery=${deliveryId}: ${msg}`,
+        );
+        errors.zarr_requeue = msg;
+      }
+    } else {
+      zarrRequeue.zarr_requeue = "not_applicable";
+      zarrRequeue.zarr_requeue_reason = zarrDecision.reason;
+    }
 
     // #1408: the `run-version-doi` workflow this dispatches calls
     // `POST /callbacks/version-doi`, which mints AND publishes -- it
@@ -663,7 +733,7 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
 
     // Nothing left that needs credentials.
     if (!enrichmentDecision.dispatch && !(versionDoiDecision.dispatch && !anonymousDeposit)) {
-      return c.json({ ok: true, dispatched: false, errors });
+      return c.json({ ok: true, dispatched: false, errors, ...zarrRequeue });
     }
 
     const pat = await getDatasetsToken(c.env);
@@ -722,6 +792,7 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
       dispatched: anyDispatched,
       ...(anyDispatched ? { runs: dispatched } : {}),
       ...(anyErrors ? { errors } : {}),
+      ...zarrRequeue,
     });
   });
 }
