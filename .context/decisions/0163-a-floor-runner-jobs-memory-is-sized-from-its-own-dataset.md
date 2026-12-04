@@ -32,17 +32,18 @@ rounded up to a multiple of 512 MiB and held between 2048 and 16384 MiB
   A store above the Zarr input's bound (`DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE`, 89,478,485 channel-samples) is skipped `too_large` by the job before any read:
   it sizes nothing and still counts as a store.
 - **The index is read once.** The dispatch already reads the serving index to prove its commit (`checkZarrSource`);
-  the sizes come from that same read, and the claim-time rebuild of a job whose records never landed reads them again the same way,
+  the sizes come from that same read, and the replay of a job whose records never landed (the lease sweep's rebuild of its specification) reads them again the same way,
   so the rebuilt specification's digest matches.
 - **The floor, 2048 MiB**, leaves headroom for what the rule does not model (the index the parent holds, read buffers):
-  one short recording needs 576 MiB by the rule, and the 72-recording job peaked at 354 MB.
+  an empty recording needs 576 MiB by the rule (828 for 32 channels by 75,000 samples), and the 72-recording job peaked at 354 MB.
 - **The ceiling, 16384 MiB**, is the registry's figure:
   no job holds more of a runner than every job did before, and the smallest production CPU registration (32 GB) still admits two at once.
   Under the ceiling, the job's own rule fits a narrower width.
 - **One recording always fits.** The largest store the input reads needs 256 + 9,707 = 9,963 MiB at width 1, under the ceiling, so no sized job is granted less than one recording needs,
   and no job is refused for its size; a test holds that bound.
 - **The fallback is the registry's 16384.** When the index lists no stores, or any store that is not over the input's bound has no stated size
-  (no EEG group or more than one, a count that is not a whole number), the job runs one recording at a time, and it is granted what every job had before.
+  (more than one EEG group, or a count that is not a whole number), the job runs one recording at a time, and it is granted what every job had before.
+  A store with no EEG group is not a recording: the job does not run it, and it is not counted.
 - **The job row, the claim and the dry run carry the figure.** It is the specification's `memory_mb`, so the row, the claim's hold and answer, and the container's limit follow it;
   a runner dry run states it for its dataset (`memory_mb`, `memory_basis` `sized` or `registry`).
 - **Only this recipe on this input.** `nemar-ica` keeps its own sizing (ADR 0147).
@@ -59,6 +60,14 @@ A runner admits several floor jobs of small datasets where it admitted one or tw
 A dataset of long recordings is granted what it was before and runs narrower, never wider.
 The grant now depends on the serving index at dispatch: a re-conversion that changes a store's size between dispatch and claim makes the replay a digest mismatch, as a changed commit already does.
 The figure is MiB throughout: the launcher hands `memory_mb` to the container runtime as `--memory <N>m`.
+
+A dataset re-converted at the same commit between dispatch and run can change its store sizes without changing the specification.
+The job then fits its width to the grant it has, so it runs narrower;
+only a large growth of a store on a floor-sized grant could fall short of one recording.
+
+At deploy, a job dispatched before it whose records never landed is replayed after it with the sized figure:
+its rebuilt specification is not the recorded one, so it is a mismatch and ends `records_unavailable`,
+as it would after any change to the registry's figures.
 
 ## Alternatives considered
 
