@@ -40,7 +40,7 @@ A job whose attempt predates the migration keeps today's manual approval.
 **The server releases, through the approve-dispatch path only** (`backend/src/services/import-release.ts`).
 `releaseHeldImport` claims the request with the existing approval lease, signs the dispatch token and dispatches the `approve-publication` executor, through the same `claimAndDispatchApproval` the website's Approve button uses.
 It never runs `runPublicationApproval` in the Worker: Object Lock pages through the bucket after the irreversible DOI publish, and only a caller that loops on `hasMore` finishes it (ADR 0080).
-The lease is the only claim: a callback, the tick and an administrator's own approval racing on one request give one run.
+The lease is the only claim: a callback, the release sweep and an administrator's own approval racing on one request give one run.
 A release requires: an `on` id; the import job `complete`; the request in force `requested` with no live lease; a recorded tree check whose commit is the screened commit, or an ancestor of it that only NEMAR's own writes moved past (at most 20 commits touching only `.github/`, `.nemar/` but the privacy ledger, and `.bidsignore`, `participants.tsv` excluded, each change a text diff that names no annex object or key: an annexed symlink, a pointer file, a key, or a change GitHub shows no diff for is refused); the screen's gate `clear`, or `acknowledge` with an acknowledgment on record; and the run's account an active administrator.
 The run is attributed to the request's `requested_by` (the import's admin account), or, for an acknowledged screen, to the administrator who acknowledged, because the approval's screen gate honors an acknowledgment only for its recorder.
 Every orchestrator check still runs on the executor's calls; the release only decides when to dispatch.
@@ -71,8 +71,8 @@ A failure in prepare or copy, a specific error, or an open request older than th
 - Until the finalize step carries the webhook token, finalize cannot record its check, and every new mirror whose attempt began after migration 0181 is refused by the approval as `data_unverified`, by the server and by hand alike: the org copy of the workflow must ship with or before the Worker.
 - `--trust-upstream`'s skipped CI check no longer reaches an approval: the executor's run applies `ci_check` as any approval does.
 - `--screen-wait-minutes` is gone from `nemar admin import openneuro`.
-- The acknowledgment of a batch (the upstream acknowledgment route) waits for the next tick; calling `releaseHeldImport` from that route would make it immediate.
-- A held request whose verdict cannot change (a spent re-screen on a moved head, a check of another commit) is read by the tick every 30 minutes, at most 20 a tick, with one GitHub read each.
+- The acknowledgment of a batch (the upstream acknowledgment route) releases each mirror it acknowledged at once: the route calls `releaseHeldImport` for it (ADR 0157); the release sweep is only the fallback.
+- A held request whose verdict cannot change (a spent re-screen on a moved head, a check of another commit) is read by the release sweep on its own `15,45` cron every 30 minutes, at most 20 a run, with one GitHub read each.
 
 ## Alternatives considered
 

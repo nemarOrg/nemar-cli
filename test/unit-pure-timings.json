@@ -66,6 +66,7 @@
     "backend/test/availability-report-route.test.ts": 317,
     "backend/test/availability-report-sweep-route.test.ts": 299,
     "backend/test/availability-report.test.ts": 5,
+    "backend/test/availability-summary-sweep.test.ts": 380,
     "backend/test/backfill-names-route.test.ts": 285,
     "backend/test/backfill-usernames-route.test.ts": 497,
     "backend/test/bids-index-session-modalities.test.ts": 325,

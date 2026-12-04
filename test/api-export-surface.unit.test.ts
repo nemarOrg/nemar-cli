@@ -133,6 +133,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "availabilityReport",
     "availabilityReportSweep",
     "availabilityReportSweepReset",
+    "availabilitySummarySweep",
     "backfillUsernames",
     "bulkDeleteDatasets",
     "changeUserRole",
@@ -521,6 +522,7 @@ const POST_SPLIT_ADDITIONS = [
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
   "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
   "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 
 /**

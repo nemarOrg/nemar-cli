@@ -1350,6 +1350,35 @@ export async function availabilityReportSweep(options?: {
   );
 }
 
+/** The summary passes of `?summary-passes=N` (epic #2713): one call's totals. */
+export interface AvailabilitySummarySweepResponse {
+  summaries: {
+    passes: number;
+    examined: number;
+    written: number;
+    failed: number;
+    /** Stamped datasets still without a summary, failures included; null when not counted. */
+    remaining: number | null;
+  };
+}
+
+/** The most summary passes one call asks for; the server clamps to what one invocation allows. */
+const AVAILABILITY_SUMMARY_PASSES_PER_CALL = 8;
+
+/**
+ * Run the summary backfill several passes in one call (`?summary-passes=N`): reads each stamped
+ * dataset's committed report and stores its summary, 50 a pass, bounded by the server.
+ */
+export async function availabilitySummarySweep(
+  passes = AVAILABILITY_SUMMARY_PASSES_PER_CALL,
+): Promise<AvailabilitySummarySweepResponse> {
+  return request<AvailabilitySummarySweepResponse>(
+    `/admin/datasets/availability-report-sweep?summary-passes=${passes}`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+    true,
+  );
+}
+
 /** Clear every stamped row so a corrected report generator can re-sweep from scratch. */
 export async function availabilityReportSweepReset(): Promise<AvailabilityReportSweepResetResponse> {
   return request<AvailabilityReportSweepResetResponse>(

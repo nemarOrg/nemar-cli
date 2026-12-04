@@ -35,8 +35,24 @@ const COVERAGE = {
   ],
 };
 
-const cli = startIsolatedCli(({ path }) => {
+/** What the summary sweep has left before each call: 650 mirrors, 400 a call. */
+let summaryLeft = 650;
+
+const cli = startIsolatedCli(({ path, query }) => {
   if (path === "/admin/summary/coverage") return Response.json(COVERAGE);
+  if (path === "/admin/datasets/availability-report-sweep" && query?.includes("summary-passes")) {
+    const written = Math.min(summaryLeft, 400);
+    summaryLeft -= written;
+    return Response.json({
+      summaries: {
+        passes: Math.ceil(written / 50),
+        examined: written,
+        written,
+        failed: 0,
+        remaining: summaryLeft,
+      },
+    });
+  }
   if (path === "/admin/datasets/availability-report-sweep") {
     return Response.json({ processed: 1, written: 1, errors: [], remaining: 0 });
   }
@@ -46,7 +62,10 @@ const cli = startIsolatedCli(({ path }) => {
   return Response.json({ error: "not stood in" }, { status: 500 });
 });
 afterAll(() => cli.stop());
-beforeEach(() => cli.reset());
+beforeEach(() => {
+  cli.reset();
+  summaryLeft = 650;
+});
 
 const availabilityCalls = () =>
   cli.requests
@@ -85,6 +104,24 @@ describe("admin fleet sweep availability", () => {
     expect(text).toContain("One dataset: a preview unless --apply.");
     expect(text).toContain("--all runs the sweep and WRITES");
     expect(text).not.toContain("Dry-run by default");
+  });
+});
+
+describe("admin fleet sweep availability --all --summaries", () => {
+  test("calls the summary passes until no mirror lacks a summary: two calls for 650", async () => {
+    const r = await cli.run(["admin", "fleet", "sweep", "availability", "--all", "--summaries"]);
+    expect(r.exitCode).toBe(0);
+    expect(cli.requests.map((q) => `${q.method} ${q.path}${q.query ?? ""}`)).toEqual([
+      "POST /admin/datasets/availability-report-sweep?summary-passes=8",
+      "POST /admin/datasets/availability-report-sweep?summary-passes=8",
+    ]);
+    expect(r.stdout).toContain("Done in 2 call(s), 13 pass(es): stored=650 failed=0 remaining=0");
+  });
+
+  test("is refused with a dataset id", async () => {
+    const r = await cli.run(["admin", "fleet", "sweep", "availability", "nm000999", "--summaries"]);
+    expect(r.exitCode).toBe(1);
+    expect(cli.requests.filter((q) => q.path.includes("availability"))).toEqual([]);
   });
 });
 
