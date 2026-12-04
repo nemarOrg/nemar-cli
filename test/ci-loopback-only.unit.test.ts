@@ -7,7 +7,8 @@
  * (git-annex, aws, uv), which is why the guard is the operating system's. This file checks the
  * wiring: no bare `bun test` is left in the shard step, the step reads each half's log for the
  * proof, for failures and for egress attempts, and the warm-up the namespace needs runs before it,
- * outside it.
+ * outside it. The step's egress check itself, sliced out of the workflow, is run against sample log
+ * lines in the words each client prints.
  *
  * The wrapper itself is run here with stand-ins on PATH for the programs outside it (`uname`,
  * `sudo`, `unshare`, `setpriv`, `ip`, and `python3` where the probe must fail), so its own logic,
@@ -84,8 +85,8 @@ describe("unit-pure-shard runs bun test only inside the loopback-only namespace"
     expect(testRun).toContain(`grep -q '^loopback-only: proven:' "$log-$half"`);
     expect(testRun).toContain("ran without a proven loopback-only namespace");
     expect(testRun).toContain("failline=$(grep -E '^ *[0-9]+ fail$'");
-    expect(testRun).toContain("EAI_AGAIN|ENOTFOUND|ENETUNREACH|Network is unreachable");
-    expect(testRun).toContain("tried to reach");
+    expect(testRun).toContain("# egress-check:begin");
+    expect(testRun).toContain("# egress-check:end");
   });
 
   test("the uv environments are warmed before the namespace, and read offline inside it", () => {
@@ -292,5 +293,116 @@ describe.skipIf(endToEndSkip)(
       );
       expect(r.err).not.toContain("loopback-only: proven:");
     });
+  },
+);
+
+/**
+ * The step's egress check, sliced from the workflow between its markers and run on its own with a
+ * one-line log: the words each client prints for an attempt beyond loopback, and the lines that
+ * are not one (a refused loopback connection, a reserved name, a clean log).
+ */
+const egressBlock = (() => {
+  const lines = testRun.split("\n");
+  const begin = lines.findIndex((l) => l.trim() === "# egress-check:begin");
+  const end = lines.findIndex((l) => l.trim() === "# egress-check:end");
+  return begin >= 0 && end > begin ? lines.slice(begin + 1, end).join("\n") : "";
+})();
+
+describe.skipIf(bashMajor < 4)(
+  "the step's egress check, run on sample log lines (needs bash 4+)",
+  () => {
+    function check(logLine: string) {
+      const script = join(dir, "egress-check.sh");
+      writeFileSync(
+        script,
+        [
+          "set -euo pipefail",
+          'plain=$(cat "$1")',
+          "part=3 parts=12 failed=0",
+          egressBlock,
+          'echo "failed=$failed"',
+          "",
+        ].join("\n"),
+      );
+      const log = join(dir, "egress-sample.log");
+      writeFileSync(log, `loopback-only: proven: only lo\n${logLine}\n 7 pass\n 0 fail\n`);
+      const r = Bun.spawnSync(["bash", script, log], { stdout: "pipe", stderr: "pipe" });
+      const out = r.stdout.toString();
+      const hosts = [...out.matchAll(/a test tried to reach (.+) beyond loopback/g)].map(
+        (m) => m[1],
+      );
+      return {
+        code: r.exitCode,
+        failed: out.includes("failed=1"),
+        hosts,
+        err: r.stderr.toString(),
+      };
+    }
+
+    test("the block is in the workflow", () => {
+      expect(egressBlock).toContain("egress=$(grep -E ");
+    });
+
+    const attempts: [string, string, string][] = [
+      ["Bun or Node, a name", "getaddrinfo EAI_AGAIN api.resend.com", "api.resend.com"],
+      [
+        "Bun, the code twice",
+        "getaddrinfo EAI_AGAIN EAI_AGAIN",
+        "an unnamed host (getaddrinfo EAI_AGAIN EAI_AGAIN)",
+      ],
+      [
+        "git or curl",
+        "fatal: unable to access 'https://github.com/nemarDatasets/x.git/': Could not resolve host: github.com",
+        "github.com",
+      ],
+      [
+        "ssh",
+        "ssh: Could not resolve hostname gitlab.com: Name or service not known",
+        "gitlab.com",
+      ],
+      [
+        "Python",
+        "socket.gaierror: [Errno -3] Temporary failure in name resolution",
+        "an unnamed host (socket.gaierror: [Errno -3] Temporary failure in name resolution)",
+      ],
+      [
+        "the aws CLI",
+        'Could not connect to the endpoint URL: "https://nemar.s3.us-east-2.amazonaws.com/?list-type=2"',
+        "nemar.s3.us-east-2.amazonaws.com",
+      ],
+      [
+        "Node, an address it cannot use",
+        "Error: connect EADDRNOTAVAIL 10.1.2.3:443 - Local (0.0.0.0:0)",
+        "10.1.2.3",
+      ],
+      [
+        "Node, refused away from loopback",
+        "Error: connect ECONNREFUSED 93.184.216.34:443",
+        "93.184.216.34",
+      ],
+    ];
+    for (const [who, line, host] of attempts) {
+      test(`${who}: the half fails, naming ${host}`, () => {
+        const r = check(line);
+        expect(r.code, r.err).toBe(0);
+        expect(r.hosts).toEqual([host]);
+        expect(r.failed).toBe(true);
+      });
+    }
+
+    const notAttempts: [string, string][] = [
+      ["a refused connection to 127.0.0.1", "Error: connect ECONNREFUSED 127.0.0.1:9"],
+      ["a refused connection to ::1", "Error: connect ECONNREFUSED ::1:9"],
+      ["a reserved .invalid name", "getaddrinfo ENOTFOUND nope.invalid"],
+      ["a clean log", "every request went to the stand-in"],
+    ];
+    for (const [what, line] of notAttempts) {
+      test(`${what}: the half passes`, () => {
+        const r = check(line);
+        expect(r.code, r.err).toBe(0);
+        expect(r.hosts).toEqual([]);
+        expect(r.failed).toBe(false);
+      });
+    }
   },
 );
