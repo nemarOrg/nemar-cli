@@ -238,7 +238,7 @@ describe("CLI Auth Commands", () => {
         apiUrl: TEST_CONFIG.apiUrl,
         username: "test-admin",
         email: "testAdmin@nemar.org",
-        githubUsername: "test-admin-gh",
+        githubUsername: "test-admin-",
       });
 
       const { stdout, exitCode } = await runCli(["auth", "status"], ctx);

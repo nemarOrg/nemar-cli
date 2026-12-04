@@ -572,6 +572,7 @@
     "backend/test/search-term-frequency-d1.test.ts": 7966,
     "backend/test/search-vector-filter.test.ts": 415,
     "backend/test/seed-dev-db-account-kind.test.ts": 231,
+    "backend/test/seed-github-logins.test.ts": 261,
     "backend/test/server-errors.test.ts": 429,
     "backend/test/service-access-migration.test.ts": 153,
     "backend/test/serving-index-staging.test.ts": 954,
