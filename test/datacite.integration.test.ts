@@ -13,8 +13,11 @@
  * skipped, with a GitHub warning annotation, when the probe gets a network
  * error, no answer within 60 seconds (counted as an outage on purpose), a 429
  * or a 5xx. Any other answer (2xx, or a 4xx that means the API changed) runs
- * them. validateMeshTerms reads every NLM failure as "no match" (#2730), so
- * the invalid-term test also asserts NLM's own answer for that term.
+ * them. Without a database validateMeshTerms asks NLM directly; an NLM that
+ * cannot answer leaves the keyword `unchecked` and never strips it, so a strip
+ * is NLM's own "no match", which the invalid-term test also asserts directly.
+ * The live calls get a 60-second lookup timeout instead of the 10-second
+ * default, so a slow NLM that still answers decides the verdict.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -91,7 +94,7 @@ describe("validateMeshTerms", () => {
         version: "2.0",
         keywords: [{ term: "Electroencephalography", subject_scheme: "MeSH" }],
       };
-      const { metadata: result, log } = await validateMeshTerms(metadata);
+      const { metadata: result, log } = await validateMeshTerms(metadata, { timeoutMs: 60_000 });
       expect(log).toHaveLength(1);
       expect(log[0].action).toBe("confirmed");
       expect(log[0].mesh_uri).toContain("nlm.nih.gov/mesh");
@@ -117,7 +120,7 @@ describe("validateMeshTerms", () => {
         expect(resp.status).toBe(200);
         expect(await resp.json()).toEqual([]);
       }
-      const { metadata: result, log } = await validateMeshTerms(metadata);
+      const { metadata: result, log } = await validateMeshTerms(metadata, { timeoutMs: 60_000 });
       expect(log).toHaveLength(1);
       expect(log[0].action).toBe("scheme_removed");
       expect(result.keywords?.[0].subject_scheme).toBeUndefined();
