@@ -457,15 +457,17 @@ describe("the rules", () => {
     expect(scanMef3Metadata(metadataOf(bytes), PATH)).toEqual([]);
   });
 
-  test("anonymized_name: the subject-name rule, any value but a placeholder or the label", () => {
+  test("anonymized_name: the subject-ID rule's name reading; a code or the label is nothing, a name fires", () => {
     const found = (value: string) =>
       scanMef3Metadata(metadataOf(withText(base, 564, 256, value)), PATH);
-    const named = found("Avery Marlow");
+    const named = found("Marlow");
     expect(kinds(named)).toEqual(["mef3-subject-name/identifier"]);
     expect(named[0]?.field).toBe("mef3.anonymized_name");
-    for (const placeholder of ["", "not_entered", "anonymized", "sub-2"]) {
-      expect(found(placeholder), placeholder).toEqual([]);
+    for (const nothing of ["", "not_entered", "anonymized", "sub-2", "MAYO_017", "P12"]) {
+      expect(found(nothing), nothing).toEqual([]);
     }
+    // A code is what the field is for: nothing, where subject_ID would ask for a review.
+    expect(found("ANON-0042_b")).toEqual([]);
   });
 
   test("a subject field blanked at its first byte still fires on what follows the NUL", () => {
@@ -479,6 +481,7 @@ describe("the rules", () => {
       [SUBJECT_NAME_1, "mef3.subject_name_1"],
       [SUBJECT_NAME_2, "mef3.subject_name_2"],
       [SUBJECT_ID, "mef3.subject_ID"],
+      [564, "mef3.anonymized_name"],
     ] as const) {
       const found = blanked(offset, "Marlow");
       expect({ field, kinds: kinds(found), at: found.map((f) => f.field) }).toEqual({

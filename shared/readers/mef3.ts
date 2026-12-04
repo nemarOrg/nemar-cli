@@ -17,17 +17,19 @@
  *
  * The rules (card R3; owner decision of 2026-12-03):
  *
- * - `subject_name_1`, `subject_name_2` and `anonymized_name`: any value that is not a placeholder
+ * - `subject_name_1` and `subject_name_2`: any value that is not a placeholder
  *   ({@link MEF3_PLACEHOLDERS}, or the BIDS subject label of the path) is `mef3-subject-name`
- *   (identifier). `anonymized_name` is meant to hold a label, but nothing stops a writer putting a
- *   name in it (round 1 review, lead ruling 2026-12-03).
- * - Bytes after the first NUL of `subject_name_1`, `subject_name_2` or `subject_ID`: a field
- *   blanked by writing a NUL at its first byte still ships the name behind it, so any non-zero
- *   byte there is `mef3-subject-name` (identifier), whatever the visible text.
+ *   (identifier).
+ * - Bytes after the first NUL of `subject_name_1`, `subject_name_2`, `subject_ID` or
+ *   `anonymized_name`: a field blanked by writing a NUL at its first byte still ships the name
+ *   behind it, so any non-zero byte there is `mef3-subject-name` (identifier), whatever the
+ *   visible text (lead ruling 2026-12-03).
  * - `subject_ID`: the one rule for a recording's own subject identifier (`readSubjectId`, as
  *   SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label or a short code; a
  *   name (a word of letters the name test flags, `Marlow`) is `mef3-subject-name` (identifier);
- *   any other text is `mef3-subject-id` (review).
+ *   any other text is `mef3-subject-id` (review). `anonymized_name` takes the same rule's name
+ *   reading (lead ruling 2026-12-03): a name there is `mef3-subject-name`; it is meant to hold a
+ *   code, so any other text (`MAYO_017`) is nothing.
  * - `session_name` ({@link sessionNameHit}; lead ruling on review round 2): split on `_`, `,`, `;`
  *   and whitespace. A `sub-<value>` part is read as a subject identifier: a value that reads as
  *   a name (`readSubjectId`) and is not the path's own BIDS subject label fires. A part keyed by
@@ -178,6 +180,8 @@ export interface Mef3Metadata {
   channelName: string;
   sessionName: string;
   anonymizedName: string;
+  /** The text after `anonymized_name`'s first NUL when any byte there is not zero, or null. */
+  anonymizedNameAfterNul: string | null;
   /** Section 1, or null when the file stops before it. Above 0: encrypted at that level. */
   section2Encryption: number | null;
   section3Encryption: number | null;
@@ -306,6 +310,7 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
     channelName: text(AT.channelName),
     sessionName: text(AT.sessionName),
     anonymizedName: text(AT.anonymizedName),
+    anonymizedNameAfterNul: has(AT.anonymizedName) ? textAfterNul(bytes, AT.anonymizedName) : null,
     section2Encryption,
     section3Encryption,
     section2,
@@ -451,13 +456,18 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
       });
     }
   }
-  if (!isMef3Placeholder(metadata.anonymizedName, path)) {
-    out.push({
-      kind: "mef3-subject-name",
-      severity: "identifier",
-      field: "mef3.anonymized_name",
-      shape: shapeOf(metadata.anonymizedName.trim()),
-    });
+  // The anonymized label is a code by design (`MAYO_017`): only the rule's name reading fires.
+  out.push(
+    ...subjectIdFindings(metadata.anonymizedName, "mef3.anonymized_name", path).filter(
+      (f) => f.kind === "mef3-subject-name",
+    ),
+  );
+  if (metadata.anonymizedNameAfterNul !== null) {
+    const field = "mef3.anonymized_name";
+    if (!out.some((f) => f.kind === "mef3-subject-name" && f.field === field)) {
+      const shape = shapeOf(metadata.anonymizedNameAfterNul);
+      out.push({ kind: "mef3-subject-name", severity: "identifier", field, shape });
+    }
   }
   const sessionHit = sessionNameHit(metadata.sessionName, path);
   if (sessionHit !== null) {
