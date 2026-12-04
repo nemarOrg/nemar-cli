@@ -23,21 +23,44 @@ const SOURCE = readFileSync(join(import.meta.dir, "../src/rpc/entrypoint.ts"), "
 
 describe("NemarApiRpc hands this.ctx to the methods that write in the background", () => {
   test("resolvePrincipal passes it", () => {
-    expect(SOURCE).toContain("return resolvePrincipal(this.env, credential, this.ctx);");
+    expect(SOURCE).toContain(
+      "return guardD1Rpc(this.env, (env) => resolvePrincipal(env, credential, this.ctx));",
+    );
   });
 
   test("exchangePrivateGrant passes it", () => {
-    expect(SOURCE).toContain("return exchangePrivateGrant(this.env, request, this.ctx);");
+    expect(SOURCE).toContain(
+      "return guardD1Rpc(this.env, (env) => exchangePrivateGrant(env, request, this.ctx));",
+    );
   });
 
   test("describeAccounts passes it, for the caller's own credential", () => {
-    expect(SOURCE).toContain("return describeAccounts(this.env, request, this.ctx);");
+    expect(SOURCE).toContain(
+      "return guardD1Rpc(this.env, (env) => describeAccounts(env, request, this.ctx));",
+    );
   });
 
   test("revokePrivateSession takes none: it has no background write to hand over", () => {
     // Pinned so the other two read as a deliberate pair rather than an oversight:
     // a revoke that started handing a context on would be a new background write
     // that deserves its own look.
-    expect(SOURCE).toContain("return revokePrivateSession(this.env, request);");
+    expect(SOURCE).toContain(
+      "return guardD1Rpc(this.env, (env) => revokePrivateSession(env, request));",
+    );
+  });
+});
+
+describe("NemarApiRpc runs every method with the guarded D1", () => {
+  test("each method's body is one guardD1Rpc call that hands on the guarded env", () => {
+    // "A transient backend condition answers 503 with Retry-After": a method that called its function
+    // with `this.env` directly would get no retry of a read refused by a transient D1 condition.
+    const bodies = [
+      ...SOURCE.matchAll(/^ {2}[a-zA-Z]+\([^)]*\): Promise<[^>]+> \{\n {4}(.+)\n {2}\}/gm),
+    ];
+    expect(bodies).toHaveLength(4);
+    for (const [, body] of bodies) {
+      expect(body).toMatch(/^return guardD1Rpc\(this\.env, \(env\) => [a-zA-Z]+\(env, /);
+      expect(body?.match(/this\.env/g)).toHaveLength(1);
+    }
   });
 });

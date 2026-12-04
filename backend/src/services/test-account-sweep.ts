@@ -84,9 +84,10 @@ import { attemptDueLogouts, logFirstAttempt } from "./oidc-logout.js";
  *
  * Why 300. Each tombstone is ONE `db.batch()` (one D1 round trip, one subrequest, however many
  * statements it holds; about a dozen), and the candidate reads add at most
- * `SCAN_CAP / BATCH` = 10 more, so a run costs at most about 310 subrequests. The paid Workers
- * limit is 1000 per invocation and `scheduledCleanup` spends some on its other sections, so 300
- * leaves more than twice the sweep's own use in reserve. It clears a 1,200-account backlog in
+ * `SCAN_CAP / BATCH` = 10 more, so a run costs at most about 310 D1 queries, of the 1,000 D1
+ * queries one invocation may make (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts, a batch
+ * counting as one), and `scheduledCleanup` spends some on its other sections, so 300 leaves more
+ * than twice the sweep's own use in reserve. It clears a 1,200-account backlog in
  * five daily runs (the previous 100 took thirteen). Raise it only after re-counting that budget.
  */
 export const TEST_ACCOUNT_SWEEP_BATCH = 300;
