@@ -1564,7 +1564,7 @@ jobs:
     # About 3.5 minutes locally for the six files, plus a 63 MB download.
     timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.cli == 'true' || needs.changes.outputs.tests == 'true' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.workflows == 'true'
     env:
       GIT_ANNEX_VERSION: "10.20261113"
       GIT_ANNEX_DEB_SHA256: bb10c0f85f8808a102f9a96a0472900594b49356c1d9aa4d55977238d1a11d2a
@@ -1591,6 +1591,10 @@ jobs:
 
       - name: Install dependencies
         run: bun install
+
+      # exemplar-clone and import-prepare-pin import backend/src, which needs backend's own packages.
+      - name: Install backend dependencies
+        run: cd backend && bun install
 
       # The files that probe the gate (`git annex verifyremote --help`) and the exemplar tests
       # that drive the remote check the gate relies on. test/ci-annex-gate-and-deploy-order.unit.test.ts
