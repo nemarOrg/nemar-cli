@@ -1416,6 +1416,25 @@ setup() {
       ;;
   esac
   echo "[setup] biosigio ${installed}"
+  record_biosigio_version "$installed"
+}
+
+# The biosigIO release this run converts with, as the queue records it (#2292): a
+# terminal failure is stamped with it, and reconcile retries a failed dataset once
+# the release it failed under is no longer this one. Taken from the probe setup()
+# just ran, its last line (the probe prints the version last; a warning raised on
+# import comes before it), and only when that reads as a version: a value the queue
+# cannot compare is passed as no flag at all, which the queue reads as "unknown"
+# and never as a reason to retry.
+BIOSIGIO_ARGS=()
+record_biosigio_version() {
+  local last="${1##*$'\n'}"
+  BIOSIGIO_ARGS=()
+  if [[ "$last" =~ ^[0-9]+(\.[0-9]+)*([.+_-][0-9A-Za-z.+_-]*)?$ ]]; then
+    BIOSIGIO_ARGS=(--biosigio-version "$last")
+  else
+    warn "biosigio version unreadable from the probe (${last:-<empty>}); the queue records failures without it"
+  fi
 }
 
 DRIVER="$DRIVER_REPO/scripts/zarr/generate_zarr.py"
@@ -1746,13 +1765,15 @@ record_conversion_failure() {
   local id="$1"
   if [[ "$LAST_DETERMINISTIC" == "true" ]]; then
     # Every recording is an unreadable DATA failure -- terminal, no retry (#774).
-    qpy fail "$id" "all recordings failed to convert (typed data failures; see ${LOG_FILE})" --deterministic ||
+    qpy fail "$id" "all recordings failed to convert (typed data failures; see ${LOG_FILE})" --deterministic \
+      ${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"} ||
       err "[$id] marking the deterministic failure FAILED; the row stays inprogress and will be retried despite being terminal"
   elif [[ "$LAST_STORAGE_MISSING" == "true" ]]; then
-    qpy fail "$id" "storage lacks the annex object(s) of all ${LAST_ANNEX_MISSING_COUNT} failed recording(s); first missing: s3://${S3_BUCKET}/${id}/objects/${LAST_ANNEX_MISSING_KEY}. Retrying with backoff in case an upload is still landing; if the objects never arrive this ends failed. Remedy: fix the upload, then requeue: $0 --dataset ${id} --requeue failed --execute (see ${LOG_FILE})" ||
+    qpy fail "$id" "storage lacks the annex object(s) of all ${LAST_ANNEX_MISSING_COUNT} failed recording(s); first missing: s3://${S3_BUCKET}/${id}/objects/${LAST_ANNEX_MISSING_KEY}. Retrying with backoff in case an upload is still landing; if the objects never arrive this ends failed. Remedy: fix the upload, then requeue: $0 --dataset ${id} --requeue failed --execute (see ${LOG_FILE})" \
+      ${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"} ||
       err "[$id] marking the missing-object failure FAILED; the row stays inprogress until the stale sweep reclaims it"
   else
-    qpy fail "$id" "conversion failed (see ${LOG_FILE})" ||
+    qpy fail "$id" "conversion failed (see ${LOG_FILE})" ${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"} ||
       err "[$id] marking the failure FAILED; the row stays inprogress until the stale sweep reclaims it"
   fi
 }
@@ -1787,7 +1808,15 @@ if [[ -n "$PREVIEW_ENGINE_BUMP" ]]; then
     err "queue script not found at $QUEUE; run once without --preview-engine-bump to set up the clone"
     exit 1
   fi
-  qpy engine-preview
+  # The installed biosigIO, read with the same probe setup() runs (it imports
+  # biosigio and prints its version; it installs nothing), so the preview judges
+  # failed rows against the release the next reconcile will (#2292). A probe that
+  # refuses the release or cannot run leaves the flag off: the preview then
+  # compares only engine stamps, as reconcile does without one.
+  if probe_out="$(VIRTUAL_ENV="$VENV_DIR" "$VENV_DIR/bin/python" -c "$BIOSIGIO_FLOOR_PROBE" "$BIOSIGIO_FLOOR" "$BIOSIGIO_CAP" 2>&1)"; then
+    record_biosigio_version "$probe_out"
+  fi
+  qpy engine-preview ${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"}
   exit $?
 fi
 
@@ -2119,6 +2148,9 @@ fi
 # safe direction to fail -- the operator re-touches it, versus a mass requeue
 # nobody asked for twice.
 reconcile_args=(reconcile --api-base "$API_BASE" --engine-requeue-limit "$ENGINE_REQUEUE_LIMIT")
+# The biosigIO release setup() probed: a failed dataset whose failure predates it
+# is retried once, behind the same limit and ack as an engine bump (#2292).
+reconcile_args+=(${BIOSIGIO_ARGS[@]+"${BIOSIGIO_ARGS[@]}"})
 # The staging catalog is the exemplar fleet (xx0999NN), which reconcile's
 # production id filter rejects; --test opts the fleet band in. Keyed on the
 # pre-pass record rather than TEST_MODE for the reason the pre-pass comment
@@ -2147,6 +2179,12 @@ log "reconcile: $reconcile_out"
 case "$reconcile_out" in
   *"ENGINE BUMP PENDING ACK"*)
     err "an engine bump is waiting for acknowledgment; nothing was requeued for the stamp."
+    err "Preview: $0 --preview-engine-bump   Apply: touch $ENGINE_ACK_FILE (arms the next run)"
+    ;;
+esac
+case "$reconcile_out" in
+  *"FAILED REQUEUE PENDING ACK"*)
+    err "failed datasets are waiting to be retried under the current engine or biosigIO; nothing was requeued for that."
     err "Preview: $0 --preview-engine-bump   Apply: touch $ENGINE_ACK_FILE (arms the next run)"
     ;;
 esac

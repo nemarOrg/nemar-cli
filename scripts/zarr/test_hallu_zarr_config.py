@@ -1032,6 +1032,9 @@ def ack_run(tmp_path: Path, deploy_keys):
         biosigio_version: str = "1.2.14",
         packaging_importable: bool = True,
         background: bool = False,
+        # Appended to the stub `biosigio/__init__.py`, for a case that needs the
+        # probe to say more than the version.
+        biosigio_init_extra: str = "",
     ) -> subprocess.CompletedProcess[str]:
         # The venv's `biosigio`: a package that is only a version, which is all
         # setup()'s floor check reads. `packaging_importable=False` shadows
@@ -1039,7 +1042,9 @@ def ack_run(tmp_path: Path, deploy_keys):
         # without it looks like to the check's fallback.
         shutil.rmtree(stubs, ignore_errors=True)
         (stubs / "biosigio").mkdir(parents=True)
-        (stubs / "biosigio" / "__init__.py").write_text(f'__version__ = "{biosigio_version}"\n')
+        (stubs / "biosigio" / "__init__.py").write_text(
+            f'__version__ = "{biosigio_version}"\n{biosigio_init_extra}'
+        )
         if not packaging_importable:
             (stubs / "packaging").mkdir()
             (stubs / "packaging" / "__init__.py").write_text(
@@ -1822,10 +1827,14 @@ def test_only_the_drain_loop_passes_the_retry_scope():
 # -- the queue verdict for a failed conversion (annex_object_missing, PR #1563) --
 
 
-def _failure_verdict(tmp_path: Path, callback: dict, rc: int = 1) -> list[str]:
+def _failure_verdict(
+    tmp_path: Path, callback: dict, rc: int = 1, probe_output: str | None = None
+) -> list[str]:
     """Run the REAL `convert_dataset` and `record_conversion_failure`, in that
     order, over a driver that writes `callback` and exits `rc`, and return the
     argv each `qpy` call received (one line per call, arguments tab-joined).
+    `probe_output`, when given, is handed to the real `record_biosigio_version`
+    first, as setup() hands it the biosigIO probe's output.
 
     The driver, `qpy`, `nemar` and the logging helpers are stand-ins; the two
     functions, the jq reads of the callback, and the choice of queue call are the
@@ -1862,6 +1871,13 @@ def _failure_verdict(tmp_path: Path, callback: dict, rc: int = 1) -> list[str]:
             'nemar() { mkdir -p "${@: -1}"; }',
             f'qpy() {{ local IFS=$\'\\t\'; printf "%s\\n" "$*" >> {shlex.quote(str(record))}; }}',
             'DRIVER_PID=""; STOP_REQUESTED=""; heartbeat_start() { :; }; heartbeat_stop() { :; }',
+            "warn() { :; }",
+            _function_source("record_biosigio_version"),
+            *(
+                [f"record_biosigio_version {shlex.quote(probe_output)}"]
+                if probe_output is not None
+                else []
+            ),
             _function_source("convert_dataset"),
             _function_source("record_conversion_failure"),
             'convert_dataset nm000276 v1.0.0 retry-pending || record_conversion_failure nm000276',
@@ -3283,3 +3299,115 @@ def test_staging_runs_do_not_warn_about_releases(deploy) -> None:
     proc = deploy.run(args=["--test"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "released, no signed deploy tag" not in proc.stderr
+
+
+# -- the biosigIO release a failure is recorded under (#2292) --
+#
+# reconcile retries a failed dataset once the engine or the biosigIO release it
+# failed under is no longer current. The driver is what knows the release: setup()
+# probes it, and both `qpy reconcile` and `qpy fail` must receive it, or the queue
+# compares against nothing and a failure outlives the reader that caused it.
+
+
+def _flag_value(call: str, flag: str) -> str | None:
+    argv = call.split()
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+def test_the_probed_biosigio_reaches_reconcile_and_fail(ack_run) -> None:
+    run, qpy_calls, _ack_file, _log = ack_run
+
+    proc = run(
+        biosigio_version="1.2.14", extra_env={"QPY_NEXT": TWO_QUEUED, "FAKE_DRIVER_RC": "1"}
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (reconcile,) = _calls_for(qpy_calls, "reconcile")
+    assert _flag_value(reconcile, "--biosigio-version") == "1.2.14", reconcile
+    fails = _calls_for(qpy_calls, "fail")
+    assert len(fails) == 2, qpy_calls()
+    assert [_flag_value(c, "--biosigio-version") for c in fails] == ["1.2.14"] * 2, fails
+
+
+def test_an_unreadable_probe_passes_no_biosigio_version(ack_run) -> None:
+    """The probe accepted the release but its last line is not a version (here a
+    line the package prints at exit, after the probe's own). A guess would be
+    worse than nothing: the queue reads a missing value as "unknown" and never
+    retries on it, and reads a wrong one as a reader change."""
+    run, qpy_calls, _ack_file, _log = ack_run
+
+    proc = run(
+        biosigio_version="1.2.14",
+        biosigio_init_extra='import atexit\natexit.register(print, "goodbye from biosigio")\n',
+        extra_env={"QPY_NEXT": TWO_QUEUED, "FAKE_DRIVER_RC": "1"},
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "biosigio version unreadable from the probe" in proc.stderr
+    (reconcile,) = _calls_for(qpy_calls, "reconcile")
+    fails = _calls_for(qpy_calls, "fail")
+    assert len(fails) == 2, qpy_calls()
+    for call in [reconcile, *fails]:
+        assert "--biosigio-version" not in call.split(), call
+
+
+@pytest.mark.parametrize(
+    ("callback", "kind"),
+    [
+        (_missing(1, errors=2, deterministic=True), "deterministic"),
+        (_missing(3), "storage"),
+        ({"dataset_id": "nm000276", "status": "failed"}, "generic"),
+    ],
+)
+def test_every_failure_verdict_carries_the_biosigio_version(tmp_path, callback, kind) -> None:
+    (call,) = _failure_verdict(tmp_path, callback, probe_output="1.2.14")
+    argv = call.split("\t")
+    assert argv[:2] == ["fail", "nm000276"], kind
+    assert argv[argv.index("--biosigio-version") + 1] == "1.2.14", (kind, argv)
+    assert ("--deterministic" in argv) is (kind == "deterministic")
+
+
+def test_the_probe_version_is_its_last_line(tmp_path) -> None:
+    # A warning raised on import arrives first (setup() reads the probe with 2>&1).
+    (call,) = _failure_verdict(
+        tmp_path,
+        {"dataset_id": "nm000276", "status": "failed"},
+        probe_output="UserWarning: something on import\n1.2.14.post1",
+    )
+    argv = call.split("\t")
+    assert argv[argv.index("--biosigio-version") + 1] == "1.2.14.post1", argv
+
+
+def test_a_held_failed_retry_is_re_raised_as_its_own_error_line(ack_run) -> None:
+    """The failed-row notice (#2292) gets the same treatment as the engine one:
+    an ERROR line of its own naming the preview and the ack file."""
+    run, qpy_calls, ack_file, _ = ack_run
+
+    result = run(reconcile_out="queued=0 FAILED REQUEUE PENDING ACK: 40 failed or data_failed row(s)")
+    assert result.returncode == 0, result.stderr
+    assert "--engine-requeue-ack" not in " ".join(qpy_calls())
+    assert "failed datasets are waiting to be retried" in result.stderr
+    assert "--preview-engine-bump" in result.stderr
+    assert str(ack_file) in result.stderr
+    assert "an engine bump is waiting" not in result.stderr
+
+
+def test_both_pending_notices_are_raised_together(ack_run) -> None:
+    run, _qpy_calls, _ack_file, _ = ack_run
+
+    result = run(
+        reconcile_out="queued=0 ENGINE BUMP PENDING ACK: 312 done FAILED REQUEUE PENDING ACK: 40 failed"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "an engine bump is waiting for acknowledgment" in result.stderr
+    assert "failed datasets are waiting to be retried" in result.stderr
+    assert result.stderr.count("--preview-engine-bump") == 2
+
+
+def test_the_preview_judges_failures_against_the_installed_biosigio(ack_run) -> None:
+    run, qpy_calls, _ack_file, _ = ack_run
+
+    result = run(args=["--preview-engine-bump"], biosigio_version="1.2.14")
+    assert result.returncode == 0, result.stdout + result.stderr
+    (preview,) = _calls_for(qpy_calls, "engine-preview")
+    assert _flag_value(preview, "--biosigio-version") == "1.2.14", preview

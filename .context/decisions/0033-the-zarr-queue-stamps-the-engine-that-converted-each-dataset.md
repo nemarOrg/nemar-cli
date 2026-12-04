@@ -86,6 +86,10 @@ impossible.
 The stamp governs `done` rows only. `failed` and `data_failed` stay terminal for this
 version (#774): widening discovery does not make an unreadable recording readable.
 
+> **Partially superseded by [ADR 0160](0160-a-failed-conversion-is-retried-once-when-the-engine-or-reader-that-failed-it-changes.md)** (2026-12-03):
+> a failed or data_failed row is now retried once when the engine or the biosigIO release it failed under changes,
+> behind the same requeue limit and acknowledgment.
+
 ## Alternatives considered
 
 - **Stamp the engine into `index.json` instead of the queue row.** Rejected as the primary
