@@ -19,7 +19,20 @@ import { join } from "node:path";
 import type { Server } from "bun";
 import { Hono } from "hono";
 import type { HeldImportsResponse } from "../../shared/contract/publish-metrics";
+import {
+  type FormatReader,
+  type ReaderLimits,
+  bufferSource,
+  cachedSource,
+  limitsFor,
+} from "../../shared/identifier-readers";
 import { type ScreenReport, parseScreenReport } from "../../shared/identifier-screen-report";
+import { BRAINVISION_READER } from "../../shared/readers/brainvision";
+import { FIF_READER } from "../../shared/readers/fif";
+import { NIFTI_READER } from "../../shared/readers/nifti";
+import { NIRX_READER } from "../../shared/readers/nirx";
+import { SNIRF_READER } from "../../shared/readers/snirf";
+import { TEXT_HEADER_MAX_BYTES } from "../../shared/readers/text-header";
 import {
   type StandIn,
   standInUrlFor,
@@ -632,6 +645,102 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain(
       "acknowledged: fif-meas-date, partial read:limit",
     );
+  });
+
+  // Each date reader's own verdict on a file that leaves a person field unread (ADR 0153), read
+  // as the screen reads it, is what the mirror's report carries: held, never acknowledged.
+  const FIXTURES = join(import.meta.dir, "../../test/fixtures");
+  const fixture = (path: string) => new Uint8Array(readFileSync(join(FIXTURES, path)));
+  const fixtureText = (path: string) => new TextDecoder().decode(fixture(path));
+  const padded = (text: string) =>
+    new TextEncoder().encode(`${text}\n${"; padding\n".repeat(TEXT_HEADER_MAX_BYTES / 10)}`);
+  async function readerVerdict(
+    reader: FormatReader,
+    bytes: Uint8Array,
+    path: string,
+    limits: ReaderLimits = limitsFor(reader, path),
+  ): Promise<string> {
+    const result = await reader.scan(cachedSource(bufferSource(bytes), limits), path, limits);
+    expect(result.coverage).toBe("partial");
+    return result.incomplete as string;
+  }
+  async function expectHeldFor(reader: string, kind: string, reason: string): Promise<void> {
+    expect(reason).toBe("person-field-unread");
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        kinds: { [kind]: 1 },
+        formats: {},
+        partial: {
+          reasons: [reason],
+          byFormat: { [reader]: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete",
+    });
+    expect(approvals()).toEqual([]);
+  }
+
+  test("a SNIRF tag the walker did not read is never acknowledged", async () => {
+    const reason = await readerVerdict(
+      SNIRF_READER,
+      fixture("hdf5/snirf-tag-filtered.snirf"),
+      "sub-07/nirs/sub-07_task-rest_nirs.snirf",
+    );
+    await expectHeldFor("snirf", "snirf-measurement-date", reason);
+  });
+
+  test("a NIRx header past 1 MiB, whose rest can hold a subject block, is never acknowledged", async () => {
+    const path = "sub-01/nirs/NIRS-2019-10-02_003.hdr";
+    const header = fixtureText("text-headers/nirx/NIRS-2019-10-02_003.hdr");
+    const reason = await readerVerdict(NIRX_READER, padded(header), path);
+    await expectHeldFor("nirx", "nirx-header-date", reason);
+    // Twin: a Date= past the text bound names no person; the reader says `limit`, credited.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const longDate = header.replace('Date="Wed, Oct 2, 2019"', `Date="${"9".repeat(5000)}"`);
+    const limit = await readerVerdict(NIRX_READER, new TextEncoder().encode(longDate), path);
+    expect(limit).toBe("limit");
+    const credited = seed({
+      screen: report(MIRROR, "unchecked", {
+        kinds: { "nirx-header-date": 1 },
+        formats: {},
+        partial: {
+          reasons: [limit],
+          byFormat: { nirx: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
+  });
+
+  test("a BrainVision header past 1 MiB, whose rest can hold a comment, is never acknowledged", async () => {
+    const header = fixtureText("text-headers/brainvision/test.vhdr");
+    const reason = await readerVerdict(BRAINVISION_READER, padded(header), "sub-01/eeg/test.vhdr");
+    await expectHeldFor("brainvision", "brainvision-segment-date", reason);
+  });
+
+  test("a FIF walk a byte bound stopped before its measurement info closed is never acknowledged", async () => {
+    const reason = await readerVerdict(
+      FIF_READER,
+      fixture("fif/sub-A0523_edited_meg.fif"),
+      "sub-A0523/meg/sub-A0523_task-x_meg.fif",
+      { ...FIF_READER.limits, maxBytes: 100_000 },
+    );
+    await expectHeldFor("fif", "fif-meas-date", reason);
+  });
+
+  test("a NIfTI-2 header without its magic, its extensions unread, is never acknowledged", async () => {
+    const bytes = fixture("nifti/row_major.dconn.nii").slice();
+    bytes.fill(0, 4, 8);
+    const reason = await readerVerdict(NIFTI_READER, bytes, "sub-01/anat/sub-01_T1w.nii");
+    await expectHeldFor("nifti", "nifti-dicom-date", reason);
   });
 
   test("a direct identifier is never acknowledged: direct-identifier", async () => {
