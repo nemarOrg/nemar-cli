@@ -42,6 +42,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T02:11-08:00 | At the epic gate, remove ADR 0161 from TOLERATED_GAPS after merging dev if #2852 introduced the temporary gap. Keep all unrelated entries. | lead |  |
 | 2026-12-04T07:57-08:00 | B9 #2853 r1: lead ruled 26-hour freshness; yesterday 12:00 UTC is stale at 15:00 UTC and 13:00 UTC is the healthy boundary. All four findings accepted. | lead |  |
 | 2026-12-04T08:03-08:00 | B6/B7 preflight: lead confirmed existing registered CI source and labels, unknown reads preserve rows, auth values never appear outside authorization headers, existing admin middleware protects label detail, QB7 stays open. | lead |  |
+| 2026-12-04T08:28-08:00 | B6 daily issue and marker disclose counts by credential state only; no labels, source, dates or token-derived text. Comment on non-ok count changes, recover in B4 order. Lead granted only result plumbing and 6-to-8 D1 fixture updates. | lead |  |
 
 ## Log
 
@@ -197,3 +198,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:21-08:00 | Queued B6 credential expiry at epic head 646a6a64 using the sole Codex slot after disk check; B7 ready when that slot frees. |
 | 2026-12-04T08:22-08:00 | Verified B6 worker thread 01a241dc-cb42-7d81-9fa6-2a50004ea7e4 in its rollout as Sol xhigh in the named worktree. |
 | 2026-12-04T08:26-08:00 | B6 live scope preflight: asked lead to clear evidence-driven daily-check result/budget and existing test fixture adjustments, and to rule on credential labels and expiry dates in its public issue before claiming scope. |
+| 2026-12-04T08:28-08:00 | Queued the B6 privacy and scope ruling to the live thread without resuming it. Will confirm application in the report before requesting review, or continue from the same worktree. |
