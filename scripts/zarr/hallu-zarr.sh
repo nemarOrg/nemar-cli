@@ -297,8 +297,10 @@ export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 # `<DEPLOY_TAG_PREFIX>/vX.Y.Z` tag whose SSH signature verifies against
 # ZARR_TRUST_FILE, whose tag header names that same tag, and which is not below the
 # tag recorded in DEPLOYED_FILE. Following a branch let any merged commit run here
-# within the hour, with the production S3 credential. The anchor lives outside the
-# clone, so nothing the clone receives can change who is trusted.
+# within the hour, with the production S3 credential. The anchor (an absolute path,
+# resolved through symlinks) lives outside the clone, so nothing the clone receives
+# can change who is trusted. Deploy tags are immutable here: deleting or re-pointing
+# one on origin neither rolls this host back nor halts it.
 #
 # ZARR_DRIVER_REF is the owner's escape hatch only: set, it is refused (exit 77)
 # unless ZARR_DEPLOY_UNVERIFIED=1, which follows origin/$ZARR_DRIVER_REF as before
@@ -314,8 +316,9 @@ TRUST_FILE="${ZARR_TRUST_FILE:-${HOME}/.config/nemar/zarr-deploy-allowed-signers
 DEPLOY_TAG_PREFIX="deploy"
 [[ -n "$TEST_PREPASS_SEEN" ]] && DEPLOY_TAG_PREFIX="deploy-dev"
 DEPLOY_TAG_RE="^${DEPLOY_TAG_PREFIX}/v([0-9]+)\.([0-9]+)\.([0-9]+)\$"
-# One line, `<tag> <commit sha>`: the tag this node last deployed. A tag below it is
-# refused as a downgrade.
+# One line, `<tag> <tag object sha> <commit sha>`: the tag this node last deployed,
+# judged again by its object sha on every run. A tag below it is refused as a
+# downgrade.
 DEPLOYED_FILE="${STATE_DIR}/.zarr-deployed"
 # setup() refuses to deploy: no anchor, no verifying tag, or an unverified ref. Free
 # among this script's and the driver's exits (78 is the driver's EX_CONFIG).
@@ -790,46 +793,103 @@ EOF
 fi
 
 # --- Signed deploy tags (ADR "The processing host deploys only owner-signed tags") -
-# Read-only helpers shared by setup(), ref_moved and --verify-deploy. None of them
-# logs: --verify-deploy runs before STATE_DIR exists and must write nothing, so each
-# leaves its verdict in variables and the caller says what it means.
+# Helpers shared by setup(), ref_moved and --verify-deploy. None of them logs:
+# --verify-deploy runs before STATE_DIR exists and must write nothing a run reads, so
+# each leaves its verdict in variables and the caller says what it means.
+#
+# Deploy tags are IMMUTABLE on this host. Origin's deploy tags are fetched into a
+# quarantine namespace (refs/<prefix>-incoming/), never over a local tag: a local
+# `refs/tags/<prefix>/...` ref is created once, from a tag that verified, and never
+# rewritten. An incoming tag whose object differs from the one held is refused as
+# `rewritten`, so a writer who deletes and re-pushes a name can neither roll the host
+# back nor halt it. The recorded tag is judged by the OBJECT sha in DEPLOYED_FILE.
 #
 # Every git call that judges a signature goes through deploy_git: SSH signatures
-# only, checked against the anchor. git picks the verifier by the signature's own
-# header, so an OpenPGP or X.509 signature would otherwise be handed to gpg and pass
-# on any key in this account's keyring; their programs are pinned to `false`.
+# only, checked against the canonical anchor. git picks the verifier by the
+# signature's own header, so an OpenPGP or X.509 signature would otherwise be handed
+# to gpg and pass on any key in this account's keyring; their programs are pinned to
+# `false`.
 deploy_git() {
   local repo="$1"
   shift
-  git -C "$repo" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$TRUST_FILE" \
+  git -C "$repo" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$TRUST_CANON" \
     -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false "$@"
 }
 
 # The number of signers the anchor lists (lines that are not blank or comments).
 deploy_signer_count() {
-  grep -cEv '^[[:space:]]*(#|$)' "$TRUST_FILE" 2>/dev/null || true
+  grep -cEv '^[[:space:]]*(#|$)' "${TRUST_CANON:-$TRUST_FILE}" 2>/dev/null || true
 }
 
-# Why the anchor cannot be used, or nothing when it can. A missing or unreadable
-# file, one that lists nobody, and one inside the clone (whoever writes the repo
-# would choose who is trusted) all fail closed.
-deploy_anchor_problem() {
+# The tools the check rests on: `git verify-tag` with SSH allowed signers needs git
+# 2.34, and git asks `ssh-keygen -Y find-principals`, which OpenSSH has from 8.2.
+# Probed by doing it (a throwaway key signs a file and is found as its principal),
+# because an older ssh-keygen fails a real tag the same way an unknown key does.
+# Probed once per process.
+DEPLOY_TOOLS_PROBLEM=""
+DEPLOY_TOOLS_CHECKED=""
+deploy_check_tools() {
+  [[ -n "$DEPLOY_TOOLS_CHECKED" ]] && return 0
+  DEPLOY_TOOLS_CHECKED=1
+  local gv probe out
+  gv="$(git --version 2>/dev/null)"
+  if ! [[ "$gv" =~ ([0-9]+)\.([0-9]+) ]] || version_lt "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0" "2.34.0"; then
+    DEPLOY_TOOLS_PROBLEM="git 2.34 or later is required to verify SSH-signed tags (found: ${gv:-no git})"
+    return 0
+  fi
+  probe="$(mktemp -d "${TMPDIR:-/tmp}/zarr-deploy-probe.XXXXXX" 2>/dev/null)" || {
+    DEPLOY_TOOLS_PROBLEM="cannot make a temporary directory to probe ssh-keygen"
+    return 0
+  }
+  if ! out="$(
+    cd "$probe" &&
+      ssh-keygen -q -t ed25519 -N '' -C probe -f key </dev/null >/dev/null 2>&1 &&
+      echo "probe $(cat key.pub)" >allowed &&
+      echo probe >msg &&
+      ssh-keygen -q -Y sign -n git -f key msg 2>&1 &&
+      ssh-keygen -Y find-principals -s msg.sig -f allowed 2>&1
+  )" || [[ "$out" != *probe* ]]; then
+    DEPLOY_TOOLS_PROBLEM="ssh-keygen does not support -Y find-principals (OpenSSH 8.2 or later is required): $(head -n1 <<<"$out")"
+  fi
+  rm -rf "$probe"
+}
+
+# Resolve and judge the anchor; sets TRUST_CANON (the path git is given) and
+# ANCHOR_PROBLEM (empty when usable). A relative path, a missing or unreadable file,
+# one that lists nobody, and one that resolves (through any symlink) inside the clone
+# all fail closed, as do tools too old to check a signature.
+TRUST_CANON=""
+ANCHOR_PROBLEM=""
+deploy_check_anchor() {
+  TRUST_CANON="" ANCHOR_PROBLEM=""
+  if [[ "$TRUST_FILE" != /* ]]; then
+    ANCHOR_PROBLEM="ZARR_TRUST_FILE=$TRUST_FILE is not an absolute path"
+    return 0
+  fi
   if [[ ! -f "$TRUST_FILE" || ! -r "$TRUST_FILE" ]]; then
-    echo "the trust anchor ZARR_TRUST_FILE=$TRUST_FILE is missing or unreadable"
-    return
+    ANCHOR_PROBLEM="the trust anchor ZARR_TRUST_FILE=$TRUST_FILE is missing or unreadable"
+    return 0
+  fi
+  TRUST_CANON="$(realpath "$TRUST_FILE" 2>/dev/null)"
+  if [[ "$TRUST_CANON" != /* ]]; then
+    ANCHOR_PROBLEM="the trust anchor ZARR_TRUST_FILE=$TRUST_FILE cannot be resolved"
+    TRUST_CANON=""
+    return 0
   fi
   if [[ "$(deploy_signer_count)" == "0" ]]; then
-    echo "the trust anchor ZARR_TRUST_FILE=$TRUST_FILE lists no signer"
-    return
+    ANCHOR_PROBLEM="the trust anchor ZARR_TRUST_FILE=$TRUST_FILE lists no signer"
+    return 0
   fi
-  local anchor repo
-  anchor="$(cd "$(dirname "$TRUST_FILE")" 2>/dev/null && pwd -P)/$(basename "$TRUST_FILE")"
+  local repo
   if [[ -d "$DRIVER_REPO" ]]; then
-    repo="$(cd "$DRIVER_REPO" 2>/dev/null && pwd -P)"
-    if [[ -n "$repo" && "$anchor" == "$repo"/* ]]; then
-      echo "the trust anchor ZARR_TRUST_FILE=$TRUST_FILE is inside the clone $DRIVER_REPO"
+    repo="$(realpath "$DRIVER_REPO" 2>/dev/null)"
+    if [[ -n "$repo" && "$TRUST_CANON" == "$repo"/* ]]; then
+      ANCHOR_PROBLEM="the trust anchor ZARR_TRUST_FILE=$TRUST_FILE resolves to $TRUST_CANON, inside the clone $DRIVER_REPO"
+      return 0
     fi
   fi
+  deploy_check_tools
+  ANCHOR_PROBLEM="$DEPLOY_TOOLS_PROBLEM"
 }
 
 # "X.Y.Z" of a deploy tag name, or nothing when the name is not one.
@@ -850,24 +910,55 @@ version_lt() {
   return 1
 }
 
-# The deploy tag names in repo $1, highest first.
-deploy_tag_names() {
-  git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/tags/${DEPLOY_TAG_PREFIX}/" 2>/dev/null |
-    grep -E "$DEPLOY_TAG_RE" | sort -rV
+# Where origin's copy of deploy tag $1 is quarantined.
+deploy_incoming_ref() { echo "refs/${DEPLOY_TAG_PREFIX}-incoming/${1#"${DEPLOY_TAG_PREFIX}"/}"; }
+deploy_fetch_refspec() { echo "+refs/tags/${DEPLOY_TAG_PREFIX}/*:refs/${DEPLOY_TAG_PREFIX}-incoming/*"; }
+# Fetch origin's deploy tags into quarantine. --prune drops quarantined names origin
+# no longer has; it never touches a local tag.
+deploy_fetch() {
+  git -C "$1" fetch -q --no-tags --prune origin "$(deploy_fetch_refspec)"
 }
 
-# Judge tag $2 in repo $1. Returns 0 when it is deployable and sets CHECK_SHA to the
-# commit it names, read from the verified tag OBJECT (never from the ref again, which
-# a fetch can move). Otherwise sets CHECK_REASON. The ref is resolved to its object
-# once, and every check below is made on that object.
+# The deploy tag names repo $1 knows of (held, quarantined, recorded), highest first.
+deploy_tag_names() {
+  {
+    git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/tags/${DEPLOY_TAG_PREFIX}/" 2>/dev/null
+    git -C "$1" for-each-ref --format='%(refname:strip=2)' "refs/${DEPLOY_TAG_PREFIX}-incoming/" 2>/dev/null |
+      sed "s#^#${DEPLOY_TAG_PREFIX}/#"
+    [[ -n "$RECORDED_TAG" ]] && echo "$RECORDED_TAG"
+  } | grep -E "$DEPLOY_TAG_RE" | sort -u | sort -rV
+}
+
+# The object that stands for tag $2 in repo $1: the recorded object for the recorded
+# name, else the held local tag, else origin's quarantined copy. Sets CAND_OBJ
+# (empty when none) and CAND_REWRITTEN to origin's differing object, if any.
+deploy_candidate() {
+  local repo="$1" name="$2" held incoming
+  CAND_OBJ="" CAND_REWRITTEN=""
+  held="$(git -C "$repo" rev-parse -q --verify "refs/tags/${name}" 2>/dev/null)"
+  incoming="$(git -C "$repo" rev-parse -q --verify "$(deploy_incoming_ref "$name")" 2>/dev/null)"
+  if [[ -n "$RECORDED_TAG" && "$name" == "$RECORDED_TAG" ]]; then
+    CAND_OBJ="$RECORDED_OBJ"
+  elif [[ -n "$held" ]]; then
+    CAND_OBJ="$held"
+  else
+    CAND_OBJ="$incoming"
+  fi
+  if [[ -n "$incoming" && -n "$CAND_OBJ" && "$incoming" != "$CAND_OBJ" ]]; then
+    CAND_REWRITTEN="$incoming"
+  fi
+}
+
+# Judge tag object $3, offered as tag $2, in repo $1. Returns 0 when it is deployable
+# and sets CHECK_SHA to the commit it names, read from the verified object. Otherwise
+# sets CHECK_REASON.
 deploy_tag_check() {
-  local repo="$1" name="$2" obj line hdr_object="" hdr_type="" hdr_tag="" body
-  CHECK_SHA="" CHECK_REASON=""
-  obj="$(git -C "$repo" rev-parse -q --verify "refs/tags/${name}" 2>/dev/null)" || {
+  local repo="$1" name="$2" obj="$3" line hdr_object="" hdr_type="" hdr_tag="" body vt_err
+  CHECK_SHA="$obj" CHECK_REASON=""
+  if [[ -z "$obj" ]] || ! git -C "$repo" cat-file -e "$obj" 2>/dev/null; then
     CHECK_REASON="missing"
     return 1
-  }
-  CHECK_SHA="$obj"
+  fi
   if [[ "$(git -C "$repo" cat-file -t "$obj" 2>/dev/null)" != "tag" ]]; then
     CHECK_REASON="unsigned"  # a lightweight tag: no tag object, no signature
     return 1
@@ -886,8 +977,16 @@ deploy_tag_check() {
     CHECK_REASON="unsigned"
     return 1
   fi
-  if ! deploy_git "$repo" verify-tag "$obj" >/dev/null 2>&1; then
-    CHECK_REASON="unknown signer"
+  if ! vt_err="$(deploy_git "$repo" verify-tag "$obj" 2>&1 >/dev/null)"; then
+    # Its first line says why, so a tooling gap does not read as a stranger's key.
+    # ssh-keygen prints a `Good "git" signature` line before "No principal matched",
+    # which says nothing about the refusal, so it is skipped.
+    line="$(grep -v '^Good "git" signature' <<<"$vt_err" | grep -m1 -v '^[[:space:]]*$')"
+    if [[ "$vt_err" == *"No principal matched"* ]]; then
+      CHECK_REASON="unknown signer (${line})"
+    else
+      CHECK_REASON="verify-tag failed (${line:-no output})"
+    fi
     return 1
   fi
   # verify-tag checks the signature, not the name: a signed deploy/v1.0.0 object
@@ -903,41 +1002,49 @@ deploy_tag_check() {
   return 0
 }
 
-# The tag and sha DEPLOYED_FILE records, or nothing. Returns 1 when the file exists
-# but is not one `<deploy tag> <sha>` line.
+# The tag, tag object and commit DEPLOYED_FILE records, or nothing. Returns 1 when
+# the file exists but is not one `<deploy tag> <tag object sha> <commit sha>` line.
 read_deployed() {
-  RECORDED_TAG="" RECORDED_SHA=""
+  RECORDED_TAG="" RECORDED_OBJ="" RECORDED_SHA=""
   [[ -e "$DEPLOYED_FILE" ]] || return 0
-  local tag sha extra
-  read -r tag sha extra <"$DEPLOYED_FILE" 2>/dev/null || true
-  if [[ -z "$extra" && -n "$(deploy_version "$tag")" && "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-    RECORDED_TAG="$tag" RECORDED_SHA="$sha"
+  local tag obj sha extra hex='^[0-9a-f]{40}([0-9a-f]{24})?$'
+  read -r tag obj sha extra <"$DEPLOYED_FILE" 2>/dev/null || true
+  if [[ -z "$extra" && -n "$(deploy_version "$tag")" && "$obj" =~ $hex && "$sha" =~ $hex ]]; then
+    RECORDED_TAG="$tag" RECORDED_OBJ="$obj" RECORDED_SHA="$sha"
     return 0
   fi
   return 1
 }
 
-# Choose the tag to deploy from repo $1: the highest that passes deploy_tag_check and
-# is not below RECORDED_TAG. Sets CHOSEN_TAG/CHOSEN_SHA (empty when none) and
-# REJECTED_* (one entry per tag refused, with its reason). With $2 == "all" it judges
-# every tag (for --verify-deploy); otherwise it stops at the chosen one.
+# Choose the tag to deploy from repo $1: the highest whose candidate object passes
+# deploy_tag_check and is not below RECORDED_TAG. Sets CHOSEN_TAG/CHOSEN_OBJ/
+# CHOSEN_SHA (empty when none) and REJECTED_* (one entry per refusal, with its
+# reason; a rewritten name is refused AND its held object still judged). With $2 ==
+# "all" it judges every tag (for --verify-deploy); otherwise it stops at the chosen
+# one.
 deploy_scan() {
   local repo="$1" mode="${2:-first}" name v floor=""
-  CHOSEN_TAG="" CHOSEN_SHA=""
+  CHOSEN_TAG="" CHOSEN_OBJ="" CHOSEN_SHA=""
   REJECTED_TAGS=() REJECTED_SHAS=() REJECTED_REASONS=()
   [[ -n "$RECORDED_TAG" ]] && floor="$(deploy_version "$RECORDED_TAG")"
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
+    deploy_candidate "$repo" "$name"
+    if [[ -n "$CAND_REWRITTEN" ]]; then
+      REJECTED_TAGS+=("$name")
+      REJECTED_SHAS+=("$(git -C "$repo" rev-parse -q --verify "${CAND_REWRITTEN}^{}" 2>/dev/null || echo "$CAND_REWRITTEN")")
+      REJECTED_REASONS+=("rewritten")
+    fi
     v="$(deploy_version "$name")"
     if [[ -n "$floor" ]] && version_lt "$v" "$floor"; then
       REJECTED_TAGS+=("$name")
-      REJECTED_SHAS+=("$(git -C "$repo" rev-parse -q --verify "refs/tags/${name}^{}" 2>/dev/null || echo unknown)")
+      REJECTED_SHAS+=("$(git -C "$repo" rev-parse -q --verify "${CAND_OBJ:-none}^{}" 2>/dev/null || echo unknown)")
       REJECTED_REASONS+=("downgrade")
       continue
     fi
-    if deploy_tag_check "$repo" "$name"; then
+    if deploy_tag_check "$repo" "$name" "$CAND_OBJ"; then
       if [[ -z "$CHOSEN_TAG" ]]; then
-        CHOSEN_TAG="$name" CHOSEN_SHA="$CHECK_SHA"
+        CHOSEN_TAG="$name" CHOSEN_OBJ="$CAND_OBJ" CHOSEN_SHA="$CHECK_SHA"
         [[ "$mode" == "all" ]] || return 0
       fi
     else
@@ -949,20 +1056,19 @@ deploy_scan() {
   return 0
 }
 
-deploy_fetch_refspec() { echo "+refs/tags/${DEPLOY_TAG_PREFIX}/*:refs/tags/${DEPLOY_TAG_PREFIX}/*"; }
-
 # --- --verify-deploy -------------------------------------------------------------
-# What the next run would deploy, and every tag it would refuse and why. It writes
-# nothing a run reads: the tags are fetched into a throwaway repository that borrows
-# the clone's objects through alternates, so the clone's refs, HEAD and index, the
-# queue and DEPLOYED_FILE are untouched. Exit 0 when a run would deploy, 77 when it
-# would refuse.
+# Exactly what the next run would deploy, and every tag it would refuse and why. It
+# writes nothing a run reads: the clone's held deploy tags are copied into a
+# throwaway repository that borrows the clone's objects through alternates, origin's
+# tags are fetched into its quarantine, and the same scan a run makes is made there.
+# The clone's refs, HEAD and index, the queue and DEPLOYED_FILE are untouched. Exit 0
+# when a run would deploy, 77 when it would refuse.
 if [[ -n "$VERIFY_DEPLOY" ]]; then
   vd_rc=0
-  vd_problem="$(deploy_anchor_problem)"
+  deploy_check_anchor
   echo "anchor: $TRUST_FILE"
-  if [[ -n "$vd_problem" ]]; then
-    echo "anchor problem: $vd_problem"
+  if [[ -n "$ANCHOR_PROBLEM" ]]; then
+    echo "anchor problem: $ANCHOR_PROBLEM"
     vd_rc=$EXIT_DEPLOY_UNVERIFIED
   else
     echo "signers: $(deploy_signer_count)"
@@ -972,16 +1078,9 @@ if [[ -n "$VERIFY_DEPLOY" ]]; then
     echo "deployed: unreadable ($DEPLOYED_FILE)"
     vd_rc=$EXIT_DEPLOY_UNVERIFIED
   elif [[ -n "$RECORDED_TAG" ]]; then
-    echo "deployed: $RECORDED_TAG $RECORDED_SHA"
+    echo "deployed: $RECORDED_TAG $RECORDED_SHA (tag object $RECORDED_OBJ)"
   else
     echo "deployed: none"
-  fi
-  if [[ -d "$DRIVER_REPO/.git" ]]; then
-    echo "clone HEAD: $(git -C "$DRIVER_REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-    vd_url="$(git -C "$DRIVER_REPO" remote get-url origin 2>/dev/null || echo "$DRIVER_URL")"
-  else
-    echo "clone HEAD: no clone at $DRIVER_REPO"
-    vd_url="$DRIVER_URL"
   fi
   vd_tmp="$(mktemp -d "${TMPDIR:-/tmp}/zarr-verify-deploy.XXXXXX")" || {
     echo "cannot make a temporary directory" >&2
@@ -990,13 +1089,22 @@ if [[ -n "$VERIFY_DEPLOY" ]]; then
   trap 'rm -rf "$vd_tmp"' EXIT
   git init -q --bare "$vd_tmp/repo"
   if [[ -d "$DRIVER_REPO/.git/objects" ]]; then
+    echo "clone HEAD: $(git -C "$DRIVER_REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+    git -C "$vd_tmp/repo" remote add origin \
+      "$(git -C "$DRIVER_REPO" remote get-url origin 2>/dev/null || echo "$DRIVER_URL")"
     (cd "$DRIVER_REPO/.git/objects" && pwd -P) >"$vd_tmp/repo/objects/info/alternates"
+    while read -r vd_obj vd_ref; do
+      git -C "$vd_tmp/repo" update-ref "$vd_ref" "$vd_obj"
+    done < <(git -C "$DRIVER_REPO" for-each-ref --format='%(objectname) %(refname)' "refs/tags/${DEPLOY_TAG_PREFIX}/")
+  else
+    echo "clone HEAD: no clone at $DRIVER_REPO"
+    git -C "$vd_tmp/repo" remote add origin "$DRIVER_URL"
   fi
-  if ! git -C "$vd_tmp/repo" fetch -q --no-tags "$vd_url" "$(deploy_fetch_refspec)"; then
-    echo "fetch of the deploy tags from $vd_url failed"
+  if ! deploy_fetch "$vd_tmp/repo"; then
+    echo "fetch of the deploy tags from origin failed"
     exit 1
   fi
-  if [[ -z "$vd_problem" ]]; then
+  if [[ -z "$ANCHOR_PROBLEM" && "$vd_rc" -eq 0 ]]; then
     deploy_scan "$vd_tmp/repo" all
     echo "newest valid: ${CHOSEN_TAG:-none}${CHOSEN_SHA:+ $CHOSEN_SHA}"
     for i in "${!REJECTED_TAGS[@]}"; do
@@ -1005,9 +1113,11 @@ if [[ -n "$VERIFY_DEPLOY" ]]; then
     if [[ -z "$CHOSEN_TAG" ]]; then
       echo "verdict: the next run refuses to deploy (exit $EXIT_DEPLOY_UNVERIFIED)"
       vd_rc=$EXIT_DEPLOY_UNVERIFIED
-    elif ((vd_rc == 0)); then
-      echo "verdict: the next run deploys $CHOSEN_TAG"
+    else
+      echo "verdict: the next run deploys $CHOSEN_TAG $CHOSEN_SHA"
     fi
+  else
+    echo "verdict: the next run refuses to deploy (exit $EXIT_DEPLOY_UNVERIFIED)"
   fi
   if [[ -n "$DRIVER_REF" ]]; then
     echo "note: ZARR_DRIVER_REF=$DRIVER_REF is set; a run refuses it unless ZARR_DEPLOY_UNVERIFIED=1"
@@ -1109,7 +1219,9 @@ deploy_follow_branch() {
   warn "ZARR_DEPLOY_UNVERIFIED=1: following origin/${DRIVER_REF} with NO signature check; any commit on that branch runs on this host. Unset ZARR_DRIVER_REF to return to signed deploy tags."
   if [[ -d "$DRIVER_REPO/.git" ]]; then
     check_clone_origin
-    if ! git -C "$DRIVER_REPO" fetch -q origin; then
+    # --no-tags: an auto-followed tag would land in refs/tags/, where a held deploy
+    # tag lives, and deploy tags on this host are only ever created verified.
+    if ! git -C "$DRIVER_REPO" fetch -q --no-tags origin; then
       err "FATAL: fetch failed for $DRIVER_REPO (currently at $(git -C "$DRIVER_REPO" rev-parse --short HEAD 2>/dev/null || echo unknown))."
       err "Refusing to convert a batch against a possibly-stale driver."
       exit 1
@@ -1123,7 +1235,7 @@ deploy_follow_branch() {
       exit 1
     fi
   else
-    if ! git clone -q --branch "$DRIVER_REF" "$DRIVER_URL" "$DRIVER_REPO"; then
+    if ! git clone -q --no-tags --branch "$DRIVER_REF" "$DRIVER_URL" "$DRIVER_REPO"; then
       err "FATAL: clone of ${DRIVER_URL}@${DRIVER_REF} into $DRIVER_REPO failed."
       exit 1
     fi
@@ -1137,34 +1249,34 @@ deploy_follow_branch() {
 # converts with, for ref_moved.
 DEPLOYED_TAG=""
 deploy_verified() {
-  local problem bootstrap="" i head dirty
-  problem="$(deploy_anchor_problem)"
-  if [[ -n "$problem" ]]; then
-    err "FATAL: $problem. Refusing to deploy or convert (exit $EXIT_DEPLOY_UNVERIFIED); the queue is untouched."
-    err "Place the owner's allowed-signers file there (see .rules/release-and-repull.md), then rerun. $0 --verify-deploy shows what a run would deploy."
+  local bootstrap="" i head dirty
+  deploy_check_anchor
+  if [[ -n "$ANCHOR_PROBLEM" ]]; then
+    err "FATAL: $ANCHOR_PROBLEM. Refusing to deploy or convert (exit $EXIT_DEPLOY_UNVERIFIED); the queue is untouched."
+    err "See .rules/release-and-repull.md for the anchor and the tool versions; $0 --verify-deploy shows what a run would deploy."
     exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
   if ! read_deployed; then
-    err "FATAL: $DEPLOYED_FILE is not one '<tag> <sha>' line; the downgrade floor is unknown. Refusing to deploy (exit $EXIT_DEPLOY_UNVERIFIED)."
+    err "FATAL: $DEPLOYED_FILE is not one '<tag> <tag object> <commit>' line; the downgrade floor is unknown. Refusing to deploy (exit $EXIT_DEPLOY_UNVERIFIED)."
     exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
   if [[ -d "$DRIVER_REPO/.git" ]]; then
     check_clone_origin
   else
-    # A new node: clone WITHOUT a checkout, so no file of an unverified commit is
-    # ever written, and check out only a verified one below.
+    # A new node: clone WITHOUT a checkout and without tags, so no file of an
+    # unverified commit is ever written and no unverified tag is ever held.
     if [[ "$DRIVER_URL" != *"nemarOrg/nemar-cli"* ]]; then
       err "FATAL: ZARR_DRIVER_URL=$DRIVER_URL does not name nemarOrg/nemar-cli."
       exit 1
     fi
-    if ! git clone -q --no-checkout "$DRIVER_URL" "$DRIVER_REPO"; then
+    if ! git clone -q --no-checkout --no-tags "$DRIVER_URL" "$DRIVER_REPO"; then
       err "FATAL: clone of $DRIVER_URL into $DRIVER_REPO failed."
       safe_rm "$DRIVER_REPO"
       exit 1
     fi
     bootstrap=1
   fi
-  if ! git -C "$DRIVER_REPO" fetch -q --no-tags origin "$(deploy_fetch_refspec)"; then
+  if ! deploy_fetch "$DRIVER_REPO"; then
     err "FATAL: fetch of the ${DEPLOY_TAG_PREFIX}/ tags failed for $DRIVER_REPO (currently at $(git -C "$DRIVER_REPO" rev-parse --short HEAD 2>/dev/null || echo unknown))."
     err "Refusing to convert a batch against a possibly-stale driver."
     [[ -n "$bootstrap" ]] && safe_rm "$DRIVER_REPO"
@@ -1193,8 +1305,11 @@ deploy_verified() {
     err "FATAL: $DRIVER_REPO is not the verified $CHOSEN_TAG after the checkout (HEAD ${head:-unknown}, expected $CHOSEN_SHA${dirty:+; tracked files differ}). Refusing to convert (exit $EXIT_DEPLOY_UNVERIFIED)."
     exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
-  if [[ "$CHOSEN_TAG $CHOSEN_SHA" != "$RECORDED_TAG $RECORDED_SHA" ]]; then
-    if ! { echo "$CHOSEN_TAG $CHOSEN_SHA" >"$DEPLOYED_FILE.tmp" && mv -f "$DEPLOYED_FILE.tmp" "$DEPLOYED_FILE"; }; then
+  # Hold the deployed tag locally, created once and never moved (an empty old value
+  # makes update-ref refuse to overwrite one that exists).
+  git -C "$DRIVER_REPO" update-ref "refs/tags/$CHOSEN_TAG" "$CHOSEN_OBJ" "" 2>/dev/null || true
+  if [[ "$CHOSEN_TAG $CHOSEN_OBJ $CHOSEN_SHA" != "$RECORDED_TAG $RECORDED_OBJ $RECORDED_SHA" ]]; then
+    if ! { echo "$CHOSEN_TAG $CHOSEN_OBJ $CHOSEN_SHA" >"$DEPLOYED_FILE.tmp" && mv -f "$DEPLOYED_FILE.tmp" "$DEPLOYED_FILE"; }; then
       err "FATAL: cannot record the deployed tag in $DEPLOYED_FILE; without it the downgrade floor is lost (exit $EXIT_DEPLOY_UNVERIFIED)."
       exit "$EXIT_DEPLOY_UNVERIFIED"
     fi
@@ -1206,8 +1321,10 @@ deploy_verified() {
 
 # A release with no deploy tag yet is the normal state between auto-tag and the
 # owner's signature; say so on every run, so a node left behind is visible. A failed
-# ls-remote says nothing: freshness is a report, never a reason to stop.
+# ls-remote says nothing: freshness is a report, never a reason to stop. Staging
+# (--test) numbers its deploy-dev/ tags independently of releases, so it is skipped.
 deploy_freshness() {
+  [[ -n "$TEST_PREPASS_SEEN" ]] && return 0
   local newest
   newest="$(git -C "$DRIVER_REPO" ls-remote --refs origin 'refs/tags/v*' 2>/dev/null | cut -f2 |
     sed 's#^refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
@@ -1928,10 +2045,14 @@ deploy_tag_appeared() {
   done < <(git -C "$DRIVER_REPO" ls-remote --refs origin "refs/tags/${DEPLOY_TAG_PREFIX}/v*" 2>/dev/null |
     cut -f2 | sed 's#^refs/tags/##' | grep -E "$DEPLOY_TAG_RE" | sort -rV)
   ((${#newer[@]} > 0)) || return 1
-  [[ -z "$(deploy_anchor_problem)" ]] || return 1
-  git -C "$DRIVER_REPO" fetch -q --no-tags origin "$(deploy_fetch_refspec)" 2>/dev/null || return 1
+  deploy_check_anchor
+  [[ -z "$ANCHOR_PROBLEM" ]] || return 1
+  # Into quarantine, as setup() fetches: a held tag is never overwritten.
+  deploy_fetch "$DRIVER_REPO" 2>/dev/null || return 1
+  read_deployed || return 1
   for name in "${newer[@]}"; do
-    if deploy_tag_check "$DRIVER_REPO" "$name"; then
+    deploy_candidate "$DRIVER_REPO" "$name"
+    if deploy_tag_check "$DRIVER_REPO" "$name" "$CAND_OBJ"; then
       NEW_DEPLOY_TAG="$name"
       return 0
     fi
