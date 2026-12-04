@@ -71,3 +71,13 @@ This ADR records the decision; the module comment of `backend/src/middleware/ser
 - #2633 (billing evidence, read 2026-12-02), #2634 (the three log events per request).
 - #2639 (`head_sampling_rate = 0.2` and its test; merged 2026-12-02 UTC), #2640 (logger removed; merged 2026-12-03 UTC), #2668 (`server-errors.ts`, the binding, `backend/test/server-errors.test.ts`; merged 2026-12-03 UTC).
 - ADR 0118, decision 12, and its amendments of 2026-12-02: what the Worker prints of a secret path.
+
+## Amendment 2026-12-03 (#1508, epic #2757): three D1 reasons and their own cap
+
+The ADR "A transient backend condition answers 503 with Retry-After" turns a request that D1 refused for a transient condition into a 503 with `Retry-After`, and the error record names the cause.
+
+- **Reasons.** Three join the vocabulary: `d1-export` (D1 refused a statement while a long-running export held it), `d1-reset` (the database object was reset or its connection lost) and `d1-overloaded` (D1 refused a statement as overloaded).
+  Each is written only for a request's response; a queue, email or scheduled handler that fails on a transient D1 condition keeps its `exception:<name>` reason.
+- **Cap.** The three count under a cap kind of their own, `d1`, of 20 points per isolate per clock minute, so an export, which refuses every statement while it runs, cannot starve the 120-point response cap (as `maintenance` has its own).
+- **The new worst case.** One isolate held at every cap writes 185 + 20 = 205 points a minute, about 8.9M in a 30-day month (computed), against the 10M points a month the account includes across every dataset; the fleet bound is still per isolate times the isolates failing at once.
+- The layout and the counting formula are unchanged; readers of the dataset learn the three reasons from this amendment and from the module comment of `backend/src/middleware/server-errors.ts`.

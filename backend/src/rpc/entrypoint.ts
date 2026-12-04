@@ -21,6 +21,11 @@
  * itself; and any Worker in the Cloudflare account can bind this, so
  * the account is the trust boundary and no method takes a bare user id as
  * authority.
+ *
+ * Each method runs inside `guardD1Rpc`, with the env it hands on carrying the
+ * guarded D1 ("A transient backend condition answers 503 with Retry-After",
+ * `lib/d1-guard.ts`): a read refused by a transient D1 condition is retried
+ * within the request schedule. Nothing is converted: a fault still throws.
  */
 
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -35,6 +40,7 @@ import type {
   RevokePrivateSessionRequest,
   RevokePrivateSessionResult,
 } from "../../../shared/contract/private-site.js";
+import { guardD1Rpc } from "../lib/d1-guard";
 import type { Bindings } from "../types/bindings";
 import { describeAccounts } from "./accounts";
 import { resolvePrincipal } from "./principal";
@@ -42,18 +48,18 @@ import { exchangePrivateGrant, revokePrivateSession } from "./private-session";
 
 export class NemarApiRpc extends WorkerEntrypoint<Bindings> implements NemarApiRpcContract {
   resolvePrincipal(credential: PrincipalCredential): Promise<ResolvePrincipalResult> {
-    return resolvePrincipal(this.env, credential, this.ctx);
+    return guardD1Rpc(this.env, (env) => resolvePrincipal(env, credential, this.ctx));
   }
 
   exchangePrivateGrant(request: ExchangePrivateGrantRequest): Promise<ExchangePrivateGrantResult> {
-    return exchangePrivateGrant(this.env, request, this.ctx);
+    return guardD1Rpc(this.env, (env) => exchangePrivateGrant(env, request, this.ctx));
   }
 
   revokePrivateSession(request: RevokePrivateSessionRequest): Promise<RevokePrivateSessionResult> {
-    return revokePrivateSession(this.env, request);
+    return guardD1Rpc(this.env, (env) => revokePrivateSession(env, request));
   }
 
   describeAccounts(request: DescribeAccountsRequest): Promise<DescribeAccountsResult> {
-    return describeAccounts(this.env, request, this.ctx);
+    return guardD1Rpc(this.env, (env) => describeAccounts(env, request, this.ctx));
   }
 }
