@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 11 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 12 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,12 +62,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
 | AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | done |  |  |  | 2026-12-03T16:05 | 2h | ruling applied to card A2 |
-| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | review |  | 2761 | r1 code+docs+tests 4 important 5 sugg fixed (Status-form sub-point rejected: test); r2 delta 1 sugg fixed | 2026-12-03T16:06 | 1d | #2761 head 340208eb: merge on green checks; then backup#6 to lead |
-| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | review | AC | 2769 |  | 2026-12-03T16:41 | 1.5d | r1 panel (code+errors, tests+types) running; adr-index red until 0153 index row (token asked) |
+| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | done |  | 2761 | r1 code+docs+tests 4 important 5 sugg fixed (Status-form sub-point rejected: test); r2 delta 1 sugg fixed | 2026-12-03T16:06 | 1d | merged 06e4912f into epic; nemar-db-backup#6 with the owner (open, not merged); Q1, Q2 open |
+| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | review | AC | 2769 |  | 2026-12-03T16:41 | 1.5d | r1: 0 critical/important code; 3 important test gaps + 10 sugg; 11 accepted, 2 rejected with reason; fixes sent; index token pending |
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:16 | 1d | implementer running (Opus medium) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  |  | todo | A2 |  |  |  | 1d | after A2 merges (same vocabulary, same ADR amendment) |
 | A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T17:25 | 1d | implementer running (Opus medium) |
-| AS | G2a seam review and epic-to-dev PR |  | reviewer |  |  | outline | A1,A2,A3,A4,A5 |  |  |  | 1d | after phases merge |
+| AS | G2a seam review and epic-to-dev PR |  | reviewer |  |  | outline | A1,A2,A3,A4,A5,A6 |  |  |  | 1d | after phases merge |
+| A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  |  | todo | A2 |  |  |  | 0.5d | after A2 merges and the lead extends the index.ts token |
 
 ## Questions
 
@@ -88,8 +89,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a6da70a4 | implementer | claude-worker | Opus medium | A1 | 2026-12-03T16:06 | done |
 | aa3e970b | advisor | claude-opus | Opus high | AC | 2026-12-03T16:05 | done |
 | a4b950ea | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:16 | running |
-| a8745d1e | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:41 | done |
+| a8745d1e | implementer | claude-worker | Opus high | A2 r1 fixes | 2026-12-03T16:41 | running |
 | a3ff6ddc | reviewer |  | Opus medium | A1 r2 delta | 2026-12-03T16:42 | done |
-| a1772692 | reviewer |  | Opus medium | A2 r1 code+errors | 2026-12-03T17:20 | running |
-| a063cbaa | reviewer |  | Opus medium | A2 r1 tests+types | 2026-12-03T17:20 | running |
+| a1772692 | reviewer |  | Opus medium | A2 r1 code+errors | 2026-12-03T17:20 | done |
+| a063cbaa | reviewer |  | Opus medium | A2 r1 tests+types | 2026-12-03T17:20 | done |
 | acc46cca | implementer | claude-worker | Opus medium | A4 | 2026-12-03T17:25 | running |

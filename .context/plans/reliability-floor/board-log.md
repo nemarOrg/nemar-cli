@@ -16,6 +16,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:03-08:00 | Plan pack review folded into the advisor consult on A2 and per-PR reviews (lean pack: board, cards, reads) | manager |  |
 | 2026-12-03T16:10-08:00 | Advisor AC: SOUND WITH CHANGES. No write retries (revisit only with Cloudflare's written confirmation, export cause only). Stable guarded DB per isolate + AsyncLocalStorage state; 503 built from allowlisted headers; convert 500 and 401 only; d1 cap kind; allowlist SQL rule; Retry-After 10 (export, reset), 30 (overloaded); fetch retries 250/1000 ms, 1,500 ms budget | advisor |  |
 | 2026-12-03T16:10-08:00 | Guard wraps scheduled/queue/email for read retries only (no job or mail change); 'crons untouched' means no new cron or mail | manager |  |
+| 2026-12-03T16:50-08:00 | A2: mcp host keeps JSON-RPC 200 with isError on a D1 failure (the MCP protocol answers tool errors in-band); it gets the retries, not the 503; card case 8 for mcp waived, residual stated in d1-guard and ADR 0153 | manager |  |
 
 ## Log
 
@@ -32,3 +33,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:25-08:00 | A1 r2: all round-1 findings fixed; one suggestion (scratch OUT_ROOT in emergency export) sent as a final one-line fix |
 | 2026-12-03T16:45-08:00 | A2 reported #2769 (head 32e3fc0f); scope verified (index.ts entry lines only); r1 panel of 2 started; index token asked |
 | 2026-12-03T16:45-08:00 | A4 dispatched |
+| 2026-12-03T16:46-08:00 | A1 #2761 squash-merged into the epic as 06e4912f on green checks (11 pass, 10 skipped) |
+| 2026-12-03T16:51-08:00 | A2 r1 panel in; fixes sent to implementer. New step A6: GET /datasets 500 carries public max-age=30, s-maxage=300, swr=600, which can extend a burst by up to 15 min (#2698 clean at 06:36) |
+| 2026-12-03T16:51-08:00 | Deviation: A2 r1 fix round makes 3 implementers (A2 fixes, A4, A5) for a while; no new dispatch until two report |
