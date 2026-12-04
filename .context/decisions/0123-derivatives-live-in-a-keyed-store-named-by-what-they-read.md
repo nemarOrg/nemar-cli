@@ -182,27 +182,34 @@ Refused, with the field named: read rows that are not a list, or a read row that
 No rows at all is the header line alone and has a digest: the keying check, not the definition, requires a read row.
 The derivative key keeps `nemar.derivative-key.v1`, because a version 3 digest is a valid `sha256:` input digest, and the header line makes a version 3 text differ from a version 2 text even when every store was read.
 
-**The record.**
-`extensions.nemar.input` keeps `stores`, `stores_content` (the read rows) and `stores_unread` (the paths not read, never a count) and adds two fields:
-`stores_unread_rows`, a list of `{"path", "group", "code"}` sorted by path in code point order, whose paths are exactly `stores_unread`;
-and `input_digest_scheme`, `"nemar.input-digest.v3"`.
-A record without `input_digest_scheme` is version 2, and nothing already stored is rewritten.
+**The record and the per-store file.**
+A record that states `input_digest_scheme: "nemar.input-digest.v3"` keeps only scalars in `extensions.nemar.input` (`input_digest`, `input_digest_scheme`, `zarr_engine_version` and the like) and names its per-store file in `stores_file`, `{"sha256": <64 lowercase hexadecimal digits>, "bytes": <integer>}`.
+The per-store lists live in that file, `desc-<label>_inputstores.json` beside the record, one JSON object holding `stores`, `stores_content` (the read rows), `stores_unread` (the paths not read, never a count), `stores_unread_rows` (a list of `{"path", "group", "code"}` sorted by path in code point order, whose paths are exactly `stores_unread`) and `reader_locations` as the record had it.
+The lists moved out because a record of about 350 stores or more overflows the record's cap (700 stores wrote about 495 KB).
+The backend derives the file's name from the recipe's label, never from data, reads at most 16 MiB of it (about 23,000 stores at about 700 bytes each, while one parse stays a small share of a Worker's memory), and checks its size and SHA-256 against `stores_file` before it uses anything in it.
+The file is required for a version 3 record: missing, too large, not one JSON object, or named by no `stores_file` it is `stores_file_unreadable` or `stores_file_mismatch` (a size or digest that differs, or no well-formed `stores_file`), and the run is not keyed.
+A list the record itself still carries is ignored.
+A record without `input_digest_scheme` is version 2, keeps its lists in the record, and nothing already stored is rewritten.
 
 **The keying check, version 3.**
 In place of decision 7's Zarr check, for a record that states a scheme:
 the scheme is `nemar.input-digest.v3` (otherwise `digest_scheme_unknown`);
+the per-store file is present and is the one `stores_file` names (`stores_file_unreadable`, `stores_file_mismatch`), and the lists below are its lists;
 `stores_content` is a non-empty list of rows with a path, so at least one store was read (otherwise `no_stores_content`);
 `stores_unread_rows` is a list of rows with a path whose paths are exactly `stores_unread` (otherwise `unread_rows_differ`);
 the read paths and the unread paths are disjoint and together exactly `input.stores`, each once (otherwise `stores_differ`);
-no unread row has a transient code, `out_of_memory`, `internal_error`, `disk_error` or `time_budget`, because a rerun could read that store (`transient_failure`);
+no unread row has a transient code, `out_of_memory`, `internal_error`, `disk_error`, `time_budget` or `read_unavailable`, because a rerun could read that store (`transient_failure`);
 and the recomputed `inputDigestV3` of both kinds of row equals the record's stated `input_digest` and the stamp's (`undigestable` when the rows have no digest, `digest_mismatch` when it differs).
-The stamp checks the first four and keeps the digest; the derivative store checks them again, then the transient codes and the digest.
+The stamp sync reads the per-store file from the results bucket as the derivative store does, checks the first five and keeps the digest; the derivative store checks them again, then the transient codes and the digest.
+`read_unavailable` is a Zarr read whose retries ran out on the network, a 5xx or a 429, and a permanent read failure stays `read_failed`; from this amendment on it is a transient code in the recordings table too, so decision 7's list gains it.
+`too_large` is not transient: its limits (the values a recording holds, and the size of a recording's record) are fixed by the recipe and do not depend on the memory a job was granted, which sets only how many recordings run at once.
 Every other check of decision 7 is unchanged: the specification names no `--recording`, no row of the recordings table has a transient code, the serving index is attested (ADR 0140), and a BIDS digest is the commit the specification handed.
 
 **Partial.**
 A derivative keyed with at least one unread row is partial.
 Its row records how many stores it lacks (`compute_derivatives.unread_stores`, null for a derivative that lacks none), its `derivative.json` carries `Partial` with `unread_stores`, and the administrator's commands `admin compute derivatives list` and `show` and `admin compute pipeline quality` say it is partial and how many stores it lacks.
-Which stores and why stay in the recipe's record, in `stores_unread_rows`.
+Which stores and why stay in the per-store file, in `stores_unread_rows`.
+A partial derivative is not raised to `catalog` over a current `catalog` derivative of its dataset, recipe, input and profile that lacks no store, because the promotion would supersede it (`partial_supersedes_whole`), unless the administrator asks for it explicitly (`allow_partial`, `--allow-partial`), which the audit row records.
 The count is fixed by the key, since the unread rows are part of the input digest.
 
 **What stays.**

@@ -1805,6 +1805,12 @@ describe("ADR 0123 states what the module does", () => {
       "`unread_stores`",
       "`Partial`",
       "stays unkeyable",
+      "`stores_file`",
+      "desc-<label>_inputstores.json",
+      "`stores_file_unreadable`",
+      "`stores_file_mismatch`",
+      "`read_unavailable`",
+      "`partial_supersedes_whole`",
     ]) {
       expect([phrase, section.includes(phrase)]).toEqual([phrase, true]);
     }
