@@ -44,7 +44,7 @@ const RATCHETS: Ratchet[] = [
     config: "tsconfig.test.json",
     base: "",
     tree: "test/",
-    floor: 419,
+    floor: 420,
     compilerOptions: undefined,
     baseConfig: "tsconfig.json",
     baseTypes: ["bun-types"],

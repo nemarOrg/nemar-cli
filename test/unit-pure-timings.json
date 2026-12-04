@@ -1021,6 +1021,7 @@
     "test/readers-hdf5-generic.test.ts": 92,
     "test/readers-homer-nirs.test.ts": 82,
     "test/readers-mat-generic.test.ts": 154,
+    "test/readers-mef3.test.ts": 500,
     "test/readers-nifti.test.ts": 560,
     "test/readers-nirx.test.ts": 122,
     "test/readers-person-fields.test.ts": 66,

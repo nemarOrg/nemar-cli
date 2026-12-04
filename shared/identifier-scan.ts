@@ -89,7 +89,11 @@ export type FindingKind =
   | "nifti-dicom-patient-contact"
   | "nifti-dicom-birthdate"
   | "nifti-dicom-patient-id"
-  | "nifti-dicom-date";
+  | "nifti-dicom-date"
+  | "mef3-subject-name"
+  | "mef3-subject-id"
+  | "mef3-freetext"
+  | "mef3-start-date";
 
 /**
  * Finding kinds that name a person or a clinical record: what must not stay public. A finding
@@ -120,6 +124,7 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "nifti-dicom-patient-name",
   "nifti-dicom-patient-contact",
   "nifti-dicom-birthdate",
+  "mef3-subject-name",
 ]);
 
 /**
@@ -136,6 +141,7 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "nirx-header-date",
   "fif-meas-date",
   "nifti-dicom-date",
+  "mef3-start-date",
 ]);
 
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */

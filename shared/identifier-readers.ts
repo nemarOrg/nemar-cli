@@ -29,6 +29,7 @@ import { FIF_READER } from "./readers/fif";
 import { HDF5_GENERIC_READER } from "./readers/hdf5-generic";
 import { HOMER_NIRS_READER } from "./readers/homer-nirs";
 import { MAT_GENERIC_READER } from "./readers/mat-generic";
+import { MEF3_READER } from "./readers/mef3";
 import { NIFTI_READER } from "./readers/nifti";
 import { NIRX_READER } from "./readers/nirx";
 import { SNIRF_READER } from "./readers/snirf";
@@ -54,6 +55,7 @@ export const READER_IDS = [
   "zip",
   "fif",
   "nifti",
+  "mef3",
 ] as const;
 export type ReaderId = (typeof READER_IDS)[number];
 
@@ -383,6 +385,7 @@ export const READERS: readonly FormatReader[] = [
   ZIP_READER,
   FIF_READER,
   NIFTI_READER,
+  MEF3_READER,
 ];
 
 /** The limits a reader reads one path under: its extension's own, else the reader's. */

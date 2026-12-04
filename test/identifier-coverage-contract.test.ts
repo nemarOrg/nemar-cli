@@ -173,6 +173,7 @@ describe("recordings are read through the registry", () => {
       zip: "1",
       fif: "1",
       nifti: "1",
+      mef3: "1",
     });
     // The twin: without the reader the same file is a format nobody reads.
     const without = await scan(files, WITHOUT_HDF5);
@@ -400,6 +401,7 @@ describe("the registry and the page cache", () => {
       "zip",
       "fif",
       "nifti",
+      "mef3",
     ]);
   });
 });
