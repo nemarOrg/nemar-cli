@@ -52,6 +52,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { S3Client, type Subprocess } from "bun";
 import { type FormatReader, READERS, readerFor } from "../shared/identifier-readers";
+import { bidsPhotoCount } from "../shared/identifier-scan";
 import {
   type DatasetRecord,
   INTERNAL_FAILURE,
@@ -1319,7 +1320,16 @@ export async function screenDataset(
       }
       throw error;
     }
-    const report = finalizeScanReport(foldOddFailures(foldOddFormats(record)), scannerId, head);
+    // BIDS photographs over the tree and the history, which the path scan accepts and never flags:
+    // counted only when the history was read, so an absent count is never a zero (ADR 0153).
+    const photos = walk
+      ? { bids_photo_files: bidsPhotoCount(new Set([...headPaths, ...walk.paths])) }
+      : {};
+    const report = finalizeScanReport(
+      { ...foldOddFailures(foldOddFormats(record)), ...photos },
+      scannerId,
+      head,
+    );
     if (report.scan) {
       const f = report.scan.files;
       log(
