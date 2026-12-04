@@ -81,7 +81,7 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 
 ## Rulings
 
-- 2026-12-04: merge gate for phase PRs into an epic: green when every Tests check passes and the only non-pass is a cancelled or E403 `publish` job whose exact version answers 200 on registry.npmjs.org (logged per PR); G1 card A11 fixes the class.
+- 2026-12-04: merge gate for phase PRs into an epic: green when every Tests check passes and the only non-pass is a cancelled or E403 `publish` job whose exact version answers 200 on registry.npmjs.org (logged per PR); G1 card A11 fixes the class. Refined 2026-12-04: the head's Tests run must also show completed/success in `gh run list --commit <sha> --workflow Tests` (checks can exit 0 while Tests is still queued).
 - 2026-12-04: G1 daily agent limit 50 for 2026-12-03/04.
 - 2026-12-04: #2724 instance fix (seam in src/lib/import-openneuro.ts) handed to the OpenNeuro epic; G1 keeps the class guard.
 - 2026-12-04: G8 owner answers: owner-signed deploy tags, signed deploy-dev tags for staging, ed25519-sk single signer.
