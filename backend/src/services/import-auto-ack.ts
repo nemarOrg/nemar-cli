@@ -19,8 +19,8 @@
  *     is larger, the history holds image or document files the server cannot name, and the mirror
  *     is held as `photo-or-face`. Nothing is assumed about a file nobody listed.
  *   - The lineage gains the mirror's own snapshot: `10.18112/openneuro.<ds>.v<tag>`, from the
- *     dataset's `source_id` and its latest version's `source_version`, or the tag its own
- *     `SourceDatasets` entry names (the import writes one), resolved by the existing OpenNeuro
+ *     dataset's `source_id` and the tag its own `SourceDatasets` entry names (the import writes
+ *     one), or its latest version's `source_version`, resolved by the existing OpenNeuro
  *     resolver. The source the reason names must be that snapshot; any other answer, or none, is
  *     `license-unknown`, never acknowledged.
  *
@@ -362,9 +362,10 @@ function imageCount(paths: readonly string[]): number {
 }
 
 /**
- * The DOI of the snapshot a mirror was imported from: its latest version's recorded upstream tag,
- * else the tag its own `SourceDatasets` entry names at the screened commit. Null when neither is
- * known: the lineage is then `license-unknown`.
+ * The DOI of the snapshot a mirror was imported from: the tag its own `SourceDatasets` entry names
+ * at the screened commit (the import writes it, ADR 0111, and it describes the bytes this commit
+ * holds), else its latest version's recorded upstream tag (`dataset_versions.source_version`). Null
+ * when neither is known: the lineage is then `license-unknown`.
  */
 async function mirrorUpstreamDoi(
   env: Bindings,
@@ -374,23 +375,23 @@ async function mirrorUpstreamDoi(
   head: string,
   token: string,
 ): Promise<string | null> {
-  const version = await env.DB.prepare(
-    `SELECT source_version FROM dataset_versions
-      WHERE dataset_id = ? AND source_version IS NOT NULL
-      ORDER BY created_at DESC, id DESC LIMIT 1`,
-  )
-    .bind(datasetId)
-    .first<{ source_version: string }>();
-  let tag = version?.source_version ?? null;
+  const text = await getFileContent(repo, "dataset_description.json", token, head);
+  let desc: unknown = null;
+  try {
+    desc = text === null ? null : JSON.parse(text);
+  } catch {
+    desc = null;
+  }
+  let tag = sourceSnapshotOf(desc, sourceId).source_version;
   if (tag === null) {
-    const text = await getFileContent(repo, "dataset_description.json", token, head);
-    let desc: unknown = null;
-    try {
-      desc = text === null ? null : JSON.parse(text);
-    } catch {
-      desc = null;
-    }
-    tag = sourceSnapshotOf(desc, sourceId).source_version;
+    const version = await env.DB.prepare(
+      `SELECT source_version FROM dataset_versions
+        WHERE dataset_id = ? AND source_version IS NOT NULL
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
+    )
+      .bind(datasetId)
+      .first<{ source_version: string }>();
+    tag = version?.source_version ?? null;
   }
   return tag === null ? null : `10.18112/openneuro.${sourceId}.v${tag}`;
 }

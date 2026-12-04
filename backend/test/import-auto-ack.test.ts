@@ -351,6 +351,13 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
     expect(approvals()).toHaveLength(1);
   });
 
+  test("the commit's own SourceDatasets tag wins over an older recorded version's", async () => {
+    // A re-import of a newer snapshot: the version row still records the first one.
+    const id = seed({ versionTag: "1.0.0" });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).identifier_screen_ack_reason).toContain(`same recordings as ${UPSTREAM} `);
+  });
+
   test("the tick acknowledges a mirror whose callback never decided it", async () => {
     const id = seed();
     const result = await sweepHeldImports(env());
