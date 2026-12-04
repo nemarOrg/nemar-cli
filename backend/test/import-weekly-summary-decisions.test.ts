@@ -1078,7 +1078,7 @@ describe("the support tickets section", () => {
       "| Escalated | 1 |",
       "| Of those, unassigned | 4 |",
       "| Oldest of those | 11 days |",
-      "| Escalated and untouched for 7 days | 0 |",
+      "| Escalated with no staff action for 7 days | 0 |",
       "| Arrived this week | 6 |",
       "| Filed quietly as bulk or list mail this week | 5 |",
       "| Filed quietly as an automatic reply this week | 7 |",
@@ -1103,7 +1103,7 @@ describe("the support tickets section", () => {
   test("an escalated ticket idle for a week asks for attention", () => {
     const h = weeklyHeadline(facts({ tickets: ticketWeek({ escalatedIdle: 2 }) }));
     expect(h.attention).toBe(true);
-    expect(h.line).toContain("2 escalated ticket(s) untouched for 7 days");
+    expect(h.line).toContain("2 escalated ticket(s) with no staff action for 7 days");
   });
 
   test("a large backlog alone asks for nothing: it is reported, not attention", () => {

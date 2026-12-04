@@ -684,7 +684,7 @@ function ticketSection(t: TicketWeekFacts | null): string[] {
     `| Escalated | ${count(t.escalated)} |`,
     `| Of those, unassigned | ${count(t.unassigned)} |`,
     `| Oldest of those | ${t.oldestOpenDays === null ? "none" : `${count(t.oldestOpenDays)} days`} |`,
-    `| Escalated and untouched for ${TICKET_ESCALATED_IDLE_DAYS} days | ${count(t.escalatedIdle)} |`,
+    `| Escalated with no staff action for ${TICKET_ESCALATED_IDLE_DAYS} days | ${count(t.escalatedIdle)} |`,
     `| Arrived this week | ${count(t.arrived)} |`,
     ...TICKET_FILTERED_KINDS.map(
       (k) => `| ${TICKET_FILTERED_LABELS[k]} this week | ${count(t.filtered[k])} |`,

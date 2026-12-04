@@ -1789,13 +1789,13 @@ describe("the support tickets section of the weekly report", () => {
     });
     expect(r.facts?.errors.filter((e) => e.stage === "tickets")).toEqual([]);
     expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([
-      "1 escalated ticket(s) untouched for 7 days",
+      "1 escalated ticket(s) with no staff action for 7 days",
     ]);
-    expect(r.renderedBody).toContain("1 escalated ticket(s) untouched for 7 days");
+    expect(r.renderedBody).toContain("1 escalated ticket(s) with no staff action for 7 days");
     const section = ticketSectionOf(r.renderedBody ?? "");
     expect(section).toContain("| Open | 1 |");
     expect(section).toContain("| Oldest of those | 10 days |");
-    expect(section).toContain("| Escalated and untouched for 7 days | 1 |");
+    expect(section).toContain("| Escalated with no staff action for 7 days | 1 |");
   });
 
   test("an escalated ticket a staff member acted on within the week does not ask", async () => {
@@ -1825,8 +1825,25 @@ describe("the support tickets section of the weekly report", () => {
     const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
     expect(r.facts?.tickets?.escalatedIdle).toBe(1);
     expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([
-      "1 escalated ticket(s) untouched for 7 days",
+      "1 escalated ticket(s) with no staff action for 7 days",
     ]);
+  });
+
+  test("an escalated ticket with no staff event counts from its creation", async () => {
+    const db = freshDb();
+    // Only system events (no actor), or none at all: the idle clock starts at creation.
+    seedTicket(db, {
+      status: "escalated",
+      createdDaysAgo: 10,
+      updatedDaysAgo: 1,
+      systemEventsDaysAgo: [9, 1],
+    });
+    seedTicket(db, { status: "escalated", createdDaysAgo: 10, updatedDaysAgo: 2 });
+    // Created inside the week with no staff event: not idle yet.
+    seedTicket(db, { status: "escalated", createdDaysAgo: 3, systemEventsDaysAgo: [1] });
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+    expect(r.facts?.tickets?.escalated).toBe(3);
+    expect(r.facts?.tickets?.escalatedIdle).toBe(2);
   });
 
   test("restricted, excluded and purged tickets are not counted anywhere, and the body does not change", async () => {

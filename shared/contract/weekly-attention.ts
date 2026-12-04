@@ -156,7 +156,7 @@ export function ticketAttention(t: TicketWeekFacts | null | undefined): string[]
   if (t === null || t === undefined) return ["support ticket counts could not be determined"];
   if (t.escalatedIdle > 0) {
     return [
-      `${t.escalatedIdle} escalated ticket(s) untouched for ${TICKET_ESCALATED_IDLE_DAYS} days`,
+      `${t.escalatedIdle} escalated ticket(s) with no staff action for ${TICKET_ESCALATED_IDLE_DAYS} days`,
     ];
   }
   return [];
