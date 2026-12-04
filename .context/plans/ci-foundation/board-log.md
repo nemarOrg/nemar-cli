@@ -51,6 +51,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:31-08:00 | Owner handoff routes all G1b implementers to Codex Sol (medium for routine, xhigh for hard), within the existing three implementer slots; lead handles all Claude Opus medium reviews. | owner |  |
 | 2026-12-04T00:37-08:00 | Lead commissioned B2c and B6 cards in #2813. B2c follows B2b to serialize helper and callers. B6 remains in this epic. | lead |  |
 | 2026-12-04T00:47-08:00 | B3 lead granted the import-count window fix in weekly summary, tied to facts.windowStart and keeping the inclusive boundary. All six items proceed; gatherPublishMetrics and ticket work stay outside scope. | lead |  |
+| 2026-12-04T00:49-08:00 | B3 item 4 authorization includes the import-count query constant, its gatherImports binding and removal of the unused window modifier exclusively. Continuation uses the existing branch. | lead |  |
 
 ## Log
 
@@ -122,3 +123,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:45-08:00 | B3 stopped on the no-product-code gate. Verified evidence and clean head 098899ac. Item 4 import count binds SQLite wall-clock modifier; report now is separate. #2837 logs implicate preserved capture state across retries. |
 | 2026-12-04T00:45-08:00 | Epic push Tests passed at 098899ac (47297800435) and current 41b9da55 (47298768772). |
 | 2026-12-04T00:45-08:00 | Dispatched B6 from 41b9da55363c3f22f5eb494e666fb82566978b79 after B3 stopped. |
+| 2026-12-04T00:49-08:00 | B2b reached its predeclared stop after ten loaded runs with no natural reproduction. Verified its controlled D1 and R2 observations and clean head; sustained load peaks 17.03–47.62. |
