@@ -18,6 +18,7 @@ import {
   decideImportRecovery,
   isUpstreamObjectRefusal,
   runImportRecovery,
+  shouldMailQuarantine,
 } from "../src/services/import-recovery";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
@@ -334,7 +335,10 @@ describe("classifyQuarantineCause", () => {
     expect(cause("finalize", "quarantined: unambiguous_orphan")).toBe("listed");
     expect(cause("finalize", "finalize failed with no CLI failure line captured")).toBe("listed");
     expect(
-      cause("prepare", "quarantined: not_found_dataset (not found upstream on 2026-12-03)"),
+      cause(
+        "prepare",
+        "quarantined: not_found_dataset (not listed by OpenNeuro's in-scope discovery on 2026-12-03)",
+      ),
     ).toBe("listed");
     expect(cause("copy", `${REFUSED}; ${OPENNEURO_UPSTREAM_MARKER} OpenNeuro refuses`)).toBe(
       "stays",
@@ -372,5 +376,14 @@ describe("classifyQuarantineCause", () => {
     expect(classifyQuarantineCause({ stage: j.stage, lastError: j.last_error })).toBe(
       "reached_complete",
     );
+  });
+});
+
+describe("shouldMailQuarantine (ADR 0154)", () => {
+  test("a retry that fails upstream again is quiet; its first quarantine and any other cause mail", () => {
+    expect(shouldMailQuarantine("upstream_inaccessible", 0)).toBe(true);
+    expect(shouldMailQuarantine("upstream_inaccessible", 3)).toBe(false);
+    expect(shouldMailQuarantine("unambiguous_orphan", 3)).toBe(true);
+    expect(shouldMailQuarantine("mirror_lag", 0)).toBe(false);
   });
 });

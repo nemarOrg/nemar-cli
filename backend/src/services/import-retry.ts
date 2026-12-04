@@ -7,19 +7,21 @@
  *      missing/0-byte, the #967 bug) to `incomplete`, bounded and resumable
  *      via `integrity_checked_at` (reclassifyCompleteRows).
  *   2. Retries every `incomplete` / `failed` / `quarantined`-but-not-human-
- *      review row on a paced, capped, ~2-week window by re-dispatching
- *      onboard-openneuro.yml (sweepImportRetries).
+ *      review row on a backed-off ~2-week window by re-dispatching
+ *      onboard-openneuro.yml (sweepImportRetries), within the dispatch budget
+ *      the auto-import tick also obeys (ADR 0154); the tick sends the first
+ *      retry of a failure itself (runFastFirstRetries).
  *   3. Blocklists a row whose OpenNeuro source stays inaccessible past the
  *      window, and re-checks blocklisted rows on a slow cadence so access
  *      restoration auto-resumes the import.
  *
  * Execution model: the copy itself is a server-side S3 copy running in
  * GitHub Actions (batchServerSideCopy, src/lib/s3-server-copy.ts) -- this
- * Worker cron only DISPATCHES that workflow via triggerOpenNeuroOnboard; it
+ * Worker cron only DISPATCHES that workflow (dispatchOnboard, one id each); it
  * never copies bytes itself and there is no Hallu path.
  *
  * Decision functions are pure and separated from I/O (mirrors
- * pickNextDataset/decideAutoImportGate in auto-import.ts and
+ * pickEligibleDatasets/decideAutoImportGate in auto-import.ts and
  * decideArchiveRetry in archive-retry.ts) so the retry/blocklist/backoff
  * logic is exhaustively unit-tested without D1 or GitHub.
  */
@@ -27,12 +29,18 @@
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
-import { parseSqliteUtc } from "./auto-import.js";
+import {
+  GitHubRefusal,
+  dispatchOnboard,
+  isClientRefusal,
+  parseSqliteUtc,
+  readDispatchBudget,
+  recordBackoff,
+} from "./auto-import.js";
 import { stampDatasetIntegrity } from "./dataset-metadata-columns.js";
 import { resolveEmailConfig, sendOpenNeuroMaintainerReport } from "./email.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getDatasetsToken } from "./github-auth.js";
-import { triggerOpenNeuroOnboard } from "./github.js";
 import { classifyImportFailure, isDeterministicScrubRefusal } from "./import-failure-cause.js";
 import {
   type ImportFailureIssueDeps,
@@ -42,9 +50,11 @@ import type { DatasetVersionIntegrityResult } from "./import-integrity.js";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "./import-integrity.js";
 import {
   ATTEMPT_START_SET_SQL,
-  NOT_FOUND_UPSTREAM_NOTE,
+  NOT_FOUND_UPSTREAM_NOTE_SQL,
   OPENNEURO_UPSTREAM_MARKER,
   classifyQuarantineCause,
+  notFoundUpstreamNote,
+  quarantineNote,
 } from "./import-recovery.js";
 
 /** ~2 weeks: the window an incomplete/failed import is retried before an
@@ -244,9 +254,16 @@ export function decideMaintainerNotification(args: {
 /** The audit action of an auto-import dispatch: the slot reservation, and the lease it carries. */
 export const AUTO_IMPORT_DISPATCH_ACTION = "auto_import_dispatch";
 
-/** The audit action of a dispatch GitHub answered with a refusal (an HTTP error status): it sent
- *  no run, so it ends the lease the reservation took. */
+/** The audit action of a retry dispatch (the fast first retry or the daily engine): its lease. */
+export const IMPORT_RETRY_DISPATCH_ACTION = "import_retry_dispatch";
+
+/** The audit action of a dispatch GitHub refused with a 4xx: it queued no run, so it ends the
+ *  lease the reservation took. Written by the tick and by the retry engine alike. */
 export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused";
+
+/** The words that mark a copy OpenNeuro refused (see {@link UPSTREAM_OBJECT_REFUSAL_NOTE}); no `%`
+ *  or `_`, so LIKE reads them literally. */
+export const UPSTREAM_REFUSAL_PHRASE = "OpenNeuro refuses these objects";
 
 /** How long an auto-import dispatch leases its dataset (ADR 0154): the longest a run is expected
  *  to wait in GitHub's queue before its first callback. */
@@ -255,20 +272,21 @@ export const DISPATCH_LEASE_MS = 3 * 60 * 60 * 1000;
 /**
  * The source ids under a dispatch lease at `now` (ADR 0154), as a subquery. `now` is an SQL
  * expression (a parameter, never input), compared with the `dispatched_until` the dispatch wrote
- * into its slot-reservation row (`audit_log`, keyed by source id).
+ * into its reservation row (`audit_log`, keyed by source id): the tick's
+ * {@link AUTO_IMPORT_DISPATCH_ACTION} or a retry's {@link IMPORT_RETRY_DISPATCH_ACTION}.
  *
  * A lease ends early when a callback of the dispatched run arrives: every import-state callback
  * the workflow posts carries its run's URL, and the dispatch cleared `workflow_run_url` when it
  * stamped the attempt, so a job written at or after the dispatch with a run URL has heard from a
- * run. It also ends when GitHub refused the dispatch with an HTTP status (a later
+ * run. It also ends when GitHub refused the dispatch with a 4xx (a later
  * {@link AUTO_IMPORT_DISPATCH_REFUSED_ACTION} row): no run was queued. A dispatch that failed
- * without an answer (a network error) keeps its lease, since GitHub may have queued the run. A
+ * without an answer, or with a 5xx, keeps its lease, since GitHub may have queued the run. A
  * dispatch whose job write failed leaves the job older than the reservation, so its lease holds.
  * `json_valid` first: one malformed `details` must not fail the query for every row.
  */
 export function leasedSourceIdsSql(now: string): string {
   return `SELECT a.resource_id FROM audit_log a
-           WHERE a.action = '${AUTO_IMPORT_DISPATCH_ACTION}'
+           WHERE a.action IN ('${AUTO_IMPORT_DISPATCH_ACTION}', '${IMPORT_RETRY_DISPATCH_ACTION}')
              AND (CASE WHEN json_valid(a.details)
                        THEN json_extract(a.details, '$.dispatched_until') END) > ${now}
              AND NOT EXISTS (SELECT 1 FROM import_jobs lj
@@ -284,10 +302,15 @@ export function leasedSourceIdsSql(now: string): string {
 /** The source ids under a dispatch lease at `?1` (now, SQLite text). ADR 0154. */
 export const LEASED_SOURCE_IDS_QUERY = leasedSourceIdsSql("?1");
 
+/** How long an attempt that started after its job's failure keeps the job out of the retry
+ *  lanes: the stuck sweep's horizon. A dispatch whose run never called back is retried after it. */
+export const ATTEMPT_IN_PROGRESS_MS = 6 * 60 * 60 * 1000;
+
 /**
- * The retry lane (see {@link IMPORT_RETRY_CANDIDATES_QUERY}), at `now` (an SQL expression). A
- * leased dataset is left out: its run is still queued, and re-sending it is what the lease exists
- * to prevent (ADR 0154).
+ * The retry lane (see {@link IMPORT_RETRY_CANDIDATES_QUERY}), at `now` (an SQL expression). Left
+ * out (ADR 0154): a leased dataset, whose run is still queued; and a job whose attempt started
+ * after its failure (`attempt_started_at > COALESCE(completed_at, updated_at)`), within
+ * {@link ATTEMPT_IN_PROGRESS_MS}: another dispatch already went for it.
  */
 function retryLaneWhere(now: string): string {
   return `blocklisted = 0
@@ -296,6 +319,9 @@ function retryLaneWhere(now: string): string {
      AND (status != 'quarantined'
           OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
           OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
+     AND NOT (attempt_started_at IS NOT NULL
+              AND attempt_started_at > COALESCE(completed_at, updated_at)
+              AND attempt_started_at > datetime(${now}, '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours'))
      AND source_id NOT IN (${leasedSourceIdsSql(now)})`;
 }
 
@@ -332,14 +358,16 @@ export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
  * (`recovery_attempts = 0`) whose failure landed at least {@link FAST_FIRST_RETRY_DELAY_MS} ago
  * (`?3`, as SQLite text; `completed_at` is the failure's own time, which the quarantine-recovery
  * pass leaves alone). `incomplete` is left to the daily engine, which reads the bucket before it
- * re-sends anything: those jobs reached `complete` once. Later retries keep the daily engine.
- * Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
+ * re-sends anything: those jobs reached `complete` once. A copy OpenNeuro refused is left to the
+ * daily engine too: only OpenNeuro can change that, so it is not retried fast. Later retries keep
+ * the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
  */
 export const FAST_FIRST_RETRY_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
     FROM import_jobs
    WHERE ${retryLaneWhere("?1")}
      AND status != 'incomplete'
+     AND COALESCE(last_error, '') NOT LIKE '%${UPSTREAM_REFUSAL_PHRASE}%'
      AND recovery_attempts = 0
      AND COALESCE(completed_at, updated_at) <= ?3
    ORDER BY COALESCE(completed_at, updated_at) ASC
@@ -611,6 +639,22 @@ export async function recoverRow(db: D1Database, datasetId: string): Promise<voi
 }
 
 /**
+ * The retry claim (see {@link applyRetryPlan}). `?1` dataset, `?2` the `recovery_attempts` the lane
+ * read, `?3` the next attempt, `?4` its `next_retry_at`, `?5` now. Exported for the test.
+ */
+export const RETRY_CLAIM_SQL = `UPDATE import_jobs
+    SET recovery_attempts = ?3,
+        first_incomplete_at = COALESCE(first_incomplete_at, ?5),
+        next_retry_at = ?4,
+        status = CASE WHEN status = 'quarantined' THEN 'failed' ELSE status END,
+        workflow_run_url = NULL,
+        updated_at = ?5
+  WHERE dataset_id = ?1
+    AND recovery_attempts = ?2
+    AND blocklisted = 0
+    AND source_id NOT IN (${leasedSourceIdsSql("?5")})`;
+
+/**
  * Transport seams for {@link applyRetryPlan}, for tests: the dispatch and the
  * issue write reach GitHub, and nothing else is replaced. The one real caller
  * (`sweepImportRetries`) omits them.
@@ -620,8 +664,8 @@ export interface RetryPlanDeps {
   dispatch?: (sourceId: string, pat: string) => Promise<void>;
   issueDeps?: ImportFailureIssueDeps;
   /** Stop at the first dispatch that fails and return its error, instead of logging it and going
-   *  on: the 30-minute tick's rule, which backs off on a rate signal (ADR 0154). The daily sweep
-   *  leaves it unset. */
+   *  on: the rule of the 30-minute tick and of the daily sweep, which back off on a rate signal
+   *  (ADR 0154). */
   stopOnDispatchFailure?: boolean;
 }
 
@@ -647,7 +691,7 @@ export async function applyRetryPlan(
 }> {
   const token = deps.token ?? getDatasetsToken;
   const dispatch =
-    deps.dispatch ?? ((sourceId: string, pat: string) => triggerOpenNeuroOnboard(sourceId, pat));
+    deps.dispatch ?? ((sourceId: string, pat: string) => dispatchOnboard(sourceId, pat));
   const newlyBlocklisted: Array<{ datasetId: string; sourceId: string | null }> = [];
   const newlyParkedMirrorLag: Array<{ datasetId: string; sourceId: string }> = [];
   let recovered = 0;
@@ -691,47 +735,89 @@ export async function applyRetryPlan(
     }
     // dispatch
     if (!item.sourceId) continue; // planRetryTick never emits dispatch without a source_id
+    // CLAIM BEFORE SENDING (ADR 0154): one conditional UPDATE that only the lane which read this
+    // `recovery_attempts` and finds the dataset unleased can win. The daily sweep and the tick's
+    // fast first retry may read the same job; whichever claims second changes no row and sends
+    // nothing. The claim advances the retry bookkeeping, clears the run URL (the run's first
+    // callback sets it, which ends the lease), and moves a quarantined job to `failed`, so the
+    // retried run's own failure lands on the row (the import-state callback refuses to write over
+    // a quarantine) and recovery, the park rules and the failure issue all see it (#2161).
+    let claimed = false;
+    try {
+      const claim = await env.DB.prepare(RETRY_CLAIM_SQL)
+        .bind(
+          item.datasetId,
+          item.decision.nextRecoveryAttempt - 1,
+          item.decision.nextRecoveryAttempt,
+          nowSqlite(item.decision.nextRetryAt),
+          nowSqlite(now),
+        )
+        .run();
+      claimed = (claim.meta.changes ?? 0) === 1;
+    } catch (err) {
+      console.error(
+        `[import-retry] claim failed for ${item.datasetId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    if (!claimed) {
+      console.warn(`[import-retry] ${item.datasetId} was claimed elsewhere or is leased; not sent`);
+      continue;
+    }
+    // The lease, as the tick writes one: until dispatched_until or the run's first callback, no
+    // lane sends this dataset again. A failed write is logged; the claim already guards the lanes.
+    try {
+      await env.DB.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)")
+        .bind(
+          IMPORT_RETRY_DISPATCH_ACTION,
+          item.sourceId,
+          JSON.stringify({
+            dataset_id: item.datasetId,
+            attempt: item.decision.nextRecoveryAttempt,
+            dispatched_until: nowSqlite(now + DISPATCH_LEASE_MS),
+          }),
+        )
+        .run();
+    } catch (err) {
+      console.error(
+        `[import-retry] lease write failed for ${item.datasetId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
     try {
       pat ??= await token(env);
       await dispatch(item.sourceId, pat);
-      const upd = await env.DB.prepare(
-        `UPDATE import_jobs
-            SET recovery_attempts = ?,
-                first_incomplete_at = COALESCE(first_incomplete_at, datetime('now')),
-                next_retry_at = ?,
-                updated_at = datetime('now'),
-                ${ATTEMPT_START_SET_SQL}
-          WHERE dataset_id = ?`,
-      )
-        .bind(
-          item.decision.nextRecoveryAttempt,
-          nowSqlite(item.decision.nextRetryAt),
-          item.datasetId,
-        )
-        .run();
-      if ((upd.meta.changes ?? 0) === 0) {
-        // The dispatch already fired (just above), so a
-        // 0-row match here means recovery_attempts/next_retry_at won't
-        // advance even though the workflow is running -- surface it rather
-        // than silently under-counting the retry budget.
-        console.error(
-          `[import-retry] dispatch-tracking UPDATE matched 0 rows for ${item.datasetId}`,
-        );
-      }
-      await writeAudit(env.DB, "import_retry_dispatched", item.datasetId, {
-        attempt: item.decision.nextRecoveryAttempt,
-      });
-      dispatched++;
     } catch (err) {
       console.error(
         `[import-retry] dispatch failed for ${item.datasetId}:`,
         err instanceof Error ? err.message : String(err),
       );
+      // An answered 4xx queued no run: the lease ends. The claim stands (the attempt is counted
+      // and backed off), so a refused retry waits its back-off like a failed one.
+      if (isClientRefusal(err)) {
+        await writeAudit(env.DB, AUTO_IMPORT_DISPATCH_REFUSED_ACTION, item.sourceId, {
+          dataset_id: item.datasetId,
+        });
+      }
       if (deps.stopOnDispatchFailure) {
         dispatchError = err;
         break;
       }
+      continue;
     }
+    // The dispatch starts an attempt (ADR 0152).
+    const upd = await env.DB.prepare(
+      `UPDATE import_jobs SET updated_at = datetime('now'), ${ATTEMPT_START_SET_SQL} WHERE dataset_id = ?`,
+    )
+      .bind(item.datasetId)
+      .run();
+    if ((upd.meta.changes ?? 0) === 0) {
+      console.error(`[import-retry] attempt stamp matched 0 rows for ${item.datasetId}`);
+    }
+    await writeAudit(env.DB, "import_retry_dispatched", item.datasetId, {
+      attempt: item.decision.nextRecoveryAttempt,
+    });
+    dispatched++;
   }
 
   // A parked mirror lag gets its one admin issue here: the failure callback deliberately files
@@ -792,7 +878,11 @@ export async function runFastFirstRetries(
   const res = await env.DB.prepare(FAST_FIRST_RETRY_QUERY)
     .bind(nowSqlite(opts.now), opts.budget, nowSqlite(opts.now - FAST_FIRST_RETRY_DELAY_MS))
     .all<CandidateRow>();
-  const rows = res.results ?? [];
+  if (!res.results) {
+    console.error("[import-retry] fast first retry: D1 returned null results; none sent");
+    return none;
+  }
+  const rows = res.results;
   if (rows.length === 0) return none;
   const inputs = rows.map((row) => retryCandidateInput(row, FIRST_RETRY_NOT_READ, opts.now));
   return runRetryTick(env, inputs, opts.now, { ...deps, stopOnDispatchFailure: true }, opts.budget);
@@ -807,14 +897,23 @@ export const QUARANTINE_RECOVERY_BATCH = 25;
 /**
  * Quarantined jobs the recovery pass has not acted on yet (ADR 0154). A blocklisted job is the
  * engine's; a job with a recorded decision is never decided again, so a recovered job that fails
- * the same way is listed for a person rather than retried in a loop. The read is bounded; the
- * cause is classified in TypeScript ({@link classifyQuarantineCause}).
+ * the same way is listed for a person rather than retried in a loop. The read keeps only the texts
+ * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
+ * pass leaves alone never fill its bound; {@link classifyQuarantineCause} decides each row it gets.
  */
 export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
   SELECT dataset_id, source_id, stage, last_error
     FROM import_jobs j
    WHERE status = 'quarantined'
      AND blocklisted = 0
+     AND last_error NOT LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
+     AND last_error NOT LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%'
+     AND (last_error LIKE '${quarantineNote("reached_complete")}%'
+          OR (last_error LIKE '${quarantineNote("not_found_dataset")}%'
+              AND last_error NOT LIKE '%${NOT_FOUND_UPSTREAM_NOTE_SQL}%')
+          OR (last_error LIKE '[copy %' AND last_error LIKE '%(403) when calling the HeadObject%')
+          OR last_error LIKE '%failed with no CLI failure line captured%'
+          OR last_error LIKE '${quarantineNote("unambiguous_orphan")}%')
      AND NOT EXISTS (SELECT 1 FROM audit_log a
                       WHERE a.action = '${QUARANTINE_RECOVERED_ACTION}'
                         AND a.resource_id = j.dataset_id)
@@ -826,7 +925,7 @@ export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
  * is listed as `upstream_inaccessible` and kept in that marker's lane: retried within the window,
  * then parked with the maintainer report.
  */
-export const UPSTREAM_OBJECT_REFUSAL_NOTE = `${OPENNEURO_UPSTREAM_MARKER} OpenNeuro refuses these objects to a signed read of the current key and to an anonymous read of the versioned URL; a retry succeeds only once OpenNeuro serves them`;
+export const UPSTREAM_OBJECT_REFUSAL_NOTE = `${OPENNEURO_UPSTREAM_MARKER} ${UPSTREAM_REFUSAL_PHRASE} to a signed read of the current key and to an anonymous read of the versioned URL; a retry succeeds only once OpenNeuro serves them`;
 
 /** Counts of the quarantine-recovery pass, by what it did. */
 export interface QuarantineRecoveryResult {
@@ -868,15 +967,16 @@ export async function recoverQuarantinedImports(
     upstreamRefused: 0,
   };
   const limit = opts.limit ?? QUARANTINE_RECOVERY_BATCH;
-  const rows =
-    (
-      await db.prepare(QUARANTINE_RECOVERY_CANDIDATES_QUERY).all<{
-        dataset_id: string;
-        source_id: string | null;
-        stage: string | null;
-        last_error: string | null;
-      }>()
-    ).results ?? [];
+  const read = await db.prepare(QUARANTINE_RECOVERY_CANDIDATES_QUERY).all<{
+    dataset_id: string;
+    source_id: string | null;
+    stage: string | null;
+    last_error: string | null;
+  }>();
+  // A null result would look like "nothing quarantined": throw, as the other reads do.
+  if (!read.results)
+    throw new Error("[import-retry] quarantine recovery: D1 returned null results");
+  const rows = read.results;
   const nowSql = nowSqlite(opts.now);
   let changed = 0;
   for (const row of rows) {
@@ -900,12 +1000,7 @@ export async function recoverQuarantinedImports(
         if (opts.discovered === null) continue;
         if (!row.source_id || !opts.discovered.has(row.source_id)) {
           action = "notFoundUpstream";
-          stmt = appendNote(
-            db,
-            row.dataset_id,
-            " ",
-            `${NOT_FOUND_UPSTREAM_NOTE} ${new Date(opts.now).toISOString().slice(0, 10)})`,
-          );
+          stmt = appendNote(db, row.dataset_id, " ", notFoundUpstreamNote(new Date(opts.now)));
         }
       }
       if (stmt === null) {
@@ -919,8 +1014,22 @@ export async function recoverQuarantinedImports(
           .bind(row.dataset_id, nowSql);
       }
     } else if (cause === "upstream_object_refused") {
+      // Listed with its upstream cause, and not retried before the engine's base back-off: only
+      // OpenNeuro can change what it refuses, so the fast first retry never takes it either.
       action = "upstreamRefused";
-      stmt = appendNote(db, row.dataset_id, "; ", UPSTREAM_OBJECT_REFUSAL_NOTE);
+      stmt = db
+        .prepare(
+          `UPDATE import_jobs
+              SET last_error = CASE WHEN last_error IS NULL OR TRIM(last_error) = '' THEN ?2
+                                    ELSE last_error || '; ' || ?2 END,
+                  next_retry_at = ?3, updated_at = datetime('now')
+            WHERE dataset_id = ?1 AND status = 'quarantined'`,
+        )
+        .bind(
+          row.dataset_id,
+          UPSTREAM_OBJECT_REFUSAL_NOTE,
+          nowSqlite(opts.now + RETRY_BACKOFF_BASE_MS),
+        );
     }
     if (action === null || stmt === null) continue;
     try {
@@ -955,6 +1064,51 @@ function appendNote(
         WHERE dataset_id = ?1 AND status = 'quarantined'`,
     )
     .bind(datasetId, separator, note);
+}
+
+/**
+ * The daily sweep's plan over its verified candidates, within the dispatch budget the tick obeys
+ * (ADR 0154): a running back-off, an unread or full queue, or no headroom sends nothing (recover
+ * and blocklist decisions still apply); at most {@link MAX_RECOVERY_DISPATCHES_PER_TICK} and the
+ * budget go; the first failed dispatch stops the sweep, and a GitHub rate signal there records a
+ * back-off. Split out of {@link sweepImportRetries}, whose S3 reads cannot be pointed at a
+ * stand-in, so a test drives it.
+ */
+export async function runDailyRetryTick(
+  env: Bindings,
+  inputs: RetryCandidateInput[],
+  now: number,
+  deps: RetryPlanDeps = {},
+): Promise<Awaited<ReturnType<typeof applyRetryPlan>>> {
+  let maxDispatches = 0;
+  let backoffState: Awaited<ReturnType<typeof readDispatchBudget>> | null = null;
+  try {
+    const token = await (deps.token ?? getDatasetsToken)(env);
+    backoffState = await readDispatchBudget(env, token, now);
+    if (backoffState.ok) {
+      maxDispatches = Math.min(backoffState.budget, MAX_RECOVERY_DISPATCHES_PER_TICK);
+    } else {
+      console.log(`[import-retry] no dispatches this sweep: ${backoffState.skipped}`);
+    }
+  } catch (err) {
+    console.error(
+      "[import-retry] dispatch budget unread; no dispatches this sweep:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  const result = await runRetryTick(
+    env,
+    inputs,
+    now,
+    { ...deps, stopOnDispatchFailure: true },
+    maxDispatches,
+  );
+  const signal =
+    result.dispatchError instanceof GitHubRefusal ? result.dispatchError.rateSignal : null;
+  if (signal && backoffState?.ok) {
+    await recordBackoff(env.DB, now, backoffState.backoffState, signal);
+  }
+  return result;
 }
 
 /**
@@ -1020,7 +1174,7 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
     inputs.push(retryCandidateInput(row, verified, now));
   }
 
-  const { recovered, blocklisted, dispatched, newlyBlocklisted } = await runRetryTick(
+  const { recovered, blocklisted, dispatched, newlyBlocklisted } = await runDailyRetryTick(
     env,
     inputs,
     now,

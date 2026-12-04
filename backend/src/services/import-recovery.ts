@@ -209,9 +209,22 @@ export function quarantineNote(reason: string): string {
   return `quarantined: ${reason}`;
 }
 
-/** What the quarantine-recovery pass appends to a `not_found_dataset` row that discovery no
- *  longer lists (ADR 0154): `" (not found upstream on YYYY-MM-DD)"`, the UTC date of the check. */
-export const NOT_FOUND_UPSTREAM_NOTE = "(not found upstream on";
+/**
+ * What the quarantine-recovery pass appends to a `not_found_dataset` row that an EXACT discovery
+ * scan does not list (ADR 0154): " (not listed by OpenNeuro's in-scope discovery on YYYY-MM-DD)",
+ * the UTC date of the scan. It says what was measured: the dataset may exist upstream outside
+ * NEMAR's modalities, which the in-scope scan cannot tell apart from a deletion (ADR 0053: silence
+ * is evidence only where there was work to do).
+ */
+export const NOT_FOUND_UPSTREAM_NOTE = "(not listed by OpenNeuro's in-scope discovery on";
+
+/** The note's words free of the apostrophe, for an SQL LIKE pattern. */
+export const NOT_FOUND_UPSTREAM_NOTE_SQL = "(not listed by OpenNeuro";
+
+/** The note for a scan at `at`. */
+export function notFoundUpstreamNote(at: Date): string {
+  return `${NOT_FOUND_UPSTREAM_NOTE} ${at.toISOString().slice(0, 10)})`;
+}
 
 /**
  * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0154): the signed
@@ -297,6 +310,17 @@ export function classifyQuarantineCause(job: {
  * 2026-10-23). Exported for the test that pins it.
  */
 export const QUARANTINE_REASONS_WITHOUT_MAIL: ReadonlySet<string> = new Set(["mirror_lag"]);
+
+/**
+ * Whether a quarantine mails the admins. Never for {@link QUARANTINE_REASONS_WITHOUT_MAIL}; and not
+ * for an engine retry (`recovery_attempts > 0`) that failed upstream again: the retry claim moves a
+ * quarantined job to `failed` so its run's failure is recorded (ADR 0154), and the first upstream
+ * quarantine already mailed. Any other cause a retry meets (an annex-uuid conflict, #2161) mails.
+ */
+export function shouldMailQuarantine(reason: string, recoveryAttempts: number): boolean {
+  if (QUARANTINE_REASONS_WITHOUT_MAIL.has(reason)) return false;
+  return !(reason === "upstream_inaccessible" && recoveryAttempts > 0);
+}
 
 function isAutoRollbackEnabled(env: Bindings): boolean {
   return (env.IMPORT_AUTO_ROLLBACK ?? "").trim().toLowerCase() === "true";
@@ -403,7 +427,7 @@ export async function runImportRecovery(
 ): Promise<"rolled_back" | "quarantined" | "awaiting_publication"> {
   const job = await db
     .prepare(
-      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at,
+      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at, recovery_attempts,
               (SELECT MAX(pr.requested_at) FROM publication_requests pr
                 WHERE pr.dataset_id = import_jobs.dataset_id
                   AND pr.status IN ('requested', 'approving', 'blocked')) AS open_request_at
@@ -416,6 +440,7 @@ export async function runImportRecovery(
       workflow_run_url: string | null;
       last_error: string | null;
       attempt_started_at: string | null;
+      recovery_attempts: number | null;
       open_request_at: string | null;
     }>();
 
@@ -535,7 +560,7 @@ export async function runImportRecovery(
     decision,
     autoRollbackEnabled: isAutoRollbackEnabled(env),
   });
-  if (!QUARANTINE_REASONS_WITHOUT_MAIL.has(decision.reason)) {
+  if (shouldMailQuarantine(decision.reason, job?.recovery_attempts ?? 0)) {
     await alertAdmins(db, env, datasetId, decision.reason, job);
   }
   console.warn(`[import-recovery] quarantined ${datasetId} (${decision.reason})`);
