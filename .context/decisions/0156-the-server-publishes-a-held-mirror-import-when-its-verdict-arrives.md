@@ -28,12 +28,12 @@ A 5xx is logged with its status, body and `cf-ray` and followed by a status read
 The cause of the November 500s was not found: in all five runs the request and the import-state callback from the same runner failed within a second (four after a hang of about 300 s), and a callback from another runner 5 s later succeeded; Worker logs from then are past retention, and `nemar_api_errors` records the next one.
 
 **The tree check is recorded.**
-Finalize posts it to the import-state callback (the finalize step carries `NEMAR_WEBHOOK_TOKEN`) as `import_jobs.data_verified_at`, `data_verified_commit` (the commit whose tree it read) and `data_verified_keys`, migration 0177.
+Finalize posts it to the import-state callback (the finalize step carries `NEMAR_WEBHOOK_TOKEN`) as `import_jobs.data_verified_at`, `data_verified_commit` (the commit whose tree it read) and `data_verified_keys`, migration 0181.
 The fields ride the existing payload, so a Worker that predates them ignores them; the workflow and the CLI may ship first.
 Every statement that starts an import attempt stamps `attempt_started_at` and clears the previous attempt's check in the same statement (`ATTEMPT_START_SET_SQL`): the import route's seed of the job (`POST /admin/datasets/import`), the retry route (`POST /admin/imports/:id/retry`), the auto-import's dispatch (an upsert after the dispatch, the first one included), the retry engine's dispatch, the import-state `preparing` callback (which the onboard workflow does not post today), and the insert of a job row first created by any other import-state callback (an existing row is never restamped by a later stage).
 
 **The approval refuses a mirror without it.**
-`runPublicationApproval` refuses an `on` dataset whose job's attempt began after migration 0177 (it carries `attempt_started_at`) and has no recorded check, with the code `data_unverified` and a sentence.
+`runPublicationApproval` refuses an `on` dataset whose job's attempt began after migration 0181 (it carries `attempt_started_at`) and has no recorded check, with the code `data_unverified` and a sentence.
 A job whose attempt predates the migration keeps today's manual approval.
 
 **The server releases, through the approve-dispatch path only** (`backend/src/services/import-release.ts`).
@@ -49,7 +49,7 @@ A screen whose commit `main` has moved past, or whose gate is `rerun` (unreporte
 A second verdict that is not clear stays held for an administrator.
 
 **The triggers**: the identifier-screen callback, and the release sweep (`sweepHeldImports`), every 30 minutes in an invocation of its own (production's `15,45 * * * *`, `HELD_IMPORT_SWEEP_CRON`, never the auto-import tick; the program lead's ruling of 2026-12-03), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run the server's release started (an `import_auto_release` row names the request) that was left `approving` with its lease lapsed on an error (the executor resumes from `steps_completed`); the re-dispatch is claimed by an `import_auto_redispatch` row written only when none exists, BEFORE the dispatch, so an unconfirmed dispatch cannot be repeated.
-The sweep rotates its window by `publication_requests.auto_release_tried_at` (migration 0177), so requests that stay held never starve the ones behind them, and every outcome that holds a request is logged with the dataset and the reason.
+The sweep rotates its window by `publication_requests.auto_release_tried_at` (migration 0181), so requests that stay held never starve the ones behind them, and every outcome that holds a request is logged with the dataset and the reason.
 An acknowledgment recorded without an approval (the batch acknowledgment) is found by the sweep, and the batch acknowledgment's help and output say that it releases an acknowledged mirror for publication.
 All of them are production only: the dev Worker shares `nemarDatasets`, and its dispatch id pattern accepts `on` ids.
 
@@ -64,7 +64,7 @@ A failure in prepare or copy, a specific error, or an open request older than th
 - A mirror whose screen is clear, or acknowledged, is published without a person, minutes after its verdict, whatever the finalize job's timeout.
 - Finalize no longer waits up to 25 minutes for BIDS validation, or up to 45 for the screen; a run ends after its request.
 - The release attributes publications to the importer's account (or the acknowledging administrator), as finalize's own approvals did.
-- Until the finalize step carries the webhook token, finalize cannot record its check, and every new mirror whose attempt began after migration 0177 is refused by the approval as `data_unverified`, by the server and by hand alike: the org copy of the workflow must ship with or before the Worker.
+- Until the finalize step carries the webhook token, finalize cannot record its check, and every new mirror whose attempt began after migration 0181 is refused by the approval as `data_unverified`, by the server and by hand alike: the org copy of the workflow must ship with or before the Worker.
 - `--trust-upstream`'s skipped CI check no longer reaches an approval: the executor's run applies `ci_check` as any approval does.
 - `--screen-wait-minutes` is gone from `nemar admin import openneuro`.
 - The acknowledgment of a batch (the upstream acknowledgment route) waits for the next tick; calling `releaseHeldImport` from that route would make it immediate.
@@ -79,7 +79,7 @@ A failure in prepare or copy, a specific error, or an open request older than th
 
 ## Receipts
 
-- `backend/src/services/import-release.ts`, `backend/src/services/approval-dispatch.ts` (`claimAndDispatchApproval`), `backend/src/services/identifier-screen.ts` (`approvalContentGate`), `backend/src/services/import-recovery.ts` (`isAwaitingPublication`), `backend/src/routes/callbacks/import-state.ts`, `backend/src/db/migrations/0177_import_jobs_data_verified.sql`, `src/lib/import-publication.ts`, `src/lib/import-openneuro.ts` (`reportDataVerified`).
+- `backend/src/services/import-release.ts`, `backend/src/services/approval-dispatch.ts` (`claimAndDispatchApproval`), `backend/src/services/identifier-screen.ts` (`approvalContentGate`), `backend/src/services/import-recovery.ts` (`isAwaitingPublication`), `backend/src/routes/callbacks/import-state.ts`, `backend/src/db/migrations/0181_import_jobs_data_verified.sql`, `src/lib/import-publication.ts`, `src/lib/import-openneuro.ts` (`reportDataVerified`).
 - Tests: `backend/test/import-attempt-stamp.test.ts`, `backend/test/repull-not-gated-by-data-check.test.ts`, `test/import-finalize-release.test.ts`, `backend/test/import-release.test.ts`, `backend/test/import-release-migration.test.ts`, `backend/test/import-state-data-verified.test.ts` (with the frozen `dev` validator), `backend/test/import-recovery-decision.test.ts`, `test/import-finalize-screen.test.ts`.
 - The held-import release of 2026-12-03 and the five finalize runs (42178026896, 43438681875, 44227305713, 44448335933, 45536907391 on `nemarDatasets/.github`).
 - ADR 0080 (the approve-dispatch path), ADR 0086 (the screen's gate), ADR 0089 (superseded in part), ADR 0105 (the dispatch token and attribution), ADR 0051 (`last_error`), ADR 0053 (a held publication is not a failed import).

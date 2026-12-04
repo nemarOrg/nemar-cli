@@ -30,7 +30,7 @@
  *     the release attributes a clear release to), checked as an active administrator here and in
  *     the record's own guard.
  *
- * The acknowledgment is recorded with `identifier_screen_ack_automated = 1` (migration 0178), the
+ * The acknowledgment is recorded with `identifier_screen_ack_automated = 1` (migration 0182), the
  * reason from `buildAckReason` naming the upstream id and tag, and an audit row in the same
  * transaction. Its guard admits only an `on` request still `requested`, with no acknowledgment on
  * record, whose stored screen is exactly the one evaluated, requested by an active administrator:

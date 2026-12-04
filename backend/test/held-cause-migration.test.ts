@@ -1,5 +1,5 @@
 /**
- * Migration 0178 (ADR 0157, #2715): a held mirror's cause and the server's own acknowledgment, on
+ * Migration 0182 (ADR 0157, #2715): a held mirror's cause and the server's own acknowledgment, on
  * `publication_requests`.
  *
  * Runs against a real in-memory SQLite database via bun:sqlite (no mocks), applying every
@@ -65,7 +65,7 @@ const flag = (db: Database) =>
       .get() as { a: number }
   ).a;
 
-describe("migration 0178: held cause and the automated acknowledgment", () => {
+describe("migration 0182: held cause and the automated acknowledgment", () => {
   test("adds the columns: two nullable, the flag NOT NULL DEFAULT 0 and only 0 or 1", () => {
     const db = freshDb();
     const cols = db.prepare("PRAGMA table_info(publication_requests)").all() as Column[];
@@ -86,8 +86,8 @@ describe("migration 0178: held cause and the automated acknowledgment", () => {
   });
 
   test("the columns do not exist before it, and a row from then reads them back NULL, and the flag 0", () => {
-    const file = migrations().find((f) => f.startsWith("0178_"));
-    expect(file).toBe("0178_publication_requests_held_cause.sql");
+    const file = migrations().find((f) => f.startsWith("0182_"));
+    expect(file).toBe("0182_publication_requests_held_cause.sql");
     const db = freshDb(file);
     const before = (db.prepare("PRAGMA table_info(publication_requests)").all() as Column[]).map(
       (c) => c.name,

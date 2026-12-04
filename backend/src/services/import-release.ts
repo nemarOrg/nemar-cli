@@ -27,7 +27,7 @@
  * A screen that needs an acknowledgment nobody gave is offered to the server's own acknowledgment
  * first (ADR 0157, `import-auto-ack.ts`): a mirror held only for unread formats or image and
  * document files on a public upstream is acknowledged under `requested_by` and released at once.
- * Every outcome that holds a request stamps its cause (`held_cause`, migration 0178).
+ * Every outcome that holds a request stamps its cause (`held_cause`, migration 0182).
  *
  * Every trigger is PRODUCTION ONLY: the dev Worker shares the `nemarDatasets` organization, and its
  * dispatch id pattern accepts `on` ids (`APPROVAL_DISPATCH_ID_RE.dev`).
@@ -159,7 +159,7 @@ export const DATA_UNVERIFIED_MESSAGE =
 
 /**
  * Does the approval refuse this dataset as `data_unverified`? Only an `on` dataset whose import
- * job's current attempt began after migration 0177 (it carries `attempt_started_at`, which no row
+ * job's current attempt began after migration 0181 (it carries `attempt_started_at`, which no row
  * had before) and has no recorded tree check. A job older than that keeps the manual approval it
  * has today; a dataset with no import job is not an import.
  */
@@ -895,7 +895,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     console.error(`[import-release] CI re-check failed: ${errorMessage(err)}`);
   }
   try {
-    // Rotated by the last attempt (`auto_release_tried_at`, migration 0177): a request whose
+    // Rotated by the last attempt (`auto_release_tried_at`, migration 0181): a request whose
     // outcome cannot change soon (an acknowledgment nobody gave, a check of another commit) goes to
     // the back once tried, so it never holds the window against the requests behind it. Never tried
     // comes first. `updated_at` is not touched: it is the approval's heartbeat.

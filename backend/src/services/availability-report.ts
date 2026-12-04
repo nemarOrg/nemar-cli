@@ -345,7 +345,7 @@ export async function writeAvailabilityReportDetailed(
 }
 
 /**
- * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0179), read
+ * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0183), read
  * by `services/publish-metrics.ts`. One row per dataset, replaced on every commit.
  */
 export const DATASET_AVAILABILITY_UPSERT_SQL = `INSERT INTO dataset_availability

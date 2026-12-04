@@ -1,5 +1,5 @@
 /**
- * Migration 0177 (ADR 0156, #2714): finalize's data check and the import attempt's start, on
+ * Migration 0181 (ADR 0156, #2714): finalize's data check and the import attempt's start, on
  * `import_jobs`.
  *
  * Runs against a real in-memory SQLite database via bun:sqlite (no mocks), applying every
@@ -49,7 +49,7 @@ const NEW = [
   "attempt_started_at",
 ];
 
-describe("migration 0177: import_jobs data check and attempt start", () => {
+describe("migration 0181: import_jobs data check and attempt start", () => {
   test("adds four nullable columns with no default", () => {
     const db = freshDb();
     const cols = db.prepare("PRAGMA table_info(import_jobs)").all() as Column[];
@@ -74,8 +74,8 @@ describe("migration 0177: import_jobs data check and attempt start", () => {
   });
 
   test("the columns do not exist before it, and a row from then reads them back NULL", () => {
-    const file = migrations().find((f) => f.startsWith("0177_"));
-    expect(file).toBe("0177_import_jobs_data_verified.sql");
+    const file = migrations().find((f) => f.startsWith("0181_"));
+    expect(file).toBe("0181_import_jobs_data_verified.sql");
     const db = freshDb(file);
     const before = (db.prepare("PRAGMA table_info(import_jobs)").all() as Column[]).map(
       (c) => c.name,

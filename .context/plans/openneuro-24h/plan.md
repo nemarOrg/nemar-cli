@@ -62,7 +62,8 @@ Root cause of the holds (origin/dev 22bf51cb): finalize waits at most 45 minutes
 
 ## 3. Numbers reserved for this epic
 
-ADR 0156 (P1), 0157 (P2), 0158 (P3), 0159 (F1), as the program assigned them after `dev` took 0152, 0153 and 0155. Migrations 0177 (P1: the release claim and `data_verified_at`), 0178 (P2), 0179 (P4).
+ADR 0156 (P1), 0157 (P2), 0158 (P3), 0159 (F1), as the program assigned them after `dev` took 0152, 0153 and 0155. Migrations 0181 (P1: the release claim and `data_verified_at`), 0182 (P2), 0183 (P4).
+They were 0177 to 0179 until `dev` took 0180 (the MeSH mirror); the seam review renumbered them in order.
 If `dev` takes one first, the PR that collides renumbers and records it in its body.
 
 ## Appendix: pack review

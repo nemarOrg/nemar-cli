@@ -67,7 +67,7 @@ export interface ImportGuardState {
     stage: string | null;
     /** The job's `last_error`. */
     lastError: string | null;
-    /** When this attempt's `preparing` callback stamped the row (migration 0177). */
+    /** When this attempt's `preparing` callback stamped the row (migration 0181). */
     attemptStartedAt: string | null;
     /** When the dataset's newest open publication request was filed, if it has one. */
     openRequestAt: string | null;

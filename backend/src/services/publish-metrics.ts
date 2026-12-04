@@ -11,7 +11,7 @@
  * For a mirror's FIRST import: `approved_at` of its first published publication request, minus the
  * moment its snapshot's clock started ({@link clockStartMs}). The clock starts at the snapshot's
  * OpenNeuro `created`, unless the dataset came into scope late: then at the first discovery scan
- * that saw it (`openneuro_snapshot_times`, migration 0179). "Came into scope late" is proven by a
+ * that saw it (`openneuro_snapshot_times`, migration 0183). "Came into scope late" is proven by a
  * recorded scan (`openneuro_discovery_scans`) between `created` and `first_seen_at` that did not
  * return it; without one, the scans in between failed or did not run, and a late `first_seen_at`
  * would only shorten the measured time. The snapshot is the tag the mirror's first version records
