@@ -84,3 +84,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:53-08:00 | S1 impl done in 27 min: draft PR 2830 (+1304 -100, 26 files), revert checks for (a) (a2) (b) (c) (d) (f) logged; Docker image s1-deny-proof left on the laptop (rmi denied to the worker) |
 | 2026-12-03T22:00-08:00 | PR 2830 r1: 5 findings, all accepted, sent to impl-s1 (one push); residual noted in PR body: docs session host does not derive from the API |
 | 2026-12-03T22:03-08:00 | merged 2817 (B7, tracked quarantine list .context/flake-quarantine.md) into the epic as ab65aa9f |
+| 2026-12-03T22:07-08:00 | canary run 47276993918 (2830 at 31edd411): deny proven in keyed jobs (7 hosts loopback, curl 7, git, Bun ECONNREFUSED, Python refused); unit-pure shard 2 red on publication-review-d1 timeout cascade, not the diff (quarantined, B2 fixes the class) |
+| 2026-12-03T22:11-08:00 | 2830 r2 delta clean (mutants of the three fence changes each fail; check-summary-drift stays a non-holder) |
+| 2026-12-03T22:23-08:00 | merged 2830 (S1, #2822 no CI key reaches production, ADR 0162) into the epic as fbf34e85; worktree g1b-s1 removed; security budget 5 of 6 used |
