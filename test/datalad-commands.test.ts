@@ -239,8 +239,12 @@ describe("datalad commands - non-dataset directory errors", () => {
 // ============================================================================
 
 describe("datalad commands - clone errors", () => {
+  // Each clone runs signed out in a config directory of its own. With the process-wide one, a
+  // key another file left there made the CLI ask a data host about the id the API lacked, and
+  // a source run's data host was production (#2822).
   test.skipIf(LIVE_TARGET_BLOCKED)("clone fails for non-existent dataset", async () => {
-    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm999999"]);
+    const { configDir } = createTestContext();
+    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm999999"], { configDir });
     expect(exitCode).toBe(1);
     // Error message appears via console.log fallback after spinner
     expect(stdout.includes("not found") || stdout.includes("404")).toBe(true);
@@ -252,7 +256,10 @@ describe("datalad commands - clone errors", () => {
 
     // Use a dataset that resolves but path exists
     // This test just verifies the path-exists check works
-    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm000104", "-o", existingDir]);
+    const { configDir } = createTestContext();
+    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm000104", "-o", existingDir], {
+      configDir,
+    });
     // It might fail at path check (exit 1) or at dataset resolution (exit 1)
     expect(exitCode).toBe(1);
   });
