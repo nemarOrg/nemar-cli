@@ -108,3 +108,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:28-08:00 | merged 2840 (B4, no test signals the shared process, #2823) into the epic as 098899ac |
 | 2026-12-04T00:28-08:00 | handoff complete: lease released; board pushed for the Codex manager |
 | 2026-12-04T00:31-08:00 | Codex resumed the released lease at c3b157b9; confirmed epic tip 098899ac and B5 head e3a8a27a. Epic push Tests 47297800435 queued. No live Claude implementer at handoff. |
+| 2026-12-04T00:32-08:00 | Dispatched B3 r1 from 098899ac3912ad5428f1da2c49d30e91abbb87a6 with launcher PID 71059 under /private/tmp/claude-501/-Users-yahya-Documents-git-nemar-nemar-cli/e173ab72-6602-4461-8a33-d08428aad9df/scratchpad/g1-ci-foundation/B3/r1 |
+| 2026-12-04T00:32-08:00 | Dispatched B2b r1 from 098899ac3912ad5428f1da2c49d30e91abbb87a6 with launcher PID 71579 under /private/tmp/claude-501/-Users-yahya-Documents-git-nemar-nemar-cli/e173ab72-6602-4461-8a33-d08428aad9df/scratchpad/g1-ci-foundation/B2b/r1 |
+| 2026-12-04T00:32-08:00 | Dispatched B5c r1 from 098899ac3912ad5428f1da2c49d30e91abbb87a6 with launcher PID 72239 under /private/tmp/claude-501/-Users-yahya-Documents-git-nemar-nemar-cli/e173ab72-6602-4461-8a33-d08428aad9df/scratchpad/g1-ci-foundation/B5c/r1 |
+| 2026-12-04T00:33-08:00 | Verified all three Codex threads against the worktree, model and xhigh effort in their own rollouts. Lead confirmed B5 r2 clean and asked for B2c and B6 cards in this epic. |

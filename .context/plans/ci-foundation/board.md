@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:29-08:00 |
-| Next tick | 2026-12-04T00:39-08:00 |
+| Last tick | 2026-12-04T00:33-08:00 |
+| Next tick | 2026-12-04T00:43-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 9 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 12 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -87,11 +87,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | merged fbf34e85 (Tests 47278744801 green at 0a28fcfc; deny proven on the runner: 7 hosts loopback, curl 7, git refused, Bun ECONNREFUSED, Python refused); #2822 closes at epic-to-dev |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
-| B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | ready now (B2 merged); planned on Claude per the routing split |
-| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | ready now (B2 merged); planned on Codex gpt-6.2-sol xhigh |
-| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | Lead to supply dispatchable card after #2821; cover recovery budget and seed setup hook |
-| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | review | S1 | 2841 | r1 panel: 1 Critical (no backend install, CI 49/51) 4 Moderate 1 Minor, all accepted; substantial: r2 delta (Claude Opus medium) on 961f457a..new head | 2026-12-04T00:02 | 5h | Lead running r2 delta at e3a8a27a; Tests 47297048092 and exact annex count to verify |
-| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | todo | S1,B2 | - | - | - | 6h | ready now (Q1-Q4 confirmed, B2 merged); planned on Codex gpt-6.2-sol xhigh; lead reads the diff before merge |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
+| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
+| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2b | - | - | - | 4h | Lead authorized writing B2c; sequence after B2b to serialize helper and caller changes |
+| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | review | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Exact-head Tests 47297048092 completed/success; verify annex job receipt and merge gate |
+| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | codex | active | S1,B2 | - | - | 2026-12-04T00:32-08:00 | 6h | Implementation r1 running from 098899ac; model and effort verified from rollout |
 
 ## Questions
 
@@ -175,3 +175,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2840-verify | reviewer | - | Opus medium | B4 | 2026-12-04T00:08 | done |
 | rev-2841-contract | reviewer | - | Opus medium | B5 | 2026-12-04T00:14 | done |
 | rev-2841-verify | reviewer | - | Opus medium | B5 | 2026-12-04T00:14 | done |
+| 01a2402e-c2f4-7ca2-9511-4cb42de27669 | implementer r1 | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T00:33-08:00 | running |
+| 01a2402e-c778-7842-ab54-f73e6e395613 | implementer r1 | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T00:33-08:00 | running |
+| 01a2402e-cbfe-79e1-965f-6b44de3c7680 | implementer r1 | codex | gpt-6.2-sol xhigh | B5c | 2026-12-04T00:33-08:00 | running |
