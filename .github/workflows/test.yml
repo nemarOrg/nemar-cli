@@ -167,9 +167,13 @@ jobs:
               - 'scripts/scrub/**'
               - 'test/scrub/**'
               - 'shared/identifier-*.ts'
-              # The four shared/ files scripts/scrub and test/scrub import (check with
+              # The shared/ files scripts/scrub and test/scrub import (check with
               # `grep -rh 'shared/' scripts/scrub test/scrub`); the rest of shared/ is not theirs.
+              # The FIF patch and the readers it is built on (ADR 0159) are among them.
               - 'shared/privacy-correction-text.ts'
+              - 'shared/scrub/**'
+              - 'shared/readers/**'
+              - 'shared/identifier-readers.ts'
               - 'scripts/identifier-fleet-*.ts'
               - 'test/identifier-*.test.ts'
               # Not listed on purpose: scripts/zarr/**. The zarr stage fails closed on a store

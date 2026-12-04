@@ -60,7 +60,6 @@ FIF measurement dates are not changed on import: ADR 0091's rule is EDF's and BD
 - Not closed: a subject block the reader does not reach (past its 8 MiB, 20,000-tag bounds, or after the measurement info closes, such as a second measurement block) is not read, and a plan or import that hits the bounds refuses or leaves the file for the screen, never vouches it clean; a `.fif.gz` with identifiers needs a person (re-compression changes every byte and the size).
 - FIF measurement dates on a first import are not set to 1 January; whether ADR 0091 should cover FIF (`meas_date`, the file and measurement ids, and every block id's timestamp, all or nothing) is a follow-up issue (owner's answer of 2026-12-03), not part of this decision.
 - A corrected dataset is private only for the length of its correction run (owner's answer of 2026-12-03): unpublished just before the run, because `delete-old` deletes only behind an anonymous refusal, and published again right after the verification of step 16; its public issue says so.
-- The CI path filter for the scrub suites does not yet name `shared/scrub/**` or `shared/readers/**`, which the scrub tools now import.
 
 ## Alternatives considered
 
