@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T00:56-08:00 |
-| Next tick | 2026-12-04T01:06-08:00 |
+| Last tick | 2026-12-04T01:00-08:00 |
+| Next tick | 2026-12-04T01:10-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -91,7 +91,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:56-08:00 | 8h | Resumed at 41b9da55 for R2 probe gap with lead authorization; verified rollout |
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
-| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | review | S1,B2 | 2845 | - | 2026-12-04T00:32-08:00 | 6h | Lead r1 requested at 28f4de5a; manager 248/248 plus shell and workflow gates. Review existing-tag race and exact reuse proof. Tests 47301716352. |
+| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | review | S1,B2 | 2845 | Lead r1 at 28f4de5a: 1 Important and 2 suggestions accepted; PR comment 7406693262. Delta r2 required. | 2026-12-04T00:32-08:00 | 6h | Apply three accepted findings on #2845 branch when Codex slot opens; lead reads delta before merge |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | codex | active | S1,B4 | - | - | 2026-12-04T00:45-08:00 | 6h | Implementation r1 running from 41b9da55; model and effort verified |
 
 ## Questions
