@@ -354,3 +354,22 @@ describe("the proofs catch a patch that is wrong", () => {
     expect(differs).toEqual({ ok: false, reasons: ["range-bytes-differ"] });
   });
 });
+
+describe("the read's time bound", () => {
+  test("a read that does not finish in time is incomplete (time), with nothing found", async () => {
+    const bytes = load(EDITED);
+    // The first page comes back; every later read hangs, as a stalled host does.
+    let reads = 0;
+    const hanging = {
+      size: bytes.length,
+      read: (offset: number, length: number) =>
+        reads++ === 0
+          ? Promise.resolve(bytes.slice(offset, offset + length))
+          : new Promise<Uint8Array>(() => undefined),
+    };
+    const plan = await planFifPatch(hanging, at(EDITED), 50);
+    expect(plan).toEqual({ incomplete: "time", tags: [], ranges: [], fields: [] });
+    // The same file with no hang reads to the end.
+    expect((await planFifPatch(bufferSource(bytes), at(EDITED), 50)).incomplete).toBeUndefined();
+  });
+});

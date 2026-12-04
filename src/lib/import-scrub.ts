@@ -689,6 +689,11 @@ export interface ImportScrubInput {
    * pushes holds what it replaced (ADR 0111, decision 9).
    */
   ledgerAction?: "import-scrubbed" | "repull-scrubbed";
+  /**
+   * The time bound of one FIF read, in milliseconds: the screen's (`FIF_READER_LIMITS.timeMs`)
+   * unless a test names another. Past it the read refuses as `fif-time`, which a retry can clear.
+   */
+  fifReadTimeMs?: number;
 }
 
 /** Run `fn` over `items` with at most `limit` in flight, keeping order. */
@@ -926,7 +931,12 @@ function sameJudgment(a: FifJudgment, b: FifJudgment): boolean {
  * the originals put back. Refuses with `scrub-unverified` otherwise. `path` is the dataset path,
  * whose subject label the rules read and the names become.
  */
-async function patchFifInPlace(abs: string, path: string, planned: readonly PatchRange[]) {
+async function patchFifInPlace(
+  abs: string,
+  path: string,
+  planned: readonly PatchRange[],
+  timeMs?: number,
+) {
   if (!isRegularFile(abs)) {
     throw new ImportScrubRefused(
       "scrub-unverified",
@@ -937,7 +947,7 @@ async function patchFifInPlace(abs: string, path: string, planned: readonly Patc
   try {
     const size = lstatSync(abs).size;
     const src = fdSource(fd, size);
-    const plan = await planFifPatch(src, path);
+    const plan = await planFifPatch(src, path, timeMs);
     if (plan.incomplete || plan.refused || !sameRanges(plan.ranges, planned)) {
       throw new ImportScrubRefused(
         "scrub-unverified",
@@ -970,7 +980,11 @@ async function patchFifInPlace(abs: string, path: string, planned: readonly Patc
 }
 
 /** Read a FIF file on disk and judge it; null when it cannot be opened. */
-async function judgeLocalFif(abs: string, path: string): Promise<FifJudgment | null> {
+async function judgeLocalFif(
+  abs: string,
+  path: string,
+  timeMs?: number,
+): Promise<FifJudgment | null> {
   let fd: number;
   let size: number;
   try {
@@ -980,7 +994,7 @@ async function judgeLocalFif(abs: string, path: string): Promise<FifJudgment | n
     return null;
   }
   try {
-    return judgeFif(await planFifPatch(fdSource(fd, size), path));
+    return judgeFif(await planFifPatch(fdSource(fd, size), path, timeMs));
   } catch {
     return FIF_READ_FAILED;
   } finally {
@@ -1252,7 +1266,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     (j.retryable ? fifRetryable : fifRefused).push(j.word);
   for (const path of gitHeld) {
     if (isFifPath(path)) {
-      const judged = await judgeLocalFif(join(datasetPath, path), path);
+      const judged = await judgeLocalFif(join(datasetPath, path), path, input.fifReadTimeMs);
       if (judged === null) {
         localFailures.push("local-unreadable");
         continue;
@@ -1332,7 +1346,8 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   const fifReads = await mapPool(fifUpstream, input.concurrency ?? 16, async (u) => {
     const src = upstreamFifSource(input.reader, u.source, annexKeyDeclaredSize(u.key));
     try {
-      return { ok: true as const, judged: judgeFif(await planFifPatch(src, u.path)) };
+      const plan = await planFifPatch(src, u.path, input.fifReadTimeMs);
+      return { ok: true as const, judged: judgeFif(plan) };
     } catch (err) {
       if (err instanceof FifUpstreamFailure) return { ok: false as const, failure: err.failure };
       return { ok: true as const, judged: FIF_READ_FAILED };
@@ -1493,14 +1508,14 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       );
     }
     counts.bytes_downloaded += got.bytes;
-    if (f.fif) await patchFifInPlace(tmp, f.path, f.fif);
+    if (f.fif) await patchFifInPlace(tmp, f.path, f.fif, input.fifReadTimeMs);
     else patchInPlace(tmp, normalizeDates);
     rmSync(abs, { force: true });
     renameSync(tmp, abs);
     toPatch.push(f);
   }
   for (const f of flaggedGitHeld) {
-    if (f.fif) await patchFifInPlace(join(datasetPath, f.path), f.path, f.fif);
+    if (f.fif) await patchFifInPlace(join(datasetPath, f.path), f.path, f.fif, input.fifReadTimeMs);
     else patchInPlace(join(datasetPath, f.path), normalizeDates);
   }
   counts.headers_scrubbed = flagged;
@@ -1903,6 +1918,8 @@ export async function prepareImportedTreeForCopy(args: {
   upload: UploadStrategy;
   now?: Date;
   actor?: string;
+  /** {@link ImportScrubInput.fifReadTimeMs}. */
+  fifReadTimeMs?: number;
 }): Promise<PreparedTree> {
   const scrub = await scrubImportedTree({
     datasetPath: args.datasetPath,
@@ -1918,6 +1935,7 @@ export async function prepareImportedTreeForCopy(args: {
     bucket: args.bucket,
     now: args.now,
     actor: args.actor,
+    fifReadTimeMs: args.fifReadTimeMs,
   });
   const normalized = await normalizeImportedTree({
     datasetPath: args.datasetPath,

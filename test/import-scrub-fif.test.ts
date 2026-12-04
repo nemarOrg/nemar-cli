@@ -77,17 +77,21 @@ const text = (s: string) => new TextEncoder().encode(s);
 const served = new Map<string, Uint8Array>();
 /** Paths whose ranged reads the server answers with the whole object (200), as some hosts do. */
 const ignoresRange = new Set<string>();
+/** Paths the server holds every ranged read of for this long before it answers (a hung host). */
+const stalls = new Map<string, number>();
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl: string;
 
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const path = decodeURIComponent(new URL(req.url).pathname.slice(1));
       const bytes = served.get(path);
       if (!bytes) return new Response("NoSuchKey", { status: 404 });
       if (ignoresRange.has(path)) return new Response(bytes, { status: 200 });
+      const stall = stalls.get(path);
+      if (stall !== undefined) await new Promise((r) => setTimeout(r, stall));
       const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.get("range") ?? "");
       if (m) {
         const start = Number(m[1]);
@@ -109,6 +113,7 @@ const scratch: string[] = [];
 afterEach(() => {
   served.clear();
   ignoresRange.clear();
+  stalls.clear();
   while (scratch.length > 0) {
     const dir = scratch.pop();
     if (!dir || !existsSync(dir)) continue;
@@ -189,7 +194,7 @@ async function cloneForImport(upstream: string): Promise<{ clone: string; store:
   return { clone, store };
 }
 
-async function prepare(clone: string) {
+async function prepare(clone: string, fifReadTimeMs?: number) {
   const { urlMap } = await getAnnexWhereisAll(clone);
   return prepareImportedTreeForCopy({
     datasetPath: clone,
@@ -205,6 +210,7 @@ async function prepare(clone: string) {
     upload: annexCopyUpload({ credentials: "inherit" }),
     now: new Date("2026-12-03T12:00:00.000Z"),
     actor: "fixture-actor",
+    ...(fifReadTimeMs === undefined ? {} : { fifReadTimeMs }),
   });
 }
 
@@ -378,13 +384,15 @@ const DESCRIPTION = {
 async function refusal(
   files: Array<{ path: string; bytes: Uint8Array }>,
   rangeIgnored: string[] = [],
+  options: { stalled?: string[]; fifReadTimeMs?: number } = {},
 ): Promise<ImportScrubRefused> {
   const upstream = await buildUpstream([DESCRIPTION, ...files]);
   for (const p of rangeIgnored) ignoresRange.add(`${BUCKET_PATH}/${p}`);
+  for (const p of options.stalled ?? []) stalls.set(`${BUCKET_PATH}/${p}`, 3_000);
   const { clone, store } = await cloneForImport(upstream);
   let err: unknown;
   try {
-    await prepare(clone);
+    await prepare(clone, options.fifReadTimeMs);
   } catch (e) {
     err = e;
   }
@@ -457,5 +465,19 @@ describe("the import refuses every FIF it cannot scrub, and says why", () => {
     const err = await refusal([{ path, bytes }], [path]);
     expect(err.code).toBe("header-unreadable");
     expect(err.message).toContain("range-ignored x1");
+  }, 120_000);
+});
+
+describe("the FIF read's time bound", () => {
+  test("a host that hangs past the bound refuses as a read failure, which a retry can clear", async () => {
+    const path = "sub-A0523/meg/sub-A0523_task-x_meg.fif";
+    const err = await refusal(
+      [{ path, bytes: load("sub-A0523_task-edited_split-01_meg.fif") }],
+      [],
+      { stalled: [path], fifReadTimeMs: 300 },
+    );
+    expect(err.code).toBe("header-unreadable");
+    expect(err.message).toContain("fif-time x1");
+    expect(isDeterministicScrubRefusal(err.message)).toBe(false);
   }, 120_000);
 });

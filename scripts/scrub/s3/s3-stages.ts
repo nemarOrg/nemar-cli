@@ -315,6 +315,11 @@ export interface PlanOptions extends CommonOptions {
   /** Manifest tags to plan over; discovered from `<id>/version/` when absent. */
   tags?: string[];
   concurrency: number;
+  /**
+   * The time bound of one FIF read, in milliseconds; the screen's (`FIF_READER_LIMITS.timeMs`)
+   * unless the operator or a test names another. Past it the key is unreadable (`fif-time`).
+   */
+  fifReadMs?: number;
 }
 
 const TAG = /^[A-Za-z0-9._+-]+$/;
@@ -560,13 +565,14 @@ async function planFifKey(
   src: RangeSource,
   labels: ReadonlySet<string | null> | undefined,
   gzip: boolean,
+  timeMs?: number,
 ): Promise<{ plan: FifPatchPlan; label: string | null } | { word: string }> {
   const all = [...(labels ?? new Set<string | null>([null]))].sort((a, b) =>
     String(a).localeCompare(String(b)),
   );
   let first: { plan: FifPatchPlan; label: string | null } | undefined;
   for (const label of all) {
-    const plan = await planFifPatch(src, labelPath(label, gzip));
+    const plan = await planFifPatch(src, labelPath(label, gzip), timeMs);
     if (!first) {
       first = { plan, label };
       continue;
@@ -595,6 +601,7 @@ async function planOneKey(
   dataset: string,
   oldKey: string,
   labels?: ReadonlySet<string | null>,
+  fifReadMs?: number,
 ): Promise<PlannedKey> {
   const keySize = parseKey(oldKey).size;
   const unreadable = (reason: string, versionIds: string[] = []): PlannedKey => ({
@@ -631,7 +638,8 @@ async function planOneKey(
     const at = pinned ? { versionId: pinned } : { ifMatch: head.etag };
     if (recordingFormat(oldKey) !== "edf") {
       const gzip = recordingFormat(oldKey) === "fif.gz";
-      const read = await planFifKey(objectSource(ctx, obj, head.size, at), labels, gzip);
+      const src = objectSource(ctx, obj, head.size, at);
+      const read = await planFifKey(src, labels, gzip, fifReadMs);
       if ("word" in read) return unreadable(read.word, versionIds);
       const { plan, label } = read;
       // A read the reader could not finish is a file nobody can vouch for.
@@ -735,7 +743,7 @@ export async function planStage(o: PlanOptions): Promise<number> {
 
     const sorted = [...keys].sort();
     const planned = await runPool(sorted, o.concurrency, (k) =>
-      planOneKey(ctx, o.dataset, k, labels.get(k)),
+      planOneKey(ctx, o.dataset, k, labels.get(k), o.fifReadMs),
     );
     const entries = planned.map((p) => (p as PlannedKey).entry);
     // A recording kept inline in git has no object to read, so the scrub of its header would have

@@ -521,3 +521,25 @@ describe("a FIF patch deep in the file", () => {
     SLOW,
   );
 });
+
+describe("the FIF read's time bound at the plan", () => {
+  test(
+    "a FIF read that hangs past --fif-read-ms is unreadable (fif-time)",
+    async () => {
+      const standin = startS3Standin();
+      try {
+        const small = fifFixture("F1", SPLIT1, load(SPLIT1));
+        seedObject(standin, small);
+        seedManifest(standin, "v1.0.0", [small]);
+        standin.stallBodyNext({ keyPrefix: `${DATASET}/objects/`, bytes: 0, ms: 4_000 });
+        const dir = tempDir("fif-time");
+        const r = await run(standin, planArgs(dir, ["--fif-read-ms", "500"]));
+        expect(r.exitCode, r.all).toBe(4);
+        expect(r.stdout).toContain("unreadable by reason: fif-time=1");
+      } finally {
+        standin.stop();
+      }
+    },
+    SLOW,
+  );
+});

@@ -178,11 +178,32 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
  * Read a FIF file through the screen's page cache and limits, and plan its patch. `path` is the
  * file's path in the dataset: its BIDS subject label is both what the rules compare with and what
  * a name is replaced by.
+ *
+ * The read has the screen's time bound (`FIF_READER_LIMITS.timeMs`, as the screen's `runReader`
+ * applies it): past it the plan is `incomplete` with reason `time`, nothing found, and the read
+ * still running is abandoned and never committed. `timeMs` is that bound unless a caller names
+ * another (the stage CLIs and their tests do).
  */
-export async function planFifPatch(src: RangeSource, path: string): Promise<FifPatchPlan> {
+export async function planFifPatch(
+  src: RangeSource,
+  path: string,
+  timeMs: number = FIF_READER_LIMITS.timeMs,
+): Promise<FifPatchPlan> {
   const cached = cachedSource(src, FIF_READER_LIMITS);
-  const read = await readFif(cached, FIF_READER_LIMITS);
-  return patchOfRead(read, path);
+  const work = readFif(cached, FIF_READER_LIMITS);
+  // A read still running when its time is up is abandoned: its result is never used.
+  work.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<"time">((resolve) => {
+    timer = setTimeout(() => resolve("time"), timeMs);
+  });
+  try {
+    const read = await Promise.race([work, expired]);
+    if (read === "time") return { incomplete: "time", tags: [], ranges: [], fields: [] };
+    return patchOfRead(read, path);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A copy of `bytes` with every range written over it. Throws when a range leaves the bytes. */
