@@ -691,9 +691,9 @@ function ticketSection(t: TicketWeekFacts | null): string[] {
     ),
     `| Marked spam, of this week's | ${count(t.spam)} |`,
     "",
-    "Counts only, over the tickets every administrator may see; restricted queues are not counted here. An escalated ticket untouched for a week asks for attention; every other count is reported and does not ask.",
+    "Counts only, over the tickets every administrator may see; restricted queues are not counted here. An escalated ticket with no staff action for a week asks for attention (a requester's message is not one); every other count is reported and does not ask.",
     "",
-    "Per-ticket detail is in the admin portal's Mail tab.",
+    "Per-ticket detail is in the admin portal's Mail tab and `nemar admin mail`.",
   ];
 }
 

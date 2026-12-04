@@ -42,6 +42,7 @@ import {
   weeklySummaryLogLine,
 } from "../src/services/import-weekly-summary";
 import { repullWeekFacts } from "./helpers/repull-week";
+import { weeklySectionOf } from "./helpers/weekly-section";
 
 /** A Neurobagel week in which all four checks ran and were healthy on all seven days. */
 function neurobagelWeek(over: Partial<NeurobagelWeekly> = {}): NeurobagelWeekly {
@@ -1064,14 +1065,7 @@ describe("the upstream freshness section (epic #1046 phase 4b)", () => {
 // The support tickets' section (#1967)
 // ---------------------------------------------------------------------------
 
-/** The support tickets' section of the body, up to the next heading. */
-function ticketSectionOf(body: string): string {
-  const start = body.indexOf("## Support tickets");
-  if (start === -1) return "";
-  const rest = body.slice(start + 3);
-  const next = rest.search(/^## /m);
-  return next === -1 ? body.slice(start) : body.slice(start, start + 3 + next);
-}
+const ticketSectionOf = (body: string): string => weeklySectionOf(body, "Support tickets");
 
 describe("the support tickets section", () => {
   test("every count is printed under its own label, and a quiet week asks for nothing", () => {

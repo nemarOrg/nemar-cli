@@ -48,6 +48,7 @@ import {
 import { startOpenNeuroStandin } from "./helpers/openneuro-standin";
 import { startRawHost } from "./helpers/raw-mirror-standin";
 import { lastWeeklyCronFiring } from "./helpers/weekly-cron-firing";
+import { weeklySectionOf } from "./helpers/weekly-section";
 
 const WEEK_MS = 7 * 86_400_000;
 
@@ -1679,6 +1680,10 @@ interface TicketSeed {
   updatedDaysAgo?: number;
   filtered?: "bulk" | "auto_reply" | "bounce" | "rate_limited" | null;
   purged?: boolean;
+  /** Events an admin route wrote (an acting admin in `actor_user_id`), days before NOW. */
+  staffEventsDaysAgo?: number[];
+  /** Events the ingest path or a cascade wrote (no actor), days before NOW. */
+  systemEventsDaysAgo?: number[];
 }
 
 /** A ticket row as the ingest path leaves one, with stamps in SQLite's shape from NOW. */
@@ -1711,13 +1716,33 @@ function seedTicket(db: Database, t: TicketSeed): void {
     t.filtered ?? null,
     t.purged ? updated : null,
   );
+  const event = (actor: number | null, daysAgo: number) =>
+    db
+      .query(
+        `INSERT INTO mail_ticket_events (ticket_id, kind, actor_user_id, detail, created_at)
+         VALUES ((SELECT id FROM mail_tickets WHERE ref = ?), ?, ?, NULL, ?)`,
+      )
+      .run(
+        ref,
+        actor === null ? "reopened" : "escalated",
+        actor,
+        sqliteUtc(new Date(NOW.getTime() - daysAgo * DAY_MS)),
+      );
+  for (const d of t.staffEventsDaysAgo ?? []) event(7, d);
+  for (const d of t.systemEventsDaysAgo ?? []) event(null, d);
 }
 
 /** An ordinary week: an open unassigned ticket, a pending one, and an escalated one idle 8 days. */
 function seedOrdinaryWeek(db: Database): void {
   seedTicket(db, { status: "open", createdDaysAgo: 3 });
   seedTicket(db, { status: "pending", assignee: 5, createdDaysAgo: 2 });
-  seedTicket(db, { status: "escalated", assignee: 6, createdDaysAgo: 10, updatedDaysAgo: 8 });
+  seedTicket(db, {
+    status: "escalated",
+    assignee: 6,
+    createdDaysAgo: 10,
+    updatedDaysAgo: 8,
+    staffEventsDaysAgo: [9, 8],
+  });
 }
 
 /**
@@ -1728,7 +1753,13 @@ function seedOrdinaryWeek(db: Database): void {
 function seedHidden(db: Database, hide: Partial<TicketSeed>): void {
   seedTicket(db, { status: "open", createdDaysAgo: 30, ...hide });
   seedTicket(db, { status: "pending", createdDaysAgo: 1, ...hide });
-  seedTicket(db, { status: "escalated", createdDaysAgo: 20, updatedDaysAgo: 9, ...hide });
+  seedTicket(db, {
+    status: "escalated",
+    createdDaysAgo: 20,
+    updatedDaysAgo: 9,
+    staffEventsDaysAgo: [9],
+    ...hide,
+  });
   seedTicket(db, { status: "open", filtered: "bulk", createdDaysAgo: 1, ...hide });
   seedTicket(db, { status: "spam", createdDaysAgo: 1, ...hide });
 }
@@ -1736,13 +1767,7 @@ function seedHidden(db: Database, hide: Partial<TicketSeed>): void {
 const ticketProblems = (f: Parameters<typeof weeklyAttention>[0]): string[] =>
   weeklyAttention(f).problems.filter((p) => /ticket/.test(p));
 
-function ticketSectionOf(body: string): string {
-  const start = body.indexOf("## Support tickets");
-  if (start === -1) return "";
-  const rest = body.slice(start + 3);
-  const next = rest.search(/^## /m);
-  return next === -1 ? body.slice(start) : body.slice(start, start + 3 + next);
-}
+const ticketSectionOf = (body: string): string => weeklySectionOf(body, "Support tickets");
 
 describe("the support tickets section of the weekly report", () => {
   test("an ordinary week is counted, and an escalated ticket idle for 8 days asks for attention", async () => {
@@ -1773,12 +1798,35 @@ describe("the support tickets section of the weekly report", () => {
     expect(section).toContain("| Escalated and untouched for 7 days | 1 |");
   });
 
-  test("an escalated ticket changed within the week does not ask", async () => {
+  test("an escalated ticket a staff member acted on within the week does not ask", async () => {
     const db = freshDb();
-    seedTicket(db, { status: "escalated", createdDaysAgo: 10, updatedDaysAgo: 6 });
+    seedTicket(db, {
+      status: "escalated",
+      createdDaysAgo: 10,
+      updatedDaysAgo: 6,
+      staffEventsDaysAgo: [9, 6],
+    });
     const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
     expect(r.facts?.tickets?.escalatedIdle).toBe(0);
     expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([]);
+  });
+
+  test("a requester's message does not touch an escalated ticket: no staff action for 8 days asks", async () => {
+    const db = freshDb();
+    // Staff escalated it 8 days ago; the requester wrote yesterday, which bumped `updated_at` and
+    // wrote an event with no actor, and a revoked assignee's unassign did the same 2 days ago.
+    seedTicket(db, {
+      status: "escalated",
+      createdDaysAgo: 12,
+      updatedDaysAgo: 1,
+      staffEventsDaysAgo: [8],
+      systemEventsDaysAgo: [2, 1],
+    });
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+    expect(r.facts?.tickets?.escalatedIdle).toBe(1);
+    expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([
+      "1 escalated ticket(s) untouched for 7 days",
+    ]);
   });
 
   test("restricted, excluded and purged tickets are not counted anywhere, and the body does not change", async () => {

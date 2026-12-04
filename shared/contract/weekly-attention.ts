@@ -112,7 +112,7 @@ export interface RfcWeekFacts {
 // here, with no imports, because the Worker writes it and `nemar admin import weekly` reads it.
 
 /**
- * Days an escalated ticket may go without a change before the week asks for attention. A
+ * Days an escalated ticket may go without a staff action before the week asks for attention. A
  * ticket handed to its escalation owner and then left alone for a week is the one ticket the
  * report names as a reason to look; the rest of the section is reported, not attention.
  */
@@ -140,7 +140,10 @@ export interface TicketWeekFacts {
   arrived: number;
   /** Whole days since the oldest ticket in a working status was created; `null` when there is none. */
   oldestOpenDays: number | null;
-  /** Escalated tickets with no change for more than {@link TICKET_ESCALATED_IDLE_DAYS} days. */
+  /**
+   * Escalated tickets with no staff action (an event an administrator made) for more than
+   * {@link TICKET_ESCALATED_IDLE_DAYS} days; a requester's message does not count as one.
+   */
   escalatedIdle: number;
   /** Tickets created in the window, not spam, filed quietly, by why. */
   filtered: Record<TicketFilteredKind, number>;
