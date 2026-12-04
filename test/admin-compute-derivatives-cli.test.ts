@@ -235,6 +235,30 @@ describe("list and show", () => {
   });
 });
 
+describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
+  test("list and show say it is partial and how many stores it lacks; a whole one says nothing", async () => {
+    await seedStored();
+    await seedStored("b7".repeat(32), "nm000105");
+    await fx
+      .env()
+      .DB.prepare("UPDATE compute_derivatives SET unread_stores = 2 WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    const list = await runCli("admin", ["list"]);
+    expect(list.exitCode).toBe(0);
+    const lines = list.stdout.split("\n");
+    expect(lines.find((l) => l.startsWith(KEY))).toContain("partial: 2 stores in scope not read");
+    expect(lines.find((l) => l.startsWith("b7".repeat(32)))).not.toContain("partial");
+    const shown = await runCli("admin", ["show", KEY]);
+    expect(shown.stdout).toContain("partial: 2 stores in scope not read");
+    const json = await runCli("admin", ["show", KEY, "--json"]);
+    expect(
+      (JSON.parse(json.stdout) as { derivative: { unread_stores: number } }).derivative
+        .unread_stores,
+    ).toBe(2);
+  });
+});
+
 describe("promote", () => {
   test("an administrator raises to catalog, is refused published, and the owner is not", async () => {
     await seedStored();

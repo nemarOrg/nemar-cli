@@ -111,6 +111,15 @@ export const SUPERSEDED_GRACE_DAYS = 30;
 export const SERVING_PROFILE_SENTENCE =
   "Computed on NEMAR's Zarr serving copy (EEG capped at 250 Hz, 16-bit), not on the archived recordings.";
 
+/**
+ * What an administrator's command says of a partial derivative (ADR 0123, amendment 2026-12-04): one keyed by
+ * a version 3 input digest with unread rows, whose row counts them in `unread_stores`. Declared once, for
+ * `admin compute derivatives` and `admin compute pipeline quality`.
+ */
+export function partialDerivativeText(unreadStores: number): string {
+  return `partial: ${unreadStores} ${unreadStores === 1 ? "store" : "stores"} in scope not read`;
+}
+
 /** A definition was given something it has no digest for. */
 export class DerivativeContractError extends Error {
   /** The key field or input the refusal is about, when it is about one. */
