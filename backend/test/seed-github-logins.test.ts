@@ -6,9 +6,9 @@
  * repositories, so a registrable placeholder ('test-admin-gh') is an
  * invitation waiting for whoever registers it, and 'test-user-gh' is already a
  * stranger's account. Every seeded login must be NULL, a login NEMAR controls,
- * or one GitHub can never issue: accepted by the collaborator calls'
- * GITHUB_LOGIN_CHARS_RE and refused by the profile form's GITHUB_HANDLE_RE
- * (in practice a trailing hyphen, which GitHub refuses for every account).
+ * or one GitHub can never issue: exactly a valid handle plus one trailing
+ * hyphen, which GitHub refuses for every account (old accounts can hold a
+ * doubled hyphen, so only the trailing one is trusted).
  *
  * Real engine, no mocks: every migration applied to bun:sqlite (freshDb()),
  * then the WHOLE real seed file executed with readFileSync, never retyped
@@ -101,8 +101,24 @@ function seededLogins(db: Database): Record<string, string | null> {
 function placeholderVerdict(login: string | null): string | null {
   if (login === null) return "null";
   if (CONTROLLED_GITHUB_LOGINS.includes(login)) return "controlled";
-  if (GITHUB_LOGIN_CHARS_RE.test(login) && !GITHUB_HANDLE_RE.test(login)) return "unissuable";
+  if (
+    GITHUB_LOGIN_CHARS_RE.test(login) &&
+    login.endsWith("-") &&
+    GITHUB_HANDLE_RE.test(login.slice(0, -1))
+  ) {
+    return "unissuable";
+  }
   return null;
+}
+
+/** The text between the repair block's markers. */
+function repairBlock(): string {
+  const begin = SEED_SQL.indexOf(REPAIR_BEGIN);
+  const end = SEED_SQL.indexOf(REPAIR_END);
+  if (begin === -1 || end === -1 || end < begin) {
+    throw new Error("scripts/seed-dev-db.sql's GITHUB-HANDLE-SEED markers were not found");
+  }
+  return SEED_SQL.slice(begin + REPAIR_BEGIN.length, end);
 }
 
 /** The seeded rows whose login the placeholder rule refuses, as [username, login]. */
@@ -150,6 +166,11 @@ describe("scripts/seed-dev-db.sql: GitHub logins (#1057)", () => {
       expect(placeholderVerdict(legacy)).toBeNull();
     }
     expect(placeholderVerdict("mojombo")).toBeNull();
+    // Only a valid handle plus ONE trailing hyphen is unissuable: GitHub never
+    // issues a leading hyphen either, but old accounts can hold a doubled one.
+    for (const shape of ["-test-owner", "test--owner", "test-owner--", "-"]) {
+      expect(placeholderVerdict(shape)).toBeNull();
+    }
     expect(placeholderVerdict(null)).toBe("null");
     expect(placeholderVerdict("nemarAdmin")).toBe("controlled");
     expect(placeholderVerdict("test-owner-")).toBe("unissuable");
@@ -160,19 +181,32 @@ describe("scripts/seed-dev-db.sql: GitHub logins (#1057)", () => {
     for (const [username, github] of Object.entries(LEGACY_LOGINS)) {
       insertLegacyRow(db, username, github);
     }
-    // A real user's row with a stranger-shaped handle: the repair must not touch it.
-    insertLegacyRow(db, "someone-real", "test-user-gh2");
+    // Real users' rows a broadened predicate (LIKE, a prefix, a dropped
+    // username term) would hit: the repair must not touch any of them.
+    const bystanders = {
+      "someone-real": "test-user-gh2",
+      "test-pending2": "test-pending-gh-x",
+      "test-owner-x": "x-gh",
+    };
+    for (const [username, github] of Object.entries(bystanders)) {
+      insertLegacyRow(db, username, github);
+    }
 
     seed(db);
     expect(seededLogins(db)).toEqual(EXPECTED_LOGINS);
-    expect(loginOf(db, "someone-real")).toBe("test-user-gh2");
+    for (const [username, github] of Object.entries(bystanders)) {
+      expect(loginOf(db, username)).toBe(github);
+    }
 
+    // Backdate every row so a second run that rewrites anything, even to the
+    // same value within the same second, shows up as a changed updated_at.
+    db.exec("UPDATE users SET updated_at = '2000-01-01 00:00:00'");
     const snapshot = db.query("SELECT * FROM users ORDER BY id").all();
     seed(db);
     expect(db.query("SELECT * FROM users ORDER BY id").all()).toEqual(snapshot);
   });
 
-  test("the test-user repair is skipped, not failed, when another row already holds nemarAdmin", () => {
+  test("the test-user repair is skipped, not failed, when another row already holds nemarAdmin, and the stranger's login is cleared", () => {
     const db = freshDb();
     for (const [username, github] of Object.entries(LEGACY_LOGINS)) {
       insertLegacyRow(db, username, github);
@@ -180,10 +214,53 @@ describe("scripts/seed-dev-db.sql: GitHub logins (#1057)", () => {
     insertLegacyRow(db, "holder", "NEMARADMIN");
 
     expect(() => seed(db)).not.toThrow();
-    expect(loginOf(db, "test-user")).toBe("test-user-gh");
+    expect(loginOf(db, "test-user")).toBeNull();
     expect(loginOf(db, "holder")).toBe("NEMARADMIN");
     // The other fixtures are still repaired.
     expect(loginOf(db, "test-admin")).toBe("test-admin-");
     expect(loginOf(db, "test-web")).toBeNull();
+  });
+
+  test("a fixture whose handle a person changed keeps it", () => {
+    const db = freshDb();
+    const changed = {
+      "test-owner": "owner-handle",
+      "test-admin": "someone-set-this",
+      "test-user": "kept-handle",
+      "test-web": "qa-handle",
+      "test-pending": "pending-handle",
+      "test-verified": "verified-handle",
+      "test-revoked": "revoked-handle",
+    };
+    for (const [username, github] of Object.entries(changed)) {
+      insertLegacyRow(db, username, github);
+    }
+    seed(db);
+    expect(seededLogins(db)).toEqual(changed);
+  });
+
+  test("a real user holding a legacy fixture login is left alone", () => {
+    const db = freshDb();
+    insertLegacyRow(db, "alice", "test-owner-gh");
+    seed(db);
+    expect(loginOf(db, "alice")).toBe("test-owner-gh");
+    expect(loginOf(db, "test-owner")).toBe("test-owner-");
+  });
+
+  test("the repair block has no LIKE and keys every UPDATE on an exact username first", () => {
+    const block = repairBlock();
+    expect(block).not.toMatch(/\bLIKE\b/i);
+    const updates = block.split(/\bUPDATE\s+users\b/i).slice(1);
+    expect(updates.length).toBeGreaterThan(0);
+    for (const update of updates) {
+      expect(update).toMatch(/\bWHERE\s+username = '/i);
+      // The username term comes first, so no other term leads the WHERE.
+      expect(
+        update
+          .split(/\bWHERE\b/i)[1]
+          ?.trimStart()
+          .startsWith("username = '"),
+      ).toBe(true);
+    }
   });
 });

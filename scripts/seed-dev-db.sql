@@ -76,13 +76,18 @@ VALUES ('test-revoked', 'test-revoked@nemar.test', 'test-revoked-', 'revoked', '
 -- Repair for a database seeded before #1057 (INSERT OR IGNORE never updates an
 -- existing row). Dev D1 holds real users, so each UPDATE is keyed on the exact
 -- old (username, github_username) pair of one fixture and touches nothing else:
--- no LIKE, no generic predicate. A re-run matches no row. The test-user UPDATE
--- is skipped, not failed, when any row already holds nemarAdmin (the handle is
--- unique, COLLATE NOCASE). backend/test/seed-github-logins.test.ts runs it.
+-- no LIKE, no generic predicate. A re-run matches no row, and a fixture whose
+-- handle someone changed is left alone. The test-user UPDATE is skipped, not
+-- failed, when any row already holds nemarAdmin (the handle is unique, COLLATE
+-- NOCASE); the fallback after it then sets test-user's handle to NULL, so the
+-- stranger's 'test-user-gh' never survives a run.
+-- backend/test/seed-github-logins.test.ts runs this block.
 -- GITHUB-HANDLE-SEED:BEGIN
 UPDATE users SET github_username = 'nemarAdmin', updated_at = datetime('now')
  WHERE username = 'test-user' AND github_username = 'test-user-gh'
    AND NOT EXISTS (SELECT 1 FROM users WHERE github_username = 'nemarAdmin' COLLATE NOCASE);
+UPDATE users SET github_username = NULL, updated_at = datetime('now')
+ WHERE username = 'test-user' AND github_username = 'test-user-gh';
 UPDATE users SET github_username = 'test-owner-', updated_at = datetime('now')
  WHERE username = 'test-owner' AND github_username = 'test-owner-gh';
 UPDATE users SET github_username = 'test-admin-', updated_at = datetime('now')
@@ -175,6 +180,8 @@ UPDATE users
 
 -- Verification: confirm seed data exists (check counts manually if unexpected)
 SELECT 'users' AS tbl, COUNT(*) AS n FROM users WHERE username LIKE 'test-%';
+SELECT username, github_username FROM users
+ WHERE username IN ('test-owner', 'test-admin', 'test-user', 'test-web', 'test-pending', 'test-verified', 'test-revoked');
 SELECT 'tokens' AS tbl, COUNT(*) AS n FROM tokens WHERE api_key_prefix LIKE 'nemar_test_%';
 SELECT 'datasets' AS tbl, COUNT(*) AS n FROM datasets WHERE dataset_id = 'nm099999';
 SELECT 'permissions' AS tbl, COUNT(*) AS n FROM user_s3_permissions WHERE s3_prefix = 'nm099999';
