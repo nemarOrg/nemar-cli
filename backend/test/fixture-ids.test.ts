@@ -3,7 +3,12 @@
  *
  * Two halves: the counter in `helpers/fixture-ids.ts` (unique per process, never in the reserved
  * fixture band), and a scan of every test source that fails the next test building a dataset id
- * from `Math.random`.
+ * from chance (`Math.random`, `randomInt`, `randomBytes`) or the clock (`Date.now`, `performance.now`).
+ *
+ * The scan reads source text, so it sees only a random or clock call written where the id is built:
+ * a template that starts with a dataset prefix, a `formatDatasetId` call, or a quoted prefix joined
+ * with `+`. It cannot see a helper that returns a random number used inside such a template, an id
+ * assembled across statements, or a prefix held in a variable; those need review, not this scan.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -20,22 +25,29 @@ const REPO = resolve(import.meta.dir, "../..");
 const SCANNED_DIRS = ["test", "backend/test"];
 
 /**
- * A template literal that starts with a dataset prefix and interpolates an expression using
- * `Math.random`, possibly over several lines. Backticks cannot nest inside the match, so the
- * match stays inside one template.
+ * The two shapes of a dataset id built from chance or the clock:
+ *  - a template literal that starts with a dataset prefix (and maybe leading digits) and
+ *    interpolates a random or clock call, possibly over several lines; backticks cannot nest
+ *    inside the match, so it stays inside one template;
+ *  - a `formatDatasetId` call, or a quoted prefix joined with `+`, whose statement on the same
+ *    line makes a random or clock call.
  */
-const RANDOM_ID = /`(?:nm|xx|on)\$\{[^`]*?Math\.random/g;
+const RANDOM_ID_PATTERNS: readonly RegExp[] = [
+  /`(?:nm|xx|on|ds)\d*\$\{[^`]*?(?:Math\.random|randomInt|randomBytes|Date\.now|performance\.now)/g,
+  /(?:formatDatasetId\(|["'](?:nm|xx|on|ds)\d*["']\s*\+)[^;\n]*?(?:Math\.random|randomInt|Date\.now)/g,
+];
 
 /** Intentional exceptions, as `path:line` from the repository root. Empty: there are none. */
 const ALLOWLIST: readonly string[] = [];
 
 function randomIdSites(path: string, source: string): string[] {
-  const sites: string[] = [];
-  for (const m of source.matchAll(RANDOM_ID)) {
-    const line = source.slice(0, m.index).split("\n").length;
-    sites.push(`${path}:${line}`);
+  const lines = new Set<number>();
+  for (const pattern of RANDOM_ID_PATTERNS) {
+    for (const m of source.matchAll(pattern)) {
+      lines.add(source.slice(0, m.index).split("\n").length);
+    }
   }
-  return sites;
+  return [...lines].sort((a, b) => a - b).map((line) => `${path}:${line}`);
 }
 
 function testSources(): string[] {
@@ -73,6 +85,13 @@ describe("nextTestDatasetId", () => {
     expect(createTestDatasetIdCounter()()).toBe("nm050001");
   });
 
+  test("a counter cannot start outside 1 to the reserved floor", () => {
+    for (const first of [0, -3, 1.5, Number.NaN, RESERVED_FIXTURE_FLOOR]) {
+      expect(() => createTestDatasetIdCounter(first), String(first)).toThrow(/first number/);
+    }
+    expect(createTestDatasetIdCounter(1)()).toBe("nm000001");
+  });
+
   test("never hands out an id in the reserved fixture band, and never wraps", () => {
     const next = createTestDatasetIdCounter(RESERVED_FIXTURE_FLOOR - 2);
     expect(next()).toBe("nm099898");
@@ -83,7 +102,7 @@ describe("nextTestDatasetId", () => {
   });
 });
 
-describe("no test builds a dataset id from Math.random", () => {
+describe("no test builds a dataset id from chance or the clock", () => {
   test("the scan fires on the two lines of #2424", () => {
     // \u0060 is a backtick, so this file's own source does not match the scan.
     const input =
@@ -96,15 +115,36 @@ describe("no test builds a dataset id from Math.random", () => {
     expect(
       randomIdSites(
         "tmp.ts",
-        "const d = \u0060nemar-${Math.random()}\u0060;\nconst i = \u0060nm${n}\u0060;\n",
+        "const d = \u0060nemar-${Math.random()}\u0060;\nconst e = \u0060nemar-${Date.now()}\u0060;\nconst i = \u0060nm${n}\u0060;\n",
       ),
     ).toEqual([]);
+  });
+
+  test("the scan fires on the other shapes of a chance or clock id", () => {
+    // Escapes (\u0060 backtick, \u0028 parenthesis, \u0022 and \u0027 quotes) keep this file's own
+    // source from matching the scan.
+    const shapes: Record<string, string> = {
+      "leading digit": "\u0060nm0${Math.floor(Math.random() * 90_000)}\u0060",
+      formatDatasetId: 'formatDatasetId\u0028"nm", 50_000 + Math.floor(Math.random() * 1000))',
+      "quoted prefix plus": '\u0022nm" + String(Math.random()).slice(2, 8)',
+      randomInt: "\u0060xx${randomInt(10_000, 90_000)}\u0060",
+      randomBytes: "\u0060on${randomBytes(3).readUIntBE(0, 3) % 90_000}\u0060",
+      clock: "\u0060ds${String(Date.now() % 90000).padStart(6, '0')}\u0060",
+      "performance clock": "\u0060nm${Math.floor(performance.now())}\u0060",
+      "clock plus": "\u0027xx' + (Date.now() % 90000)",
+    };
+    for (const [shape, line] of Object.entries(shapes)) {
+      expect(randomIdSites("shape.ts", `a\n${line};\n`), shape).toEqual(["shape.ts:2"]);
+    }
   });
 
   test("no test source builds one", () => {
     const files = testSources();
     expect(files.length).toBeGreaterThan(100);
     expect(files).toContain(join(REPO, "backend/test/compute-pipeline-input.test.ts"));
+    // The walk descends: a nested file from each tree is read.
+    expect(files).toContain(join(REPO, "backend/test/helpers/compute-pipeline-fixture.ts"));
+    expect(files).toContain(join(REPO, "test/scrub/contract.test.ts"));
     const sites = files
       .flatMap((file) => randomIdSites(relative(REPO, file), readFileSync(file, "utf8")))
       .filter((site) => !ALLOWLIST.includes(site));
