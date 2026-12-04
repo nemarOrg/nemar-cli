@@ -98,3 +98,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:44-08:00 | Owner questions QB1, QB3, QB5, QB6 asked by the lead; QB2 App check, QB4, QB7 in the owner queue. Dispatchable now: B1 only (others wait on B1 or a QB) |
 | 2026-12-03T19:46-08:00 | A7 #2802 merged as 7219dbc7 |
 | 2026-12-03T19:46-08:00 | G2b epic branch feature/issue-2804-epic-heartbeat-ledger created at 7219dbc7 (G2a head); B1 dispatched |
+| 2026-12-03T20:03-08:00 | B1 #2806 (bd1c258b): 1,641 lines, migration 0181, ADR 0161 proposed; review not started: Agents today at 39 of 40 |
+| 2026-12-03T20:03-08:00 | Manager pausing: G2a #2800 ready and blocked on G1a (#2801) reaching dev; G2b blocked on the daily agent budget and owner QBs. Next manager: reread board.md, plan-g2b.md, cards B*. |
