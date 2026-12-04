@@ -9,22 +9,19 @@
  *    (0.31), computed as `C * 100 // 31`, at least one;
  *  - the number of recordings the run will run (at least one);
  *  - the memory fit, the largest w with `PARENT_MIB + w * R <= M`, where M is the job's memory limit in MiB
- *    and R one worker's peak for the largest recording it will read:
+ *    and R one worker's estimated peak for a recording:
  *    `R = ceil(MARGIN * (BASE_MIB + BYTES_PER_CHANNEL_SAMPLE * channels * samples / 2^20))`.
  *
  * M is what this file grants. It grants the memory the other three bounds would use,
  * `M = PARENT_MIB + W_target * R` with `W_target = min(8, floor(C / 0.31), recordings)`, rounded up to
- * {@link FLOOR_MEMORY_STEP_MB} and held between {@link FLOOR_MEMORY_MIN_MB} and {@link FLOOR_MEMORY_MAX_MB}. Under
- * the ceiling the job's own rule then fits a smaller width, so a dataset of long recordings runs narrower in the
- * ceiling rather than wider in memory no runner may have.
+ * {@link FLOOR_MEMORY_STEP_MB} and held between {@link FLOOR_MEMORY_MIN_MB} and {@link FLOOR_MEMORY_MAX_MB}.
+ * The job fits its width within that grant when the estimate exceeds the ceiling.
  *
- * WHAT IS SIZED is what the job sizes: every store of the serving index with an EEG group (the Zarr input's
- * `eeg_stores`), each by the channel and sample counts of its ONE EEG group (`width.store_dimensions`). A store
- * above {@link FLOOR_LARGEST_CHANNEL_SAMPLES} is skipped `too_large` by the input before any read, so it sizes
- * nothing, as in the job; it still counts as a recording. A store with no EEG group is not a recording and is not
- * counted. A store whose size the index does not state (more than one EEG group, or a count that is not a whole
- * number) makes the job run one at a time, and this file
- * grants the registry's figure ({@link floorMemoryMb}'s `fallbackMb`), which is what every job had before.
+ * Every serving-index store with an EEG group (the Zarr input's `eeg_stores`) counts toward width. The largest
+ * sets R from the channel and sample counts of its one EEG group (`width.store_dimensions`). Stores above the
+ * job's per-recording read bound still contribute to sizing, so a sufficiently large estimate reaches the
+ * ceiling. A missing or unstated size (for example, multiple EEG groups or a non-whole count) gives the
+ * registry's grant ({@link floorMemoryMb}'s `fallbackMb`).
  *
  * THE CONSTANTS ARE COPIES of nemar-process's, compared with a checkout by
  * `test/compute-recipes-process-drift.unit.test.ts`: the two repositories change together.
@@ -45,11 +42,6 @@ export const FLOOR_BYTES_PER_CHANNEL_SAMPLE = 88;
 export const FLOOR_MARGIN = 1.25;
 /** nemar-process `parallel.PARENT_MIB` (`BASE_MIB`): the command's own process while the workers run. */
 export const FLOOR_PARENT_MIB = FLOOR_BASE_MIB;
-/**
- * nemar-process `parallel.largest("zarr")`: `zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE`, 2 GiB over
- * eegprep-lean's 24 bytes, 89,478,485 channel-samples. A larger store is skipped `too_large` before its read.
- */
-export const FLOOR_LARGEST_CHANNEL_SAMPLES = Math.floor((2 * 1024 ** 3) / 24);
 
 /** The grant is rounded up to a multiple of this. */
 export const FLOOR_MEMORY_STEP_MB = 512;
@@ -62,9 +54,7 @@ export const FLOOR_MEMORY_STEP_MB = 512;
 export const FLOOR_MEMORY_MIN_MB = 2048;
 /**
  * The most a job is granted: the registry's figure before this sizing, so no job holds more of a runner than it
- * did, and the smallest production CPU registration (32 GB) still admits two at once. One worker of the largest
- * store the input reads needs {@link FLOOR_PARENT_MIB} + 9,707 = 9,963 MiB, under it, so no job is granted less
- * than one recording at a time needs (a test holds this).
+ * did, and the smallest production CPU registration (32 GB) still admits two at once.
  */
 export const FLOOR_MEMORY_MAX_MB = 16384;
 
@@ -117,8 +107,8 @@ export type FloorMemory =
       memoryMb: number;
       /** The width the grant is sized for: min(8, floor(cores / 0.31), recordings). */
       width: number;
-      /** One worker's peak for the largest store sized, in MiB; null when every store is over the input's limit. */
-      workerMib: number | null;
+      /** One worker's estimated peak for the largest store, in MiB. */
+      workerMib: number;
     }
   | {
       /** The index lists no store to size, or a store whose size it does not state: the registry's figure. */
@@ -129,7 +119,7 @@ export type FloorMemory =
 /**
  * The memory to grant a floor job on the Zarr input with `cores` whole cores over the stores `sizes` lists
  * ({@link floorStoreSizes}), or the registry's `fallbackMb` when there is nothing to size by (`sizes` null or
- * empty, or any store not over the input's limit whose size is not known).
+ * empty, or any store whose size is unknown).
  */
 export function floorMemoryMb(
   sizes: readonly FloorStoreSize[] | null,
@@ -137,25 +127,18 @@ export function floorMemoryMb(
   fallbackMb: number,
 ): FloorMemory {
   if (sizes === null || sizes.length === 0) return { basis: "registry", memoryMb: fallbackMb };
-  const loaded: (number | null)[] = [];
+  let largest = 0;
   for (const size of sizes) {
-    if (size === null) {
-      loaded.push(null);
-      continue;
-    }
-    const channelSamples = size.channels * size.samples;
-    if (channelSamples <= FLOOR_LARGEST_CHANNEL_SAMPLES) loaded.push(channelSamples);
+    if (size === null) return { basis: "registry", memoryMb: fallbackMb };
+    largest = Math.max(largest, size.channels * size.samples);
   }
-  if (loaded.some((v) => v === null)) return { basis: "registry", memoryMb: fallbackMb };
   const width = Math.min(
     FLOOR_MAX_WIDTH,
     Math.max(1, Math.floor((cores * 100) / FLOOR_ZARR_CPU_PERCENT)),
     sizes.length,
   );
-  let largest: number | null = null;
-  for (const v of loaded as number[]) if (largest === null || v > largest) largest = v;
-  const workerMib = largest === null ? null : floorWorkerMib(largest);
-  const need = workerMib === null ? 0 : FLOOR_PARENT_MIB + width * workerMib;
+  const workerMib = floorWorkerMib(largest);
+  const need = FLOOR_PARENT_MIB + width * workerMib;
   const rounded = Math.ceil(need / FLOOR_MEMORY_STEP_MB) * FLOOR_MEMORY_STEP_MB;
   const memoryMb = Math.min(FLOOR_MEMORY_MAX_MB, Math.max(FLOOR_MEMORY_MIN_MB, rounded));
   return { basis: "sized", memoryMb, width, workerMib };

@@ -28,9 +28,10 @@ A `nemar-floor` job on the Zarr input (a runner job) is granted
 rounded up to a multiple of 512 MiB and held between 2048 and 16384 MiB
 (`backend/src/services/compute-floor-memory.ts`).
 
-- **What is sized** is what the job sizes: every store of the serving index with an EEG group, by its one EEG group's `n_channels` and `n_samples`.
-  A store above the Zarr input's bound (`DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE`, 89,478,485 channel-samples) is skipped `too_large` by the job before any read:
-  it sizes nothing and still counts as a store.
+- **What is sized** is every store of the serving index with an EEG group, by its one EEG group's `n_channels` and `n_samples`.
+  Every such store counts toward width, and the largest known store sets R even above the job's per-recording read bound.
+  A sufficiently large estimate clamps the grant to 16384 MiB.
+  The job applies its own read bound from the installed eegprep-lean, and the grant calculation is independent of that bound.
 - **The index is read once.** The dispatch already reads the serving index to prove its commit (`checkZarrSource`);
   the sizes come from that same read, and the replay of a job whose records never landed (the lease sweep's rebuild of its specification) reads them again the same way,
   so the rebuilt specification's digest matches.
@@ -38,10 +39,8 @@ rounded up to a multiple of 512 MiB and held between 2048 and 16384 MiB
   an empty recording needs 576 MiB by the rule (828 for 32 channels by 75,000 samples), and the 72-recording job peaked at 354 MB.
 - **The ceiling, 16384 MiB**, is the registry's figure:
   no job holds more of a runner than every job did before, and the smallest production CPU registration (32 GB) still admits two at once.
-  Under the ceiling, the job's own rule fits a narrower width.
-- **One recording always fits.** The largest store the input reads needs 256 + 9,707 = 9,963 MiB at width 1, under the ceiling, so no sized job is granted less than one recording needs,
-  and no job is refused for its size; a test holds that bound.
-- **The fallback is the registry's 16384.** When the index lists no stores, or any store that is not over the input's bound has no stated size
+  When the estimate exceeds the ceiling, the job fits its width to the grant.
+- **The fallback is the registry's 16384.** When the index lists no stores, or any EEG store has no stated size
   (more than one EEG group, or a count that is not a whole number), the job runs one recording at a time, and it is granted what every job had before.
   A store with no EEG group is not a recording: the job does not run it, and it is not counted.
 - **The job row, the claim and the dry run carry the figure.** It is the specification's `memory_mb`, so the row, the claim's hold and answer, and the container's limit follow it;
@@ -74,7 +73,7 @@ as it would after any change to the registry's figures.
 - **A fixed 8 GB for every floor job:** rejected (pull request 2850), because a long recording needs more.
 - **A ceiling above 16384 (a share of the largest registration):** long-recording datasets would run wider, but one job could then block a 32 GB runner;
   a separate decision if the queue shows it is worth it.
-- **Refuse a dispatch whose single recording needs more than the ceiling:** never needed, because the input's own bound keeps one recording under it.
+- **Refuse a dispatch whose single recording is estimated above the ceiling:** the dispatcher grants the ceiling and the job applies its own per-recording read bound.
 - **Size the Tapis (`bids`) job from the index too:** its sizes are not the files' own, so the figure would not be the job's.
 
 ## Receipts

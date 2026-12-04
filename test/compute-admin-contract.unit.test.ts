@@ -498,6 +498,25 @@ describe("compute-admin: every exported schema is open", () => {
     );
   });
 
+  test("a runner dry run accepts only sized or registry as its memory basis", () => {
+    const dryRun = { ok: true, dry_run: true, recipe: "nemar-floor", executor: "runner" };
+    const dataset = { dataset_id: "nm000104", version: "v1.0.0", memory_mb: 16384 };
+    for (const memory_basis of ["sized", "registry"]) {
+      expect(
+        admin.ComputePipelineRunResponseSchema.safeParse({
+          ...dryRun,
+          would_dispatch: [{ ...dataset, memory_basis }],
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      admin.ComputePipelineRunResponseSchema.safeParse({
+        ...dryRun,
+        would_dispatch: [{ ...dataset, memory_basis: "estimated" }],
+      }).success,
+    ).toBe(false);
+  });
+
   test("a status answer from a Worker that predates `runtime_image` still parses, and its absence is kept as absence", () => {
     const old = JSON.parse(JSON.stringify(VALID.ComputeStatusResponseSchema)) as Record<
       string,
