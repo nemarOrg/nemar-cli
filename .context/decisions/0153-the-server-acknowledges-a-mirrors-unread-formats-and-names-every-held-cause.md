@@ -52,7 +52,7 @@ The per-screen admin mail says a mirror may be published automatically when it i
 ## Consequences
 
 - A mirror held only for unread formats or image and document files on a CC0 or other compatible OpenNeuro snapshot is published minutes after its screen reports, with no person in the path.
-- The FIF, NIfTI and MEF3 recording dates (`fif-meas-date`, `nifti-dicom-date`, `mef3-start-date`) and their readers join `ACK_CREDITED_KINDS` and `ACK_DATE_READERS` when those readers' kinds exist (owner decision of 2026-12-03); they apply to the batch acknowledgment and this one alike.
+- The FIF, NIfTI and MEF3 recording dates (`fif-meas-date`, `nifti-dicom-date`, `mef3-start-date`) and their readers join `ACK_CREDITED_KINDS` and `ACK_DATE_READERS` as those readers land (owner decision of 2026-12-03): FIF's with its reader (#2725), NIfTI's and MEF3's when theirs merge, which `test/upstream-ack-date-readers.unit.test.ts` enforces; they apply to the batch acknowledgment and this one alike.
 - An automatic acknowledgment is the import administrator's act on the record; reading `identifier_screen_ack_automated` is how a person tells it from their own.
 - Every evaluation costs about a dozen GitHub and registry reads; the tick bounds how often a refused one is repeated.
 - A mirror whose history holds an image the screen counted but the tree does not is held for a person even if the file is a harmless figure: unnamed is not assumed harmless.
