@@ -101,3 +101,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:08-08:00 | B4 PR 2840 (+93 -5) verified; r1 panel dispatched; B2 r1 complete, fix implementer dispatched with all five findings |
 | 2026-12-04T00:12-08:00 | B4 r1 verification in: 2 Minor (duplicate timings row; backtick sample missing from the fence self-test, multi-line forms out of reach); waiting for contract reviewer |
 | 2026-12-04T00:15-08:00 | B4 fixes verified at e10ef044; background gate-merge armed |
+| 2026-12-04T00:19-08:00 | handoff to the Codex manager (owner decision): no new dispatch; handoff.md written; running: impl-b5 fix round; 2821 and 2840 merge on green |
+| 2026-12-04T00:23-08:00 | B5 r1 fixes pushed at e3a8a27a; r2 delta left for the Codex manager (no new dispatch during the handoff); worker's rm of a 540 MB scratch copy was denied, on the cleanup list |
+| 2026-12-04T00:28-08:00 | merged 2821 (B2, Miniflare lifecycle helper, #2434) into the epic as 0760aa3d |
+| 2026-12-04T00:28-08:00 | merged 2840 (B4, no test signals the shared process, #2823) into the epic as 098899ac |
+| 2026-12-04T00:28-08:00 | handoff complete: lease released; board pushed for the Codex manager |
