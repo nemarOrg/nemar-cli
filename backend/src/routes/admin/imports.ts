@@ -25,7 +25,11 @@ import { getDatasetsToken } from "../../services/github-auth";
 import type { DatasetVersionIntegrityResult } from "../../services/import-integrity";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "../../services/import-integrity";
 import { ATTEMPT_START_SET_SQL, IMPORT_STATUSES } from "../../services/import-recovery";
-import { recoverRow } from "../../services/import-retry";
+import {
+  DISPATCH_LEASE_MS,
+  MANUAL_IMPORT_DISPATCH_ACTION,
+  recoverRow,
+} from "../../services/import-retry";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
 import { hasRole } from "../../types/bindings";
 import type { AdminRouter } from "./shared";
@@ -602,6 +606,50 @@ export function registerImportRoutes(admin: AdminRouter): void {
       expectedCount: verified.expectedCount,
       presentCount: verified.presentCount,
     });
+  });
+
+  const dispatchLeaseSchema = z.object({
+    source_ids: z
+      .array(z.string().regex(/^ds\d{6}$/))
+      .min(1)
+      .max(200),
+  });
+
+  /**
+   * POST /admin/imports/dispatch-lease - lease OpenNeuro ids an operator's CLI is about to dispatch
+   * (`nemar admin import openneuro`, `rework recover --apply`; ADR 0154). One reservation row per
+   * id (`manual_import_dispatch`, keyed by source id, `dispatched_until` 3 hours on), the lease the
+   * tick writes for its own dispatches, so neither the tick nor a retry lane sends one of these ids
+   * while the operator's run waits in GitHub's queue. The job's run URL is cleared, as the tick
+   * clears it, so the run's first callback is what ends the lease early. A complete job keeps its
+   * URL: a lease on it only keeps the lanes away, which they already are.
+   */
+  admin.post("/imports/dispatch-lease", zValidator("json", dispatchLeaseSchema), async (c) => {
+    const { source_ids } = c.req.valid("json");
+    const db = c.env.DB;
+    const userId = c.get("user").id;
+    const until = new Date(Date.now() + DISPATCH_LEASE_MS)
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.\d+Z$/, "");
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE import_jobs SET workflow_run_url = NULL
+            WHERE source_id IN (SELECT value FROM json_each(?))
+              AND status NOT IN ('complete', 'rolled_back')`,
+        )
+        .bind(JSON.stringify(source_ids)),
+      ...source_ids.map((id) =>
+        auditLogStatement(db, {
+          userId,
+          action: MANUAL_IMPORT_DISPATCH_ACTION,
+          resourceId: id,
+          details: JSON.stringify({ dispatched_until: until }),
+        }),
+      ),
+    ]);
+    return c.json({ leased: source_ids.length });
   });
 
   const dispatchCooldownSchema = z.object({

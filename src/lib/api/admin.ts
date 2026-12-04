@@ -956,6 +956,22 @@ export async function dispatchCooldown(datasetIds: string[]): Promise<{ updated:
   );
 }
 
+/**
+ * Lease OpenNeuro ids the CLI is about to dispatch (ADR 0154): the server writes the same 3-hour
+ * lease its own tick writes, so neither the tick nor a retry lane sends one of them meanwhile.
+ */
+export async function recordDispatchLease(sourceIds: string[]): Promise<{ leased: number }> {
+  return request(
+    "/admin/imports/dispatch-lease",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_ids: sourceIds }),
+    },
+    true,
+  );
+}
+
 // ============================================================================
 // Reindex (epic #417 phase 3)
 // ============================================================================

@@ -3992,25 +3992,134 @@ export function importTagOptionError(
 }
 
 /**
+ * The concurrency group the org copy of onboard-openneuro.yml carries once it runs each dataset in
+ * its own group (ADR 0154). The Worker reads the same line (`PER_DATASET_CONCURRENCY_GROUP` in
+ * backend/src/services/auto-import.ts); both are pinned to the authoring copy by tests.
+ */
+export const PER_DATASET_CONCURRENCY_GROUP =
+  "onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}";
+
+/** The org's onboard workflow, read on `main` (ADR 0154). */
+const ORG_WORKFLOW_CONTENTS =
+  "repos/nemarDatasets/.github/contents/.github/workflows/onboard-openneuro.yml?ref=main";
+
+/** More queued runs than this is a rate signal for the server, and the CLI's ceiling per call. */
+export const ONBOARD_QUEUE_LIMIT = 40;
+
+/**
+ * Under the old org copy (one concurrency group for every run), a batch goes as one comma-joined
+ * run, in chunks: the copy phase fans each dataset into 8 shard jobs and GitHub caps a job matrix
+ * at 256 entries, so a run of more than 32 datasets silently starts no copy jobs. 30 leaves room.
+ */
+export const MAX_DATASETS_PER_DISPATCH = 30;
+
+/** Split `ids` into chunks of at most `size`, preserving order. */
+export function chunkDatasetIds(
+  ids: string[],
+  size: number = MAX_DATASETS_PER_DISPATCH,
+): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
+  return chunks;
+}
+
+/** What a dispatch of OpenNeuro ids did. `notSent` are ids left for later (the queue was full). */
+export type OpenNeuroDispatchResult =
+  | { ok: true; sent: string[]; notSent: string[]; perDataset: boolean }
+  | { ok: false; error: string };
+
+/**
  * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for OpenNeuro `ds######`
- * ids, ONE RUN PER ID (nemar-cli ADR 0154). The workflow's concurrency group is the id list a run
- * imports, so a run of one id waits for any other run of that id, the server's included; a run of
- * several ids would be a group of its own and could overlap a run of one of them. Shared by
- * `import openneuro`'s default (non---local) branch and `rework recover --apply`.
- *
- * Stops at the first id that does not dispatch, naming it and the ids not yet sent, so the
- * operator can resume from there. Exported for the test, which runs it against a stand-in `gh`.
+ * ids (ADR 0154). Shared by `import openneuro`'s default (non---local) branch and
+ * `rework recover --apply`. It first reads the org copy of the workflow on `main` (`gh api`):
+ *   - the per-dataset group is live: ONE RUN PER ID, so each run waits only for runs of its own
+ *     dataset, the server's included. At most the queue's headroom goes (40 minus the queued runs,
+ *     read with `gh api`); the rest come back in `notSent`. More than 40 ids are refused unless
+ *     `force`, which also sends past the headroom;
+ *   - the group is absent or unreadable: the old shape, one comma-joined run per chunk of 30,
+ *     since under the old group every run queues behind every other anyway.
+ * Before sending, it leases the ids it will send through `POST /admin/imports/dispatch-lease`
+ * (the lease the server's tick writes), so the server never sends one of them meanwhile; a lease
+ * that cannot be written sends nothing. Stops at the first run that does not dispatch, naming it and
+ * the ids not sent. Exported for the test, which runs it against a stand-in `gh`.
  */
 export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  opts: { force?: boolean; recordLease?: (sourceIds: string[]) => Promise<unknown> } = {},
+): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
-  if (dsIds.length > 1) {
-    console.log(chalk.dim(`  Dispatching ${dsIds.length} runs, one per dataset.`));
+  const recordLease =
+    opts.recordLease ??
+    (async (ids: string[]) => {
+      const { recordDispatchLease } = await import("../lib/api/admin.js");
+      return recordDispatchLease(ids);
+    });
+
+  const workflow = await runCommand([
+    "gh",
+    "api",
+    "-H",
+    "Accept: application/vnd.github.raw+json",
+    ORG_WORKFLOW_CONTENTS,
+  ]);
+  const perDataset =
+    workflow.exitCode === 0 &&
+    workflow.stdout.split("\n").some((l) => l.trim() === `group: ${PER_DATASET_CONCURRENCY_GROUP}`);
+
+  let toSend = dsIds;
+  let notSent: string[] = [];
+  if (perDataset) {
+    if (dsIds.length > ONBOARD_QUEUE_LIMIT && !opts.force) {
+      return {
+        ok: false,
+        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; send fewer, or pass --force to send them all past the queue's headroom`,
+      };
+    }
+    if (!opts.force) {
+      const queue = await runCommand([
+        "gh",
+        "api",
+        "repos/nemarDatasets/.github/actions/runs?status=queued&per_page=1",
+        "--jq",
+        ".total_count",
+      ]);
+      const queued = Number(queue.stdout.trim());
+      if (queue.exitCode !== 0 || queue.stdout.trim() === "" || !Number.isFinite(queued)) {
+        return {
+          ok: false,
+          error: `could not read the queued runs of nemarDatasets/.github, so nothing was sent: ${queue.stderr.trim() || queue.stdout.trim()}`,
+        };
+      }
+      const headroom = Math.max(0, ONBOARD_QUEUE_LIMIT - queued);
+      toSend = dsIds.slice(0, headroom);
+      notSent = dsIds.slice(headroom);
+    }
+  } else {
+    console.log(
+      chalk.yellow(
+        "  The org copy of onboard-openneuro.yml does not run each dataset in its own group yet; sending the batch the old way, one run per 30 datasets.",
+      ),
+    );
   }
-  for (let i = 0; i < dsIds.length; i++) {
-    const id = dsIds[i] as string;
+  if (toSend.length === 0) return { ok: true, sent: [], notSent, perDataset };
+
+  try {
+    await recordLease(toSend);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `could not lease the datasets on the server, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const runs = perDataset ? toSend.map((id) => [id]) : chunkDatasetIds(toSend);
+  if (perDataset && runs.length > 1) {
+    console.log(chalk.dim(`  Dispatching ${runs.length} runs, one per dataset.`));
+  }
+  const sent: string[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i] as string[];
     const result = await runCommand([
       "gh",
       "workflow",
@@ -4018,17 +4127,18 @@ export async function dispatchOpenNeuroImportWorkflow(
       "onboard-openneuro.yml",
       "--repo",
       "nemarDatasets/.github",
-      ...openNeuroDispatchFields([id], tag),
+      ...openNeuroDispatchFields(run, tag),
     ]);
     if (result.exitCode !== 0) {
-      const rest = dsIds.slice(i + 1);
+      const rest = [...runs.slice(i + 1).flat(), ...notSent];
       return {
         ok: false,
-        error: `${id} (${i + 1} of ${dsIds.length}): ${result.stderr.trim()}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
+        error: `${run.join(",")} (run ${i + 1} of ${runs.length}): ${result.stderr.trim()}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
       };
     }
+    sent.push(...run);
   }
-  return { ok: true };
+  return { ok: true, sent, notSent, perDataset };
 }
 
 // Dry run by default since the admin tree restructure (ADR 0135): it commits to the dataset and
@@ -4248,6 +4358,10 @@ const importOpenneuroCommand = new Command("openneuro")
     "--tag <tag>",
     "Import this upstream snapshot tag (e.g. 1.0.1) instead of OpenNeuro's latest. One dataset only; with --phase, prepare only. Without it, prepare asks OpenNeuro for the latest tag; it never imports the mirror's default HEAD (ADR 0111). A tag not yet on the GitHub mirror is refused as a mirror lag. When dispatching the workflow, nemarDatasets/.github must carry the onboard-openneuro.yml that takes openneuro_tag (GitHub answers 422 otherwise).",
   )
+  .option(
+    "--force",
+    "Dispatch more than 40 datasets at once, and past the free room in nemarDatasets/.github's run queue. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0154).",
+  )
   .action(
     async (
       openneuroIds: string,
@@ -4260,6 +4374,7 @@ const importOpenneuroCommand = new Command("openneuro")
         shard?: string;
         normalizeMaxGb?: string;
         tag?: string;
+        force?: boolean;
       },
     ) => {
       if (!requireAuth()) return;
@@ -4385,7 +4500,9 @@ const importOpenneuroCommand = new Command("openneuro")
         ),
       );
 
-      const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag);
+      const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag, {
+        force: options.force,
+      });
       if (!dispatch.ok) {
         console.error(chalk.red(`Failed to dispatch workflow: ${dispatch.error}`));
         console.error(
@@ -4393,7 +4510,22 @@ const importOpenneuroCommand = new Command("openneuro")
         );
         process.exit(1);
       }
-      console.log(chalk.green("Workflow dispatched successfully"));
+      if (dispatch.notSent.length > 0) {
+        console.log(
+          chalk.yellow(
+            `\nThe queue of nemarDatasets/.github has no room for ${dispatch.notSent.length} dataset(s); not sent: ${dispatch.notSent.join(", ")}`,
+          ),
+        );
+        console.log(
+          chalk.dim(
+            `  Send them later with: nemar admin import openneuro ${dispatch.notSent.join(",")}`,
+          ),
+        );
+      }
+      if (dispatch.sent.length === 0) return;
+      console.log(
+        chalk.green(`Workflow dispatched successfully (${dispatch.sent.length} dataset(s))`),
+      );
       console.log(
         chalk.dim(
           "  Monitor at: https://github.com/nemarDatasets/.github/actions/workflows/onboard-openneuro.yml",
@@ -4936,6 +5068,14 @@ Description:
           chalk.dim("Make sure gh CLI is authenticated with access to nemarDatasets org"),
         );
         process.exit(1);
+      }
+
+      if (!options.json && dispatch.notSent.length > 0) {
+        console.log(
+          chalk.yellow(
+            `\nThe queue of nemarDatasets/.github has no room for ${dispatch.notSent.length} dataset(s); not sent: ${dispatch.notSent.join(", ")}. Run this command again for them later.`,
+          ),
+        );
       }
 
       if (!options.json) {
