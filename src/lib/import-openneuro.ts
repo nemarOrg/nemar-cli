@@ -1921,7 +1921,7 @@ async function prepareImportSteps(
     ].filter(Boolean);
     console.log(
       chalk.dim(
-        `  Identifier scrub: ${c.recordings} EDF/BDF recording(s), ${c.headers_read} header(s) read, ${c.headers_scrubbed} scrubbed${notRead.length > 0 ? ` (${notRead.join(", ")})` : ""}; ${c.json_values_blanked} JSON value(s) blanked in ${c.json_files_blanked} file(s), ${c.json_files_unread + c.json_files_annexed} JSON file(s) not read; ${c.images_or_documents_held} image or document path(s) left for review`,
+        `  Identifier scrub: ${c.recordings} EDF, BDF or FIF recording(s) (${c.fif_recordings} FIF), ${c.headers_read} header(s) read, ${c.headers_scrubbed} scrubbed${notRead.length > 0 ? ` (${notRead.join(", ")})` : ""}; ${c.json_values_blanked} JSON value(s) blanked in ${c.json_files_blanked} file(s), ${c.json_files_unread + c.json_files_annexed} JSON file(s) not read; ${c.images_or_documents_held} image or document path(s) left for review`,
       ),
     );
     // ADR 0091: counts only, as above.

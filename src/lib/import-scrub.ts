@@ -20,10 +20,14 @@
  *   finer than the year), replaced in place, size for size, by ADR 0159's rule
  *   (`shared/scrub/fif-patch.ts`, the rule ADR 0085's plan uses for FIF), proven by
  *   `proveFifPatch`, and through the same key replacement; the FIF reader reads upstream by ranged
- *   reads, as far as the screen does. A FIF file holding identifiers that cannot be replaced in
- *   place (a `.fif.gz`), or whose read stopped short, refuses (`scrub-unverified`); a FIF read that
- *   stops short with nothing found is counted (`fif_headers_partial`) and left for the screen, which
- *   reads it the same way. FIF measurement dates are not changed (ADR 0091 covers EDF and BDF);
+ *   reads, as far as the screen does. A FIF file that cannot be read to the end of its measurement
+ *   info refuses, whatever was found in it, because nothing unscrubbed is copied (ADR 0089): a
+ *   structural bound or a damaged file (`fif-limit`, `fif-corrupt`, `fif-unsupported-datatype`)
+ *   and identifiers that cannot be replaced in place (`fif-gzip`, `fif-birthday-not-julian`,
+ *   `fif-tag-overlap`, `fif-range-covers-tag-header`), a reader fault (`fif-read-failed`), and one
+ *   key whose paths give different patches (`fif-labels-disagree`) are `scrub-unverified`, which a
+ *   retry cannot clear; the reader's time bound (`fif-time`) is `header-unreadable`, which it can.
+ *   FIF measurement dates are not changed (ADR 0091 covers EDF and BDF);
  * - on a first import, the acquisition dates of an EDF or BDF header, set to 1 January of their
  *   year by `normalizeEdfDates` (ADR 0091) and proven by `verifyDateNormalization`, in the same patch
  *   as the scrub and through the same key replacement; a recording whose only change is its date is
@@ -444,8 +448,13 @@ export function httpUpstreamReader(
               total === null ? length : Math.max(0, Math.min(length, total - offset));
             if (bytes.length === expected) return { ok: true, bytes, total };
             failure = "short-read";
+          } else if (res.status === 200 && offset > 0) {
+            // The server ignored the range: what it sends starts at byte 0, not at `offset`, and
+            // reading the object from its start to reach a range is never what was asked.
+            await res.body?.cancel().catch(() => undefined);
+            failure = "range-ignored";
           } else if (res.status === 200) {
-            // The server sent the whole object: keep the part asked for.
+            // The server sent the whole object for a read from byte 0: keep the part asked for.
             const total = totalOf(res);
             const whole = await readAtMost(res, offset + length);
             const bytes = whole.subarray(Math.min(offset, whole.length));
@@ -513,8 +522,6 @@ export interface ImportScrubCounts {
   recordings: number;
   /** Of those, FIF files (`.fif`, `.fif.gz`; ADR 0159). */
   fif_recordings: number;
-  /** FIF files read only in part (past the reader's bounds, or damaged) with nothing found: left for the screen. */
-  fif_headers_partial: number;
   /** Headers read and judged, from the clone or from upstream. */
   headers_read: number;
   /** Annexed headers not read because `--skip-data` copies no data. */
@@ -581,7 +588,6 @@ function zeroCounts(): ImportScrubCounts {
   return {
     recordings: 0,
     fif_recordings: 0,
-    fif_headers_partial: 0,
     headers_read: 0,
     headers_not_read_skip_data: 0,
     headers_not_read_no_source: 0,
@@ -876,19 +882,41 @@ function upstreamFifSource(
   };
 }
 
-/** What reading one FIF file decided. */
+/**
+ * What reading one FIF file decided: clean, a patch, or a refusal with its fixed word. A refusal is
+ * `retryable` only for the reader's time bound; every other word repeats on a retry.
+ */
 type FifJudgment =
   | { kind: "clean" }
-  | { kind: "partial" }
-  | { kind: "unpatchable" }
+  | { kind: "refused"; word: string; retryable: boolean }
   | { kind: "patch"; ranges: PatchRange[] };
 
+/**
+ * A read that stopped short refuses whatever it found (ADR 0089: nothing unscrubbed is copied, and
+ * a file the reader did not finish is one nobody can vouch for), as an unreadable EDF header does;
+ * so do identifiers that cannot be replaced in place.
+ */
 function judgeFif(plan: FifPatchPlan): FifJudgment {
-  if (plan.tags.length === 0) return { kind: plan.incomplete ? "partial" : "clean" };
-  // Identifiers found in a file the reader did not finish, or that cannot be patched in place: the
-  // patch could not be proven whole, so the import refuses rather than copy them.
-  if (plan.incomplete || plan.refused) return { kind: "unpatchable" };
+  if (plan.incomplete) {
+    return {
+      kind: "refused",
+      word: `fif-${plan.incomplete}`,
+      retryable: plan.incomplete === "time",
+    };
+  }
+  if (plan.tags.length === 0) return { kind: "clean" };
+  if (plan.refused) return { kind: "refused", word: plan.refused, retryable: false };
   return { kind: "patch", ranges: plan.ranges };
+}
+
+/** A reader fault that is not a failed read of upstream: a defect, which a retry repeats. */
+const FIF_READ_FAILED: FifJudgment = { kind: "refused", word: "fif-read-failed", retryable: false };
+
+/** The same judgment: two paths of one key must give one patch, or one key would get two new keys. */
+function sameJudgment(a: FifJudgment, b: FifJudgment): boolean {
+  if (a.kind === "patch" && b.kind === "patch") return sameRanges(a.ranges, b.ranges);
+  if (a.kind === "refused" && b.kind === "refused") return a.word === b.word;
+  return a.kind === b.kind;
 }
 
 /**
@@ -941,18 +969,20 @@ async function patchFifInPlace(abs: string, path: string, planned: readonly Patc
   }
 }
 
-/** Read a FIF file on disk and judge it; null when it cannot be opened or read. */
+/** Read a FIF file on disk and judge it; null when it cannot be opened. */
 async function judgeLocalFif(abs: string, path: string): Promise<FifJudgment | null> {
   let fd: number;
+  let size: number;
   try {
     fd = openSync(abs, "r");
+    size = lstatSync(abs).size;
   } catch {
     return null;
   }
   try {
-    return judgeFif(await planFifPatch(fdSource(fd, lstatSync(abs).size), path));
+    return judgeFif(await planFifPatch(fdSource(fd, size), path));
   } catch {
-    return null;
+    return FIF_READ_FAILED;
   } finally {
     closeSync(fd);
   }
@@ -1215,8 +1245,11 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   }
 
   const flaggedGitHeld: Array<{ path: string; change: HeaderChange; fif?: PatchRange[] }> = [];
-  // FIF files holding identifiers that cannot be replaced in place: refused below.
-  let fifUnpatchable = 0;
+  // FIF files that cannot be scrubbed, by fixed word: refused below, with retryable ones first.
+  const fifRefused: string[] = [];
+  const fifRetryable: string[] = [];
+  const fifRefusal = (j: Extract<FifJudgment, { kind: "refused" }>) =>
+    (j.retryable ? fifRetryable : fifRefused).push(j.word);
   for (const path of gitHeld) {
     if (isFifPath(path)) {
       const judged = await judgeLocalFif(join(datasetPath, path), path);
@@ -1225,8 +1258,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
         continue;
       }
       counts.headers_read++;
-      if (judged.kind === "partial") counts.fif_headers_partial++;
-      else if (judged.kind === "unpatchable") fifUnpatchable++;
+      if (judged.kind === "refused") fifRefusal(judged);
       else if (judged.kind === "patch") {
         flaggedGitHeld.push({ path, change: FIF_CHANGE, fif: judged.ranges });
       }
@@ -1302,10 +1334,14 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     try {
       return { ok: true as const, judged: judgeFif(await planFifPatch(src, u.path)) };
     } catch (err) {
-      const failure = err instanceof FifUpstreamFailure ? err.failure : "fif-read-failed";
-      return { ok: false as const, failure };
+      if (err instanceof FifUpstreamFailure) return { ok: false as const, failure: err.failure };
+      return { ok: true as const, judged: FIF_READ_FAILED };
     }
   });
+  // One key at several paths is one object with one new key: every path must give the same patch
+  // (the subject label is in the patch, so two subjects' paths of one file may not).
+  const judgedByKey = new Map<string, FifJudgment>();
+  const disagreeing = new Set<string>();
   fifReads.forEach((read, i) => {
     const u = fifUpstream[i] as (typeof upstream)[number];
     if (!read.ok) {
@@ -1316,13 +1352,18 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     counts.headers_read++;
     headerReadKeys.add(u.key);
     const { judged } = read;
-    if (judged.kind === "partial") counts.fif_headers_partial++;
-    else if (judged.kind === "unpatchable") fifUnpatchable++;
+    const earlier = judgedByKey.get(u.key);
+    if (earlier === undefined) judgedByKey.set(u.key, judged);
+    else if (!sameJudgment(earlier, judged)) disagreeing.add(u.key);
+    if (judged.kind === "refused") fifRefusal(judged);
     else if (judged.kind === "patch") {
       const size = annexKeyDeclaredSize(u.key) ?? 0;
       flaggedUpstream.push({ ...u, size, change: FIF_CHANGE, fif: judged.ranges });
     }
   });
+  for (const _key of disagreeing) fifRefused.push("fif-labels-disagree");
+  // The reader's time bound can clear on a retry: it refuses with the read failures.
+  failures.push(...fifRetryable);
 
   // 2. Refuse what cannot be done safely, before a byte moves.
   if (failures.length > 0) {
@@ -1339,10 +1380,10 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
       `${sizeMismatches.length} upstream object(s) are not the size their annex key declares`,
     );
   }
-  if (fifUnpatchable > 0) {
+  if (fifRefused.length > 0) {
     throw new ImportScrubRefused(
       "scrub-unverified",
-      `${fifUnpatchable} FIF recording(s) hold identifiers that cannot be replaced in place (a .fif.gz, a birthday that is no Julian day, or a read that stopped short)`,
+      `${fifRefused.length} FIF recording(s) cannot be scrubbed in place or read to the end of their measurement info: ${countWords(fifRefused)}`,
     );
   }
   // What the identifier scrub must do refuses when it cannot be done; what only the date rule would

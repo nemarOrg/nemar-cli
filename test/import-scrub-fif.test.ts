@@ -28,6 +28,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { isDeterministicScrubRefusal } from "../backend/src/services/import-failure-cause";
 import { isDead, locationLogs } from "../scripts/scrub/git/git-lib";
 import { readLedger } from "../scripts/scrub/ledger";
 import { bufferSource } from "../shared/identifier-readers";
@@ -74,6 +75,8 @@ const text = (s: string) => new TextEncoder().encode(s);
 // ---------------------------------------------------------------------------------------
 
 const served = new Map<string, Uint8Array>();
+/** Paths whose ranged reads the server answers with the whole object (200), as some hosts do. */
+const ignoresRange = new Set<string>();
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl: string;
 
@@ -84,6 +87,7 @@ beforeAll(() => {
       const path = decodeURIComponent(new URL(req.url).pathname.slice(1));
       const bytes = served.get(path);
       if (!bytes) return new Response("NoSuchKey", { status: 404 });
+      if (ignoresRange.has(path)) return new Response(bytes, { status: 200 });
       const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.get("range") ?? "");
       if (m) {
         const start = Number(m[1]);
@@ -104,6 +108,7 @@ afterAll(() => server.stop(true));
 const scratch: string[] = [];
 afterEach(() => {
   served.clear();
+  ignoresRange.clear();
   while (scratch.length > 0) {
     const dir = scratch.pop();
     if (!dir || !existsSync(dir)) continue;
@@ -258,7 +263,6 @@ describe("a first import of FIF recordings with identifiers", () => {
       headers_scrubbed: 2,
       git_held_recordings_scrubbed: 1,
       upstream_keys_replaced: 1,
-      fif_headers_partial: 0,
       headers_dates_normalized: 0,
     });
 
@@ -327,10 +331,131 @@ describe("a first import of FIF recordings with identifiers", () => {
     }
     expect(err).toBeInstanceOf(ImportScrubRefused);
     expect((err as ImportScrubRefused).code).toBe("scrub-unverified");
-    expect((err as Error).message).toContain("cannot be replaced in place");
+    expect((err as Error).message).toContain("fif-gzip x1");
     for (const secret of SECRETS) expect((err as Error).message).not.toContain(secret);
     // Nothing was uploaded and nothing was committed.
     expect(readdirSync(store).filter((n) => !n.startsWith("."))).toEqual([]);
     expect(existsSync(join(clone, ".nemar/corrections.jsonl"))).toBe(false);
+  }, 120_000);
+});
+
+// ---------------------------------------------------------------------------------------
+// Every FIF refusal of the import, on built files
+// ---------------------------------------------------------------------------------------
+
+const int32 = (...values: number[]) => {
+  const out = Buffer.alloc(4 * values.length);
+  values.forEach((v, i) => out.writeInt32BE(v, 4 * i));
+  return out;
+};
+const tagOf = (kind: number, type: number, data: Uint8Array, next = 0) =>
+  new Uint8Array(Buffer.concat([int32(kind, type, data.length, next), data]));
+const join2 = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+const blk = (kind: number, b: number) => tagOf(kind, 3, new Uint8Array(int32(b)));
+/**
+ * A FIF file over upstream's 2 kB annex bar (a 3,000-byte tag after the file id, which the walk
+ * skips by its size), with `inner` inside the measurement, measurement info and subject blocks;
+ * `close` false leaves the subject block open, a file cut short.
+ */
+function builtFif(inner: Uint8Array[], close = true): Uint8Array {
+  return join2(
+    tagOf(100, 31, new Uint8Array(int32(1, 0, 0, 0, 0))),
+    tagOf(999, 0, new Uint8Array(3000)),
+    blk(104, 100),
+    blk(104, 101),
+    blk(104, 106),
+    ...inner,
+    ...(close ? [blk(105, 106), blk(105, 101), blk(105, 100)] : []),
+  );
+}
+const latin = (t: string) => new Uint8Array(Buffer.from(t, "latin1"));
+const DESCRIPTION = {
+  path: "dataset_description.json",
+  bytes: text('{"Name": "fif", "BIDSVersion": "1.9.0"}\n'),
+};
+
+/** Import `files` and return the refusal, which must have moved nothing. */
+async function refusal(
+  files: Array<{ path: string; bytes: Uint8Array }>,
+  rangeIgnored: string[] = [],
+): Promise<ImportScrubRefused> {
+  const upstream = await buildUpstream([DESCRIPTION, ...files]);
+  for (const p of rangeIgnored) ignoresRange.add(`${BUCKET_PATH}/${p}`);
+  const { clone, store } = await cloneForImport(upstream);
+  let err: unknown;
+  try {
+    await prepare(clone);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(ImportScrubRefused);
+  for (const secret of SECRETS) expect((err as Error).message).not.toContain(secret);
+  expect(readdirSync(store).filter((n) => !n.startsWith("."))).toEqual([]);
+  expect(existsSync(join(clone, ".nemar/corrections.jsonl"))).toBe(false);
+  return err as ImportScrubRefused;
+}
+
+describe("the import refuses every FIF it cannot scrub, and says why", () => {
+  test("a read that stops short refuses, with or without a name found, and parks", async () => {
+    const name = tagOf(403, 10, latin("Marlow"));
+    const err = await refusal([
+      { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: builtFif([name], false) },
+      { path: "sub-02/meg/sub-02_task-a_meg.fif", bytes: builtFif([], false) },
+    ]);
+    expect(err.code).toBe("scrub-unverified");
+    expect(err.message).toContain("2 FIF recording(s)");
+    expect(err.message).toContain("fif-corrupt x2");
+    // A retry repeats it: the import parks rather than re-dispatching.
+    expect(isDeterministicScrubRefusal(err.message)).toBe(true);
+  }, 120_000);
+
+  test("a structural bound (20,001 tags before the measurement info closes) refuses and parks", async () => {
+    const many = Array.from({ length: 20_001 }, () => tagOf(998, 3, new Uint8Array(0)));
+    const err = await refusal([
+      { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: builtFif(many) },
+    ]);
+    expect(err.code).toBe("scrub-unverified");
+    expect(err.message).toContain("fif-limit x1");
+    expect(isDeterministicScrubRefusal(err.message)).toBe(true);
+  }, 120_000);
+
+  test("a birthday that is no Julian day refuses, by its word", async () => {
+    const err = await refusal([
+      {
+        path: "sub-01/meg/sub-01_task-a_meg.fif",
+        bytes: builtFif([tagOf(404, 4, new Uint8Array(int32(2446961)))]),
+      },
+    ]);
+    expect(err.code).toBe("scrub-unverified");
+    expect(err.message).toContain("fif-birthday-not-julian x1");
+  }, 120_000);
+
+  test("one FIF content at two subjects' paths would get two new keys: refused", async () => {
+    const split = load("sub-A0523_task-edited_split-01_meg.fif");
+    const err = await refusal([
+      { path: "sub-A0523/meg/sub-A0523_task-x_meg.fif", bytes: split },
+      { path: "sub-B07/meg/sub-B07_task-x_meg.fif", bytes: split },
+    ]);
+    expect(err.code).toBe("scrub-unverified");
+    expect(err.message).toContain("fif-labels-disagree x1");
+  }, 120_000);
+
+  test("a host that answers a ranged read past byte 0 with the whole object is a failed read, not a re-download", async () => {
+    const path = "sub-A0523/meg/sub-A0523_task-x_meg.fif";
+    // A measurement info after 70 kB of skipped data: the reader's second read starts past byte 0.
+    const bytes = join2(
+      tagOf(100, 31, new Uint8Array(int32(1, 0, 0, 0, 0))),
+      tagOf(999, 0, new Uint8Array(70_000)),
+      blk(104, 100),
+      blk(104, 101),
+      blk(104, 106),
+      tagOf(403, 10, latin("Marlow")),
+      blk(105, 106),
+      blk(105, 101),
+      blk(105, 100),
+    );
+    const err = await refusal([{ path, bytes }], [path]);
+    expect(err.code).toBe("header-unreadable");
+    expect(err.message).toContain("range-ignored x1");
   }, 120_000);
 });
