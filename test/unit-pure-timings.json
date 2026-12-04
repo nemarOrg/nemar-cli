@@ -108,6 +108,7 @@
     "backend/test/compute-derivatives.test.ts": 20000,
     "backend/test/compute-end-callers.test.ts": 18572,
     "backend/test/compute-fixture-eligibility.test.ts": 676,
+    "backend/test/compute-floor-memory.test.ts": 18,
     "backend/test/compute-full-path.test.ts": 918,
     "backend/test/compute-hold-reaper.test.ts": 6610,
     "backend/test/compute-job-callbacks.test.ts": 2602,
