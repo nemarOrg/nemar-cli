@@ -205,3 +205,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:43-08:00 | Verified B7 thread 01a241ef-5218-7031-87cb-8c6b04c7356d from its own rollout: Sol medium in the named worktree. |
 | 2026-12-04T08:45-08:00 | Observed Claude B6 round 1 on #2856 at 07cd2844. Prepared both scoped fixes and the PR body note for a single dispatch after B7 frees the slot. |
 | 2026-12-04T08:53-08:00 | Observed B7 #2857 at 298f2b5c and the rendered fixture output. Targeted route/weekly gates verified. Manager ran ci-tier-routing and reproduced the missing admin-heartbeats timing row (216 pass, 1 fail). Holding review for the authorized append-only repair after B6 r1 fixes. |
+| 2026-12-04T08:55-08:00 | Verified B6 review-fix thread in its rollout as Sol xhigh in the existing B6 worktree. Tests had passed at first reviewed head before the fixes; will require final-head Tests. |
