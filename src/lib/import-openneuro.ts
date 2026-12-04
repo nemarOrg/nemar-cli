@@ -2478,8 +2478,41 @@ export async function finalizeImport(
     console.error(chalk.red(decision.abortReason));
     process.exit(1);
   }
+  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
+  // for the freshly imported dataset. Without this, on* datasets stay with
+  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
+  // post-version-DOI sync skips on* because it can't push to nemar.org).
+  //
+  // It runs BEFORE the publication request (ADR 0156): enrichment commits
+  // `.nemar/metadata.json`, and the request starts the identifier screen on
+  // `main`'s head. Run after it, the commit would move the head past the screened
+  // commit and the release would spend the request's one re-screen on a `stale`
+  // verdict. Failure here is logged but non-fatal: the request still goes out.
+  // Operators can re-run with `nemar admin dataset reindex <id>` afterward.
+  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
+  try {
+    const result = await reindexDataset(nemarId);
+    const enrichmentOk = result.enrichment?.status === "ok";
+    const colsOk = result.sync?.metadata_columns_written === true;
+    if (enrichmentOk && colsOk) {
+      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
+    } else {
+      const parts: string[] = [];
+      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
+      if (!colsOk) parts.push("metadata columns not written");
+      reindexSpinner.warn(
+        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    reindexSpinner.warn(
+      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
+    );
+  }
+
   // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
-  // publishes it when its data is verified (reported above), BIDS validation is green and the
+  // publishes it when its data is verified (reported below), BIDS validation is green and the
   // identifier screen is clear or acknowledged.
   //
   // Idempotency (#985, epic #967 recover): finalize also runs as the last
@@ -2541,36 +2574,6 @@ export async function finalizeImport(
   const outcomeLine = describePublicationDecision(nemarId, publication);
   if (publication.outcome === "review") pubSpinner.warn(outcomeLine);
   else pubSpinner.succeed(outcomeLine);
-
-  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
-  // for the freshly imported dataset. Without this, on* datasets stay with
-  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
-  // post-version-DOI sync skips on* because it can't push to nemar.org).
-  //
-  // Failure here is logged but non-fatal: the import itself is complete (and the
-  // dataset published, when the screen was clear). Operators can re-run with
-  // `nemar admin dataset reindex <id>` afterward.
-  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
-  try {
-    const result = await reindexDataset(nemarId);
-    const enrichmentOk = result.enrichment?.status === "ok";
-    const colsOk = result.sync?.metadata_columns_written === true;
-    if (enrichmentOk && colsOk) {
-      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
-    } else {
-      const parts: string[] = [];
-      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
-      if (!colsOk) parts.push("metadata columns not written");
-      reindexSpinner.warn(
-        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
-      );
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    reindexSpinner.warn(
-      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
-    );
-  }
 
   if (options.persistStaging) {
     await cleanupStaging(nemarId, S3_BUCKET, S3_REGION);

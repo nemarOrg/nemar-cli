@@ -21,7 +21,8 @@ What proved the data was finalize's size-checked tree check, which no record kep
 ## Decision
 
 **Finalize never approves a mirror.**
-It runs its tree check, requests publication, writes the importer's own holds (ADR 0089), and only then reports the tree check, so a run that dies before its hold leaves nothing the server could release; a held import reports it too, so a person can approve it by hand, and the server never releases one whose request in this attempt the importer denied with a hold reason (`IMPORTER_HOLD_PREFIX`); it exits 0 with "Publication requested; the server publishes it when every gate clears."
+It runs its tree check, runs the enrichment that commits `.nemar/metadata.json` (the reindex), requests publication, writes the importer's own holds (ADR 0089), and only then reports the tree check, so a run that dies before its hold leaves nothing the server could release; a held import reports it too, so a person can approve it by hand, and the server never releases one whose request in this attempt the importer denied with a hold reason (`IMPORTER_HOLD_PREFIX`); it exits 0 with "Publication requested; the server publishes it when every gate clears."
+The enrichment comes before the request so the identifier screen, which the request starts, reads the final head; after it, the commit moved `main` past the screened commit and the release spent the request's one re-screen on a `stale` verdict (seam review, lead ruling of 2026-12-04). An enrichment failure is not fatal: the request goes out all the same.
 A check that cannot be recorded (three attempts with a doubling pause, each failure logged with its cause) fails the run with a line that says to run finalize again.
 A request in force is success: a fresh one, an open one an earlier run left, one held while BIDS validation runs, and one the server recorded behind a 5xx.
 A 5xx is logged with its status, body and `cf-ray` and followed by a status read; a request in force there is success, and the request is otherwise tried again, three times in all.
@@ -78,7 +79,7 @@ A failure in prepare or copy, a specific error, or an open request older than th
 - **Raise finalize's wait past the watchdog.** Every run would hold a runner for the screen's worst case, and a verdict later than that would still be approved by nobody.
 - **Approve in the Worker.** Object Lock's pages after the DOI publish need a caller that loops; a Worker that stops half way leaves a published DOI over unlocked data (ADR 0080).
 - **A new claim column for the release.** A second claim beside the lease would let a release and a web click both believe they own a request; the lease already says who does.
-- **Require the verified commit to equal the screened commit exactly.** Enrichment commits `.nemar/metadata.json` after validation, so nearly every release would wait for a person; the comparison accepts only paths that hold no annexed data.
+- **Require the verified commit to equal the screened commit exactly.** Enrichment commits `.nemar/metadata.json` after the tree check (before the request, so the screen reads it), so the checked commit is nearly always an ancestor of the screened one and nearly every release would wait for a person; the comparison accepts only paths that hold no annexed data.
 
 ## Receipts
 

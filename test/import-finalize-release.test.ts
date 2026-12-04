@@ -47,6 +47,7 @@ describe("finalize reports its data check last", () => {
   const calls: Call[] = [];
   let denyStatus = 200;
   let importStateStatus = 200;
+  let reindexStatus = 200;
   let childEnv: Record<string, string>;
   let head: string;
 
@@ -78,6 +79,9 @@ describe("finalize reports its data check last", () => {
           case `POST /admin/publish/${ID}/deny`:
             return Response.json({ ok: denyStatus === 200 }, { status: denyStatus });
           case `POST /admin/datasets/${ID}/reindex`:
+            if (reindexStatus !== 200) {
+              return Response.json({ error: "enrichment failed" }, { status: reindexStatus });
+            }
             return Response.json({
               enrichment: { status: "ok" },
               sync: { metadata_columns_written: true },
@@ -144,6 +148,7 @@ describe("finalize reports its data check last", () => {
     calls.length = 0;
     denyStatus = 200;
     importStateStatus = 200;
+    reindexStatus = 200;
   });
 
   async function finalize(privacy: ImportManifest["privacy"] | undefined) {
@@ -204,6 +209,26 @@ describe("finalize reports its data check last", () => {
       routes().indexOf("POST /webhooks/import-state"),
     );
     expect(routes().filter((r) => r.includes("/approve"))).toEqual([]);
+  }, 180_000);
+
+  test("enrichment commits before the request, so the screen starts on the final head", async () => {
+    const { code, all } = await finalize({ version: 1, historyHoldsOriginals: false });
+    expect(code, all).toBe(0);
+    const reindex = routes().indexOf(`POST /admin/datasets/${ID}/reindex`);
+    expect(reindex).toBeGreaterThanOrEqual(0);
+    expect(reindex).toBeLessThan(routes().indexOf(`POST /datasets/${ID}/publish/request`));
+  }, 180_000);
+
+  test("a failed enrichment is not fatal: the request still goes out", async () => {
+    reindexStatus = 500;
+    const { code, all } = await finalize({ version: 1, historyHoldsOriginals: false });
+    expect(code, all).toBe(0);
+    expect(all).toContain("Reindex failed (non-fatal)");
+    expect(all).toContain('FINALIZE-RETURNED {"outcome":"requested","requestStatus":"requested"}');
+    expect(routes().indexOf(`POST /admin/datasets/${ID}/reindex`)).toBeLessThan(
+      routes().indexOf(`POST /datasets/${ID}/publish/request`),
+    );
+    expect(reports()).toHaveLength(1);
   }, 180_000);
 
   test("a held import reports its check after the hold, so a person can approve it", async () => {
