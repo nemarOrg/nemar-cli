@@ -260,6 +260,35 @@ describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
 });
 
 describe("promote", () => {
+  test("a partial derivative is refused over a whole catalog one, and --allow-partial raises it", async () => {
+    const WHOLE = "c4".repeat(32);
+    await seedStored();
+    const db = fx.env().DB;
+    // A second derivative of the same dataset, recipe and input, made by another run.
+    await db
+      .prepare(
+        `INSERT INTO compute_derivatives
+           (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
+            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+         SELECT ?1, dataset_id, version, recipe, recipe_version, engine, input, profile, ?2, image_digest,
+                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at
+           FROM compute_derivatives WHERE key = ?4`,
+      )
+      .bind(WHOLE, `sha256:${"d5".repeat(32)}`, `job_${WHOLE.slice(0, 24)}`, KEY)
+      .run();
+    await db
+      .prepare("UPDATE compute_derivatives SET unread_stores = 1 WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    expect((await runCli("admin", ["promote", WHOLE])).exitCode).toBe(0);
+    const refused = await runCli("admin", ["promote", KEY]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout + refused.stderr).toContain("partial_supersedes_whole");
+    const allowed = await runCli("admin", ["promote", KEY, "--allow-partial"]);
+    expect(allowed.exitCode).toBe(0);
+    expect(allowed.stdout).toContain("raised to catalog");
+  });
+
   test("an administrator raises to catalog, is refused published, and the owner is not", async () => {
     await seedStored();
     const catalog = await runCli("admin", ["promote", KEY]);

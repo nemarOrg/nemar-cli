@@ -171,7 +171,11 @@ Raises a derivative's retention class one step, and never lowers one:
 
 A derivative made from another (an ICA derivative from its floor) is raised WITH its parents: every
 ancestor it names is raised to at least the same class, so publishing a child publishes its parents too,
-which cannot be undone either. The raised parents are printed. A parent that cannot be raised (missing,
+which cannot be undone either. The raised parents are printed.
+
+A partial derivative (made by a run that could not read some of the dataset's stores) is not raised to
+catalog over a catalog derivative of the same dataset, recipe and input that read every store, because that
+one would be superseded (partial_supersedes_whole). --allow-partial raises it anyway. A parent that cannot be raised (missing,
 expired, failed or no longer eligible) refuses the whole promotion with parent_not_promotable, its reason
 and the parent's key, and nothing is changed.
 
@@ -273,62 +277,74 @@ derivativesCommand
   .command("promote <key>")
   .description("Raise a derivative's retention class one step (published is the owner's)")
   .option("--to <class>", "catalog (the default) or published")
+  .option(
+    "--allow-partial",
+    "Raise a partial derivative even when it supersedes a catalog one that read every store",
+  )
   .option(YES_OPTION, YES_DESCRIPTION)
   .option("--json", "Print the Worker's answer as JSON")
   .addHelpText("after", PROMOTE_HELP)
-  .action(async (key: string, o: { to?: string; yes?: boolean; json?: boolean }) => {
-    const json = o.json === true;
-    if (!requireSignedIn(json)) return;
-    const klass = o.to ?? "catalog";
-    if (klass !== "catalog" && klass !== "published") {
-      failMessage("--to is catalog or published.", { json, answered: true });
-      return;
-    }
-    if (!KEY_RE.test(key)) {
-      failMessage("A derivative key is 64 lowercase hexadecimal digits.", { json, answered: true });
-      return;
-    }
-    // Nothing can lower a published derivative, and no code ever deletes it: ask before raising to it.
-    if (klass === "published") {
-      const answer = await confirm(
-        `Raise ${key} to published? It will never expire, and nothing can lower it or delete it. Every parent derivative it was made from is published with it, which cannot be undone either.`,
-        { yes: o.yes },
-      );
-      if (answer !== "confirmed") {
-        failMessage("Nothing was changed: the question was not answered yes (use --yes).", {
+  .action(
+    async (
+      key: string,
+      o: { to?: string; yes?: boolean; json?: boolean; allowPartial?: boolean },
+    ) => {
+      const json = o.json === true;
+      if (!requireSignedIn(json)) return;
+      const klass = o.to ?? "catalog";
+      if (klass !== "catalog" && klass !== "published") {
+        failMessage("--to is catalog or published.", { json, answered: true });
+        return;
+      }
+      if (!KEY_RE.test(key)) {
+        failMessage("A derivative key is 64 lowercase hexadecimal digits.", {
           json,
           answered: true,
         });
         return;
       }
-    }
-    try {
-      const res = await post(
-        `/admin/compute/derivatives/${key}/retention`,
-        { class: klass },
-        PromoteSchema,
-      );
-      if (json) console.log(JSON.stringify(res, null, 2));
-      else {
-        say(`raised to ${word(res.derivative.retention)}: ${rowLine(res.derivative)}`);
-        for (const parent of res.parents ?? []) {
-          say(`  parent raised with it: ${word(parent)}`);
+      // Nothing can lower a published derivative, and no code ever deletes it: ask before raising to it.
+      if (klass === "published") {
+        const answer = await confirm(
+          `Raise ${key} to published? It will never expire, and nothing can lower it or delete it. Every parent derivative it was made from is published with it, which cannot be undone either.`,
+          { yes: o.yes },
+        );
+        if (answer !== "confirmed") {
+          failMessage("Nothing was changed: the question was not answered yes (use --yes).", {
+            json,
+            answered: true,
+          });
+          return;
         }
       }
-    } catch (err) {
-      const refusal = computeRefusalCode(err);
-      if (refusal?.code === "parent_not_promotable" && err instanceof ApiError) {
-        const body = err.rawBody as Record<string, unknown>;
-        const parent = typeof body.parent_key === "string" ? body.parent_key : "unknown";
-        failMessage(
-          `${err.message} (parent_not_promotable: ${word(refusal.reason ?? "unknown")}, parent ${word(parent)})`,
-          { json, answered: true },
+      try {
+        const res = await post(
+          `/admin/compute/derivatives/${key}/retention`,
+          o.allowPartial === true ? { class: klass, allow_partial: true } : { class: klass },
+          PromoteSchema,
         );
-        return;
+        if (json) console.log(JSON.stringify(res, null, 2));
+        else {
+          say(`raised to ${word(res.derivative.retention)}: ${rowLine(res.derivative)}`);
+          for (const parent of res.parents ?? []) {
+            say(`  parent raised with it: ${word(parent)}`);
+          }
+        }
+      } catch (err) {
+        const refusal = computeRefusalCode(err);
+        if (refusal?.code === "parent_not_promotable" && err instanceof ApiError) {
+          const body = err.rawBody as Record<string, unknown>;
+          const parent = typeof body.parent_key === "string" ? body.parent_key : "unknown";
+          failMessage(
+            `${err.message} (parent_not_promotable: ${word(refusal.reason ?? "unknown")}, parent ${word(parent)})`,
+            { json, answered: true },
+          );
+          return;
+        }
+        failRequest(err, json, "Could not raise the derivative.");
       }
-      failRequest(err, json, "Could not raise the derivative.");
-    }
-  });
+    },
+  );
 
 derivativesCommand
   .command("sync")
