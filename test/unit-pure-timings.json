@@ -260,6 +260,7 @@
     "backend/test/facets-vocabulary-route.test.ts": 287,
     "backend/test/filter-count-matches-clauses.unit.test.ts": 240,
     "backend/test/finalize-public-guard.test.ts": 264,
+    "backend/test/fixture-ids.test.ts": 300,
     "backend/test/fleet-drift.test.ts": 4,
     "backend/test/fleet-visibility-route.test.ts": 263,
     "backend/test/git-file-broker.test.ts": 1442,
