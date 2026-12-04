@@ -382,7 +382,8 @@ describe.skipIf(bashMajor < 4)(
       ],
     ];
     for (const [who, line, host] of attempts) {
-      test(`${who}: the half fails, naming ${host}`, () => {
+      // The title names the client only: bun prints passing titles into the log the step reads.
+      test(`${who}: the half fails, naming the host`, () => {
         const r = check(line);
         expect(r.code, r.err).toBe(0);
         expect(r.hosts).toEqual([host]);
@@ -395,6 +396,10 @@ describe.skipIf(bashMajor < 4)(
       ["a refused connection to ::1", "Error: connect ECONNREFUSED ::1:9"],
       ["a reserved .invalid name", "getaddrinfo ENOTFOUND nope.invalid"],
       ["a clean log", "every request went to the stand-in"],
+      [
+        "a passing test's title that holds the words",
+        "(pass) the classifier > getaddrinfo EAI_AGAIN api.example.org is retryable [3.10ms]",
+      ],
     ];
     for (const [what, line] of notAttempts) {
       test(`${what}: the half passes`, () => {

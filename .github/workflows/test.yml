@@ -1255,10 +1255,11 @@ jobs:
             # each host it names, less the reserved names that can never resolve (RFC 2606, RFC
             # 6761). A refused connection counts only when it was not to loopback, where tests
             # refuse connections on purpose. An error's `code: "ENOTFOUND"` field repeats the line
-            # that names its host, so it is skipped. test/ci-loopback-only.unit.test.ts runs this
+            # that names its host, and bun's `(pass) <title>` result lines are test names, not
+            # errors, so both are skipped. test/ci-loopback-only.unit.test.ts runs this
             # block, from the begin marker to the end marker, against sample lines.
             # egress-check:begin
-            egress=$(grep -E 'EAI_AGAIN|ENOTFOUND|ENETUNREACH|EADDRNOTAVAIL|connect ECONNREFUSED|Network is unreachable|Temporary failure in name resolution|Name or service not known|Could not resolve host|Could not connect to the endpoint URL' <<<"$plain" | grep -vE '^[[:space:]]*code: "' || true)
+            egress=$(grep -E 'EAI_AGAIN|ENOTFOUND|ENETUNREACH|EADDRNOTAVAIL|connect ECONNREFUSED|Network is unreachable|Temporary failure in name resolution|Name or service not known|Could not resolve host|Could not connect to the endpoint URL' <<<"$plain" | grep -vE '^[[:space:]]*code: "|^\((pass|fail|skip|todo)\) ' || true)
             if [ -n "$egress" ]; then
               while IFS= read -r host; do
                 case "${host,,}" in
