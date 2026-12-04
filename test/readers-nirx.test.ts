@@ -262,11 +262,12 @@ describe("FileName, companions and coverage", () => {
     expect(kinds(r)).toEqual(["nirx-freetext"]);
   });
 
-  test("past 1 MiB the read is partial (limit) and keeps what it found", async () => {
+  test("past 1 MiB the read is partial (person-field-unread) and keeps what it found", async () => {
     const big = `${text(HDR)}\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
     const r = await scan(encode(big), `sourcedata/sub-01/${HDR}`);
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("limit");
+    // The unread rest can hold a subject block (ADR 0153): never `limit`, never credited.
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["nirx-header-date"]);
   });
 
@@ -401,7 +402,7 @@ describe("review round 1: no not-applicable evasion, encodings, bounds", () => {
     }
   });
 
-  test("a 1 MiB single-word contact value finishes within 1 s, partial (limit)", async () => {
+  test("a 1 MiB single-word contact value finishes within 1 s, partial (person-field-unread)", async () => {
     for (const word of ["a", "x@", "+1 ", "tel 1 ", "C:\\Users\\"]) {
       const value = word.repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / word.length));
       const bytes = encode(
@@ -411,18 +412,19 @@ describe("review round 1: no not-applicable evasion, encodings, bounds", () => {
       const r = await scan(bytes, "x.inf");
       expect(performance.now() - started).toBeLessThan(1000);
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("limit");
+      expect(r.incomplete).toBe("person-field-unread");
     }
   });
 
-  test("a value past 4 KiB in a small file is cut, and the read says partial (limit)", async () => {
+  test("a value past 4 KiB in a small file is cut, and the read says partial (person-field-unread)", async () => {
     const value = "a".repeat(5000);
     const bytes = encode(
       text(CLEAN_INF).replace('Contact Information=""', `Contact Information="${value}"`),
     );
     expect(bytes.length).toBeLessThan(TEXT_HEADER_MAX_BYTES);
     const r = await scan(bytes, "x.inf");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "limit" });
+    // A contact field of the subject block cut short is a person field unread (ADR 0153).
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 });
 
@@ -513,5 +515,52 @@ describe("one person-field rule for every reader (shared/readers/person-fields.t
   test("a bare Name is the subject's in NIRx demographics and an object's in HDF5", () => {
     expect(isPersonField("Name", { bareName: "person" })).toBe(true);
     expect(isPersonField("Name")).toBe(false);
+  });
+});
+
+describe("a person field left unread is person-field-unread, never a credited reason (ADR 0153)", () => {
+  const CONFIG = "2025-10-29_002_config.hdr";
+  const long = "Quintavius Hollberry ".repeat(250);
+
+  test("NIRSport2: a subject value in the header's experiment notes cut short", async () => {
+    const edited = text(CONFIG).replace(
+      "experiment_subject=NIRxAllTasks-2-1",
+      `experiment_subject=${long}`,
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CONFIG}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: the real file reads whole.
+    const whole = await scan(fixture(CONFIG), `sourcedata/sub-01/${CONFIG}`);
+    expect(whole.coverage).toBe("complete");
+  });
+
+  test("an .inf Name= past 4 KiB", async () => {
+    const edited = text(CLEAN_INF).replace('Name="No_saturation"', `Name="${long}"`);
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  });
+
+  test("a Date= or FileName= past 4 KiB names no person: partial (limit)", async () => {
+    const pad = "9".repeat(5000);
+    for (const [from, to] of [
+      ['Date="Wed, Oct 2, 2019"', `Date="Wed, Oct 2, 2019 ${pad}"`],
+      ['FileName="NIRS-2019-10-02_003"', `FileName="NIRS-2019-10-02_003${pad}"`],
+    ] as const) {
+      const r = await scan(encode(text(HDR).replace(from, to)), `sourcedata/sub-01/${HDR}`);
+      expect(r).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    }
+  });
+
+  test("a file without its own section: a line cut, or the rest unread, is person-field-unread", async () => {
+    const notes = (value: string) => `[ExperimentNotes]\nexperiment_remarks=${value}\n`;
+    const short = await scan(encode(notes("none")), "x.hdr");
+    expect(short).toMatchObject({ coverage: "partial", incomplete: "unsupported-version" });
+    const cut = await scan(encode(notes(long)), "x.hdr");
+    expect(cut).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    const unsectioned = await scan(encode(`Remarks ${long}\n[ExperimentNotes]\n`), "x.hdr");
+    expect(unsectioned).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    const padded = `${notes("none")}${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
+    const big = await scan(encode(padded), "x.hdr");
+    expect(big).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
   });
 });

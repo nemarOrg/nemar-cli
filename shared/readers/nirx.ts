@@ -30,6 +30,12 @@
  *
  * A file with the extension that does not start like a NIRx text header (an Analyze `.hdr` of an
  * MRI, a Windows driver `.inf`) is `not-applicable`: counted as unscreened, never `unchecked`.
+ *
+ * Coverage: a file past 1 MiB, whose rest can hold a subject block, or a subject block's value (a
+ * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
+ * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0153); a date or file
+ * name past that bound is `partial` (`limit`). A file without its own section is `partial`
+ * (`unsupported-version`), or `person-field-unread` when it was not read whole or a line was cut.
  */
 
 import type { FormatReader, RangeSource, ReaderResult } from "../identifier-readers";
@@ -230,18 +236,27 @@ export function scanNirxText(
     if (isAnotherFormat(binaryStart, text, NIRX_SECTIONS)) {
       return { findings, coverage: "not-applicable" };
     }
-    for (const block of sections.values()) screenSubjectBlock(block, path, findings);
+    let unplacedCut = false;
+    for (const block of sections.values()) {
+      unplacedCut ||= screenSubjectBlock(block, path, findings).cut;
+    }
     const seen = new Set(findings.map((f) => f.kind));
-    for (const f of unplacedTextFindings(text, "nirx-freetext")) {
+    const unplaced = unplacedTextFindings(text, "nirx-freetext");
+    unplacedCut ||= unplaced.cut;
+    for (const f of unplaced.findings) {
       if (!seen.has(f.kind)) {
         seen.add(f.kind);
         findings.push(f);
       }
     }
-    return { findings, coverage: "partial", incomplete: "unsupported-version" };
+    // Any unplaced field cut short, or the file's rest unread, can be a person's (ADR 0153).
+    const incomplete = !whole || unplacedCut ? "person-field-unread" : "unsupported-version";
+    return { findings, coverage: "partial", incomplete };
   }
   let unmatched = false;
+  // A value cut that names no person (the date, the file name), and a subject block's value cut.
   let cut = false;
+  let personCut = false;
 
   if (isHeader) {
     const general = section;
@@ -266,14 +281,19 @@ export function scanNirxText(
       if (checkReference(capped.text, name, name) !== "match") unmatched = true;
     }
     // NIRSport2 keeps the subject in the header's experiment notes; NIRStar keeps notes there.
-    cut ||= screenSubjectBlock(sections.get("experimentnotes"), path, findings).cut;
+    personCut ||= screenSubjectBlock(sections.get("experimentnotes"), path, findings).cut;
   } else {
-    cut ||= screenSubjectBlock(section, path, findings, true).cut;
+    personCut ||= screenSubjectBlock(section, path, findings, true).cut;
   }
 
   const notes = unmatched ? { notes: ["companion-name-mismatch" as const] } : {};
-  // A file past the byte limit, or a value past the free-text cap, was read only in part.
-  if (!whole || cut) return { findings, coverage: "partial", incomplete: "limit", ...notes };
+  // A subject block's value past the free-text cap, or a file past the byte limit (whose rest can
+  // hold a subject block), leaves a person field unread, which no acknowledgment credits (ADR
+  // 0153). A date or file name past the cap is `limit`.
+  if (!whole || personCut) {
+    return { findings, coverage: "partial", incomplete: "person-field-unread", ...notes };
+  }
+  if (cut) return { findings, coverage: "partial", incomplete: "limit", ...notes };
   return { findings, coverage: "complete", ...notes };
 }
 
