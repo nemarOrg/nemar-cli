@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:36-08:00 |
-| Next tick | 2026-12-04T09:41-08:00 |
+| Last tick | 2026-12-04T09:40-08:00 |
+| Next tick | 2026-12-04T09:45-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 32 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 33 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -93,7 +93,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
-| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | review | B2c | 2862 | - | 2026-12-04T09:21-08:00 | 4h | Lead round 1 requested at fc0e75a2. Tests 47388688598 running. Both compiler configs, ratchet and local suites passed. |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | review | B2c | 2862 | r1 lead: three narrow casts to address. No delta round. PR comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Same-PR fixes on 2862. Verify final compiler and scope receipts, then merge only after fresh exact-head Tests succeeds. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | - | todo | B2d | - | - | - | 4h | Merge current dev on a gate branch and prove the OpenNeuro and ADR seams. Lead reviews, fast-forwards the epic, and opens the final PR. |
 
 ## Questions
 
@@ -205,7 +206,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241ed-66b2-7103-8f10-0eb0df26ca2d | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:40-08:00 | reported |
 | 01a24202-a6fb-7910-a209-c8fac55dd5dd | implementer r1 fixes | codex | gpt-6.2-sol medium | B2c | 2026-12-04T09:03-08:00 | reported |
 | 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf | implementer r1 | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:21-08:00 | reported |
-| 01a24218-13c3-73e2-9b2b-ba159eca5690 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:26-08:00 | running |
+| 01a24218-13c3-73e2-9b2b-ba159eca5690 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:26-08:00 | reported |
+| 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | running |
 
 ## Previous Codex handoff, 2026-12-04
 
