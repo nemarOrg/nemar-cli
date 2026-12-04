@@ -38,6 +38,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:21-08:00 | For B5 accepted findings, use idempotent 204 on stale or equal job reports and the reviewer-approved seven-day start bound. Both stay within the lead review alternatives. | manager |  |
 | 2026-12-04T01:21-08:00 | Lead granted B4 BEAT_SKIPPED behavior, heartbeat/ADR scope and watcher freshness acceptance. Approved daily 04:40 UTC db-backup cadence with entry unwired pending QB2. | lead |  |
 | 2026-12-04T01:34-08:00 | Lead assigned heartbeat migration 0184 at the dev-merge gate. Verified current dev contains OpenNeuro d06dd98f, migrations 0181-0183, and the 15,45 production trigger. Integrate trigger wiring at the same gate. | lead |  |
+| 2026-12-04T01:59-08:00 | Lead granted B4 counts 18/46/49 and exactly one named daily job exception protected by mutation, B9 counted crons 15, and one measured append-only timing row per new pure test under B4/B6/B7/B9. | lead |  |
 
 ## Log
 
@@ -170,3 +171,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:55-08:00 | Lead backported beb83f0f with provenance onto the epic as 624d0695. Fast-forwarded the clean epic worktree and verified a one-file one-line comment sync. Await push CI before clearing the hold. |
 | 2026-12-04T01:58-08:00 | B4 worker finished without PR, preserving its edits. Local freshness tests and 12 behavior mutants verified by logs. Two registry pins and one timing row still fail their gates; outstanding lead scope request now has actual failure evidence. |
 | 2026-12-04T01:58-08:00 | Enqueued B9 through the lead launch mailbox using the same gpt-6.2-sol medium workspace-write recipe; clean worktree includes epic parity sync. |
+| 2026-12-04T01:59-08:00 | B9 running under the lead launch with model, effort and cwd independently verified. Epic parity shard passed at 624d0695; holding phase merges until the whole push Tests run completes successfully. |
