@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T22:04-08:00 |
-| Next tick | 2026-12-03T22:34-08:00 |
+| Last tick | 2026-12-03T22:30-08:00 |
+| Next tick | 2026-12-04T00:00-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
