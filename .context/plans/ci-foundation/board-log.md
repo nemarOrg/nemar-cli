@@ -142,3 +142,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T02:25-08:00 | Confirmed clean phase checks and completed/success Tests for #2846 and #2847 at their reviewed-request heads. Epic push Tests 47313182743 passed on f498099b. All remaining eligible work waits on the lead or the owner. |
 | 2026-12-04T07:57-08:00 | Lease taken at 07:56 PT. Inbox through line 19. B3 and B6 delta reviews require scoped fixes and a fresh gate. No third review. |
 | 2026-12-04T07:59-08:00 | Three fix workers running on the inherited PR branches. Verified each rollout’s model, effort, and cwd. Worktree disk free 39 GiB. |
+| 2026-12-04T08:02-08:00 | Trial dev merge at 175750bd found B3 rename versus #2758/#2722 test additions. Asked the lead for exact seam scope; phase work continues. |

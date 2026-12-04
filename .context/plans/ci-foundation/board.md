@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T07:59-08:00 |
-| Next tick | 2026-12-04T08:09-08:00 |
+| Last tick | 2026-12-04T08:03-08:00 |
+| Next tick | 2026-12-04T08:13-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -102,6 +102,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q2 | A2 | 2724 fixture fix needs a 15-line test seam in src/lib/import-openneuro.ts (OpenNeuro epic territory): who lands it? | Hand the patch to the OpenNeuro epic (Recommended) / Grant G1 the lines in the G1a epic | Hand the patch to the OpenNeuro epic | 2026-12-05T17:00 | closed | Hand the patch to the OpenNeuro epic (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | Q3 | A11 | Publish check cancelled by GitHub after a successful publish (version on npm): accept as green for phase merges when every Tests check passes? | Accept with the npm read-back, logged per PR (Recommended) / Merge the epic into each PR branch for fresh runs | Merge the epic into each PR branch for fresh runs | 2026-12-03T18:45 | closed | Accept with the npm read-back, logged per PR (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | QB2B-TS | B2b | How should #2848 handle the guard TypeScript registration that exposes 61 out-of-scope errors? | Register helper, retain runtime guard (Recommended) / Grant bounded same-epic scope for both entries | none | 2026-12-04T02:45-08:00 | closed | Register the helper in B2b. Register the guard with zero new diagnostics in B2c, inside #2813. (lead, 2026-12-04T07:57-08:00) |
+| GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | open |  |
 
 ## Proposals
 
