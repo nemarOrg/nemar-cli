@@ -4,6 +4,8 @@
 **Date:** 2026-07-29
 **Owner:** Seyed Yahya Shirazi
 
+For OpenNeuro mirrors, [ADR 0164](0164-an-openneuro-mirror-stays-listed-and-shows-what-is-missing.md) in turn sets ADR 0064's ceiling aside: a mirror stays listed and shows its availability up front.
+
 Partially superseded by [ADR 0064](0064-a-dataset-missing-more-than-a-tenth-of-its-data-is-withdrawn.md),
 which sets a ceiling this ADR deliberately did not have: a dataset whose distinct annexed
 data keys are less than 90% available is withdrawn from the catalog until the content can
