@@ -83,7 +83,13 @@ export type FindingKind =
   | "fif-subject-id"
   | "fif-birthday"
   | "fif-meas-date"
-  | "fif-freetext";
+  | "fif-freetext"
+  | "nifti-freetext"
+  | "nifti-dicom-patient-name"
+  | "nifti-dicom-patient-contact"
+  | "nifti-dicom-birthdate"
+  | "nifti-dicom-patient-id"
+  | "nifti-dicom-date";
 
 /**
  * Finding kinds that name a person or a clinical record: what must not stay public. A finding
@@ -111,6 +117,9 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "fif-subject-name",
   "fif-subject-id",
   "fif-birthday",
+  "nifti-dicom-patient-name",
+  "nifti-dicom-patient-contact",
+  "nifti-dicom-birthdate",
 ]);
 
 /**
@@ -126,6 +135,7 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "brainvision-segment-date",
   "nirx-header-date",
   "fif-meas-date",
+  "nifti-dicom-date",
 ]);
 
 /** The shape of some text: produced only by {@link shapeOf}, so a raw value cannot be assigned to it. */
