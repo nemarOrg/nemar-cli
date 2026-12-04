@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:51-08:00 |
-| Next tick | 2026-12-04T09:56-08:00 |
+| Last tick | 2026-12-04T09:57-08:00 |
+| Next tick | 2026-12-04T10:02-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 34 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 35 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -93,8 +93,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
-| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | review | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Tests 47390482342 running at c6f41fd8. Both compilers, 222 ratchet/routing, focused checks and D1 passed. Merge after the full gate. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | - | todo | B2d | - | - | - | 4h | Merge current dev on a gate branch and prove the OpenNeuro and ADR seams. Lead reviews, fast-forwards the epic, and opens the final PR. |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | active | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Prepare real merge of dev 175750bd into epic bc5a248c on chore/issue-2813-dev-merge-gate. Verify OpenNeuro seam and ADR cleanup. |
 
 ## Questions
 
@@ -209,6 +209,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24218-13c3-73e2-9b2b-ba159eca5690 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:26-08:00 | reported |
 | 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | stopped |
 | 01a24226-2c53-7a90-be8f-95aa5815784a | implementer r1 fixes continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:42-08:00 | reported |
+| 01a24233-7f9d-7a32-bc59-1137d8b12cb0 | gate implementer r1 | codex | gpt-6.2-sol xhigh | GATE-B | 2026-12-04T09:56-08:00 | running |
 
 ## Previous Codex handoff, 2026-12-04
 
