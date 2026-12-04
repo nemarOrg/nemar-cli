@@ -625,6 +625,9 @@ async function dispatch(
   });
   if (answer.status !== 202) {
     const code = typeof answer.body.error === "string" ? answer.body.error : "refused";
+    // Another trigger claimed the run between the read and the claim: the same state the read
+    // would have shown as in flight, so not a refusal, a release gate or a warning.
+    if (code === "already_in_flight") return "in-flight";
     console.warn(`[import-release] ${datasetId} request ${request.id}: dispatch ${code}`);
     return `dispatch-${code}`;
   }
