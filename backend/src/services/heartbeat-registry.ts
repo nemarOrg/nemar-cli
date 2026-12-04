@@ -6,8 +6,8 @@
  *
  * THREE SOURCES.
  *  - `worker`: a sub-job of the Worker's `scheduled()` (`tick` says which trigger runs it), reported by
- *    `beat` in `services/heartbeat.ts`; and the three triggers themselves (`tick-30m`, `tick-daily`,
- *    `tick-mesh`, with the cron expressions that fire them), reported at each tick's start.
+ *    `beat` in `services/heartbeat.ts`; and the triggers themselves, with the cron expressions
+ *    that fire them, reported at each tick's start.
  *  - `github`: a scheduled workflow (`repo`, `workflow`, `cron`), whose runs the daily check pulls.
  *  - `host`: a crontab line on one of our hosts (`pushSource`, `cron`), which pushes its own outcome.
  *    `wired: false` until the owner has wrapped the line: such an entry is listed and raises nothing.
@@ -27,7 +27,7 @@
  */
 
 export type HeartbeatSource = "worker" | "github" | "host";
-export type WorkerTick = "30m" | "daily" | "mesh";
+export type WorkerTick = "30m" | "daily" | "mesh" | "import-release";
 
 /** What every entry carries. */
 interface EntryBase {
@@ -171,7 +171,7 @@ function host(id: string, pushSource: string, cron: string, everyMinutes: number
 }
 
 const ENTRIES: HeartbeatEntry[] = [
-  // The Worker's three triggers, written at the start of every tick.
+  // The Worker's triggers, written at the start of every tick.
   {
     id: "tick-30m",
     source: "worker",
@@ -201,9 +201,21 @@ const ENTRIES: HeartbeatEntry[] = [
     environments: "production",
     wired: true,
   },
+  {
+    id: "tick-import-release",
+    source: "worker",
+    crons: ["15,45 * * * *"],
+    everyMinutes: HALF_HOUR,
+    graceMinutes: workerGrace(HALF_HOUR),
+    environments: "production",
+    wired: true,
+  },
 
   // `scheduled()`, the MeSH mirror's trigger.
   worker("mesh-sync", "mesh"),
+
+  // `scheduled()`, the held-import release trigger.
+  worker("import-release-sweep", "import-release", "production", HALF_HOUR),
 
   // `scheduled()`, the 30-minute trigger, in call order.
   worker("auto-import", "30m"),

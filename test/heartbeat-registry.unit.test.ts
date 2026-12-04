@@ -66,6 +66,7 @@ function cadenceOf(cron: string): number {
   if (month !== "*") throw new Error(`a cron with a month field: ${cron}`);
   const stepMinutes = every(minute);
   if (stepMinutes && hour === "*" && day === "*" && weekday === "*") return Number(stepMinutes);
+  if (minute === "15,45" && hour === "*" && day === "*" && weekday === "*") return 30;
   if (num(minute) && hour === "*" && day === "*" && weekday === "*") return 60;
   const stepHours = every(hour);
   if (num(minute) && stepHours && day === "*" && weekday === "*") return Number(stepHours) * 60;
@@ -114,17 +115,19 @@ describe("the registry's entries", () => {
     }
   });
 
-  test("46 Worker jobs: 18 on the 30-minute trigger, 27 on the daily one and 1 on the MeSH mirror's", () => {
+  test("47 Worker jobs: 18 on auto-import, 27 on daily, 1 on MeSH and 1 on held-import release", () => {
     expect(workerJobIds("30m")).toHaveLength(18);
     expect(workerJobIds("daily")).toHaveLength(27);
     expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
+    expect(workerJobIds("import-release")).toEqual(["import-release-sweep"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
-    // The 46 jobs and the three triggers.
-    expect(workers).toHaveLength(49);
+    // The 47 jobs and four triggers.
+    expect(workers).toHaveLength(51);
     expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
       "tick-30m",
       "tick-daily",
       "tick-mesh",
+      "tick-import-release",
     ]);
   });
 
@@ -230,17 +233,16 @@ describe("cadence follows the cron", () => {
         checked.push(e.id);
       }
     }
-    // The three triggers, ten workflows and two host lines.
-    expect(new Set(checked).size).toBe(15);
+    // Four triggers, ten workflows and two host lines.
+    expect(new Set(checked).size).toBe(16);
   });
 
-  test("a Worker job is due every 30 minutes on the 30-minute trigger and daily on the daily one, unless named sparser", () => {
+  test("a Worker job follows its trigger's cadence, unless named sparser", () => {
     for (const e of HEARTBEAT_REGISTRY) {
       if (e.source !== "worker" || e.tick === undefined) continue;
-      const expected =
-        e.tick === "30m"
-          ? (SPARSER_30M_JOBS[e.id] ?? cadenceOf("*/30 * * * *"))
-          : (SPARSER_DAILY_JOBS[e.id] ?? 1_440);
+      const trigger = byId(`tick-${e.tick}`);
+      expect(trigger?.crons).toBeDefined();
+      const expected = SPARSER_30M_JOBS[e.id] ?? SPARSER_DAILY_JOBS[e.id] ?? trigger?.everyMinutes;
       expect({ id: e.id, every: e.everyMinutes }).toEqual({ id: e.id, every: expected });
     }
     for (const id of Object.keys(SPARSER_30M_JOBS)) expect(byId(id)?.tick).toBe("30m");
@@ -249,30 +251,36 @@ describe("cadence follows the cron", () => {
 
   test("cadenceOf reads each shape it knows and refuses the rest", () => {
     expect(
-      ["*/15 * * * *", "30 * * * *", "0 */6 * * *", "0 3 * * *", "0 9 * * 1", "0 6 1 * *"].map(
-        cadenceOf,
-      ),
-    ).toEqual([15, 60, 360, 1_440, 10_080, 44_640]);
+      [
+        "*/15 * * * *",
+        "15,45 * * * *",
+        "30 * * * *",
+        "0 */6 * * *",
+        "0 3 * * *",
+        "0 9 * * 1",
+        "0 6 1 * *",
+      ].map(cadenceOf),
+    ).toEqual([15, 30, 60, 360, 1_440, 10_080, 44_640]);
     expect(() => cadenceOf("0 3 * 1 *")).toThrow();
     expect(() => cadenceOf("0 3,15 * * *")).toThrow();
   });
 });
 
 describe("the class guard: every trigger and scheduled workflow has an entry", () => {
-  test("the Worker's trigger tables hold exactly production's three crons and the dev environment's one", () => {
+  test("the Worker's trigger tables hold exactly production's four crons and the dev environment's one", () => {
     const tables = Object.fromEntries(
       Object.entries(triggerTables()).map(([path, crons]) => [path, [...crons].sort()]),
     );
     expect(tables).toEqual({
-      triggers: ["*/30 * * * *", "0 3 * * *", "20 5 * * *"],
+      triggers: ["*/30 * * * *", "0 3 * * *", "15,45 * * * *", "20 5 * * *"],
       "env.dev.triggers": ["0 4 * * *"],
     });
   });
 
   test("every cron in backend/wrangler-sccn.toml (every environment) fires a trigger entry, and every trigger entry's cron is there", () => {
     const crons = wranglerCrons();
-    // Production's three and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
-    expect(crons.length).toBeGreaterThanOrEqual(4);
+    // Production's four and `[env.dev]`'s one, as read.
+    expect(crons).toHaveLength(5);
     for (const cron of crons)
       expect({ cron, entry: triggerEntryFor(cron)?.id ?? null }).not.toEqual({
         cron,

@@ -537,7 +537,7 @@ describe("every sweep service is declared and driven", () => {
       test(`${name}'s cron fires in production only, and is neither the tick's nor the daily one`, () => {
         const value = OWN_CRON_VALUE[constant];
         expect(value).toBeDefined();
-        expect(WRANGLER.triggers?.crons).toContain(value);
+        expect(WRANGLER.triggers?.crons?.filter((cron) => cron === value)).toEqual([value]);
         expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(value);
         expect(value).not.toBe(AUTO_IMPORT_CRON);
         expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(AUTO_IMPORT_CRON);

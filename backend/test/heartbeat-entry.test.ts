@@ -5,7 +5,7 @@
  * `waitUntil` promise, which each case then awaits. The ledger rows are read back from that database.
  *
  * On the dev Worker's 30-minute tick only auto-import runs, and its OpenNeuro read is never reached:
- * the switch is off (case 1), the gate query fails (case 2) or the gate refuses (case 3). A fault is
+ * the switch is off (case 1), the emergency brake query fails (case 2) or the brake refuses (case 3). A fault is
  * injected with `interceptingD1`, which throws D1's own error text ahead of the real statement. The
  * system clock is pinned, so no assertion waits on time.
  *
@@ -124,17 +124,23 @@ describe("worker.scheduled as the dev Worker", () => {
     expect(row?.d1_statements).toBeGreaterThanOrEqual(3);
   });
 
-  test("(2) and (3) the gate query fails: auto-import is failed and its own line is logged; then a gate that refuses: ok again", async () => {
+  test("(2) and (3) the brake query fails: auto-import is failed and its own line is logged; then the brake refuses: ok again", async () => {
     // D1's own text for a missing table, thrown ahead of the real gate statement, so the tick fails
     // before any request could leave loopback.
+    let brakeRead = false;
     const failing = interceptingD1(realD1(db), (sql) => {
       if (sql === AUTO_IMPORT_GATE_QUERY) {
+        brakeRead = true;
         throw new Error("D1_ERROR: no such table: audit_log: SQLITE_ERROR");
       }
     });
-    const on = { AUTO_IMPORT_ENABLED: "true" } as Partial<Bindings>;
+    const on = {
+      AUTO_IMPORT_ENABLED: "true",
+      AUTO_IMPORT_MIN_INTERVAL_MIN: "30",
+    } satisfies Partial<Bindings>;
 
     const lines = await logged(() => fire(HALF_HOUR, envOf(failing, on)));
+    expect(brakeRead).toBe(true);
     expect(heartbeat("auto-import")).toMatchObject({
       last_outcome: "failed",
       last_error: "Error",
@@ -145,14 +151,14 @@ describe("worker.scheduled as the dev Worker", () => {
     expect(lines.some((l) => l.startsWith("[auto-import] tick failed:"))).toBe(true);
     expect(ticks()[0]).toMatchObject({ jobs: 1, jobs_failed: 1 });
 
-    // A dispatch twenty minutes before the next tick: the gate refuses, so nothing is discovered over
+    // A dispatch twenty minutes before the next tick: the brake refuses, so nothing is discovered over
     // the network.
     db.query(
       "INSERT INTO audit_log (timestamp, action, resource_id) VALUES ('2026-12-04 10:40:00', 'auto_import_dispatch', 'ds000001')",
     ).run();
     clockMs += 30 * 60_000;
     const gated = await logged(() => fire(HALF_HOUR, envOf(realD1(db), on)));
-    expect(gated.some((l) => l.startsWith("[auto-import] gated:"))).toBe(true);
+    expect(gated.some((l) => l.startsWith("[auto-import] braked:"))).toBe(true);
     expect(heartbeat("auto-import")).toMatchObject({
       last_outcome: "ok",
       consecutive_failures: 0,

@@ -1028,7 +1028,7 @@ const workerHandlers = recordHandlerFailures({
     if (event.cron === HELD_IMPORT_SWEEP_CRON) {
       if (!isNonProductionEnv(env)) {
         ctx.waitUntil(
-          sweepHeldImports(env)
+          beat("import-release-sweep", () => sweepHeldImports(env))
             .then((r) => {
               const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} ciFailed=${r.ci.failed} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
               if (r.errors + r.ci.errors > 0) console.error(line);

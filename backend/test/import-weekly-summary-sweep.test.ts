@@ -1851,6 +1851,7 @@ const ticketSectionOf = (body: string): string => weeklySectionOf(body, "Support
 const HALF_HOUR_CRON = "*/30 * * * *";
 const DAILY_CRON = "0 3 * * *";
 const MESH_CRON = "20 5 * * *";
+const IMPORT_RELEASE_CRON = "15,45 * * * *";
 const LEDGER_NOW = new Date("2026-11-30T03:00:00Z");
 
 function ledgerFixture(db: Database): void {
@@ -1917,6 +1918,7 @@ describe("the weekly reliability ledger", () => {
     seedTick(db, HALF_HOUR_CRON, "2026-11-30 03:00:00", 999, 999);
     seedTick(db, DAILY_CRON, "2026-11-30 02:30:00", null, null);
     seedTick(db, MESH_CRON, "2026-11-29 05:20:00", 6, 13);
+    seedTick(db, IMPORT_RELEASE_CRON, "2026-11-29 05:45:00", 8, 15);
 
     const report = await reportLedger(db);
     const body = report.renderedBody ?? "";
@@ -1936,6 +1938,9 @@ describe("the weekly reliability ledger", () => {
     expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
       "| `0 3 * * *` | 1 | unknown | unknown | unknown | unknown | 0 | 0 |",
     );
+    expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
+      "| `15,45 * * * *` | 1 | 8 | 8 | 15 | 15 | 0 | 0 |",
+    );
     expect(body).not.toContain("some D1 tick measurements could not be determined");
     expect(weeklySectionOf(body, "Credentials")).toContain("| Expiring | 1 |");
     expect(weeklySectionOf(body, "Credentials")).toContain("| Stale | 0 |");
@@ -1953,6 +1958,7 @@ describe("the weekly reliability ledger", () => {
     const empty = await reportLedger(db);
     expect(empty.facts?.d1Ticks).toEqual([]);
     expect(empty.renderedBody).toContain("no tick was recorded for `*/30 * * * *`");
+    expect(empty.renderedBody).toContain("no tick was recorded for `15,45 * * * *`");
     expect(empty.facts?.credentials).toMatchObject({ ok: 1, stale: 1 });
     expect(empty.renderedBody).toContain("credential states need attention");
 

@@ -47,6 +47,7 @@ const INDEX = join(ROOT, "backend/src/index.ts");
 /** Each early-return branch's cron constant and the tick it runs. A new trigger's branch is one entry. */
 const BRANCH_TICKS: Readonly<Record<string, WorkerTick>> = {
   MESH_SYNC_CRON: "mesh",
+  HELD_IMPORT_SWEEP_CRON: "import-release",
   AUTO_IMPORT_CRON: "30m",
 };
 /** The tick of everything outside a branch. */
@@ -407,11 +408,11 @@ describe("the guard refuses (in-memory copies of index.ts)", () => {
 
   test("a branch that does not end in return, so the daily jobs would also run on its tick", () => {
     const text = mutated(
-      "      }\n      return;\n    }\n    // Two cron",
-      "      }\n    }\n    // Two cron",
+      "      }\n      return;\n    }\n    // Four production cron",
+      "      }\n    }\n    // Four production cron",
     );
     expect(problemsOf(text)).toEqual([
-      `line ${lineAt(text, "if (event.cron === MESH_SYNC_CRON)")}: the branch on event.cron === MESH_SYNC_CRON must end in return and have no else`,
+      `line ${lineAt(text, "if (event.cron === HELD_IMPORT_SWEEP_CRON)")}: the branch on event.cron === HELD_IMPORT_SWEEP_CRON must end in return and have no else`,
     ]);
   });
 
