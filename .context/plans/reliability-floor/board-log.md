@@ -37,6 +37,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:59-08:00 | Lead approved only H04 find and replace refresh, unchanged test list and meaning, before B2 delta review. | lead |  |
 | 2026-12-04T01:21-08:00 | For B5 accepted findings, use idempotent 204 on stale or equal job reports and the reviewer-approved seven-day start bound. Both stay within the lead review alternatives. | manager |  |
 | 2026-12-04T01:21-08:00 | Lead granted B4 BEAT_SKIPPED behavior, heartbeat/ADR scope and watcher freshness acceptance. Approved daily 04:40 UTC db-backup cadence with entry unwired pending QB2. | lead |  |
+| 2026-12-04T01:34-08:00 | Lead assigned heartbeat migration 0184 at the dev-merge gate. Verified current dev contains OpenNeuro d06dd98f, migrations 0181-0183, and the 15,45 production trigger. Integrate trigger wiring at the same gate. | lead |  |
 
 ## Log
 
@@ -158,3 +159,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:25-08:00 | Removed the clean merged B2 worktree without force after restoring its verified admin symlink as a standard Git pointer file. Other worktrees left in place. |
 | 2026-12-04T01:30-08:00 | Observed B5 #2842 head 35009f7e on the updated epic base. Scope and local gates verified, including 1,250 webhook-importer tests and measured 348 ms row. QB4 already covers host inventory; B6 names HEARTBEAT_TOKEN. |
 | 2026-12-04T01:31-08:00 | Preflighted B4 and B9 against the checked-in registry test. B4 necessarily changes fixed Worker counts and needs one named daily-cadence exception; B9 adds one counted cron entry. Asked lead to clear those scope edits and measured pure-test timing rows. |
+| 2026-12-04T01:34-08:00 | Observed B5 Claude delta review on 35009f7e at PR comment 7407463734, all three fixed and no new findings. Same-second first result stands by the approved ledger precision. |
