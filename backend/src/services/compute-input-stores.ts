@@ -42,18 +42,22 @@ export async function readInputStores(
   recipe: Pick<ComputeRecipe, "name">,
   jobId: string,
   block: Record<string, unknown>,
+  /** The cap; the constant in production, smaller only where a test needs a file above it. */
+  maxBytes: number = INPUT_STORES_READ_MAX_BYTES,
 ): Promise<InputStoresRead> {
   const stated = statedStoresFile(block);
   if (stated === null) return { kind: "refused", word: "stores_file_mismatch" };
   const key = resultsOutputKey(jobId, recipeInputStoresPath(recipe));
   const head = await results.head(key);
   if (!head) return { kind: "refused", word: "stores_file_unreadable" };
-  if (head.size > INPUT_STORES_READ_MAX_BYTES) {
-    return { kind: "refused", word: "stores_file_unreadable" };
-  }
+  if (head.size > maxBytes) return { kind: "refused", word: "stores_file_unreadable" };
   if (head.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
   const object = await results.get(key);
   if (!object) return { kind: "refused", word: "stores_file_unreadable" };
+  // The object read may not be the one the head saw (replaced in between): its own size is checked against the
+  // cap and the stated size before a byte of it is buffered.
+  if (object.size > maxBytes) return { kind: "refused", word: "stores_file_unreadable" };
+  if (object.size !== stated.bytes) return { kind: "refused", word: "stores_file_mismatch" };
   const bytes = new Uint8Array(await object.arrayBuffer());
   if (bytes.length !== stated.bytes || (await sha256Hex(bytes)) !== stated.sha256) {
     return { kind: "refused", word: "stores_file_mismatch" };
