@@ -60,6 +60,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:18-08:00 | Lead inbox line 22: A9 #2772 stays outside G1b, held for owner Q1. Open the epic-to-dev PR without #1280 and record the hold in its body. | lead |  |
 | 2026-12-04T08:31-08:00 | Lead inbox line 23: B2c proceeds with caller migration. Post-B2c B2d owns the type-boundary correction and guard registration within #2813. Final PR waits on both. | lead |  |
 | 2026-12-04T08:40-08:00 | Mailbox line 26: B2c may recreate the migration 0141 pre-state per case on both engines. Verify every case alone and together. Pause other coupled callers individually and continue the independent inventory. | lead |  |
+| 2026-12-04T09:26-08:00 | Mailbox line 29 authorizes the four additional B2d files for the seven existing diagnostics. Prefer precise types; any unavoidable cast is local and explains the Bun/Workers collision. Escalate any further scope. | lead |  |
 
 ## Log
 
@@ -176,3 +177,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:21-08:00 | Squash-merged #2858 into #2813 at d213dca0 after round 1 converged and all applicable exact-head Tests and publish passed. |
 | 2026-12-04T09:22-08:00 | Dispatched and verified B2d thread 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf, Sol medium, correct cwd, 39 GiB free. Removed the clean B2c worktree and retained branch and receipts. |
 | 2026-12-04T09:24-08:00 | B2d exposed seven new type diagnostics across four files reached through the new lifecycle fixture import. Verified registration probe, restoration, zero baseline diagnostics and clean worktree. Sent QB2D-IMPORTS to lead. |
+| 2026-12-04T09:26-08:00 | Inbox through line 29; resumed B2d with the lead-approved type-only scope. Verified thread 01a24218-13c3-73e2-9b2b-ba159eca5690, Sol medium, correct cwd; 39 GiB available. |
