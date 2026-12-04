@@ -37,7 +37,7 @@ export interface DuplicatePrefix {
  * order, so `00153_b.sql` or `154_x.sql` beside `0153_a.sql` would sort and number apart. Every
  * migration therefore carries exactly four digits and an underscore.
  */
-const PREFIX = /^(\d{4})_/;
+export const PREFIX = /^(\d{4})_/;
 
 function sqlFiles(dir: string): string[] {
   return readdirSync(dir)

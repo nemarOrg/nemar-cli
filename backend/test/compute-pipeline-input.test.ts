@@ -70,6 +70,7 @@ import {
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
 import { roundTripD1, seedUser } from "./helpers/compute-seed";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
 import {
   type GithubCompareStandin,
   startGithubCompareStandin,
@@ -143,10 +144,8 @@ function onBoth(name: string, body: (w: World) => Promise<void>) {
   }
 }
 
-let seq = 0;
 /** A dataset id of its own: Miniflare's D1 is never reset, so no case reuses one. */
-const freshId = () =>
-  `nm${String(20_000 + Math.floor(Math.random() * 60_000) + ++seq).padStart(6, "0")}`;
+const freshId = () => nextTestDatasetId();
 
 /**
  * A public EEG dataset whose Zarr copy is ready and whose tag and index name `COMMIT` (the happy world of the

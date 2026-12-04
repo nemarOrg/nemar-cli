@@ -61,6 +61,7 @@ import {
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
 import { seedUser } from "./helpers/compute-seed";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
 import { logged } from "./helpers/logs";
 
 let fx: LifecycleFixture;
@@ -716,7 +717,7 @@ describe("a race for one tuple", () => {
     await seedPipelinesAccount(env, { reuse: true });
     await fundPipelines(env);
     const owner = await seedUser(d1, {});
-    const id = `nm${String(10_000 + Math.floor(Math.random() * 80_000)).padStart(6, "0")}`;
+    const id = nextTestDatasetId();
     await seedEegDataset(env, id, { owner });
     await racing(env, id);
   });
