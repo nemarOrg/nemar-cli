@@ -14,14 +14,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Key | Value |
 |---|---|
 | Plan | plan.md |
-| Handoff | See the December 4 lead handoff below. Earlier Claude handoff: handoff.md. |
+| Handoff | See the December 4 10:33 PT Codex handoff below. Read the lead mailbox from line 33 on resume. |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | g1-ci-foundation |
-| State | running |
+| State | paused |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T10:30-08:00 |
-| Next tick | 2026-12-04T10:33-08:00 |
+| Last tick | 2026-12-04T10:33-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 | B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | review | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Gate 28ed795f pushed, synced to dev 7c92e095. Local gates passed. Lead seam review requested; lead owns epic fast-forward and final PR. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | blocked | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Lead-only seam review and final PR. Gate branch at 28ed795f passed local gates. Review wait elapsed; resume from inbox line 33 and verify final CI. |
 
 ## Questions
 
@@ -249,3 +249,22 @@ The inbox was processed through line 15. Start by reading any later entries and 
   Open the final PR, request a seam review through the lead, and verify the required CI. The lead owns the merge and all releases.
 - A9 #2772 stays draft on `dev` outside G1b for Q1. #2822 stays open for its scheduled, release and post-release checks.
   No issues were closed this session.
+
+
+## Codex handoff, 2026-12-04 10:33 PT
+
+- Epic #2813, milestone 0.10.71, epic head `bc5a248c19042324a53ae6e15dfd8ed779d253b9`.
+  B2c #2858 merged as `d213dca0` on Tests 47383613662 and B2d #2862 merged as `bc5a248c` on Tests 47390482342.
+  Both passed their own lead review, final scoped fixes and publish.
+  Epic push Tests 47392302316 passed on its single scrub-checkpoint rerun.
+- The isolated gate is `chore/issue-2813-dev-merge-gate` at `28ed795fcb6fdf09522c77c22d4a13829007e904`.
+  Current gate worktree is clean at `g1b-dev-merge-gate`. Its latest actual dev merge is `7c92e095`.
+  Live dev `4b274c21` dry-merges cleanly with exactly the four-file dev delta.
+  Local checks include both compiler configurations, both OpenNeuro failure-and-restore checks with a pinned clock, 333 weekly-summary tests, and D1 parity across 306 objects and 96 tables.
+  Evidence is in the session scratchpad under `g1-ci-foundation/GATE-B/r1-latest-dev/`.
+- QB2G-ACK cleared the one typed JSON call in `import-auto-ack.ts`.
+  The lead received the seam request and base update. The final PR awaits the lead's seam record, epic fast-forward, and PR opening. Its own hosted Tests must pass.
+  The mailbox is processed through line 32. No worker is running, and the lease is released.
+- A9 #2772 stays draft on dev pending Q1, outside G1b.
+  Keep #2822 open for the first eligible nightly, release e2e-upload, and post-release passwordless-auth checks.
+  No issue closed or release went out in this session.
