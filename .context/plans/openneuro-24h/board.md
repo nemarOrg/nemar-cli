@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mcm-claude-opus |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T21:03-08:00 |
-| Next tick | 2026-12-03T21:33-08:00 |
+| Last tick | 2026-12-03T22:05-08:00 |
+| Next tick | 2026-12-03T22:35-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T08:56-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 46 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 51 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -68,13 +68,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | - | done | P1 | 2759 | r1 code+auth, errors+seams 16 fixed (1 Critical); r2 delta 5 fixed (lead verified 64787939, 186 tests, credit tables) | 2026-12-03 15:30 | 2d | merged 5c8266ef |
 | P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | claude-opus | review | P1,P2 | 2758 | r1 code+concurrency, errors+seams 20+ fixed; r2 delta 4 fixed (lead verified 5b42411f, 163 tests) | 2026-12-03 15:30 | 2d | c2bc939c fixes; org #174 merged; waits S2 then merges the epic in, CI, merge |
 | P5a | observability section (#2718) |  | implement |  | - | done | P4 | 128 | r1 code+tests+errors 7 fixed (lead verified c71f784) | 2026-12-03 15:40 | 1d | merged 4b6da826 (observability) |
-| P5b | website card and admin list (#2718) |  | implement |  | claude-worker | review | P4,P2 | website#643 |  | 2026-12-03 20:32 | 1d | r1 fixes (2 Important, 7 Suggestion, 2 lead asks) + observability PR aligning availability |
+| P5b | website card and admin list (#2718) |  | implement |  | claude-worker | review | P4,P2 | website#643 | r1 code+tests+errors 12 fixed (18b8993) | 2026-12-03 20:32 | 1d | r2 delta on 643 + r1 on observability#129; merge both on green |
 | REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  |  |  | 2d | owner at C2 |
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
-| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 |  | 2026-12-03 18:10 | 3d | r1 fix round (7 Important, 8 Suggestion, all fixed); then r2 delta |
+| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-opus | review | R1 | 2799 | r1 code+integrity, runbook+seams 15 fixed + 1 bug; r2 delta 1 Important 4 Suggestion (fixing; lead verifies) | 2026-12-03 18:10 | 3d | r2 fixes; lead verifies; held for dev |
 | T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | - | done | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merged de64cfc3 |
-| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 |  | 2026-12-03T20:52-08:00 |  | r1 panel on ead18adb |
-| S3 | Every date reader reports an unread person field |  |  |  | claude-worker | active |  |  |  | 2026-12-03 21:55 |  | SNIRF, NIRx, BrainVision, FIF meas-info, NIfTI-2; await PR |
+| S2b | MEF3 dates join the acknowledgment (P2/R3 seam) |  |  |  | claude-worker | review |  | 2820 | r1 code+integrity, errors+seams 14 fixed; r2 delta 5 fixed (lead verified 711ce99c, 231 tests, race 10/10) | 2026-12-03T20:52-08:00 |  | sync deployed workflow copy (breaks S2/P3 cycle); rerun; merge |
+| S3 | Every date reader reports an unread person field |  |  |  | claude-worker | review |  | 2825 | r1 readers+integrity, errors+seams 12 fixed (349d4997) | 2026-12-03 21:55 |  | push; merge epic after S2; r2 delta |
 
 ## Questions
 
@@ -136,11 +136,16 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2758-r2 | r2 delta | claude-opus | Opus medium | P3 | 2026-12-03 18:40 | done |
 | rev-2759-r2 | r2 delta | claude-opus | Opus medium | P2 | 2026-12-03 18:55 | done |
 | rev-docs160 | docs review | claude-opus | Opus medium | P2 | 2026-12-03 19:10 | done |
-| impl-P5b | implementer | claude-worker | Opus medium | P5b | 2026-12-03 20:32 | running |
+| impl-P5b | implementer | claude-worker | Opus medium | P5b | 2026-12-03 20:32 | idle |
 | rev-2799-a | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | done |
 | rev-2799-b | r1 review | claude-opus | Opus medium | F1 | 2026-12-03 20:32 | done |
 | rev-643 | r1 review | claude-opus | Opus medium | P5b | 2026-12-03 21:05 | done |
-| impl-S2 | implementer | claude-worker | Opus medium | S2 | 2026-12-03 21:20 | idle |
+| impl-S2 | implementer | claude-worker | Opus medium | S2 | 2026-12-03 21:20 | running |
 | rev-2820-a | r1 review | claude-opus | Opus medium | S2b | 2026-12-03 21:40 | done |
-| rev-2820-b | r1 review | claude-opus | Opus medium | S2b | 2026-12-03 21:40 | running |
+| rev-2820-b | r1 review | claude-opus | Opus medium | S2b | 2026-12-03 21:40 | done |
 | impl-S3 | implementer | claude-worker | Opus high | S3 | 2026-12-03 21:55 | running |
+| rev-2799-r2 | r2 delta | claude-opus | Opus medium | F1 | 2026-12-03 22:15 | done |
+| rev-2825-a | r1 review | claude-opus | Opus medium | S3 | 2026-12-03 22:20 | done |
+| rev-2825-b | r1 review | claude-opus | Opus medium | S3 | 2026-12-03 22:20 | done |
+| rev-2820-r2 | r2 delta | claude-opus | Opus medium | S2b | 2026-12-03 22:45 | done |
+| rev-643-r2 | r2 delta + obs129 r1 | claude-opus | Opus medium | P5b | 2026-12-03 23:10 | running |

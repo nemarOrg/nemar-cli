@@ -57,6 +57,13 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:06-08:00 | recordings-unread is not credited either (a readable-format file not read); a mirror short only on time or recordings-unread gets P2's single re-screen, then is held (no-rule, screen_incomplete) | lead |  |
 | 2026-12-03T21:15-08:00 | Five credited paths that hide a person field (SNIRF, NIRx, BrainVision, FIF before meas info, NIfTI-2) are fixed in the epic before Release A (card S3), not deferred: the epic makes the acknowledgment automatic | lead |  |
 | 2026-12-03T21:17-08:00 | Program rule: a change to a deployed dataset workflow (nemarDatasets/.github) lands with its nemar-cli authoring-copy PR to dev, merged by the program lead in one window; tell the program lead before any .github merge | program-lead |  |
+| 2026-12-03T21:19-08:00 | A paced batch screen spends the request's single re-screen; a mirror still held after it is batched again later, then goes to the held-imports agent | lead |  |
+| 2026-12-03T21:36-08:00 | S3 deviations accepted (ANALYZE patient_id unread, four more audit fixes, SNIRF time left to #2820); unread NIfTI unknown extensions and EDF+ annotations filed as issues (all datasets, outside the epic) | lead |  |
+| 2026-12-03T21:37-08:00 | docs#165 (acknowledgment paragraph) merges when Release A deploys, not before: it describes behavior production does not have yet | lead |  |
+| 2026-12-03T21:39-08:00 | Merge order: S2 (#2820) before S3 (#2825); S3 merges the epic in after S2, which closes S3's time finding. F1 resolves the fif.ts finish() conflict at its dev retarget (fif-person-field-unread in its two tests and runbook) | lead |  |
+| 2026-12-03T21:41-08:00 | S3 fixes credited-path and person-field gaps in touched readers (unplaced files, NIfTI text extensions closing #2826, NIRx continuation lines, FIF duplicates and experimenter); unread unknown keys (#2828) and FIF blocks after meas info (#2829) are coverage issues for all datasets, filed | lead |  |
+| 2026-12-03T21:43-08:00 | anonymized_name takes the subject-ID rule (a code is allowed, a name is not); already_in_flight is in-flight (code fix, test unchanged) | lead |  |
+| 2026-12-03T21:56-08:00 | Docs: one regenerated identifier-screening block from the final epic head (S2 mef3-subject-name, S3 person-field-unread copy) plus docs#165, merged when Release A deploys | lead |  |
 
 ## Log
 
@@ -137,3 +144,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:11-08:00 | S2 ead18adb: recordings-unread uncredited, transient re-screen once; r1 panel started |
 | 2026-12-03T21:15-08:00 | PR 2820 r1 lens A: 0 Critical; 5 pre-existing credited person-field paths -> S3 dispatched; 6 suggestions + 3 test gaps to S2 with lens B |
 | 2026-12-03T21:17-08:00 | org #174 broke parity on every dev-based PR; program lead synced dev via #2824; my miss acknowledged |
+| 2026-12-03T21:19-08:00 | PR 2820 r1 lens B: 0 Critical, 2 Important, 2 Moderate, 3 Suggestion; combined fix round sent |
+| 2026-12-03T21:33-08:00 | F1 r1 fixes at f01e0c70; FIF partial rate 1/471 (0.21%); r2 delta started |
+| 2026-12-03T21:36-08:00 | S3 PR 2825 reported; r1 panel started |
+| 2026-12-03T21:36-08:00 | PR 2799 r2 delta: dead FIF time bound (Important) + 4 suggestions sent; no third round |
+| 2026-12-03T21:37-08:00 | S2 r1 fixes 854c8fc4; MEF3 FP gate unchanged (210 files, 640 sessions); r2 delta started |
+| 2026-12-03T21:39-08:00 | PR 2825 r1 lens B: 0 Critical, 4 Important (time via S2; person_field_unread copy; ADR 0086 note; F1 conflict at retarget), 3 Suggestion; awaiting lens A |
+| 2026-12-03T21:41-08:00 | PR 2825 r1 lens A: 0 Critical, 3 Important, 4 Suggestion; combined fix round sent; issues 2828 2829 filed |
+| 2026-12-03T21:43-08:00 | PR 2820 r2: non-date-reader time gaps lost their re-screen; in-flight two names; fixes sent, last round |
+| 2026-12-03T21:49-08:00 | S2 verified at 711ce99c; CI watched |
+| 2026-12-03T21:56-08:00 | S3 r1 fixes ready (349d4997), pushing; generated docs change deferred to the release docs PR |
+| 2026-12-03T22:03-08:00 | S2 CI: parity (needs P3's workflow; synced in S2) + live check-github flake (issue 2831) |
+| 2026-12-03T22:04-08:00 | P5b r1 fixes 18b8993; observability#129 opened; review started |
