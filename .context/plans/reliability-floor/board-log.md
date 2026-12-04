@@ -29,6 +29,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:32-08:00 | Lead: G1a on dev (#2801, 5a18112f); resume G2a dev merge. Owner answers 2026-12-04: QB1 (a), QB3 (a) HEARTBEAT_PUSH_SECRET with per-source HMAC tokens, QB5 (a), QB6 (a); QB2, QB4 (default), QB7 in the owner queue. Tolerate ADRs 0154-0160 in adr-index on the G2b epic with holders named. G2 daily agent limit 50 for 2026-12-04. Close #1508 #2124 #1995 #2672 #2591 when #2800 is on dev; hold #2698, #2475 | lead |  |
 | 2026-12-03T20:52-08:00 | B8: the ticket section names the admin portal's Mail tab without a URL (no constant exists; a guessed URL would be a hand-kept copy) | manager |  |
 | 2026-12-03T21:02-08:00 | B8: no change to admin-portal ticket visibility in a reporting PR (authorization); the weekly count's predicate is stricter on purpose; ticketVisibleTo keeps its semantics | manager |  |
+| 2026-12-03T21:23-08:00 | Lead: parity drift from nemarDatasets/.github#174; #2824 syncs dev; then merge dev into the G2b epic and update phase branches (merge). Storing-tick timeout is G1b's Miniflare class (#2821): rerun once, forward the job id. Budget holds at 50 until 08:00 UTC | lead |  |
 
 ## Log
 
@@ -116,3 +117,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:03-08:00 | B1 r2: ready; two suggestions sent |
 | 2026-12-03T21:04-08:00 | B8 fixes pushed (856fa2e7); r2 delta started |
 | 2026-12-03T21:05-08:00 | B3 fixes pushed (b2d7f634); r2 delta started |
+| 2026-12-03T21:23-08:00 | #2806 CI: 2 failures in shard 1 (B1's, sent back) and 1 in shard 3 (workflow parity vs the org repo, external) |
+| 2026-12-03T21:23-08:00 | Org-repo workflow drift breaks dataset-workflow-parity for all PRs; reported to lead. Budget 50/50 today |
+| 2026-12-03T21:24-08:00 | B1 guard fix pushed (b241c1cc) |
