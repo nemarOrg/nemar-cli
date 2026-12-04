@@ -81,6 +81,24 @@ describe("migration-number-check", () => {
     rmSync(repo, { recursive: true, force: true });
   });
 
+  /** Commit `files` on top of `from` as tag `tag`, then put the working tree back on main. */
+  function tree(tag: string, from: string, files: Record<string, string>): void {
+    git("checkout", "-q", "--detach", from);
+    for (const [name, text] of Object.entries(files)) write(name, text);
+    git("add", "-A");
+    git("commit", "-q", "-m", tag);
+    git("tag", tag);
+    git("checkout", "-q", "main");
+  }
+
+  /** Add `files` to the base itself: a new commit on main, tagged `base`. */
+  function extendBase(files: Record<string, string>): void {
+    for (const [name, text] of Object.entries(files)) write(name, text);
+    git("add", "-A");
+    git("commit", "-q", "-m", "base, extended");
+    git("tag", "-f", "base");
+  }
+
   test("the base untouched and nothing new passes", () => {
     const r = run();
     expect(r.code).toBe(0);
@@ -156,6 +174,31 @@ describe("migration-number-check", () => {
     expect(r.stderr).toContain("applied migration 0003_last.sql was edited");
   });
 
+  test("a trailing comment with no space before it counts as a SQL edit", () => {
+    write("0003_last.sql", "-- why\nALTER TABLE a ADD COLUMN name TEXT;-- note\n");
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.stderr).toBe(
+      "applied migration 0003_last.sql was edited; an applied migration is never changed, add a new one",
+    );
+  });
+
+  test("an edit after a -- inside a string literal counts as a SQL edit", () => {
+    extendBase({ "0004_seed.sql": "INSERT INTO a (name) VALUES ('a--b');\n" });
+    write("0004_seed.sql", "INSERT INTO a (name) VALUES ('a--c');\n");
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("applied migration 0004_seed.sql was edited");
+  });
+
+  test("an edit of a SQL line that starts with a single - counts as a SQL edit", () => {
+    extendBase({ "0004_seed.sql": "INSERT INTO a (id) VALUES (\n  -1\n);\n" });
+    write("0004_seed.sql", "INSERT INTO a (id) VALUES (\n  -2\n);\n");
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("applied migration 0004_seed.sql was edited");
+  });
+
   test("a comment-only edit of an applied migration passes with a notice", () => {
     write(
       "0003_last.sql",
@@ -221,6 +264,81 @@ describe("migration-number-check", () => {
     });
   });
 
+  describe("with --known (an epic base and the dev tip)", () => {
+    const DEV_FILE = "CREATE TABLE dev_only (id INTEGER);\n";
+
+    beforeEach(() => {
+      // dev gained 0004_dev after the epic branched; the epic holds 0004_epic and 0005_epic.
+      tree("devtip", "base", { "0004_dev.sql": DEV_FILE });
+      extendBase({
+        "0004_epic.sql": "CREATE TABLE e1 (id INTEGER);\n",
+        "0005_epic.sql": "CREATE TABLE e2 (id INTEGER);\n",
+      });
+    });
+
+    test("an epic that merges dev with a lower new migration passes", () => {
+      write("0004_dev.sql", DEV_FILE);
+      expect(run("base", "--base-unapplied").code).toBe(1);
+      const r = run("base", "--base-unapplied", "--known", "devtip");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain("0 new (none), all above 0005");
+    });
+
+    test("a dev file whose text differs from dev's is new, and fails", () => {
+      write("0004_dev.sql", "CREATE TABLE dev_only (id TEXT);\n");
+      const r = run("base", "--base-unapplied", "--known", "devtip");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("0004_dev.sql is numbered at or below the base's highest, 0005");
+    });
+
+    test("an epic file numbered at or below the epic's own highest still fails", () => {
+      write("0004_dev.sql", DEV_FILE);
+      write("0005_other.sql", "CREATE TABLE e3 (id INTEGER);\n");
+      const r = run("base", "--base-unapplied", "--known", "devtip");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toBe(
+        "0005_other.sql is numbered at or below the base's highest, 0005; renumber it above 0005",
+      );
+    });
+
+    test("an unreadable --known ref fails with exit 1", () => {
+      const r = run("base", "--known", "no-such-ref");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toStartWith("cannot read the known ref no-such-ref: fatal:");
+    });
+  });
+
+  describe("with --tip (the base moved after the merge commit)", () => {
+    beforeEach(() => {
+      tree("tip", "base", { "0004_dev.sql": "CREATE TABLE dev_only (id INTEGER);\n" });
+    });
+
+    test("the tip gained a migration and the head adds nothing: passes", () => {
+      const r = run("base", "--tip", "tip");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe(
+        "migrations: 3 at the base (highest 0003), 0 new (none), all above 0004",
+      );
+    });
+
+    test("the tip gained 0004 and the head adds 0004: refused, saying the base moved", () => {
+      write("0004_ours.sql", "CREATE TABLE ours (id INTEGER);\n");
+      expect(run().code).toBe(0);
+      const r = run("base", "--tip", "tip");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toBe(
+        "0004_ours.sql is numbered at or below 0004: the base moved after this run's merge commit; merge the base in and renumber above 0004",
+      );
+    });
+
+    test("a head number above the tip's highest passes", () => {
+      write("0005_ours.sql", "CREATE TABLE ours (id INTEGER);\n");
+      const r = run("base", "--tip", "tip");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain("1 new (0005_ours.sql), all above 0004");
+    });
+  });
+
   test("a missing --base is a usage error", () => {
     const result = Bun.spawnSync(["bun", "run", SCRIPT], {
       cwd: repo,
@@ -247,48 +365,110 @@ describe("the lint job runs the migration number check", () => {
     expect(step?.run ?? "").toContain("bun run scripts/ci/migration-number-check.ts --base");
   });
 
-  test("the base ref and the previous tip reach the script only through env", () => {
+  test("every event value reaches the script only through env", () => {
     const run = step?.run ?? "";
     expect(run).not.toContain("${{");
-    expect(step?.env?.BASE_REF).toBe("${{ github.base_ref }}");
-    expect(step?.env?.BEFORE_SHA).toBe("${{ github.event.before }}");
-    expect(run).toContain('"+refs/heads/${BASE_REF}:refs/remotes/origin/migration-base"');
-    expect(run).toContain("--base refs/remotes/origin/migration-base");
-    expect(step?.env?.REF_NAME).toBe("${{ github.ref_name }}");
+    expect(step?.env).toEqual({
+      EVENT_NAME: "${{ github.event_name }}",
+      BASE_REF: "${{ github.base_ref }}",
+      BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+      BEFORE_SHA: "${{ github.event.before }}",
+      REF_NAME: "${{ github.ref_name }}",
+    });
   });
 
   /**
-   * Runs the step's own lines that choose the flag, as bash, and reads back what they chose:
-   * `--base-unapplied` exactly when the base (the PR's base branch, or the pushed branch) is
-   * neither dev nor main, so an inverted or dropped condition fails here.
+   * Runs the step's whole script in bash with `git` and `bun` replaced by PATH shims that print
+   * their arguments (stand-ins for external processes), and reads back every command it would run.
    */
-  test("--base-unapplied is passed exactly when the base is neither dev nor main", () => {
-    const run = step?.run ?? "";
-    const start = run.indexOf('if [ "$EVENT_NAME" = "pull_request" ]; then\n  target=');
-    const end = run.indexOf("fi\n", run.indexOf("applied=(--base-unapplied)"));
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    expect(run).toContain('migration-base "${applied[@]}"');
-    const choose = `${run.slice(start, end + 3)}echo "\${applied[@]}"\n`;
-    const chosen = (event: string, baseRef: string, refName: string): string =>
-      Bun.spawnSync(["bash", "-c", choose], {
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          EVENT_NAME: event,
-          BASE_REF: baseRef,
-          REF_NAME: refName,
-        },
+  describe("the step's script, run with git and bun shims", () => {
+    let shims: string;
+    beforeEach(() => {
+      shims = mkdtempSync(join(tmpdir(), "nemar-migration-step-"));
+      for (const tool of ["git", "bun"]) {
+        writeFileSync(join(shims, tool), `#!/bin/sh\necho "${tool} $*"\n`, { mode: 0o755 });
+      }
+    });
+    afterEach(() => {
+      rmSync(shims, { recursive: true, force: true });
+    });
+
+    function runStep(env: Record<string, string>): { code: number; lines: string[] } {
+      const result = Bun.spawnSync(["bash", "-c", step?.run ?? "exit 99"], {
+        env: { PATH: `${shims}:${process.env.PATH ?? "/usr/bin:/bin"}`, ...env },
         stdout: "pipe",
-      })
-        .stdout.toString()
-        .trim();
-    expect(chosen("pull_request", "dev", "2760/merge")).toBe("");
-    expect(chosen("pull_request", "main", "2760/merge")).toBe("");
-    expect(chosen("pull_request", "feature/issue-2755-epic-g1a-ci-guards", "2760/merge")).toBe(
-      "--base-unapplied",
-    );
-    expect(chosen("push", "", "dev")).toBe("");
-    expect(chosen("push", "", "main")).toBe("");
-    expect(chosen("push", "", "feature/issue-2755-epic-g1a-ci-guards")).toBe("--base-unapplied");
+        stderr: "pipe",
+      });
+      return { code: result.exitCode, lines: result.stdout.toString().trim().split("\n") };
+    }
+
+    const FETCH = "git fetch --no-tags --depth=1 origin";
+    const CHECK =
+      "bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base";
+    const EPIC = "feature/issue-2755-epic-g1a-ci-guards";
+    const push = (ref: string, before: string) => ({
+      EVENT_NAME: "push",
+      BASE_REF: "",
+      BASE_SHA: "",
+      BEFORE_SHA: before,
+      REF_NAME: ref,
+    });
+    const pr = (base: string) => ({
+      EVENT_NAME: "pull_request",
+      BASE_REF: base,
+      BASE_SHA: "1111111111111111111111111111111111111111",
+      BEFORE_SHA: "",
+      REF_NAME: "2760/merge",
+    });
+
+    test("a push that creates a branch prints the notice and runs nothing", () => {
+      expect(runStep(push(EPIC, "0".repeat(40)))).toEqual({
+        code: 0,
+        lines: ["::notice::new branch: no previous tip to compare"],
+      });
+    });
+
+    test("a push to dev compares with the previous tip, strictly", () => {
+      expect(runStep(push("dev", "abc123"))).toEqual({
+        code: 0,
+        lines: [`${FETCH} +abc123:refs/remotes/origin/migration-base`, CHECK],
+      });
+    });
+
+    test("a push to an epic branch also fetches dev, as known, and relaxes edits", () => {
+      expect(runStep(push(EPIC, "abc123"))).toEqual({
+        code: 0,
+        lines: [
+          `${FETCH} +abc123:refs/remotes/origin/migration-base`,
+          `${FETCH} +refs/heads/dev:refs/remotes/origin/migration-dev`,
+          `${CHECK} --base-unapplied --known refs/remotes/origin/migration-dev`,
+        ],
+      });
+    });
+
+    test("a pull request into dev or main compares with base.sha and the tip, strictly", () => {
+      for (const base of ["dev", "main"]) {
+        expect(runStep(pr(base))).toEqual({
+          code: 0,
+          lines: [
+            `${FETCH} +1111111111111111111111111111111111111111:refs/remotes/origin/migration-base`,
+            `${FETCH} +refs/heads/${base}:refs/remotes/origin/migration-tip`,
+            `${CHECK} --tip refs/remotes/origin/migration-tip`,
+          ],
+        });
+      }
+    });
+
+    test("a pull request into an epic branch also fetches dev, as known, and relaxes edits", () => {
+      expect(runStep(pr(EPIC))).toEqual({
+        code: 0,
+        lines: [
+          `${FETCH} +1111111111111111111111111111111111111111:refs/remotes/origin/migration-base`,
+          `${FETCH} +refs/heads/${EPIC}:refs/remotes/origin/migration-tip`,
+          `${FETCH} +refs/heads/dev:refs/remotes/origin/migration-dev`,
+          `${CHECK} --tip refs/remotes/origin/migration-tip --base-unapplied --known refs/remotes/origin/migration-dev`,
+        ],
+      });
+    });
   });
 });

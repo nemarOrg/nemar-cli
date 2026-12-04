@@ -906,7 +906,7 @@
     "test/manifest-jobs-migration.test.ts": 5,
     "test/mat-meta.test.ts": 216,
     "test/migration-0023.unit.test.ts": 5,
-    "test/migration-number-check.unit.test.ts": 6100,
+    "test/migration-number-check.unit.test.ts": 12500,
     "test/migration-prefixes.unit.test.ts": 200,
     "test/moved-commands-changelog.unit.test.ts": 74,
     "test/moved-commands.unit.test.ts": 179943,

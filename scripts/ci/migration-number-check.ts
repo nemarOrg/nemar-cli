@@ -12,6 +12,7 @@
  * the deployed ones.
  *
  *   bun run scripts/ci/migration-number-check.ts --base <git ref> [--base-unapplied]
+ *     [--tip <git ref>] [--known <git ref>]...
  *
  * The base's `.sql` files come from `git ls-tree <base>` and their text from the object store; the
  * head's come from the working tree, so the check sees what is about to be committed or merged.
@@ -21,9 +22,14 @@
  * 2. a file at the base whose SQL differs at the head. Both versions are compared after dropping
  *    full-line comments (lines whose first non-blank characters are `--`) and blank lines, so a
  *    comment-only edit passes with a notice. Any change inside a SQL line fails, including a
- *    trailing inline comment (`CREATE TABLE t (x); -- note`): that line is SQL text, not a comment
- *    line, and telling the two apart would need a SQL tokenizer;
- * 3. a file only at the head whose four-digit prefix is at or below the base's highest;
+ *    trailing inline comment (`CREATE TABLE t (x); -- note`, with or without the space), a `--`
+ *    inside a string literal, and a line that starts with a single `-` (`  -1,`): those lines are
+ *    SQL text, not comment lines, and telling the two apart would need a SQL tokenizer. The one
+ *    case the line rule gets wrong is a multi-line string literal whose continuation line starts
+ *    with `--`: it is treated as a comment, by design, since no migration here has one;
+ * 3. a new file whose four-digit prefix is at or below the base's highest, or at or below the
+ *    `--tip` tree's highest (then the message says the base moved). A head file is new when it is
+ *    not at the base and its name and exact text are not in the `--tip` tree or a `--known` tree;
  * 4. a base that cannot be read (an unresolvable ref, a failing `git ls-tree`): an unreadable base
  *    is a failure, never a pass.
  *
@@ -32,6 +38,15 @@
  * migrations no database has applied yet, so a phase may still fix, renumber or drop them): it
  * turns off refusals 1 and 2, prints a notice, and keeps refusal 3. The CI step passes it whenever
  * the base is neither `dev` nor `main`; the default is strict.
+ *
+ * `--tip` is for a pull request, whose head is a merge commit built from an older base commit:
+ * `--base` names that commit (refusals 1 and 2 and the new set are computed against it) and
+ * `--tip` the base branch now, so a number the base gained after the merge commit still refuses
+ * ours. A file in the tip but not in the head is the base moving, never a delete. `--known`
+ * (repeatable) names trees already numbered at the gate: the CI step passes the `dev` tip when
+ * the base is an epic branch, so merging `dev` into the epic does not make `dev`'s files new.
+ * Refusal 3's threshold for an epic base stays the epic's own highest; its numbers are
+ * provisional until the epic-to-`dev` gate.
  *
  * A head file without a four-digit `NNNN_` prefix is not judged here; `scripts/migration-prefixes.ts`
  * reports it. Exits 0 with one summary line when nothing is refused, 1 when anything is, and 2 for
@@ -67,15 +82,41 @@ function prefixOf(name: string): string | undefined {
   return PREFIX.exec(name)?.[1];
 }
 
+function highestPrefix(migrations: ReadonlyMap<string, string> | undefined): string | undefined {
+  let highest: string | undefined;
+  for (const name of migrations?.keys() ?? []) {
+    const prefix = prefixOf(name);
+    if (prefix !== undefined && (highest === undefined || prefix > highest)) highest = prefix;
+  }
+  return highest;
+}
+
+/** What {@link checkMigrationNumbers} compares besides the base and the head. */
+export interface MigrationNumberOptions {
+  /** False when no database has applied the base's migrations: refusals 1 and 2 are off. */
+  baseApplied?: boolean;
+  /**
+   * Trees whose migrations are already numbered at the gate (the `dev` tip, for an epic base). A
+   * head file whose name and exact text are in one of them is not new, so merging `dev` into an
+   * epic does not make `dev`'s files look like the epic's own.
+   */
+  known?: readonly ReadonlyMap<string, string>[];
+  /**
+   * The base branch's tip when the head was built from an older base commit (a pull request's
+   * merge commit). Its highest also bounds the new files, and its files count as known; a file in
+   * the tip but not in the head is the base moving, never a delete.
+   */
+  tip?: ReadonlyMap<string, string>;
+}
+
 /**
  * Compare the base's migrations with the head's, each a map from file name to file text.
- * With `baseApplied: false` only the numbering is checked (refusal 3).
- * Pure: the CLI below reads both sides and prints what this returns.
+ * Pure: the CLI below reads every tree and prints what this returns.
  */
 export function checkMigrationNumbers(
   base: ReadonlyMap<string, string>,
   head: ReadonlyMap<string, string>,
-  { baseApplied = true }: { baseApplied?: boolean } = {},
+  { baseApplied = true, known = [], tip }: MigrationNumberOptions = {},
 ): MigrationNumberCheck {
   const problems: string[] = [];
   const notices: string[] = [];
@@ -98,27 +139,35 @@ export function checkMigrationNumbers(
     }
   }
 
-  let highest: string | undefined;
-  for (const name of base.keys()) {
-    const prefix = prefixOf(name);
-    if (prefix !== undefined && (highest === undefined || prefix > highest)) highest = prefix;
-  }
+  const numbered = tip === undefined ? known : [...known, tip];
+  const added = [...head.keys()]
+    .filter((name) => !base.has(name))
+    .filter((name) => !numbered.some((tree) => tree.get(name) === head.get(name)))
+    .sort();
 
-  const added = [...head.keys()].filter((name) => !base.has(name)).sort();
-  if (highest !== undefined) {
-    for (const name of added) {
-      const prefix = prefixOf(name);
-      if (prefix !== undefined && prefix <= highest) {
-        problems.push(
-          `${name} is numbered at or below the base's highest, ${highest}; renumber it above ${highest}`,
-        );
-      }
+  const baseHighest = highestPrefix(base);
+  const tipHighest = highestPrefix(tip);
+  for (const name of added) {
+    const prefix = prefixOf(name);
+    if (prefix === undefined) continue;
+    if (baseHighest !== undefined && prefix <= baseHighest) {
+      problems.push(
+        `${name} is numbered at or below the base's highest, ${baseHighest}; renumber it above ${baseHighest}`,
+      );
+    } else if (tipHighest !== undefined && prefix <= tipHighest) {
+      problems.push(
+        `${name} is numbered at or below ${tipHighest}: the base moved after this run's merge commit; merge the base in and renumber above ${tipHighest}`,
+      );
     }
   }
 
-  const floor = highest ?? "none";
+  const floor =
+    [baseHighest, tipHighest]
+      .filter((h) => h !== undefined)
+      .sort()
+      .at(-1) ?? "none";
   const summary =
-    `migrations: ${base.size} at the base (highest ${floor}), ` +
+    `migrations: ${base.size} at the base (highest ${baseHighest ?? "none"}), ` +
     `${added.length} new (${added.length > 0 ? added.join(", ") : "none"}), all above ${floor}`;
   return { problems, notices, summary };
 }
@@ -140,8 +189,12 @@ function git(root: string, args: string[], stdin?: Uint8Array): Uint8Array {
   return result.stdout;
 }
 
-/** The base's migrations, name to text, read from the git object store. */
-export function readBaseMigrations(root: string, ref: string): Map<string, string> {
+/** The migrations in the tree at `ref`, name to text, read from the git object store. */
+export function readBaseMigrations(
+  root: string,
+  ref: string,
+  what = "the base",
+): Map<string, string> {
   const entries: { name: string; sha: string }[] = [];
   try {
     const commit = new TextDecoder()
@@ -161,7 +214,7 @@ export function readBaseMigrations(root: string, ref: string): Map<string, strin
     }
   } catch (err) {
     throw new UnreadableBase(
-      `cannot read the base ${ref}: ${err instanceof Error ? err.message : String(err)}`,
+      `cannot read ${what} ${ref}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
@@ -177,7 +230,7 @@ export function readBaseMigrations(root: string, ref: string): Map<string, strin
     );
   } catch (err) {
     throw new UnreadableBase(
-      `cannot read the base ${ref}: ${err instanceof Error ? err.message : String(err)}`,
+      `cannot read ${what} ${ref}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
   const decoder = new TextDecoder();
@@ -187,7 +240,7 @@ export function readBaseMigrations(root: string, ref: string): Map<string, strin
     const header = decoder.decode(out.subarray(at, eol)).split(" ");
     if (header[0] !== sha || header[1] !== "blob") {
       throw new UnreadableBase(
-        `cannot read the base ${ref}: git cat-file returned ${header.join(" ")}`,
+        `cannot read ${what} ${ref}: git cat-file returned ${header.join(" ")}`,
       );
     }
     const size = Number(header[2]);
@@ -208,14 +261,37 @@ export function readHeadMigrations(root: string): Map<string, string> {
   return migrations;
 }
 
+const USAGE =
+  "usage: bun run scripts/ci/migration-number-check.ts --base <git ref> [--base-unapplied] [--tip <git ref>] [--known <git ref>]...";
+
 function main(argv: string[]): number {
-  const at = argv.indexOf("--base");
-  const ref = at >= 0 ? argv[at + 1] : undefined;
-  const baseApplied = !argv.includes("--base-unapplied");
-  if (ref === undefined || ref === "" || ref.startsWith("--")) {
-    console.error(
-      "usage: bun run scripts/ci/migration-number-check.ts --base <git ref> [--base-unapplied]",
-    );
+  let ref: string | undefined;
+  let tipRef: string | undefined;
+  const knownRefs: string[] = [];
+  let baseApplied = true;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--base-unapplied") {
+      baseApplied = false;
+      continue;
+    }
+    const value = argv[i + 1];
+    if (
+      !["--base", "--tip", "--known"].includes(arg) ||
+      value === undefined ||
+      value === "" ||
+      value.startsWith("--")
+    ) {
+      console.error(USAGE);
+      return 2;
+    }
+    i++;
+    if (arg === "--base") ref = value;
+    else if (arg === "--tip") tipRef = value;
+    else knownRefs.push(value);
+  }
+  if (ref === undefined) {
+    console.error(USAGE);
     return 2;
   }
 
@@ -228,8 +304,12 @@ function main(argv: string[]): number {
   }
 
   let base: Map<string, string>;
+  let tip: Map<string, string> | undefined;
+  let known: Map<string, string>[];
   try {
     base = readBaseMigrations(root, ref);
+    tip = tipRef === undefined ? undefined : readBaseMigrations(root, tipRef, "the base tip");
+    known = knownRefs.map((k) => readBaseMigrations(root, k, "the known ref"));
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     return 1;
@@ -240,7 +320,7 @@ function main(argv: string[]): number {
       `base ${ref} is not dev or main: its migrations are not applied anywhere, so edits, renames and deletes of them are allowed; numbering is still checked`,
     );
   }
-  const result = checkMigrationNumbers(base, readHeadMigrations(root), { baseApplied });
+  const result = checkMigrationNumbers(base, readHeadMigrations(root), { baseApplied, known, tip });
   for (const notice of result.notices) console.log(notice);
   if (result.problems.length > 0) {
     for (const problem of result.problems) console.error(problem);
