@@ -34,3 +34,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:46-08:00 | merged 2762 (2424 fixture id counter) into epic as e7fe723b |
 | 2026-12-03T16:50-08:00 | German locale apt flake hit 2765 (shard 6) and 2760 (shard 3); filed 2771, card A10 |
 | 2026-12-03T17:02-08:00 | merged 2765 (1057 seed logins) into epic as 2567f0c9 |
+| 2026-12-03T17:15-08:00 | merged 2760 (2128 migration guard) into epic as c057373e |
+| 2026-12-03T17:20-08:00 | merged 2767 (1764 retire QA sync) into epic as 8b7ad7e2 |
+| 2026-12-03T17:23-08:00 | B0 done: ranked flake table saved to research/; inputs for G1b cards |
