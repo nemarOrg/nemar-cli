@@ -39,7 +39,9 @@
  * `Access-Control-*`, `Vary` and `X-Request-Id` headers. A 502, 503 or 504 keeps its own answer and gets
  * the reason when it has none; every other status is left as it is. The reason (`d1-export`, `d1-reset`,
  * `d1-overloaded`) reaches the error record (`middleware/server-errors.ts`). There is no `mode` field, so
- * the CLI never reads this 503 as the maintenance mode.
+ * the CLI never reads this 503 as the maintenance mode. A throw that escapes every error handler in a
+ * request that ended unavailable (Hono rethrows a thrown value that is not an `Error`) becomes the same
+ * 503, keeping the allowlisted headers the request had set.
  *
  * IDENTITY. The guarded `DB` is one object per raw binding per isolate: three caches are keyed by the
  * identity of `env.DB` (`jwksMemo`, `queueCaches`, `refreshStates`). The guarded env is a new object per
@@ -60,7 +62,17 @@
  *  - an export takes many short locks (one table at a time), so a request may succeed between them, and
  *    one that runs only into the first may still fail;
  *  - a call made outside any guarded invocation (a stray promise, a test that uses the binding directly)
- *    is passed through with no retry and no record.
+ *    is passed through with no retry and no record;
+ *  - a promise shared across requests (the in-flight refresh in `routes/compute/read.ts`, for one) runs
+ *    in the state of the request that created it, so a second request that awaits it gets neither its
+ *    retries nor the conversion;
+ *  - a route that swallows a D1 failure and answers a 404 or an empty 200 gets no 503 and no record;
+ *  - under workerd, what was measured is the platform fact the guard stands on (an `AsyncLocalStorage`
+ *    store reaches an awaited nested call and a `ctx.waitUntil` job after a timer, with the deployed
+ *    compatibility settings; held by a test in `d1-guard.test.ts`) and that the bundled Worker loads the
+ *    module and serves every RPC method through `guardD1Rpc` (`private-site-rpc-entry.test.ts`). A
+ *    retried read and a 503 conversion inside workerd are untested there: its D1 cannot be made to
+ *    return a transient text, so they are proven under Bun only.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -123,14 +135,14 @@ export function classifyD1Error(err: unknown): D1Cause | null {
 }
 
 /** The reason the error record carries for each cause. */
-export const D1_REASON: Readonly<Record<D1Cause, D1UnavailableReason>> = {
+const D1_REASON: Readonly<Record<D1Cause, D1UnavailableReason>> = {
   export: "d1-export",
   reset: "d1-reset",
   overloaded: "d1-overloaded",
 };
 
 /** The `Retry-After` seconds of the 503, per cause. */
-export const D1_RETRY_AFTER_SECONDS: Readonly<Record<D1Cause, number>> = {
+const D1_RETRY_AFTER_SECONDS: Readonly<Record<D1Cause, number>> = {
   export: 10,
   reset: 10,
   overloaded: 30,
@@ -245,23 +257,23 @@ export function isReadOnlySql(sql: string): boolean {
 }
 
 /** One invocation's retry schedule and sleep budget. */
-export interface D1RetryPolicy {
-  delaysMs: readonly number[];
-  budgetMs: number;
-}
+type D1RetryPolicy = Readonly<{ delaysMs: readonly number[]; budgetMs: number }>;
 
 /** A request (`fetch`) or a service-binding call. */
-export const REQUEST_RETRY_POLICY: D1RetryPolicy = { delaysMs: [250, 1_000], budgetMs: 1_500 };
+export const REQUEST_RETRY_POLICY: D1RetryPolicy = Object.freeze({
+  delaysMs: Object.freeze([250, 1_000]),
+  budgetMs: 1_500,
+});
 /** A `queue`, `scheduled` or `email` invocation. */
-export const HANDLER_RETRY_POLICY: D1RetryPolicy = {
-  delaysMs: [200, 600, 1_500],
+export const HANDLER_RETRY_POLICY: D1RetryPolicy = Object.freeze({
+  delaysMs: Object.freeze([200, 600, 1_500]),
   budgetMs: 10_000,
-};
+});
 /** The most jitter added to a sleep, as a fraction of it. */
-export const D1_RETRY_JITTER = 0.2;
+const D1_RETRY_JITTER = 0.2;
 
 /** What one invocation has spent and seen. */
-export interface D1GuardState {
+interface D1GuardState {
   /** Sleep still allowed, in milliseconds. */
   budgetMs: number;
   /** The cause of the first (by precedence) transient failure that left the guard, or null. */
@@ -330,7 +342,9 @@ async function retryAfter<T>(
     const read = isRead();
     const delay = read && entry.retried ? state.delaysMs[next] : undefined;
     if (delay !== undefined) {
-      const ms = delay * (1 + D1_RETRY_JITTER * timing.random());
+      // Whole milliseconds, so the largest jitter on the full schedule fills the budget exactly
+      // (250 * 1.2 + 1,000 * 1.2 = 1,500) instead of overrunning it by a rounding error.
+      const ms = Math.round(delay * (1 + D1_RETRY_JITTER * timing.random()));
       if (ms <= state.budgetMs) {
         state.budgetMs -= ms;
         state.retries += 1;
@@ -420,7 +434,14 @@ function guardPreparer<T extends object>(target: T): T {
       }
       if (prop === "batch") {
         return (statements: unknown[], ...rest: unknown[]) => {
-          const list = Array.isArray(statements) ? statements : [];
+          // Anything but an array goes to the binding unchanged, to be refused there as it would be.
+          if (!Array.isArray(statements)) {
+            return guardedCall(
+              () => false,
+              () => call(statements, ...rest) as Promise<unknown>,
+            );
+          }
+          const list = statements;
           const raw = list.map((s) =>
             typeof s === "object" && s !== null ? (originals.get(s) ?? s) : s,
           );
@@ -513,7 +534,7 @@ export function guardD1Handlers<T extends NonFetchHandlers>(handlers: T): T {
 }
 
 /** The message of the 503, per cause and whether a write was among the failures. */
-export function d1UnavailableMessage(cause: D1Cause, nonRead: boolean): string {
+function d1UnavailableMessage(cause: D1Cause, nonRead: boolean): string {
   if (nonRead && cause === "reset") {
     return "The database was briefly unavailable, and the change may or may not have been saved. Check before retrying.";
   }
@@ -600,9 +621,11 @@ export async function guardD1Requests(c: GuardContext, next: Next): Promise<void
   }
   logUnavailable(state);
   if (thrown) {
-    // A throw that escaped every error handler, in a request that ran into a transient D1 refusal.
+    // A throw that escaped every error handler, in a request that ran into a transient D1 refusal. What
+    // the request had set so far (the CORS answer among it) is `c.res`, of which the allowlist is kept.
+    const replaced = c.res;
     c.res = undefined;
-    c.res = unavailableResponse(cause, state.nonRead, new Response(null));
+    c.res = unavailableResponse(cause, state.nonRead, replaced);
     c.res.headers.set(ERROR_REASON_HEADER, D1_REASON[cause]);
     return;
   }
