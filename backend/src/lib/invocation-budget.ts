@@ -65,6 +65,22 @@
  * is not in this table: it runs on the daily tick, through the tenant sweep's "week" mode, and in the
  * observer's POST route, never on the 30-minute tick.
  *
+ * THE RELEASE SWEEP'S OWN INVOCATION. The held-mirror release sweep (`sweepHeldImports` in
+ * `services/import-release.ts`, ADR 0156) is not on the 30-minute tick: it runs on its own production-only
+ * cron, `HELD_IMPORT_SWEEP_CRON` ("15,45 * * * *"), and its branch of `scheduled()` returns before any other
+ * job starts, so it shares neither allowance with the jobs above. Its jobs, in the order it runs them:
+ *
+ *   job                                    stated D1 bound, and where it comes from
+ *   CI re-check (`recheckCiPendingMirrors`) unstated (at most `CI_RECHECK_LIMIT` = 20 rows)
+ *   held releases                          unstated (at most `RELEASE_SWEEP_LIMIT` = 20 rows: a stamp and a
+ *                                          release each, with an automatic acknowledgment for a screen that
+ *                                          awaits one)
+ *   lapsed re-dispatches                   unstated (at most `REDISPATCH_SWEEP_LIMIT` = 10 rows)
+ *
+ * Estimated from those row caps (not measured): about 8 statements a CI re-check, 15 a release and 10 a
+ * re-dispatch, plus its three selects, so about 600 D1 queries, inside D1_QUERIES_PER_INVOCATION. Its
+ * subrequests are counted beside the tick's in `services/compute-derivatives.ts`.
+ *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a
  * handler's 10 s retry budget can spend dozens of them, so a tick that runs into a backup export uses

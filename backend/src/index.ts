@@ -113,7 +113,7 @@ import {
 import { isGenericImportError, lastErrorAssignmentSql } from "./services/import-error";
 import { importIssueSweepLogLines, runImportIssueSweepCron } from "./services/import-issue-sweep";
 import { runImportRecovery } from "./services/import-recovery";
-import { sweepHeldImports } from "./services/import-release";
+import { HELD_IMPORT_SWEEP_CRON, sweepHeldImports } from "./services/import-release";
 import { sweepImportRetries } from "./services/import-retry";
 import { shouldRunWeeklySummary, weeklyHeadline } from "./services/import-weekly-summary";
 import {
@@ -1012,6 +1012,38 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
+    // ADR 0156: held OpenNeuro mirror imports, on their own invocation (production's
+    // "15,45 * * * *", HELD_IMPORT_SWEEP_CRON), off the auto-import tick so the sweep's releases
+    // (up to RELEASE_SWEEP_LIMIT, each with an automatic acknowledgment's reads), CI re-checks
+    // (CI_RECHECK_LIMIT) and re-dispatches (REDISPATCH_SWEEP_LIMIT) do not share the tick's
+    // subrequest and D1 allowances. It re-checks a mirror request blocked while BIDS validation was
+    // pending, publishes held imports whose gates are now clear through the approve-dispatch path,
+    // and re-dispatches a server run whose lease lapsed on an error. It returns here, before the
+    // daily section. PRODUCTION-ONLY, by AGENTS.md's default for a new cron job: it dispatches
+    // approvals against the shared nemarDatasets org, whose dev id pattern accepts `on` ids; so it
+    // is not in staging's triggers or DEV_CRON_ALLOWLIST, and the sweep also refuses outside
+    // production on its own.
+    if (event.cron === HELD_IMPORT_SWEEP_CRON) {
+      if (!isNonProductionEnv(env)) {
+        ctx.waitUntil(
+          sweepHeldImports(env)
+            .then((r) => {
+              const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} ciFailed=${r.ci.failed} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
+              if (r.errors + r.ci.errors > 0) console.error(line);
+              else if (r.released + r.redispatched + r.ci.unblocked + r.ci.failed > 0) {
+                console.log(line);
+              }
+            })
+            .catch((err) =>
+              console.error(
+                "[import-release-sweep] sweep failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+      }
+      return;
+    }
     // Two cron schedules share this handler; branch on which one fired so the
     // daily jobs don't run on the frequent auto-import tick (#775). The
     // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
@@ -1048,28 +1080,6 @@ const workerHandlers = recordHandlerFailures({
             .catch((err) =>
               console.error(
                 "[identifier-screen-sweep] sweep failed:",
-                err instanceof Error ? (err.stack ?? err.message) : err,
-              ),
-            ),
-        );
-        // ADR 0156: held OpenNeuro mirror imports. Re-checks a mirror request blocked while BIDS
-        // validation was pending, publishes held imports whose gates are now clear through the
-        // approve-dispatch path, and re-dispatches a server run whose lease lapsed on an error.
-        // PRODUCTION-ONLY and absent from DEV_CRON_ALLOWLIST: it dispatches approvals against the
-        // shared nemarDatasets org, whose dev id pattern accepts `on` ids. The sweep also refuses
-        // outside production on its own.
-        ctx.waitUntil(
-          sweepHeldImports(env)
-            .then((r) => {
-              const line = `[import-release-sweep] ciChecked=${r.ci.checked} ciUnblocked=${r.ci.unblocked} ciFailed=${r.ci.failed} tried=${r.tried} released=${r.released} redispatched=${r.redispatched} errors=${r.errors + r.ci.errors}`;
-              if (r.errors + r.ci.errors > 0) console.error(line);
-              else if (r.released + r.redispatched + r.ci.unblocked + r.ci.failed > 0) {
-                console.log(line);
-              }
-            })
-            .catch((err) =>
-              console.error(
-                "[import-release-sweep] sweep failed:",
                 err instanceof Error ? (err.stack ?? err.message) : err,
               ),
             ),

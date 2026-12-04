@@ -9,8 +9,9 @@
  *   - the identifier screen's callback stores a result (`routes/callbacks/identifier-screen.ts`);
  *   - an administrator acknowledges the screen without approving (the batch acknowledgment's
  *     route calls it with `acknowledgment` for every mirror it acknowledged);
- *   - the 30-minute tick (`sweepHeldImports`), which also re-checks a request blocked while BIDS
- *     validation was pending and re-dispatches a server-started run whose lease lapsed on an error.
+ *   - the release sweep (`sweepHeldImports`), every 30 minutes on its own production-only cron
+ *     ({@link HELD_IMPORT_SWEEP_CRON}), which also re-checks a request blocked while BIDS validation
+ *     was pending and re-dispatches a server-started run whose lease lapsed on an error.
  *
  * It publishes ONLY through the approve-dispatch path (`claimAndDispatchApproval`): the claim on the
  * lease, the dispatch token, the executor's run of `/approve`. Never `runPublicationApproval` in the
@@ -81,16 +82,25 @@ export { MIRROR_ID_RE };
 /** What started a release attempt; recorded on its audit row. */
 export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "redispatch";
 
-/** Held requests the tick tries, at most. */
+/**
+ * The cron string of the release sweep's own invocation, in production's `[triggers]` only: every
+ * 30 minutes, at a quarter past and a quarter to the hour, so it never shares an invocation (and its
+ * allowances) with the auto-import tick on the hour and the half hour, and misses the daily jobs at
+ * 03:00, the D1 export at 04:40, the MeSH sync at 05:20 and the citation run near 06:18. Its
+ * worst case is counted in `lib/invocation-budget.ts` and `services/compute-derivatives.ts`.
+ */
+export const HELD_IMPORT_SWEEP_CRON = "15,45 * * * *";
+
+/** Held requests the sweep tries, at most. */
 export const RELEASE_SWEEP_LIMIT = 20;
 /**
  * A mirror whose automatic acknowledgment could not be decided because a read failed (a held
- * detail that starts `retry:`) is evaluated again at most this often by the tick.
+ * detail that starts `retry:`) is evaluated again at most this often by the sweep.
  */
 export const AUTO_ACK_RETRY_HOURS = 6;
-/** Lapsed, errored server runs the tick re-dispatches, at most. */
+/** Lapsed, errored server runs the sweep re-dispatches, at most. */
 export const REDISPATCH_SWEEP_LIMIT = 10;
-/** CI-pending mirror requests the tick re-checks, at most. */
+/** CI-pending mirror requests the sweep re-checks, at most. */
 export const CI_RECHECK_LIMIT = 20;
 /** GitHub's comparison lists at most this many files: a list this long may not be all of them. */
 const COMPARE_FILES_MAX = 300;
@@ -713,7 +723,7 @@ const AS_READ_SQL =
 
 /**
  * Re-check the BIDS validation of mirror requests blocked while it was pending or running, the
- * daily sweep's rule (`evaluateBlockedBidsValidation`) on the 30-minute tick: green releases the
+ * daily sweep's rule (`evaluateBlockedBidsValidation`) on the release sweep: green releases the
  * request to `requested` and starts its screen; red re-blocks it with the block reason
  * `bids_validation_failed` ("BIDS validation failed"), which holds it for a person; anything else
  * waits.
@@ -815,7 +825,7 @@ export async function recheckCiPendingMirrors(
 }
 
 // ============================================================================
-// The 30-minute tick
+// The release sweep, on its own cron
 // ============================================================================
 
 export interface HeldImportSweepResult {
@@ -828,7 +838,7 @@ export interface HeldImportSweepResult {
 }
 
 /**
- * The 30-minute tick's pass (production only): the CI re-check, then up to
+ * The release sweep (production only, {@link HELD_IMPORT_SWEEP_CRON}): the CI re-check, then up to
  * {@link RELEASE_SWEEP_LIMIT} held mirror requests whose job is complete and whose data is verified
  * and whose screen can lead somewhere (a clear verdict, an acknowledged one, or one that asks for
  * the re-run not yet spent), then up to {@link REDISPATCH_SWEEP_LIMIT} lapsed, errored server
@@ -897,7 +907,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     for (const row of held.results) {
       result.tried++;
       // Its own fault: a failed stamp costs this request its place in the rotation, never the
-      // rest of the tick.
+      // rest of the sweep.
       try {
         await env.DB.prepare(
           "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",
