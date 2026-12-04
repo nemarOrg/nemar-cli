@@ -257,6 +257,9 @@ export const AUTO_IMPORT_DISPATCH_ACTION = "auto_import_dispatch";
 /** The audit action of a retry dispatch (the fast first retry or the daily engine): its lease. */
 export const IMPORT_RETRY_DISPATCH_ACTION = "import_retry_dispatch";
 
+/** The audit action of an operator's CLI dispatch (`POST /admin/imports/dispatch-lease`): its lease. */
+export const MANUAL_IMPORT_DISPATCH_ACTION = "manual_import_dispatch";
+
 /** The audit action of a dispatch GitHub refused with a 4xx: it queued no run, so it ends the
  *  lease the reservation took. Written by the tick and by the retry engine alike. */
 export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused";
@@ -273,7 +276,8 @@ export const DISPATCH_LEASE_MS = 3 * 60 * 60 * 1000;
  * The source ids under a dispatch lease at `now` (ADR 0154), as a subquery. `now` is an SQL
  * expression (a parameter, never input), compared with the `dispatched_until` the dispatch wrote
  * into its reservation row (`audit_log`, keyed by source id): the tick's
- * {@link AUTO_IMPORT_DISPATCH_ACTION} or a retry's {@link IMPORT_RETRY_DISPATCH_ACTION}.
+ * {@link AUTO_IMPORT_DISPATCH_ACTION}, a retry's {@link IMPORT_RETRY_DISPATCH_ACTION}, or an
+ * operator's {@link MANUAL_IMPORT_DISPATCH_ACTION}.
  *
  * A lease ends early when a callback of the dispatched run arrives: every import-state callback
  * the workflow posts carries its run's URL, and the dispatch cleared `workflow_run_url` when it
@@ -286,7 +290,8 @@ export const DISPATCH_LEASE_MS = 3 * 60 * 60 * 1000;
  */
 export function leasedSourceIdsSql(now: string): string {
   return `SELECT a.resource_id FROM audit_log a
-           WHERE a.action IN ('${AUTO_IMPORT_DISPATCH_ACTION}', '${IMPORT_RETRY_DISPATCH_ACTION}')
+           WHERE a.action IN ('${AUTO_IMPORT_DISPATCH_ACTION}', '${IMPORT_RETRY_DISPATCH_ACTION}',
+                              '${MANUAL_IMPORT_DISPATCH_ACTION}')
              AND (CASE WHEN json_valid(a.details)
                        THEN json_extract(a.details, '$.dispatched_until') END) > ${now}
              AND NOT EXISTS (SELECT 1 FROM import_jobs lj
@@ -640,7 +645,8 @@ export async function recoverRow(db: D1Database, datasetId: string): Promise<voi
 
 /**
  * The retry claim (see {@link applyRetryPlan}). `?1` dataset, `?2` the `recovery_attempts` the lane
- * read, `?3` the next attempt, `?4` its `next_retry_at`, `?5` now. Exported for the test.
+ * read, `?3` the next attempt, `?4` its `next_retry_at`, `?5` now. The job must still be in a retry
+ * status: an import that started meanwhile (`preparing` and on) is not claimed. Exported for the test.
  */
 export const RETRY_CLAIM_SQL = `UPDATE import_jobs
     SET recovery_attempts = ?3,
@@ -651,6 +657,7 @@ export const RETRY_CLAIM_SQL = `UPDATE import_jobs
         updated_at = ?5
   WHERE dataset_id = ?1
     AND recovery_attempts = ?2
+    AND status IN ('failed', 'incomplete', 'quarantined')
     AND blocklisted = 0
     AND source_id NOT IN (${leasedSourceIdsSql("?5")})`;
 
@@ -766,16 +773,22 @@ export async function applyRetryPlan(
     }
     // The lease, as the tick writes one: until dispatched_until or the run's first callback, no
     // lane sends this dataset again. A failed write is logged; the claim already guards the lanes.
+    // `prior_upstream` records whether the job's error before this retry carried the upstream
+    // marker: recovery reads it to send no second mail for a retry that fails upstream again.
     try {
-      await env.DB.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)")
+      await env.DB.prepare(
+        `INSERT INTO audit_log (action, resource_id, details)
+         SELECT ?1, ?2, json_object('dataset_id', ?3, 'attempt', ?4, 'dispatched_until', ?5,
+                                    'prior_upstream',
+                                    CASE WHEN last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%' THEN 1 ELSE 0 END)
+           FROM import_jobs WHERE dataset_id = ?3`,
+      )
         .bind(
           IMPORT_RETRY_DISPATCH_ACTION,
           item.sourceId,
-          JSON.stringify({
-            dataset_id: item.datasetId,
-            attempt: item.decision.nextRecoveryAttempt,
-            dispatched_until: nowSqlite(now + DISPATCH_LEASE_MS),
-          }),
+          item.datasetId,
+          item.decision.nextRecoveryAttempt,
+          nowSqlite(now + DISPATCH_LEASE_MS),
         )
         .run();
     } catch (err) {

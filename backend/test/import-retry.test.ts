@@ -52,6 +52,7 @@ import {
 } from "../src/services/import-retry";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { subjects, withFakeResend } from "./helpers/resend";
 
 // ---------------------------------------------------------------------------
 // decideRetryAction
@@ -1377,5 +1378,101 @@ describe("the recovery read cannot be starved by jobs it leaves alone", () => {
       discovered: null,
     });
     expect(r.toVerify).toBe(1);
+  });
+});
+
+describe("the claim takes only a job still in a retry status", () => {
+  test("a manual import that moved the job to preparing after the read is not sent again", async () => {
+    resetGh();
+    const db = freshDb();
+    const now = Date.now();
+    failedJob(db, "on000001", now - 8 * 3600_000);
+    const inputs = (db.prepare(IMPORT_RETRY_CANDIDATES_QUERY).all(at(now), 25) as never[]).map(
+      (r) => retryCandidateInput(r, { complete: false }, now),
+    );
+    // What POST /admin/datasets/import's seed does when an operator starts the import meanwhile.
+    db.run(
+      "UPDATE import_jobs SET status = 'preparing', stage = 'prepare', last_error = NULL WHERE dataset_id = 'on000001'",
+    );
+    const r = await runDailyRetryTick(retryEnv(db), inputs, now);
+    expect(r.dispatched).toBe(0);
+    expect(gh.sent).toEqual([]);
+  });
+});
+
+describe("a retried quarantine mails the admins only for a new cause (through the import-state callback)", () => {
+  const ADMIN = "retryadmin@example.org";
+  async function retryThenFail(errorMessage: string): Promise<string[]> {
+    resetGh();
+    const db = freshDb();
+    const now = Date.now();
+    db.run(
+      `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+       VALUES ('retryadmin', ?, 'x', 'approved', 'admin', 1)`,
+      [ADMIN],
+    );
+    insertJob(db, {
+      dataset_id: "on009082",
+      source_id: "ds009082",
+      status: "quarantined",
+      last_error: `${OPENNEURO_UPSTREAM_MARKER} OpenNeuro objects not anonymously readable`,
+      updated_at: at(now - 3600_000),
+    });
+    db.run("UPDATE import_jobs SET completed_at = ? WHERE dataset_id = 'on009082'", [
+      at(now - 3600_000),
+    ]);
+    expect((await runFastFirstRetries(retryEnv(db), { now, budget: 5 })).dispatched).toBe(1);
+    return withFakeResend(async (mailed) => {
+      const app = new Hono();
+      app.route("/webhooks", webhooks);
+      const pending: Promise<unknown>[] = [];
+      const res = await app.request(
+        "/webhooks/import-state",
+        {
+          method: "POST",
+          headers: { "X-Webhook-Token": "tok", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataset_id: "on009082",
+            source: "openneuro",
+            source_id: "ds009082",
+            stage: "prepare",
+            status: "failed",
+            error_message: errorMessage,
+            workflow_run_url: "https://github.com/nemarDatasets/.github/actions/runs/4",
+          }),
+        },
+        {
+          DB: realD1(db),
+          NEMAR_WEBHOOK_TOKEN: "tok",
+          ENVIRONMENT: "test",
+          DEV_ADMIN_NOTIFICATIONS: "1",
+          DEV_EMAIL_ALLOWLIST: ADMIN,
+          RESEND_API_KEY: "re_test",
+        } as never,
+        {
+          waitUntil: (p: Promise<unknown>) => pending.push(p),
+          passThroughOnException() {},
+        } as never,
+      );
+      expect(res.status).toBe(200);
+      await Promise.allSettled(pending);
+      return subjects(mailed).filter((subject) => subject.startsWith("NEMAR import quarantined"));
+    });
+  }
+
+  test("upstream again after an upstream quarantine: no mail", async () => {
+    expect(
+      await retryThenFail(
+        `${OPENNEURO_UPSTREAM_MARKER} OpenNeuro objects not anonymously readable`,
+      ),
+    ).toEqual([]);
+  });
+
+  test("an annex-uuid conflict on the retry: one mail", async () => {
+    expect(
+      await retryThenFail(
+        `${NEMAR_ANNEX_UUID_CONFLICT_MARKER} bucket annex-uuid belongs to another remote`,
+      ),
+    ).toEqual(["NEMAR import quarantined: on009082"]);
   });
 });

@@ -380,10 +380,10 @@ describe("classifyQuarantineCause", () => {
 });
 
 describe("shouldMailQuarantine (ADR 0154)", () => {
-  test("a retry that fails upstream again is quiet; its first quarantine and any other cause mail", () => {
-    expect(shouldMailQuarantine("upstream_inaccessible", 0)).toBe(true);
-    expect(shouldMailQuarantine("upstream_inaccessible", 3)).toBe(false);
-    expect(shouldMailQuarantine("unambiguous_orphan", 3)).toBe(true);
-    expect(shouldMailQuarantine("mirror_lag", 0)).toBe(false);
+  test("an upstream retry of an upstream failure is quiet; a first one, or any other cause, mails", () => {
+    expect(shouldMailQuarantine("upstream_inaccessible", false)).toBe(true);
+    expect(shouldMailQuarantine("upstream_inaccessible", true)).toBe(false);
+    expect(shouldMailQuarantine("not_found_dataset", true)).toBe(true);
+    expect(shouldMailQuarantine("mirror_lag", false)).toBe(false);
   });
 });

@@ -313,13 +313,14 @@ export const QUARANTINE_REASONS_WITHOUT_MAIL: ReadonlySet<string> = new Set(["mi
 
 /**
  * Whether a quarantine mails the admins. Never for {@link QUARANTINE_REASONS_WITHOUT_MAIL}; and not
- * for an engine retry (`recovery_attempts > 0`) that failed upstream again: the retry claim moves a
- * quarantined job to `failed` so its run's failure is recorded (ADR 0154), and the first upstream
- * quarantine already mailed. Any other cause a retry meets (an annex-uuid conflict, #2161) mails.
+ * for a retry that fails upstream again when the error before it already carried the upstream
+ * marker (`priorUpstream`, recorded on the retry's lease row): the retry claim moves a quarantined
+ * job to `failed` so its run's failure is recorded (ADR 0154), and that earlier upstream quarantine
+ * already mailed. Any other cause a retry meets (an annex-uuid conflict, #2161) mails.
  */
-export function shouldMailQuarantine(reason: string, recoveryAttempts: number): boolean {
+export function shouldMailQuarantine(reason: string, priorUpstream: boolean): boolean {
   if (QUARANTINE_REASONS_WITHOUT_MAIL.has(reason)) return false;
-  return !(reason === "upstream_inaccessible" && recoveryAttempts > 0);
+  return !(reason === "upstream_inaccessible" && priorUpstream);
 }
 
 function isAutoRollbackEnabled(env: Bindings): boolean {
@@ -427,7 +428,11 @@ export async function runImportRecovery(
 ): Promise<"rolled_back" | "quarantined" | "awaiting_publication"> {
   const job = await db
     .prepare(
-      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at, recovery_attempts,
+      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at,
+              (SELECT json_extract(a.details, '$.prior_upstream') FROM audit_log a
+                WHERE a.action = 'import_retry_dispatch' AND a.resource_id = import_jobs.source_id
+                  AND json_valid(a.details)
+                ORDER BY a.id DESC LIMIT 1) AS retry_prior_upstream,
               (SELECT MAX(pr.requested_at) FROM publication_requests pr
                 WHERE pr.dataset_id = import_jobs.dataset_id
                   AND pr.status IN ('requested', 'approving', 'blocked')) AS open_request_at
@@ -440,7 +445,7 @@ export async function runImportRecovery(
       workflow_run_url: string | null;
       last_error: string | null;
       attempt_started_at: string | null;
-      recovery_attempts: number | null;
+      retry_prior_upstream: number | null;
       open_request_at: string | null;
     }>();
 
@@ -560,7 +565,7 @@ export async function runImportRecovery(
     decision,
     autoRollbackEnabled: isAutoRollbackEnabled(env),
   });
-  if (shouldMailQuarantine(decision.reason, job?.recovery_attempts ?? 0)) {
+  if (shouldMailQuarantine(decision.reason, job?.retry_prior_upstream === 1)) {
     await alertAdmins(db, env, datasetId, decision.reason, job);
   }
   console.warn(`[import-recovery] quarantined ${datasetId} (${decision.reason})`);
