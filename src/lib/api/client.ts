@@ -103,19 +103,15 @@ function boundErrorText(text: string): string {
 }
 
 /**
- * The methods a transient 5xx is retried for: reads only. Every other method is sent once, whatever
- * the answer, because a write that reached the server before it failed must not be repeated.
+ * The methods a transient answer is retried for: reads only. Every other method is sent once,
+ * whatever the answer, because a write that reached the server before it failed must not be repeated.
  */
 const TRANSIENT_RETRY_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 
 /** The longest `Retry-After` a read waits out before its next attempt, in seconds. */
 export const TRANSIENT_RETRY_AFTER_CAP_SECONDS = 30;
-/** Retries after a 503 that names a numeric `Retry-After` (so at most three attempts). */
+/** Retries after a transient 503 (so at most three attempts). */
 export const TRANSIENT_RETRY_AFTER_MAX_RETRIES = 2;
-/** The pause before retrying a 500, 502 or 504, or a 503 without a numeric `Retry-After`. */
-export const TRANSIENT_5XX_PAUSE_SECONDS = 2;
-/** Retries after such an answer (so at most two attempts). */
-export const TRANSIENT_5XX_MAX_RETRIES = 1;
 
 /** The seconds a response's `Retry-After` header names: finite and at least 0, or undefined. */
 function retryAfterSecondsOf(response: Response): number | undefined {
@@ -126,35 +122,25 @@ function retryAfterSecondsOf(response: Response): number | undefined {
 }
 
 /**
- * Whether a read's answer is a transient failure worth sending again, and how: a 503 with a numeric
- * `Retry-After` waits that long (capped) up to twice; a 500, 502, 504, or a 503 without one, waits
- * briefly once. The maintenance 503 (`mode` is `read-only` or `full`) is not transient: it becomes a
- * `MaintenanceError` at once. A network failure (status 0) never gets here; callers classify it.
+ * The seconds to wait before sending a read again, or null when its answer is not transient. Only
+ * the contract of the decision "A transient backend condition answers 503 with Retry-After" counts:
+ * a 503 with a numeric `Retry-After` whose body is not maintenance (`mode` is `read-only` or `full`,
+ * which becomes a `MaintenanceError` at once). Any other 5xx is sent once: several routes answer a
+ * 500, 502 or bare 503 on purpose, with a meaning the caller reads. A network failure (status 0)
+ * never gets here; callers classify it.
  */
-function transientRetryPlan(
-  response: Response,
-  rawBody: string,
-): { waitSeconds: number; maxRetries: number } | null {
-  const status = response.status;
-  if (status === 503) {
-    let mode: unknown;
-    try {
-      mode = (JSON.parse(rawBody) as { mode?: unknown } | null)?.mode;
-    } catch {
-      mode = undefined;
-    }
-    if (mode === "read-only" || mode === "full") return null;
-    const retryAfter = retryAfterSecondsOf(response);
-    if (retryAfter !== undefined) {
-      return {
-        waitSeconds: Math.min(retryAfter, TRANSIENT_RETRY_AFTER_CAP_SECONDS),
-        maxRetries: TRANSIENT_RETRY_AFTER_MAX_RETRIES,
-      };
-    }
-  } else if (status !== 500 && status !== 502 && status !== 504) {
-    return null;
+function transientRetryWaitSeconds(response: Response, rawBody: string): number | null {
+  if (response.status !== 503) return null;
+  const retryAfter = retryAfterSecondsOf(response);
+  if (retryAfter === undefined) return null;
+  let mode: unknown;
+  try {
+    mode = (JSON.parse(rawBody) as { mode?: unknown } | null)?.mode;
+  } catch {
+    mode = undefined;
   }
-  return { waitSeconds: TRANSIENT_5XX_PAUSE_SECONDS, maxRetries: TRANSIENT_5XX_MAX_RETRIES };
+  if (mode === "read-only" || mode === "full") return null;
+  return Math.min(retryAfter, TRANSIENT_RETRY_AFTER_CAP_SECONDS);
 }
 
 /** Waits `ms`, or less when `signal` aborts first; never rejects. */
@@ -196,11 +182,18 @@ async function waitBeforeRetry(seconds: number, signal: AbortSignal | undefined)
 }
 
 /**
+ * The fetch options of `request()`, plus `retryTransient`: false sends a read once even when it is
+ * answered with a transient 503 (a fire-and-forget read, or a caller that waits out `Retry-After` in
+ * its own loop). True by default; a write is never retried either way.
+ */
+export type RequestOptions = RequestInit & { retryTransient?: boolean };
+
+/**
  * Make an authenticated or unauthenticated API request
  */
 export async function request<T>(
   path: string,
-  options: RequestInit = {},
+  requestOptions: RequestOptions = {},
   authenticated: boolean | "optional" = false,
   // Optional wire-contract schema (epic #896, #898). When provided, the parsed
   // response is validated against it and the VALIDATED value is returned, so a
@@ -216,6 +209,7 @@ export async function request<T>(
   // stall it. A caller's own `options.signal` still aborts the request.
   timeoutMs?: number,
 ): Promise<T> {
+  const { retryTransient = true, ...options } = requestOptions;
   const url = `${getApiUrl()}${path}`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -237,7 +231,7 @@ export async function request<T>(
   const requestBody = typeof options.body === "string" ? options.body : undefined;
 
   // One exchange: the fetch and the body read. Called again, with the same URL, headers and body,
-  // when a read is answered with a transient 5xx (`transientRetryPlan`).
+  // when a read is answered with a transient 503 (`transientRetryWaitSeconds`).
   const sendOnce = async (): Promise<{ response: Response; rawBody: string }> => {
     const startedAt = Date.now();
 
@@ -326,14 +320,14 @@ export async function request<T>(
   };
 
   let { response, rawBody } = await sendOnce();
-  if (TRANSIENT_RETRY_METHODS.has(method.toUpperCase())) {
-    for (let retries = 0; ; retries++) {
-      const plan = transientRetryPlan(response, rawBody);
-      if (plan === null || retries >= plan.maxRetries) break;
+  if (retryTransient && TRANSIENT_RETRY_METHODS.has(method.toUpperCase())) {
+    for (let retries = 0; retries < TRANSIENT_RETRY_AFTER_MAX_RETRIES; retries++) {
+      const waitSeconds = transientRetryWaitSeconds(response, rawBody);
+      if (waitSeconds === null) break;
       process.stderr.write(
-        `NEMAR answered ${response.status}; retrying in ${plan.waitSeconds} s (${retries + 1} of ${plan.maxRetries}).\n`,
+        `NEMAR answered ${response.status}; retrying in ${waitSeconds} s (${retries + 1} of ${TRANSIENT_RETRY_AFTER_MAX_RETRIES}).\n`,
       );
-      await waitBeforeRetry(plan.waitSeconds, options.signal ?? undefined);
+      await waitBeforeRetry(waitSeconds, options.signal ?? undefined);
       ({ response, rawBody } = await sendOnce());
     }
   }

@@ -657,11 +657,14 @@ export async function listMyComputeJobs(
  */
 export async function getMyComputeJob(
   jobId: string,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number; retryTransient?: boolean } = {},
 ): Promise<ComputeUserJobResponse> {
   return request(
     `/compute/me/jobs/${encodeURIComponent(jobId)}`,
-    options.signal ? { signal: options.signal } : {},
+    {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.retryTransient === undefined ? {} : { retryTransient: options.retryTransient }),
+    },
     true,
     ComputeUserJobResponseSchema,
     "json",

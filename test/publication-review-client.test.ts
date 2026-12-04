@@ -55,7 +55,7 @@ import {
   REVIEW_UNREADABLE_HEADLINE,
   reviewGateRefusalText,
 } from "../shared/publication-review";
-import { request, setTransientRetrySleepForTests } from "../src/lib/api/client";
+import { request } from "../src/lib/api/client";
 import { ApiError } from "../src/lib/api/errors";
 import {
   approvePublication,
@@ -761,20 +761,12 @@ describe("readReview carries the Worker's definitive refusal of the read", () =>
         expect(read.why).toBe(`HTTP ${status}`);
       }
     }
-    // The client retries a read's 5xx (at most three attempts), so a persisting 5xx is scripted
-    // for every attempt and the wait between them is skipped.
-    setTransientRetrySleepForTests(async () => {});
-    try {
-      for (const status of [409, 429, 500, 502, 503]) {
-        scripted = Array.from({ length: 3 }, () => ({ status, body: { error: "Not final" } }));
-        const read = await readReview(PROD_DATASET);
-        expect(read.kind, String(status)).toBe("unreadable");
-        if (read.kind === "unreadable") expect(read.refused, String(status)).toBeUndefined();
-      }
-    } finally {
-      setTransientRetrySleepForTests(undefined);
+    for (const status of [409, 429, 500, 502, 503]) {
+      scripted = [{ status, body: { error: "Not final" } }];
+      const read = await readReview(PROD_DATASET);
+      expect(read.kind, String(status)).toBe("unreadable");
+      if (read.kind === "unreadable") expect(read.refused, String(status)).toBeUndefined();
     }
-    scripted = [];
     // A request with no active request is not one: the Worker decides what the approval says.
     scripted = [{ status: 404, body: { error: "None", code: "not_found" } }];
     expect(await readReview(PROD_DATASET)).toEqual({ kind: "absent", why: "no_request" });

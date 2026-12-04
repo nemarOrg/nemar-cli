@@ -409,10 +409,12 @@ export async function resolveSourceId(sourceId: string): Promise<ResolveSourceRe
  * -- without a timeout, a hung connection there would hold the CLI process
  * open well after its output has already been rendered.
  */
-export async function getFacets(): Promise<DatasetFacetsEnvelope> {
+export async function getFacets(
+  options: { retryTransient?: boolean } = {},
+): Promise<DatasetFacetsEnvelope> {
   return request<DatasetFacetsEnvelope>(
     "/datasets/facets",
-    { signal: AbortSignal.timeout(5000) },
+    { signal: AbortSignal.timeout(5000), ...options },
     "optional",
     datasetFacetsEnvelopeSchema,
   );

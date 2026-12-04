@@ -1,8 +1,8 @@
 /**
- * A read the CLI sends through `request()` waits out a transient 5xx (#1995): a 503 with
- * `Retry-After` is retried after that many seconds (capped at 30, at most twice), a bare 500, 502 or
- * 504 once after 2 seconds; a write is sent exactly once; the maintenance 503 is not retried; and a
- * caller's abort ends the wait at once.
+ * A read the CLI sends through `request()` waits out a transient backend condition (#1995): a 503
+ * with `Retry-After` is retried after that many seconds (capped at 30, at most twice). Any other 5xx
+ * is sent once, since routes answer them on purpose; a write is sent exactly once; the maintenance
+ * 503 is not retried; `retryTransient: false` opts a read out; and a caller's abort ends the wait.
  *
  * Driven against a loopback `Bun.serve` stand-in that counts requests, through the real `request()`.
  * The wait goes through `setTransientRetrySleepForTests`, so nothing sleeps on the wall clock.
@@ -89,7 +89,7 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected the request to reject");
 }
 
-describe("request() retries a transient 5xx on a read", () => {
+describe("request() retries a transient 503 on a read", () => {
   test("a GET answered 503 + Retry-After: 10 twice, then 200, resolves after two 10 s waits", async () => {
     script = [UNAVAILABLE_10, UNAVAILABLE_10, OK];
     const result = await request<{ ok: boolean }>("/admin/repulls/1/screens");
@@ -120,43 +120,47 @@ describe("request() retries a transient 5xx on a read", () => {
     expect(waits).toEqual([30_000]);
   });
 
-  test("a GET answered 500 then 200 resolves after one 2 s wait", async () => {
-    script = [BARE_500, OK];
-    const result = await request<{ ok: boolean }>("/admin/repulls/1/screens");
-    expect(result).toEqual({ ok: true });
-    expect(received.length).toBe(2);
-    expect(waits).toEqual([2_000]);
-    expect(stderrLines).toEqual(["NEMAR answered 500; retrying in 2 s (1 of 1).\n"]);
-  });
-
-  test("a GET answered 500 twice rejects with the 500 after two requests", async () => {
-    script = [BARE_500, BARE_500];
-    const error = await rejection(request("/admin/repulls/1/screens"));
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).statusCode).toBe(500);
-    expect(received.length).toBe(2);
-    expect(waits).toEqual([2_000]);
-  });
-
-  test("a 502, a 504 and a 503 without Retry-After are each retried once", async () => {
-    for (const status of [502, 504, 503]) {
-      script = [{ status, body: { error: "upstream" } }, OK];
+  test("a bare 500, a 502, a 503 without Retry-After and a 500 with one are each sent once", async () => {
+    for (const answer of [
+      BARE_500,
+      { status: 502, body: { error: "upstream" } },
+      {
+        status: 503,
+        body: { error: "policy_unavailable" },
+      },
+      { status: 500, headers: { "Retry-After": "1" }, body: { error: "boom" } },
+    ] satisfies Answer[]) {
+      script = [answer, OK];
       received = [];
-      waits = [];
-      await request("/datasets");
-      expect(received.length).toBe(2);
-      expect(waits).toEqual([2_000]);
+      const error = await rejection(request("/admin/repulls/1/screens"));
+      expect((error as ApiError).statusCode).toBe(answer.status);
+      expect(received.length).toBe(1);
     }
+    expect(waits).toEqual([]);
+    expect(stderrLines).toEqual([]);
   });
 
   test("a HEAD is retried like a GET, and a lower-case get is a GET", async () => {
-    script = [BARE_500, OK];
+    script = [UNAVAILABLE_10, OK];
     await request("/datasets", { method: "get" });
     expect(received.length).toBe(2);
-    script = [BARE_500, { status: 200, body: "" }];
+    script = [
+      { ...UNAVAILABLE_10, body: "" },
+      { status: 200, body: "" },
+    ];
     received = [];
     await request("/datasets", { method: "HEAD" }, false, undefined, "text");
     expect(received.map((r) => r.method)).toEqual(["HEAD", "HEAD"]);
+  });
+
+  test("retryTransient: false sends a GET once and prints nothing", async () => {
+    script = [UNAVAILABLE_10, OK];
+    const error = await rejection(request("/datasets/facets", { retryTransient: false }));
+    expect((error as ApiError).statusCode).toBe(503);
+    expect((error as ApiError).retryAfterSeconds).toBe(10);
+    expect(received.length).toBe(1);
+    expect(waits).toEqual([]);
+    expect(stderrLines).toEqual([]);
   });
 
   test("a 4xx on a GET is not retried", async () => {
