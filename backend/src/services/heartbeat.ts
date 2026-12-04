@@ -1,6 +1,6 @@
 /**
  * The Worker half of the heartbeat ledger (the ADR "Every scheduled job reports to one heartbeat
- * ledger"; migration 0181 holds the tables and says what each column means).
+ * ledger"; migration 0184 holds the tables and says what each column means).
  *
  * `heartbeatHandlers(handlers)` wraps `scheduled` only (queue, email and fetch pass through) and sits
  * INSIDE `guardD1Handlers`, so the D1 guard's per-invocation state and counts are in place:
@@ -92,7 +92,7 @@ const STORABLE_CRON = /^[0-9A-Za-z */,#?-]{1,64}$/;
 /** Every outcome `job_heartbeats.last_outcome` holds; all but `ok` are failures. */
 export type HeartbeatOutcome = "ok" | "failed" | "cancelled" | "timed_out" | "disabled";
 
-/** A `job_heartbeats` row, as migration 0181 declares it. */
+/** A `job_heartbeats` row, as migration 0184 declares it. */
 export interface JobHeartbeatRow {
   job_id: string;
   source: HeartbeatSource;
@@ -110,7 +110,7 @@ export interface JobHeartbeatRow {
   updated_at: string;
 }
 
-/** A `scheduled_tick_runs` row, as migration 0181 declares it; the end's columns are NULL until then. */
+/** A `scheduled_tick_runs` row, as migration 0184 declares it; the end's columns are NULL until then. */
 export interface ScheduledTickRunRow {
   id: number;
   cron: string;
@@ -128,7 +128,7 @@ export type CredentialSource = "worker" | "ci" | "host";
 /** A credential's probed state. */
 export type CredentialState = "ok" | "expiring" | "expired" | "rejected" | "no_expiry";
 
-/** A `credential_states` row, as migration 0181 declares it. */
+/** A `credential_states` row, as migration 0184 declares it. */
 export interface CredentialStateRow {
   label: string;
   source: CredentialSource;

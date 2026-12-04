@@ -29,7 +29,7 @@ a daily check reports any job that is late or failing within a day.
   A row says a run reached its end, and how it ended.
   A job's own verdicts (a coverage alarm, a sweep's error count) stay in its own section.
   A job that never settles (an evicted `waitUntil`, a hung fetch) writes nothing and becomes late.
-- **The tables** (migration `0181_job_heartbeats.sql`, which documents each column):
+- **The tables** (migration `0184_job_heartbeats.sql`, which documents each column):
   `job_heartbeats`, one row per job: last start and finish, last outcome (`ok`, `failed`, `cancelled`, `timed_out`, `disabled`), last success, last failure, consecutive failures, the last failure's error class name or a fixed word (never a message), a run link, and the D1 calls and statements of the last Worker run;
   `scheduled_tick_runs`, one row per Worker tick, with the D1 totals of the invocation, pruned after 14 days;
   `credential_states`, one row per credential label with its probed state and expiry, never the secret.
@@ -113,4 +113,4 @@ a daily check reports any job that is late or failing within a day.
 
 - `.context/plans/reliability-floor/plan-g2b.md` (the design and its owner questions).
 - ADR 0052, ADR 0053, ADR 0054; the ADR "A transient backend condition answers 503 with Retry-After" (the D1 guard the counts live in).
-- Migration `0181_job_heartbeats.sql`; `backend/src/services/heartbeat.ts`; `backend/src/services/heartbeat-registry.ts`.
+- Migration `0184_job_heartbeats.sql`; `backend/src/services/heartbeat.ts`; `backend/src/services/heartbeat-registry.ts`.
