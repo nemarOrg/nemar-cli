@@ -25,6 +25,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:07-08:00 | Lead: before each phase merge also require gh run list --commit <head> --workflow Tests to show a completed run with conclusion success | lead |  |
 | 2026-12-03T19:24-08:00 | Lead: #2800 merges after G1a's epic-to-dev lands on dev; then merge dev into the G2a epic again, rerun CI, report green with the seam outcome. G2b may start now on a new epic branch | lead |  |
 | 2026-12-03T19:39-08:00 | Lead: German-locale apt flake fixed by G1 #2774, reaches dev with G1a's #2801; docs#161 recorded for the owner window at the 0.10.72 production release | lead |  |
+| 2026-12-03T19:44-08:00 | Lead G2b grants: ADR 0161 (heartbeat ledger), migration 0181, index.ts lines for B2 and B4, one AGENTS.md sentence for B2; G2b lands on dev after MeSH (0.10.71) and OpenNeuro Release A (0.10.72) and wraps their scheduled() sites at its gate (by merging dev, never rebasing a pushed branch) | lead |  |
 
 ## Log
 
@@ -94,3 +95,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:37-08:00 | A7: #2802 (1a7c0b16) and nemarOrg/docs#161 (7588c16, merges when the release reaches production); seam r2 started |
 | 2026-12-03T19:39-08:00 | docs#161 nit fixed (11ab0f4); merges at the production release (owner window) |
 | 2026-12-03T19:43-08:00 | G2b planned (plan-g2b.md, cards B1-B9), epic #2804 with owner questions QB1-QB7; no G2b implementer dispatched yet (tokens and numbers asked) |
+| 2026-12-03T19:44-08:00 | Owner questions QB1, QB3, QB5, QB6 asked by the lead; QB2 App check, QB4, QB7 in the owner queue. Dispatchable now: B1 only (others wait on B1 or a QB) |
+| 2026-12-03T19:46-08:00 | A7 #2802 merged as 7219dbc7 |
+| 2026-12-03T19:46-08:00 | G2b epic branch feature/issue-2804-epic-heartbeat-ledger created at 7219dbc7 (G2a head); B1 dispatched |
