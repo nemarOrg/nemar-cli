@@ -62,6 +62,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:40-08:00 | Mailbox line 26: B2c may recreate the migration 0141 pre-state per case on both engines. Verify every case alone and together. Pause other coupled callers individually and continue the independent inventory. | lead |  |
 | 2026-12-04T09:26-08:00 | Mailbox line 29 authorizes the four additional B2d files for the seven existing diagnostics. Prefer precise types; any unavoidable cast is local and explains the Bun/Workers collision. Escalate any further scope. | lead |  |
 | 2026-12-04T09:40-08:00 | Mailbox line 30: prepare a real dev merge on an isolated gate branch after B2d. Lead runs seam review, fast-forwards the epic and opens the epic-to-dev PR. | lead |  |
+| 2026-12-04T10:09-08:00 | Inbox line 32 clears the single import-auto-ack typed reader adjustment and requires it in the final PR body. Comparable type-only fixes may be listed; behavior changes require escalation. | lead |  |
 
 ## Log
 
@@ -189,3 +190,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:57-08:00 | Gate-B worker verified at 01a24233-7f9d-7a32-bc59-1137d8b12cb0, Sol xhigh, exact cwd and four writable roots. Disk 35 GiB free. Retired clean B2d worktree with evidence and branch retained. |
 | 2026-12-04T10:04-08:00 | Inbox through line 31. G2b reached dev while the isolated G1b gate worker was verifying. Fetched dev 7c92e095 and simulated the follow-up merge. Conflicts are confined to the ADR index, tolerated gaps and backend test count floor. Weekly summary files merge mechanically and need their focused tests. |
 | 2026-12-04T10:06-08:00 | Initial gate e35c2372 pushed after two-behavior revert checks and local gates. It used the existing JSON reader at one newly reached dev parse site; asked lead to verify scope. Verified latest-dev continuation thread 01a2423c-6cab-7d73-b8d8-db4f08e620c8 at Sol xhigh and four writable roots. |
+| 2026-12-04T10:09-08:00 | Lead cleared the one import-auto-ack JSON reader in the gate. Prior epic push Tests 47392302316 failed an unchanged scrub checkpoint test (ENOENT at raw-hash.test.ts:420) and its aggregate. Reran failed jobs once and notified the lead. |

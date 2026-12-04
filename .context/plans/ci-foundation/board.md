@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T10:06-08:00 |
-| Next tick | 2026-12-04T10:11-08:00 |
+| Last tick | 2026-12-04T10:09-08:00 |
+| Next tick | 2026-12-04T10:14-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -109,7 +109,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB2C-TS | B2c | May B2c continue the caller migration while the lead resolves the guard registration’s 61 transitive TypeScript diagnostics? | Continue caller migration; assign guard scope inside #2813 (Recommended) / Keep B2c atomic and grant a bounded dependency fix | none | 2026-12-04T09:00 | closed | Run the caller migration in B2c. B2d fixes type boundaries and registers the guard after B2c merges, within #2813. (lead, 2026-12-04T08:31-08:00) |
 | QB2C-0141 | B2c | May B2c make the migration 0141 scenarios independently recreate their existing state on both engines? | Authorize a test-only per-scenario fixture (Recommended) / Preserve the atomic 0141 scenario and test recovery around it | none | 2026-12-04T09:00 | closed | Granted: recreate migration 0141 pre-state per case on SQLite and D1, preserve all assertions, and run separately and in order. Escalate any other coupled caller individually. (owner, 2026-12-04T08:40-08:00) |
 | QB2D-IMPORTS | B2d | May B2d align the types in four more files reached through the lifecycle fixture on the merged B2c parent? | Authorize the four files for type-only fixes (Recommended) / Specify a narrower boundary that keeps the gate and runtime coverage | none | 2026-12-04T10:00-08:00 | closed | Granted: type-only changes in the four named files for seven diagnostics. Preserve bytes, hashing, routing and parsing. Keep both compilers, runtime coverage and ratchet gates. (owner, 2026-12-04T09:26-08:00) |
-| QB2G-ACK | GATE-B | May the G1b gate include the existing typed JSON reader at the one newly reached OpenNeuro auto-ack parse call site? | Authorize the one type-only call-site change (Recommended) / Specify another route to both clean compilers | none | 2026-12-04T11:00-08:00 | open |  |
+| QB2G-ACK | GATE-B | May the G1b gate include the existing typed JSON reader at the one newly reached OpenNeuro auto-ack parse call site? | Authorize the one type-only call-site change (Recommended) / Specify another route to both clean compilers | none | 2026-12-04T11:00-08:00 | closed | Granted: use the existing JSON reader at the one auto-ack parse site, preserve request and result semantics, and include it in the final PR body. (owner, 2026-12-04T10:09-08:00) |
 
 ## Proposals
 
