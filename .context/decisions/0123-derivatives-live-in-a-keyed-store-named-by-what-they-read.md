@@ -161,3 +161,54 @@ Each is private (no r2.dev access, no custom domain) and carries no lifecycle ru
 The copy from the results bucket is signed with the environment's existing compute key pair (`COMPUTE_R2_ACCESS_KEY_ID` and `COMPUTE_R2_SECRET_ACCESS_KEY`), whose token the owner extends to that environment's derivatives bucket and no other, so the store has no secret of its own, and no address into the derivatives bucket is ever signed: the copy is a request the Worker signs and sends itself.
 Reusing the pair has a cost: the token is Object Read & Write with no prefix scoping, so the pair that signs every records and results address can also overwrite or delete any derivative, a `published` one included; no lock or lifecycle rule protects a derivative, only the store's code and the pair staying in the Worker, Infisical and the owner's own commands, so a leak or a rotation of that pair is a derivatives event as well.
 Binding a bucket turns on no compute, though it starts the store's daily production pass, which reads no switch: that pass keys only a succeeded pipeline stamp, which only a job dispatched while `COMPUTE_ENABLED` is on can produce.
+
+## Amendment 2026-12-04 (nemar-cli #2861): a Zarr run that left stores unread is keyed by `nemar.input-digest.v3` and marked partial
+
+Decision 7 and the amendment of 2026-11-16 stay as written, and every record that states no `input_digest_scheme` keeps them exactly: a non-empty `stores_unread` leaves that run unkeyed.
+From this amendment on, a recipe that writes `input_digest_scheme: "nemar.input-digest.v3"` in its record is keyed by version 3 of the input digest, which names the stores in scope that the run did not read as rows of the digest.
+The text is defined byte for byte in `shared/contract/derivatives.ts` (`inputDigestV3`) and held to the vectors `input_digest_v3` and `refused.input_digest_v3` in `shared/contract/derivatives-vectors.json`, which Python and TypeScript must both reproduce (nemar-cli #2861, nemarOrg/nemar-process#162).
+
+**Why.**
+A run in which one store fails to read (`read_failed`, `convert_failed`) listed it in `stores_unread`, and decision 7 then refused the whole run, so every good recording of the dataset was discarded.
+In the first production floor batch this cost three of nineteen datasets their whole output over one unreadable file each.
+Decision 7 already keys a deterministic failure such as `load_failed` on the BIDS input; the Zarr input was stricter than that intent.
+Naming the unread stores in the digest keeps the promise that a key names what was read: a rerun that fails the same way is the same input and a duplicate, and a rerun that reads everything is another input with another key.
+
+**`nemar.input-digest.v3`** is `sha256:` and the SHA-256 of the UTF-8 text: the line `nemar.input-digest.v3` and LF, then one line per store in scope, read and unread rows together, sorted by path in code point order (the order of the paths' UTF-8 bytes) exactly as in version 2.
+A store read in full is version 2's row, `path`, tab, `group`, tab, `content_sha256`, tab, `locations`, LF.
+A store not read is `path`, tab, `group`, tab, the literal word `unread`, tab, `code`, LF, where `code` is the recipe's reason and a full match of `^[a-z0-9_]{1,40}$`.
+No content digest can be the word `unread`, so the two kinds of row never share a line.
+Refused, with the field named: read rows that are not a list, or a read row that is not an object (`stores_content`); unread rows that are not a list, or an unread row that is not an object (`stores_unread_rows`); an empty path or group, one that is not text, or one holding a tab, a carriage return, a line feed or a lone surrogate (`path`, `group`); a read row's `content_sha256` or `locations` outside version 2's rule (`content_sha256`, `locations`); a code outside its rule (`code`); and one path in two rows, of either kind or both (`path`).
+No rows at all is the header line alone and has a digest: the keying check, not the definition, requires a read row.
+The derivative key keeps `nemar.derivative-key.v1`, because a version 3 digest is a valid `sha256:` input digest, and the header line makes a version 3 text differ from a version 2 text even when every store was read.
+
+**The record.**
+`extensions.nemar.input` keeps `stores`, `stores_content` (the read rows) and `stores_unread` (the paths not read, never a count) and adds two fields:
+`stores_unread_rows`, a list of `{"path", "group", "code"}` sorted by path in code point order, whose paths are exactly `stores_unread`;
+and `input_digest_scheme`, `"nemar.input-digest.v3"`.
+A record without `input_digest_scheme` is version 2, and nothing already stored is rewritten.
+
+**The keying check, version 3.**
+In place of decision 7's Zarr check, for a record that states a scheme:
+the scheme is `nemar.input-digest.v3` (otherwise `digest_scheme_unknown`);
+`stores_content` is a non-empty list of rows with a path, so at least one store was read (otherwise `no_stores_content`);
+`stores_unread_rows` is a list of rows with a path whose paths are exactly `stores_unread` (otherwise `unread_rows_differ`);
+the read paths and the unread paths are disjoint and together exactly `input.stores`, each once (otherwise `stores_differ`);
+no unread row has a transient code, `out_of_memory`, `internal_error`, `disk_error` or `time_budget`, because a rerun could read that store (`transient_failure`);
+and the recomputed `inputDigestV3` of both kinds of row equals the record's stated `input_digest` and the stamp's (`undigestable` when the rows have no digest, `digest_mismatch` when it differs).
+The stamp checks the first four and keeps the digest; the derivative store checks them again, then the transient codes and the digest.
+Every other check of decision 7 is unchanged: the specification names no `--recording`, no row of the recordings table has a transient code, the serving index is attested (ADR 0140), and a BIDS digest is the commit the specification handed.
+
+**Partial.**
+A derivative keyed with at least one unread row is partial.
+Its row records how many stores it lacks (`compute_derivatives.unread_stores`, null for a derivative that lacks none), its `derivative.json` carries `Partial` with `unread_stores`, and the administrator's commands `admin compute derivatives list` and `show` and `admin compute pipeline quality` say it is partial and how many stores it lacks.
+Which stores and why stay in the recipe's record, in `stores_unread_rows`.
+The count is fixed by the key, since the unread rows are part of the input digest.
+
+**What stays.**
+Versions 1 and 2, their vectors, the store content and locations digests and the key keep their bytes; the vectors file gained lines only.
+A version 2 record with a non-empty `stores_unread` stays unkeyable, and nothing stored is rewritten.
+
+**Why an amendment and not a new ADR.**
+The Consequences sentence "A change is therefore a new format name (`v2`) and a new ADR" and the 2026-11-16 amendment's "single exception" to it stay as written.
+This change keeps the first half, a new format name, and was decided as an amendment to decision 7 in nemar-cli #2861 because it widens one keying check and leaves the store, the key and every earlier definition as they are; it is therefore a second exception to that sentence, stated here so that a reader of the earlier text finds it.

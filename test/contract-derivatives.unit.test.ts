@@ -1791,6 +1791,25 @@ describe("ADR 0123 states what the module does", () => {
     expect(adr).toContain("it keeps the new format names");
   });
 
+  test("the 2026-12-04 amendment names version 3, the record's fields, the refusal words and partial", () => {
+    const section = adr.slice(adr.indexOf("## Amendment 2026-12-04"));
+    for (const phrase of [
+      INPUT_DIGEST_V3_FORMAT,
+      `\`${UNREAD_MARK}\``,
+      `\`${UNREAD_CODE_RE.source}\``,
+      "`stores_unread_rows`",
+      "`input_digest_scheme`",
+      "`digest_scheme_unknown`",
+      "`unread_rows_differ`",
+      "`transient_failure`",
+      "`unread_stores`",
+      "`Partial`",
+      "stays unkeyable",
+    ]) {
+      expect([phrase, section.includes(phrase)]).toEqual([phrase, true]);
+    }
+  });
+
   test("the amendment is a dated section after the receipts, every later section is a later amendment, and decision 3 keeps its 2026-11-14 text", () => {
     const heading =
       "## Amendment 2026-11-16 (owner decision Q49, D3): the Zarr input digest names the positions a recipe was handed";
