@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T01:59-08:00 |
-| Next tick | 2026-12-04T02:04-08:00 |
+| Last tick | 2026-12-04T02:05-08:00 |
+| Next tick | 2026-12-04T02:10-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
@@ -50,7 +50,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 11 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 12 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -78,11 +78,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | done | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | #2843 squash merged as 473c098d. Reviewed head 9f9d2746, all checks pass, Tests 47303564372 completed/success. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | blocked | B2,B5 |  |  | 2026-12-04T01:40-08:00 | 1.5d | Local implementation and freshness gates preserved. Lead cleared exact registry and timing edits. Resume when B9 frees Codex; merge epic sync before PR. |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | codex | active | B2,B5 |  |  | 2026-12-04T01:40-08:00 | 1.5d | Continuation requested via lead launch. Preserve existing B4 edits, apply authorized registry/timings gates, merge 624d0695, then open phase PR. |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | codex | active | B5 |  |  | 2026-12-04T01:44-08:00 | 0.5d | Lead-launched Codex active on 624d0695. Registry 14→15 pin and measured new pure timing row cleared. |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 |  | 2026-12-04T01:44-08:00 | 0.5d | Scoped and locally verified at 780bff29. Claude round 1 requested; Tests 47312435406 in progress. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
@@ -144,4 +144,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a2406d-aaba-7c70-a063-60d31f7175e9 | implementer | codex | gpt-6.2-sol xhigh | B4 | 2026-12-04T01:41-08:00 | done |
 | 01a24070-d445-7f00-8c51-0b51b972a86d | implementer | codex | gpt-6.2-sol medium | B9 | 2026-12-04T01:44-08:00 | done |
 | 01a24070-fb2c-7af1-88fb-4ae1c0299bd3 | implementer | codex | gpt-6.2-sol xhigh | B4 | 2026-12-04T01:44-08:00 | done |
-| 01a2407d-c0f2-71c0-841c-9cd5b67665a0 | implementer | codex | gpt-6.2-sol medium | B9 | 2026-12-04T01:59-08:00 | active |
+| 01a2407d-c0f2-71c0-841c-9cd5b67665a0 | implementer | codex | gpt-6.2-sol medium | B9 | 2026-12-04T01:59-08:00 | done |
