@@ -186,3 +186,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T07:58-08:00 | Dry-run merge 624d0695 vs dev cd0a7cc8 found ADR index, weekly sweep and formatter, weekly decisions test, and typecheck ratchet conflicts. Verified dev has migration through 0183 and the production-only held-import waitUntil. |
 | 2026-12-04T08:00-08:00 | Observed B4 Claude r1 on #2854 at 083a4c9e. Retitled the PR; prepared three scoped fixes for the next free Codex slot. The lead waived a delta review for the small fixes. |
 | 2026-12-04T08:00-08:00 | Recorded the approved 26-hour watcher boundary in B9 and the plan on the board branch. |
+| 2026-12-04T08:00-08:00 | Reconstructed gitignored epic.local.md from the board, cards and observed PR branches. Asked for the lead credential-boundary check before implementing B6. |
