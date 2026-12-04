@@ -226,6 +226,7 @@ const ENTRIES: HeartbeatEntry[] = [
   // `[compute-tenant]` tags the live sweep here and the week sweep below.
   worker("compute-tenant-live", "30m"),
   worker("oidc-logout", "30m"),
+  worker("heartbeat-check", "30m", "production", DAY),
 
   // `scheduled()`, the daily trigger, in call order.
   worker("scheduled-cleanup", "daily", "all"),
@@ -289,7 +290,7 @@ const ENTRIES: HeartbeatEntry[] = [
   ),
   github("rfcs-rfc-clock", "nemarOrg/rfcs", "rfc-clock.yml", "0 14 * * *", DAY),
   // Private: not read until the owner decides how it is read.
-  github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "0 */6 * * *", 6 * HOUR, false),
+  github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "40 4 * * *", DAY, false),
 
   // Host crontab lines, not wired until the owner wraps them. Hallu's Zarr conversion cron.
   host("hallu-zarr", "host:hallu", "30 * * * *", HOUR),

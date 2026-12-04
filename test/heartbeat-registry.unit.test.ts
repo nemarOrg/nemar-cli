@@ -75,6 +75,9 @@ function cadenceOf(cron: string): number {
   throw new Error(`a cron shape cadenceOf does not know: ${cron}`);
 }
 
+/** Half-hour-trigger jobs called less often than every tick, and their cadence. */
+const SPARSER_30M_JOBS: Readonly<Record<string, number>> = { "heartbeat-check": 1_440 };
+
 /** Daily-trigger jobs called less often than every tick, and their cadence. */
 const SPARSER_DAILY_JOBS: Readonly<Record<string, number>> = { "import-weekly": 10_080 };
 
@@ -111,13 +114,13 @@ describe("the registry's entries", () => {
     }
   });
 
-  test("45 Worker jobs: 17 on the 30-minute trigger, 27 on the daily one and 1 on the MeSH mirror's", () => {
-    expect(workerJobIds("30m")).toHaveLength(17);
+  test("46 Worker jobs: 18 on the 30-minute trigger, 27 on the daily one and 1 on the MeSH mirror's", () => {
+    expect(workerJobIds("30m")).toHaveLength(18);
     expect(workerJobIds("daily")).toHaveLength(27);
     expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
-    // The 45 jobs and the three triggers.
-    expect(workers).toHaveLength(48);
+    // The 46 jobs and the three triggers.
+    expect(workers).toHaveLength(49);
     expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
       "tick-30m",
       "tick-daily",
@@ -235,9 +238,12 @@ describe("cadence follows the cron", () => {
     for (const e of HEARTBEAT_REGISTRY) {
       if (e.source !== "worker" || e.tick === undefined) continue;
       const expected =
-        e.tick === "30m" ? cadenceOf("*/30 * * * *") : (SPARSER_DAILY_JOBS[e.id] ?? 1_440);
+        e.tick === "30m"
+          ? (SPARSER_30M_JOBS[e.id] ?? cadenceOf("*/30 * * * *"))
+          : (SPARSER_DAILY_JOBS[e.id] ?? 1_440);
       expect({ id: e.id, every: e.everyMinutes }).toEqual({ id: e.id, every: expected });
     }
+    for (const id of Object.keys(SPARSER_30M_JOBS)) expect(byId(id)?.tick).toBe("30m");
     for (const id of Object.keys(SPARSER_DAILY_JOBS)) expect(byId(id)?.tick).toBe("daily");
   });
 

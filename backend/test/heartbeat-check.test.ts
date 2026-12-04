@@ -1,0 +1,542 @@
+/**
+ * The daily check through its cron entry point, and freshness through the real Worker's scheduled
+ * handler and public status route. The only external service is an HTTP stand-in on loopback.
+ * CI TIER: unit-pure.
+ */
+
+import type { Database } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import worker from "../src/index";
+import {
+  BEAT_SKIPPED,
+  type JobHeartbeatRow,
+  UPSERT_HEARTBEAT_SQL,
+  ledgerTime,
+} from "../src/services/heartbeat";
+import { evaluateJob, runHeartbeatCheckCron } from "../src/services/heartbeat-check";
+import { HEARTBEAT_REGISTRY, type HeartbeatEntry } from "../src/services/heartbeat-registry";
+import type { Bindings } from "../src/types/bindings";
+import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
+import { logged } from "./helpers/logs";
+
+const API_OVERRIDE = globalThis as { NEMAR_GITHUB_API_URL?: string };
+const CRON = "*/30 * * * *";
+const NOON = "2026-12-04T12:00:00Z";
+const NEXT_NOON = "2026-12-05T12:00:00Z";
+const THIRD_NOON = "2026-12-06T12:00:00Z";
+const TRACKING_ISSUES = "/repos/nemarDatasets/.github/issues";
+const NIGHTLY = "/repos/nemarOrg/nemar-cli/actions/workflows/nightly-tests.yml";
+const RFC = "/repos/nemarOrg/rfcs/actions/workflows/rfc-clock.yml";
+const DISCOVERY = "/repos/nemarOrg/nemar-cli/actions/runs";
+const PAT = "loopback-fixture-token";
+
+type Tracker = { number: number; title: string; state: "open" | "closed"; body: string };
+type RequestLog = { path: string; query: string; method: string; authorized: boolean };
+
+let db: Database;
+let server: ReturnType<typeof Bun.serve>;
+let previousApi: string | undefined;
+let previousFetch: typeof fetch;
+let outside: string[];
+let requests: RequestLog[];
+let tracker: Tracker | null;
+let comments: string[];
+let overrides: Map<string, Response | ((authorized: boolean) => Response)>;
+let instant: string;
+
+function workflowRun(repo: string, conclusion: string, time: string, id = 42) {
+  return {
+    conclusion,
+    created_at: time,
+    updated_at: time,
+    html_url: `https://github.com/${repo}/actions/runs/${id}`,
+  };
+}
+
+beforeEach(() => {
+  db = freshDb();
+  previousApi = API_OVERRIDE.NEMAR_GITHUB_API_URL;
+  previousFetch = globalThis.fetch;
+  outside = [];
+  requests = [];
+  tracker = null;
+  comments = [];
+  overrides = new Map();
+  instant = NOON;
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const { pathname: path, search: query } = new URL(req.url);
+      const authorized = req.headers.get("Authorization") === `Bearer ${PAT}`;
+      requests.push({ path, query, method: req.method, authorized });
+      const override = overrides.get(path);
+      if (override) return typeof override === "function" ? override(authorized) : override.clone();
+
+      if (path === TRACKING_ISSUES && req.method === "GET") {
+        return Response.json(tracker?.state === "open" ? [tracker] : []);
+      }
+      if (path === TRACKING_ISSUES && req.method === "POST") {
+        const body = (await req.json()) as { title: string; body: string; labels: string[] };
+        if (!authorized || !body.labels.includes("scheduled-late"))
+          return new Response(null, { status: 403 });
+        tracker = { number: 12, title: body.title, body: body.body, state: "open" };
+        return Response.json(tracker, { status: 201 });
+      }
+      if (path === `${TRACKING_ISSUES}/12` && req.method === "PATCH" && tracker) {
+        const fields = (await req.json()) as Partial<Tracker>;
+        tracker = { ...tracker, ...fields };
+        return Response.json(tracker);
+      }
+      if (path === `${TRACKING_ISSUES}/12/comments` && req.method === "POST" && tracker) {
+        comments.push(((await req.json()) as { body: string }).body);
+        return Response.json({ id: comments.length }, { status: 201 });
+      }
+      const runs = /^\/repos\/(.+)\/actions\/workflows\/[^/]+\/runs$/.exec(path);
+      if (runs) {
+        return Response.json({ workflow_runs: [workflowRun(runs[1], "success", instant)] });
+      }
+      if (/\/actions\/workflows\/[^/]+$/.test(path)) return Response.json({ state: "active" });
+      if (path.endsWith("/actions/runs")) return Response.json({ workflow_runs: [] });
+      return new Response(null, { status: 404 });
+    },
+  });
+  API_OVERRIDE.NEMAR_GITHUB_API_URL = server.url.origin;
+  // Guard the other jobs on the real Worker tick as well. All allowed requests use the real fetch.
+  globalThis.fetch = Object.assign(
+    (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === server.url.origin) return previousFetch(input, init);
+      outside.push(url.origin);
+      return Promise.reject(new Error("Test network is restricted to its loopback server"));
+    },
+    { preconnect: previousFetch.preconnect },
+  ) as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = previousFetch;
+  if (previousApi === undefined) delete API_OVERRIDE.NEMAR_GITHUB_API_URL;
+  else API_OVERRIDE.NEMAR_GITHUB_API_URL = previousApi;
+  setSystemTime();
+  server.stop(true);
+  db.close();
+  expect(outside).toEqual([]);
+});
+
+function env(overrides: Partial<Bindings> = {}): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "production",
+    GITHUB_ADMIN_PAT: PAT,
+    ...overrides,
+  } as Bindings;
+}
+
+function heartbeat(id: string) {
+  return db
+    .query<JobHeartbeatRow, [string]>("SELECT * FROM job_heartbeats WHERE job_id = ?")
+    .get(id);
+}
+
+function seedOutcome(id: string, iso: string, outcome: "ok" | "failed" = "ok") {
+  const at = ledgerTime(new Date(iso));
+  db.query(UPSERT_HEARTBEAT_SQL).run(
+    id,
+    "worker",
+    at,
+    at,
+    outcome,
+    outcome === "failed" ? "Error" : null,
+    null,
+    null,
+  );
+}
+
+function seedWorkers(iso: string) {
+  for (const entry of HEARTBEAT_REGISTRY) {
+    if (entry.source === "worker" && entry.id !== "heartbeat-check") seedOutcome(entry.id, iso);
+  }
+}
+
+function trackingIssue(body = "<!-- heartbeat-problems: job:nightly-tests -->"): Tracker {
+  return { number: 12, title: "Scheduled jobs late or failing", state: "open", body };
+}
+
+async function check(iso = NOON, bindings = env()) {
+  instant = iso;
+  const result = await runHeartbeatCheckCron(bindings, new Date(iso));
+  if (!result || result === BEAT_SKIPPED) throw new Error("Expected a claimed check");
+  return result;
+}
+
+function makeContext() {
+  const pending: Promise<unknown>[] = [];
+  const context = {
+    waitUntil(p: Promise<unknown>) {
+      pending.push(p);
+    },
+    passThroughOnException() {},
+  } as ExecutionContext;
+  return { context, pending };
+}
+
+async function fireWorker(iso: string, bindings = env()): Promise<string[]> {
+  instant = iso;
+  setSystemTime(new Date(iso));
+  const { context, pending } = makeContext();
+  try {
+    return await logged(async () => {
+      await worker.scheduled(
+        { cron: CRON, scheduledTime: Date.parse(iso) } as ScheduledEvent,
+        bindings,
+        context,
+      );
+      for (let done = 0; done < pending.length; ) {
+        const batch = pending.slice(done);
+        done = pending.length;
+        await Promise.all(batch);
+      }
+    });
+  } finally {
+    setSystemTime();
+  }
+}
+
+async function publicLastCheck(bindings = env()) {
+  const { context, pending } = makeContext();
+  const response = await worker.fetch(
+    new Request(`${server.url.origin}/webhooks/heartbeat`, {
+      headers: { "CF-Connecting-IP": "127.0.0.1" },
+    }),
+    bindings,
+    context,
+  );
+  await Promise.all(pending);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  return response.json();
+}
+
+describe("daily heartbeat check", () => {
+  test("lateness is strictly past cadence plus grace, including a first observation", () => {
+    const entry: HeartbeatEntry = {
+      id: "test-job",
+      source: "worker",
+      tick: "30m",
+      wired: true,
+      environments: "production",
+      everyMinutes: 30,
+      graceMinutes: 90,
+    };
+    const first = { first_seen_at: "2026-12-04 10:00:00", last_ok_at: null, last_outcome: null };
+    const seen = {
+      ...first,
+      first_seen_at: "2026-12-03 10:00:00",
+      last_ok_at: first.first_seen_at,
+      last_outcome: "ok",
+    } as const;
+    const atBoundary = new Date(NOON);
+    const afterBoundary = new Date("2026-12-04T12:01:00Z");
+    for (const row of [first, seen]) {
+      expect(evaluateJob(entry, row, atBoundary)).toBe("on_time");
+      expect(evaluateJob(entry, row, afterBoundary)).toBe("late");
+    }
+    expect(evaluateJob(entry, { ...first, last_outcome: "failed" }, atBoundary)).toBe("failing");
+    expect(evaluateJob({ ...entry, wired: false }, first, afterBoundary)).toBe("not_wired");
+  });
+
+  test("pulls cancelled and timed out runs, keeps the newest success, and detects disabled workflows", async () => {
+    overrides.set(
+      `${NIGHTLY}/runs`,
+      Response.json({
+        workflow_runs: [
+          workflowRun("nemarOrg/nemar-cli", "cancelled", "2026-12-04T10:00:00Z", 4),
+          workflowRun("nemarOrg/nemar-cli", "timed_out", "2026-12-03T10:00:00Z", 3),
+          workflowRun("nemarOrg/nemar-cli", "success", "2026-12-03T08:00:00Z", 2),
+        ],
+      }),
+    );
+    overrides.set(RFC, Response.json({ state: "disabled_inactivity" }));
+    const result = await check();
+    expect(heartbeat("nightly-tests")).toMatchObject({
+      last_outcome: "cancelled",
+      consecutive_failures: 2,
+      last_ok_at: "2026-12-03 08:00:00",
+      last_run_url: "https://github.com/nemarOrg/nemar-cli/actions/runs/4",
+    });
+    expect(heartbeat("rfcs-rfc-clock")?.last_outcome).toBe("disabled");
+    expect(result.jobs.find(({ entry }) => entry.id === "db-backup")?.status).toBe("not_wired");
+    expect(requests.some(({ path }) => path.includes("nemar-db-backup"))).toBe(false);
+    expect(requests.find(({ path }) => path === `${NIGHTLY}/runs`)?.query).toBe(
+      "?event=schedule&status=completed&per_page=10",
+    );
+    expect(requests.find(({ path }) => path === DISCOVERY)?.query).toBe(
+      "?event=schedule&per_page=30",
+    );
+
+    overrides.set(
+      `${NIGHTLY}/runs`,
+      Response.json({
+        workflow_runs: [workflowRun("nemarOrg/nemar-cli", "timed_out", NEXT_NOON, 5)],
+      }),
+    );
+    await check(NEXT_NOON);
+    expect(heartbeat("nightly-tests")).toMatchObject({
+      last_outcome: "timed_out",
+      last_ok_at: "2026-12-03 08:00:00",
+    });
+  });
+
+  test("a failed runs read preserves the row byte-for-byte and keeps an otherwise closable issue open", async () => {
+    await check();
+    seedWorkers(NEXT_NOON);
+    tracker = trackingIssue();
+    const before = JSON.stringify(heartbeat("nightly-tests"));
+    overrides.set(`${NIGHTLY}/runs`, new Response(null, { status: 500 }));
+
+    const result = await check(NEXT_NOON);
+    expect(JSON.stringify(heartbeat("nightly-tests"))).toBe(before);
+    expect(result.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe(
+      "unreadable",
+    );
+    expect(result.issue).toBe("refreshed");
+    expect(tracker?.state).toBe("open");
+    expect(tracker?.body).toContain("| nightly-tests | github | unreadable |");
+    expect(comments).toEqual([]);
+  });
+
+  test("creates one issue, comments only on the new problem, and closes after a verified recovery", async () => {
+    seedOutcome("auto-import", NOON, "failed");
+    expect((await check()).issue).toBe("created");
+    expect(tracker?.body.split("\n")[0]).toBe("@nemarAdmin");
+    expect(tracker?.body).toContain("<!-- heartbeat-problems: job:auto-import -->");
+
+    seedWorkers(NEXT_NOON);
+    seedOutcome("auto-import", NEXT_NOON, "failed");
+    seedOutcome("repull-advance", NEXT_NOON, "failed");
+    expect((await check(NEXT_NOON)).issue).toBe("commented");
+    expect(tracker?.body).toContain(
+      "<!-- heartbeat-problems: job:auto-import job:repull-advance -->",
+    );
+    expect(comments).toEqual(["@nemarAdmin\n\n- `repull-advance` is failing"]);
+
+    seedWorkers(THIRD_NOON);
+    // The direct cron calls in this test do not run inside beat; carry forward its last success.
+    db.query("UPDATE job_heartbeats SET last_ok_at = ? WHERE job_id = 'heartbeat-check'").run(
+      ledgerTime(new Date(NEXT_NOON)),
+    );
+    expect((await check(THIRD_NOON)).issue).toBe("closed");
+    expect(tracker?.state).toBe("closed");
+    expect(comments).toHaveLength(2);
+    expect(
+      requests.filter(({ method, path }) => method === "POST" && path === TRACKING_ISSUES),
+    ).toHaveLength(1);
+  });
+
+  test("claims one tick at noon, including concurrent callers, and skips other same-day ticks", async () => {
+    expect(await runHeartbeatCheckCron(env(), new Date("2026-12-04T11:30:00Z"))).toBe(BEAT_SKIPPED);
+    expect(heartbeat("heartbeat-check")).toBeNull();
+    expect(requests).toEqual([]);
+    const at = new Date(NOON);
+    const claims = await Promise.all([
+      runHeartbeatCheckCron(env(), at),
+      runHeartbeatCheckCron(env(), at),
+    ]);
+    expect(claims.filter((result) => result === BEAT_SKIPPED)).toHaveLength(1);
+    expect(heartbeat("heartbeat-check")?.last_started_at).toBe("2026-12-04 12:00:00");
+    const count = requests.length;
+    expect(await runHeartbeatCheckCron(env(), new Date("2026-12-04T12:30:00Z"))).toBe(BEAT_SKIPPED);
+    expect(requests).toHaveLength(count);
+    expect(requests.filter(({ path }) => path === NIGHTLY)).toHaveLength(1);
+  });
+
+  test("a failed claim rejects before any GitHub request", async () => {
+    const dbWithFault = interceptingD1(
+      realD1(db),
+      () => {},
+      (statements) => {
+        if (statements.some(({ sql }) => /^UPDATE job_heartbeats SET last_started_at/.test(sql))) {
+          throw new Error("D1_ERROR: no such column: last_started_at: SQLITE_ERROR");
+        }
+      },
+    );
+    await expect(runHeartbeatCheckCron(env({ DB: dbWithFault }), new Date(NOON))).rejects.toThrow(
+      "no such column",
+    );
+    expect(requests).toEqual([]);
+  });
+
+  test("reports 801 D1 statements, excludes 800 and older ticks, and prunes past 14 days", async () => {
+    const insert = db.query(
+      "INSERT INTO scheduled_tick_runs (cron, started_at, d1_statements) VALUES (?, ?, ?)",
+    );
+    insert.run(CRON, "2026-12-04 11:00:00", 801);
+    insert.run(CRON, "2026-12-04 11:30:00", 800);
+    insert.run("unknown", "2026-12-03 11:59:59", 990);
+    insert.run("unknown", "2026-11-20 12:00:00", 991);
+    insert.run("unknown", "2026-11-20 11:59:59", 992);
+    const result = await check();
+    expect(result.ticks.map(({ d1_statements }) => d1_statements)).toEqual([801]);
+    expect(tracker?.body).toContain("used 801 statements at 2026-12-04 11:00:00 UTC");
+    expect(
+      db.query("SELECT d1_statements FROM scheduled_tick_runs ORDER BY id").values().flat(),
+    ).toEqual([801, 800, 990, 991]);
+  });
+
+  test("reports unregistered scheduled workflows once, even when several runs appear", async () => {
+    overrides.set(
+      DISCOVERY,
+      Response.json({
+        workflow_runs: [
+          { path: ".github/workflows/nightly-tests.yml" },
+          { path: ".github/workflows/extra.yml" },
+          { path: ".github/workflows/extra.yml" },
+        ],
+      }),
+    );
+    const result = await check();
+    expect(result.unregistered).toHaveLength(1);
+    expect(result.error).toBe(true);
+    expect(tracker?.body).toContain(
+      "unregistered scheduled workflow `nemarOrg/nemar-cli` `.github/workflows/extra.yml`",
+    );
+    expect(tracker?.body).not.toContain(
+      "unregistered scheduled workflow `nemarOrg/nemar-cli` `.github/workflows/nightly-tests.yml`",
+    );
+  });
+
+  test("unknown state, conclusion, discovery path and run link remain unreadable", async () => {
+    overrides.set(NIGHTLY, Response.json({ state: "unexpected" }));
+    overrides.set(
+      `${RFC}/runs`,
+      Response.json({ workflow_runs: [workflowRun("nemarOrg/rfcs", "unknown", NOON)] }),
+    );
+    overrides.set(
+      "/repos/nemarOrg/nemar-cli/actions/workflows/credential-probe.yml/runs",
+      Response.json({
+        workflow_runs: [
+          {
+            ...workflowRun("nemarOrg/nemar-cli", "success", NOON),
+            html_url: "https://github.com/other/repo/actions/runs/42",
+          },
+        ],
+      }),
+    );
+    overrides.set(
+      DISCOVERY,
+      Response.json({ workflow_runs: [{ path: ".github/workflows/x.yml\n@someone" }] }),
+    );
+    tracker = trackingIssue();
+    const report = await check();
+    expect(report.unreadableRepos).toEqual(["nemarOrg/nemar-cli"]);
+    expect(
+      report.jobs.filter(({ status }) => status === "unreadable").map(({ entry }) => entry.id),
+    ).toEqual(["nightly-tests", "credential-probe", "rfcs-rfc-clock"]);
+    expect(heartbeat("nightly-tests")?.last_outcome).toBeNull();
+    expect(heartbeat("credential-probe")?.last_outcome).toBeNull();
+    expect(heartbeat("rfcs-rfc-clock")?.last_outcome).toBeNull();
+    expect(tracker?.body).not.toContain("@someone");
+    expect(tracker?.state).toBe("open");
+  });
+
+  test("a repository discovery outage alone keeps the issue open", async () => {
+    overrides.set(DISCOVERY, new Response(null, { status: 500 }));
+    tracker = trackingIssue("<!-- heartbeat-problems: repo:nemarOrg/nemar-cli -->");
+    const report = await check();
+    expect(report.unreadableRepos).toEqual(["nemarOrg/nemar-cli"]);
+    expect(report.issue).toBe("refreshed");
+    expect(tracker?.state).toBe("open");
+  });
+
+  test("an active workflow with no completed scheduled runs is absent, then becomes late", async () => {
+    overrides.set(`${NIGHTLY}/runs`, Response.json({ workflow_runs: [] }));
+    const first = await check();
+    expect(first.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe("on_time");
+    expect(heartbeat("nightly-tests")).toMatchObject({
+      first_seen_at: "2026-12-04 12:00:00",
+      last_outcome: null,
+    });
+    const later = await check(THIRD_NOON);
+    expect(later.jobs.find(({ entry }) => entry.id === "nightly-tests")?.status).toBe("late");
+  });
+
+  test("retries public reads once without courtesy auth", async () => {
+    overrides.set(NIGHTLY, (authorized) =>
+      authorized ? new Response(null, { status: 404 }) : Response.json({ state: "active" }),
+    );
+    expect((await check()).issue).toBe("none");
+    expect(
+      requests.filter(({ path }) => path === NIGHTLY).map(({ authorized }) => authorized),
+    ).toEqual([true, false]);
+    expect(requests.filter(({ path }) => path.startsWith(TRACKING_ISSUES))).toHaveLength(1);
+  });
+
+  test("refuses every non-production environment before reads", async () => {
+    const refuseAccess = () => {
+      throw new Error("non-production touched D1");
+    };
+    const noReads = interceptingD1(realD1(db), refuseAccess, refuseAccess);
+    for (const environment of ["development", "staging", "test", "Production", undefined]) {
+      await expect(
+        runHeartbeatCheckCron(
+          env({ DB: noReads, ENVIRONMENT: environment as Bindings["ENVIRONMENT"] }),
+          new Date(NOON),
+        ),
+      ).resolves.toBeNull();
+    }
+    expect(requests).toEqual([]);
+  });
+
+  test("Worker does not record success for an unrecognized environment", async () => {
+    seedOutcome("heartbeat-check", "2026-12-03T12:00:00Z", "failed");
+    const before = heartbeat("heartbeat-check");
+    const bindings = env({ ENVIRONMENT: undefined });
+    await fireWorker(NOON, bindings);
+    expect(heartbeat("heartbeat-check")).toEqual(before);
+    expect(requests).toEqual([]);
+  });
+
+  test("Worker pre-noon skip preserves the preceding outcome and public freshness", async () => {
+    seedOutcome("heartbeat-check", "2026-12-03T12:00:00Z");
+    seedOutcome("heartbeat-check", "2026-12-03T12:00:05Z", "failed");
+    const before = heartbeat("heartbeat-check");
+    const freshness = await publicLastCheck();
+    const lines = await fireWorker("2026-12-04T11:30:00Z");
+    expect(await publicLastCheck()).toEqual(freshness);
+    expect(heartbeat("heartbeat-check")).toEqual(before);
+    expect(heartbeat("heartbeat-check")?.last_outcome).toBe("failed");
+    expect(lines.filter((line) => line.startsWith("[heartbeat-check]"))).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test("Worker failed check claims the day, repeat preserves failure, next successful run advances public freshness", async () => {
+    seedOutcome("heartbeat-check", "2026-12-03T12:00:00Z");
+    overrides.set(TRACKING_ISSUES, new Response(null, { status: 500 }));
+    const failedLines = await fireWorker(NOON);
+    const failed = heartbeat("heartbeat-check");
+    expect(failed).toMatchObject({
+      last_outcome: "failed",
+      last_started_at: "2026-12-04 12:00:00",
+    });
+    expect(failedLines.filter((line) => line.startsWith("[heartbeat-check]"))).toEqual([
+      "[heartbeat-check] tick failed: Error",
+    ]);
+    expect(await publicLastCheck()).toEqual({ last_check_at: "2026-12-03T12:00:00Z" });
+
+    overrides.delete(TRACKING_ISSUES);
+    const count = requests.length;
+    await fireWorker("2026-12-04T12:30:00Z");
+    expect(requests).toHaveLength(count);
+    expect(heartbeat("heartbeat-check")).toEqual(failed);
+    expect(await publicLastCheck()).toEqual({ last_check_at: "2026-12-03T12:00:00Z" });
+
+    const successLines = await fireWorker(NEXT_NOON);
+    expect(await publicLastCheck()).toEqual({ last_check_at: NEXT_NOON });
+    expect(heartbeat("heartbeat-check")).toMatchObject({
+      last_outcome: "ok",
+      last_d1_calls: 6,
+    });
+    expect(successLines.filter((line) => line.startsWith("[heartbeat-check]"))).toHaveLength(1);
+  });
+});

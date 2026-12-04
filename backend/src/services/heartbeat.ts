@@ -25,8 +25,9 @@
  * consecutive failure, `last_error` the error's class name cut to 64 characters, never its message).
  * Outside a tick (an admin route, a test) `beat` runs the work and writes nothing.
  *
- * ONLY A REJECTION IS A FAILURE. A job that catches its own failure and resolves is recorded `ok`. So a
- * call site (B2's wiring of `scheduled()`) wraps the RAW job call and chains its own handlers after it:
+ * ONLY A REJECTION IS A FAILURE. The daily check can return `BEAT_SKIPPED` to leave its ledger row
+ * untouched when it did not run. A job that catches its own failure and resolves is recorded `ok`. So a
+ * call site wraps the RAW job call and chains its own handlers after it:
  * `beat("<id>", () => job(env)).then(...).catch(...)`, never `beat("<id>", () => job(env).catch(...))`,
  * whose `.catch` would turn every failure into `ok`.
  *
@@ -168,6 +169,9 @@ interface TickState {
 
 const tick = new AsyncLocalStorage<TickState>();
 
+/** The work did not run; keep its previous ledger outcome and timestamps. */
+export const BEAT_SKIPPED: unique symbol = Symbol("beat-skipped");
+
 function logLedgerFailure(subject: string, err: unknown): void {
   console.error(`[heartbeat] ledger write failed ${subject} error=${errorWord(err)}`);
 }
@@ -217,7 +221,7 @@ export function beat<T>(id: string, work: () => T | Promise<T>): Promise<T> {
   const { result, counts } = trackD1(work);
   state.pending.push(
     result.then(
-      () => recordRun(state, id, startedAt, null, counts),
+      (value) => (value === BEAT_SKIPPED ? false : recordRun(state, id, startedAt, null, counts)),
       (err: unknown) => recordRun(state, id, startedAt, errorWord(err), counts),
     ),
   );

@@ -100,6 +100,7 @@ import {
 import { pruneEmailDeliveryEvents } from "./services/email-events";
 import { isNonProductionEnv } from "./services/environment";
 import { beat, heartbeatHandlers } from "./services/heartbeat";
+import { canRunHeartbeatCheck, runHeartbeatCheckCron } from "./services/heartbeat-check";
 import { resolveHostRoute } from "./services/host-routing";
 import { sweepIdentifierScreens } from "./services/identifier-screen";
 import {
@@ -1420,6 +1421,24 @@ const workerHandlers = recordHandlerFailures({
               ),
             ),
         );
+        // Production-only by AGENTS.md's default and absent from DEV_CRON_ALLOWLIST:
+        // it files and closes an issue on the shared nemarDatasets organization.
+        if (canRunHeartbeatCheck(env)) {
+          ctx.waitUntil(
+            beat("heartbeat-check", () => runHeartbeatCheckCron(env, new Date(event.scheduledTime)))
+              .then((result) => {
+                if (!result || typeof result === "symbol") return;
+                if (result.error) console.error(result.line);
+                else console.log(result.line);
+              })
+              .catch((err) =>
+                console.error(
+                  "[heartbeat-check] tick failed:",
+                  err instanceof Error ? err.name : typeof err,
+                ),
+              ),
+          );
+        }
       }
       return;
     }
