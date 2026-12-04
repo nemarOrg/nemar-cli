@@ -2099,6 +2099,8 @@ def main() -> int:
         print(
             f"a reconcile would retry at most {failed_stale} failed or data_failed"
             f" dataset(s) for a changed engine or biosigIO; with the stamp, {total} in all"
+            " (a per-dataset requeue request or a new dataset version requeues a failed"
+            " row outside this guard)"
             + (
                 f"; that is above the default limit of {DEFAULT_ENGINE_REQUEUE_LIMIT},"
                 " so the failed ones need --engine-requeue-ack"

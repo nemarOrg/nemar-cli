@@ -6821,7 +6821,8 @@ class TestScratchSettings(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["dataset_id"], "on000001")
         self.assertFalse(body["deterministic"], "a config typo must stay retryable")
-        self.assertIn("ZARR_SCRATCH_HEADROOM_BYTES='10G' is not a number", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INVALID_SCRATCH_SETTING)
+        self.assertIn("ZARR_SCRATCH_HEADROOM_BYTES='10G' is not a number", body["error_detail"])
         self.assertIn("::error::invalid scratch setting", done.stdout)
 
 
@@ -10953,7 +10954,8 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assert_failed_shape(body)
         # And it names the cause: a schema violation has no per-recording failure
         # to point at, so without this the callback says "failed" and no more.
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
+        self.assertTrue(body["error_detail"])
 
     def test_a_refused_manifest_writes_a_failed_callback(self):
         generate_zarr.MANIFEST_SCHEMA_PATH = self.reject_everything()
@@ -10961,7 +10963,8 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assertEqual(rc, 1)
         body = self.read_callback()
         self.assert_failed_shape(body)
-        self.assertIn("manifest refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.MANIFEST_REFUSED)
+        self.assertTrue(body["error_detail"])
 
     def test_a_clean_run_with_nothing_to_convert_publishes(self):
         """The control: with both schemas intact this run reaches the upload.
@@ -10983,9 +10986,9 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assertEqual(rc, 1)
         body = self.read_callback()
         self.assert_failed_shape(body)
-        self.assertIn("index publish failed", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_PUBLISH_FAILED)
         # Not a schema guard: those are the other two tests' cause.
-        self.assertNotIn("refused", body["error"])
+        self.assertNotIn("refused", body["error_detail"])
 
 
 # A real `aws` stand-in for the converter's main()-level tests: a real
@@ -11478,7 +11481,8 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         # nothing must not leave D1 at `converting` forever (#774).
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index publish conflict", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_PUBLISH_CONFLICT)
+        self.assertTrue(body["error_detail"])
         self.assertIn("::error::", self.log)
         # The manifest is not published either -- it would describe stores the
         # surviving index does not list.
@@ -11846,7 +11850,7 @@ class TestMainPublishesEventsParquet(unittest.TestCase):
             generate_zarr.INDEX_SCHEMA_PATH = saved
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
         self.assertIsNone(body["events_row_count"])
         self.assertIs(body["events_upload_failed"], False)
         # The object on S3 is untouched: same bytes as the good run left.
@@ -11873,7 +11877,7 @@ class TestMainPublishesEventsParquet(unittest.TestCase):
             generate_zarr.INDEX_SCHEMA_PATH = saved
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
         # The upload DID happen before the refusal, and the callback says so.
         self.assertEqual(body["events_row_count"], 5)
         self.assertIs(body["events_upload_failed"], False)
@@ -20802,7 +20806,8 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["converted"], [])
         self.assertFalse(body["deterministic"], "the node, not the dataset, is at fault")
-        self.assertIn("does not meet the converter's floor", body["error"])
+        self.assertEqual(body["error"], generate_zarr.BIOSIGIO_BELOW_FLOOR)
+        self.assertIn("does not meet the converter's floor", body["error_detail"])
         self.assertEqual(body["discovered_count"], 1)
         self.assertEqual(body["pending_count"], 0, "nothing was attempted")
         # The prior index was read first, and nothing in the bucket was synced,
@@ -20957,7 +20962,8 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertIn("::error::1 recording(s) refused at write or upload", log)
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("refused at write or upload", body["error"])
+        self.assertEqual(body["error"], generate_zarr.SUBJECT_INFO_REFUSED)
+        self.assertIn("refused at write or upload", body["error_detail"])
         self.assertEqual(body["pending_count"], 1)
         self.assertEqual(mutating_aws_calls(self.aws_calls()), [], "nothing uploaded")
 
@@ -21010,7 +21016,8 @@ class TestFailedCallbackBody(unittest.TestCase):
                          for i in range(6)},
             "provenance_fetch_failed": True, "events_row_count": 11,
             "events_upload_failed": True, "events_stores_without_rows": 2,
-            "error": "index refused: test",
+            "error": generate_zarr.INDEX_REFUSED,
+            "error_detail": "boom /some/path",
             "deterministic": None,
             "published_failures": None,
         }
@@ -21041,11 +21048,13 @@ class TestFailedCallbackBody(unittest.TestCase):
             "events_row_count": 11,
             "events_upload_failed": True,
             "events_stores_without_rows": 2,
-            "error": "index refused: test",
+            "error": "index_refused",
+            "error_detail": "boom /some/path",
         })
 
     def test_no_error_means_no_error_key(self):
-        self.assertNotIn("error", self.body(error=None))
+        self.assertNotIn("error", self.body(error=None, error_detail=None))
+        self.assertNotIn("error_detail", self.body(error=None, error_detail=None))
 
     def test_deterministic_is_derived_unless_forced(self):
         # Derived True above (a genuine data failure beside a missing object);
@@ -21079,7 +21088,8 @@ class TestFailedCallbackBody(unittest.TestCase):
             "failure_entries": [], "annex_missing": [], "pool_breaks": 0,
             "pending_entries": [], "deferred": {}, "provenance_fetch_failed": False,
             "events_row_count": None, "events_upload_failed": False,
-            "events_stores_without_rows": 0, "error": None, "deterministic": None,
+            "events_stores_without_rows": 0, "error": None, "error_detail": None,
+            "deterministic": None,
             "published_failures": None,
         }
         generate_zarr.failed_callback_body(**complete)
@@ -21088,6 +21098,64 @@ class TestFailedCallbackBody(unittest.TestCase):
                 generate_zarr.failed_callback_body(
                     **{k: v for k, v in complete.items() if k != name}
                 )
+
+
+class TestEveryFailedRunErrorIsACode(unittest.TestCase):
+    """Every `error` a failed callback body can carry is a code the backend keeps
+    as itself: `ZARR_LAST_ERROR_PATTERN` in shared/contract/dataset.ts, which
+    stores anything else as `unclassified`. Read off the converter's source, so
+    a new exit that hands `write_failed_callback` or a body an f-string fails
+    here rather than reading `unclassified` on the dataset's row."""
+
+    CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    def test_each_code_is_a_bounded_code(self):
+        codes = generate_zarr.FAILED_RUN_ERRORS
+        self.assertEqual(len(codes), len(set(codes)))
+        for code in codes:
+            with self.subTest(code):
+                self.assertRegex(code, self.CODE)
+
+    def acceptable(self, node: ast.expr) -> bool:
+        """None, a module constant in FAILED_RUN_ERRORS, a conditional between
+        two such, or the parameter `error` passed straight on (its own callers
+        are checked here too)."""
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        if isinstance(node, ast.IfExp):
+            return self.acceptable(node.body) and self.acceptable(node.orelse)
+        if isinstance(node, ast.Name):
+            if node.id == "error":
+                return True
+            return getattr(generate_zarr, node.id, object()) in generate_zarr.FAILED_RUN_ERRORS
+        return False
+
+    def test_every_exit_passes_a_code(self):
+        with open(generate_zarr.__file__) as fh:
+            tree = ast.parse(fh.read())
+        seen: list[str] = []
+        for node in ast.walk(tree):
+            values: list[ast.expr] = []
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id == "write_failed_callback":
+                    values += node.args[:1]
+                if node.func.id in ("write_failed_callback", "failed_callback_body"):
+                    values += [k.value for k in node.keywords if k.arg == "error"]
+            elif isinstance(node, ast.Dict):
+                keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+                if "status" in keys and "error" in keys:
+                    values.append(node.values[keys.index("error")])
+            elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "publish_then_fail" for t in node.targets
+            ) and isinstance(node.value, ast.Tuple):
+                values.append(node.value.elts[0])
+            for value in values:
+                seen.append(ast.unparse(value))
+                with self.subTest(line=value.lineno, error=ast.unparse(value)):
+                    self.assertTrue(self.acceptable(value), "not a FAILED_RUN_ERRORS code")
+        # The scan found the exits at all: every write_failed_callback caller,
+        # both direct body builders, the scratch refusal and publish_then_fail.
+        self.assertGreaterEqual(len(seen), 14, seen)
 
 
 class TestSubjectInfoRefusedRun(unittest.TestCase):
@@ -21130,6 +21198,10 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
     B = "sub-02/eeg/sub-02_task-rest_eeg.edf"
     VHDR = "sub-03/eeg/sub-03_task-rest_eeg.vhdr"
     DERIVED = "derivatives/prep/sub-01/eeg/sub-01_task-rest_eeg.edf"
+    # A typed failure the live index lists for a recording no longer at HEAD, so
+    # no run attempts it: a body that lists it can only have read it off the
+    # live index, never off this run's failures.
+    GONE = "sub-09/eeg/sub-09_task-rest_eeg.vhdr"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -21297,19 +21369,48 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(body["removed"], [])
         self.assertIn("::error::", log)
 
+    def assert_restates(self, body: dict, index_bytes: bytes) -> None:
+        """The body describes the index the dataset still serves: its failures
+        and their count, not only this run's (the backend overwrites the row
+        from the body)."""
+        failures = json.loads(index_bytes)["failures"]
+        self.assertTrue(failures, "the fixture's live index lists no failure")
+        self.assertEqual(body["data_failures"], failures)
+        self.assertEqual(body["failure_count"], len(failures))
+
+    def run_main_in_process(self, *extra: str) -> tuple[int, str, dict]:
+        """`main` in this process, so a schema path can be swapped for one that
+        refuses every document (a producer bug is otherwise not reachable)."""
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback, *extra,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        with open(self.callback) as fh:
+            return rc, out.getvalue(), json.load(fh)
+
     # --- zero discovery -----------------------------------------------------
 
     def test_zero_discovery_under_clean_removes_and_publishes_nothing(self):
         # The #1802 reproduction. Revert check: on the epic branch this run
         # removes both stores and publishes a zero-store index as `ready`, exit 0.
         self.commit()
-        before = self.serve(self.A, self.B)
+        before = self.serve(self.A, self.B, failures=(self.GONE,))
         objects = self.store_objects()
         self.assertEqual(len(objects), 4)
         rc, log, body = self.run_main()
         self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
                             before, objects)
         self.assertEqual((body["discovered_count"], body["store_count"]), (0, 2))
+        # Revert check: on the epic branch `data_failures` is [] and
+        # `failure_count` 0 beside an index that lists one typed failure.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (0, []), "this run's own")
 
     def test_zero_discovery_on_the_incremental_path_removes_and_publishes_nothing(self):
         # Without --clean the diff deletes both recordings. Revert check: on the
@@ -21364,11 +21465,15 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         # with a typed data code. Revert check: on the epic branch the run
         # removes A and publishes a zero-store index as `ready`, exit 0.
         self.commit(self.VHDR)
-        before = self.serve(self.A)
+        before = self.serve(self.A, failures=(self.VHDR,))
         objects = self.store_objects()
         rc, log, body = self.run_main()
         self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
                             before, objects)
+        # The live index's failure, as that index lists it: its reason is the
+        # fixture's, not the one this run's attempt wrote.
+        self.assert_restates(body, before)
+        self.assertEqual(body["failed"], [self.VHDR])
         # The one attempted recording failed typed and not as a storage state, so
         # the derived verdict would be deterministic; the refusal forces False.
         self.assertEqual([e["code"] for e in body["data_failures"]], ["companion_missing"])
@@ -21406,6 +21511,10 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         rc, log, body = self.run_main(clean=False)
         self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
                             before, objects)
+        # Revert check: on the epic branch `data_failures` is [] (nothing was
+        # attempted) and `failure_count` 0 beside an index that lists VHDR.
+        self.assert_restates(body, before)
+        self.assertEqual(body["errors"], 0)
 
     def test_a_node_refusal_keeps_its_exit_and_still_removes_nothing(self):
         # The stand-in in `unmarked` mode reads A and writes a root without the
@@ -21470,7 +21579,7 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
 
     def test_a_total_failure_over_a_serving_index_leaves_it_untouched(self):
         self.commit(self.VHDR)
-        before = self.serve(self.VHDR)
+        before = self.serve(self.VHDR, failures=(self.GONE,))
         objects = self.store_objects()
         rc, log, body = self.run_main()
         self.assertEqual(rc, 1, log)
@@ -21478,6 +21587,47 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(self.store_objects(), objects)
         self.assertEqual(body["status"], "failed")
         self.assertIn("index left untouched", log)
+        # The kept index's failures, not this run's VHDR failure. Revert check:
+        # on the epic branch `data_failures` lists VHDR and not GONE.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (1, [self.VHDR]))
+
+    def test_a_biosigio_refusal_over_a_serving_index_restates_it(self):
+        # A biosigIO below the floor refuses before anything is attempted.
+        self.biosigio = write_biosigio_standin(
+            os.path.join(self.dir, "old-standin"), version="1.0.0"
+        )
+        self.commit(self.A)
+        before = self.serve(self.A, failures=(self.GONE,))
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, generate_zarr.EXIT_SUBJECT_INFO_UNAVAILABLE, log)
+        self.assertEqual(self.index_bytes(), before)
+        self.assertEqual(body["error"], generate_zarr.BIOSIGIO_BELOW_FLOOR)
+        self.assertIn("refusing to convert", body["error_detail"])
+        self.assert_restates(body, before)
+
+    def test_a_refused_publish_over_a_serving_index_restates_it(self):
+        # Nothing to convert, and the live index serves no raw store, so the run
+        # reaches the publish, where a schema that refuses every document stops
+        # it before the index or the manifest is written.
+        head = self.commit(self.VHDR)
+        before = self.serve(self.DERIVED, source_commit=head, failures=(self.VHDR,))
+        reject = os.path.join(self.dir, "reject.schema.json")
+        with open(reject, "w") as fh:
+            json.dump({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                       "not": {}}, fh)
+        for name, attr in (("index", "INDEX_SCHEMA_PATH"), ("manifest", "MANIFEST_SCHEMA_PATH")):
+            with self.subTest(name):
+                saved = getattr(generate_zarr, attr)
+                setattr(generate_zarr, attr, reject)
+                try:
+                    rc, log, body = self.run_main_in_process()
+                finally:
+                    setattr(generate_zarr, attr, saved)
+                self.assertEqual(rc, 1, log)
+                self.assertEqual(self.index_bytes(), before)
+                self.assertEqual(body["error"], f"{name}_refused")
+                self.assert_restates(body, before)
 
     # --- a run with nothing to convert --------------------------------------
 
@@ -21610,7 +21760,9 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         def read_then_publish(bucket, dataset_id):
             index, etag = original(bucket, dataset_id)
             if not newer:
-                newer["bytes"] = self.serve(self.A, source_commit="c" * 40)
+                newer["bytes"] = self.serve(
+                    self.A, source_commit="c" * 40, failures=(self.GONE,)
+                )
             return index, etag
 
         generate_zarr.read_index_with_etag = read_then_publish
@@ -21634,6 +21786,9 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["error"], generate_zarr.WOULD_REMOVE_EVERY_STORE)
         self.assertIs(body["deterministic"], False)
+        # The body describes the newer index, the one still served.
+        self.assert_restates(body, newer["bytes"])
+        self.assertEqual(body["store_count"], 1)
         puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
         self.assertEqual(len(puts), 1, "the first write 412'd and no second was made")
 

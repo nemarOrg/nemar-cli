@@ -10,6 +10,7 @@
 import type { z } from "zod";
 import { formatFileSize } from "../../../../shared/bytes.js";
 import {
+  ZARR_LAST_ERROR_PATTERN,
   datasetDetailEnvelopeSchema,
   datasetListEnvelopeSchema,
 } from "../../../../shared/contract/dataset.js";
@@ -290,6 +291,7 @@ export function parseZarrDataFailures(
   manifest_upload_failed?: boolean;
   codes?: Record<string, number>;
   codes_truncated?: true;
+  last_error?: string;
 } | null {
   const unparseable = (reason: string): null => {
     console.error("[catalog] zarr_data_failures unparseable, treating as none", {
@@ -344,6 +346,12 @@ export function parseZarrDataFailures(
       codes = valid.length > 0 ? Object.fromEntries(valid) : undefined;
     }
     const codes_truncated = obj.codes_truncated === true ? true : undefined;
+    // Served only when it is the bounded code the writer stores: a row written
+    // by hand, or by a writer that stored free text, could carry a path.
+    const last_error =
+      typeof obj.last_error === "string" && ZARR_LAST_ERROR_PATTERN.test(obj.last_error)
+        ? obj.last_error
+        : undefined;
     return {
       count,
       detail_ref,
@@ -354,6 +362,7 @@ export function parseZarrDataFailures(
       ...(manifest_upload_failed === undefined ? {} : { manifest_upload_failed }),
       ...(codes === undefined ? {} : { codes }),
       ...(codes_truncated === undefined ? {} : { codes_truncated }),
+      ...(last_error === undefined ? {} : { last_error }),
     };
   }
   return unparseable(

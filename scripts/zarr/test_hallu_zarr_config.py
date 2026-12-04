@@ -3189,6 +3189,31 @@ def test_verify_deploy_reports_and_changes_nothing(deploy, tmp_path) -> None:
     assert list(scratch.iterdir()) == []
 
 
+def test_verify_deploy_refuses_a_clone_whose_origin_a_run_refuses(deploy, tmp_path) -> None:
+    """A clone whose origin is not nemarOrg/nemar-cli is refused by a run with
+    exit 1, so --verify-deploy says so, exits 1 too, and fetches nothing from
+    that origin. The other
+    path reaches the same repository through a symlink, so everything else about
+    the report would pass. Revert check: on the epic branch the report says the
+    next run deploys deploy/v1.0.0, exit 0."""
+    assert deploy.run().returncode == 0
+    elsewhere = tmp_path / "someone-else" / "driver"
+    elsewhere.parent.mkdir()
+    elsewhere.symlink_to(deploy.upstream)
+    _git(deploy.clone, "remote", "set-url", "origin", str(elsewhere))
+    refs = _git(deploy.clone, "for-each-ref")
+    report = deploy.run(args=["--verify-deploy"])
+    assert report.returncode == 1, report.stdout + report.stderr
+    assert f"origin problem: {deploy.clone} points at '{elsewhere}'" in report.stdout
+    verdict = [ln for ln in report.stdout.splitlines() if ln.startswith("verdict:")]
+    assert verdict == ["verdict: the next run refuses to run (exit 1)"], report.stdout
+    assert _git(deploy.clone, "for-each-ref") == refs
+    # The run refuses the same clone for the same reason.
+    proc = deploy.run()
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"{deploy.clone} points at '{elsewhere}'" in proc.stderr
+
+
 RACE_SSH_KEYGEN = """#!/bin/sh
 # Real ssh-keygen; after the first signature check it moves the tag being checked,
 # as a fetch landing between the check and the checkout would.

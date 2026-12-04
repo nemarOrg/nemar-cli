@@ -1050,6 +1050,9 @@
                     "enum": [
                       true
                     ]
+                  },
+                  "last_error": {
+                    "type": "string"
                   }
                 },
                 "required": [
