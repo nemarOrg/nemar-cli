@@ -50,6 +50,9 @@ import {
   createIssue,
   listOpenIssuesByLabel,
 } from "./github.js";
+import { D1_TICK_STATEMENT_THRESHOLD, TICK_INDEX_PREFIX, evaluateJob } from "./heartbeat-check.js";
+import { HEARTBEAT_REGISTRY, triggerEntryFor } from "./heartbeat-registry.js";
+import type { CredentialState, JobHeartbeatRow, ScheduledTickRunRow } from "./heartbeat.js";
 import { runImportCoverageSweep } from "./import-coverage-sweep.js";
 import { dispatchPhrase, outstandingCount } from "./import-coverage.js";
 import { IMPORT_FAILURE_CAUSE_LABELS, classifyImportFailure } from "./import-failure-cause.js";
@@ -394,6 +397,9 @@ export async function runWeeklyImportSummary(
     repulls: null,
     rfcs: null,
     tickets: null,
+    heartbeats: null,
+    d1Ticks: null,
+    credentials: null,
     errors: [],
   };
 
@@ -443,6 +449,9 @@ export async function runWeeklyImportSummary(
   await gatherRepulls(env, facts, now);
   await gatherRfcs(env, facts, now, deps);
   await gatherTickets(env, facts, now);
+  await gatherHeartbeats(env, facts, now);
+  await gatherD1Ticks(env, facts, now);
+  await gatherCredentials(env, facts, now);
 
   // Rendered before posting, and returned whether or not the post happens: a dry
   // run's whole value is seeing this.
@@ -619,6 +628,132 @@ async function gatherTickets(env: Bindings, facts: WeeklySummaryFacts, now: Date
   } catch (err) {
     facts.tickets = null;
     facts.errors.push({ stage: "tickets", error: errText(err) });
+  }
+}
+
+async function gatherHeartbeats(
+  env: Bindings,
+  facts: WeeklySummaryFacts,
+  now: Date,
+): Promise<void> {
+  try {
+    const { results } = await env.DB.prepare("SELECT * FROM job_heartbeats").all<JobHeartbeatRow>();
+    const byId = new Map(results.map((row) => [row.job_id, row]));
+    const rows = HEARTBEAT_REGISTRY.map((entry) => {
+      const row = byId.get(entry.id) ?? null;
+      return {
+        id: entry.id,
+        source: entry.source,
+        status: evaluateJob(entry, row, now),
+        lastOkAt: row?.last_ok_at ?? null,
+        lastOutcome: row?.last_outcome ?? null,
+      };
+    });
+    facts.heartbeats = {
+      rows,
+      late: rows.filter((row) => row.status === "late").length,
+      failing: rows.filter((row) => row.status === "failing").length,
+      notWired: rows.filter((row) => row.status === "not_wired").length,
+    };
+  } catch {
+    facts.errors.push({ stage: "heartbeats", error: "Could not read the scheduled job ledger." });
+  }
+}
+
+type TickMeasurement = Pick<
+  ScheduledTickRunRow,
+  "cron" | "started_at" | "d1_calls" | "d1_statements"
+>;
+
+function numericSummary(values: (number | null)[]): { median: number | null; max: number | null } {
+  const sorted = values.filter((n) => n !== null).sort((a, b) => a - b);
+  if (sorted.length === 0) return { median: null, max: null };
+  const middle = Math.floor(sorted.length / 2);
+  return {
+    median: (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[middle]) / 2,
+    max: sorted[sorted.length - 1],
+  };
+}
+
+async function gatherD1Ticks(env: Bindings, facts: WeeklySummaryFacts, now: Date): Promise<void> {
+  // The first expression in each trigger entry is the production schedule.
+  const expected = isNonProductionEnv(env)
+    ? []
+    : HEARTBEAT_REGISTRY.flatMap((entry) =>
+        entry.wired && entry.crons ? entry.crons.slice(0, 1) : [],
+      );
+  facts.expectedD1Triggers = expected;
+  // Allow the current invocation and other recent ticks time to finish recording.
+  const measurementCutoff = toSqliteUtc(new Date(now.getTime() - 3_600_000));
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT cron, started_at, d1_calls, d1_statements FROM scheduled_tick_runs
+       WHERE ${TICK_INDEX_PREFIX}
+       AND started_at >= ? AND started_at < ?`,
+    )
+      .bind(toSqliteUtc(new Date(now.getTime() - WINDOW_MS)), toSqliteUtc(now))
+      .all<TickMeasurement>();
+    const byCron = new Map<string, TickMeasurement[]>();
+    if (results.length > 0) {
+      for (const cron of expected) byCron.set(cron, []);
+    }
+    for (const row of results) {
+      const cron = triggerEntryFor(row.cron) ? row.cron : "unknown";
+      const ticks = byCron.get(cron) ?? [];
+      ticks.push(row);
+      byCron.set(cron, ticks);
+    }
+    facts.d1Ticks = [...byCron]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([cron, ticks]) => {
+        const calls = numericSummary(ticks.map((row) => row.d1_calls));
+        const statements = numericSummary(ticks.map((row) => row.d1_statements));
+        return {
+          cron,
+          ticks: ticks.length,
+          medianCalls: calls.median,
+          maxCalls: calls.max,
+          medianStatements: statements.median,
+          maxStatements: statements.max,
+          overThreshold: ticks.filter(
+            (row) => row.d1_statements !== null && row.d1_statements > D1_TICK_STATEMENT_THRESHOLD,
+          ).length,
+          unmeasured: ticks.filter(
+            (row) =>
+              row.started_at < measurementCutoff &&
+              (row.d1_calls === null || row.d1_statements === null),
+          ).length,
+        };
+      });
+  } catch {
+    facts.errors.push({ stage: "d1Ticks", error: "Could not read the D1 tick ledger." });
+  }
+}
+
+async function gatherCredentials(
+  env: Bindings,
+  facts: WeeklySummaryFacts,
+  now: Date,
+): Promise<void> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT state, COUNT(*) AS n, SUM(CASE WHEN checked_at < ? THEN 1 ELSE 0 END) AS stale
+       FROM credential_states GROUP BY state`,
+    )
+      .bind(toSqliteUtc(new Date(now.getTime() - 3 * 86_400_000)))
+      .all<{ state: CredentialState; n: number; stale: number }>();
+    const byState = new Map(results.map((row) => [row.state, row.n]));
+    facts.credentials = {
+      ok: byState.get("ok") ?? 0,
+      expiring: byState.get("expiring") ?? 0,
+      expired: byState.get("expired") ?? 0,
+      rejected: byState.get("rejected") ?? 0,
+      noExpiry: byState.get("no_expiry") ?? 0,
+      stale: results.reduce((total, row) => total + row.stale, 0),
+    };
+  } catch {
+    // The public report prints errors. Keep credential-derived read details out of it.
+    facts.errors.push({ stage: "credentials", error: "Could not read credential state counts." });
   }
 }
 

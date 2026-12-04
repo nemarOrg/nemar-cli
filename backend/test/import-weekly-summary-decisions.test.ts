@@ -165,6 +165,9 @@ function facts(over: Partial<WeeklySummaryFacts> = {}): WeeklySummaryFacts {
     repulls: repullWeekFacts(),
     rfcs: rfcWeek(),
     tickets: ticketWeek(),
+    heartbeats: { rows: [], late: 0, failing: 0, notWired: 0 },
+    d1Ticks: [],
+    credentials: { ok: 1, expiring: 0, expired: 0, rejected: 0, noExpiry: 0, stale: 0 },
     errors: [],
     ...over,
   };
@@ -231,6 +234,18 @@ describe("isoWeekLabel", () => {
     // A time late on Sunday UTC must not read as Monday because the host is ahead.
     expect(isoWeekLabel(new Date("2026-09-06T23:59:59Z"))).toBe("2026-W36");
     expect(isoWeekLabel(new Date("2026-09-07T00:00:00Z"))).toBe("2026-W37");
+  });
+});
+
+test("the CLI's shared attention rule treats absent ledger fields as unknown", () => {
+  const { heartbeats: _jobs, d1Ticks: _ticks, credentials: _credentials, ...older } = facts();
+  expect(weeklyAttention(older)).toMatchObject({
+    attention: true,
+    problems: [
+      "scheduled job states could not be determined",
+      "D1 statements per tick could not be determined",
+      "credential states could not be determined",
+    ],
   });
 });
 

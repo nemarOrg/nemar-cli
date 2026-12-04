@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { weeklyAttention } from "../../shared/contract/weekly-attention";
 import { NEUROBAGEL_STORE_CHECK } from "../src/services/anonymity-sweep";
 import type { GitHubIssue } from "../src/services/github/issues";
+import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
 import type { ImportCoverageSweepResult } from "../src/services/import-coverage-sweep";
 import {
   IMPORT_WEEKLY_ISSUE_LABEL,
@@ -1768,6 +1769,165 @@ const ticketProblems = (f: Parameters<typeof weeklyAttention>[0]): string[] =>
   weeklyAttention(f).problems.filter((p) => /ticket/.test(p));
 
 const ticketSectionOf = (body: string): string => weeklySectionOf(body, "Support tickets");
+
+const HALF_HOUR_CRON = "*/30 * * * *";
+const DAILY_CRON = "0 3 * * *";
+const MESH_CRON = "20 5 * * *";
+const LEDGER_NOW = new Date("2026-11-30T03:00:00Z");
+
+function ledgerFixture(db: Database): void {
+  const insert = db.query(
+    `INSERT INTO job_heartbeats
+       (job_id, source, first_seen_at, last_ok_at, last_outcome, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  for (const entry of HEARTBEAT_REGISTRY) {
+    if (!entry.wired) continue;
+    const recent = sqliteUtc(new Date(LEDGER_NOW.getTime() - 60_000));
+    const lastOk = entry.id === "tick-30m" ? "2026-11-27 03:00:00" : recent;
+    insert.run(
+      entry.id,
+      entry.source,
+      lastOk,
+      lastOk,
+      entry.id === "tick-daily" ? "failed" : "ok",
+      recent,
+    );
+  }
+  db.run(`INSERT INTO credential_states VALUES
+    ('fixture-private-label', 'host', 'expiring', '2026-12-02 08:17:00', '2026-11-27 03:00:00')`);
+}
+
+function seedTick(
+  db: Database,
+  cron: string,
+  at: string,
+  calls: number | null,
+  statements: number | null,
+): void {
+  const finished = calls !== null || statements !== null;
+  db.run(
+    `INSERT INTO scheduled_tick_runs
+      (cron, started_at, finished_at, jobs, jobs_failed, d1_calls, d1_statements)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [cron, at, finished ? at : null, finished ? 1 : null, finished ? 0 : null, calls, statements],
+  );
+}
+
+function reportLedger(db: Database, failTable?: string) {
+  const env = envFor(db, "production");
+  if (failTable) {
+    env.DB = interceptingD1(realD1(db), (sql) => {
+      if (sql.includes(`FROM ${failTable}`)) {
+        throw new Error("D1_ERROR: Network connection lost. fixture-private-label");
+      }
+    });
+  }
+  return runWeeklyImportSummary(env, { now: LEDGER_NOW, force: true }, recordingDeps());
+}
+
+describe("the weekly reliability ledger", () => {
+  test("lists late and failing jobs, measures tick costs, and publishes credential counts only", async () => {
+    using db = freshDb();
+    ledgerFixture(db);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-23 02:59:59", 999, 999);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-23 03:00:00", 10, 788);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-27 04:00:00", 20, 800);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-29 04:00:00", 30, 812);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-30 01:59:59", 20, null);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-30 02:00:00", null, null);
+    seedTick(db, HALF_HOUR_CRON, "2026-11-30 03:00:00", 999, 999);
+    seedTick(db, DAILY_CRON, "2026-11-30 02:30:00", null, null);
+    seedTick(db, MESH_CRON, "2026-11-29 05:20:00", 6, 13);
+
+    const report = await reportLedger(db);
+    const body = report.renderedBody ?? "";
+    expect(report.facts?.heartbeats?.late).toBe(1);
+    expect(report.facts?.heartbeats?.failing).toBe(1);
+    expect(report.facts?.heartbeats?.notWired).toBeGreaterThan(0);
+    expect(weeklySectionOf(body, "Scheduled jobs")).toContain(
+      "| `tick-30m` | worker | late | ok |",
+    );
+    expect(weeklySectionOf(body, "Scheduled jobs")).toContain(
+      "| `tick-daily` | worker | failing | failed |",
+    );
+    expect(weeklySectionOf(body, "Scheduled jobs")).toContain("not wired yet (owner step)");
+    expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
+      "| `*/30 * * * *` | 5 | 20 | 30 | 800 | 812 | 1 | 1 |",
+    );
+    expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
+      "| `0 3 * * *` | 1 | unknown | unknown | unknown | unknown | 0 | 0 |",
+    );
+    expect(body).not.toContain("some D1 tick measurements could not be determined");
+    expect(weeklySectionOf(body, "Credentials")).toContain("| Expiring | 1 |");
+    expect(weeklySectionOf(body, "Credentials")).toContain("| Stale | 0 |");
+    expect(body).not.toContain("fixture-private-label");
+    expect(body).not.toContain("2026-12-02 08:17:00");
+    expect(body).toContain(
+      "1 scheduled job(s) late; 1 failing; a tick used more than 800 D1 statements; 1 tick(s) were not measured; credential states need attention",
+    );
+  });
+
+  test("missing production ticks ask for attention and stale credentials are counted separately", async () => {
+    using db = freshDb();
+    ledgerFixture(db);
+    db.run("UPDATE credential_states SET state = 'ok', checked_at = '2026-11-27 02:59:59'");
+    const empty = await reportLedger(db);
+    expect(empty.facts?.d1Ticks).toEqual([]);
+    expect(empty.renderedBody).toContain("no tick was recorded for `*/30 * * * *`");
+    expect(empty.facts?.credentials).toMatchObject({ ok: 1, stale: 1 });
+    expect(empty.renderedBody).toContain("credential states need attention");
+
+    db.run("UPDATE credential_states SET checked_at = '2026-11-27 03:00:00'");
+    seedTick(db, DAILY_CRON, "2026-11-29 03:00:00", 4, 11);
+    const partial = await reportLedger(db);
+    expect(weeklySectionOf(partial.renderedBody ?? "", "D1 statements per tick")).toContain(
+      "| `*/30 * * * *` | 0 | unknown | unknown | unknown | unknown | 0 | 0 |",
+    );
+    expect(partial.renderedBody).toContain("no tick was recorded for `*/30 * * * *`");
+    expect(partial.renderedBody).not.toContain("no tick was recorded for `0 3 * * *`");
+    expect(partial.renderedBody).not.toContain("no tick was recorded for `0 4 * * *`");
+    expect(partial.renderedBody).not.toContain("credential states need attention");
+  });
+
+  test("an empty credential ledger asks for attention", async () => {
+    using db = freshDb();
+    const report = await reportLedger(db);
+    const body = report.renderedBody ?? "";
+    const section = weeklySectionOf(body, "Credentials");
+    expect(section).toContain("No credential state was recorded.");
+    expect(section).not.toContain("| OK | 0 |");
+    expect(body).toContain("no credential state was recorded");
+    expect(body).not.toContain("credential states could not be determined");
+    expect(report.facts?.errors.some((error) => error.stage === "credentials")).toBe(false);
+  });
+
+  for (const [table, fact, section, problem] of [
+    ["job_heartbeats", "heartbeats", "Scheduled jobs", "scheduled job states"],
+    ["scheduled_tick_runs", "d1Ticks", "D1 statements per tick", "D1 statements per tick"],
+    ["credential_states", "credentials", "Credentials", "credential states"],
+  ] as const) {
+    test(`a failed ${table} read leaves only its own section unknown`, async () => {
+      using db = freshDb();
+      ledgerFixture(db);
+      seedTick(db, DAILY_CRON, "2026-11-29 03:00:00", 4, 11);
+      const report = await reportLedger(db, table);
+      const body = report.renderedBody ?? "";
+      expect(report.facts?.[fact]).toBeNull();
+      expect(report.facts?.errors.some((error) => error.stage === fact)).toBe(true);
+      expect(weeklySectionOf(body, section)).toContain("**unknown**");
+      expect(body).toContain(`${problem} could not be determined`);
+      expect(body).not.toContain("fixture-private-label");
+      if (fact !== "heartbeats") expect(body).toContain("| `tick-30m` | worker | late | ok |");
+      if (fact !== "d1Ticks")
+        expect(body).toContain("| `0 3 * * *` | 1 | 4 | 4 | 11 | 11 | 0 | 0 |");
+      if (fact !== "credentials") expect(body).toContain("| Expiring | 1 |");
+      expect(body).toContain("## Support tickets");
+      expect(body).toContain("## RFC clock");
+      expect(body).toContain("## Neurobagel federation");
+    });
+  }
+});
 
 describe("the support tickets section of the weekly report", () => {
   test("an ordinary week is counted, and an escalated ticket idle for 8 days asks for attention", async () => {
