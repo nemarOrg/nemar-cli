@@ -20,10 +20,10 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | --- | --- | --- | --- | --- | --- |
 | 0.10.69 release | lead | release PR #2748 | dev -> main | done: backend live 2026-12-04 02:15:45 UTC | 2026-12-04 |
 | R0 close-out sweep (34 likely fixed) | g1-ci-foundation (pre-screen wave) | 0.10.70 (part) | G1 epic | starting | |
-| G1 CI and test foundation | g1-ci-foundation | 0.10.70, 0.10.71, 0.10.76 | feature/issue-2755-epic-g1a-ci-guards (epic #2755), epic-to-dev #2801 | G1a seam review and full CI running; merges first | 2026-12-04 |
+| G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b running, Miniflare isolation first | 2026-12-04 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72, 0.10.74 | feature/issue-2757-epic-reliability-floor (epic #2757), epic-to-dev #2800 | G2a reviewed, waits for G1a on dev | 2026-12-04 |
-| G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 | feature/issue-2754-epic-zarr-truth (epic #2754) | running | 2026-12-04 |
-| MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror | running, epic-to-dev expected 2026-12-04 after G1a | 2026-12-04 |
+| G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 (#1806 to 0.10.76) | feature/issue-2754-epic-zarr-truth (epic #2754), epic-to-dev #2808 | seam fixes; owner said merge when green (staging cron exits 77 until owner steps) | 2026-12-04 |
+| MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror, epic-to-dev #2807 | seam review and CI; trigram probe passed | 2026-12-04 |
 | OpenNeuro 24 h #2713 | on-streamline session | 0.10.72 (Release A, epic-to-dev about 2026-12-05), 0.10.74 (Release B, F1, about 2026-12-07) | feature/issue-2713-epic-openneuro-24h | running | |
 | Compute program | compute driver | (own) | various | running | |
 | Cost loop #2633, publication queue | paused, owned | | | paused | |
@@ -37,7 +37,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 
 | File | Holder | Since | Expires |
 | --- | --- | --- | --- |
-| `.github/workflows/test.yml` | g1-ci-foundation (G1a, epic #2755) | 2026-12-03 | G1a epic-to-dev merge |
+| `.github/workflows/test.yml` | g1-ci-foundation (G1b, epic #2813) | 2026-12-04 | G1b epic-to-dev merge |
 | `backend/src/index.ts` | g2-reliability-floor (card A2, entry and default-export wrap only) | 2026-12-03 | G2a epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
 | `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line, plus seven additive `mesh_alerts` lines beside `storage_alerts` | 2026-12-04 | MeSH epic-to-dev merge |
@@ -66,6 +66,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | G8 release (0.10.75), signed host deploys (#1379, PR #2768, ADR 0154): (1) BEFORE the release reaches main: create an ed25519-sk signing key; on the host check git >= 2.34 and OpenSSH >= 8.2, place ~/.config/nemar/zarr-deploy-allowed-signers (absolute path, outside the clone), confirm the crontab sets no ZARR_DRIVER_REF; (2) right after auto-tag creates vX.Y.Z: sign and push deploy/vX.Y.Z; (3) on the host, `hallu-zarr.sh --verify-deploy` shows that tag (the first run after the release resets to main once unverified, the next verifies); until (1) and (2) every run exits 77 without touching the queue; (4) staging: sign deploy-dev/vN.0.0 tags; #1379 closes after one run on the node | g8-zarr-truth | owner steps | before the G8 release reaches main |
 | G8 release (0.10.75), failed-row requeue (ADR 0160, PR #2791): after release the first reconcile treats every legacy failed row as stale; at most 25 re-arm unattended, above that all are held with FAILED REQUEUE PENDING ACK; preview with `hallu-zarr.sh --preview-engine-bump`, release with `touch /mnt/local/zarr-state/.zarr-engine-bump-ack` on the host | g8-zarr-truth | owner step | after the G8 release |
 | nemarOrg/docs#161 (G2a docs) merge when 0.10.72 reaches production | g2-reliability-floor | owner merge | at 0.10.72 release |
+| G8 dev merge (#2808): right after it, remove ZARR_DRIVER_REF=dev from the staging cron line, place the anchor, sign deploy-dev/v1.0.0 on the merge commit; staging exits 77 until then. Before the 0.10.75 release: remove ZARR_DRIVER_REF=main from the production cron | g8-zarr-truth | owner steps | at #2808 merge |
 | nemar-infisical PR #5 merge and H1 checklist | infisical | owner merge | open |
 
 ## Closed-on-dev ledger
@@ -104,3 +105,6 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04 02:15:45 UTC: 0.10.69 backend live (deploy run 47246092546; the first run 47245995667 failed its gate on the Miniflare D1 flake, sent to G1b as its first card). Owner repin of COMPUTE_RUNTIME_IMAGE due before 03:00 UTC.
 - 2026-12-04: G8 merged #2768 (signed host deploys, ADR 0154) into its epic; the lead will not open the release that carries it until owner step (1) is confirmed.
 - 2026-12-04: #2772 (#1280) made a draft by the lead so it cannot merge into dev when #2801's branch is deleted; #1280 moved to 0.10.71 pending the owner's DEV_EMAIL_ALLOWLIST answer.
+- 2026-12-04: G1a merged to dev (#2801, merge 5a18112f); issues #2424 #1057 #2128 #1764 #2771 #2679 #2751 #1349 closed with receipts; #2772 retargeted to dev as a draft.
+- 2026-12-04: #1057 dev seed run by the lead: pre-read as expected, seed applied, post-read test-user -> nemarAdmin, five fixtures with trailing hyphens, test-web NULL; nemarDatasets invitation scan for test-user-gh running.
+- 2026-12-04: owner answers: G2b QB1 (a), QB3 (a), QB5 (a), QB6 (a); #2808 merge when green; MeSH trigram probe run by the lead (passed: [{"rowid":1}]; probe D1 deleted); #2812 (re-enrich outage-stripped datasets) yes, in 0.10.73.
