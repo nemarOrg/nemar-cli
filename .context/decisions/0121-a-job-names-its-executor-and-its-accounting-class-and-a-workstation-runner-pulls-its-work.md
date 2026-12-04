@@ -7,6 +7,8 @@
 
 Partially superseded by [ADR 0143](0143-every-worker-dispatched-run-of-the-archive-is-handed-its-tags-commit-or-waits-for-it.md) (2026-11-27): the last clause of decision 10, that a Worker-dispatched BIDS record carries no commit, no longer holds.
 
+Refined by [ADR 0123](0123-derivatives-live-in-a-keyed-store-named-by-what-they-read.md), amendment 2026-12-04, a pointer only, with no text below changed: a record that states `input_digest_scheme` `nemar.input-digest.v3` has its Zarr digest stored when its read rows and its unread rows (`stores_unread_rows`) together cover `input.stores`, each once, with at least one read row, so decision 10's empty `stores_unread` applies only to a record without the scheme.
+
 Epic #2145.
 This Architecture Decision Record (ADR) refines [ADR 0118](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md) for jobs that are not Tapis tenant jobs, and refines stage 3 of [ADR 0049](0049-compute-runs-in-the-browser-osa-owns-the-runtime-only-hpc-is-gated.md) a second time.
 A tenant or partner job has a Tapis job and is always `su`, so nothing changes for it.

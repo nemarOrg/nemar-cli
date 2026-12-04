@@ -810,6 +810,24 @@ describe("quality <stamp-id>", () => {
     expect(next.stdout).not.toContain("more:");
   });
 
+  test("a partial derivative says how many stores it lacks (ADR 0123, amendment 2026-12-04)", async () => {
+    const stamp = await canary(1);
+    const before = await runCli("admin", ["quality", String(stamp)]);
+    expect(before.stdout).not.toContain("partial");
+    // The fixture's row is an archive one; a partial derivative is a Zarr one, so the row becomes one.
+    await fx
+      .env()
+      .DB.prepare(
+        `UPDATE compute_derivatives SET input = 'zarr', profile = 'serving', input_digest = ?1,
+           unread_stores = 1 WHERE stamp_id = ?2`,
+      )
+      .bind(`sha256:${"d".repeat(64)}`, stamp)
+      .run();
+    const after = await runCli("admin", ["quality", String(stamp)]);
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout).toContain("  partial: 1 store in scope not read");
+  });
+
   test("--json prints the Worker's answer; a run with no derivative prints its word", async () => {
     const stamp = await canary(2);
     const json = await runCli("admin", ["quality", String(stamp), "--json"]);
