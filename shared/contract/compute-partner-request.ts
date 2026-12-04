@@ -52,7 +52,11 @@ export const ComputeHoldRequestSchema = z
 
 export type ComputeHoldRequest = z.infer<typeof ComputeHoldRequestSchema>;
 
-/** The most files one report may declare: one `CopyObject` each, and a Worker may make 1,000 subrequests. */
+/**
+ * The most files one report may declare: one `CopyObject` each, against 10,000 subrequests
+ * (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts); set against a figure a tenth of
+ * that, so conservative.
+ */
 export const COMPUTE_REPORT_FILES_MAX = 500;
 
 /** The longest path of a declared file, in characters (the contract's output path). */

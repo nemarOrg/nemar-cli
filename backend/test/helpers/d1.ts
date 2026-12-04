@@ -195,15 +195,27 @@ export function realD1(db: Database): D1Database {
   } as unknown as D1Database;
 }
 
+/** One statement of a batch, as a batch hook sees it. */
+export interface BatchedStatement {
+  sql: string;
+  binds: readonly unknown[];
+}
+
 /**
  * Wrap a D1 so `before(sql, binds)` runs, and is awaited, ahead of every
  * statement executes; `binds` are the values the statement was bound with, so
  * a fault can be aimed at one row's statement and not at every row's. Statements
  * built by the wrapper keep `__execForBatch`, so `batch()` still works through it.
+ *
+ * `beforeBatch(statements)`, when given, runs and is awaited ahead of every
+ * `batch()`, with each statement's SQL and binds, so a fault can be injected into
+ * a batch as into a single statement (a throw fails the whole batch, as D1 does,
+ * and nothing in it runs). Without it a batch runs no hook, as before.
  */
 export function wrapD1(
   d1: D1Database,
   before: (sql: string, binds: readonly unknown[]) => void | Promise<void>,
+  beforeBatch?: (statements: readonly BatchedStatement[]) => void | Promise<void>,
 ): D1Database {
   return {
     prepare(sql: string) {
@@ -236,10 +248,18 @@ export function wrapD1(
         __execForBatch() {
           return inner.__execForBatch();
         },
+        __batched(): BatchedStatement {
+          return { sql, binds };
+        },
       };
       return api;
     },
-    batch: (stmts: unknown[]) => (d1 as unknown as { batch(s: unknown[]): unknown }).batch(stmts),
+    async batch(stmts: unknown[]) {
+      if (beforeBatch) {
+        await beforeBatch(stmts.map((s) => (s as { __batched(): BatchedStatement }).__batched()));
+      }
+      return (d1 as unknown as { batch(s: unknown[]): unknown }).batch(stmts);
+    },
   } as unknown as D1Database;
 }
 
@@ -266,6 +286,7 @@ export function yieldingD1(d1: D1Database): D1Database {
 export function interceptingD1(
   d1: D1Database,
   hook: (sql: string, binds: readonly unknown[]) => void | Promise<void>,
+  batchHook?: (statements: readonly BatchedStatement[]) => void | Promise<void>,
 ): D1Database {
-  return wrapD1(d1, hook);
+  return wrapD1(d1, hook, batchHook);
 }
