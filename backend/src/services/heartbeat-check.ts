@@ -52,7 +52,7 @@ const UPDATE_WORKFLOW = `UPDATE job_heartbeats SET
   WHERE job_id = ?1`;
 
 // Include every stored trigger, including "unknown", while using the (cron, started_at) index.
-const TICK_INDEX_PREFIX = "cron IN (SELECT DISTINCT cron FROM scheduled_tick_runs)";
+export const TICK_INDEX_PREFIX = "cron IN (SELECT DISTINCT cron FROM scheduled_tick_runs)";
 
 type EvaluationRow = Pick<JobHeartbeatRow, "first_seen_at" | "last_ok_at" | "last_outcome">;
 type JobStatus = "on_time" | "late" | "failing" | "unreadable" | "not_wired";

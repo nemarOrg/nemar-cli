@@ -40,6 +40,7 @@ import {
   type TicketFilteredKind,
   type TicketWeekFacts,
   WEEKLY_NEUROBAGEL_CHECKS,
+  hasRecordedCredentialState,
   weeklyAttention,
 } from "../../../shared/contract/weekly-attention.js";
 import {
@@ -493,11 +494,11 @@ function d1TickSection(f: D1TickWeekFacts[] | null | undefined): string[] {
   if (f == null) return [`D1 statements per tick: **${count(null)}**.`];
   if (f.length === 0) return ["No ticks were recorded in this window."];
   return [
-    "| Trigger | Ticks | Median calls | Max calls | Median statements | Max statements | Over 800 statements |",
-    "|---|---|---|---|---|---|---|",
+    "| Trigger | Ticks | Median calls | Max calls | Median statements | Max statements | Over 800 statements | Unmeasured |",
+    "|---|---|---|---|---|---|---|---|",
     ...f.map(
       (tick) =>
-        `| \`${tick.cron}\` | ${count(tick.ticks)} | ${count(tick.medianCalls)} | ${count(tick.maxCalls)} | ${count(tick.medianStatements)} | ${count(tick.maxStatements)} | ${count(tick.overThreshold)} |`,
+        `| \`${tick.cron}\` | ${count(tick.ticks)} | ${count(tick.medianCalls)} | ${count(tick.maxCalls)} | ${count(tick.medianStatements)} | ${count(tick.maxStatements)} | ${count(tick.overThreshold)} | ${count(tick.unmeasured ?? null)} |`,
     ),
     "",
     "Call and statement statistics use recorded measurements.",
@@ -507,6 +508,7 @@ function d1TickSection(f: D1TickWeekFacts[] | null | undefined): string[] {
 function credentialSection(f: CredentialWeekFacts | null | undefined): string[] {
   const detail = "Names and dates: `GET /admin/heartbeats`.";
   if (f == null) return ["Credential states: **unknown**.", "", detail];
+  if (!hasRecordedCredentialState(f)) return ["No credential state was recorded.", "", detail];
   return [
     "| State | Count |",
     "|---|---|",

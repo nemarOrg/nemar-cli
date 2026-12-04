@@ -162,7 +162,6 @@ export function ticketAttention(t: TicketWeekFacts | null | undefined): string[]
   return [];
 }
 
-/** The facts the verdict reads. Every field a consumer may lack is allowed to be absent or null. */
 export interface HeartbeatWeekFacts {
   rows: {
     id: string;
@@ -184,6 +183,7 @@ export interface D1TickWeekFacts {
   medianStatements: number | null;
   maxStatements: number | null;
   overThreshold: number;
+  unmeasured?: number;
 }
 
 /** Public counts only. Credential labels and probe dates belong to the admin ledger. */
@@ -196,6 +196,11 @@ export interface CredentialWeekFacts {
   stale: number;
 }
 
+export function hasRecordedCredentialState(f: CredentialWeekFacts): boolean {
+  return f.ok + f.expiring + f.expired + f.rejected + f.noExpiry > 0;
+}
+
+/** The facts the verdict reads. Every field a consumer may lack is allowed to be absent or null. */
 export interface WeeklyAttentionFacts {
   week: string;
   coverageStatus: "healthy" | "alarm" | "unknown" | null;
@@ -353,16 +358,16 @@ export function weeklyAttention(f: WeeklyAttentionFacts): WeeklyAttention {
     for (const cron of f.expectedD1Triggers ?? []) {
       if (!recorded.has(cron)) problems.push(`no tick was recorded for \`${cron}\``);
     }
-    if (
-      f.d1Ticks.some(
-        (tick) => tick.ticks > 0 && (tick.maxCalls === null || tick.maxStatements === null),
-      )
-    ) {
+    const unmeasured = f.d1Ticks.reduce((total, tick) => total + (tick.unmeasured ?? 0), 0);
+    if (unmeasured > 0) problems.push(`${unmeasured} tick(s) were not measured`);
+    if (f.d1Ticks.some((tick) => tick.ticks > 0 && tick.unmeasured === undefined)) {
       problems.push("some D1 tick measurements could not be determined");
     }
   }
   if (f.credentials == null) {
     problems.push("credential states could not be determined");
+  } else if (!hasRecordedCredentialState(f.credentials)) {
+    problems.push("no credential state was recorded");
   } else {
     const { expiring, expired, rejected, stale } = f.credentials;
     if (expiring + expired + rejected + stale > 0)

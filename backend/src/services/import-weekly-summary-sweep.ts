@@ -50,7 +50,7 @@ import {
   createIssue,
   listOpenIssuesByLabel,
 } from "./github.js";
-import { D1_TICK_STATEMENT_THRESHOLD, evaluateJob } from "./heartbeat-check.js";
+import { D1_TICK_STATEMENT_THRESHOLD, TICK_INDEX_PREFIX, evaluateJob } from "./heartbeat-check.js";
 import { HEARTBEAT_REGISTRY, triggerEntryFor } from "./heartbeat-registry.js";
 import type { CredentialState, JobHeartbeatRow, ScheduledTickRunRow } from "./heartbeat.js";
 import { runImportCoverageSweep } from "./import-coverage-sweep.js";
@@ -660,7 +660,10 @@ async function gatherHeartbeats(
   }
 }
 
-type TickMeasurement = Pick<ScheduledTickRunRow, "cron" | "d1_calls" | "d1_statements">;
+type TickMeasurement = Pick<
+  ScheduledTickRunRow,
+  "cron" | "started_at" | "d1_calls" | "d1_statements"
+>;
 
 function numericSummary(values: (number | null)[]): { median: number | null; max: number | null } {
   const sorted = values.filter((n) => n !== null).sort((a, b) => a - b);
@@ -680,10 +683,12 @@ async function gatherD1Ticks(env: Bindings, facts: WeeklySummaryFacts, now: Date
         entry.wired && entry.crons ? entry.crons.slice(0, 1) : [],
       );
   facts.expectedD1Triggers = expected;
+  // Allow the current invocation and other recent ticks time to finish recording.
+  const measurementCutoff = toSqliteUtc(new Date(now.getTime() - 3_600_000));
   try {
     const { results } = await env.DB.prepare(
-      `SELECT cron, d1_calls, d1_statements FROM scheduled_tick_runs
-       WHERE cron IN (SELECT DISTINCT cron FROM scheduled_tick_runs)
+      `SELECT cron, started_at, d1_calls, d1_statements FROM scheduled_tick_runs
+       WHERE ${TICK_INDEX_PREFIX}
        AND started_at >= ? AND started_at < ?`,
     )
       .bind(toSqliteUtc(new Date(now.getTime() - WINDOW_MS)), toSqliteUtc(now))
@@ -712,6 +717,11 @@ async function gatherD1Ticks(env: Bindings, facts: WeeklySummaryFacts, now: Date
           maxStatements: statements.max,
           overThreshold: ticks.filter(
             (row) => row.d1_statements !== null && row.d1_statements > D1_TICK_STATEMENT_THRESHOLD,
+          ).length,
+          unmeasured: ticks.filter(
+            (row) =>
+              row.started_at < measurementCutoff &&
+              (row.d1_calls === null || row.d1_statements === null),
           ).length,
         };
       });
