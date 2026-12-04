@@ -988,6 +988,31 @@ def is_memory_exhaustion(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and exc.errno == errno.ENOMEM
 
 
+def is_host_condition(exc: BaseException) -> bool:
+    """Whether `exc`, or a cause it was raised `from`, is the HOST saying no
+    rather than the recording: a condition that must propagate uncoded and keep
+    its retry, never be wrapped in an exception that carries a `code` (#1833).
+
+    True when any link of `_exception_chain(exc)` is a memory exhaustion
+    (`is_memory_exhaustion`), an `ImportError` (a reader or library missing on
+    the node), a `PermissionError`, or an `OSError` that carries an errno (EIO,
+    ENOSPC, EROFS, EDQUOT, EMFILE, ENFILE, an OS-raised `FileNotFoundError`).
+    `PermissionError` counts without an errno because MNE raises its own
+    ("fname does not have read permissions") with none when the file is not
+    readable. A bare `OSError` with no errno is not a host condition: biosigIO
+    types its own refusals, and a reader's bare one is about the file.
+
+    Every broad `except` in this module that re-raises as a coded exception
+    calls this first; `TestHostConditionClassGuard` fails on the next one that
+    does not."""
+    for link in _exception_chain(exc):
+        if is_memory_exhaustion(link) or isinstance(link, (ImportError, PermissionError)):
+            return True
+        if isinstance(link, OSError) and link.errno is not None:
+            return True
+    return False
+
+
 class RecordingMemoryExceeded(Exception):
     """A recording hit its RLIMIT_DATA backstop (or the allocator failed) WHILE
     converting. Deliberately distinct from `RecordingTooLarge`, which is a static
@@ -2311,6 +2336,11 @@ def is_maxshield_fif(path: str) -> bool:
     MaxShield probe itself could not read this FIF" from any other read
     failure. `convert_one` classifies the raised exception the same way it
     classifies every other typed failure, via `.code` and `failure_detail`.
+
+    A host condition raised by the read (`is_host_condition`: no space, an I/O
+    error, a permission refused, memory exhausted, MNE not installed) is NOT a
+    property of the file and propagates unwrapped, so it stays uncoded and keeps
+    its retry (#1833). Only a header the reader refuses becomes the verdict.
     """
     if lower_ext(path) != ".fif":
         return False
@@ -2322,6 +2352,8 @@ def is_maxshield_fif(path: str) -> bool:
         ).info
         return bool(info.get("maxshield"))
     except Exception as exc:  # reclassified as MaxShieldProbeFailed below
+        if is_host_condition(exc):
+            raise
         raise MaxShieldProbeFailed(
             f"could not read the FIF header to test for Internal Active "
             f"Shielding: {type(exc).__name__}: {exc}"
@@ -2355,6 +2387,11 @@ def apply_sss(raw_path: str, calibration: str, cross_talk: str, out_path: str) -
         # the retryable `recording_memory_exceeded` verdict.
         raise
     except Exception as exc:  # noqa: BLE001 - see below
+        if is_host_condition(exc):
+            raise
+        # A host condition (the calibration pair is read from disk here, so an
+        # EIO or EACCES can surface, and a thread refused at the memory limit) is
+        # not a property of the pair; it propagates uncoded and keeps its retry.
         # A calibration pair that is PRESENT but does not fit this recording (wrong
         # sensor set, wrong site, malformed file) is just as permanent a property of
         # what the dataset ships as a missing pair, so it gets the same terminal

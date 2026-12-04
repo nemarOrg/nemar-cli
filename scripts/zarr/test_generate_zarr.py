@@ -13,6 +13,7 @@ Run with:
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import errno
 import functools
@@ -5375,17 +5376,355 @@ class TestIsMaxShieldFif(unittest.TestCase):
         # no hint the probe was the thing that broke. It must instead raise a
         # coded exception -- convert_one classifies it exactly like any other
         # typed failure, via `.code` and `failure_detail`.
+        #
+        # Real MNE reads the garbage header where it is installed. Without it the
+        # import itself fails, which is a host condition and propagates (#1833),
+        # so the reader's refusal comes from the stand-in MNE instead: the
+        # ValueError real MNE raises for this file ("does not start with a file
+        # id tag", measured on mne 1.13.2).
         with tempfile.TemporaryDirectory() as tmp:
             bad = os.path.join(tmp, "sub-01_task-x_meg.fif")
             with open(bad, "wb") as fh:
                 fh.write(b"not a fif")
-            with self.assertRaises(MaxShieldProbeFailed) as cm:
+            refusal = ValueError("file does not start with a file id tag")
+            with (
+                contextlib.nullcontext() if _have_mne() else _standin_mne(refusal),
+                self.assertRaises(MaxShieldProbeFailed) as cm,
+            ):
                 is_maxshield_fif(bad)
         self.assertEqual(cm.exception.code, "maxshield_probe_failed")
         self.assertIn("Internal Active Shielding", str(cm.exception))
         # The original read failure is chained, not swallowed -- a traceback
         # still names the real cause.
         self.assertIsNotNone(cm.exception.__cause__)
+
+
+@contextlib.contextmanager
+def _standin_mne(probe_raises: BaseException | None = None, *, shielded: bool = True,
+                 sss_raises: BaseException | None = None):
+    """Put a stand-in `mne` in `sys.modules` for the duration, at the library
+    boundary only: the converter's own code runs unmodified and imports it
+    lazily, as it imports the real one. `io.read_raw_fif` raises `probe_raises`
+    when given, otherwise returns a recording whose `info["maxshield"]` is
+    `shielded`; `preprocessing.maxwell_filter` raises `sss_raises` when given.
+    Whatever `sys.modules["mne"]` held before (the real MNE, or nothing) is put
+    back in the `finally`."""
+    import types
+
+    def read_raw_fif(*_args, **_kwargs):
+        if probe_raises is not None:
+            raise probe_raises
+        return types.SimpleNamespace(info={"maxshield": shielded})
+
+    def maxwell_filter(*_args, **_kwargs):
+        if sss_raises is not None:
+            raise sss_raises
+        return types.SimpleNamespace(info={"maxshield": False})
+
+    standin = types.ModuleType("mne")
+    standin.io = types.SimpleNamespace(read_raw_fif=read_raw_fif)  # type: ignore[attr-defined]
+    standin.preprocessing = types.SimpleNamespace(  # type: ignore[attr-defined]
+        maxwell_filter=maxwell_filter
+    )
+    standin.__version__ = "0+standin"  # type: ignore[attr-defined]
+    missing = object()
+    saved = sys.modules.get("mne", missing)
+    sys.modules["mne"] = standin
+    try:
+        yield standin
+    finally:
+        if saved is missing:
+            sys.modules.pop("mne", None)
+        else:
+            sys.modules["mne"] = saved
+
+
+class TestHostConditionsAreNotVerdicts(unittest.TestCase):
+    """A host condition raised while probing or filtering a FIF propagates
+    uncoded and keeps its retry; it is never recorded as a property of the
+    recording (#1833).
+
+    Driven through `convert_one`, the entry point, in local mode. The condition
+    is injected at the library boundary only (`_standin_mne`); `is_maxshield_fif`,
+    `apply_sss`, `failure_verdict` and `convert_one`'s handlers all run for real.
+    """
+
+    REC = "sub-01/meg/sub-01_task-rest_meg.fif"
+    CAL = "sub-01/meg/sub-01_acq-calibration_meg.dat"
+    CTC = "sub-01/meg/sub-01_acq-crosstalk_meg.fif"
+
+    HOST_CONDITIONS: ClassVar[tuple[tuple[str, Callable[[], BaseException]], ...]] = (
+        ("ENOSPC", lambda: OSError(errno.ENOSPC, "No space left on device")),
+        ("EIO", lambda: OSError(errno.EIO, "Input/output error")),
+        ("EACCES", lambda: PermissionError(errno.EACCES, "Permission denied")),
+        ("MemoryError", lambda: MemoryError()),
+        ("ModuleNotFoundError", lambda: ModuleNotFoundError("No module named 'mne'")),
+    )
+
+    def setUp(self):
+        import generate_zarr as gz
+
+        self.gz = gz
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = os.path.join(self._tmp.name, "repo")
+        self._write(self.REC)
+        # convert_one narrows RLIMIT_DATA for real; put it back (as
+        # TestMaxShieldWiringInConvertOne does).
+        try:
+            import resource
+
+            saved = resource.getrlimit(resource.RLIMIT_DATA)
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_DATA, saved)
+        except Exception:  # noqa: BLE001 - no usable RLIMIT_DATA (macOS/Windows)
+            pass
+        self.addCleanup(setattr, gz, "_CTX", gz._CTX)
+
+    def _write(self, rel: str, body: bytes = b"\0") -> None:
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(body)
+
+    def _convert(self, head_files) -> dict:
+        self.gz._CTX = {
+            "mem_budget": None,
+            "tmp": self._tmp.name,
+            "local": True,
+            "repo": self.repo,
+            "head_files": set(head_files),
+            "bucket": "b",
+            "dataset_id": "on000001",
+            "head": "0" * 40,
+        }
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.gz.convert_one(self.REC, 4 * 1024**3)
+
+    def _assert_host_outcome(self, res: dict, name: str) -> None:
+        self.assertFalse(res["ok"])
+        self.assertNotEqual(res["code"], self.gz.MaxShieldProbeFailed.code, name)
+        self.assertNotEqual(res["code"], self.gz.MaxShieldUncalibrated.code, name)
+        if name == "MemoryError":
+            # The outcome convert_one gives a MemoryError anywhere else: the
+            # retryable memory code, never a terminal verdict.
+            self.assertEqual(res["code"], self.gz.RecordingMemoryExceeded.code)
+            self.assertIn(res["code"], RETRYABLE_CODES)
+        else:
+            self.assertIsNone(res["code"], name)
+
+    def test_a_host_condition_in_the_probe_is_uncoded(self):
+        for name, make in self.HOST_CONDITIONS:
+            with self.subTest(name), _standin_mne(make()):
+                res = self._convert([self.REC])
+                self._assert_host_outcome(res, name)
+
+    def test_a_header_the_reader_refuses_is_still_the_probe_verdict(self):
+        with _standin_mne(ValueError("not a FIF file")):
+            res = self._convert([self.REC])
+        self.assertEqual(res["code"], self.gz.MaxShieldProbeFailed.code)
+        self.assertIn("not a FIF file", res["detail"])
+        self.assertNotIn(res["code"], RETRYABLE_CODES)
+
+    def test_a_bare_oserror_without_errno_is_still_the_probe_verdict(self):
+        # The predicate's lower bound: an OSError with no errno is a reader's
+        # statement about the file, not the host.
+        with _standin_mne(OSError("bad tag at offset 12")):
+            res = self._convert([self.REC])
+        self.assertEqual(res["code"], self.gz.MaxShieldProbeFailed.code)
+
+    def test_a_host_condition_in_signal_space_separation_is_uncoded(self):
+        # apply_sss's broad handler: a pair that does not fit is the terminal
+        # `maxshield_uncalibrated`, but a host condition while filtering is not.
+        self._write(self.CAL)
+        self._write(self.CTC)
+        head = [self.REC, self.CAL, self.CTC]
+        for name, make in self.HOST_CONDITIONS:
+            with self.subTest(name), _standin_mne(sss_raises=make()):
+                res = self._convert(head)
+                self._assert_host_outcome(res, name)
+        with _standin_mne(sss_raises=ValueError("sensor set does not match")):
+            res = self._convert(head)
+        self.assertEqual(res["code"], self.gz.MaxShieldUncalibrated.code)
+        self.assertIn("sensor set does not match", res["error"])
+
+    def test_an_unreadable_fif_on_disk_is_uncoded_with_real_mne(self):
+        if not _have_mne():
+            self.skipTest("mne not installed")
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root reads a mode-0 file")
+        path = os.path.join(self.repo, self.REC)
+        with open(path, "wb") as fh:
+            fh.write(b"not a fif at all" * 16)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        res = self._convert([self.REC])
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["code"], res["error"])
+        self.assertIn("permission", res["error"].lower())
+
+
+class TestIsHostCondition(unittest.TestCase):
+    """The predicate's edges, alongside the entry-point tests above."""
+
+    def test_a_cause_is_read_through_the_chain(self):
+        try:
+            try:
+                raise OSError(errno.EIO, "Input/output error")
+            except OSError as inner:
+                raise RuntimeError("reader gave up") from inner
+        except RuntimeError as outer:
+            self.assertTrue(generate_zarr.is_host_condition(outer))
+
+    def test_a_context_is_not_a_cause(self):
+        # Only `__cause__` is followed, as `_exception_chain` documents.
+        try:
+            try:
+                raise OSError(errno.EIO, "Input/output error")
+            except OSError:
+                raise ValueError("bad header")  # noqa: B904 - the point of the test
+        except ValueError as outer:
+            self.assertFalse(generate_zarr.is_host_condition(outer))
+
+    def test_file_refusals_are_not_host_conditions(self):
+        for exc in (ValueError("x"), OSError("no errno"), RuntimeError("x"), KeyError("x")):
+            with self.subTest(type(exc).__name__):
+                self.assertFalse(generate_zarr.is_host_condition(exc))
+
+
+# Handlers that catch broadly and raise a coded exception WITHOUT re-raising a
+# host condition first. Keyed by the enclosing function's name, each with a
+# one-line reason a host condition cannot reach it. Empty: every such handler
+# re-raises.
+HOST_CONDITION_GUARD_ALLOWLIST: dict[str, str] = {}
+
+
+def _coded_classes(tree: ast.Module) -> set[str]:
+    """Classes that assign a string `code` in their body, and their subclasses
+    defined in the same module."""
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    coded: set[str] = set()
+    for cls in classes:
+        for stmt in cls.body:
+            targets = (
+                stmt.targets if isinstance(stmt, ast.Assign)
+                else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+            )
+            value = getattr(stmt, "value", None)
+            if (
+                any(isinstance(t, ast.Name) and t.id == "code" for t in targets)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                coded.add(cls.name)
+    grew = True
+    while grew:
+        grew = False
+        for cls in classes:
+            if cls.name in coded:
+                continue
+            if any(_name_of(b) in coded for b in cls.bases):
+                coded.add(cls.name)
+                grew = True
+    return coded
+
+
+def _name_of(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _is_broad(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    types_ = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(_name_of(t) in ("Exception", "BaseException") for t in types_)
+
+
+def _reraises_host_condition_first(handler: ast.ExceptHandler) -> bool:
+    first = handler.body[0]
+    return (
+        isinstance(first, ast.If)
+        and isinstance(first.test, ast.Call)
+        and _name_of(first.test.func) == "is_host_condition"
+        and len(first.test.args) == 1
+        and isinstance(first.test.args[0], ast.Name)
+        and first.test.args[0].id == handler.name
+        and len(first.body) == 1
+        and isinstance(first.body[0], ast.Raise)
+        and first.body[0].exc is None
+    )
+
+
+def host_condition_guard_report(source: str) -> tuple[list[str], list[str]]:
+    """`(violations, guarded)`: each broad handler that raises a coded class,
+    by `function:line`, split by whether its first statement re-raises on
+    `is_host_condition` or its function is allowlisted."""
+    tree = ast.parse(source)
+    coded = _coded_classes(tree)
+    violations: list[str] = []
+    guarded: list[str] = []
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for handler in ast.walk(func):
+            if not isinstance(handler, ast.ExceptHandler) or not _is_broad(handler):
+                continue
+            raises_coded = any(
+                isinstance(n, ast.Raise) and _name_of(n.exc) in coded
+                for n in ast.walk(handler)
+            )
+            if not raises_coded:
+                continue
+            where = f"{func.name}:{handler.lineno}"
+            if _reraises_host_condition_first(handler) or func.name in (
+                HOST_CONDITION_GUARD_ALLOWLIST
+            ):
+                guarded.append(where)
+            else:
+                violations.append(where)
+    return sorted(set(violations)), sorted(set(guarded))
+
+
+class TestHostConditionClassGuard(unittest.TestCase):
+    """Class guard for #1833: no broad `except` in generate_zarr.py turns a host
+    condition into a coded verdict. A new handler that catches everything and
+    raises an exception with a `code` must re-raise on `is_host_condition` as
+    its first statement, or be allowlisted above with its reason."""
+
+    def test_no_broad_handler_codes_a_host_condition(self):
+        with open(generate_zarr.__file__, encoding="utf-8") as fh:
+            violations, guarded = host_condition_guard_report(fh.read())
+        self.assertEqual(violations, [], "re-raise on is_host_condition first, or allowlist")
+        # Not vacuous: the two known handlers are found and guarded.
+        names = {g.split(":")[0] for g in guarded}
+        self.assertTrue({"is_maxshield_fif", "apply_sss"} <= names, guarded)
+
+    def test_the_allowlist_names_only_real_functions(self):
+        with open(generate_zarr.__file__, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        defined = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        self.assertEqual(set(HOST_CONDITION_GUARD_ALLOWLIST) - defined, set())
+
+    def test_the_guard_sees_a_violation_and_its_fix(self):
+        bad = (
+            "class Coded(Exception):\n    code = 'x'\n"
+            "class Sub(Coded):\n    pass\n"
+            "def f():\n    try:\n        g()\n    except Exception as exc:\n"
+            "        raise Sub('y') from exc\n"
+            "def h():\n    try:\n        g()\n    except:\n        raise mod.Coded('y')\n"
+        )
+        self.assertEqual(host_condition_guard_report(bad)[0], ["f:8", "h:13"])
+        good = bad.replace(
+            "    except Exception as exc:\n",
+            "    except Exception as exc:\n        if is_host_condition(exc):\n"
+            "            raise\n",
+        )
+        self.assertEqual(host_condition_guard_report(good)[0], ["h:15"])
 
 
 class TestWorkerMemLimit(unittest.TestCase):
