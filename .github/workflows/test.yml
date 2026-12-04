@@ -1052,7 +1052,9 @@ jobs:
       # 1.0.0-b4) merged there: 0d17625d is #164's parent. With `ref: dev` the recipe drift test fails
       # on every pull request, because this repository's registry stays at 1.0.0-b3 until the b4 image
       # is released and repinned. The b4 registry (#2866) sets this back to `ref: dev` and removes this
-      # PINNED block when it merges with the released image.
+      # PINNED block when it merges with the released image. While pinned, the observation, queue and
+      # recipe comparisons do not see later nemar-process `dev` changes; a change there to a file listed
+      # below needs this pin bumped.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
