@@ -184,6 +184,25 @@ INDEX_FORMAT_VERSION = 3
 NO_RAW_RECORDINGS = "no_raw_recordings"
 ZERO_DISCOVERY_WITH_PRIOR_STORES = "zero_discovery_with_prior_stores"
 WOULD_REMOVE_EVERY_STORE = "would_remove_every_store"
+# Every other reason a run ends `failed` with no per-recording cause, also the
+# callback's `error`. Codes, never text: the backend keeps the code on the
+# dataset's row (`last_error`) and stores anything else as `unclassified`. The
+# human text, which can quote an exception or name a path, goes to the
+# `::error::` log line and the body's `error_detail`, which the backend does not
+# store.
+BIOSIGIO_BELOW_FLOOR = "biosigio_below_floor"
+SUBJECT_INFO_REFUSED = "subject_info_refused"
+INDEX_REFUSED = "index_refused"
+MANIFEST_REFUSED = "manifest_refused"
+INDEX_PUBLISH_CONFLICT = "index_publish_conflict"
+INDEX_PUBLISH_FAILED = "index_publish_failed"
+INVALID_SCRATCH_SETTING = "invalid_scratch_setting"
+# Every `error` a failed callback body can carry.
+FAILED_RUN_ERRORS = (
+    NO_RAW_RECORDINGS, ZERO_DISCOVERY_WITH_PRIOR_STORES, WOULD_REMOVE_EVERY_STORE,
+    BIOSIGIO_BELOW_FLOOR, SUBJECT_INFO_REFUSED, INDEX_REFUSED, MANIFEST_REFUSED,
+    INDEX_PUBLISH_CONFLICT, INDEX_PUBLISH_FAILED, INVALID_SCRATCH_SETTING,
+)
 MANIFEST_FORMAT = "nemar-zarr-manifest"
 MANIFEST_FORMAT_VERSION = 1
 
@@ -1244,6 +1263,7 @@ def failed_callback_body(
     events_upload_failed: bool,
     events_stores_without_rows: int,
     error: str | None,
+    error_detail: str | None,
     deterministic: bool | None,
     published_failures: list | None,
 ) -> dict:
@@ -1326,8 +1346,10 @@ def failed_callback_body(
         # recordings: a schema violation, an unbalanced index or a biosigIO that
         # cannot exclude subject information has no per-recording failure to
         # point at, so without this the callback would say "failed" and name no
-        # cause.
+        # cause. `error` is one of FAILED_RUN_ERRORS, the code the backend keeps;
+        # `error_detail` is the text, for whoever reads the callback file.
         **({"error": error} if error else {}),
+        **({"error_detail": error_detail} if error_detail else {}),
     }
 
 
@@ -10755,7 +10777,8 @@ def main() -> int:
                     "errors": 1,
                     "failed": [],
                     "deterministic": False,
-                    "error": message,
+                    "error": INVALID_SCRATCH_SETTING,
+                    "error_detail": message,
                 },
                 fh,
             )
@@ -10924,6 +10947,7 @@ def main() -> int:
                     events_upload_failed=False,
                     events_stores_without_rows=0,
                     error=ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                    error_detail=None,
                     deterministic=False,
                     published_failures=served_failures(live_index),
                 ),
@@ -10935,12 +10959,12 @@ def main() -> int:
     # store must not write one (#1626), and there is no fallback to writing it
     # in. A run with nothing to convert never writes a store, so it is not held
     # up by this. The failed callback supersedes the `converting` signal (see
-    # `write_failed_callback` for why a refusal writes one). Its `error` names
-    # the node as the cause for whoever reads the callback file; the backend
-    # stores only a bounded code for `error` (this free text reads as
-    # `unclassified`), so the operator-facing signal is the `::error::` lines
-    # here and hallu-zarr.sh's FATAL on this exit code, which stops the drain
-    # rather than fail every queued dataset in turn.
+    # `write_failed_callback` for why a refusal writes one). Its `error` is the
+    # code `biosigio_below_floor`, which the backend keeps on the dataset's row,
+    # and `error_detail` names what the node lacks for whoever reads the callback
+    # file; the operator-facing signal is the `::error::` lines here and
+    # hallu-zarr.sh's FATAL on this exit code, which stops the drain rather than
+    # fail every queued dataset in turn.
     if convert:
         problems = biosigio_subject_info_problems()
         if problems:
@@ -10972,7 +10996,8 @@ def main() -> int:
                         events_row_count=None,
                         events_upload_failed=False,
                         events_stores_without_rows=0,
-                        error=reason,
+                        error=BIOSIGIO_BELOW_FLOOR,
+                        error_detail=reason,
                         deterministic=None,
                         published_failures=served_failures(live_index),
                     ),
@@ -11337,6 +11362,7 @@ def main() -> int:
     def write_failed_callback(
         error: str | None = None,
         *,
+        detail: str | None = None,
         deterministic: bool | None = None,
         served: dict | None = None,
         published: dict | None = None,
@@ -11351,7 +11377,8 @@ def main() -> int:
         published, given only by a run that published one; or `kept`, the live
         index a run that publishes nothing leaves in place. An exit that knows
         neither (a publish that lost a race to an index it never read) gives
-        neither, and the body lists this run's failures.
+        neither, and the body lists this run's failures. `error` is one of
+        FAILED_RUN_ERRORS; `detail` is its human text (`error_detail`).
 
         Every exit that returns 1 (or the node-refusal exit) writes a
         `failed_callback_body`, and that is the point. Most go through here; two
@@ -11387,6 +11414,7 @@ def main() -> int:
                     events_upload_failed=events_upload_failed,
                     events_stores_without_rows=events_stores_without_rows,
                     error=error,
+                    error_detail=detail,
                     deterministic=deterministic,
                     published_failures=(
                         published["failures"] if published is not None
@@ -11519,7 +11547,10 @@ def main() -> int:
                 flush=True,
             )
         if keep_index:
-            write_failed_callback(node_refusal_reason, kept=live_index)
+            write_failed_callback(
+                SUBJECT_INFO_REFUSED if node_refused else None,
+                detail=node_refusal_reason, kept=live_index,
+            )
             return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
         publish_then_fail = (None, None, 1)
 
@@ -11552,7 +11583,7 @@ def main() -> int:
                 f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
                 flush=True,
             )
-            write_failed_callback(f"index refused: {exc}", kept=live_index)
+            write_failed_callback(INDEX_REFUSED, detail=str(exc), kept=live_index)
             return 1
         if would_serve == 0:
             print(
@@ -11659,7 +11690,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index refused: {exc}", kept=live_index)
+        write_failed_callback(INDEX_REFUSED, detail=str(exc), kept=live_index)
         return 1
 
     def manifest_prior_for(index_doc: dict) -> dict | None:
@@ -11700,7 +11731,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/manifest.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"manifest refused: {exc}", kept=live_index)
+        write_failed_callback(MANIFEST_REFUSED, detail=str(exc), kept=live_index)
         return 1
 
     # The index publish is a CONDITIONAL write, and its own temp-file handling
@@ -11778,7 +11809,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index publish conflict: {exc}")
+        write_failed_callback(INDEX_PUBLISH_CONFLICT, detail=str(exc))
         return 1
     except RemergeWouldServeNothing as exc:
         print(
@@ -11798,7 +11829,7 @@ def main() -> int:
             f"::error::publishing {dataset_id}/zarr/index.json failed: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index publish failed: {exc}")
+        write_failed_callback(INDEX_PUBLISH_FAILED, detail=str(exc))
         return 1
     # The ETag the PUT itself reported, not a follow-up read: a `head-object`
     # here could hand the backend a version this run did not write.
