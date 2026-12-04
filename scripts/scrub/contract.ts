@@ -300,9 +300,13 @@ export function rangesDigest(ranges: ReadonlyArray<{ offset: number; hex: string
   return createHash("sha256").update(text, "ascii").digest("hex");
 }
 
-/** A path the FIF rules read a file with that has exactly `label` as its BIDS subject label. */
-export function labelPath(label: string | null): string {
-  return label === null ? "recording.fif" : `sub-${label}/recording.fif`;
+/**
+ * A path the FIF rules read a file with that has exactly `label` as its BIDS subject label, and the
+ * file's own extension (`.fif.gz` is refused by name as well as by its gzip magic).
+ */
+export function labelPath(label: string | null, gzip = false): string {
+  const name = gzip ? "recording.fif.gz" : "recording.fif";
+  return label === null ? name : `sub-${label}/${name}`;
 }
 
 /** `hashes.json`: written on the hashing host. oldKey -> the key the scrubbed content gets. */

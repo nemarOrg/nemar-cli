@@ -26,6 +26,7 @@ import {
   isEdfOrBdf,
   keysOfManifest,
   parseHashVerified,
+  patchLimitWord,
 } from "../../../scripts/scrub/s3/s3-stages";
 
 describe("planAssembly", () => {
@@ -132,6 +133,15 @@ describe("planAssembly", () => {
     expect(() => planAssembly(20 * MIB, undefined, { start: 10, end: 20 * MIB + 1 })).toThrow(
       StageError,
     );
+  });
+
+  test("the plan's patch limits: a range over 64 KiB, or ranges wider than one upload window", () => {
+    const r = (offset: number, length: number) => ({ offset, bytes: new Uint8Array(length) });
+    expect(patchLimitWord([r(100, 6), r(200, 4)], 20 * MIB)).toBeNull();
+    expect(patchLimitWord([r(100, 64 * 1024)], 20 * MIB)).toBeNull();
+    expect(patchLimitWord([r(100, 64 * 1024 + 1)], 20 * MIB)).toBe("patch-range-too-large");
+    expect(patchLimitWord([r(100, 6), r(129 * MIB, 6)], 200 * MIB)).toBe("patch-span-too-large");
+    expect(patchLimitWord([], 20 * MIB)).toBeNull();
   });
 
   test("refuses what it cannot lay out", () => {

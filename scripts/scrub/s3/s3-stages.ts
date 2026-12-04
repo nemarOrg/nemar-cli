@@ -56,6 +56,7 @@ import {
   GIT_KEY,
   type HashesFile,
   type KeymapFile,
+  MAX_PATCH_RANGE_BYTES,
   type Patch,
   type PatchEntry,
   type PatchesFileV2,
@@ -90,6 +91,7 @@ import {
   EXIT,
   HEADER_SPAN,
   type HeadInfo,
+  MAX_COPY_PART_BYTES,
   MIB,
   PLAN_READ_BYTES,
   type PatchSpan,
@@ -512,6 +514,33 @@ export function objectSource(
   };
 }
 
+/**
+ * Why a patch cannot be carried through the later stages, or null: a range longer than a patch
+ * range may be (`patch-range-too-large`, the contract's 64 KiB, which the reader's own string bound
+ * already keeps a FIF tag under), or ranges spread wider than one assembly uploads in one window
+ * (`patch-span-too-large`, 128 MiB). Checked at the plan, so a plan that names such a key is
+ * incomplete rather than a hash run that assemble then refuses.
+ */
+export function patchLimitWord(
+  ranges: ReadonlyArray<{ offset: number; bytes: Uint8Array }>,
+  size: number,
+): string | null {
+  if (ranges.some((r) => r.bytes.length > MAX_PATCH_RANGE_BYTES)) return "patch-range-too-large";
+  const first = ranges[0];
+  const last = ranges[ranges.length - 1];
+  if (!first || !last) return null;
+  try {
+    planAssembly(size, MAX_COPY_PART_BYTES, {
+      start: first.offset,
+      end: last.offset + last.bytes.length,
+    });
+  } catch (err) {
+    if (err instanceof StageError && err.word === "patch-span-too-large") return err.word;
+    throw err;
+  }
+  return null;
+}
+
 /** The finding kinds a FIF patch removes, for a plan entry's reasons. */
 const FIF_FIELD_KIND: Readonly<Record<string, FindingKind>> = {
   first_name: "fif-subject-name",
@@ -530,13 +559,14 @@ const FIF_FIELD_KIND: Readonly<Record<string, FindingKind>> = {
 async function planFifKey(
   src: RangeSource,
   labels: ReadonlySet<string | null> | undefined,
+  gzip: boolean,
 ): Promise<{ plan: FifPatchPlan; label: string | null } | { word: string }> {
   const all = [...(labels ?? new Set<string | null>([null]))].sort((a, b) =>
     String(a).localeCompare(String(b)),
   );
   let first: { plan: FifPatchPlan; label: string | null } | undefined;
   for (const label of all) {
-    const plan = await planFifPatch(src, labelPath(label));
+    const plan = await planFifPatch(src, labelPath(label, gzip));
     if (!first) {
       first = { plan, label };
       continue;
@@ -600,7 +630,8 @@ async function planOneKey(
     if (head.size !== keySize) return unreadable("size-mismatch", versionIds);
     const at = pinned ? { versionId: pinned } : { ifMatch: head.etag };
     if (recordingFormat(oldKey) !== "edf") {
-      const read = await planFifKey(objectSource(ctx, obj, head.size, at), labels);
+      const gzip = recordingFormat(oldKey) === "fif.gz";
+      const read = await planFifKey(objectSource(ctx, obj, head.size, at), labels, gzip);
       if ("word" in read) return unreadable(read.word, versionIds);
       const { plan, label } = read;
       // A read the reader could not finish is a file nobody can vouch for.
@@ -610,6 +641,8 @@ async function planOneKey(
       if (pinned) return unreadable("masked-needs-scrub", versionIds);
       // A `.fif.gz`, a birthday that is no Julian day, overlapping tags: refused, never skipped.
       if (plan.refused) return unreadable(plan.refused, versionIds);
+      const limit = patchLimitWord(plan.ranges, keySize);
+      if (limit) return unreadable(limit, versionIds);
       const reasons = [...new Set(plan.fields.map((f) => FIF_FIELD_KIND[f] as string))].sort();
       return {
         entry: { ...base, needsScrub: true, reasons },

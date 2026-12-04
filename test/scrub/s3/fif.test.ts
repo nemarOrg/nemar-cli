@@ -309,3 +309,185 @@ describe("the stages on FIF recordings", () => {
     SLOW,
   );
 });
+
+// ---------------------------------------------------------------------------------------
+// Built FIF files: every stop of the plan, and a patch deep in the file
+// ---------------------------------------------------------------------------------------
+
+/** A tag header (kind, type, size, next) and its data. */
+const tagOf = (kind: number, type: number, data: Uint8Array, next = 0, size = data.length) =>
+  new Uint8Array(Buffer.concat([int32(kind, type, size, next), data]));
+const str = (s: string) => new Uint8Array(Buffer.from(s, "latin1"));
+const FILE_ID = tagOf(100, 31, new Uint8Array(int32(1, 0, 0, 0, 0)));
+const start = (b: number) => tagOf(104, 3, new Uint8Array(int32(b)));
+const end = (b: number) => tagOf(105, 3, new Uint8Array(int32(b)));
+const join = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+/** File id, then the measurement, measurement info and subject blocks around `subject`. */
+const fifWith = (...subject: Uint8Array[]) =>
+  join(FILE_ID, start(100), start(101), start(106), ...subject, end(106), end(101), end(100));
+/** Where the subject tags start in {@link fifWith}'s layout. */
+const SUBJECT_AT = 36 + 3 * 20;
+
+/** A fixture for the plan, at a path under `sub-<label>`. */
+function built(label: string, bytes: Uint8Array, name: string, ext = ".fif"): Fixture {
+  return {
+    label,
+    ext,
+    filePath: `sub-${label}/meg/${name}${ext}`,
+    bytes,
+    oldKey: buildKey(bytes.length, sha256(bytes), ext),
+    expected: null,
+    newKey: null,
+  };
+}
+
+describe("every FIF stop of the plan, on built files", () => {
+  test(
+    "overlap, header cover, a .fif.gz by name, a tag limit, a corrupt file, disagreeing labels and a too-wide span each stop the plan with their word",
+    async () => {
+      const standin = startS3Standin();
+      try {
+        const P = SUBJECT_AT;
+        const name = tagOf(403, 10, str("Marlow"));
+        // A last name whose `next` points into its own data, where another last name lies.
+        const overlap = fifWith(
+          tagOf(403, 10, join(int32(403, 10, 8, P + 48), str("Marlowxx"), str("zzzzzzzz")), P + 16),
+        );
+        // The same, with a sex tag there: the name's data covers that tag's header.
+        const covers = fifWith(
+          tagOf(403, 10, join(int32(405, 3, 4, P + 48), int32(2), str("Marlowzzzzzz")), P + 16),
+        );
+        // 20,001 empty tags before the measurement info closes: past the walk's tag bound.
+        const many = join(
+          FILE_ID,
+          start(100),
+          ...Array.from({ length: 20_001 }, () => tagOf(999, 3, new Uint8Array(0))),
+          start(101),
+          start(106),
+          name,
+          end(106),
+          end(101),
+          end(100),
+        );
+        // A subject block that never closes.
+        const corrupt = join(FILE_ID, start(100), start(101), start(106), name);
+        // Two names 130 MiB apart: wider than the 128 MiB one assembly uploads.
+        const far = P + 130 * MIB;
+        const wide = new Uint8Array(far + 200);
+        wide.set(join(FILE_ID, start(100), start(101), start(106)));
+        wide.set(tagOf(403, 10, str("Marlow"), far), P);
+        wide.set(join(tagOf(401, 10, str("Quillfeather")), end(106), end(101), end(100)), far);
+        const fixtures = [
+          built("F1", overlap, "sub-F1_task-overlap_meg"),
+          built("F2", covers, "sub-F2_task-covers_meg"),
+          built("F3", fifWith(name), "sub-F3_task-named_meg", ".fif.gz"),
+          built("F4", many, "sub-F4_task-many_meg"),
+          built("F5", corrupt, "sub-F5_task-corrupt_meg"),
+          built("F6", wide, "sub-F6_task-wide_meg"),
+        ];
+        // One FIF key named at two subjects: its patch differs by label.
+        const twice = fifFixture("F7", SPLIT1, load(SPLIT1));
+        const elsewhere = { ...twice, filePath: "sub-B07/meg/sub-B07_task-edited_split-01_meg.fif" };
+        for (const f of [...fixtures, twice]) seedObject(standin, f);
+        seedManifest(standin, "v1.0.0", [...fixtures, twice, elsewhere]);
+
+        const dir = tempDir("fif-stops");
+        const r = await run(standin, planArgs(dir));
+        expect(r.exitCode, r.all).toBe(4);
+        expect(r.stdout).toContain(
+          "unreadable by reason: fif-corrupt=1, fif-gzip=1, fif-labels-disagree=1, fif-limit=1, fif-range-covers-tag-header=1, fif-tag-overlap=1, patch-span-too-large=1",
+        );
+        expect(leaksAName(`${r.all}\n${dirText(dir)}`)).toBeNull();
+      } finally {
+        standin.stop();
+      }
+    },
+    SLOW,
+  );
+});
+
+describe("a FIF patch deep in the file", () => {
+  test(
+    "a measurement info after 70 MiB of data: copied parts first, then the patch window, and every stage agrees",
+    async () => {
+      const standin = startS3Standin();
+      try {
+        const filler = 70 * MIB;
+        const head = join(FILE_ID, int32(999, 0, filler, 0));
+        const subject = join(
+          start(100),
+          start(101),
+          start(106),
+          tagOf(401, 10, str("Quillfeather")),
+          tagOf(403, 10, str("Marlow")),
+          end(106),
+          end(101),
+          end(100),
+        );
+        const bytes = new Uint8Array(head.length + filler + subject.length);
+        bytes.set(head);
+        for (let i = head.length; i < head.length + filler; i += 4096) bytes[i] = (i / 4096) % 251;
+        bytes.set(subject, head.length + filler);
+        const expected = bytes.slice();
+        writeTag(
+          expected,
+          401,
+          10,
+          Buffer.from("Quillfeather", "latin1"),
+          Buffer.from("A0523\0\0\0\0\0\0\0", "latin1"),
+        );
+        writeTag(
+          expected,
+          403,
+          10,
+          Buffer.from("Marlow", "latin1"),
+          Buffer.from("A0523\0", "latin1"),
+        );
+        const deep: Fixture = {
+          label: "D",
+          ext: ".fif",
+          filePath: "sub-A0523/meg/sub-A0523_task-deep_meg.fif",
+          bytes,
+          oldKey: buildKey(bytes.length, sha256(bytes), ".fif"),
+          expected,
+          newKey: buildKey(bytes.length, sha256(expected), ".fif"),
+        };
+        seedObject(standin, deep);
+        seedManifest(standin, "v1.0.0", [deep]);
+        const dir = tempDir("fif-deep");
+        const plan = await run(standin, planArgs(dir));
+        expect(plan.exitCode, plan.all).toBe(0);
+        const computed = await runHashStage(standin, computeArgs(dir));
+        expect(computed.exitCode, computed.all).toBe(0);
+        expect(readJson<HashesFile>(dir, "hashes.json").entries[deep.oldKey]?.newKey).toBe(
+          deep.newKey as string,
+        );
+        standin.log.length = 0;
+        const assembled = await run(standin, assembleArgs(dir));
+        expect(assembled.exitCode, assembled.all).toBe(0);
+        // The 70 MiB before the patch are copied server side; only the window holding it is uploaded.
+        expect(standin.calls("UploadPartCopy").map((c) => [c.partNumber, c.range])).toEqual([
+          [1, `bytes=0-${filler - 1}`],
+        ]);
+        expect(standin.calls("UploadPart").map((c) => [c.partNumber, c.size])).toEqual([
+          [2, bytes.length - filler],
+        ]);
+        const made = standin.current(BUCKET, objectPath(deep.newKey as string));
+        expect(sha256(made?.data as Uint8Array)).toBe(sha256(expected));
+        const verified = await run(standin, verifyArgs(dir));
+        expect(verified.exitCode, verified.all).toBe(0);
+        const reread = await runHashStage(standin, [
+          "verify-new",
+          "--assembled",
+          path.join(dir, "assembled.json"),
+          "--out",
+          path.join(dir, "new-hash-verified.json"),
+        ]);
+        expect(reread.exitCode, reread.all).toBe(0);
+      } finally {
+        standin.stop();
+      }
+    },
+    SLOW,
+  );
+});
