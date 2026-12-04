@@ -19,3 +19,4 @@ Managers report new entries through the lead; G1 appends them.
 | `test/datacite.integration.test.ts` | ECONNRESET from the live NLM MeSH API | 12 since 2026-11-26 | B0 | external; skipped when unreachable by #2729 |
 | nightly SIGINT exit 130 after `test/compute-wait.unit.test.ts` | `process.emit("SIGINT")` reaches listeners other files leave in the shared process | nightly 2026-11-27, 2026-12-01 | B0 | G1b B4 |
 | compute ledger suite "two holds for the last SU > exactly one is written ..." | timeout at 5000 ms on the first test, then Miniflare fails every later test in the file | deploy-backend run 47245995667 test-gate shard 1/6 (0.10.69 production deploy gate); #2729 unit-pure shard 1 | lead | G1b B2, first |
+| `getGitHubToken under --verbose > the real gh auth token result is not written to the verbose log` | timeout at 5000 ms under load | PR #2784 run 47248060501 shard 6/6 (2026-12-03), diff unrelated | G1 | G1b B3 (explicit budgets for spawning tests) |

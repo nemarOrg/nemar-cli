@@ -76,7 +76,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | CI at 951e4ccf; merge waits on Q1 default 2026-12-05T17:00 |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
-| A11 | Idempotent npm preview publish | - | worker | none | - | review | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merge on green CI at f61511f3 |
+| A11 | Idempotent npm preview publish | - | worker | none | - | done | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merged 01e5de74 |
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | review | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merge on green CI at d806b019 |
 
 ## Questions
@@ -128,7 +128,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2763-delta | reviewer | - | Opus medium | A2 | 2026-12-03T17:05 | done |
 | rev-2774 | reviewer | - | Opus medium | A10 | 2026-12-03T17:05 | done |
 | rev-2772-delta | reviewer | - | Opus medium | A9 | 2026-12-03T17:15 | done |
-| impl-a11 | implementer | claude-worker | Opus medium | A11 | 2026-12-03T17:40 | idle |
+| impl-a11 | implementer | claude-worker | Opus medium | A11 | 2026-12-03T17:40 | done |
 | impl-a12 | implementer | claude-worker | Opus medium | A12 | 2026-12-03T17:45 | idle |
 | rev-2782 | reviewer | - | Opus medium | A11 | 2026-12-03T17:55 | done |
 | rev-2782-delta | reviewer | - | Opus medium | A11 | 2026-12-03T18:15 | done |
