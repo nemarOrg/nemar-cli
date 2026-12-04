@@ -93,6 +93,17 @@ describe("annex-gate: the gate tests run on a git-annex that has the gate", () =
     expect(job["timeout-minutes"]).toBeLessThanOrEqual(20);
   });
 
+  test("it runs on a backend change and installs backend's packages before the tests", () => {
+    // exemplar-clone and import-prepare-pin import backend/src (CI run 47295627144 failed on
+    // "Cannot find module '@hono/zod-validator'" without this install).
+    expect(job.if).toContain("needs.changes.outputs.backend == 'true'");
+    const steps = job.steps ?? [];
+    const install = steps.findIndex((s) => s.run?.trim() === "cd backend && bun install");
+    const tests = steps.findIndex((s) => s.run?.includes('bun test "${files[@]}"'));
+    expect(install).toBeGreaterThan(-1);
+    expect(tests).toBeGreaterThan(install);
+  });
+
   test("it pins a release with the gate (10.20261113 or later) and a SHA256", () => {
     const version = String(job.env?.GIT_ANNEX_VERSION);
     expect(versionAtLeast(version, "10.20261113")).toBe(true);
@@ -114,13 +125,20 @@ describe("annex-gate: the gate tests run on a git-annex that has the gate", () =
     expect(filesProbingTheGate()).toContain("test/download-unverified-remote.test.ts");
   });
 
+  test("it runs the two exemplar tests, which drive the remote check but do not probe the gate", () => {
+    // The scan above cannot see these: they call no `verifyremote`, so they are named here.
+    const listed = gateFiles(job);
+    expect(listed).toContain("test/exemplar-clone.test.ts");
+    expect(listed).toContain("test/exemplar-prepare-retry.test.ts");
+  });
+
   test("it runs every test file that probes the gate, and each listed file exists", () => {
     const listed = gateFiles(job);
     for (const file of filesProbingTheGate()) expect(listed).toContain(file);
     for (const file of listed) expect(() => readFileSync(join(ROOT, file))).not.toThrow();
   });
 
-  test("a skip fails it: the step counts skip and todo lines and requires none", () => {
+  test("the step holds its skip, pass and file-count checks (test/ci-annex-gate-step.test.ts runs them)", () => {
     const run = runOf(job);
     expect(run).toContain("(skip|todo)");
     expect(run).toContain('[ "$skipped" != "0" ]');
