@@ -96,7 +96,21 @@ async function loadAs(db: D1Database, year: number): Promise<void> {
   if (!activated.activated) throw new Error(`not activated: ${JSON.stringify(activated)}`);
 }
 
-beforeAll(async () => {
+/**
+ * Applying every migration to five fresh databases takes well past Bun's 5 s hook default on a
+ * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
+ * left using a stub that `dispose` has poisoned.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+let setup: Promise<void> | undefined;
+
+beforeAll(() => {
+  setup = buildMirrors();
+  return setup;
+}, SETUP_TIMEOUT_MS);
+
+async function buildMirrors(): Promise<void> {
   originalCaches = (globalThis as { caches?: unknown }).caches;
   (globalThis as { caches?: unknown }).caches = { default: new InMemoryCache() };
   mf = new Miniflare({
@@ -124,12 +138,13 @@ beforeAll(async () => {
   await stateBrokenDb.prepare("DROP TABLE mesh_releases").run();
   await loadAs(searchBrokenDb, CURRENT_YEAR);
   await searchBrokenDb.prepare("DROP TABLE mesh_label_fts").run();
-});
+}
 
 afterAll(async () => {
+  await setup?.catch(() => {});
   (globalThis as { caches?: unknown }).caches = originalCaches;
-  await mf.dispose();
-});
+  await mf?.dispose();
+}, TEARDOWN_TIMEOUT_MS);
 
 function call(
   path: string,
