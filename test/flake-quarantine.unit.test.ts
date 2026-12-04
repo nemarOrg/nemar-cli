@@ -34,6 +34,8 @@ interface Row {
 interface Table {
   header: string[];
   rows: Row[];
+  /** Lines that start with a pipe but sit outside the table, as `line N: text`. */
+  strays: string[];
 }
 
 /** One table line split into trimmed cells; `\|` is a literal pipe inside a cell. */
@@ -45,21 +47,34 @@ function cellsOf(line: string): string[] {
     .map((cell) => cell.replaceAll("\\|", "|").trim());
 }
 
-/** The first table in the list: its header, and every row under the separator line. */
+/** A line of a Markdown table: it starts with a pipe once its indentation is gone. */
+function isTableLine(line: string): boolean {
+  return line.trimStart().startsWith("|");
+}
+
+/**
+ * The one table in the list: its header, its rows, and every other line that starts with a pipe.
+ * A blank line ends a Markdown table, so a row after one renders as prose; such lines are returned
+ * as strays for the test to fail on, rather than skipped.
+ */
 function parseTable(text: string): Table {
   const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.trimStart().startsWith("|"));
+  const start = lines.findIndex(isTableLine);
   if (start < 0) throw new Error(`${LIST} has no table`);
   if (!/^\|\s*:?-{3,}/.test((lines[start + 1] ?? "").trim())) {
     throw new Error(`${LIST} has no separator line under the table header`);
   }
-  const body = lines.slice(start + 2);
-  const end = body.findIndex((line) => !line.trimStart().startsWith("|"));
-  const rows = (end < 0 ? body : body.slice(0, end)).map((line, i) => ({
+  let end = start + 1;
+  while (end < lines.length && isTableLine(lines[end] ?? "")) end++;
+  const rows = lines.slice(start + 2, end).map((line, i) => ({
     line: start + 3 + i,
     cells: cellsOf(line),
   }));
-  return { header: cellsOf(lines[start] ?? ""), rows };
+  const strays: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    if ((i < start || i >= end) && isTableLine(line)) strays.push(`line ${i + 1}: ${line.trim()}`);
+  }
+  return { header: cellsOf(lines[start] ?? ""), rows, strays };
 }
 
 /** A file that exists, or a glob that matches at least one file, under the repository root. */
@@ -107,6 +122,10 @@ describe("flake quarantine list", () => {
   test("the table has the six columns in order and at least one row", () => {
     expect(table.header).toEqual(COLUMNS);
     expect(table.rows.length).toBeGreaterThan(0);
+  });
+
+  test("no line outside the table starts with a pipe, so no row is skipped", () => {
+    expect(table.strays).toEqual([]);
   });
 
   for (const row of table.rows) {
