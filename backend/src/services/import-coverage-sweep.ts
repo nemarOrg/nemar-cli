@@ -94,10 +94,12 @@ export const BACKLOG_JOBS_QUERY = "SELECT source_id, status, blocklisted FROM im
  * The last dispatch row, with the id it named.
  *
  * Predicate-identical to {@link AUTO_IMPORT_GATE_QUERY} and widened by one column:
- * the gate only needs the clock, this also needs to know WHICH dataset was picked,
- * so the hand-off can be cross-checked. A test asserts both queries select the
- * same row, because a drift between them would make the sweep and the importer
- * disagree about when the importer last moved.
+ * the emergency brake reads only the clock (ADR 0158; no brake is set by default),
+ * this also needs to know WHICH dataset was picked, so the hand-off can be
+ * cross-checked. A test asserts both queries select the same row, because a drift
+ * between them would make the sweep and the importer disagree about when the
+ * importer last moved. A tick now writes one row per dataset it sends; the latest
+ * is the last one sent.
  */
 export const COVERAGE_LAST_DISPATCH_QUERY =
   "SELECT resource_id, timestamp FROM audit_log WHERE action = 'auto_import_dispatch' ORDER BY id DESC LIMIT 1";
@@ -109,15 +111,17 @@ export const COVERAGE_LAST_DISPATCH_QUERY =
  * `dispatch-lost` unreachable in the deployed configuration, which is the opposite
  * of what ADR 0053 claims for it.
  *
- * The chain: a dataset with no `import_jobs` row is ALWAYS pickable
- * (`pickNextDataset`'s `if (!j) return true; // fresh`), the audit row is written
- * BEFORE the GitHub hand-off (deliberately, so a crash cannot double-dispatch), and
- * production runs a 30-minute tick with a 25-minute gate. So a wedged dataset is
- * re-picked and re-stamped every ~30 minutes, and the age of the LATEST row is
- * always ~0 -- it can never reach {@link COVERAGE_DISPATCH_LOST_HOURS}. The two
- * conditions were mutually exclusive: "we have been picking this id for six hours"
- * and "the newest row for it is six hours old" are not the same statement, and only
- * the first is the one worth alarming on.
+ * The chain (ADR 0053's mechanism, changed by ADR 0158): a dataset with no
+ * `import_jobs` row is always eligible (`pickEligibleDatasets`'s `if (!j) return
+ * true; // fresh`) unless leased; the audit row, which is the lease, is written
+ * BEFORE the GitHub hand-off (deliberately, so a crash cannot double-dispatch); an
+ * accepted dispatch writes the job row at once (ADR 0156); and a dispatch GitHub
+ * refuses with a 4xx ends its lease. So a dataset whose hand-off keeps being refused
+ * is re-picked and re-stamped every 30-minute tick, and one whose job write keeps
+ * failing every time its 3-hour lease runs out: the age of the LATEST row stays
+ * below {@link COVERAGE_DISPATCH_LOST_HOURS} either way. "We have been picking this
+ * id for six hours" and "the newest row for it is six hours old" are not the same
+ * statement, and only the first is the one worth alarming on.
  *
  * `attempts` is reported alongside, because "picked 47 times, still untracked" is
  * the sentence that makes the fault obvious to whoever reads the issue.

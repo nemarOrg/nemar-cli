@@ -504,13 +504,13 @@ describe("a fresh dispatch row is not proof the hand-off landed", () => {
   });
 
   /**
-   * THE case, and the one the first version could not see. A wedged dataset is
-   * re-picked every ~30 minutes -- `pickNextDataset` treats an id with no
-   * `import_jobs` row as always "fresh", and the audit row is written BEFORE the
-   * GitHub hand-off -- so the LATEST row for it is always minutes old. Aging the
-   * latest row therefore made `dispatch-lost` unreachable in the deployed
-   * configuration (30-minute tick, 25-minute gate): the two conditions
-   * "age >= 6h" and "the id is still untracked" excluded each other.
+   * THE case, and the one the first version could not see. A dataset whose
+   * hand-off keeps failing is re-picked every tick (a 4xx refusal ends its lease)
+   * or every time its 3-hour lease runs out (ADR 0158) -- `pickEligibleDatasets`
+   * treats an id with no `import_jobs` row as "fresh", and the audit row is written
+   * BEFORE the GitHub hand-off -- so the LATEST row for it is younger than six
+   * hours. Aging the latest row therefore made `dispatch-lost` unreachable: the two
+   * conditions "age >= 6h" and "the id is still untracked" excluded each other.
    *
    * With the old predicate this test reports dispatchLost === false and a healthy
    * verdict, which is exactly the seven-week silence the epic exists to end.

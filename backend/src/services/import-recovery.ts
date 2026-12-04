@@ -201,12 +201,127 @@ export function classifyRecovery(
 }
 
 /**
+ * The bookkeeping text recovery writes for a quarantine whose job carried nothing more specific
+ * (`markImportStatus` below keeps a specific error instead, ADR 0051). The quarantine-recovery pass
+ * (ADR 0158) reads a quarantine's reason from it, so the two are declared here together.
+ */
+export function quarantineNote(reason: string): string {
+  return `quarantined: ${reason}`;
+}
+
+/**
+ * What the quarantine-recovery pass appends to a `not_found_dataset` row that an EXACT discovery
+ * scan does not list (ADR 0158): " (not listed by OpenNeuro's in-scope discovery on YYYY-MM-DD)",
+ * the UTC date of the scan. It says what was measured: the dataset may exist upstream outside
+ * NEMAR's modalities, which the in-scope scan cannot tell apart from a deletion (ADR 0053: silence
+ * is evidence only where there was work to do).
+ */
+export const NOT_FOUND_UPSTREAM_NOTE = "(not listed by OpenNeuro's in-scope discovery on";
+
+/** The note's words free of the apostrophe, for an SQL LIKE pattern. */
+export const NOT_FOUND_UPSTREAM_NOTE_SQL = "(not listed by OpenNeuro";
+
+/** The note for a scan at `at`. */
+export function notFoundUpstreamNote(at: Date): string {
+  return `${NOT_FOUND_UPSTREAM_NOTE} ${at.toISOString().slice(0, 10)})`;
+}
+
+/**
+ * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0158): the signed
+ * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
+ * versioned whereis URL fails too (`curl -sf` exits 22 on an HTTP error). The text is what
+ * `batchServerSideCopy` (src/lib/s3-server-copy.ts) throws for such an object.
+ */
+export const UPSTREAM_OBJECT_REFUSAL =
+  "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22)";
+
+/**
+ * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0158): the
+ * message is a copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it
+ * carries {@link UPSTREAM_OBJECT_REFUSAL}, and at least one does. The reporter cuts the message at
+ * 600 characters, so a last object whose text is a prefix of the refusal counts as one; any other
+ * failure (another status, another fallback error, no S3 source) makes it false.
+ */
+export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
+  const msg = lastError ?? "";
+  if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
+  const opener = "server-side failed (";
+  let refused = 0;
+  for (let at = msg.indexOf(opener); at !== -1; at = msg.indexOf(opener, at + opener.length)) {
+    const rest = msg.slice(at);
+    if (rest.startsWith(UPSTREAM_OBJECT_REFUSAL)) {
+      refused++;
+      continue;
+    }
+    // A cut tail is a prefix of the refusal and reaches the end of the message.
+    if (!UPSTREAM_OBJECT_REFUSAL.startsWith(rest)) return false;
+  }
+  return refused > 0;
+}
+
+/**
+ * What the quarantine-recovery pass does with a quarantined job (ADR 0158), by its cause:
+ *   - `reached_complete`: back through the import verify path (status `incomplete`), never
+ *     straight to `complete`;
+ *   - `not_found_dataset`: re-checked once against discovery;
+ *   - `upstream_object_refused`: a copy OpenNeuro refused; listed with the upstream marker;
+ *   - `no_failure_line`: a prepare or copy failure with no diagnosis (the reporter's "no failure
+ *     line", or recovery's generic `unambiguous_orphan`); into the retry lane;
+ *   - `stays`: an upstream or mirror-lag quarantine, already in its own lane;
+ *   - `listed`: everything else, left for a person (a specific error, a finalize-stage job, which
+ *     ADR 0156's recovery owns, or a reason that protects real state).
+ * Pure; `stage` is the job's last observed stage.
+ */
+export type QuarantineCause =
+  | "reached_complete"
+  | "not_found_dataset"
+  | "upstream_object_refused"
+  | "no_failure_line"
+  | "stays"
+  | "listed";
+
+export function classifyQuarantineCause(job: {
+  stage: string | null;
+  lastError: string | null;
+}): QuarantineCause {
+  const msg = job.lastError ?? "";
+  if (msg.includes(OPENNEURO_UPSTREAM_MARKER) || msg.includes(OPENNEURO_MIRROR_LAG_MARKER)) {
+    return "stays";
+  }
+  if (msg.startsWith(quarantineNote("reached_complete"))) return "reached_complete";
+  if (msg.startsWith(quarantineNote("not_found_dataset"))) {
+    return msg.includes(NOT_FOUND_UPSTREAM_NOTE) ? "listed" : "not_found_dataset";
+  }
+  if (isUpstreamObjectRefusal(msg)) return "upstream_object_refused";
+  if (
+    job.stage !== "finalize" &&
+    (msg.includes("failed with no CLI failure line captured") ||
+      msg.startsWith(quarantineNote("unambiguous_orphan")))
+  ) {
+    return "no_failure_line";
+  }
+  return "listed";
+}
+
+/**
  * Quarantine reasons that send no admin mail. A mirror lag usually clears within minutes of a new
  * snapshot and is retried by the retry engine for its whole window; mailing every occurrence would
  * be mail about nothing. The one signal it gets is an issue when the engine parks it (lead ruling,
  * 2026-10-23). Exported for the test that pins it.
  */
 export const QUARANTINE_REASONS_WITHOUT_MAIL: ReadonlySet<string> = new Set(["mirror_lag"]);
+
+/**
+ * Whether a quarantine mails the admins. Never for {@link QUARANTINE_REASONS_WITHOUT_MAIL}; and not
+ * for a retry that fails upstream again when the error before it already carried the upstream
+ * marker (`priorUpstream`, recorded on the retry's lease row): the retry claim moves a quarantined
+ * job to `failed` so its run's failure is recorded (ADR 0158), and that earlier upstream quarantine
+ * already mailed. Any other cause a retry meets (an annex-uuid conflict, #2161) mails.
+ */
+export function shouldMailQuarantine(reason: string, priorUpstream: boolean): boolean {
+  if (QUARANTINE_REASONS_WITHOUT_MAIL.has(reason)) return false;
+  return !(reason === "upstream_inaccessible" && priorUpstream);
+}
 
 function isAutoRollbackEnabled(env: Bindings): boolean {
   return (env.IMPORT_AUTO_ROLLBACK ?? "").trim().toLowerCase() === "true";
@@ -314,6 +429,10 @@ export async function runImportRecovery(
   const job = await db
     .prepare(
       `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at,
+              (SELECT json_extract(a.details, '$.prior_upstream') FROM audit_log a
+                WHERE a.action = 'import_retry_dispatch' AND a.resource_id = import_jobs.source_id
+                  AND json_valid(a.details)
+                ORDER BY a.id DESC LIMIT 1) AS retry_prior_upstream,
               (SELECT MAX(pr.requested_at) FROM publication_requests pr
                 WHERE pr.dataset_id = import_jobs.dataset_id
                   AND pr.status IN ('requested', 'approving', 'blocked')) AS open_request_at
@@ -326,6 +445,7 @@ export async function runImportRecovery(
       workflow_run_url: string | null;
       last_error: string | null;
       attempt_started_at: string | null;
+      retry_prior_upstream: number | null;
       open_request_at: string | null;
     }>();
 
@@ -440,12 +560,12 @@ export async function runImportRecovery(
     }
   }
 
-  await markImportStatus(db, datasetId, "quarantined", `quarantined: ${decision.reason}`);
+  await markImportStatus(db, datasetId, "quarantined", quarantineNote(decision.reason));
   await writeAudit(db, "import_quarantined", datasetId, {
     decision,
     autoRollbackEnabled: isAutoRollbackEnabled(env),
   });
-  if (!QUARANTINE_REASONS_WITHOUT_MAIL.has(decision.reason)) {
+  if (shouldMailQuarantine(decision.reason, job?.retry_prior_upstream === 1)) {
     await alertAdmins(db, env, datasetId, decision.reason, job);
   }
   console.warn(`[import-recovery] quarantined ${datasetId} (${decision.reason})`);
