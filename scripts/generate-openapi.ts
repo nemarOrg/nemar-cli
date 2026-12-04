@@ -543,7 +543,8 @@ export function buildOpenApiDocument(): OpenAPIObject {
         content: { "application/json": { schema: MeshError } },
       },
       503: {
-        description: "The mirror serves no release yet (`mirror_unavailable`).",
+        description:
+          "The mirror serves no release yet, or cannot be read (`mirror_unavailable`); the headers then describe an empty mirror.",
         headers: meshUnavailableHeaders,
         content: { "application/json": { schema: MeshError } },
       },
@@ -555,7 +556,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
     path: "/mesh",
     summary: "The MeSH mirror's version, source, freshness and attribution",
     description:
-      "Answers 200 whether or not a release is served: with none, the version fields are null " +
+      "Answers 200 whether or not a release is served (503 only when the mirror cannot be read): with none, the version fields are null " +
       'and `freshness` is "empty".',
     tags: ["MeSH"],
     responses: {
@@ -563,6 +564,12 @@ export function buildOpenApiDocument(): OpenAPIObject {
         description: "The mirror's state.",
         headers: meshAttributionHeaders,
         content: { "application/json": { schema: MeshService } },
+      },
+      503: {
+        description:
+          "The mirror cannot be read (`mirror_unavailable`); the headers describe an empty mirror.",
+        headers: meshUnavailableHeaders,
+        content: { "application/json": { schema: MeshError } },
       },
     },
   });

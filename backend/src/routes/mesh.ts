@@ -11,7 +11,9 @@
  * any other public read. It reads only D1 and never calls NLM. NLM's terms require every answer to
  * name NLM as the source without implying its endorsement and to say which MeSH version it is and
  * whether it may not be current, so both routes set the attribution headers on every answer they
- * give, errors included, before anything else can answer.
+ * give, errors included. A database error is answered as an unavailable mirror, with the headers
+ * of an empty one. Answers the global middleware gives before a route runs (a rate-limit refusal,
+ * a preflight) carry none of this.
  */
 
 import type { Context } from "hono";
@@ -36,7 +38,7 @@ import {
   meshAttributionHeaders,
 } from "../services/mesh/attribution";
 import { meshResourceUri } from "../services/mesh/constants";
-import { searchMeshDescriptors } from "../services/mesh/lookup";
+import { type MeshSearchResult, searchMeshDescriptors } from "../services/mesh/lookup";
 import {
   type MeshFreshness,
   type MeshMirrorState,
@@ -52,29 +54,63 @@ export const meshRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 const LOOKUP_PATH = "/mesh/lookup/descriptor";
 const SUCCESS_CACHE_CONTROL = "public, max-age=3600";
 
+/** What the headers say when the mirror cannot be read: nothing is served. */
+const UNREADABLE_STATE: MeshMirrorState = {
+  active: null,
+  orphanedActive: null,
+  loading: null,
+  unpurged: [],
+  sync: {
+    lastCheckAt: null,
+    lastCheckOkAt: null,
+    lastCheckError: null,
+    newestSeen: null,
+    refused: null,
+    updatedAt: null,
+  },
+};
+
 /**
- * Read the mirror's state once, judge its freshness at this request's wall-clock time, and set
- * the attribution and open CORS headers on the context, so every answer built from it carries
- * them. They go on the context rather than on the returned response: Hono copies the context's
- * headers over a returned response's, so a header set only on the response would lose to the one
- * the global CORS middleware already put there.
+ * Set the attribution headers for `state` on the context, clearing any it no longer carries, so
+ * every answer built afterwards carries them. They go on the context rather than on the returned
+ * response: Hono copies the context's headers over a returned response's, so a header set only on
+ * the response would lose to the one the global CORS middleware already put there.
+ */
+function setAttribution(c: MeshContext, state: MeshMirrorState, freshness: MeshFreshness): void {
+  const headers = meshAttributionHeaders(state, freshness);
+  for (const name of MESH_ATTRIBUTION_HEADER_NAMES) c.header(name, headers[name]);
+}
+
+/**
+ * Open CORS for these routes and read the mirror's state once, judging its freshness at this
+ * request's wall-clock time, with the attribution headers set from it. Answers null, with the
+ * headers of an empty mirror, when the state cannot be read.
  */
 async function openMeshAnswer(
   c: MeshContext,
-): Promise<{ state: MeshMirrorState; freshness: MeshFreshness }> {
-  const state = await readMeshMirrorState(c.env.DB);
-  const freshness = meshMirrorFreshness(state, new Date());
-  for (const [name, value] of Object.entries(meshAttributionHeaders(state, freshness))) {
-    c.header(name, value);
+): Promise<{ state: MeshMirrorState; freshness: MeshFreshness } | null> {
+  // Anyone may read MeSH from any page. An origin the global middleware already reflected keeps
+  // its reflection, since it also sends `Access-Control-Allow-Credentials: true`, which a browser
+  // refuses beside `*` for a request made with credentials.
+  if (!c.res.headers.get("Access-Control-Allow-Origin")) {
+    c.header("Access-Control-Allow-Origin", "*");
   }
-  // Anyone may read MeSH from any page; nothing here depends on who asks.
-  c.header("Access-Control-Allow-Origin", "*");
   // The global middleware's own exposed headers are kept, and the attribution's added to them.
   const exposed = c.res.headers.get("Access-Control-Expose-Headers");
   c.header(
     "Access-Control-Expose-Headers",
     [exposed, ...MESH_ATTRIBUTION_HEADER_NAMES].filter(Boolean).join(","),
   );
+  let state: MeshMirrorState;
+  try {
+    state = await readMeshMirrorState(c.env.DB);
+  } catch (err) {
+    console.error("[mesh] reading the mirror state failed:", err);
+    setAttribution(c, UNREADABLE_STATE, meshMirrorFreshness(UNREADABLE_STATE, new Date()));
+    return null;
+  }
+  const freshness = meshMirrorFreshness(state, new Date());
+  setAttribution(c, state, freshness);
   return { state, freshness };
 }
 
@@ -92,13 +128,15 @@ function refuse(
 const invalid = (c: MeshContext, message: string) =>
   refuse(c, 400, { error: "invalid_request", message });
 
-const unavailable = (c: MeshContext) =>
+const unavailable = (c: MeshContext, message = "The MeSH mirror holds no served release yet.") =>
   refuse(
     c,
     503,
-    { error: "mirror_unavailable", message: "The MeSH mirror holds no served release yet." },
+    { error: "mirror_unavailable", message },
     { "Retry-After": String(MESH_RETRY_AFTER_SECONDS) },
   );
+
+const UNREADABLE_MESSAGE = "The MeSH mirror cannot be read right now.";
 
 /** Characters, not UTF-16 units. */
 const charLength = (s: string) => Array.from(s).length;
@@ -141,11 +179,12 @@ function parseLookupQuery(c: MeshContext): ParsedLookup {
 }
 
 meshRoutes.get("/lookup/descriptor", async (c) => {
-  const { state } = await openMeshAnswer(c);
+  const opened = await openMeshAnswer(c);
   const parsed = parseLookupQuery(c);
   if (!parsed.ok) return invalid(c, parsed.message);
+  if (!opened) return unavailable(c, UNREADABLE_MESSAGE);
 
-  const active = state.active;
+  const active = opened.state.active;
   if (!active) return unavailable(c);
 
   const { year } = parsed;
@@ -156,13 +195,21 @@ meshRoutes.get("/lookup/descriptor", async (c) => {
     );
   }
 
-  const result = await searchMeshDescriptors(
-    c.env.DB,
-    active.generation,
-    parsed.label,
-    parsed.match,
-    parsed.limit,
-  );
+  let result: MeshSearchResult;
+  try {
+    result = await searchMeshDescriptors(
+      c.env.DB,
+      active.generation,
+      parsed.label,
+      parsed.match,
+      parsed.limit,
+    );
+  } catch (err) {
+    // A database error says nothing about MeSH, so it is an unavailable mirror, never a miss.
+    console.error("[mesh] the descriptor lookup failed:", err);
+    setAttribution(c, UNREADABLE_STATE, meshMirrorFreshness(UNREADABLE_STATE, new Date()));
+    return unavailable(c, UNREADABLE_MESSAGE);
+  }
   if (result.status === "refused") {
     return invalid(
       c,
@@ -179,7 +226,9 @@ meshRoutes.get("/lookup/descriptor", async (c) => {
 });
 
 meshRoutes.get("/", async (c) => {
-  const { state, freshness } = await openMeshAnswer(c);
+  const opened = await openMeshAnswer(c);
+  if (!opened) return unavailable(c, UNREADABLE_MESSAGE);
+  const { state, freshness } = opened;
   const active = state.active;
   const body: MeshServiceWire = {
     service: "NEMAR MeSH mirror",

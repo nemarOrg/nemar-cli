@@ -2764,7 +2764,7 @@
             }
           },
           "503": {
-            "description": "The mirror serves no release yet (`mirror_unavailable`).",
+            "description": "The mirror serves no release yet, or cannot be read (`mirror_unavailable`); the headers then describe an empty mirror.",
             "headers": {
               "X-MeSH-Attribution": {
                 "schema": {
@@ -2849,7 +2849,7 @@
     "/mesh": {
       "get": {
         "summary": "The MeSH mirror's version, source, freshness and attribution",
-        "description": "Answers 200 whether or not a release is served: with none, the version fields are null and `freshness` is \"empty\".",
+        "description": "Answers 200 whether or not a release is served (503 only when the mirror cannot be read): with none, the version fields are null and `freshness` is \"empty\".",
         "tags": [
           "MeSH"
         ],
@@ -2922,6 +2922,86 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeshService"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The mirror cannot be read (`mirror_unavailable`); the headers describe an empty mirror.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "Seconds; always 3600."
+                },
+                "required": true,
+                "description": "Seconds; always 3600."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshError"
                 }
               }
             }
