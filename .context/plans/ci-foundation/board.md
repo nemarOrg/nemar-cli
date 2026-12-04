@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:40-08:00 |
-| Next tick | 2026-12-04T09:45-08:00 |
+| Last tick | 2026-12-04T09:42-08:00 |
+| Next tick | 2026-12-04T09:47-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 33 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 34 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -207,7 +207,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24202-a6fb-7910-a209-c8fac55dd5dd | implementer r1 fixes | codex | gpt-6.2-sol medium | B2c | 2026-12-04T09:03-08:00 | reported |
 | 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf | implementer r1 | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:21-08:00 | reported |
 | 01a24218-13c3-73e2-9b2b-ba159eca5690 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:26-08:00 | reported |
-| 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | running |
+| 01a24223-b6ce-7073-8ccc-5c05afac5e65 | implementer r1 fixes | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:39-08:00 | stopped |
+| 01a24226-2c53-7a90-be8f-95aa5815784a | implementer r1 fixes continuation | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:42-08:00 | running |
 
 ## Previous Codex handoff, 2026-12-04
 
