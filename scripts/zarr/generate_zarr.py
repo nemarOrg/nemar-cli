@@ -1211,6 +1211,22 @@ def annex_missing_summary(missing: list[tuple[str, str | None]]) -> dict:
     }
 
 
+def served_failures(index: dict | None) -> list | None:
+    """The `failures` list of the index a `failed` run leaves served, as
+    `failed_callback_body`'s `published_failures`; None when no index is served.
+
+    A run that publishes nothing (a refusal, or a total failure that keeps the
+    index) leaves the live index in place, and the backend overwrites the
+    dataset's row from the body: without this the row would show this run's
+    failures only, none at all for a refusal, beside an index that lists some.
+    A live index without a `failures` list lists none.
+    """
+    if index is None:
+        return None
+    failures = index.get("failures")
+    return list(failures) if isinstance(failures, list) else []
+
+
 def failed_callback_body(
     *,
     dataset_id: str,
@@ -1261,12 +1277,14 @@ def failed_callback_body(
     (an empty or shrunken tree is more often the host's checkout than the
     dataset, so the queue must retry rather than bury it as `data_failed`).
 
-    `published_failures` is the `failures` list of the index this run published,
-    or None when it published none. When given, `data_failures` and
-    `failure_count` restate it, failures carried from earlier runs included, as
-    the `ready` body does (#1666): the backend overwrites the dataset's row from
-    this body, and the row has to describe the index that is served. `errors`,
-    `failed` and the derived `deterministic` stay this run's.
+    `published_failures` is the `failures` list of the index the dataset serves
+    after this run: the one this run published, or the live index a run that
+    publishes nothing leaves in place (`served_failures`). It is None only when
+    no index is served. When given, `data_failures` and `failure_count` restate
+    it, failures carried from earlier runs included, as the `ready` body does
+    (#1666): the backend overwrites the dataset's row from this body, and the
+    row has to describe the index that is served. `errors`, `failed` and the
+    derived `deterministic` stay this run's.
     """
     listed = failure_entries if published_failures is None else published_failures
     return {
@@ -6909,8 +6927,13 @@ class RemergeWouldServeNothing(Exception):
     document that serves no store while the newer one serves raw stores. The
     write is abandoned: this run judged its removals against the document it
     read, and publishing over one it never judged could unpublish a serving copy
-    another writer had just put up (#1802).
+    another writer had just put up (#1802). `newer` is that document: it is what
+    the dataset still serves, so the failed callback describes it.
     """
+
+    def __init__(self, message: str, newer: dict | None) -> None:
+        super().__init__(message)
+        self.newer = newer
 
 
 def read_index_with_etag(bucket: str, dataset_id: str) -> tuple[dict | None, str | None]:
@@ -10902,7 +10925,7 @@ def main() -> int:
                     events_stores_without_rows=0,
                     error=ZERO_DISCOVERY_WITH_PRIOR_STORES,
                     deterministic=False,
-                    published_failures=None,
+                    published_failures=served_failures(live_index),
                 ),
                 fh,
             )
@@ -10914,9 +10937,10 @@ def main() -> int:
     # up by this. The failed callback supersedes the `converting` signal (see
     # `write_failed_callback` for why a refusal writes one). Its `error` names
     # the node as the cause for whoever reads the callback file; the backend
-    # parses the body but does not store `error`, so the operator-facing signal
-    # is the `::error::` lines here and hallu-zarr.sh's FATAL on this exit code,
-    # which stops the drain rather than fail every queued dataset in turn.
+    # stores only a bounded code for `error` (this free text reads as
+    # `unclassified`), so the operator-facing signal is the `::error::` lines
+    # here and hallu-zarr.sh's FATAL on this exit code, which stops the drain
+    # rather than fail every queued dataset in turn.
     if convert:
         problems = biosigio_subject_info_problems()
         if problems:
@@ -10950,7 +10974,7 @@ def main() -> int:
                         events_stores_without_rows=0,
                         error=reason,
                         deterministic=None,
-                        published_failures=None,
+                        published_failures=served_failures(live_index),
                     ),
                     fh,
                 )
@@ -11316,15 +11340,18 @@ def main() -> int:
         deterministic: bool | None = None,
         served: dict | None = None,
         published: dict | None = None,
+        kept: dict | None = None,
     ) -> None:
         """Write the `status: "failed"` callback body for a run that ends
         `failed`: one that publishes nothing, or one of the two that publish an
         index and still fail (see `failed_callback_body`). `served` is the index
         the dataset serves afterwards when that is not `prior`; `deterministic`
-        overrides the derived verdict. `published` is the index this run
-        published, given only by a run that published one: the body then lists
-        that index's failures (#1666). A refusal that publishes nothing leaves it
-        None, even when it passes the live index as `served`.
+        overrides the derived verdict. The body lists the failures of the index
+        the dataset serves afterwards (#1666): `published`, the index this run
+        published, given only by a run that published one; or `kept`, the live
+        index a run that publishes nothing leaves in place. An exit that knows
+        neither (a publish that lost a race to an index it never read) gives
+        neither, and the body lists this run's failures.
 
         Every exit that returns 1 (or the node-refusal exit) writes a
         `failed_callback_body`, and that is the point. Most go through here; two
@@ -11361,7 +11388,10 @@ def main() -> int:
                     events_stores_without_rows=events_stores_without_rows,
                     error=error,
                     deterministic=deterministic,
-                    published_failures=None if published is None else published["failures"],
+                    published_failures=(
+                        published["failures"] if published is not None
+                        else served_failures(kept)
+                    ),
                 ),
                 fh,
             )
@@ -11489,7 +11519,7 @@ def main() -> int:
                 flush=True,
             )
         if keep_index:
-            write_failed_callback(node_refusal_reason)
+            write_failed_callback(node_refusal_reason, kept=live_index)
             return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
         publish_then_fail = (None, None, 1)
 
@@ -11522,7 +11552,7 @@ def main() -> int:
                 f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
                 flush=True,
             )
-            write_failed_callback(f"index refused: {exc}")
+            write_failed_callback(f"index refused: {exc}", kept=live_index)
             return 1
         if would_serve == 0:
             print(
@@ -11533,7 +11563,8 @@ def main() -> int:
                 flush=True,
             )
             write_failed_callback(
-                WOULD_REMOVE_EVERY_STORE, deterministic=False, served=live_index
+                WOULD_REMOVE_EVERY_STORE, deterministic=False, served=live_index,
+                kept=live_index,
             )
             return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
 
@@ -11628,7 +11659,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index refused: {exc}")
+        write_failed_callback(f"index refused: {exc}", kept=live_index)
         return 1
 
     def manifest_prior_for(index_doc: dict) -> dict | None:
@@ -11669,7 +11700,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/manifest.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"manifest refused: {exc}")
+        write_failed_callback(f"manifest refused: {exc}", kept=live_index)
         return 1
 
     # The index publish is a CONDITIONAL write, and its own temp-file handling
@@ -11719,7 +11750,8 @@ def main() -> int:
         if remerged["store_count"] == 0 and newer_raw and not args.ack_remove_all_stores:
             raise RemergeWouldServeNothing(
                 f"the newer {dataset_id}/zarr/index.json serves {len(newer_raw)} raw "
-                "store(s) and this run's re-merged index would serve none"
+                "store(s) and this run's re-merged index would serve none",
+                newer,
             )
         if events_file:
             remerged["events_parquet"] = f"{remerged['data_base']}{EVENTS_PARQUET_NAME}"
@@ -11754,7 +11786,9 @@ def main() -> int:
             "the newer index is left as it is (--ack-remove-all-stores to proceed)",
             flush=True,
         )
-        write_failed_callback(WOULD_REMOVE_EVERY_STORE, deterministic=False)
+        write_failed_callback(
+            WOULD_REMOVE_EVERY_STORE, deterministic=False, served=exc.newer, kept=exc.newer
+        )
         return 1
     except Exception as exc:  # noqa: BLE001 - the run has nothing to serve without this
         # Includes an `aws` too old to know `--if-match` on put-object (S3 gained

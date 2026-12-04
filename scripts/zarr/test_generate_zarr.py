@@ -21130,6 +21130,10 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
     B = "sub-02/eeg/sub-02_task-rest_eeg.edf"
     VHDR = "sub-03/eeg/sub-03_task-rest_eeg.vhdr"
     DERIVED = "derivatives/prep/sub-01/eeg/sub-01_task-rest_eeg.edf"
+    # A typed failure the live index lists for a recording no longer at HEAD, so
+    # no run attempts it: a body that lists it can only have read it off the
+    # live index, never off this run's failures.
+    GONE = "sub-09/eeg/sub-09_task-rest_eeg.vhdr"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -21297,19 +21301,48 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(body["removed"], [])
         self.assertIn("::error::", log)
 
+    def assert_restates(self, body: dict, index_bytes: bytes) -> None:
+        """The body describes the index the dataset still serves: its failures
+        and their count, not only this run's (the backend overwrites the row
+        from the body)."""
+        failures = json.loads(index_bytes)["failures"]
+        self.assertTrue(failures, "the fixture's live index lists no failure")
+        self.assertEqual(body["data_failures"], failures)
+        self.assertEqual(body["failure_count"], len(failures))
+
+    def run_main_in_process(self, *extra: str) -> tuple[int, str, dict]:
+        """`main` in this process, so a schema path can be swapped for one that
+        refuses every document (a producer bug is otherwise not reachable)."""
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback, *extra,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        with open(self.callback) as fh:
+            return rc, out.getvalue(), json.load(fh)
+
     # --- zero discovery -----------------------------------------------------
 
     def test_zero_discovery_under_clean_removes_and_publishes_nothing(self):
         # The #1802 reproduction. Revert check: on the epic branch this run
         # removes both stores and publishes a zero-store index as `ready`, exit 0.
         self.commit()
-        before = self.serve(self.A, self.B)
+        before = self.serve(self.A, self.B, failures=(self.GONE,))
         objects = self.store_objects()
         self.assertEqual(len(objects), 4)
         rc, log, body = self.run_main()
         self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
                             before, objects)
         self.assertEqual((body["discovered_count"], body["store_count"]), (0, 2))
+        # Revert check: on the epic branch `data_failures` is [] and
+        # `failure_count` 0 beside an index that lists one typed failure.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (0, []), "this run's own")
 
     def test_zero_discovery_on_the_incremental_path_removes_and_publishes_nothing(self):
         # Without --clean the diff deletes both recordings. Revert check: on the
@@ -21364,11 +21397,15 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         # with a typed data code. Revert check: on the epic branch the run
         # removes A and publishes a zero-store index as `ready`, exit 0.
         self.commit(self.VHDR)
-        before = self.serve(self.A)
+        before = self.serve(self.A, failures=(self.VHDR,))
         objects = self.store_objects()
         rc, log, body = self.run_main()
         self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
                             before, objects)
+        # The live index's failure, as that index lists it: its reason is the
+        # fixture's, not the one this run's attempt wrote.
+        self.assert_restates(body, before)
+        self.assertEqual(body["failed"], [self.VHDR])
         # The one attempted recording failed typed and not as a storage state, so
         # the derived verdict would be deterministic; the refusal forces False.
         self.assertEqual([e["code"] for e in body["data_failures"]], ["companion_missing"])
@@ -21406,6 +21443,10 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         rc, log, body = self.run_main(clean=False)
         self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
                             before, objects)
+        # Revert check: on the epic branch `data_failures` is [] (nothing was
+        # attempted) and `failure_count` 0 beside an index that lists VHDR.
+        self.assert_restates(body, before)
+        self.assertEqual(body["errors"], 0)
 
     def test_a_node_refusal_keeps_its_exit_and_still_removes_nothing(self):
         # The stand-in in `unmarked` mode reads A and writes a root without the
@@ -21470,7 +21511,7 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
 
     def test_a_total_failure_over_a_serving_index_leaves_it_untouched(self):
         self.commit(self.VHDR)
-        before = self.serve(self.VHDR)
+        before = self.serve(self.VHDR, failures=(self.GONE,))
         objects = self.store_objects()
         rc, log, body = self.run_main()
         self.assertEqual(rc, 1, log)
@@ -21478,6 +21519,46 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(self.store_objects(), objects)
         self.assertEqual(body["status"], "failed")
         self.assertIn("index left untouched", log)
+        # The kept index's failures, not this run's VHDR failure. Revert check:
+        # on the epic branch `data_failures` lists VHDR and not GONE.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (1, [self.VHDR]))
+
+    def test_a_biosigio_refusal_over_a_serving_index_restates_it(self):
+        # A biosigIO below the floor refuses before anything is attempted.
+        self.biosigio = write_biosigio_standin(
+            os.path.join(self.dir, "old-standin"), version="1.0.0"
+        )
+        self.commit(self.A)
+        before = self.serve(self.A, failures=(self.GONE,))
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, generate_zarr.EXIT_SUBJECT_INFO_UNAVAILABLE, log)
+        self.assertEqual(self.index_bytes(), before)
+        self.assertIn("refusing to convert", body["error"])
+        self.assert_restates(body, before)
+
+    def test_a_refused_publish_over_a_serving_index_restates_it(self):
+        # Nothing to convert, and the live index serves no raw store, so the run
+        # reaches the publish, where a schema that refuses every document stops
+        # it before the index or the manifest is written.
+        head = self.commit(self.VHDR)
+        before = self.serve(self.DERIVED, source_commit=head, failures=(self.VHDR,))
+        reject = os.path.join(self.dir, "reject.schema.json")
+        with open(reject, "w") as fh:
+            json.dump({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                       "not": {}}, fh)
+        for name, attr in (("index", "INDEX_SCHEMA_PATH"), ("manifest", "MANIFEST_SCHEMA_PATH")):
+            with self.subTest(name):
+                saved = getattr(generate_zarr, attr)
+                setattr(generate_zarr, attr, reject)
+                try:
+                    rc, log, body = self.run_main_in_process()
+                finally:
+                    setattr(generate_zarr, attr, saved)
+                self.assertEqual(rc, 1, log)
+                self.assertEqual(self.index_bytes(), before)
+                self.assertTrue(body["error"].startswith(f"{name} refused: "), body["error"])
+                self.assert_restates(body, before)
 
     # --- a run with nothing to convert --------------------------------------
 
@@ -21610,7 +21691,9 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         def read_then_publish(bucket, dataset_id):
             index, etag = original(bucket, dataset_id)
             if not newer:
-                newer["bytes"] = self.serve(self.A, source_commit="c" * 40)
+                newer["bytes"] = self.serve(
+                    self.A, source_commit="c" * 40, failures=(self.GONE,)
+                )
             return index, etag
 
         generate_zarr.read_index_with_etag = read_then_publish
@@ -21634,6 +21717,9 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["error"], generate_zarr.WOULD_REMOVE_EVERY_STORE)
         self.assertIs(body["deterministic"], False)
+        # The body describes the newer index, the one still served.
+        self.assert_restates(body, newer["bytes"])
+        self.assertEqual(body["store_count"], 1)
         puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
         self.assertEqual(len(puts), 1, "the first write 412'd and no second was made")
 
