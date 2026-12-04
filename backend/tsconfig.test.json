@@ -49,6 +49,7 @@
     "test/email-send-binding.test.ts",
     "test/enrich-relation-guard-wiring.test.ts",
     "test/exemplar-source-migration.test.ts",
+    "test/heartbeat.test.ts",
     "test/hed-columns-migration.test.ts",
     "test/helpers/abort-timeouts.ts",
     "test/helpers/access-standin.ts",
