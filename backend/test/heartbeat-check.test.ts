@@ -575,9 +575,7 @@ describe("daily heartbeat check", () => {
 
       requests.length = 0;
       seedWorkers(NEXT_NOON);
-      tracker = trackingIssue(
-        "<!-- heartbeat-problems: credential:github-app:unavailable job:db-backup -->",
-      );
+      tracker = trackingIssue("<!-- heartbeat-problems: credential:unknown:1 job:db-backup -->");
       // A successful anonymous response must never override a failed authenticated private read.
       overrides.set(runsPath, (_authorized, req) =>
         req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`

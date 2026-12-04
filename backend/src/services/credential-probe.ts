@@ -4,7 +4,7 @@ import { UPSERT_CREDENTIAL_STATE_SQL } from "../routes/callbacks/heartbeat";
 import type { Bindings } from "../types/bindings";
 import { fetchInstallationToken, resolveInstallationId, signAppJwt } from "./github-auth";
 import { GITHUB_API } from "./github/shared";
-import { type CredentialStateRow, ledgerTime } from "./heartbeat";
+import { type CredentialState, type CredentialStateRow, ledgerTime } from "./heartbeat";
 
 const READ_TIMEOUT_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -17,7 +17,8 @@ type CredentialReading =
   | { kind: "present"; observation: Observation }
   | { kind: "absent" }
   | { kind: "unavailable" };
-type CredentialProblem = { key: string; text: string };
+export const CREDENTIAL_PROBLEM_STATES = ["expiring", "expired", "rejected", "unknown"] as const;
+export type CredentialCounts = Record<CredentialState | "unknown", number>;
 
 function observed(
   state: Observation["state"],
@@ -93,55 +94,46 @@ async function probeApp(env: Bindings, now: Date): Promise<CredentialReading> {
   }
 }
 
-function unchecked(label: string): CredentialProblem {
-  return {
-    key: `credential:${label}:unavailable`,
-    text: `\`${label}\` credential could not be checked`,
-  };
-}
-
-function stateProblem(label: string, { state, expires_at }: Observation): CredentialProblem[] {
-  if (state === "ok" || state === "no_expiry") return [];
-  const expiry = expires_at ? ` (expiry ${expires_at} UTC)` : "";
-  return [{ key: `credential:${label}:${state}`, text: `\`${label}\` is ${state}${expiry}` }];
-}
-
-/** Persist current Worker facts atomically and report stale CI observations as unavailable. */
+/** Persist current Worker facts atomically and return only counts for public reporting. */
 export async function probeWorkerCredentials(
   env: Bindings,
   { now }: { now: Date },
-): Promise<CredentialProblem[]> {
+): Promise<CredentialCounts> {
   const { DB: db } = env;
   const checked = ledgerTime(now);
   const [pat, app] = await Promise.all([probePat(env.GITHUB_ADMIN_PAT, now), probeApp(env, now)]);
   const writes: D1PreparedStatement[] = [];
-  const problems: CredentialProblem[] = [];
+  const counts: CredentialCounts = {
+    ok: 0,
+    no_expiry: 0,
+    expiring: 0,
+    expired: 0,
+    rejected: 0,
+    unknown: 0,
+  };
   for (const [label, reading] of [
     [PAT_LABEL, pat],
     [APP_LABEL, app],
   ] as const) {
     if (reading.kind === "absent") continue;
     if (reading.kind === "unavailable") {
-      problems.push(unchecked(label));
+      counts.unknown++;
       continue;
     }
     const { state, expires_at } = reading.observation;
     writes.push(
       db.prepare(UPSERT_CREDENTIAL_STATE_SQL).bind(label, "worker", state, expires_at, checked),
     );
-    problems.push(...stateProblem(label, reading.observation));
+    counts[state]++;
   }
   if (writes.length > 0) await db.batch(writes);
 
   const staleBefore = ledgerTime(new Date(now.getTime() - 3 * DAY_MS));
   const { results } = await db
-    .prepare(
-      "SELECT label, state, expires_at, checked_at FROM credential_states WHERE source = 'ci' ORDER BY label",
-    )
-    .all<Pick<CredentialStateRow, "label" | "state" | "expires_at" | "checked_at">>();
+    .prepare("SELECT state, checked_at FROM credential_states WHERE source = 'ci'")
+    .all<Pick<CredentialStateRow, "state" | "checked_at">>();
   for (const row of results) {
-    if (row.checked_at < staleBefore) problems.push(unchecked(row.label));
-    else problems.push(...stateProblem(row.label, row));
+    counts[row.checked_at < staleBefore ? "unknown" : row.state]++;
   }
-  return problems;
+  return counts;
 }
