@@ -119,7 +119,7 @@ const CORRECT = [
 ];
 
 /** A 1,000 that is a duration: followed by a time unit, with a space, a hyphen or nothing between. */
-const DURATION = /\b1,?000(?:\s+|-)?(?:ms|s|sec|secs|seconds?|minutes?)\b/gi;
+const DURATION = /\b1,?000(?:\s+|-)?(?:ms|milliseconds?|msecs?|s|sec|secs|seconds?|minutes?)\b/gi;
 
 const RULES: { name: string; test: (s: string) => boolean }[] = [
   {
@@ -238,6 +238,14 @@ describe("the comment scan fires", () => {
       "the 1,000 a paid Worker invocation may make",
       "/** About 800, against the 1,000 a paid Worker invocation may make. */\n",
     ],
+    [
+      "1,000 requests within 1,000 ms",
+      "/** A Worker invocation may make 1,000 requests within 1,000 ms. */\n",
+    ],
+    [
+      "1,000 sockets within 1,000 ms (a unit must end at a word boundary)",
+      "/** A Worker invocation may open 1,000 sockets within 1,000 ms. */\n",
+    ],
   ])("on %s", (_, text) => {
     const found = plant(text);
     expect(found).toHaveLength(1);
@@ -268,6 +276,7 @@ describe("the comment scan fires", () => {
       "/** Each Worker invocation waits a 1,000-ms backoff before its cap is checked. */\n",
     ],
     ["1000 seconds", "/** An invocation may run for 1000 seconds at most. */\n"],
+    ["1,000 milliseconds", "/** An invocation waits 1,000 milliseconds between tries. */\n"],
   ])("not on a duration: %s", (_, text) => {
     expect(plant(text)).toEqual([]);
   });
