@@ -348,8 +348,12 @@ async function checkStep(
   const { now, force, base } = opts;
   const at = now.toISOString();
   const active = state.active;
-  const year = Math.max(active?.meshYear ?? 0, now.getUTCFullYear());
-  const years = [year, year + 1];
+  const year = now.getUTCFullYear();
+  // The served year is probed too: in January, before NLM publishes the new year, the served
+  // file is still found (and the mirror reads behind_year) instead of the check failing.
+  const years = [...new Set([...(active ? [active.meshYear] : []), year, year + 1])].sort(
+    (a, b) => a - b,
+  );
   const probes = await Promise.all(years.map((y) => probe(meshDescriptorFileUrl(base, y))));
 
   const unknown = probes.flatMap((p, i) =>
@@ -360,6 +364,7 @@ async function checkStep(
     await writeMeshSyncState(db, { lastCheckAt: at, lastCheckError: detail }, now);
     return { step: "failed", detail };
   }
+  // The highest year present: `years` is in ascending order.
   let target: MeshFileFingerprint | null = null;
   for (const [i, p] of probes.entries()) {
     if (p.kind === "present") {
@@ -367,7 +372,8 @@ async function checkStep(
     }
   }
   if (target === null) {
-    const detail = `no_descriptor_file: NLM publishes neither desc${year}.gz nor desc${year + 1}.gz`;
+    const names = years.map((y) => `desc${y}.gz`).join(", ");
+    const detail = `no_descriptor_file: NLM publishes none of ${names}`;
     await writeMeshSyncState(db, { lastCheckAt: at, lastCheckError: detail }, now);
     return { step: "failed", detail };
   }

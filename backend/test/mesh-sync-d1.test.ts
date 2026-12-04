@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
+import { meshMirrorFreshness } from "../src/services/mesh/store";
 import {
   type MeshSyncOptions,
   type MeshSyncStepResult,
@@ -40,7 +41,7 @@ const DAY = 24 * 60 * 60 * 1000;
 let mf: Miniflare;
 let nlm: NlmMeshDownloadStandin;
 let counter = 0;
-const DB_COUNT = 16;
+const DB_COUNT = 28;
 let db: D1Database;
 
 beforeAll(() => {
@@ -381,5 +382,33 @@ describe("a refused file", () => {
     const run = await stepUntil(["activated", "skipped_refused"], { chunkDescriptors: 100 });
     expect(run.steps).toEqual(["purged", "load_started", "activated"]);
     expect(run.last.state.sync.refused).toBeNull();
+  });
+});
+
+describe("January, before NLM publishes the new year", () => {
+  test("the served year is probed too: the check finds it unchanged, and loads the new year once it appears", async () => {
+    await stepUntil(["activated"]);
+    const january = new Date(Date.UTC(YEAR + 1, 0, 2, 5, 20));
+    nlm.log.length = 0;
+    const r = await step({ now: january });
+    expect(r.step).toBe("checked_unchanged");
+    expect(heads().sort()).toEqual([
+      `/desc${YEAR}.gz`,
+      `/desc${YEAR + 1}.gz`,
+      `/desc${YEAR + 2}.gz`,
+    ]);
+    expect(meshMirrorFreshness(r.state, january)).toEqual({
+      status: "stale",
+      reasons: ["behind_year"],
+    });
+
+    nlm.files.set(YEAR + 1, {
+      xml: FIXTURE_XML,
+      lastModified: "Mon, 16 Nov 2026 10:00:00 GMT",
+      etag: '"next-year"',
+    });
+    const next = await step({ now: january });
+    expect(next.step).toBe("load_started");
+    expect(next.state.loading?.meshYear).toBe(YEAR + 1);
   });
 });
