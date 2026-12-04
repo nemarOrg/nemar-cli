@@ -1,0 +1,74 @@
+# ADR 0153: A transient backend condition answers 503 with Retry-After
+
+**Status:** accepted
+**Date:** 2026-12-03
+**Owner:** Seyed Yahya Shirazi
+
+Epic #2757, issue #1508; also #2698, #2475, #2124, #1995.
+
+## Context
+
+D1 refuses statements for reasons that pass on their own:
+a long-running export (our nightly backup's included) holds the database while it runs,
+the database object is reset or its connection lost,
+or it is overloaded.
+Production saw `D1_ERROR: Currently processing a long-running export.` on 2026-09-24.
+No code recognized any of these texts, about 1,000 call sites use `env.DB` directly,
+and many routes catch a D1 error and answer their own 500,
+so a client was told the server was broken when it only had to wait,
+and a CLI or a browser had nothing to tell it when to try again.
+D1 itself retries a read-only query (only `SELECT`, `EXPLAIN`, `WITH`) up to two more times for its retryable errors, and never a write.
+
+## Decision
+
+One guard at the binding, `backend/src/lib/d1-guard.ts`, whose module comment is the contract, retries a transient refusal of a read within a bound, never retries a write, and turns a request that still fails into a 503 with `Retry-After`.
+
+- **What is transient.** On the error's message, case-sensitive:
+  `export` for `Currently processing a long-running export`;
+  `reset` for `D1 DB reset because its code was updated`, `Internal error while starting up D1 DB storage caused object to be reset`, `Internal error in D1 DB storage caused object to be reset`, `D1 DB storage operation exceeded timeout which caused object to be reset`, `Network connection lost`, `Replica disconnected from primary` and `Cannot resolve D1 DB due to transient issue on remote node`;
+  `overloaded` for `D1 DB is overloaded`.
+  Anything else (SQL errors, constraints, size limits, CPU or memory resets) is not transient and passes through untouched.
+- **Reads are retried within a bound; writes never are.**
+  A read is one statement that starts with `SELECT`, `EXPLAIN` or `WITH` and names no write word outside literals, quoted identifiers and comments (D1's own rule, applied conservatively), or a batch of nothing but such statements.
+  `export` and `reset` are retried, except the storage-timeout reset (our own slow query) and `overloaded`.
+  A request or a service-binding call retries after 250 ms and 1,000 ms within 1,500 ms of sleep; a queue, scheduled or email invocation after 200, 600 and 1,500 ms within 10,000 ms; each sleep gets up to 20% jitter.
+  A write is never retried: Cloudflare documents neither the export text nor that a refused write did not run.
+  Revisit only with Cloudflare's written confirmation, and then only for `export`.
+- **The 503.** When a request ran into a transient refusal that the guard did not absorb, a response of 500 or 401 (cookie and session auth swallow a D1 error and answer 401 or anonymous) is replaced by a fresh 503:
+  `Retry-After: 10` for `export` and `reset`, `30` for `overloaded`; `Cache-Control: no-store`; a JSON body `{ "error": "Service Unavailable", "message": ..., "retry_after": <n> }`;
+  and only the `Access-Control-*`, `Vary` and `X-Request-Id` headers of the response it replaces.
+  When a write failed under `reset`, the message says the change may or may not have been saved and asks the client to check before retrying.
+  The body has no `mode` field, so the CLI never reads it as the maintenance mode.
+  A 502, 503 or 504 keeps its own answer (a route's deliberate 503 keeps its body and its `Retry-After`) and only gains the reason; every other status is left as it is.
+- **The record.** The 503 reaches `nemar_api_errors` with the reason `d1-export`, `d1-reset` or `d1-overloaded`, counted under a cap of its own (the amendment of 2026-12-03 to ADR 0151, "Production logs are sampled at 0.2, and every server failure is recorded unsampled in Analytics Engine").
+- **What a client may do.** A client may repeat an idempotent request (a `GET`, a read) after `Retry-After`.
+  It must not blindly repeat a write: it checks whether the change happened first.
+- **Where it runs.** The middleware `guardD1Requests`, second on the entry point's `app` after `recordServerErrors` and before the host fork, so the api, data, zarr and mcp hosts all get it; `guardD1Handlers` around the queue, email and scheduled handlers (retries only, no conversion); and `guardD1Rpc` in each `NemarApiRpc` method (retries only).
+  The guarded `DB` is one object per raw binding per isolate, because three caches are keyed by the identity of `env.DB`.
+
+## Consequences
+
+- A backup export, a code-update reset or a dropped connection no longer reaches a reader as a 500: most reads succeed on a retry, and what still fails says when to try again.
+  The CLI half (retrying a `GET` on a 503 with `Retry-After`) is a separate change in the same epic.
+- A request may now take up to about 1.5 s longer before it answers, and a handler up to 10 s, spent only while D1 refuses.
+- A write refused by an export fails even where a retry would have worked; that is the price of never running a write twice.
+- Residuals:
+  a D1 failure a middleware swallows (the rate limiter, cookie auth, `/notices`) followed by an unrelated 500 or 401 in the same request is labeled a D1 failure;
+  a read D1 executed whose answer was lost is run again (harmless for a read);
+  `overloaded` and the storage-timeout reset are not retried;
+  an export takes many short locks (one table at a time), so a request may succeed between them;
+  a tool call on the mcp host that still fails is answered by the MCP SDK as a JSON-RPC result with status 200, which is not converted;
+  a handler's failure keeps its `exception:<name>` reason.
+
+## Alternatives considered
+
+- **Retry writes on `export` too:** the export text suggests the statement was refused before it ran, but Cloudflare documents neither the text nor that guarantee; a write run twice is worse than a write that fails and says so.
+- **Fix each route's catch block:** about 1,000 call sites and many route-owned 500 bodies; a guard at the binding covers all of them, and the routes' own logic stays untouched because the guard rethrows the original error.
+- **Answer every D1 failure with 503:** a SQL error or a constraint is a bug or a bad request, not a condition to wait out, and a `Retry-After` on it would send clients into a loop.
+- **A fresh guarded `DB` per request:** simpler, but it would empty the key set's memo and the two compute caches keyed by the identity of `env.DB` on every request.
+
+## Receipts
+
+- #1508 (the diagnosis), #2698, #2475, #2124, #1995.
+- Cloudflare, "Debug D1" (D1's error list and its retry of read-only queries): https://developers.cloudflare.com/d1/observability/debug-d1/ ; "Import and export data" (an export blocks other requests while it runs).
+- `backend/test/d1-guard.test.ts` (through `worker.fetch`, with D1's own texts injected ahead of a real migrated D1, and a batch case on Miniflare's D1).
