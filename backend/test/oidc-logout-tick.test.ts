@@ -267,7 +267,9 @@ describe("the wiring", () => {
   test("scheduled() calls it from the production-only block of the 30-minute branch, under waitUntil", () => {
     const branch = block(code, "if (event.cron === AUTO_IMPORT_CRON) {");
     const guarded = block(branch, "if (!isNonProductionEnv(env)) {").join("\n");
-    expect(guarded).toMatch(/ctx\.waitUntil\(\s*runOidcLogoutRetryTick\(env\)/);
+    expect(guarded).toMatch(
+      /ctx\.waitUntil\(\s*(?:beat\("oidc-logout",\s*\(\)\s*=>\s*)?runOidcLogoutRetryTick\(env\)/,
+    );
     // And nowhere else in the file: not on the daily tick, not outside the guard.
     expect(code.join("\n").match(/runOidcLogoutRetryTick\(/g)?.length).toBe(1);
   });
