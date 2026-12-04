@@ -845,6 +845,7 @@
     "test/env-undefined-guard.unit.test.ts": 1106,
     "test/exemplar-clone.test.ts": 2174,
     "test/facet-cli-correspondence.unit.test.ts": 75,
+    "test/flake-quarantine.unit.test.ts": 38,
     "test/fleet-annex-policy.test.ts": 16604,
     "test/fleet-annex-policy.unit.test.ts": 96,
     "test/fleet-content-recovery.test.ts": 12400,
