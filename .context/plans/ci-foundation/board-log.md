@@ -56,6 +56,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:16-08:00 | Include #2849 in B3 on #2847, as authorized by the lead, since this is the version-dependent refusal found during B3 item 1. Keep #2377 referenced with #2410 evidence. | manager |  |
 | 2026-12-04T07:57-08:00 | Owner handoff: run implementers on Codex Sol medium or xhigh in the existing three G1 slots. Lead owns Claude reviews, epic-to-dev merge, and releases. | owner |  |
 | 2026-12-04T07:57-08:00 | B2b registers the helper only. B2c explicitly owns registering the lifecycle guard with zero new diagnostics. Lead mailbox line 16. | lead |  |
+| 2026-12-04T08:04-08:00 | Lead inbox line 20: B3 final sync preserves queue headroom and snapshot time checks in the renamed unit-pure test. Each needs an individual revert receipt. Remove the 0162 stale gap. | lead |  |
 
 ## Log
 
@@ -143,3 +144,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T07:57-08:00 | Lease taken at 07:56 PT. Inbox through line 19. B3 and B6 delta reviews require scoped fixes and a fresh gate. No third review. |
 | 2026-12-04T07:59-08:00 | Three fix workers running on the inherited PR branches. Verified each rollout’s model, effort, and cwd. Worktree disk free 39 GiB. |
 | 2026-12-04T08:02-08:00 | Trial dev merge at 175750bd found B3 rename versus #2758/#2722 test additions. Asked the lead for exact seam scope; phase work continues. |
+| 2026-12-04T08:04-08:00 | Manager verified #2847 timing manifest receipts and exact scoped delta, and #2846’s cache repro and group boundary. Both final branches have fresh Tests running. |
+| 2026-12-04T08:06-08:00 | B2b #2848 fixes verified at ea9b2c3e including helper-only registration, scoped comments, local guard and its revert. Round 2 requested. |

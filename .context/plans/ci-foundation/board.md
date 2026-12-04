@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:03-08:00 |
-| Next tick | 2026-12-04T08:13-08:00 |
+| Last tick | 2026-12-04T08:06-08:00 |
+| Next tick | 2026-12-04T08:16-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -87,12 +87,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | Merged fbf34e85; proof in api-test and e2e-sandbox; #2822 closure waits on first nightly, release e2e-upload and post-release passwordless-auth |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
-| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | 2847 | Lead r1 at 7eef30fb: 1 Important and 5 suggestions accepted (comment 7407041421); #2849 included and delta r2 required. | 2026-12-04T00:49-08:00 | 8h | Dispatched r2-final-fixes; observe worker report and exact-head Tests. |
-| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | 2848 | Lead r1 at fc10f6ca: 1 Important and 3 suggestions accepted (PR comment 7406979886); delta r2 required. | 2026-12-04T00:56-08:00 | 8h | Dispatched r1-fixes-resumed; observe worker report and exact-head Tests. |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | review | B2 | 2847 | Lead r2 all r1 items fixed. Both stale timing rows addressed at a7c98976 and verified; no third review. | 2026-12-04T00:49-08:00 | 8h | Wait for exact-head Tests 47371507650; then check and squash on the full gate. |
+| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | review | B2 | 2848 | Round 1 fixes at ea9b2c3e. Typecheck passes with helper registered; B2c owns guard registration under lead ruling. Lead r2 requested. | 2026-12-04T00:56-08:00 | 8h | Wait for lead r2 and Tests 47371881072. B2c starts only after this merges. |
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
-| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | codex | active | S1,B4 | 2846 | Lead r1 at 0cd726a1: 3 suggestions accepted (PR comment 7406985186); delta r2 required for process ownership change. | 2026-12-04T00:45-08:00 | 6h | Dispatched r2-final-fixes; observe worker report and exact-head Tests. |
+| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | codex | review | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Wait for exact-head Tests 47371613938; then check and squash on the full gate. |
 
 ## Questions
 
@@ -102,7 +102,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Q2 | A2 | 2724 fixture fix needs a 15-line test seam in src/lib/import-openneuro.ts (OpenNeuro epic territory): who lands it? | Hand the patch to the OpenNeuro epic (Recommended) / Grant G1 the lines in the G1a epic | Hand the patch to the OpenNeuro epic | 2026-12-05T17:00 | closed | Hand the patch to the OpenNeuro epic (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | Q3 | A11 | Publish check cancelled by GitHub after a successful publish (version on npm): accept as green for phase merges when every Tests check passes? | Accept with the npm read-back, logged per PR (Recommended) / Merge the epic into each PR branch for fresh runs | Merge the epic into each PR branch for fresh runs | 2026-12-03T18:45 | closed | Accept with the npm read-back, logged per PR (lead ruling) (owner, 2026-12-03T17:43-08:00) |
 | QB2B-TS | B2b | How should #2848 handle the guard TypeScript registration that exposes 61 out-of-scope errors? | Register helper, retain runtime guard (Recommended) / Grant bounded same-epic scope for both entries | none | 2026-12-04T02:45-08:00 | closed | Register the helper in B2b. Register the guard with zero new diagnostics in B2c, inside #2813. (lead, 2026-12-04T07:57-08:00) |
-| GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | open |  |
+| GATE-B3 | B3 | How should G1b retain OpenNeuro Release A’s queue-budget and snapshot-time assertions when B3 renames the integration test? | Carry dev assertions into the renamed test (Recommended) / Keep separate test coverage for Release A | none | 2026-12-04T11:00 | closed | Carry both dev assertions into the renamed unit-pure test with loopback services and fail-closed fetch; demonstrate each assertion fails on its individual reverted behavior. (lead, 2026-12-04T08:04-08:00) |
 
 ## Proposals
 
@@ -191,9 +191,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24054-4dec-7383-9a76-f125561e1875 | fix implementer for r1 findings | codex | gpt-6.2-sol medium | B2b | 2026-12-04T01:13-08:00 | reported |
 | 01a24054-515c-7d70-ba9d-321c58f963d4 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B6 | 2026-12-04T01:13-08:00 | reported |
 | 01a24057-075c-7872-b7c0-747d17afeb41 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T01:16-08:00 | reported |
-| 01a241c7-7e1e-7ec0-ab6d-2a4efb07b92d | round 1 fix continuation | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T08:00-08:00 | running |
-| 01a241c7-7ef1-7192-80ae-daa0ed6a61e1 | round 2 final fixes | codex | gpt-6.2-sol medium | B3 | 2026-12-04T08:00-08:00 | running |
-| 01a241c7-8028-7df2-93cc-86a73d1318d9 | round 2 final fixes | codex | gpt-6.2-sol medium | B6 | 2026-12-04T08:00-08:00 | running |
+| 01a241c7-7e1e-7ec0-ab6d-2a4efb07b92d | round 1 fix continuation | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T08:00-08:00 | reported |
+| 01a241c7-7ef1-7192-80ae-daa0ed6a61e1 | round 2 final fixes | codex | gpt-6.2-sol medium | B3 | 2026-12-04T08:00-08:00 | reported |
+| 01a241c7-8028-7df2-93cc-86a73d1318d9 | round 2 final fixes | codex | gpt-6.2-sol medium | B6 | 2026-12-04T08:00-08:00 | reported |
 
 ## Codex handoff, 2026-12-04
 
