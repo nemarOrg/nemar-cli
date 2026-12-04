@@ -51,8 +51,13 @@ export interface ComputeHarness {
    * Replace the Miniflare instance if it does not answer (a test abandoned at its timeout takes workerd
    * with it, see `miniflare-lifecycle.ts`), then empty both buckets, start a new database, and clear the
    * stand-in's log and failures. `mf`, `records`, `results` and `d1` are the new instance's afterwards:
-   * read them after a reset, never keep them from before one. A `beforeEach` that calls this needs
-   * `MINIFLARE_RECOVERY_BUDGET_MS`, the time a replacement may take.
+   * read them after a reset, never keep them from before one.
+   *
+   * How much of that a caller gets depends on its `beforeEach` timeout. One that gives the hook
+   * `MINIFLARE_RECOVERY_BUDGET_MS` gets a full replacement: so far `compute-derivatives.test.ts`,
+   * `zarr-source-check.test.ts` and `test/compute-user-e2e-cli.test.ts`. One on bun's 5 s default gets a
+   * best-effort replacement: the probe, dispose and start may outlast the hook, and then that test fails
+   * at the hook's timeout too.
    */
   reset(): Promise<void>;
   dispose(): Promise<void>;
