@@ -1739,7 +1739,13 @@ export type SummarySchemaState =
   | { kind: "stale"; schema_version: string }
   | { kind: "missing" }
   | { kind: "corrupt"; reason: string; preview: string }
-  | { kind: "error"; status: number; message: string };
+  | {
+      kind: "error";
+      /** How the probe failed (#632); absent from a backend that predates the kinds. */
+      error_kind?: "permission" | "transport" | "upstream_5xx" | "timeout" | "invalid";
+      status: number;
+      message: string;
+    };
 
 export interface SummaryVersionCoverage {
   dataset_id: string;
@@ -1760,6 +1766,15 @@ export interface SummaryCoverageReport {
     /** Absent from a backend that predates the corrupt state (#631). */
     corrupt?: number;
     error: number;
+    /**
+     * The failed probes by kind (#632); when present the five sum to `error`. Absent from a
+     * backend that predates the kinds.
+     */
+    error_permission?: number;
+    error_transport?: number;
+    error_upstream?: number;
+    error_timeout?: number;
+    error_invalid?: number;
   };
   versions: SummaryVersionCoverage[];
 }
