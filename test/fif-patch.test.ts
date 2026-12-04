@@ -237,6 +237,41 @@ const fifFile = (...subject: Uint8Array[]) =>
     ]),
   );
 
+/** A tag header at an absolute position, with its own `next`. */
+const header = (kind: number, type: number, size: number, next: number) => {
+  const out = new Uint8Array(16);
+  const v = new DataView(out.buffer);
+  v.setInt32(0, kind);
+  v.setUint32(4, type);
+  v.setInt32(8, size);
+  v.setInt32(12, next);
+  return out;
+};
+
+/**
+ * Two hostile subject blocks, each a last name whose `next` points into its own data, where a
+ * second tag's header sits. The subject tags start at byte 96 of {@link fifFile}'s layout.
+ * `overlap`: the second tag is another last name whose data lies inside the first's.
+ * `coversHeader`: the second is a sex tag, so the first name's data covers its header.
+ */
+const HOSTILE = (() => {
+  const P = 96;
+  const join = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+  const overlap = join(
+    header(403, 10, 32, P + 16),
+    header(403, 10, 8, P + 48),
+    latin1("Marlowxx"),
+    latin1("zzzzzzzz"),
+  );
+  const coversHeader = join(
+    header(403, 10, 32, P + 16),
+    header(405, 3, 4, P + 48),
+    int32(2),
+    latin1("Marlowzzzzzz"),
+  );
+  return { overlap: fifFile(overlap), coversHeader: fifFile(coversHeader) };
+})();
+
 describe("built files", () => {
   test("every copy of a duplicated tag is judged and replaced on its own", async () => {
     const bytes = fifFile(tag(403, 10, latin1("Marlow")), tag(403, 10, latin1("xxx")));
@@ -255,6 +290,28 @@ describe("built files", () => {
     const bytes = fifFile(tag(404, 4, int32(2446961)));
     const plan = await planFifPatch(bufferSource(bytes), "sub-07/meg/x.fif");
     expect(plan.refused).toBe("fif-birthday-not-julian");
+    expect(plan.ranges).toEqual([]);
+  });
+
+  test("a FIF named .fif.gz is refused by its name, even without the gzip magic", async () => {
+    const bytes = fifFile(tag(403, 10, latin1("Marlow")));
+    expect((await planFifPatch(bufferSource(bytes), "sub-07/meg/x.fif")).refused).toBeUndefined();
+    const named = await planFifPatch(bufferSource(bytes), "sub-07/meg/x.FIF.GZ");
+    expect(named.refused).toBe("fif-gzip");
+    expect(named.ranges).toEqual([]);
+  });
+
+  test("overlapping identifier tags (a hostile next chain) are refused", async () => {
+    const plan = await planFifPatch(bufferSource(HOSTILE.overlap), "sub-07/meg/x.fif");
+    expect(plan.tags.length).toBe(2);
+    expect(plan.refused).toBe("fif-tag-overlap");
+    expect(plan.ranges).toEqual([]);
+  });
+
+  test("a range that would overwrite another tag's header is refused", async () => {
+    const plan = await planFifPatch(bufferSource(HOSTILE.coversHeader), "sub-07/meg/x.fif");
+    expect(plan.tags.length).toBe(1);
+    expect(plan.refused).toBe("fif-range-covers-tag-header");
     expect(plan.ranges).toEqual([]);
   });
 });

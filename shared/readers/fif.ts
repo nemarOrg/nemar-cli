@@ -231,6 +231,11 @@ export interface FifRead {
    * a plain file, in the inflated stream for a `.fif.gz`.
    */
   located: FifLocatedTag[];
+  /**
+   * The position of every tag header the walk read (each 16 bytes), the file id's included, in
+   * walk order: a scrub refuses a range that would overwrite one (`shared/scrub/fif-patch.ts`).
+   */
+  tagPositions: number[];
 }
 
 /** One subject-block tag the identifier rules read, where its data lies, and what it holds. */
@@ -561,6 +566,7 @@ export async function readFif(
 ): Promise<FifRead> {
   const cut = new Set<string>();
   const located: FifLocatedTag[] = [];
+  const tagPositions: number[] = [];
   const state = {
     tags: 0,
     measInfoClosed: false,
@@ -571,7 +577,7 @@ export async function readFif(
   let inflated: InflatedBytes | null = null;
   const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
     const reason = incomplete ?? (cut.size > 0 ? "limit" : undefined);
-    const base = { header, cut, located, ...state };
+    const base = { header, cut, located, tagPositions, ...state };
     return reason === undefined ? base : { ...base, incomplete: reason };
   };
   try {
@@ -586,7 +592,7 @@ export async function readFif(
     } else {
       bytes = directBytes(src);
     }
-    await walkTags(bytes, header, cut, state, bounds, located);
+    await walkTags(bytes, header, cut, state, bounds, located, tagPositions);
     return finish();
   } catch (e) {
     if (e instanceof FifProblem) return finish(e.reason);
@@ -605,6 +611,7 @@ async function walkTags(
   state: { tags: number; measInfoClosed: boolean; dataBeforeMeasInfo: boolean; jumped: boolean },
   bounds: Readonly<FifBounds>,
   located: FifLocatedTag[],
+  tagPositions: number[],
 ): Promise<void> {
   const tagAt = async (pos: number): Promise<TagHeader | null> => {
     const b = await bytes.read(pos, TAG_HEADER_BYTES);
@@ -631,6 +638,7 @@ async function walkTags(
   }
   header.fileId = idOf(await dataAt(0, ID_STRUCT_BYTES));
   state.tags = 1;
+  tagPositions.push(0);
 
   const stack: number[] = [];
   const ids = {
@@ -643,6 +651,7 @@ async function walkTags(
   while (pos !== null) {
     const tag = await tagAt(pos);
     if (tag === null) break;
+    tagPositions.push(pos);
     if (++state.tags > bounds.maxTags) throw new FifProblem("limit");
     if (tag.size < 0) throw new FifProblem("corrupt");
     const top = stack[stack.length - 1];

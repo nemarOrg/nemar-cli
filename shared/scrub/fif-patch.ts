@@ -23,8 +23,9 @@
  * subject block fires nothing is left whole.
  *
  * What cannot be done in place is refused with a fixed word, never skipped: a `.fif.gz` (a
- * compressed stream has no byte that is the tag), a birthday tag that is not a Julian day, and
- * tags whose data overlap (a hostile `next` chain). A read the reader could not finish is
+ * compressed stream has no byte that is the tag; told by its gzip magic or by its name), a birthday
+ * tag that is not a Julian day, tags whose data overlap, and a range that would overwrite any tag
+ * header the walk read (both only from a hostile `next` chain). A read the reader could not finish is
  * reported as `incomplete`: the caller decides, and never vouches such a file clean.
  *
  * Nothing here prints or returns a value it found; the replacement bytes are the subject label
@@ -37,6 +38,7 @@ import {
   type FifIdentifierTag,
   type FifRead,
   type FifScrubbedField,
+  TAG_HEADER_BYTES,
   fifString,
   locateFifIdentifiers,
   readFif,
@@ -54,7 +56,14 @@ export interface PatchRange {
 }
 
 /** Why a FIF file's identifiers cannot be replaced in place. */
-export type FifPatchRefusal = "fif-gzip" | "fif-birthday-not-julian" | "fif-tag-overlap";
+export type FifPatchRefusal =
+  | "fif-gzip"
+  | "fif-birthday-not-julian"
+  | "fif-tag-overlap"
+  | "fif-range-covers-tag-header";
+
+/** A `.fif.gz` by its name, in any letter case. */
+const GZIP_NAME = /\.fif\.gz$/i;
 
 /** What the scrub would do to one FIF file. */
 export interface FifPatchPlan {
@@ -129,7 +138,9 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
     fields,
   };
   if (tags.length === 0) return { ...base, ranges: [] };
-  if (read.header.gzip !== null) return { ...base, ranges: [], refused: "fif-gzip" };
+  if (read.header.gzip !== null || GZIP_NAME.test(path)) {
+    return { ...base, ranges: [], refused: "fif-gzip" };
+  }
   const ranges: PatchRange[] = [];
   for (const t of tags) {
     if (t.field === "birthday") {
@@ -152,6 +163,13 @@ export function patchOfRead(read: FifRead, path: string): FifPatchPlan {
       return { ...base, ranges: [], refused: "fif-tag-overlap" };
     }
     unique.push(r);
+  }
+  // A range is a tag's data and never its header or any other tag's: one that covers a header the
+  // walk read would change the file's structure, which only a hostile `next` chain could ask for.
+  const covers = (h: number) =>
+    unique.some((r) => h < r.offset + r.bytes.length && h + TAG_HEADER_BYTES > r.offset);
+  if (read.tagPositions.some(covers)) {
+    return { ...base, ranges: [], refused: "fif-range-covers-tag-header" };
   }
   return { ...base, ranges: unique };
 }
