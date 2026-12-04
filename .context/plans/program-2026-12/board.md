@@ -66,7 +66,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | G8 release (0.10.75), failed-row requeue (ADR 0160, PR #2791): after release the first reconcile treats every legacy failed row as stale; at most 25 re-arm unattended, above that all are held with FAILED REQUEUE PENDING ACK; preview with `hallu-zarr.sh --preview-engine-bump`, release with `touch /mnt/local/zarr-state/.zarr-engine-bump-ack` on the host | g8-zarr-truth | owner step | after the G8 release |
 | nemarOrg/docs#161 (G2a docs) merge when 0.10.72 reaches production | g2-reliability-floor | owner merge | at 0.10.72 release |
 | G8 dev merge (#2808): right after it, remove ZARR_DRIVER_REF=dev from the staging cron line, place the anchor, sign deploy-dev/v1.0.0 on the merge commit; staging exits 77 until then. Before the 0.10.75 release: remove ZARR_DRIVER_REF=main from the production cron | g8-zarr-truth | owner steps | at #2808 merge |
-| nemar-infisical PR #5 merge and H1 checklist | infisical | owner merge | open |
+| nemar-infisical H1 one-time setup (age key offline, R2 bucket nemar-infisical-offsite with lock and lifecycle rules, writer and reader tokens into Infisical, repo secrets and variables, host install and first run, cron, drills): checklist in nemarOrg/nemar-infisical#5 | infisical | owner session with the lead (Chrome) | open |
 
 ## Closed-on-dev ledger
 
@@ -109,3 +109,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04: owner answers: G2b QB1 (a), QB3 (a), QB5 (a), QB6 (a); #2808 merge when green; MeSH trigram probe run by the lead (passed: [{"rowid":1}]; probe D1 deleted); #2812 (re-enrich outage-stripped datasets) yes, in 0.10.73.
 - 2026-12-04: safety monitor flagged the MeSH manager (instruction poisoning); lead reviewed its commits, #2812 and #2807 (only docs, the dev merge and the granted cron line) and its own account: no instruction taken from read content, no production command; the 'outside agent' its workers reported to was its own id. Resumed. One stray write: impl-F2 put a backup file in /tmp/x and removed it.
 - 2026-12-04: G2a merged to dev (#2800, merge 3ea42b71).
+- 2026-12-04: owner authorized the lead to merge owner-window PRs on his behalf and to work through owner steps with him in Chrome. Merged nemarOrg/nemar-db-backup#6 (f98e68fd; daily export, retries, Time Travel bookmarks, MeSH tables skipped) and nemarOrg/nemar-infisical#5 (2677e7df; offsite backup scripts, dark until the H1 setup).
