@@ -597,8 +597,8 @@ describe("index.ts wires both recorders", () => {
     const start = source.indexOf("const workerHandlers = recordHandlerFailures({");
     expect(start).toBeGreaterThan(-1);
     const body = source.slice(start);
-    expect(body.trimEnd().endsWith("});\n\nexport default guardD1Handlers(workerHandlers);")).toBe(
-      true,
+    expect(body.trimEnd()).toEndWith(
+      "});\n\nexport default guardD1Handlers(heartbeatHandlers(workerHandlers));",
     );
     for (const handler of ["async queue(", "async email(", "async scheduled("]) {
       expect(body).toContain(handler);

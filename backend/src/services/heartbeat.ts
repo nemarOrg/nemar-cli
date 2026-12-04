@@ -5,17 +5,17 @@
  * `heartbeatHandlers(handlers)` wraps `scheduled` only (queue, email and fetch pass through) and sits
  * INSIDE `guardD1Handlers`, so the D1 guard's per-invocation state and counts are in place:
  *  1. at the start, one `batch` writes the tick's row in `scheduled_tick_runs` and, when the registry
- *     knows the trigger, the trigger's own heartbeat (`tick-30m`, `tick-daily`) as `ok`. It is sent
- *     and NOT awaited: a slow or hung ledger write never delays the jobs;
+ *     knows the trigger, the trigger's own heartbeat (`tick-30m`, `tick-daily`, `tick-mesh`) as `ok`.
+ *     It is sent and NOT awaited: a slow or hung ledger write never delays the jobs;
  *  2. the handler runs at once, inside the tick's `AsyncLocalStorage` (env, clock, the beats it starts);
  *  3. after the handler returns (or throws), one `ctx.waitUntil` waits for the start's write and every
  *     beat to settle, beats started meanwhile included, and completes the tick row with `finished_at`,
  *     `jobs`, `jobs_failed` and the invocation's D1 totals (the ledger's own statements among them, all
  *     but this last one).
- * A handler's throw is rethrown unchanged once the `waitUntil` is registered. A cron the ledger's CHECK
- * would refuse (empty, over 64 characters, or a character other than a digit, a letter, a space or one
- * of `*`, `/`, `,`, `#`, `?`, `-`) is stored as `unknown`, so one odd trigger cannot fail the start's
- * whole batch.
+ * A handler's throw is rethrown unchanged even if registering the ledger's `waitUntil` fails.
+ * A cron the ledger's CHECK would refuse (empty, over 64 characters, or a character other than a digit,
+ * a letter, a space or one of `*`, `/`, `,`, `#`, `?`, `-`) is stored as `unknown`, so one odd trigger
+ * cannot fail the start's whole batch.
  *
  * `beat(id, work)` is how a job reports. It returns `work()`'s own promise, so it settles exactly as the
  * job does: the same value, the same rejection object, and every `.then` and `.catch` a caller chains
@@ -307,7 +307,14 @@ export function heartbeatHandlers<T extends NonFetchHandlers>(
       } catch (error) {
         thrown = { error };
       }
-      ctx.waitUntil(finishTick(state, cron, started));
+      try {
+        ctx.waitUntil(finishTick(state, cron, started));
+      } catch (error) {
+        if (!thrown) throw error;
+        console.error(
+          `[heartbeat] tick finalization waitUntil failed tick=${cron} error=${errorWord(error)}`,
+        );
+      }
       if (thrown) throw thrown.error;
     },
   };

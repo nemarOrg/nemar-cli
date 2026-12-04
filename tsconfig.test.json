@@ -317,6 +317,7 @@
     "test/s3-server-copy.test.ts",
     "test/sandbox-save-push.unit.test.ts",
     "test/scancode-requirements.unit.test.ts",
+    "test/scheduled-heartbeat-wiring.unit.test.ts",
     "test/schema-check-contract.unit.test.ts",
     "test/screen-batch.unit.test.ts",
     "test/scrub/build-git-plan.test.ts",

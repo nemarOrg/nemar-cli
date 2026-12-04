@@ -5,15 +5,16 @@
  * the committed desc2026 excerpt (14 descriptors, 88 terms) at `desc<now's UTC year>.gz`.
  *
  * `scheduled()` receives a recording `ctx` whose `waitUntil` collects the promises it is handed:
- * the daily section hands it many, so exactly one call proves the mirror's branch returned before
- * it. Every env handed over carries no credential and points every MeSH base URL at the stand-in,
+ * exactly one job handoff in production proves the mirror's branch returned before the daily
+ * section. The heartbeat wrapper registers one additional handoff to finish each tick's ledger row.
+ * Every env handed over carries no credential and points every MeSH base URL at the stand-in,
  * and a fence on `fetch` refuses any host but loopback for the whole file, so even a mutant that
  * falls through to the daily section reaches nothing real.
  *
  * MUTATIONS (each fails a test below): remove the early `return` of the mirror's branch in
- * `scheduled()` (more than one `waitUntil`); drop its production guard (a `waitUntil` outside
- * production); stop counting chunk steps (the 4-chunk test); continue after `failed` (the 503
- * test); drop the alert's evaluation before the steps (the stalled-load test) or after them (the
+ * `scheduled()` (extra job handoffs); drop its job handoff (only the ledger finishes); drop its
+ * production guard (a job handoff outside production); stop counting chunk steps (the 4-chunk
+ * test); continue after `failed` (the 503 test); drop the alert's evaluation before the steps (the stalled-load test) or after them (the
  * failed-check test); log the summary through `console.log` whatever its level (the production
  * `scheduled()` test). The log line's error rule and the committed triggers are tested in
  * `mesh-cron-config.test.ts`.
@@ -148,10 +149,10 @@ async function loggedByLevel(
   return { lines, errors };
 }
 
-/** Fire `scheduled()` with the mirror's cron; the promises it handed to `waitUntil`. */
+/** Fire `scheduled()` with the mirror's cron and count its job handoffs and ledger finalization. */
 async function fire(
   environment: string,
-): Promise<{ handed: Promise<unknown>[]; lines: string[]; errors: string[] }> {
+): Promise<{ jobWaits: number; ledgerFinishes: number; lines: string[]; errors: string[] }> {
   const handed: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => void handed.push(p),
@@ -160,9 +161,15 @@ async function fire(
   const event = { cron: MESH_SYNC_CRON, scheduledTime: NOW.getTime() } as ScheduledEvent;
   const { lines, errors } = await loggedByLevel(async () => {
     await worker.scheduled(event, env(environment), ctx);
-    await Promise.allSettled(handed);
+    // The wrapper registers finishTick last, after the scheduled handler returns.
+    const finishTick = handed.pop();
+    expect(finishTick).toBeDefined();
+    await Promise.allSettled([...handed, finishTick]);
   });
-  return { handed, lines, errors };
+  const ledgerFinishes = await rows(
+    "SELECT COUNT(*) AS n FROM scheduled_tick_runs WHERE finished_at IS NOT NULL",
+  );
+  return { jobWaits: handed.length, ledgerFinishes, lines, errors };
 }
 
 async function syncRow(): Promise<unknown> {
@@ -176,9 +183,10 @@ async function rows(sql: string): Promise<number> {
 }
 
 describe("scheduled() with the mirror's cron", () => {
-  test("in production: one waitUntil, which leaves the 14-record load refused under the production floors", async () => {
-    const { handed, lines, errors } = await fire("production");
-    expect(handed).toHaveLength(1);
+  test("in production: one job handoff and one ledger finish, with the 14-record load refused under the production floors", async () => {
+    const { jobWaits, ledgerFinishes, lines, errors } = await fire("production");
+    expect(ledgerFinishes).toBe(1);
+    expect(jobWaits).toBe(1);
     expect(refusedHosts).toEqual([]);
 
     const state = await readMeshMirrorState(db);
@@ -204,10 +212,11 @@ describe("scheduled() with the mirror's cron", () => {
   });
 
   for (const environment of ["staging", "development", "test"]) {
-    test(`in ${environment}: no waitUntil, no request and no write`, async () => {
+    test(`in ${environment}: one ledger finish, no job handoff, request or MeSH write`, async () => {
       const before = await syncRow();
-      const { handed } = await fire(environment);
-      expect(handed).toHaveLength(0);
+      const { jobWaits, ledgerFinishes } = await fire(environment);
+      expect(ledgerFinishes).toBe(1);
+      expect(jobWaits).toBe(0);
       expect(nlm.log).toHaveLength(0);
       expect(refusedHosts).toEqual([]);
       expect(await rows("SELECT COUNT(*) AS n FROM mesh_releases")).toBe(0);

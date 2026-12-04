@@ -407,12 +407,14 @@ const allowlistCode = codeLines(
 const prodOnlyCode = codeLines(prodOnlyBlockLines(indexLines)).join("\n");
 const tickProdOnlyCode = codeLines(tickProdOnlyBlockLines(indexLines)).join("\n");
 
+const OPTIONAL_BEAT = /(?:beat\("[a-z0-9-]+",\s*\(\)\s*=>\s*)?/.source;
+
 /** A call that is actually scheduled: `ctx.waitUntil(` wrapping it, possibly
  *  across a line break. An async call in `scheduled()` that is NOT handed to
  *  `ctx.waitUntil` can be cancelled when the handler returns, so a bare
  *  statement is not a wired sweep even though the name is present. */
 function isScheduled(code: string, name: string): boolean {
-  return new RegExp(`ctx\\.waitUntil\\(\\s*${name}\\(env[),]`).test(code);
+  return new RegExp(`ctx\\.waitUntil\\(\\s*${OPTIONAL_BEAT}${name}\\(env[),]`).test(code);
 }
 
 /**
@@ -876,18 +878,18 @@ describe("purgeExpiredTickets is wired into the daily cron (outside the sweep fr
 });
 
 /**
- * The text inside the `ctx.waitUntil( ... )` call that directly wraps `call`,
- * found by matching parentheses (string and template literals skipped), so an
- * assertion about a chain cannot be satisfied by code that belongs to the next
- * job. Throws if `call` is not the direct argument of a `ctx.waitUntil(`.
+ * The text inside the `ctx.waitUntil( ... )` call that hands off `call` directly or
+ * through `beat`, found by matching parentheses (string and template literals
+ * skipped). An assertion about a chain cannot be satisfied by the next job.
  */
 function waitUntilBody(code: string, call: string): string {
   const idx = code.indexOf(call);
   if (idx < 0) throw new Error(`${call} not found`);
   const opener = "ctx.waitUntil(";
   const start = code.lastIndexOf(opener, idx);
-  if (start < 0 || code.slice(start + opener.length, idx).trim() !== "") {
-    throw new Error(`${call} is not the direct argument of ctx.waitUntil(`);
+  const workPrefix = new RegExp(`^\\s*${OPTIONAL_BEAT}$`);
+  if (start < 0 || !workPrefix.test(code.slice(start + opener.length, idx))) {
+    throw new Error(`${call} is not the work handed to ctx.waitUntil(`);
   }
   const open = start + opener.length - 1;
   let depth = 0;

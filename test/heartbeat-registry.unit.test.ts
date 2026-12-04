@@ -10,7 +10,7 @@
  *
  * MUTATIONS (each fails a case below): change a registered workflow's `cron`; drop a trigger's cron from
  * `tick-daily`; add a scheduled workflow without an entry (a temporary file in `.github/workflows/`);
- * register a 45th Worker job; give a daily job a grace other than 360.
+ * register a 46th Worker job; give a daily job a grace other than 360.
  *
  * CI TIER: unit-pure. Offline: it reads files from disk and runs nothing.
  */
@@ -111,13 +111,18 @@ describe("the registry's entries", () => {
     }
   });
 
-  test("44 Worker jobs: 17 on the 30-minute trigger and 27 on the daily one", () => {
+  test("45 Worker jobs: 17 on the 30-minute trigger, 27 on the daily one and 1 on the MeSH mirror's", () => {
     expect(workerJobIds("30m")).toHaveLength(17);
     expect(workerJobIds("daily")).toHaveLength(27);
+    expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
-    // The 44 jobs and the two triggers.
-    expect(workers).toHaveLength(46);
-    expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual(["tick-30m", "tick-daily"]);
+    // The 45 jobs and the three triggers.
+    expect(workers).toHaveLength(48);
+    expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
+      "tick-30m",
+      "tick-daily",
+      "tick-mesh",
+    ]);
   });
 
   test("each source carries its own fields and no other source's", () => {
@@ -222,8 +227,8 @@ describe("cadence follows the cron", () => {
         checked.push(e.id);
       }
     }
-    // The two triggers, nine workflows and two host lines.
-    expect(new Set(checked).size).toBe(13);
+    // The three triggers, nine workflows and two host lines.
+    expect(new Set(checked).size).toBe(14);
   });
 
   test("a Worker job is due every 30 minutes on the 30-minute trigger and daily on the daily one, unless named sparser", () => {
@@ -248,20 +253,20 @@ describe("cadence follows the cron", () => {
 });
 
 describe("the class guard: every trigger and scheduled workflow has an entry", () => {
-  test("the Worker's trigger tables hold exactly production's two crons and the dev environment's one", () => {
+  test("the Worker's trigger tables hold exactly production's three crons and the dev environment's one", () => {
     const tables = Object.fromEntries(
       Object.entries(triggerTables()).map(([path, crons]) => [path, [...crons].sort()]),
     );
     expect(tables).toEqual({
-      triggers: ["*/30 * * * *", "0 3 * * *"],
+      triggers: ["*/30 * * * *", "0 3 * * *", "20 5 * * *"],
       "env.dev.triggers": ["0 4 * * *"],
     });
   });
 
   test("every cron in backend/wrangler-sccn.toml (every environment) fires a trigger entry, and every trigger entry's cron is there", () => {
     const crons = wranglerCrons();
-    // Production's two and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
-    expect(crons.length).toBeGreaterThanOrEqual(3);
+    // Production's three and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
+    expect(crons.length).toBeGreaterThanOrEqual(4);
     for (const cron of crons)
       expect({ cron, entry: triggerEntryFor(cron)?.id ?? null }).not.toEqual({
         cron,
