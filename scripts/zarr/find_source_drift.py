@@ -55,9 +55,19 @@ Usage
     python3 scripts/zarr/find_source_drift.py --dataset nm000238
     python3 scripts/zarr/find_source_drift.py --sleep 0.5 --out drift.json
 
-Exit status: 1 when any dataset is ``recording_changed`` or
-``source_unreachable``; else 2 when any dataset is ``unchecked`` or the catalog
-walk was incomplete or failed; else 0.
+Exit status
+-----------
+* 3, requeue needed: at least one dataset is ``recording_changed`` or
+  ``source_unreachable``, and the report was written. A code of its own, so a
+  crash can never be read as "drift found".
+* 2, no verdict: the catalog walk was incomplete or failed, a dataset is
+  ``unchecked`` (and none needs a requeue), the `--out` report could not be
+  written, the arguments were wrong (argparse), or the run crashed (the
+  traceback is printed to stderr). Nothing about the archive follows from it.
+* 0, clean: every served dataset was checked and none needs a requeue.
+
+Any other code (Python's own 1, a signal) is not this tool's answer either: it
+means the interpreter failed before the guard below could run.
 """
 
 from __future__ import annotations
@@ -65,12 +75,14 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,6 +111,10 @@ SERVED_STATUSES = ("ready", "failed")
 # Report order. The two that need an operator come right after the clean one.
 CLASSES = ("no_drift", "recording_changed", "source_unreachable", "metadata_only", "unchecked")
 NEEDS_REQUEUE = ("recording_changed", "source_unreachable")
+
+EXIT_CLEAN = 0
+EXIT_NO_VERDICT = 2
+EXIT_REQUEUE = 3
 
 LS_REMOTE_TIMEOUT_S = 120
 CLONE_TIMEOUT_S = 1800
@@ -189,7 +205,12 @@ def classify_dataset(dataset_id: str, source: str, zarr_status: str, git_base: s
     if head == source:
         return {**result, "class": "no_drift"}
 
-    work = tempfile.mkdtemp(prefix=f"nemar-source-drift-{dataset_id}-")
+    try:
+        work = tempfile.mkdtemp(prefix=f"nemar-source-drift-{dataset_id}-")
+    except OSError as exc:
+        # A full or unwritable temporary directory is the host's failure, not the
+        # dataset's: no verdict.
+        return {**result, "class": "unchecked", "reason": f"temporary directory failed: {exc}"}
     try:
         clone = os.path.join(work, "repo.git")
         try:
@@ -201,9 +222,14 @@ def classify_dataset(dataset_id: str, source: str, zarr_status: str, git_base: s
         except GitError as exc:
             return {**result, "class": "unchecked", "reason": f"fetch failed: {exc}"}
         if head not in history:
-            # `main` moved between the ls-remote and the clone. Comparing against
-            # a head the run did not fetch would be a guess.
-            return {**result, "class": "unchecked", "reason": "main moved during the check"}
+            # `main` was rewritten between the ls-remote and the clone. A head that
+            # only moved forward is still in the history and is compared as read;
+            # one that was force-pushed away cannot be, and guessing is no verdict.
+            return {
+                **result,
+                "class": "unchecked",
+                "reason": "main was rewritten during the check",
+            }
         if source not in history:
             return {
                 **result,
@@ -249,10 +275,10 @@ def summarize(results: list[dict], catalog_complete: bool) -> dict:
 
 def exit_status(summary: dict) -> int:
     if any(summary[c] for c in NEEDS_REQUEUE):
-        return 1
+        return EXIT_REQUEUE
     if summary["unchecked"] or not summary["catalog_complete"]:
-        return 2
-    return 0
+        return EXIT_NO_VERDICT
+    return EXIT_CLEAN
 
 
 def check(rows: dict[str, dict], wanted: list[str] | None, git_base: str, sleep: float) -> list:
@@ -303,8 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sleep", type=float, default=0.0, help="pause between datasets (s)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
-    if args.sleep < 0:
-        ap.error("--sleep must be >= 0")
+    if not math.isfinite(args.sleep) or args.sleep < 0:
+        ap.error("--sleep must be a finite number >= 0")
     wanted = list(dict.fromkeys(args.dataset)) if args.dataset else None
     for dataset_id in wanted or []:
         if not dataset_id_admitted(dataset_id):
@@ -331,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"catalog incomplete ({why}); no dataset was checked", flush=True)
         report.update(catalog_error=why, datasets=[], summary=summarize([], False))
         _write(args.out, report)
-        return 2
+        return EXIT_NO_VERDICT
 
     served = served_rows(rows)
     results = check(served, wanted, args.git_base, args.sleep)
@@ -351,15 +377,40 @@ def main(argv: list[str] | None = None) -> int:
     for r in results:
         if r["class"] == "unchecked":
             print(f"unchecked {r['dataset_id']}: {r['reason']}")
-    _write(args.out, report)
+    if not _write(args.out, report):
+        # The operator asked for the report and did not get it, so the run did not
+        # deliver its verdict, whatever the screen above says.
+        return EXIT_NO_VERDICT
     return exit_status(summary)
 
 
-def _write(path: str | None, report: dict) -> None:
-    if path:
+def _write(path: str | None, report: dict) -> bool:
+    """Write the JSON report to `path`, if one was asked for; False when that failed."""
+    if not path:
+        return True
+    try:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(report, indent=2) + "\n")
+    except OSError as exc:
+        print(f"could not write the report to {path}: {exc}; no verdict", file=sys.stderr)
+        return False
+    return True
+
+
+def cli(argv: list[str] | None = None) -> int:
+    """`main`, with a crash turned into the no-verdict code instead of Python's 1.
+
+    An uncaught exception would otherwise exit 1, which an operator (or a
+    script) could not tell apart from a verdict. argparse's SystemExit passes
+    through: it already exits 2.
+    """
+    try:
+        return main(argv)
+    except Exception:  # noqa: BLE001 - any crash becomes the no-verdict code, with its traceback
+        traceback.print_exc()
+        print("find_source_drift crashed; no verdict", file=sys.stderr, flush=True)
+        return EXIT_NO_VERDICT
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

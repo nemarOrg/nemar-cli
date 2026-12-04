@@ -18,6 +18,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -2544,22 +2545,29 @@ class SourceDriftTest(unittest.TestCase):
             "zarr_source_commit": source,
         }
 
-    def run_tool(self, routes: dict, *extra: str) -> tuple[int, str, dict]:
+    def run_tool(self, routes: dict, *extra: str, out: Path | None = None):
+        """Run `cli` (the script's entry point); returns (code, stdout, report).
+
+        The report is None when `out` was given, since then the test decides
+        where the report goes and whether it can be written.
+        """
         with _CannedHTTPServer(routes) as api:
             stdout, stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                code = find_source_drift.main(
+                code = find_source_drift.cli(
                     [
                         "--api-base",
                         api.base,
                         "--git-base",
                         self.repos.as_uri(),
                         "--out",
-                        str(self.out),
+                        str(out or self.out),
                         *extra,
                     ]
                 )
-        return code, stdout.getvalue(), json.loads(self.out.read_text())
+        self.stderr = stderr.getvalue()
+        report = None if out else json.loads(self.out.read_text())
+        return code, stdout.getvalue(), report
 
     @staticmethod
     def catalog(rows: list[dict]) -> dict:
@@ -2575,7 +2583,7 @@ class SourceDriftTest(unittest.TestCase):
         _, head = self.dataset_repo("nm000001")
         code, out, report = self.run_tool(self.catalog([self.row("nm000001", head)]))
         self.assertEqual(self.classes(report), {"nm000001": "no_drift"})
-        self.assertEqual(code, 0)
+        self.assertEqual(code, find_source_drift.EXIT_CLEAN)
         self.assertNotIn("requeue", out)
 
     def test_a_changed_recording_is_recording_changed_with_its_requeue_command(self):
@@ -2584,7 +2592,7 @@ class SourceDriftTest(unittest.TestCase):
         code, out, report = self.run_tool(self.catalog([self.row("nm000002", source)]))
         self.assertEqual(self.classes(report), {"nm000002": "recording_changed"})
         self.assertEqual(report["datasets"][0]["sample"], [_RECORDING])
-        self.assertEqual(code, 1)
+        self.assertEqual(code, find_source_drift.EXIT_REQUEUE)
         self.assertIn(
             "python3 scripts/zarr/zarr_queue.py --db <queue db> requeue --status done"
             " --dataset nm000002 --execute",
@@ -2609,7 +2617,7 @@ class SourceDriftTest(unittest.TestCase):
         code, out, report = self.run_tool(self.catalog([self.row("nm000003", source)]))
         self.assertEqual(self.classes(report), {"nm000003": "metadata_only"})
         self.assertEqual(report["datasets"][0]["changed_paths"], 3)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, find_source_drift.EXIT_CLEAN)
         self.assertNotIn("requeue", out)
         self.assert_clones_deleted()
 
@@ -2623,7 +2631,7 @@ class SourceDriftTest(unittest.TestCase):
             self.catalog([self.row("nm000004", source, status="failed")])
         )
         self.assertEqual(self.classes(report), {"nm000004": "source_unreachable"})
-        self.assertEqual(code, 1)
+        self.assertEqual(code, find_source_drift.EXIT_REQUEUE)
         # A `failed` row's queue status is failed or data_failed: `--status all`.
         self.assertIn("requeue --status all --dataset nm000004 --execute", out)
         self.assert_clones_deleted()
@@ -2638,7 +2646,7 @@ class SourceDriftTest(unittest.TestCase):
         self.assertEqual(self.classes(report), {"nm000005": "unchecked", "nm000001": "no_drift"})
         failed = next(r for r in report["datasets"] if r["dataset_id"] == "nm000005")
         self.assertTrue(failed["reason"].startswith("ls-remote failed"), failed["reason"])
-        self.assertEqual(code, 2)
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
         self.assertIn("unchecked nm000005", out)
         self.assertNotIn("requeue", out)
 
@@ -2655,7 +2663,7 @@ class SourceDriftTest(unittest.TestCase):
             ]
         }
         code, out, report = self.run_tool(routes)
-        self.assertEqual(code, 2)
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
         self.assertIn("catalog incomplete", out)
         self.assertNotIn("recording_changed: ", out)
         self.assertEqual(report["datasets"], [])
@@ -2671,7 +2679,94 @@ class SourceDriftTest(unittest.TestCase):
             "nm000007",
         )
         self.assertEqual(self.classes(report), {"nm000007": "unchecked"})
-        self.assertEqual(code, 2)
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
+
+
+    def drifted_repo(self, dataset_id: str) -> tuple[Path, str]:
+        """A repository whose recording changed after the published source commit."""
+        repo, source = self.dataset_repo(dataset_id)
+        self.commit(repo, {_RECORDING: "edf bytes, second take\n"}, "re-export the recording")
+        return repo, source
+
+    def test_a_failed_fetch_is_unchecked_never_a_verdict(self):
+        # ls-remote reads only the refs, so it succeeds; the clone needs the
+        # objects, and the served repository has lost the head's root tree (a
+        # corrupt or half-replicated remote). The fetch fails: no verdict.
+        repo, source = self.drifted_repo("nm000008")
+        tree = self.git(repo, "rev-parse", "HEAD^{tree}")
+        (repo / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+        code, out, report = self.run_tool(self.catalog([self.row("nm000008", source)]))
+        self.assertEqual(self.classes(report), {"nm000008": "unchecked"})
+        reason = report["datasets"][0]["reason"]
+        self.assertTrue(reason.startswith("fetch failed: git clone exited"), reason)
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
+        self.assertNotIn("requeue", out)
+        self.assert_clones_deleted()
+
+    def test_main_rewritten_during_the_check_is_unchecked(self):
+        # A force-push lands between the ls-remote and the clone, so the head the
+        # run read is in no fetched history. The `git` this run finds first on
+        # PATH makes exactly that rewrite (an amend) in the served repository,
+        # just before it hands `clone` to the real git: a real race, made
+        # deterministic. A head that only moved FORWARD is still an ancestor of
+        # the new one and is compared as read, which is right.
+        repo, source = self.drifted_repo("nm000009")
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        bin_dir = self.scratch.parent / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = clone ]; then\n'
+            f'  "{real_git}" -C "{repo}" commit -q --amend -m "force-pushed meanwhile" || exit 97\n'
+            "fi\n"
+            f'exec "{real_git}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        saved_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{saved_path}"
+        try:
+            code, out, report = self.run_tool(self.catalog([self.row("nm000009", source)]))
+        finally:
+            os.environ["PATH"] = saved_path
+        self.assertEqual(self.classes(report), {"nm000009": "unchecked"})
+        self.assertEqual(report["datasets"][0]["reason"], "main was rewritten during the check")
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
+        self.assertNotIn("requeue", out)
+        self.assert_clones_deleted()
+
+    def test_an_unwritable_temporary_directory_is_no_verdict(self):
+        # The host cannot make the clone's directory. That says nothing about
+        # the dataset, which has in fact drifted.
+        _, source = self.drifted_repo("nm000010")
+        tempfile.tempdir = str(self.scratch / "missing")
+        code, out, report = self.run_tool(self.catalog([self.row("nm000010", source)]))
+        self.assertEqual(self.classes(report), {"nm000010": "unchecked"})
+        reason = report["datasets"][0]["reason"]
+        self.assertTrue(reason.startswith("temporary directory failed"), reason)
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
+        self.assertNotIn("requeue", out)
+
+    def test_a_report_that_cannot_be_written_is_no_verdict(self):
+        # The dataset needs a requeue, but the operator asked for the report in
+        # a file and did not get it: the run did not deliver its verdict.
+        _, source = self.drifted_repo("nm000011")
+        code, _, _ = self.run_tool(
+            self.catalog([self.row("nm000011", source)]), out=self.scratch.parent / "no" / "r.json"
+        )
+        self.assertEqual(code, find_source_drift.EXIT_NO_VERDICT)
+        self.assertIn("could not write the report", self.stderr)
+
+    def test_no_verdict_and_requeue_codes_are_not_pythons_crash_code(self):
+        # An uncaught exception exits 1. Neither answer this tool gives may be 1,
+        # or a crash would read as one of them.
+        self.assertNotIn(1, (find_source_drift.EXIT_REQUEUE, find_source_drift.EXIT_NO_VERDICT))
+        self.assertEqual(
+            len({find_source_drift.EXIT_CLEAN, find_source_drift.EXIT_REQUEUE,
+                 find_source_drift.EXIT_NO_VERDICT}),
+            3,
+        )
 
 
 if __name__ == "__main__":
