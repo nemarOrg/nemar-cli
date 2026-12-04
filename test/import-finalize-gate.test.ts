@@ -235,8 +235,9 @@ describe.skipIf(!awsInstalled)("the finalize publish gate", () => {
  * `s3TestEndpoint`; `NEMAR_TEST_S3_ENDPOINT` sends NEMAR's own read of the bucket's annex-uuid
  * marker, made to vouch for the enabled remote, to the stand-in too. Without them, both a
  * git-annex that checks the bucket at `enableremote` and that read went to AWS (#2724).
- * git-annex 10.20261113 makes no request at `enableremote`; the marker read is the request the
- * stand-in sees, and the test asserts it.
+ * Locally, git-annex 10.20261113 makes no request at `enableremote`; the CI runner's version reads
+ * the marker there too. The test asserts every marker read reached the stand-in with the dummy key
+ * and that the enabled remote names the stand-in, without pinning how many reads there were.
  */
 describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
   const FINAL_ID = "on099998";
@@ -391,9 +392,16 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
     expect(all).not.toContain("FINALIZE-RETURNED");
     // The origin's git-annex branch was not pushed: no key was advertised.
     expect(await ok(["git", "rev-parse", "refs/heads/git-annex"], origin)).toBe(before);
-    // The enabled remote was vouched for against the stand-in, with the dummy key.
+    // The enabled remote was vouched for against the stand-in, with the dummy key. NEMAR reads the
+    // marker once; some git-annex versions also read it at `enableremote`, so the count is not
+    // pinned, only that every read reached the stand-in and succeeded.
     const marker = stand.calls("GetObject").filter((e) => e.key === `${S3_PREFIX}annex-uuid`);
-    expect(marker.map((e) => [e.status, e.keyId])).toEqual([[200, "ASIATESTDUMMY000001"]]);
+    const annexVersion = (await ok(["git", "annex", "version", "--raw"], root.root)).trim();
+    const markerReads = marker.map((e) => [e.status, e.keyId]);
+    expect(markerReads.length, `git-annex ${annexVersion}`).toBeGreaterThan(0);
+    for (const read of markerReads) {
+      expect(read, `git-annex ${annexVersion}`).toEqual([200, "ASIATESTDUMMY000001"]);
+    }
     // The bucket listing behind the availability line was answered by the stand-in.
     const listings = stand.calls("ListObjectsV2").filter((e) => e.key === S3_PREFIX);
     expect(listings.length).toBeGreaterThan(0);
