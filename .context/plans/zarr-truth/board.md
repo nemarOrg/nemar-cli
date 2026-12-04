@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 29 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 32 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -72,6 +72,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
 | Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | claude-worker | done | A1 | 2791 | r1 code+errors+comments+tests 4 Moderate fixed (d6136327); no r2 (not substantial) | 2026-12-03T18:19 | 4h | merged 6b1d7f12 |
 | C5 | --clean drops a failing recording's served store from the index (ADR 0023 gap) | - | worker-hard | - | - | dropped | C4 | - | - | - | 6h | filed #2796 for wave 2 (before the reconversion) |
+| EPIC | epic-to-dev PR #2808 | - | - | - | claude-opus | review | - | 2808 | seam r1: not-ready, 1 Critical 4 Important 3 Moderate | 2026-12-03T20:21 | - | fix PR S1 into the epic, docs PR D1, body and issues done; r2 seam delta after S1 |
+| S1 | seam fixes from the #2808 review | - | worker-hard | - | claude-worker | active | - | - | - | 2026-12-03T20:29 | 8h | awaiting report |
+| D1 | docs PR in nemarOrg/docs | - | worker | - | claude-worker | active | - | - | - | 2026-12-03T20:29 | 4h | awaiting report |
 
 ## Questions
 
@@ -120,3 +123,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | b2-impl | implementer | claude-worker | Opus medium | B2 | 2026-12-03T19:47 | done |
 | b2-rev-contract | reviewer | claude-opus | Opus medium | B2 | 2026-12-03T19:57 | done |
 | b2-rev-verify | reviewer | claude-opus | Opus medium | B2 | 2026-12-03T19:57 | done |
+| epic-seam | reviewer | claude-opus | Opus medium | EPIC | 2026-12-03T20:21 | done |
+| s1-impl | implementer | claude-worker | Opus high | S1 | 2026-12-03T20:29 | running |
+| d1-impl | implementer | claude-worker | Opus medium | D1 | 2026-12-03T20:29 | running |
