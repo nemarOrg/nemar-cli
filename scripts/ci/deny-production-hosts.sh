@@ -21,7 +21,7 @@
 #   - each host resolves to loopback only, through `getent ahosts` (libc), Bun's `dns.lookup`
 #     and Python's `socket.getaddrinfo`;
 #   - an unauthenticated request to each host fails to connect: curl exits 7, `git ls-remote`
-#     says it could not connect, Bun's fetch fails with a refused connection and a Python socket
+#     says the connection was refused (a timeout fails the step), Bun's fetch fails with a refused connection and a Python socket
 #     connect raises ConnectionRefusedError (or each answered from a loopback address);
 #   - the staging API host still resolves to an address that is not loopback (resolution only,
 #     no request), so the step has not broken the job's own target.
@@ -157,7 +157,13 @@ for host in "${PRODUCTION_HOSTS[@]}"; do
   fi
 
   git_out="$(bare git -c credential.helper= -c http.proxy= ls-remote "https://$host/x" 2>&1)" && fail "$host: git ls-remote succeeded; this job could reach production"
-  grep -Eqi 'Failed to connect|Connection refused|Could not connect' <<< "$git_out" ||
+  # libcurl prints "Failed to connect" for a timeout too, so only a refusal counts.
+  if grep -Eqi 'timed out|Timeout was reached' <<< "$git_out"; then
+    fail "$host: git ls-remote timed out instead of being refused; this job could reach production: $(head -1 <<< "$git_out")"
+  fi
+  # Older libcurl says "Couldn't connect to server", newer "Could not connect to server" (measured).
+  git_refusal="$(grep -Eo "Connection refused|Couldn't connect to server|Could not connect to server" <<< "$git_out" | head -1)" || true
+  [ -n "$git_refusal" ] ||
     fail "$host: git ls-remote failed for another reason than a refused connection: $(head -1 <<< "$git_out")"
 
   bun_outcome="$(awk -v h="$host" '$1 == h { print $2 }' <<< "$bun_connects")"
@@ -172,7 +178,7 @@ for host in "${PRODUCTION_HOSTS[@]}"; do
     *) fail "$host: a Python connection ended with ${py_outcome:-nothing}, not a refused connection; this job could reach production" ;;
   esac
 
-  echo "deny-production-hosts: $host resolves to $(awk -v h="$host" '$1 == h { $1 = ""; print substr($0, 2) }' <<< "$libc_answers") (libc, Bun and Python agree); curl exit $curl_rc, git: $(grep -Eoi 'Failed to connect|Connection refused|Could not connect' <<< "$git_out" | head -1), Bun $bun_outcome, Python $py_outcome"
+  echo "deny-production-hosts: $host resolves to $(awk -v h="$host" '$1 == h { $1 = ""; print substr($0, 2) }' <<< "$libc_answers") (libc, Bun and Python agree); curl exit $curl_rc, git: $git_refusal, Bun $bun_outcome, Python $py_outcome"
 done
 
 # The job's own target is untouched: resolution only, no request.
