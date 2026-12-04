@@ -729,6 +729,17 @@ def parse_patches(raw: bytes) -> dict:
         fields = {"format", "label", "ranges"} if fmt == "fif" else {"format", "ranges"}
         if set(e) != fields:
             raise bad
+        # contract.ts: null, or a non-empty run of letters and digits (a BIDS subject label).
+        label = e.get("label")
+        if fmt == "fif" and not (
+            label is None
+            or (
+                isinstance(label, str)
+                and label != ""
+                and all(c.isalnum() for c in label)
+            )
+        ):
+            raise bad
         ranges_in = e["ranges"]
         if not isinstance(ranges_in, list) or not ranges_in:
             raise bad

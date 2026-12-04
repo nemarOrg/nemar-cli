@@ -252,6 +252,7 @@ describe("the stages on FIF recordings", () => {
         seedManifest(standin, "v1.0.0", [small]);
         const dir = tempDir("fif-hash-refuse");
         expect((await run(standin, planArgs(dir))).exitCode).toBe(0);
+        const original = readJson<PatchesFileV2>(dir, "patches.json");
         const written = readJson<PatchesFileV2>(dir, "patches.json");
         const entry = written.patches[small.oldKey] as PatchesFileV2["patches"][string];
         (entry.ranges[0] as { sha256After: string }).sha256After = "0".repeat(64);
@@ -261,6 +262,32 @@ describe("the stages on FIF recordings", () => {
         expect(r.exitCode, r.all).toBe(3);
         expect(r.stderr).toContain("patches.json does not match the contract");
         expect(() => parsePatches(JSON.stringify(written))).toThrow();
+
+        // A label that is not a BIDS subject label (a path, empty, an underscore, a number) is
+        // refused by both, and a good one (letters and digits, or null) by neither.
+        for (const [label, ok] of [
+          ["sub-01/x", false],
+          ["", false],
+          ["A_05", false],
+          [7, false],
+          ["A0523", true],
+          [null, true],
+        ] as const) {
+          const file = structuredClone(original);
+          (file.patches[small.oldKey] as { label?: unknown }).label = label;
+          writeJson(dir, "patches.json", file);
+          rebindPatches(dir);
+          const py = await runHashStage(standin, [...computeArgs(dir), "--limit", "1"]);
+          const pyRefused = py.stderr.includes("patches.json does not match the contract");
+          expect(pyRefused, `python ${String(label)}: ${py.all}`).toBe(!ok);
+          let ts = true;
+          try {
+            parsePatches(JSON.stringify(file));
+          } catch {
+            ts = false;
+          }
+          expect(ts, `typescript ${String(label)}`).toBe(ok);
+        }
       } finally {
         standin.stop();
       }
@@ -387,7 +414,10 @@ describe("every FIF stop of the plan, on built files", () => {
         ];
         // One FIF key named at two subjects: its patch differs by label.
         const twice = fifFixture("F7", SPLIT1, load(SPLIT1));
-        const elsewhere = { ...twice, filePath: "sub-B07/meg/sub-B07_task-edited_split-01_meg.fif" };
+        const elsewhere = {
+          ...twice,
+          filePath: "sub-B07/meg/sub-B07_task-edited_split-01_meg.fif",
+        };
         for (const f of [...fixtures, twice]) seedObject(standin, f);
         seedManifest(standin, "v1.0.0", [...fixtures, twice, elsewhere]);
 
