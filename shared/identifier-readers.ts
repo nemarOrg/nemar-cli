@@ -25,6 +25,7 @@ import {
 } from "./identifier-scan";
 import { BRAINVISION_READER } from "./readers/brainvision";
 import { EEGLAB_READER } from "./readers/eeglab";
+import { FIF_READER } from "./readers/fif";
 import { HDF5_GENERIC_READER } from "./readers/hdf5-generic";
 import { HOMER_NIRS_READER } from "./readers/homer-nirs";
 import { MAT_GENERIC_READER } from "./readers/mat-generic";
@@ -50,6 +51,7 @@ export const READER_IDS = [
   "homer-nirs",
   "mat",
   "zip",
+  "fif",
 ] as const;
 export type ReaderId = (typeof READER_IDS)[number];
 
@@ -377,6 +379,7 @@ export const READERS: readonly FormatReader[] = [
   HOMER_NIRS_READER,
   MAT_GENERIC_READER,
   ZIP_READER,
+  FIF_READER,
 ];
 
 /** The limits a reader reads one path under: its extension's own, else the reader's. */
