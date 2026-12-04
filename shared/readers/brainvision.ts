@@ -28,8 +28,8 @@
  * free-text rules' 4,096 characters is `partial` (`person-field-unread`), which no acknowledgment
  * credits (ADR 0153): each can name a person, and an unread rest can hold either. A `DataFile` or
  * `MarkerFile` past that bound is `partial` (`limit`). A file the reader could not place is
- * `partial` (`unsupported-version`), or `person-field-unread` when it was not read whole or a line
- * was cut.
+ * `partial` (`person-field-unread`): outside `[Comment]` its lines go through the free-text rules,
+ * never a name rule.
  */
 
 import type { FormatReader, RangeSource, ReaderResult } from "../identifier-readers";
@@ -427,12 +427,9 @@ export const BRAINVISION_SECTIONS = [
 /**
  * Every content rule over a file the reader could not place: the `[Comment]` name rule, the
  * `New Segment` rule, and the free-text rules over every line (marker descriptions included). One
- * finding per kind; `cut` says a line was longer than the free-text bound.
+ * finding per kind.
  */
-function unplacedFindings(
-  text: string,
-  sections: Map<string, IniSection>,
-): { findings: Finding[]; cut: boolean } {
+function unplacedFindings(text: string, sections: Map<string, IniSection>): Finding[] {
   const found: Finding[] = [];
   const token = commentNameTokens(sections).tokens[0];
   if (token !== undefined) {
@@ -453,8 +450,7 @@ function unplacedFindings(
       shape: shapeOf(stamp),
     });
   }
-  const lines = unplacedTextFindings(text, "brainvision-marker-text");
-  found.push(...lines.findings);
+  found.push(...unplacedTextFindings(text, "brainvision-marker-text"));
   const seen = new Set<string>();
   const out: Finding[] = [];
   for (const f of found) {
@@ -462,8 +458,7 @@ function unplacedFindings(
     seen.add(f.kind);
     out.push(f);
   }
-  // A `[Comment]` line cut short is a line cut short: `lines.cut` says so for every line.
-  return { findings: out, cut: lines.cut };
+  return out;
 }
 
 /**
@@ -489,12 +484,13 @@ export function scanBrainVisionText(
     if (isAnotherFormat(binaryStart, text, BRAINVISION_SECTIONS)) {
       return { findings, coverage: "not-applicable" };
     }
-    const unplaced = unplacedFindings(text, sections);
-    // A line cut short, or the file's rest unread, can be a comment or a description (ADR 0153).
+    // Outside `[Comment]`, no name rule reads its lines (a `[Patient]` name, a comment marker),
+    // and any line may hold a name: a person field unread (ADR 0153), never the credited
+    // `unsupported-version`.
     return {
-      findings: unplaced.findings,
+      findings: unplacedFindings(text, sections),
       coverage: "partial",
-      incomplete: !whole || unplaced.cut ? "person-field-unread" : "unsupported-version",
+      incomplete: "person-field-unread",
     };
   }
   const { name } = splitPath(path);

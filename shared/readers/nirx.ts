@@ -35,7 +35,9 @@
  * name, a birth date, contact or notes text) past the free-text rules' 4,096 characters is
  * `partial` (`person-field-unread`), which no acknowledgment credits (ADR 0153); a date or file
  * name past that bound is `partial` (`limit`). A file without its own section is `partial`
- * (`unsupported-version`), or `person-field-unread` when it was not read whole or a line was cut.
+ * (`person-field-unread`): its lines go through the free-text rules, never a name rule. A quoted
+ * subject-block value left open (`Additional Notes="...` running on to later lines) is
+ * `person-field-unread` too: its continuation lines are read by no rule.
  */
 
 import type { FormatReader, RangeSource, ReaderResult } from "../identifier-readers";
@@ -160,8 +162,18 @@ function isSubjectLabel(name: string, path: string): boolean {
 }
 
 /**
+ * A value that opens a quote its line does not close (`Additional Notes="first line`): the parser
+ * keeps the opening quote, and the rest of the value is on later lines.
+ */
+function isOpenQuote(value: string): boolean {
+  const v = value.trim();
+  return v.startsWith('"') && (v.length < 2 || !v.endsWith('"'));
+}
+
+/**
  * Findings from a subject block (an `.inf`'s demographics, or NIRSport2's or NIRStar's experiment
- * notes): person fields, birth dates, and contact or notes text.
+ * notes): person fields, birth dates, and contact or notes text. `cut` says a value was read only
+ * in part: past the free-text cap, or a quoted value left open.
  */
 function screenSubjectBlock(
   section: IniSection | undefined,
@@ -177,9 +189,10 @@ function screenSubjectBlock(
     findings.push(finding);
   };
   for (const { key, value } of section?.entries ?? []) {
-    // Every rule below reads at most the cap of one value.
+    // Every rule below reads at most the cap of one value, and only its first line: a quoted
+    // value left open runs on to lines that are no entry, which no rule reads.
     const capped = capText(value.trim());
-    cut ||= capped.cut;
+    cut ||= capped.cut || isOpenQuote(value);
     const v = capped.text;
     if (v === "") continue;
     if (BIRTH_FIELD.test(key)) {
@@ -238,17 +251,15 @@ export function scanNirxText(
     }
     for (const block of sections.values()) screenSubjectBlock(block, path, findings);
     const seen = new Set(findings.map((f) => f.kind));
-    const unplaced = unplacedTextFindings(text, "nirx-freetext");
-    for (const f of unplaced.findings) {
+    for (const f of unplacedTextFindings(text, "nirx-freetext")) {
       if (!seen.has(f.kind)) {
         seen.add(f.kind);
         findings.push(f);
       }
     }
-    // Any line cut short (a subject-block value is within its line), or the file's rest unread,
-    // can be a person's field (ADR 0153).
-    const incomplete = !whole || unplaced.cut ? "person-field-unread" : "unsupported-version";
-    return { findings, coverage: "partial", incomplete };
+    // A line outside the sections this reader places goes through no name rule, and any line
+    // may hold a name: a person field unread (ADR 0153), never the credited `unsupported-version`.
+    return { findings, coverage: "partial", incomplete: "person-field-unread" };
   }
   let unmatched = false;
   // A value cut that names no person (the date, the file name), and a subject block's value cut.

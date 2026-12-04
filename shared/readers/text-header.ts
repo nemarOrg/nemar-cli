@@ -349,26 +349,19 @@ export function freeTextFindings(
 
 /**
  * Text a reader could not place (no section it knows): every line through the free-text rules,
- * one finding per kind for the file; `cut` says a line was longer than
- * {@link FREE_TEXT_MAX_CHARS}. The caller reports the read `partial` (`unsupported-version`), or
- * `person-field-unread` when a line was cut, since an unplaced line can be any field.
+ * one finding per kind for the file. No name rule reads these lines, so the caller reports the
+ * read `partial` (`person-field-unread`, ADR 0153).
  */
-export function unplacedTextFindings(
-  text: string,
-  contactKind: FindingKind,
-): { findings: Finding[]; cut: boolean } {
+export function unplacedTextFindings(text: string, contactKind: FindingKind): Finding[] {
   const out: Finding[] = [];
   const seen = new Set<string>();
-  let cut = false;
   for (const line of text.split(/\r\n|\r|\n/)) {
     if (line.trim() === "") continue;
-    const screened = freeTextFindings(line, contactKind, "text");
-    cut ||= screened.cut;
-    for (const f of screened.findings) {
+    for (const f of freeTextFindings(line, contactKind, "text").findings) {
       if (seen.has(f.kind)) continue;
       seen.add(f.kind);
       out.push(f);
     }
   }
-  return { findings: out, cut };
+  return out;
 }

@@ -254,7 +254,7 @@ describe("FileName, companions and coverage", () => {
     expect(await scan(encode(driver), "x.inf")).toEqual({
       findings: [],
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
     });
     const hidden = "[Info]\nContact=q.hollberry@example.org\n";
     const r = await scan(encode(hidden), "x.hdr");
@@ -463,7 +463,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
     for (const prefix of [ctrl, nul]) {
       const r = await scan(glue(prefix, "[ExperimentNotes]\nName=Quintavius Hollberry\n"), "x.hdr");
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("unsupported-version");
+      expect(r.incomplete).toBe("person-field-unread");
       expect(kinds(r)).toEqual(["nirx-subject-name"]);
     }
   });
@@ -478,7 +478,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
 
   test("a binary start naming any NIRx section in another case is scanned", async () => {
     const r = await scan(glue(nul, "imagingparameters\n"), "x.hdr");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "unsupported-version" });
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 });
 
@@ -551,16 +551,36 @@ describe("a person field left unread is person-field-unread, never a credited re
     }
   });
 
-  test("a file without its own section: a line cut, or the rest unread, is person-field-unread", async () => {
-    const notes = (value: string) => `[ExperimentNotes]\nexperiment_remarks=${value}\n`;
-    const short = await scan(encode(notes("none")), "x.hdr");
-    expect(short).toMatchObject({ coverage: "partial", incomplete: "unsupported-version" });
-    const cut = await scan(encode(notes(long)), "x.hdr");
-    expect(cut).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
-    const unsectioned = await scan(encode(`Remarks ${long}\n[ExperimentNotes]\n`), "x.hdr");
-    expect(unsectioned).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
-    const padded = `${notes("none")}${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
-    const big = await scan(encode(padded), "x.hdr");
-    expect(big).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  test("a file without its own section is always person-field-unread: no name rule reads its lines", async () => {
+    // A name in a section the reader does not place, in a file without its own section, fires
+    // nothing; the read says a person field went unread, short or long, never unsupported-version.
+    const r = await scan(
+      encode("[ExperimentNotes]\n[Operator]\nfull=Quintavius Hollberry\n"),
+      "x.hdr",
+    );
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
+    const padded = `[ExperimentNotes]\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
+    expect(await scan(encode(padded), "x.hdr")).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("Additional Notes running over several lines: its continuation lines are unread", async () => {
+    // NIRStar writes a multi-line note as a quoted value that its first line does not close.
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="Session moved;\nparticipant Quintavius Hollberry, call +1 555 0100\nback next week"',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: the same note on one line is read whole, and its phone number found.
+    const oneLine = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="Session moved; participant Quintavius Hollberry, call +1 555 0100"',
+    );
+    const whole = await scan(encode(oneLine), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(whole.coverage).toBe("complete");
+    expect(kinds(whole)).toEqual(["nirx-freetext"]);
   });
 });

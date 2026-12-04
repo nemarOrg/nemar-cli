@@ -525,7 +525,7 @@ describe("review round 1: no not-applicable evasion, encodings", () => {
   test("text with neither the first line nor [Common Infos] is screened as free text, partial", async () => {
     const r = await scan(encode("exported notes\nwrite to q.hollberry@example.org\n"), "x.vhdr");
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("unsupported-version");
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-marker-text"]);
   });
 
@@ -594,7 +594,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
     for (const prefix of [ctrl, nul]) {
       const r = await scan(glue(prefix, body), "x.vmrk");
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("unsupported-version");
+      expect(r.incomplete).toBe("person-field-unread");
       expect(kinds(r)).toEqual(["brainvision-marker-text"]);
     }
   });
@@ -620,7 +620,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
 
   test("a binary start that names a section in another case is scanned", async () => {
     const r = await scan(glue(nul, "binary channel user infos\n"), "x.vhdr");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "unsupported-version" });
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 
   test("decoding drops every C0 control but tab, line feed and carriage return", () => {
@@ -660,17 +660,20 @@ describe("a field that can name a person left unread is person-field-unread (ADR
     });
   });
 
-  test("a file the reader cannot place: a line cut, or the rest unread, is person-field-unread", async () => {
-    const comment = (line: string) => `[Comment]\n${line}\n`;
-    const short = await scan(encode(comment("amplifier setup")), "x.vhdr");
-    expect(short).toMatchObject({ coverage: "partial", incomplete: "unsupported-version" });
-    const cut = await scan(encode(comment(long)), "x.vhdr");
-    expect(cut).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
-    const marker = `[Marker Infos]\nMk1=Comment,${long},1,1,0\n`;
-    const markerCut = await scan(encode(marker), "x.vmrk");
-    expect(markerCut).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
-    const pad = `${comment("amplifier setup")}${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
-    const big = await scan(encode(pad), "x.vhdr");
-    expect(big).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  test("a file the reader cannot place is always person-field-unread: no name rule reads its lines", async () => {
+    // A [Patient] name in an unplaced header, and a comment marker in an unplaced marker file:
+    // neither fires a finding, and the read says a person field went unread.
+    const patient = "[Patient]\nName=Quintavius Hollberry\n[Channel Infos]\nCh1=Fp1,,0.1,uV\n";
+    expect(await scan(encode(patient), "x.vhdr")).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+    const marker = "[Marker Infos]\nMk1=Comment,Quintavius Hollberry fell asleep,1,1,0\n";
+    expect(await scan(encode(marker), "x.vmrk")).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
   });
 });
