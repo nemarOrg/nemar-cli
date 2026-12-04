@@ -1205,7 +1205,8 @@
     "test/zarr-read-report.test.ts": 594,
     "test/zarr-schema-contract.test.ts": 387,
     "test/zarr-write-out.test.ts": 48,
-    "test/check-scheduled-watch.unit.test.ts": 119
+    "test/check-scheduled-watch.unit.test.ts": 119,
+    "backend/test/credential-probe.test.ts": 472
   },
   "version": 1
 }

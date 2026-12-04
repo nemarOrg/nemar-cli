@@ -110,6 +110,7 @@ beforeEach(() => {
       }
       if (/\/actions\/workflows\/[^/]+$/.test(path)) return Response.json({ state: "active" });
       if (path.endsWith("/actions/runs")) return Response.json({ workflow_runs: [] });
+      if (path === "/rate_limit") return Response.json({});
       return new Response(null, { status: 404 });
     },
   });
@@ -574,7 +575,9 @@ describe("daily heartbeat check", () => {
 
       requests.length = 0;
       seedWorkers(NEXT_NOON);
-      tracker = trackingIssue("<!-- heartbeat-problems: job:db-backup -->");
+      tracker = trackingIssue(
+        "<!-- heartbeat-problems: credential:github-app:unavailable job:db-backup -->",
+      );
       // A successful anonymous response must never override a failed authenticated private read.
       overrides.set(runsPath, (_authorized, req) =>
         req.headers.get("Authorization") === `Bearer ${INSTALLATION_TOKEN}`
@@ -677,7 +680,7 @@ describe("daily heartbeat check", () => {
     expect(await publicLastCheck()).toEqual({ last_check_at: NEXT_NOON });
     expect(heartbeat("heartbeat-check")).toMatchObject({
       last_outcome: "ok",
-      last_d1_calls: 6,
+      last_d1_calls: 8,
     });
     expect(successLines.filter((line) => line.startsWith("[heartbeat-check]"))).toHaveLength(1);
   });

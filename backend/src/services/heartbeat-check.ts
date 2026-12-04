@@ -1,8 +1,9 @@
 /**
  * The daily check from the ADR "Every scheduled job reports to one heartbeat ledger".
  *
- * Per claimed run: at most six D1 calls here (claim batch, seed batch, pull batch, ledger read,
- * threshold read, prune), plus the caller's one beat write. GitHub: two Actions reads per wired
+ * Per claimed run: at most eight D1 calls here (claim batch, seed batch, pull batch, credential
+ * batch and CI read, ledger read, threshold read, prune), plus the caller's one beat write.
+ * GitHub: one credential rate-limit read, two Actions reads per wired
  * workflow and one per eligible repository, with at most one anonymous retry per public read.
  * Token mints are separate. Issue maintenance uses at most three calls (one list, up to two
  * writes), with no pagination or retries. An incomplete issue list authorizes no write.
@@ -10,6 +11,7 @@
 
 import { z } from "zod";
 import type { Bindings } from "../types/bindings";
+import { probeWorkerCredentials } from "./credential-probe";
 import { getDatasetsToken, getInstallationToken, resolveInstallationId } from "./github-auth";
 import { GITHUB_API } from "./github/shared";
 import { BEAT_SKIPPED, type HeartbeatOutcome, type JobHeartbeatRow, ledgerTime } from "./heartbeat";
@@ -268,6 +270,7 @@ interface CheckReport {
   ticks: TickOverThreshold[];
   unregistered: Problem[];
   unreadableRepos: string[];
+  credentials: Problem[];
 }
 
 type IssueAction = "created" | "refreshed" | "commented" | "closed" | "none";
@@ -300,6 +303,10 @@ function renderBody(report: CheckReport, keys: string[], mention: boolean): stri
     for (const problem of report.unregistered) lines.push(`- ${problem.text}`);
     for (const repo of report.unreadableRepos)
       lines.push(`- could not read scheduled workflows in \`${repo}\``);
+  }
+  if (report.credentials.length) {
+    lines.push("", "### Credentials", "");
+    for (const problem of report.credentials) lines.push(`- ${problem.text}`);
   }
   lines.push("", `<!-- heartbeat-problems: ${keys.join(" ")} -->`);
   return lines.join("\n");
@@ -351,7 +358,7 @@ async function reconcileIssue(report: CheckReport, token: string): Promise<Issue
   if (matches.length > 1) throw new Error("Multiple open heartbeat tracking issues");
   const issue = matches[0];
 
-  const problems: Problem[] = [...report.unregistered];
+  const problems: Problem[] = [...report.unregistered, ...report.credentials];
   for (const tick of report.ticks) {
     problems.push({
       key: `tick:${tick.id}`,
@@ -465,6 +472,7 @@ export async function runHeartbeatCheckCron(
     if (pull.kind === "unavailable") unreadableIds.add(wired[i].id);
   }
   if (writes.length) await db.batch(writes);
+  const credentials = await probeWorkerCredentials(env, { now });
 
   const registeredPaths = new Set(
     githubEntries.map((entry) => `${entry.repo}/.github/workflows/${entry.workflow}`),
@@ -509,7 +517,13 @@ export async function runHeartbeatCheckCron(
     .run();
 
   if (!token) throw new Error("Heartbeat tracking issue credential unavailable");
-  const report = { jobs, ticks, unregistered: [...unregistered.values()], unreadableRepos };
+  const report = {
+    jobs,
+    ticks,
+    unregistered: [...unregistered.values()],
+    unreadableRepos,
+    credentials,
+  };
   const issue = await reconcileIssue(report, token);
   const late = jobs.filter((job) => job.status === "late").length;
   const failing = jobs.filter((job) => job.status === "failing").length;
@@ -518,7 +532,7 @@ export async function runHeartbeatCheckCron(
   return {
     ...report,
     issue,
-    line: `[heartbeat-check] late=${late} failing=${failing} unreadable=${unreadable} over_threshold=${ticks.length} issue=${issue}`,
-    error: late + failing + unreadable + ticks.length + unregistered.size > 0,
+    line: `[heartbeat-check] late=${late} failing=${failing} unreadable=${unreadable} over_threshold=${ticks.length} credential_problems=${credentials.length} issue=${issue}`,
+    error: late + failing + unreadable + ticks.length + unregistered.size + credentials.length > 0,
   };
 }
