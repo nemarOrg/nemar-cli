@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:22-08:00 |
-| Next tick | 2026-12-04T09:27-08:00 |
+| Last tick | 2026-12-04T09:24-08:00 |
+| Next tick | 2026-12-04T09:29-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -93,7 +93,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
-| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | active | B2c | - | - | 2026-12-04T09:21-08:00 | 4h | Implement on merged B2c parent d213dca0. Type boundary only, zero diagnostics in both compiler projects, guard remains in runtime tier. |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | blocked | B2c | - | - | 2026-12-04T09:21-08:00 | 4h | QB2D-IMPORTS with lead: 68 diagnostics, 7 in 4 paths outside card. Guard registration restored; baseline typecheck passes. Clean g1b-b2d worktree, no PR. |
 
 ## Questions
 
@@ -107,6 +107,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | GATE-A9 | A9 | May G1b open its final PR with A9 held if Q1 is still open when the remaining phases finish? | Keep A9 held and open G1b final PR (Recommended) / Hold the final PR for Q1 | none | 2026-12-04T12:00 | closed | Open the epic-to-dev PR with A9 held as a draft targeting dev. Q1 stays pending. A9 ships separately in a later release. (lead, 2026-12-04T08:18-08:00) |
 | QB2C-TS | B2c | May B2c continue the caller migration while the lead resolves the guard registration’s 61 transitive TypeScript diagnostics? | Continue caller migration; assign guard scope inside #2813 (Recommended) / Keep B2c atomic and grant a bounded dependency fix | none | 2026-12-04T09:00 | closed | Run the caller migration in B2c. B2d fixes type boundaries and registers the guard after B2c merges, within #2813. (lead, 2026-12-04T08:31-08:00) |
 | QB2C-0141 | B2c | May B2c make the migration 0141 scenarios independently recreate their existing state on both engines? | Authorize a test-only per-scenario fixture (Recommended) / Preserve the atomic 0141 scenario and test recovery around it | none | 2026-12-04T09:00 | closed | Granted: recreate migration 0141 pre-state per case on SQLite and D1, preserve all assertions, and run separately and in order. Escalate any other coupled caller individually. (owner, 2026-12-04T08:40-08:00) |
+| QB2D-IMPORTS | B2d | May B2d align the types in four more files reached through the lifecycle fixture on the merged B2c parent? | Authorize the four files for type-only fixes (Recommended) / Specify a narrower boundary that keeps the gate and runtime coverage | none | 2026-12-04T10:00-08:00 | open |  |
 
 ## Proposals
 
@@ -203,7 +204,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241e5-7272-7602-a193-7fadf87eac59 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:32-08:00 | reported |
 | 01a241ed-66b2-7103-8f10-0eb0df26ca2d | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:40-08:00 | reported |
 | 01a24202-a6fb-7910-a209-c8fac55dd5dd | implementer r1 fixes | codex | gpt-6.2-sol medium | B2c | 2026-12-04T09:03-08:00 | reported |
-| 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf | implementer r1 | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:21-08:00 | running |
+| 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf | implementer r1 | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:21-08:00 | reported |
 
 ## Previous Codex handoff, 2026-12-04
 
