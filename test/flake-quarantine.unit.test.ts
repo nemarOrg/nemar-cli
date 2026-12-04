@@ -1,7 +1,7 @@
 /**
  * Keeps `.context/flake-quarantine.md` a register that can be trusted.
  *
- * Program rule 16 gives a flaky check one rerun and then a row in that list, so the row is the
+ * A flaky check gets one rerun and then a row in that list, so the row is the
  * only record of the flake. A row with no run to point at, no issue that fixes its class, a state
  * nothing defines, or a test file that no longer exists is a claim nothing else checks. This file
  * checks every row against the rules the list states and against the repository on disk.

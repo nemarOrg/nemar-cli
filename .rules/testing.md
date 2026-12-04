@@ -133,7 +133,7 @@ List them (`pgrep -fl "bun test"`), check where each one runs (`lsof -a -d cwd -
 
 ## Flaky checks: one rerun, then the quarantine list
 
-Program rule 16: a flaky check gets one rerun, then a quarantine list entry in [`.context/flake-quarantine.md`](../.context/flake-quarantine.md).
+A flaky check gets one rerun, then a quarantine list entry in [`.context/flake-quarantine.md`](../.context/flake-quarantine.md).
 Each entry names its evidence and the issue that fixes its class, and a manager adds the entry in its own pull request.
 `test/flake-quarantine.unit.test.ts` fails a malformed row.
 
