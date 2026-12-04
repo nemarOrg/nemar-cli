@@ -1258,6 +1258,12 @@ jobs:
           halves=2
           esc=$(printf '\033')
           ran=0; tests=0; passed=0; failed=0
+          # #1349: no pure test may touch the real ~/.config/nemar (test/setup.ts gives every process
+          # its own NEMAR_CONFIG_DIR). The runner has none, so a read-only, unreadable sentinel is
+          # planted there before the first half (setup refuses one that already exists) and checked
+          # after the last; a test that read it fails on the spot, and one that changed it fails the
+          # shard through verify. loopback-only.sh keeps HOME, so the tests see this one.
+          scripts/ci/home-sentinel.sh setup "$RUNNER_TEMP/home-sentinel.state"
           for half in $(seq 1 "$halves"); do
             part=$(( (shard - 1) * halves + half ))
             parts=$(( SHARD_TOTAL * halves ))
@@ -1348,8 +1354,9 @@ jobs:
             ran=$((ran + h_ran))
             tests=$((tests + h_tests)); passed=$((passed + h_passed))
           done
+          scripts/ci/home-sentinel.sh verify "$RUNNER_TEMP/home-sentinel.state" || failed=1
           if [ "$failed" != 0 ]; then
-            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed or a part left no summary (see above)"
+            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed, a part left no summary, or the home sentinel changed (see above)"
             exit 1
           fi
           # Every part was read, so the totals are this shard's: refuse an empty sum as well.
