@@ -2,6 +2,8 @@
  * The real auto-import tick dispatches exactly one dataset and pins the import
  * and audit row to the tag discovery saw. OpenNeuro and GitHub are loopback
  * HTTP stand-ins, and SQLite uses the production schema.
+ *
+ * CI TIER: unit-pure. Both HTTP services run on loopback.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -45,12 +47,18 @@ describe("autoImportTick dispatches at the discovered tag", () => {
     const priorGithub = seams.NEMAR_GITHUB_API_URL;
     const priorFetch = globalThis.fetch;
     seams.NEMAR_GITHUB_API_URL = server.url.origin;
-    // Discovery has no endpoint binding. Redirect just its request at the HTTP boundary.
-    globalThis.fetch = ((input, init) =>
-      priorFetch(
-        input === OPENNEURO_GRAPHQL_URL ? new URL("/crn/graphql", server.url) : input,
-        init,
-      )) as typeof fetch;
+    // Discovery has no endpoint binding. Route its exact URL to the stand-in and keep HTTP local.
+    globalThis.fetch = ((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const target = url.href === OPENNEURO_GRAPHQL_URL ? new URL(url.pathname, server.url) : url;
+      if (target.origin !== server.url.origin) {
+        throw new Error(`Unexpected HTTP origin in auto-import test: ${target.origin}`);
+      }
+      return priorFetch(input instanceof Request ? new Request(target, input) : target, {
+        ...init,
+        redirect: "error",
+      });
+    }) as typeof fetch;
 
     try {
       const env = {
@@ -62,7 +70,7 @@ describe("autoImportTick dispatches at the discovered tag", () => {
 
       await autoImportTick(env);
 
-      // Both datasets are eligible. The tick may dispatch just the first one.
+      // Both datasets are eligible. The tick dispatches the first in discovered order.
       expect(dispatches).toHaveLength(1);
       expect(dispatches[0]).toMatchObject({
         path: "/repos/nemarDatasets/.github/dispatches",

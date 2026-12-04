@@ -33,7 +33,8 @@ async function verboseLog<T>(fn: () => Promise<T>): Promise<{ value: T; log: str
 afterEach(() => setVerbose(false));
 
 describe("getGitHubToken under --verbose", () => {
-  // CI exhausted Bun's 5 s default. A 5.5 s startup delay reproduced that failure locally.
+  // A 5.5 s gh startup delay reproduced CI's 5 s timeout. The 20 s budget is about
+  // four times that delay, rounded to the nearest 5 s.
   test("the real gh auth token result is not written to the verbose log", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "nemar-gh-auth-"));
     const previous = {

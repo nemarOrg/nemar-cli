@@ -57,9 +57,10 @@ const WEEK_MS = 7 * 86_400_000;
  *
  * THE PREMISE. A report comes from a scheduled firing, or from an admin run (the
  * `force` tests) that this fixture pins to one; either way `now` is an instant the real
- * clock has already passed. The tests inject this as `now`, while
- * the database still stamps `audit_log.timestamp` from the real clock. An injected `now`
- * ahead of that clock therefore describes a window the database cannot fill.
+ * clock has already passed. The tests inject this as `now`. The database still stamps
+ * `audit_log.timestamp` from the real clock, and `seedImported` uses that clock for its
+ * days-old fixtures. An injected `now` ahead of that clock describes a window the
+ * database cannot fill.
  *
  * THE WINDOW. An ISO week starts at Monday 00:00 UTC but the cron fires at 03:00, so
  * from Monday 00:00 to 02:59:59 UTC the current week's firing is still ahead and the
