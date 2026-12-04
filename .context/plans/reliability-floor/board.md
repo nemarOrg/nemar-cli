@@ -17,10 +17,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2757-epic-reliability-floor |
 | Manager id | g2-reliability-floor |
-| State | paused |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T20:03-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-03T20:32-08:00 |
+| Next tick | 2026-12-03T21:02-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 39 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 43 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -67,18 +67,18 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | done |  | 2778 | r1 panel: 3 important 6 sugg fixed; r2 delta ready, 2 sugg fixed (307ab0b2) | 2026-12-03T16:16 | 1d | merged 5265c97b into epic (21 pass, 5 skipped) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  | claude-worker | done | A2 | 2789 | r1 panel: 1 important type error + 5 untested paths + 2 medium ADR + 7 low fixed, 1 rejected (shared index row); r2 delta ready | 2026-12-03T20:41 | 1d | merged 43f18744 |
 | A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  | claude-worker | done |  | 2777 | r1: 1 critical 4 important 4 sugg fixed; r2: tick-row finding rejected (settle pass runs only in week mode, daily tick); clarifying sentence added | 2026-12-03T17:25 | 1d | merged f1188596 into epic (rerun after infra and an unrelated 5 s timeout: 21 pass, 5 skipped) |
-| AS | G2a seam review and epic-to-dev PR |  | reviewer |  | claude-opus | blocked | A1,A1b,A2,A3,A4,A4b,A5,A6 | 2800 | seam r1: 3 important 5 sugg, all fixed (A7 #2802, docs#161, records); seam r2: ready | 2026-12-04T00:20 | 1d | #2800 reviewed (seam r2 ready); waits for G1a #2801 on dev, then merge dev, CI green, report to lead |
+| AS | G2a seam review and epic-to-dev PR |  | reviewer |  | claude-opus | review | A1,A1b,A2,A3,A4,A4b,A5,A6 | 2800 | seam r1: 3 important 5 sugg, all fixed (A7 #2802, docs#161, records); seam r2: ready | 2026-12-04T00:20 | 1d | dev (with G1a) merged into the epic; local gates clean; #2800 CI running |
 | A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  | claude-worker | done | A2 | 2788 | r1 code+errors+tests: 2 minor fixed (no-store on every 5xx; comment); no r2 (fixes not substantial, diff verified by manager) | 2026-12-03T20:41 | 0.5d | merged 50650291 |
 | A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | done | A1 | 2785 | r1 code+tests+errors+comments: 2 medium 7 low fixed; r2 delta ready, 1 wording + 1 check fixing | 2026-12-03T18:50 | 0.5d | #2785 merged 9dfda7c1; backup#6 head 1e3268d in the owner window |
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
-| B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | review |  | 2806 |  | 2026-12-04T02:30 | 1d | needs its r1 panel (budget 39/40 today); adr-index 'gapless' red until ADRs 0154-0160 reach dev (lead to rule); B1 asks: accept ADR 0161 at the seam? keep last_error through successes (manager: yes) |
+| B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | review |  | 2806 |  | 2026-12-04T02:30 | 1d | r1 panel of 2 running; ADR-gap tolerance (0154 g8, 0155 MeSH, 0156-0159 OpenNeuro, 0160 g8) goes into the r1 fixes |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  |  | todo |  |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-04T04:40 | 1d | implementer running; QB5 (a) |
 | B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  |  | todo |  |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-04T04:40 | 1d | implementer running; QB6 (a) |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | G2b epic #2804; after B4 and B8 |
 
@@ -88,11 +88,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|
 | Q1 | A1 | #1734 in the ADR 0004 amendment: how long are D1 backup snapshots kept, and are the retired password hashes scrubbed from history? | Scrub hashes once, keep every snapshot indefinitely (Recommended) / Scrub once, thin to daily for 1 year then monthly / No scrub, wording only | none | 2026-12-07T17:00 | open |  |
 | Q2 | A1 | One daily export makes a side-by-side restore copy up to 24 h old (was 6 h); Time Travel only restores in place. Accept? | Accept, with a documented restore-export-undo emergency procedure (Recommended) / Export twice a day / Keep 6-hourly exports | none | 2026-12-07T17:00 | open |  |
-| QB1 | B4 | See #2804 (QB1) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
+| QB1 | B4 | See #2804 (QB1) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB2 | B4 | See #2804 (QB2) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
-| QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
-| QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
-| QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
+| QB3 | B4 | See #2804 (QB3) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
+| QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | answered | (a) (Recommended) (owner, 2026-12-03T20:32-08:00) |
 | QB7 | B4 | See #2804 (QB7) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
 | QB4 | B5 | Host cron inventory, see #2804 | (a) (Recommended) / (b) | (a) (Recommended) | 2026-12-08T17:00 | open |  |
 
