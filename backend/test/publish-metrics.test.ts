@@ -433,7 +433,7 @@ describe("open misses and their causes", () => {
     expect(miss(m, "ds000139")?.cause).toBe("held-for-screen");
   });
 
-  test("each miss names its request's held cause (ADR 0153), and a screen cause is a screen hold", async () => {
+  test("each miss names its request's held cause (ADR 0157), and a screen cause is a screen hold", async () => {
     seedEpoch();
     // The release stamped why: a photograph a person must look at.
     const photo = seedMirror(140, { visibility: "private" });

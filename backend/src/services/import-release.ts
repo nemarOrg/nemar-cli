@@ -1,5 +1,5 @@
 /**
- * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+ * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0156, #2714).
  *
  * Finalize no longer approves a mirror. It checks that every annexed key of the committed tree has
  * an object of its declared size in the bucket, reports that check (`import_jobs.data_verified_*`),
@@ -24,7 +24,7 @@
  * administrator here, and again by the orchestrator at every call of the run.
  *
  * A screen that needs an acknowledgment nobody gave is offered to the server's own acknowledgment
- * first (ADR 0153, `import-auto-ack.ts`): a mirror held only for unread formats or image and
+ * first (ADR 0157, `import-auto-ack.ts`): a mirror held only for unread formats or image and
  * document files on a public upstream is acknowledged under `requested_by` and released at once.
  * Every outcome that holds a request stamps its cause (`held_cause`, migration 0178).
  *
@@ -168,7 +168,7 @@ export async function importDataUnverified(db: D1Database, datasetId: string): P
  * The paths NEMAR itself writes after an import, none of which holds annexed data: the CI
  * workflows (`.github/`), enrichment's `.nemar/` files but the privacy ledger, and `.bidsignore`.
  * Narrower than `isEnrichmentPath`, which also takes `participants.tsv`, a table a dataset's own
- * data may carry (ADR 0152).
+ * data may carry (ADR 0156).
  */
 export function isNemarWrittenPath(path: string): boolean {
   if (path === LEDGER_REPO_PATH) return false;
@@ -422,7 +422,7 @@ export async function releaseHeldImport(
 }
 
 /**
- * The held cause each holding outcome names (ADR 0153); the outcome itself is the stamp's detail.
+ * The held cause each holding outcome names (ADR 0157); the outcome itself is the stamp's detail.
  * `acknowledgment-needed` is absent: the automatic acknowledgment stamps the screen's own cause. An
  * outcome absent here, and not a dispatch refusal, holds nothing or says nothing new (in flight,
  * not yet, not here, an error).
@@ -533,7 +533,7 @@ async function decideRelease(
           break;
         }
         // Nobody acknowledged it: the server's own acknowledgment, for what the batch rule covers
-        // on a public upstream (ADR 0153). Recorded under `requested_by`; anything else is held,
+        // on a public upstream (ADR 0157). Recorded under `requested_by`; anything else is held,
         // its cause stamped.
         const auto = await autoAcknowledgeMirror(env, datasetId, request);
         if (auto.kind === "stale")
@@ -772,7 +772,7 @@ export async function recheckCiPendingMirrors(
         continue;
       }
       if (action.kind !== "unblock") {
-        // Still pending or running: held for BIDS validation (ADR 0153). `updated_at` untouched.
+        // Still pending or running: held for BIDS validation (ADR 0157). `updated_at` untouched.
         await stampHeldCause(db, row.id, "bids-pending", row.block_reason);
         continue;
       }
@@ -870,7 +870,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
                AND j.attempt_started_at IS NOT NULL AND h.requested_at >= j.attempt_started_at)
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
-               -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, whose
+               -- ADR 0157: a screen awaiting an acknowledgment the server has not decided, whose
                -- cause was stamped before the screen it now holds (as heldCauseOf reads it), or
                -- that could not be decided because a read failed (a detail that starts 'retry:'),
                -- at most every six hours. A refusal on what was read is final until the screen

@@ -134,7 +134,7 @@ function lineage(outcome: LineageResult["outcome"], sources: LineageSource[]): L
 }
 
 describe("the closed table of recording dates", () => {
-  test("is exactly the acquisition-date kinds the readers parse (FIF's and NIfTI's since ADR 0153)", () => {
+  test("is exactly the acquisition-date kinds the readers parse (FIF's and NIfTI's since ADR 0157)", () => {
     expect([...ACK_CREDITED_KINDS].sort()).toEqual([
       "acq-time-dated",
       "brainvision-segment-date",

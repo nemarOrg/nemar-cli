@@ -1,6 +1,6 @@
 /**
  * Every place that starts an import attempt stamps `attempt_started_at` and clears the previous
- * attempt's data check, in the same statement (ADR 0152). The onboard workflow never posts
+ * attempt's data check, in the same statement (ADR 0156). The onboard workflow never posts
  * `preparing`: an attempt starts at the import route's seed, the retry route, the auto-import's
  * re-dispatch of a failed import, and the retry engine's dispatch. Each is driven through its own
  * entry point here, never by posting `preparing` or by writing the columns.

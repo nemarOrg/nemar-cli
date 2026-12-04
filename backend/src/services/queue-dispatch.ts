@@ -7,7 +7,9 @@ import { handleOutboxBatch, isBroadcastOutboxMessage } from "./email-outbox";
  * Queue consumer entry (epic #1893). One Worker consumes several queues, and a batch holds
  * messages of one queue, so dispatch is per message on its body. A branch is added here for
  * each kind of message; anything unrecognised is acked and logged, never retried, because a
- * retry of a message nobody handles only delays its dead-lettering.
+ * retry of a message nobody handles only delays its dead-lettering. The batch's `batch.queue`
+ * (it differs by environment) is passed to each handler, which names it in the error record of a
+ * failed message.
  */
 export async function dispatchQueueBatch(batch: MessageBatch<unknown>, env: Bindings) {
   const broadcasts: Message<BroadcastOutboxMessage>[] = [];
@@ -23,6 +25,6 @@ export async function dispatchQueueBatch(batch: MessageBatch<unknown>, env: Bind
       message.ack();
     }
   }
-  if (broadcasts.length > 0) await handleOutboxBatch(broadcasts, env);
-  if (emailEvents.length > 0) await handleEmailEventBatch(emailEvents, env);
+  if (broadcasts.length > 0) await handleOutboxBatch(broadcasts, env, batch.queue);
+  if (emailEvents.length > 0) await handleEmailEventBatch(emailEvents, env, batch.queue);
 }

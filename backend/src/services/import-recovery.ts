@@ -59,7 +59,7 @@ export interface ImportGuardState {
   /** Did the import ever reach `complete`? Belt-and-suspenders; see runner. */
   importReachedComplete: boolean;
   /**
-   * What the awaiting-publication rule reads (ADR 0152). Left out, the rule cannot hold, and the
+   * What the awaiting-publication rule reads (ADR 0156). Left out, the rule cannot hold, and the
    * decision is the leftover-state one alone.
    */
   awaiting?: {
@@ -88,7 +88,7 @@ export type ImportRecoveryDecision =
         | "has_version"
         | "upstream_inaccessible"
         | "mirror_lag"
-        /** Awaiting publication, but the job could not be left `complete` (ADR 0152). */
+        /** Awaiting publication, but the job could not be left `complete` (ADR 0156). */
         | "awaiting_publication_unrecorded";
     };
 
@@ -134,7 +134,7 @@ export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecisio
 export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure line captured";
 
 /**
- * The SET fragment every statement that STARTS an import attempt carries (ADR 0152): the attempt is
+ * The SET fragment every statement that STARTS an import attempt carries (ADR 0156): the attempt is
  * stamped, and the previous attempt's data check is cleared, because it proved another run's copy.
  * The import route's seed, the retry route, the auto-import's re-dispatch, the retry engine's
  * dispatch and the import-state `preparing` callback all start one. Recovery reads the stamp to
@@ -148,7 +148,7 @@ export const ATTEMPT_START_SET_SQL =
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 
 /**
- * A job that failed only AFTER it requested publication (ADR 0152): the stage is `finalize`, the
+ * A job that failed only AFTER it requested publication (ADR 0156): the stage is `finalize`, the
  * error says nothing specific (a generic orphan: the report job's roll-up, the stuck sweep's
  * words, none; or the reporter's "no failure line"), and the dataset's open request was filed
  * in THIS attempt, at or after its `attempt_started_at`. Such a job's data was copied and its
@@ -380,7 +380,7 @@ export async function runImportRecovery(
   let decision = classifyRecovery(job?.last_error ?? null, state);
 
   if (decision.action === "awaiting_publication") {
-    // Left `complete` at `finalize` for the server's release (ADR 0152). `last_error` is KEPT, with
+    // Left `complete` at `finalize` for the server's release (ADR 0156). `last_error` is KEPT, with
     // the note appended, so what happened to the run stays readable; `integrity_checked_at` is
     // cleared so the integrity check reads the bucket again for this attempt.
     try {

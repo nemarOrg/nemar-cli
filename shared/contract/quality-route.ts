@@ -46,8 +46,13 @@ export const QUALITY_RECORD_FORMAT = "nemar.quality-record.v1";
 /** The format word of the processing endpoint's answer. */
 export const QUALITY_PROCESSING_FORMAT = "nemar.processing-record.v1";
 
-/** The most bytes of a recording's signalJourney record the route reads (ADR 0137, plan C13). */
-export const QUALITY_RECORD_MAX_BYTES = 512 * 1024;
+/**
+ * The most bytes of a recording's signalJourney record the route reads (ADR 0137, plan C13): 4 MiB, the
+ * same as one view file. nemar-floor's record carries the floor's decisions inline (its channel table and
+ * bad windows grow with the recording), and nemar-process's floor writer refuses a record over this same
+ * limit, which a drift test there holds equal to this constant at its pin.
+ */
+export const QUALITY_RECORD_MAX_BYTES = 4 * 1024 * 1024;
 
 /** The most bytes of one view file (neuroschema `caps.bytes_per_role`, the schema's `size` maximum). */
 export const QUALITY_FILE_MAX_BYTES = 4_194_304;

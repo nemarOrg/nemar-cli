@@ -263,6 +263,7 @@ import { computeCommand } from "./admin-compute.js";
 import { importHeldCommand } from "./admin-import-held.js";
 import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
+import { meshCommand } from "./admin-mesh.js";
 import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
 import { publishCommand } from "./admin-publish.js";
@@ -8430,6 +8431,7 @@ const ADMIN_ALERT_ROWS: Array<{ key: keyof AdminAlertPreferences; label: string 
   { key: "support_tickets", label: "Support tickets assigned to you" },
   { key: "compute_requests", label: "Compute access requests" },
   { key: "storage_alerts", label: "Storage policy alerts" },
+  { key: "mesh_alerts", label: "MeSH mirror alerts" },
 ];
 
 emailPrefsCommand
@@ -8498,6 +8500,7 @@ emailPrefsCommand
   .option("--support-tickets <bool>", "Enable/disable support ticket notifications")
   .option("--compute-requests <bool>", "Enable/disable compute access request notifications")
   .option("--storage-alerts <bool>", "Enable/disable storage policy alerts")
+  .option("--mesh-alerts <bool>", "Enable/disable MeSH mirror alerts")
   .option("--all <bool>", "Enable/disable all notifications (recalls are always on)")
   .option(
     "--user <username>",
@@ -8516,6 +8519,7 @@ emailPrefsCommand
       supportTickets?: string;
       computeRequests?: string;
       storageAlerts?: string;
+      meshAlerts?: string;
       all?: string;
       user?: string;
     }) => {
@@ -8555,6 +8559,7 @@ emailPrefsCommand
         updates.support_tickets = val;
         updates.compute_requests = val;
         updates.storage_alerts = val;
+        updates.mesh_alerts = val;
         for (const category of COMMUNITY_MAIL_CATEGORIES) updates[category] = val;
       } else {
         const chosen: Partial<EmailPreferences> = {
@@ -8568,6 +8573,7 @@ emailPrefsCommand
           support_tickets: parseBool(options.supportTickets),
           compute_requests: parseBool(options.computeRequests),
           storage_alerts: parseBool(options.storageAlerts),
+          mesh_alerts: parseBool(options.meshAlerts),
         };
 
         if (Object.values(chosen).every((value) => value === undefined)) {
@@ -8582,6 +8588,7 @@ emailPrefsCommand
           console.log("  --support-tickets <bool>       Support ticket notifications");
           console.log("  --compute-requests <bool>      Compute access request notifications");
           console.log("  --storage-alerts <bool>        Storage policy alerts");
+          console.log("  --mesh-alerts <bool>           MeSH mirror alerts");
           console.log("  --all <bool>                   All notifications");
           process.exit(1);
         }
@@ -8607,6 +8614,7 @@ emailPrefsCommand
           support_tickets: "Support tickets:      ",
           compute_requests: "Compute requests:     ",
           storage_alerts: "Storage alerts:       ",
+          mesh_alerts: "MeSH alerts:          ",
         };
         for (const row of ADMIN_ALERT_ROWS) {
           const enabled = result[row.key];
@@ -10159,7 +10167,7 @@ importWeeklyCommand
 importCommand.addCommand(importWeeklyCommand.name("weekly"));
 // Time to publish and availability (epic #2713, #2717): src/commands/admin-import-metrics.ts.
 importCommand.addCommand(importMetricsCommand);
-// The held mirror imports and their causes (epic #2713, #2715, ADR 0153): admin-import-held.ts.
+// The held mirror imports and their causes (epic #2713, #2715, ADR 0157): admin-import-held.ts.
 importCommand.addCommand(importHeldCommand);
 
 // ============================================================================
@@ -10814,6 +10822,7 @@ adminCommand.addCommand(prReviewsCommand);
 adminCommand.addCommand(repullCommand);
 adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
+adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked

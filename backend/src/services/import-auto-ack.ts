@@ -1,11 +1,11 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * names why every held mirror is held (ADR 0153, epic #2713, #2715).
+ * names why every held mirror is held (ADR 0157, epic #2713, #2715).
  *
  * A mirror (`on` id) is a copy of an OpenNeuro snapshot whose bytes are public upstream under the
  * upstream's license. When its identifier screen needs an acknowledgment, the server records one
  * itself, under the rules of the batch acknowledgment (ADR 0086, amendments of 2026-11-25 and
- * 2026-11-28), and the release (`import-release.ts`, ADR 0152) then publishes it. The rules are
+ * 2026-11-28), and the release (`import-release.ts`, ADR 0156) then publishes it. The rules are
  * not new: `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and
  * `buildAckReason` from `shared/upstream-ack.ts`, so a photo, face or questionnaire file, a BIDS
  * photograph, a direct identifier, a free-text finding or an unread sidecar is never acknowledged

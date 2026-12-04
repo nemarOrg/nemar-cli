@@ -72,7 +72,7 @@ export const READER_INCOMPLETE_REASONS = [
   "external-link",
   "content-absent",
   // A field that can hold a person (a name, an id, a comment, a free-text description) that the
-  // reader could not read or read only in part: never credited by an acknowledgment (ADR 0153).
+  // reader could not read or read only in part: never credited by an acknowledgment (ADR 0157).
   "person-field-unread",
 ] as const;
 export type ReaderIncompleteReason = (typeof READER_INCOMPLETE_REASONS)[number];

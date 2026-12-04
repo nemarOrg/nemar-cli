@@ -826,7 +826,7 @@ Examples:
           if (applied) {
             for (const line of resultLines("Applied:", applied)) console.log(plain(line));
             console.log(
-              "An acknowledged OpenNeuro mirror (an on dataset) whose import is complete is released for publication automatically: the server dispatches its approval within 30 minutes, attributed to you (ADR 0152).",
+              "An acknowledged OpenNeuro mirror (an on dataset) whose import is complete is released for publication automatically: the server dispatches its approval within 30 minutes, attributed to you (ADR 0156).",
             );
           } else console.log(UPSTREAM_ACK_COPY["cli:nothing_recorded"].statement);
         }

@@ -1,4 +1,4 @@
-# ADR 0152: The server publishes a held mirror import when its verdict arrives
+# ADR 0156: The server publishes a held mirror import when its verdict arrives
 
 **Status:** accepted
 **Date:** 2026-12-03

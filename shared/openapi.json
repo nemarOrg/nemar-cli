@@ -3,7 +3,7 @@
   "info": {
     "title": "NEMAR API",
     "version": "1.0.0",
-    "description": "Public read surface of api.nemar.org's dataset catalog, generated from the shared wire contract (shared/contract/) rather than hand-written (issue #937). Covers the catalog list, detail, search, and facet-vocabulary endpoints only -- write routes, auth, admin, and sandbox endpoints are not documented here."
+    "description": "Public read surface of api.nemar.org's dataset catalog, generated from the shared wire contract (shared/contract/) rather than hand-written (issue #937). Covers the catalog list, detail, search, and facet-vocabulary endpoints, and the public MeSH lookup, only -- write routes, auth, admin, and sandbox endpoints are not documented here."
   },
   "servers": [
     {
@@ -19,6 +19,10 @@
     {
       "name": "Datasets",
       "description": "Public dataset catalog reads."
+    },
+    {
+      "name": "MeSH",
+      "description": "NLM-compatible MeSH descriptor lookup from NEMAR's mirror of NLM's data."
     }
   ],
   "components": {
@@ -1403,6 +1407,145 @@
           }
         },
         "description": "GET /datasets/facets response envelope: the declared facet vocabulary with counts."
+      },
+      "MeshLookupResponse": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string",
+              "description": "NLM's resource URI, e.g. \"http://id.nlm.nih.gov/mesh/D004569\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "The descriptor's preferred label, as NLM writes it."
+            }
+          },
+          "required": [
+            "resource",
+            "label"
+          ]
+        },
+        "description": "NLM's descriptor lookup answer: a bare array, possibly empty."
+      },
+      "MeshError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "mirror_unavailable"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "Which parameter was refused and why, or why nothing is served."
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ],
+        "description": "Error envelope of the MeSH routes."
+      },
+      "MeshService": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string",
+            "enum": [
+              "NEMAR MeSH mirror"
+            ]
+          },
+          "acknowledgment": {
+            "type": "string"
+          },
+          "terms_url": {
+            "type": "string"
+          },
+          "mesh_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The served release's MeSH year."
+          },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "NLM's descriptor file the release was loaded from."
+          },
+          "source_last_modified": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "NLM's Last-Modified for that file."
+          },
+          "loaded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the release began to be served (ISO 8601)."
+          },
+          "descriptor_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "term_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "current",
+              "stale",
+              "empty"
+            ]
+          },
+          "notice": {
+            "type": "string",
+            "description": "Present only when `freshness` is `stale`."
+          },
+          "endpoints": {
+            "type": "object",
+            "properties": {
+              "lookup_descriptor": {
+                "type": "string",
+                "enum": [
+                  "/mesh/lookup/descriptor"
+                ]
+              }
+            },
+            "required": [
+              "lookup_descriptor"
+            ]
+          }
+        },
+        "required": [
+          "service",
+          "acknowledgment",
+          "terms_url",
+          "mesh_version",
+          "source_url",
+          "source_last_modified",
+          "loaded_at",
+          "descriptor_count",
+          "term_count",
+          "freshness",
+          "endpoints"
+        ],
+        "description": "GET /mesh: what the MeSH mirror serves."
       }
     },
     "parameters": {}
@@ -2412,6 +2555,453 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mesh/lookup/descriptor": {
+      "get": {
+        "summary": "Look up MeSH descriptors by preferred label (NLM-compatible)",
+        "description": "The answer NLM's https://id.nlm.nih.gov/mesh/lookup/descriptor gives, served from NEMAR's local mirror of NLM's yearly descriptor file, so an NLM client switches by its base URL. No key; counted by the anonymous rate-limit bucket. Every answer, errors included, carries NLM's attribution, the MeSH version and the mirror's freshness in headers.",
+        "tags": [
+          "MeSH"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Required. Matched case-insensitively against preferred labels only, never entry terms (as NLM does): 1 to 500 characters after trimming."
+            },
+            "required": true,
+            "description": "Required. Matched case-insensitively against preferred labels only, never entry terms (as NLM does): 1 to 500 characters after trimming.",
+            "name": "label",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "exact",
+                "contains",
+                "startswith"
+              ],
+              "description": "How the label is matched. Default \"exact\". \"contains\" and \"startswith\" need at least 3 characters."
+            },
+            "required": false,
+            "description": "How the label is matched. Default \"exact\". \"contains\" and \"startswith\" need at least 3 characters.",
+            "name": "match",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "Most descriptors returned, 1 to 50. Default 10."
+            },
+            "required": false,
+            "description": "Most descriptors returned, 1 to 50. Default 10.",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "\"current\" or the MeSH year the mirror serves (see GET /mesh); any other year is refused, since only one release is served."
+            },
+            "required": false,
+            "description": "\"current\" or the MeSH year the mirror serves (see GET /mesh); any other year is refused, since only one release is served.",
+            "name": "year",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching descriptors, shortest label first. Cache-Control: public, max-age=3600.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshLookupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A missing or invalid parameter, a contains or startswith label that is too short, or a year the mirror does not serve.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The mirror serves no release yet, or cannot be read (`mirror_unavailable`); the headers then describe an empty mirror.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "Seconds; always 3600."
+                },
+                "required": true,
+                "description": "Seconds; always 3600."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mesh": {
+      "get": {
+        "summary": "The MeSH mirror's version, source, freshness and attribution",
+        "description": "Answers 200 whether or not a release is served (503 only when the mirror cannot be read): with none, the version fields are null and `freshness` is \"empty\".",
+        "tags": [
+          "MeSH"
+        ],
+        "responses": {
+          "200": {
+            "description": "The mirror's state.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshService"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The mirror cannot be read (`mirror_unavailable`); the headers describe an empty mirror.",
+            "headers": {
+              "X-MeSH-Attribution": {
+                "schema": {
+                  "type": "string",
+                  "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+                },
+                "required": true,
+                "description": "Always \"MeSH data from the U.S. National Library of Medicine (NLM). NLM is the source of these data and has not endorsed NEMAR or this service.\""
+              },
+              "X-MeSH-Version": {
+                "schema": {
+                  "type": "string",
+                  "description": "The served release's MeSH year, or \"none\" when nothing is served."
+                },
+                "required": true,
+                "description": "The served release's MeSH year, or \"none\" when nothing is served."
+              },
+              "X-MeSH-Source-Last-Modified": {
+                "schema": {
+                  "type": "string",
+                  "description": "NLM's Last-Modified for the served file, when known."
+                },
+                "required": false,
+                "description": "NLM's Last-Modified for the served file, when known."
+              },
+              "X-MeSH-Freshness": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "current",
+                    "stale",
+                    "empty"
+                  ]
+                },
+                "required": true
+              },
+              "X-MeSH-Notice": {
+                "schema": {
+                  "type": "string",
+                  "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+                },
+                "required": false,
+                "description": "Only when stale: \"This mirror may not reflect the most current MeSH data available from NLM.\""
+              },
+              "Link": {
+                "schema": {
+                  "type": "string",
+                  "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+                },
+                "required": true,
+                "description": "<https://www.nlm.nih.gov/databases/download/terms_and_conditions_mesh.html>; rel=\"license\""
+              },
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "*"
+                  ]
+                },
+                "required": true
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "description": "Seconds; always 3600."
+                },
+                "required": true,
+                "description": "Seconds; always 3600."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshError"
                 }
               }
             }

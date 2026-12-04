@@ -1,4 +1,4 @@
-# ADR 0153: The server acknowledges a mirror's unread formats and names every held cause
+# ADR 0157: The server acknowledges a mirror's unread formats and names every held cause
 
 **Status:** accepted
 **Date:** 2026-12-03
@@ -10,7 +10,7 @@ Epic #2713, issue #2715.
 ## Context
 
 An OpenNeuro mirror is a copy of a public snapshot: its bytes are already public upstream, under the upstream's license.
-Its identifier screen asks for an acknowledgment whenever it holds a format no reader parses or an image or document file, and since ADR 0152 the server publishes a mirror only once its screen is clear or acknowledged.
+Its identifier screen asks for an acknowledgment whenever it holds a format no reader parses or an image or document file, and since ADR 0156 the server publishes a mirror only once its screen is clear or acknowledged.
 Every acknowledgment was a person's (ADR 0086, the batch acknowledgment of 2026-11-25 included), and ADR 0089 refused any automatic one, so these mirrors waited for a person whose reading could add nothing the upstream had not already published.
 Held mirrors also gave no reason in one word, so nobody could see what the 24-hour goal was missing on.
 
@@ -20,7 +20,7 @@ Lead ruling of the same day, inside the amendments' limits: photographs, faces, 
 ## Decision
 
 **The server acknowledges a mirror's screen under the batch acknowledgment's rules, not new ones** (`backend/src/services/import-auto-ack.ts`).
-When the release (ADR 0152) finds an `on` request whose screen asks for an acknowledgment nobody gave, it evaluates `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and `buildAckReason` from `shared/upstream-ack.ts` (ADR 0086, amendments of 2026-11-25 and 2026-11-28), in the route's order: the screen, then `main`'s head, then the screened commit's file list, then the lineage, then the upstream's access when recording dates are covered.
+When the release (ADR 0156) finds an `on` request whose screen asks for an acknowledgment nobody gave, it evaluates `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and `buildAckReason` from `shared/upstream-ack.ts` (ADR 0086, amendments of 2026-11-25 and 2026-11-28), in the route's order: the screen, then `main`'s head, then the screened commit's file list, then the lineage, then the upstream's access when recording dates are covered.
 So a direct identifier, a free-text or local-path finding, an unread sidecar, table or code file, a partial read of a non-date reader, a stale screen, and a photo, face or questionnaire file or BIDS photograph are never acknowledged.
 Recording dates are acknowledged on a mirror (owner decision of 2026-12-03): the import writes the snapshot into the mirror's own `dataset_description.json` `SourceDatasets` (ADR 0111), and that entry is the dataset's credit of its upstream under the 2026-11-28 amendment's credited rule, OpenNeuro's public snapshot being open access.
 Three things differ, for a mirror only:
@@ -34,7 +34,7 @@ Three things differ, for a mirror only:
   No tag, an unresolved or incompatible lineage, or another source named first is `license-unknown`, never acknowledged; a registry that did not answer, or an upstream's access nobody could read, is asked again.
 - **The recorder.** The import's administrator account, checked as an active administrator before anything is read and again in the record's own guard.
 
-**The record.** The acknowledgment is recorded under the import's administrator account (`requested_by`, the account ADR 0152 attributes a clear release to), because the approval honors an acknowledgment only for its recorder; with `identifier_screen_ack_automated = 1` (migration 0178), the reason from `buildAckReason`, and an `identifier_screen_acknowledged` audit row carrying the lineage, `automated: true` and the upstream DOI, in one transaction behind one guard: the request is an `on` id, still `requested`, has no acknowledgment, and holds exactly the screen evaluated.
+**The record.** The acknowledgment is recorded under the import's administrator account (`requested_by`, the account ADR 0156 attributes a clear release to), because the approval honors an acknowledgment only for its recorder; with `identifier_screen_ack_automated = 1` (migration 0178), the reason from `buildAckReason`, and an `identifier_screen_acknowledged` audit row carrying the lineage, `automated: true` and the upstream DOI, in one transaction behind one guard: the request is an `on` id, still `requested`, has no acknowledgment, and holds exactly the screen evaluated.
 No other request can carry an automatic acknowledgment, and the admin-only rule is unchanged: the recorder is an active administrator, re-checked by the release and by the orchestrator.
 A trigger lowers the flag whenever another write sets or clears the acknowledgment (a person's over it, a re-screen's reset).
 The release then dispatches the approval at once.
@@ -77,4 +77,4 @@ The per-screen admin mail says a mirror may be published automatically when it i
 - `backend/src/services/import-auto-ack.ts`, `backend/src/services/import-release.ts`, `backend/src/routes/admin/import-held.ts`, `backend/src/routes/admin/upstream-ack.ts`, `backend/src/services/publish-metrics.ts`, `backend/src/services/identifier-screen.ts` (`MIRROR_AUTO_ACK_LINE`), `shared/license-lineage.ts` (origin `mirror`), `backend/src/db/migrations/0178_publication_requests_held_cause.sql`, `src/commands/admin-import-held.ts`.
 - Tests: `backend/test/import-auto-ack.test.ts`, `backend/test/held-cause-migration.test.ts`, `backend/test/publish-metrics.test.ts`, `test/import-held-cli.test.ts`, `test/identifier-screen-ci.test.ts` (`bids_photo_files`), `test/upstream-ack-date-readers.unit.test.ts`.
 - `scripts/identifier-screen-ci-lib.ts` and `shared/identifier-scan.ts` (`bidsPhotoCount`), `shared/identifier-screen-report.ts` (`bids_photo_files`).
-- ADR 0086 (the screen and its acknowledgment), ADR 0089 (the import scrub), ADR 0085 (corrections of published data), ADR 0152 (the release).
+- ADR 0086 (the screen and its acknowledgment), ADR 0089 (the import scrub), ADR 0085 (corrections of published data), ADR 0156 (the release).

@@ -18,9 +18,11 @@ import { secureHeaders } from "hono/secure-headers";
 // keeps both in lockstep and asserts equality post-bump, so drift between
 // the two manifests fails the bump rather than silently shipping.
 import pkg from "../../package.json" with { type: "json" };
+import { guardD1Handlers, guardD1Requests } from "./lib/d1-guard";
 import { notFoundResponse } from "./lib/not-found";
 import { optionalAuthMiddleware } from "./middleware/auth";
 import { maintenanceMode } from "./middleware/maintenance";
+import { noStoreServerErrors } from "./middleware/no-store-errors";
 import { rateLimiter } from "./middleware/rateLimit";
 import {
   exceptionReason,
@@ -43,6 +45,7 @@ import { catalogIndexResponse, dataRoutes } from "./routes/data";
 import { datasetRoutes } from "./routes/datasets";
 import { mailRoutes } from "./routes/mail";
 import { mcpRoutes } from "./routes/mcp";
+import { meshRoutes } from "./routes/mesh";
 import { neurobagelRoutes } from "./routes/neurobagel";
 import { newsRoutes } from "./routes/news";
 import { oauthRoutes } from "./routes/oauth";
@@ -119,6 +122,7 @@ import {
 } from "./services/import-weekly-summary-sweep";
 import { handleInboundEmail } from "./services/inbound-mail";
 import { manifestIntegritySweep } from "./services/manifest-sweep";
+import { MESH_SYNC_CRON, meshCronLogLine, runMeshSyncCron } from "./services/mesh/cron";
 import { runNeurobagelReconcileCron } from "./services/neurobagel-hooks";
 import {
   runNeurobagelVerificationSweepCron,
@@ -234,6 +238,7 @@ api.get("/", (c) => {
       webhooks: "/webhooks/*",
       schemas: "/schemas/*",
       openapi: "/openapi.json",
+      mesh: "/mesh/*",
     },
   });
 });
@@ -260,6 +265,7 @@ api.route("/stats", statsRoutes);
 // Unsubscribe links in community mail (epic #2260 phase 2): public, no session, the signed token is the
 // whole authority. Mounted with the rest of `api`, so it is also at /nemar/mail.
 api.route("/mail", mailRoutes);
+api.route("/mesh", meshRoutes);
 
 // The Neurobagel artifact store, read side (epic #1586 phase 4, ADR 0084): the index
 // and artifacts the node's loader pulls, behind one shared bearer secret, each answer
@@ -399,6 +405,11 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // mcp): one unsampled Analytics Engine point per response at or above 500 and per escaping throw
 // (#2634). See middleware/server-errors.ts for the layout and the per-kind caps.
 app.use("*", recordServerErrors);
+// Second, before the host fork, so every host's handlers get the guarded D1: reads refused by a transient
+// D1 condition are retried within a bound, and a request that still fails answers 503 with Retry-After
+// ("A transient backend condition answers 503 with Retry-After"; lib/d1-guard.ts).
+app.use("*", guardD1Requests);
+app.use("*", noStoreServerErrors);
 
 // data.nemar.org dispatches to the data sub-app at root, so the public
 // contract is `data.nemar.org/<id>/<version>/...` without a /data/ prefix.
@@ -959,8 +970,10 @@ async function scheduledCleanup(env: Bindings): Promise<void> {
 
 // The queue, email and scheduled handlers go through `recordHandlerFailures`: a throw from any of them
 // writes one unsampled Analytics Engine point (#2634) and is rethrown. A job a handler hands to
-// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts).
-export default recordHandlerFailures({
+// `waitUntil` with its own `.catch` is not recorded (middleware/server-errors.ts). Outside it,
+// `guardD1Handlers` (the default export, at the end) runs each with the guarded D1, whose reads a
+// transient D1 condition retries.
+const workerHandlers = recordHandlerFailures({
   fetch: app.fetch,
   async queue(batch: MessageBatch<unknown>, env: Bindings, _ctx: ExecutionContext) {
     await dispatchQueueBatch(batch, env);
@@ -971,6 +984,34 @@ export default recordHandlerFailures({
     await handleInboundEmail(message, env);
   },
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
+    // The MeSH mirror's sync has its own daily invocation (production's "20 5 * * *") so its
+    // download and parse do not share the daily or 30-minute tick's subrequest and CPU budget, on
+    // which other jobs depend. It returns here, before the daily section below, which every other
+    // cron string falls through to. PRODUCTION-ONLY, by AGENTS.md's default for a new cron job and
+    // for that rule's reason: its alert mails the admins, and the dev Worker shares production's
+    // `users` table; so it is not in staging's triggers or DEV_CRON_ALLOWLIST, and the run also
+    // refuses outside production on its own. Most days it takes one idle step: the steps gate
+    // themselves to a check every 30 days, a load or purge in progress, or a retry after a failure.
+    if (event.cron === MESH_SYNC_CRON) {
+      if (!isNonProductionEnv(env)) {
+        ctx.waitUntil(
+          runMeshSyncCron(env, { now: new Date(event.scheduledTime) })
+            .then((r) => {
+              if (!r) return;
+              const { line, error } = meshCronLogLine(r);
+              if (error) console.error(line);
+              else console.log(line);
+            })
+            .catch((err) =>
+              console.error(
+                "[mesh-sync] run failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+      }
+      return;
+    }
     // Two cron schedules share this handler; branch on which one fired so the
     // daily jobs don't run on the frequent auto-import tick (#775). The
     // frequent tick self-gates to ~90 min, so it's cheap on the off-ticks.
@@ -1011,7 +1052,7 @@ export default recordHandlerFailures({
               ),
             ),
         );
-        // ADR 0152: held OpenNeuro mirror imports. Re-checks a mirror request blocked while BIDS
+        // ADR 0156: held OpenNeuro mirror imports. Re-checks a mirror request blocked while BIDS
         // validation was pending, publishes held imports whose gates are now clear through the
         // approve-dispatch path, and re-dispatches a server run whose lease lapsed on an error.
         // PRODUCTION-ONLY and absent from DEV_CRON_ALLOWLIST: it dispatches approvals against the
@@ -2097,3 +2138,5 @@ export default recordHandlerFailures({
     );
   },
 });
+
+export default guardD1Handlers(workerHandlers);

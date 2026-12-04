@@ -1,6 +1,6 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * every held mirror carries one cause (ADR 0153, epic #2713, #2715).
+ * every held mirror carries one cause (ADR 0157, epic #2713, #2715).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, and the real entry
  * points (`releaseHeldImport`, `sweepHeldImports`, `recheckCiPendingMirrors`, `notifyAdminsOfScreen`,

@@ -1,5 +1,5 @@
 /**
- * Migration 0177 (ADR 0152, #2714): finalize's data check and the import attempt's start, on
+ * Migration 0177 (ADR 0156, #2714): finalize's data check and the import attempt's start, on
  * `import_jobs`.
  *
  * Runs against a real in-memory SQLite database via bun:sqlite (no mocks), applying every

@@ -34,6 +34,7 @@ import {
   startLifecycleFixture,
 } from "../backend/test/helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   drive,
   finishAtTapis,
   floorOutputs,
@@ -60,6 +61,10 @@ import { cellText } from "../src/commands/admin-compute-pipeline";
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const REPO_ROOT = join(import.meta.dir, "..");
 const handle = makeComputeApp();
+/** The registry's current nemar-floor version and engine, escaped for a pattern. */
+const reText = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const FLOOR_VERSION_RE = reText(FLOOR_TUPLE.version);
+const FLOOR_ENGINE_RE = reText(FLOOR_TUPLE.engine);
 
 let fx: LifecycleFixture;
 let configDir: string;
@@ -535,7 +540,9 @@ describe("stamps", () => {
     const lines = r.stdout.trim().split("\n");
     expect(lines).toHaveLength(3);
     expect(lines[0]).toMatch(
-      /nm000106 v1\.0\.0\s+nemar-floor 1\.0\.0-b2 eegprep@0\.5\.0\+4df5bbe8cd4adcdcc9e1235b59d05854338778f4 bids attempt 1\s+dispatched job job_[0-9a-f]{24}/,
+      new RegExp(
+        `nm000106 v1\\.0\\.0\\s+nemar-floor ${FLOOR_VERSION_RE} ${FLOOR_ENGINE_RE} bids attempt 1\\s+dispatched job job_[0-9a-f]{24}`,
+      ),
     );
     expect(lines[2]).toContain("nm000104");
   });
@@ -663,7 +670,9 @@ describe("status: the grid (ADR 0134 decision 5, epic #2324 phase 4a)", () => {
     expect(r.exitCode).toBe(0);
     const lines = r.stdout.trim().split("\n");
     expect(lines[0]).toMatch(
-      /^nemar-floor 1\.0\.0-b2: covered 1 of 2 eligible \(50%\), complete [01], at any recipe version 1$/,
+      new RegExp(
+        `^nemar-floor ${FLOOR_VERSION_RE}: covered 1 of 2 eligible \\(50%\\), complete [01], at any recipe version 1$`,
+      ),
     );
     expect(r.stdout).toContain("cells: passed/total; F<n> n failed");
     const header = lines.find((l) => l.startsWith("dataset")) as string;
@@ -1144,7 +1153,7 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     expect(await count(env, "compute_pipeline_stamps")).toBe(1);
     const status = await runCli("admin", ["stamps", "--dataset", "nm000104"]);
     expect(status.stdout).toMatch(
-      /nemar-floor 1\.0\.0-b2 eegprep@0\.5\.0\+4df5bbe8cd4adcdcc9e1235b59d05854338778f4 zarr attempt 1\s+dispatched/,
+      new RegExp(`nemar-floor ${FLOOR_VERSION_RE} ${FLOOR_ENGINE_RE} zarr attempt 1\\s+dispatched`),
     );
   });
 

@@ -38,12 +38,13 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
 
 /**
  * The most requests one call of the route reads or records. Twenty, not the hundred first planned,
- * because of the Worker's per-invocation subrequest budget (1,000): each request that passes the
- * database checks costs about eight GitHub calls (the main ref, the screened tree, the description,
- * up to four README names, the enrichment) plus the registry records its lineage names (up to
- * ten, cached per DOI), and an applied mirror about five more for its release (ADR 0153: `main`,
- * a comparison, a token, the dispatch), so twenty (about 500) stays inside the budget and a
- * hundred might not.
+ * because of the Worker's per-invocation subrequest budget: each request that passes the database
+ * checks costs about eight GitHub calls (the main ref, the screened tree, the description, up to four
+ * README names, the enrichment) plus the registry records its lineage names (up to ten, cached per
+ * DOI), and an applied mirror about five more for its release (ADR 0157: `main`, a comparison, a
+ * token, the dispatch). The budget was taken to be a tenth of the real 10,000 subrequests
+ * (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), so twenty (about 500) is
+ * conservative.
  */
 export const ACK_BATCH_MAX = 20;
 
@@ -82,7 +83,7 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
   "nirx-header-date",
   "brainvision-segment-date",
   "acq-time-dated",
-  // Owner decision of 2026-12-03 (ADR 0153): the FIF reader's measurement date and the NIfTI DICOM
+  // Owner decision of 2026-12-03 (ADR 0157): the FIF reader's measurement date and the NIfTI DICOM
   // extension's dates, as the other readers' dates. MEF3's joins when its reader does.
   "fif-meas-date",
   "nifti-dicom-date",
@@ -111,7 +112,7 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
 /**
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
- * NIRx, BrainVision, and FIF and NIfTI since the owner's decision of 2026-12-03, ADR 0153). A
+ * NIRx, BrainVision, and FIF and NIfTI since the owner's decision of 2026-12-03, ADR 0157). A
  * reader joins only if no credited incomplete reason can hide a person field it did not read: FIF
  * and NIfTI report those as `person-field-unread`, which is never credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
  * with a person, as the report's per-reader tally (`read_by_format`) shows it.
@@ -588,7 +589,7 @@ export function treeEligibility(paths: readonly string[] | null): Eligibility {
  * design and does not flag. It can show a face, so a request holding one is reviewed individually
  * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own. The
  * pattern lives in `identifier-scan.ts`, where the screen counts these files over the tree and the
- * history (`bids_photo_files`, ADR 0153).
+ * history (`bids_photo_files`, ADR 0157).
  */
 export { BIDS_PHOTO_FILE };
 
@@ -718,8 +719,8 @@ export interface AckResult {
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
   /**
-   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0152
-   * and 0153), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
+   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0156
+   * and 0157), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
    */
   release?: string;
 }
