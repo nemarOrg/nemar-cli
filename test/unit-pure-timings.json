@@ -708,6 +708,7 @@
     "test/annex-key.unit.test.ts": 18,
     "test/annex-policy.test.ts": 2021,
     "test/api-client-error-message.test.ts": 63,
+    "test/api-client-transient-retry.test.ts": 165,
     "test/api-export-surface.unit.test.ts": 34,
     "test/apply-flag.unit.test.ts": 17,
     "test/approval-dispatch-token.test.ts": 18,
