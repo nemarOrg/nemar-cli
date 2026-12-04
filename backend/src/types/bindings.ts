@@ -359,6 +359,12 @@ export interface Bindings {
   // (pub.orcid.org / pub.sandbox.orcid.org); set explicitly only to point the
   // reads at a mirror, or at a local server in tests (#1255).
   ORCID_PUB_API_BASE?: string;
+  // Base host for NLM's MeSH lookup API used by enrichment Stage 2b, no trailing slash needed.
+  // Defaults to https://id.nlm.nih.gov; set only to point lookups at a local server in tests.
+  MESH_NLM_BASE_URL?: string;
+  // Base host for EBI OLS4, asked for MeSH terms when NLM cannot answer. Defaults to
+  // https://www.ebi.ac.uk/ols4; set only to point lookups at a local server in tests.
+  MESH_OLS_BASE_URL?: string;
 
   // GitHub App credentials. Optional during the migration (#432); the
   // Worker falls back to GITHUB_ADMIN_PAT when any of these are unset.
