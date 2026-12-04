@@ -57,33 +57,46 @@ let loaded: D1Database;
 let empty: D1Database;
 let ambiguous: D1Database;
 
-beforeAll(async () => {
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-validate-${i + 1}`]),
-    ),
-  });
-  loaded = (await mf.getD1Database("DB1")) as unknown as D1Database;
-  await applyMigrations(loaded, migrationFiles());
-  await loadMeshFixture(loaded, NOW);
-  empty = (await mf.getD1Database("DB2")) as unknown as D1Database;
-  await applyMigrations(empty, migrationFiles());
-  ambiguous = (await mf.getD1Database("DB4")) as unknown as D1Database;
-  await applyMigrations(ambiguous, migrationFiles());
-  // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
-  // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
-  await loadMeshFixture(ambiguous, NOW, [
-    { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
-  ]);
-});
+/**
+ * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
+ * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
+ * left using a stub that `dispose` has poisoned.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+let setup: Promise<void> | undefined;
+
+beforeAll(() => {
+  setup = (async () => {
+    mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok'); } }",
+      d1Databases: Object.fromEntries(
+        Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-validate-${i + 1}`]),
+      ),
+    });
+    loaded = (await mf.getD1Database("DB1")) as unknown as D1Database;
+    await applyMigrations(loaded, migrationFiles());
+    await loadMeshFixture(loaded, NOW);
+    empty = (await mf.getD1Database("DB2")) as unknown as D1Database;
+    await applyMigrations(empty, migrationFiles());
+    ambiguous = (await mf.getD1Database("DB4")) as unknown as D1Database;
+    await applyMigrations(ambiguous, migrationFiles());
+    // desc2026 has no entry term naming two descriptors, so the second owner of "EEG" is synthetic;
+    // its label holds "EEG" as a whole word, so a substring rung would have corrected to it.
+    await loadMeshFixture(ambiguous, NOW, [
+      { ui: "D999999", label: "EEG Synthetic Montage", terms: ["EEG Synthetic Montage", "EEG"] },
+    ]);
+  })();
+  return setup;
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
+  await setup?.catch(() => {});
   nlmServer.stop(true);
   olsServer.stop(true);
   await mf.dispose();
-});
+}, TEARDOWN_TIMEOUT_MS);
 
 beforeEach(() => {
   nlmRequests = 0;

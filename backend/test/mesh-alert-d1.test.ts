@@ -59,6 +59,15 @@ let counter = 0;
 const DB_COUNT = 20;
 let db: D1Database;
 
+/**
+ * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
+ * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
+ * left using a stub that `dispose` has poisoned.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+let setup: Promise<void> | undefined;
+
 beforeAll(() => {
   mf = new Miniflare({
     modules: true,
@@ -67,27 +76,31 @@ beforeAll(() => {
       Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-alert-${i + 1}`]),
     ),
   });
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
+  await setup?.catch(() => {});
   await mf.dispose();
-});
+}, TEARDOWN_TIMEOUT_MS);
 
-beforeEach(async () => {
-  counter += 1;
-  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-  await applyMigrations(db, migrationFiles());
-  for (const email of [ADMIN_A, ADMIN_B]) {
-    await db
-      .prepare(
-        `INSERT INTO users (username, email, password_hash, status, role, email_verified)
-         VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
-      )
-      .bind(email.split("@")[0], email)
-      .run();
-  }
-});
+beforeEach(() => {
+  setup = (async () => {
+    counter += 1;
+    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+    db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+    await applyMigrations(db, migrationFiles());
+    for (const email of [ADMIN_A, ADMIN_B]) {
+      await db
+        .prepare(
+          `INSERT INTO users (username, email, password_hash, status, role, email_verified)
+           VALUES (?, ?, 'x', 'approved', 'admin', 1)`,
+        )
+        .bind(email.split("@")[0], email)
+        .run();
+    }
+  })();
+  return setup;
+}, SETUP_TIMEOUT_MS);
 
 function env(extra: Partial<Bindings> = {}): Bindings {
   return {

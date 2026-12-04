@@ -57,6 +57,13 @@ async function freshD1(): Promise<D1Database> {
   return d1;
 }
 
+/**
+ * Starting Miniflare and disposing of it can take well past Bun's 5 s hook default on a loaded CI
+ * runner, as the other MeSH D1 suites found.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+
 beforeAll(() => {
   mf = new Miniflare({
     modules: true,
@@ -65,11 +72,11 @@ beforeAll(() => {
       Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-store-${i + 1}`]),
     ),
   });
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
   await mf.dispose();
-});
+}, TEARDOWN_TIMEOUT_MS);
 
 function fixtureStream(): ReadableStream<Uint8Array> {
   return new Blob([FIXTURE]).stream();

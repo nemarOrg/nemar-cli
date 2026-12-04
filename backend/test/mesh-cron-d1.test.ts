@@ -57,6 +57,15 @@ let db: D1Database;
 const realFetch = globalThis.fetch;
 const refusedHosts: string[] = [];
 
+/**
+ * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
+ * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
+ * left using a stub that `dispose` has poisoned.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+let setup: Promise<void> | undefined;
+
 beforeAll(() => {
   // Loopback only: the stand-in, Miniflare's D1 proxy. Anything else is recorded and refused.
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -75,26 +84,30 @@ beforeAll(() => {
       Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-cron-${i + 1}`]),
     ),
   });
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
+  await setup?.catch(() => {});
   nlm.stop();
   await mf.dispose();
   globalThis.fetch = realFetch;
-});
+}, TEARDOWN_TIMEOUT_MS);
 
-beforeEach(async () => {
-  counter += 1;
-  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-  await applyMigrations(db, migrationFiles());
-  nlm.files.clear();
-  nlm.headStatus.clear();
-  nlm.getOverride = null;
-  nlm.log.length = 0;
-  refusedHosts.length = 0;
-  nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
-});
+beforeEach(() => {
+  setup = (async () => {
+    counter += 1;
+    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+    db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+    await applyMigrations(db, migrationFiles());
+    nlm.files.clear();
+    nlm.headStatus.clear();
+    nlm.getOverride = null;
+    nlm.log.length = 0;
+    refusedHosts.length = 0;
+    nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
+  })();
+  return setup;
+}, SETUP_TIMEOUT_MS);
 
 /** No credential of any kind, and every MeSH origin at the stand-in. */
 function env(environment: string): Bindings {
