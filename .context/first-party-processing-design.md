@@ -597,7 +597,7 @@ Measured on 2026-10-12 against all 858 public datasets: **32 have a QA tree, all
 The "269 processed datasets" of #511 was the pipeline's 2024 status list (238 `ds` ids, 225 mirrored, 224 of them CC0); only 22 of those are mirrored into `qa/` today, plus the HBN releases handled by a separate script.
 So the precedent is narrower than it looked: the legacy mirror has never exposed an ND or unknown-license dataset, and every ND, NC and unknown license in the catalog sits on an `nm*` dataset, none of which has legacy QA.
 The two-tier policy is therefore the first time NEMAR publishes any processing output for those 42 datasets, and tier 1 (aggregates only) is the conservative shape to do it in.
-The legacy tree stays until the tier-1 record covers its 32 datasets, then the `qa/` route and the hourly mirror are retired.
+The hourly mirror was retired on 2026-10-13, so the legacy tree stays as uploaded until the tier-1 record covers its 32 datasets, and then only the `qa/` route remains to retire.
 
 ### G.4 Options for the held tier's home
 

@@ -1321,7 +1321,7 @@ export async function screenDataset(
       throw error;
     }
     // BIDS photographs over the tree and the history, which the path scan accepts and never flags:
-    // counted only when the history was read, so an absent count is never a zero (ADR 0153).
+    // counted only when the history was read, so an absent count is never a zero (ADR 0157).
     const photos = walk
       ? { bids_photo_files: bidsPhotoCount(new Set([...headPaths, ...walk.paths])) }
       : {};

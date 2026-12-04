@@ -451,11 +451,59 @@ describe("the rules", () => {
     expect(fires("tel +1 555 010 0123")).toEqual(["mef3-freetext/review"]);
   });
 
-  test("anonymized_name, channel_name and reference_description are not scanned", () => {
-    let bytes = withText(base, 564, 256, "Avery Marlow");
-    bytes = withText(bytes, 52, 256, "a.marlow@example.org");
+  test("channel_name and reference_description are not scanned", () => {
+    let bytes = withText(base, 52, 256, "a.marlow@example.org");
     bytes = withText(bytes, 6664, 2048, "/Users/amarlow");
     expect(scanMef3Metadata(metadataOf(bytes), PATH)).toEqual([]);
+  });
+
+  test("anonymized_name: the subject-ID rule's name reading; a code or the label is nothing, a name fires", () => {
+    const found = (value: string) =>
+      scanMef3Metadata(metadataOf(withText(base, 564, 256, value)), PATH);
+    const named = found("Marlow");
+    expect(kinds(named)).toEqual(["mef3-subject-name/identifier"]);
+    expect(named[0]?.field).toBe("mef3.anonymized_name");
+    for (const nothing of ["", "not_entered", "anonymized", "sub-2", "MAYO_017", "P12"]) {
+      expect(found(nothing), nothing).toEqual([]);
+    }
+    // A code is what the field is for: nothing, where subject_ID would ask for a review.
+    expect(found("ANON-0042_b")).toEqual([]);
+  });
+
+  test("a subject field blanked at its first byte still fires on what follows the NUL", () => {
+    // A NUL written over the first byte of a name: the visible text is empty, the name is not.
+    const blanked = (offset: number, name: string) => {
+      const bytes = withText(base, offset, 128, `x${name}`);
+      bytes[offset] = 0;
+      return scanMef3Metadata(metadataOf(bytes), PATH);
+    };
+    for (const [offset, field] of [
+      [SUBJECT_NAME_1, "mef3.subject_name_1"],
+      [SUBJECT_NAME_2, "mef3.subject_name_2"],
+      [SUBJECT_ID, "mef3.subject_ID"],
+      [564, "mef3.anonymized_name"],
+    ] as const) {
+      const found = blanked(offset, "Marlow");
+      expect({ field, kinds: kinds(found), at: found.map((f) => f.field) }).toEqual({
+        field,
+        kinds: ["mef3-subject-name/identifier"],
+        at: [field],
+      });
+      expect(JSON.stringify(found)).not.toContain("Marlow");
+    }
+    // A placeholder with NULs after it, and a name followed by more of itself: one finding.
+    expect(
+      scanMef3Metadata(metadataOf(withText(base, SUBJECT_NAME_1, 128, "not_entered")), PATH),
+    ).toEqual([]);
+    const both = withText(base, SUBJECT_NAME_1, 128, "Avery");
+    both[SUBJECT_NAME_1 + 10] = 0x4d;
+    expect(kinds(scanMef3Metadata(metadataOf(both), PATH))).toEqual([
+      "mef3-subject-name/identifier",
+    ]);
+    // Text after the NUL of a field that is not a subject's (the recording location) is not read.
+    const location = withText(base, RECORDING_LOCATION, 512, "Ward 4");
+    location[RECORDING_LOCATION + 20] = 0x4d;
+    expect(scanMef3Metadata(metadataOf(location), PATH)).toEqual([]);
   });
 
   test("start time: a day is a date finding; 1 January, no time and an offset not in the file are not", () => {
@@ -493,25 +541,27 @@ describe("shape and bounds", () => {
     expect(ranges).toEqual([[0, MEF3_METADATA_BYTES]]);
   });
 
-  test("a file cut short is partial (corrupt) with what it holds; too short to tell is corrupt", async () => {
+  test("a file cut short is partial (person-field-unread) with what it holds; too short to tell is corrupt", async () => {
     const subject = load(EDITED("subject"));
     // Cut inside section 3: the names are not there, section 2 and the header are.
     const cut = await scan(subject.slice(0, 13_400), EDITED("subject"));
     expect(cut.result.coverage).toBe("partial");
-    expect(cut.result.incomplete).toBe("corrupt");
-    expect(cut.result.findings).toEqual([]);
+    expect(cut.result.incomplete).toBe("person-field-unread");
+    // The recording time offset is in the file, so the start date is the one a reader shows.
+    expect(kinds(cut.result.findings)).toEqual(["mef3-start-date/review"]);
     const freetext = await scan(load(EDITED("freetext")).slice(0, 13_400), EDITED("freetext"));
-    expect(freetext.result.incomplete).toBe("corrupt");
+    expect(freetext.result.incomplete).toBe("person-field-unread");
     expect(kinds(freetext.result.findings)).toEqual([
       "mef3-freetext/review",
       "mef3-freetext/review",
+      "mef3-start-date/review",
     ]);
     const tiny = await scan(subject.slice(0, 10), EDITED("subject"));
     expect(tiny.result.coverage).toBe("partial");
     expect(tiny.result.incomplete).toBe("corrupt");
   });
 
-  test("another format is not-applicable; another version or byte order is unsupported", async () => {
+  test("another format is not-applicable; another version or byte order leaves every person field unread", async () => {
     const xml = new TextEncoder().encode(
       '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code></Error>',
     );
@@ -521,11 +571,11 @@ describe("shape and bounds", () => {
     expect((await scan(v2, REAL_2)).result).toEqual({
       findings: [],
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
     });
     const big = load(REAL_2).slice();
     big[15] = 0;
-    expect((await scan(big, REAL_2)).result.incomplete).toBe("unsupported-version");
+    expect((await scan(big, REAL_2)).result.incomplete).toBe("person-field-unread");
   });
 
   /** Read a session as the screen does, logging every file opened and every range read. */
@@ -558,12 +608,67 @@ describe("shape and bounds", () => {
     expect(outcome.companionMissing).toBe(0);
   });
 
-  test("past the byte limit the file is partial (limit), with no finding", async () => {
+  test("past the byte limit the file is partial (person-field-unread), with no finding", async () => {
     const limits = { ...MEF3_READER.limits, maxBytes: 1024 };
     const { outcome } = await screenSession([EDITED("subject")], limits);
     expect(outcome.tallies.mef3).toEqual({ files: 1, read: 0, partial: 1, failed: 0 });
-    expect([...outcome.reasons]).toEqual(["limit"]);
+    // The source's refusal is counted `limit` by the registry; the reader names what it left.
+    expect([...outcome.reasons].sort()).toEqual(["limit", "person-field-unread"]);
     expect(outcome.findings).toEqual([]);
+    const direct = await scan(load(EDITED("subject")), EDITED("subject"), limits);
+    expect(direct.result).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("each person field decides its own cut: unread inside it, read before it, corrupt past them all", async () => {
+    // Lead ruling of 2026-12-03 (ADR 0157): a field that can name a person and was not read is
+    // never a reason an acknowledgment credits. A name in every person field; each cut ends inside
+    // one field, so the fields before it are read and fire, and that one is unread.
+    const fields: [field: string, offset: number, size: number, value: string][] = [
+      ["mef3.session_name", SESSION_NAME, 256, "Marlow"],
+      ["mef3.anonymized_name", 564, 256, "Avery"],
+      ["mef3.channel_description", 2560, 2048, "copied from /Users/amarlow/mef"],
+      ["mef3.session_description", 4608, 2048, "ask a.marlow@example.org"],
+      ["mef3.subject_name_1", SUBJECT_NAME_1, 128, "Avery"],
+      ["mef3.subject_name_2", SUBJECT_NAME_2, 128, "Marlow"],
+      ["mef3.subject_ID", SUBJECT_ID, 128, "Marlow"],
+      ["mef3.recording_location", RECORDING_LOCATION, 512, "/home/amarlow/ward"],
+    ];
+    let named: Uint8Array = load(EDITED("subject"));
+    for (const [, offset, size, value] of fields) named = withText(named, offset, size, value);
+    expect(named.length).toBe(MEF3_METADATA_BYTES);
+    const fired = (findings: Finding[]) =>
+      findings
+        .filter((f) => f.kind !== "mef3-start-date")
+        .map((f) => f.field)
+        .sort();
+    for (const [i, [field, offset]] of fields.entries()) {
+      const { result } = await scan(named.slice(0, offset + 10), EDITED("subject"));
+      expect({ field, incomplete: result.incomplete, fired: fired(result.findings) }).toEqual({
+        field,
+        incomplete: "person-field-unread",
+        fired: fields
+          .slice(0, i)
+          .map(([f]) => f)
+          .sort(),
+      });
+    }
+    // Past the last person field and short of the layout's end: every field read, `corrupt`.
+    const past = await scan(named.slice(0, RECORDING_LOCATION + 512), EDITED("subject"));
+    expect(past.result.incomplete).toBe("corrupt");
+    expect(fired(past.result.findings)).toEqual(fields.map(([f]) => f).sort());
+    const whole = await scan(named, EDITED("subject"));
+    expect(whole.result.coverage).toBe("complete");
+    expect(fired(whole.result.findings)).toEqual(fields.map(([f]) => f).sort());
+  });
+
+  test("an encrypted section stays encrypted, even when the file is also cut short", async () => {
+    const both = load(EDITED("encrypted")).slice(0, SUBJECT_NAME_1 + 10);
+    const { result } = await scan(both, EDITED("encrypted"));
+    expect(result).toMatchObject({ coverage: "partial", incomplete: "encrypted" });
   });
 
   test("coverage: a session of segments is read in full; records or a lone .tdat leave .mefd/ unread", () => {

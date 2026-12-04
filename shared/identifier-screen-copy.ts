@@ -403,9 +403,9 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "nifti-dicom-date",
   ),
   "mef3-subject-name": kind(
-    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, or its subject ID or session name holds a name.",
+    "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, a subject name, subject ID or anonymized_name holds text after the NUL that ends it, or its subject ID, anonymized_name or session name holds a name.",
     MEF3,
-    "Blank the field in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
+    "Blank the whole field, every byte of it, in every .tmet file of the session (or write the BIDS subject label there) and upload again.",
     "mef3-subject-name",
   ),
   "mef3-subject-id": kind(
@@ -754,8 +754,8 @@ export const INCOMPLETE_COPY: Record<IncompleteReason, Copy> = {
   ),
   "person-field-unread": reason(
     "A field of a recording that can hold a person (a name, an id, a comment or a description) was not read, or was read only in part, so whether it names someone is unknown.",
-    "the recording's header fields that can name a person",
-    "Check the field by hand; an acknowledgment of a public upstream never covers it.",
+    "the recording's header, up to its reader's limits",
+    "Check that recording's header by hand (names, ids, comments, descriptions), or report it so the reader's limit can be reviewed; no acknowledgment covers it.",
     "person-field-unread",
   ),
 };

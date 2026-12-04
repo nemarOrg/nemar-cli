@@ -116,8 +116,10 @@ export const DERIVATIVE_DEFAULT_MAX_OBJECTS = 100;
 
 /**
  * The most an administrator may ask one call to copy. A copy makes four subrequests (the source's head, the
- * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 1,000, so
- * 150 copies are 600 and leave room for the keying reads and the deletes.
+ * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts), so 150 copies are 600 and leave room
+ * for the keying reads and the deletes; the cap was set against a figure a tenth of that, so it is
+ * conservative. The 150 counts in D1 are 150 of the 1,000 D1 queries (D1_QUERIES_PER_INVOCATION).
  */
 export const DERIVATIVE_MAX_OBJECTS = 150;
 
@@ -151,6 +153,14 @@ export const DERIVATIVE_STAMPS_PER_CALL = 20;
  *   `DERIVATIVE_TICK_SUBREQUEST_CEILING`. About 2,950 in all: inside 10,000, and over 1,000 even without this
  *   pass. While Tapis is parked (ADR 0118, amendment of 2026-11-14) the four Tapis jobs (advance,
  *   cancellations, reaper, tenant sweep) list nothing and cost a few statements, and the rest is about 1,650.
+ *
+ * Not in that sum: the held-mirror release sweep (`sweepHeldImports`, ADR 0156) runs in an invocation of its
+ * own (`HELD_IMPORT_SWEEP_CRON`, "15,45 * * * *"), never on this tick. Its own worst case, from its row caps
+ * where it states no figure (an estimate, not a measurement): 20 CI re-checks at about 15 requests each (a
+ * workflow-run list, the submission gate, a screen dispatch and their statements), 20 releases at about 40 each
+ * (an automatic acknowledgment's twenty-odd GitHub and registry reads, then `main`, a comparison, a token, the
+ * dispatch and about fifteen statements) and 10 re-dispatches at about 15 each. That is about 1,250 subrequests,
+ * inside the 10,000 of its own invocation.
  *
  * So this pass takes a small, FIXED share: `derivativeTickWorstCase()` counts it from the bounds below, a test
  * pins it at or under 300 and measures real passes against it, about a tenth of the tick's worst. Of those, the

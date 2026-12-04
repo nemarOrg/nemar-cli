@@ -276,6 +276,7 @@ for (const mount of MOUNTS) {
         "support_tickets",
         "compute_requests",
         "storage_alerts",
+        "mesh_alerts",
       ]) {
         test(`the admin alert ${alert} is refused by name`, async () => {
           const res = await call(mount, "PUT", { key: MEMBER_KEY }, { [alert]: false });

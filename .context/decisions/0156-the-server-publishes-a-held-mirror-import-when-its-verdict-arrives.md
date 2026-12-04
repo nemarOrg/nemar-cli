@@ -1,4 +1,4 @@
-# ADR 0152: The server publishes a held mirror import when its verdict arrives
+# ADR 0156: The server publishes a held mirror import when its verdict arrives
 
 **Status:** accepted
 **Date:** 2026-12-03
@@ -48,9 +48,9 @@ Every orchestrator check still runs on the executor's calls; the release only de
 A screen whose commit `main` has moved past, or whose gate is `rerun` (unreported, error, none), is re-run once; the re-run is spent (an `import_auto_rescreen` audit row) by a screen that was dispatched, or by three failed starts or six hours after the first (each an `import_auto_rescreen_failed` row; each failed start is a mailed `error` result, so an outage costs at most three mails), and the re-run guard keeps two triggers from both dispatching one, a refused start costing nothing; its callback releases it.
 A second verdict that is not clear stays held for an administrator.
 
-**The triggers**: the identifier-screen callback, and the 30-minute tick (`sweepHeldImports`), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run the server's release started (an `import_auto_release` row names the request) that was left `approving` with its lease lapsed on an error (the executor resumes from `steps_completed`); the re-dispatch is claimed by an `import_auto_redispatch` row written only when none exists, BEFORE the dispatch, so an unconfirmed dispatch cannot be repeated.
-The tick rotates its window by `publication_requests.auto_release_tried_at` (migration 0177), so requests that stay held never starve the ones behind them, and every outcome that holds a request is logged with the dataset and the reason.
-An acknowledgment recorded without an approval (the batch acknowledgment) is found by the tick, and the batch acknowledgment's help and output say that it releases an acknowledged mirror for publication.
+**The triggers**: the identifier-screen callback, and the release sweep (`sweepHeldImports`), every 30 minutes in an invocation of its own (production's `15,45 * * * *`, `HELD_IMPORT_SWEEP_CRON`, never the auto-import tick; the program lead's ruling of 2026-12-03), which also re-checks a mirror request blocked while BIDS validation was pending (green releases it to the screen, red holds it as `bids_validation_failed`) and re-dispatches, once, a mirror run the server's release started (an `import_auto_release` row names the request) that was left `approving` with its lease lapsed on an error (the executor resumes from `steps_completed`); the re-dispatch is claimed by an `import_auto_redispatch` row written only when none exists, BEFORE the dispatch, so an unconfirmed dispatch cannot be repeated.
+The sweep rotates its window by `publication_requests.auto_release_tried_at` (migration 0177), so requests that stay held never starve the ones behind them, and every outcome that holds a request is logged with the dataset and the reason.
+An acknowledgment recorded without an approval (the batch acknowledgment) is found by the sweep, and the batch acknowledgment's help and output say that it releases an acknowledged mirror for publication.
 All of them are production only: the dev Worker shares `nemarDatasets`, and its dispatch id pattern accepts `on` ids.
 
 **Recovery never quarantines this attempt's request.**

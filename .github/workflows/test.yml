@@ -801,6 +801,49 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # wrangler applies D1 migrations by file name in string order, so a migration numbered at or
+      # below one the base already has runs out of order, and an applied one renamed, deleted or
+      # edited diverges from every deployed database (#2128; `.rules/ci_cd.md`, "Migration
+      # numbers"). The checkout is shallow, so the trees are fetched here. On a pull request the
+      # head is the merge commit built from `pull_request.base.sha`, so that commit is `--base`,
+      # and the base branch's tip at run time is `--tip`: a number the base gained after the merge
+      # commit was built still refuses ours, with a message to merge the base in. On a push the
+      # base is the previous tip; a push that creates a branch passes without a check. Only `dev`
+      # and `main` hold migrations that a database has applied; against any other base (an epic
+      # branch) `--base-unapplied` allows edits, renames and deletes, and `--known` the `dev` tip
+      # so merging `dev` into the epic does not make `dev`'s files new. Every value comes in
+      # through `env:`, never `${{ }}` in the script.
+      - name: Migration numbers above the base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            target="$BASE_REF"
+          else
+            target="$REF_NAME"
+          fi
+          args=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+${BASE_SHA}:refs/remotes/origin/migration-base"
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/migration-tip"
+            args+=(--tip refs/remotes/origin/migration-tip)
+          elif [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "::notice::new branch: no previous tip to compare"
+            exit 0
+          else
+            git fetch --no-tags --depth=1 origin "+${BEFORE_SHA}:refs/remotes/origin/migration-base"
+          fi
+          if [ "$target" != "dev" ] && [ "$target" != "main" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/dev:refs/remotes/origin/migration-dev"
+            args+=(--base-unapplied --known refs/remotes/origin/migration-dev)
+          fi
+          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base ${args[@]+"${args[@]}"}
+
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.
   # Auto-classified as every non-e2e file that does NOT hit the live backend
@@ -1001,17 +1044,6 @@ jobs:
       # (NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT, NEMAR_REQUIRE_PROCESS_QUEUES and
       # NEMAR_REQUIRE_PROCESS_RECIPES below), which is
       # deliberate: a broken checkout must not quietly disable the comparison.
-      #
-      # PINNED, temporarily, to nemar-process `dev` as it stood before its floor-then-ica epic
-      # (nemarOrg/nemar-process#148, epic branch epic/floor-then-ica) merges there. That epic declares
-      # `nemar-floor` and `nemar-ica` `1.0.0-b3`, eegprep 172b4d48 and one `line_noise` checkpoint
-      # step, while this repository's `dev` still declares `1.0.0-b2`, eegprep 4df5bbe8 and
-      # `line_noise_50`/`line_noise_60`, so `ref: dev` would fail the recipe drift test the moment
-      # #148 merges. The b3 registry (#2586) sets this back to `ref: dev` and removes this PINNED
-      # block when it merges with the released image (the release checklist on #2584). While pinned,
-      # the schema and fixture, queue-template and `cli.py` comparisons above also check `a1c49189`:
-      # a nemar-process `dev` change to one of those before the pin returns needs either a bump of
-      # this pin to a pre-epic commit that carries it, or to wait.
       - name: Check out nemar-process's observation schema and fixtures
         uses: actions/checkout@v4
         with:
@@ -1026,7 +1058,7 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: a1c49189a67b022f0107ba04673bb83961b98379
+          ref: dev
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason
@@ -1111,8 +1143,26 @@ jobs:
           ref: main
           token: ${{ secrets.DOCS_READ_TOKEN || github.token }}
 
+      # The pure tests run where egress is impossible (scripts/ci/loopback-only.sh, #2724), so what
+      # they fetch is fetched here, with the network: the environments their `uv run`
+      # calls build. test/identifier-scrub.test.ts and test/identifier-dates.test.ts read EDF files
+      # with edfio and numpy, test/identifier-scrub.test.ts runs scripts/scrub/git under
+      # git-filter-repo 2.47.0, and test/repull-pipeline-run.test.ts runs scripts/ieeg_geometry from
+      # its lock. The test step reads them with UV_OFFLINE=1, so a cache entry gone stale meanwhile is
+      # read, not revalidated over a network the namespace does not have.
+      - name: Warm the uv environments the pure tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --quiet --with edfio --with numpy python -c "import edfio, numpy"
+          uv run --quiet --with git-filter-repo==2.47.0 python -c "import git_filter_repo"
+          uv sync --quiet --frozen --no-dev --project scripts/ieeg_geometry
+
       - name: Run pure unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }}, no live backend)
+        shell: bash
         env:
+          # Only what the warm-up step above cached; the namespace below has no network.
+          UV_OFFLINE: "1"
           # Names the checkout above. The parity test treats this as the
           # contract: a path that is not there FAILS rather than skipping, so a
           # broken checkout step cannot silently disable the check.
@@ -1187,8 +1237,32 @@ jobs:
               echo "$line" >> "$out/memory.txt"
             done ) &
           sampler=$!
-          # The sampler and the sleep it is waiting on.
-          trap 'pkill -P "$sampler" 2>/dev/null; kill "$sampler" 2>/dev/null || true' EXIT
+          # #1349: no pure test may touch the real ~/.config/nemar. Every test process gets a
+          # temporary NEMAR_CONFIG_DIR from test/helpers/config-dir-preload.ts (bunfig.toml preloads
+          # it) unless it set one, but a child spawned with an environment built without it, and code
+          # that falls back to homedir() (the completion cache, the update check), still land there,
+          # the latter swallowing any error. The runner has no such directory, so
+          # scripts/ci/home-sentinel.sh plants one below, before the first half (setup refuses one that
+          # already exists): config.json unreadable, so a read by code that does not swallow the error
+          # fails on the spot, and the directory writable, so a swallowed write lands where verify
+          # sees it. verify runs once, after the last half or on any earlier exit (the trap below), as
+          # soon as setup has succeeded; a changed sentinel fails the shard.
+          # loopback-only.sh keeps HOME, so the tests see this one.
+          # home-sentinel:begin
+          sentinel_state="$RUNNER_TEMP/home-sentinel.state"
+          # Set on the line after setup, so a state file lost after it reaches the script's own
+          # "state file ... is missing" error instead of skipping verify.
+          sentinel_planted=0
+          sentinel_checked=0
+          verify_sentinel() {
+            if [ "$sentinel_checked" != 0 ] || [ "$sentinel_planted" = 0 ]; then return 0; fi
+            sentinel_checked=1
+            scripts/ci/home-sentinel.sh verify "$sentinel_state"
+          }
+          # home-sentinel:end
+          # The sampler and the sleep it is waiting on, then the sentinel; a failed verify turns the
+          # step's exit status to 1 whatever it was.
+          trap 'rc=$?; pkill -P "$sampler" 2>/dev/null || true; kill "$sampler" 2>/dev/null || true; verify_sentinel || rc=1; exit "$rc"' EXIT
 
           # TWO bun processes per shard, one after the other, each running half of this shard's
           # files (#2351). A bun worker does not give back what a finished file used: on the 16 GB
@@ -1209,12 +1283,19 @@ jobs:
           halves=2
           esc=$(printf '\033')
           ran=0; tests=0; passed=0; failed=0
+          # The home sentinel (#1349, see the trap above).
+          scripts/ci/home-sentinel.sh setup "$sentinel_state"
+          sentinel_planted=1
           for half in $(seq 1 "$halves"); do
             part=$(( (shard - 1) * halves + half ))
             parts=$(( SHARD_TOTAL * halves ))
             cp test/unit-pure-timings.json "$out/timings-$half.json"
             # pipefail keeps bun's own exit status, so a failing test marks the step failed.
-            bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
+            # scripts/ci/loopback-only.sh runs bun, and everything it spawns, in a network namespace
+            # with only lo, proven before bun starts (#2724): egress is impossible there, and the
+            # checks below fail a half whose log shows an attempt. A namespace it cannot set up or
+            # prove fails the half, never runs it open.
+            scripts/ci/loopback-only.sh bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
               --reporter=junit --reporter-outfile="$out/junit-$half.xml" "${files[@]}" 2>&1 | tee "$log-$half" \
               || failed=1
 
@@ -1230,6 +1311,52 @@ jobs:
               failed=1
               continue
             fi
+            # The wrapper's proof line opens every half it ran; a half without it ran unfenced.
+            grep -q '^loopback-only: proven:' "$log-$half" || { echo "::error::part $part/$parts ran without a proven loopback-only namespace"; failed=1; }
+            # bun's own count of failed tests, read as well as its exit status.
+            failline=$(grep -E '^ *[0-9]+ fail$' <<<"$plain" | tail -1 || true)
+            h_failed=$(sed -E 's#^ *([0-9]+) fail$#\1#' <<<"$failline")
+            if [ -n "$h_failed" ] && [ "$h_failed" -gt 0 ]; then
+              echo "::error::part $part/$parts reports $h_failed failed test(s)"
+              failed=1
+            fi
+            # The namespace makes egress impossible, but code under test may catch the error and
+            # pass. An attempt shows in the log as a resolver, routing or connection error, in Bun's
+            # and Node's words and in a child process's (Python, git, curl, ssh, the aws CLI): name
+            # each host it names, less the reserved names that can never resolve (RFC 2606, RFC
+            # 6761). A refused connection counts only when it was not to loopback, where tests
+            # refuse connections on purpose. An error's `code: "ENOTFOUND"` field repeats the line
+            # that names its host, and bun's `(pass) <title>` result lines are test names, not
+            # errors, so both are skipped. test/ci-loopback-only.unit.test.ts runs this
+            # block, from the begin marker to the end marker, against sample lines.
+            # egress-check:begin
+            egress=$(grep -E 'EAI_AGAIN|ENOTFOUND|ENETUNREACH|EADDRNOTAVAIL|connect ECONNREFUSED|Network is unreachable|Temporary failure in name resolution|Name or service not known|Could not resolve host|Could not connect to the endpoint URL' <<<"$plain" | grep -vE '^[[:space:]]*code: "|^\((pass|fail|skip|todo)\) ' || true)
+            if [ -n "$egress" ]; then
+              while IFS= read -r host; do
+                case "${host,,}" in
+                  localhost | *.localhost | *.invalid | *.test | *.example) continue ;;
+                esac
+                echo "::error::part $part/$parts: a test tried to reach $host beyond loopback (the namespace refused it; see the log above)"
+                failed=1
+              done < <(while IFS= read -r line; do
+                addr=$(sed -nE 's/.*(ECONNREFUSED|EADDRNOTAVAIL)[[:space:]]+\[?([0-9A-Fa-f:.]+)\]?.*/\2/p' <<<"$line")
+                if [[ $line == *"connect ECONNREFUSED"* ]] && { [ -z "$addr" ] || [[ $addr =~ ^(127\.|::1(:[0-9]+)?$|::ffff:127\.) ]]; }; then
+                  continue
+                fi
+                host=$(sed -nE 's/.*(EAI_AGAIN|ENOTFOUND)[: ]+([A-Za-z0-9._-]+).*/\2/p' <<<"$line")
+                # Bun can print `getaddrinfo EAI_AGAIN EAI_AGAIN`: the code, not a host.
+                case "$host" in EAI_AGAIN | ENOTFOUND) host="" ;; esac
+                [ -n "$host" ] || host=$(sed -nE 's/.*[Rr]esolve hostname[[:space:]]+([A-Za-z0-9._-]+).*/\1/p' <<<"$line")
+                [ -n "$host" ] || host=$(sed -nE 's/.*([Rr]esolve host|[Hh]ost):[[:space:]]*"?([A-Za-z0-9._-]+).*/\2/p' <<<"$line")
+                [ -n "$host" ] || host=$(sed -nE 's#.*https?://([^/:[:space:]"]+).*#\1#p' <<<"$line")
+                if [ -z "$host" ] && [ -n "$addr" ]; then
+                  if [[ $addr =~ ^[0-9.]+:[0-9]+$ ]]; then host="${addr%:*}"; else host="$addr"; fi
+                fi
+                [ -n "$host" ] || host="an unnamed host (${line:0:160})"
+                echo "$host"
+              done <<<"$egress" | sort -u)
+            fi
+            # egress-check:end
             read -r h_planned h_discovered < <(sed -E 's#^--shard=[0-9]+/[0-9]+: running ([0-9]+)/([0-9]+) test files.*#\1 \2#' <<<"$header")
             read -r h_tests h_ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")
             h_passed=$(sed -E 's#^ *([0-9]+) pass$#\1#' <<<"$passline")
@@ -1249,8 +1376,9 @@ jobs:
             ran=$((ran + h_ran))
             tests=$((tests + h_tests)); passed=$((passed + h_passed))
           done
+          verify_sentinel || failed=1
           if [ "$failed" != 0 ]; then
-            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed or a part left no summary (see above)"
+            echo "::error::shard $shard/$SHARD_TOTAL failed: a test failed, a part left no summary, or the home sentinel changed (see above)"
             exit 1
           fi
           # Every part was read, so the totals are this shard's: refuse an empty sum as well.

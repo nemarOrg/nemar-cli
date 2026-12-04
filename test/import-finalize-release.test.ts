@@ -1,5 +1,5 @@
 /**
- * `finalizeImport` reports its tree check LAST (ADR 0152): after the request and after the
+ * `finalizeImport` reports its tree check LAST (ADR 0156): after the request and after the
  * importer's hold, so a run that dies before its hold leaves nothing the server could publish. A
  * held import reports it too, for a person's approval; the server never releases it.
  *

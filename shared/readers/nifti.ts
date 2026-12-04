@@ -41,7 +41,9 @@
  *     diagnosis descriptions: the free-text rules;
  *   - nothing else: an operator, a physician or an institution names no participant and is not
  *     scanned, as EEGLAB's `filepath` is not.
- * - Any other extension code is skipped unread, and counted in the header's `skipped`.
+ * - Any other extension code is skipped unread, and counted in the header's `skipped`; one whose
+ *   code can carry text (any but the numeric codes of {@link NIFTI_BINARY_ECODES}: XCEDE, MIND's
+ *   identifier, CIFTI-2, an unregistered code) makes the read `partial` (`person-field-unread`).
  *
  * Coverage: `complete` when the header and every extension before `vox_offset` were read. The
  * header region is read up to {@link NIFTI_MAX_HEADER_BYTES} (1 MiB); an AFNI or comment extension
@@ -51,13 +53,16 @@
  * number with the extension flag set, is `partial` (`corrupt`); a DICOM extension in a transfer
  * syntax whose dataset is deflated is `partial` (`unsupported-filter`); a
  * 348-byte header without the NIfTI magic (ANALYZE 7.5, whose `data_history` holds more fields than
- * these) is screened by the five text fields above and is `partial` (`unsupported-version`), as is
- * a 540-byte header without NIfTI-2's magic. A file whose `sizeof_hdr` is neither 348 nor 540 in
- * either byte order is `partial` (`corrupt`), with no finding, unless it is a macOS AppleDouble or
- * AppleSingle file (`._name.nii.gz`), which is another format (`not-applicable`). A file shorter
- * than its header is `partial` (`corrupt`); a gzip name or comment past 64 KiB, or a prefix that
- * inflates past `maxInflatedBytes`, is `partial` (`limit`). Every `limit` and `unsupported-filter`
- * is reported as `person-field-unread` (ADR 0153, lead ruling 2026-12-03): what such a read leaves
+ * these, `patient_id` among them) is screened by the five text fields above and is `partial`
+ * (`person-field-unread`), since the others are not read; a
+ * 540-byte header without NIfTI-2's magic is read for its three text fields and not for its
+ * extensions, so it is `partial` (`person-field-unread`). A file whose `sizeof_hdr` is neither 348
+ * nor 540 in either byte order is `partial` (`corrupt`), with no finding, unless it is a macOS
+ * AppleDouble or AppleSingle file (`._name.nii.gz`), which is another format (`not-applicable`). A
+ * file shorter than its header is `partial` (`corrupt`); a gzip name or comment past 64 KiB, or a
+ * prefix that inflates past `maxInflatedBytes`, is `partial` (`limit`). Every `limit` and
+ * `unsupported-filter` is reported as `person-field-unread` (ADR 0157, lead ruling 2026-12-03):
+ * what such a read leaves
  * unread is a header text field, a gzip name or comment, or an extension (a DICOM extension's
  * patient elements, AFNI or comment text), each of which can name a person, so no acknowledgment
  * credits it. Like every reader, this module imports
@@ -111,6 +116,15 @@ const ECODE_DICOM = 2;
 const ECODE_AFNI = 4;
 const ECODE_COMMENT = 6;
 
+/**
+ * The extension codes of the NIfTI registry (`nifti1.h`) whose content is numbers only: MIND's
+ * b-values (20), spherical directions (22), tensor components (24) and spherical-harmonic orders
+ * (26), and variable frame timing (34). Skipped unread, they leave no text behind. Any other code
+ * this reader does not parse (XCEDE 8, MIND's identifier 18, CIFTI-2 32, a code not in the
+ * registry, ...) can carry text, so leaving it unread is `person-field-unread` (ADR 0157, #2826).
+ */
+export const NIFTI_BINARY_ECODES: ReadonlySet<number> = new Set([20, 22, 24, 26, 34]);
+
 /** A header text field: the name findings carry, its offset and its length, per format. */
 const NIFTI1_TEXT: readonly (readonly [string, number, number])[] = [
   ["data_type", 4, 10],
@@ -138,6 +152,8 @@ export interface NiftiHeader {
   extensions: { code: number; size: number }[];
   /** Extensions with a code no rule reads, skipped unread. */
   skipped: number;
+  /** Of those, the ones whose code can carry text (not in {@link NIFTI_BINARY_ECODES}). */
+  skippedText: number;
   /** A `.nii.gz` member's `FNAME` and `FCOMMENT`, when it has them. */
   gzip?: { fname?: string; fcomment?: string };
   /** Why the read stopped short, when it did. */
@@ -352,6 +368,7 @@ function broken(reason: ReaderIncompleteReason): NiftiHeader {
     fields: {},
     extensions: [],
     skipped: 0,
+    skippedText: 0,
     incomplete: reason,
     texts: [],
     raw: { fields: {} },
@@ -405,16 +422,21 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
     fields,
     extensions: [],
     skipped: 0,
+    skippedText: 0,
     texts: [],
     raw: { fields: raw },
   };
   if (format === "analyze") {
-    header.incomplete = "unsupported-version";
+    // ANALYZE 7.5's `data_history` holds `patient_id` (bytes 283 to 292), `originator`, `generated`
+    // and `scannum`, which this reader does not read: a person field unread (ADR 0157).
+    header.incomplete = "person-field-unread";
     return header;
   }
   if (format === "nifti2" && !MAGIC2.some((m) => startsWith(bytes, 4, m))) {
-    // A 540-byte header without NIfTI-2's magic: its fields are read, nothing after them.
-    header.incomplete = "unsupported-version";
+    // A 540-byte header without NIfTI-2's magic: its fields are read, nothing after them. Its
+    // extensions, if any, are unread, and an extension can hold DICOM patient elements or free
+    // text (ADR 0157): never a credited reason.
+    header.incomplete = "person-field-unread";
     return header;
   }
   await readExtensions(prefix, header, size);
@@ -481,6 +503,7 @@ async function readExtensions(prefix: Prefix, header: NiftiHeader, size: number)
       header.texts.push({ code, data: bytes.subarray(at + 8, stop) });
     } else {
       header.skipped++;
+      if (!NIFTI_BINARY_ECODES.has(code)) header.skippedText++;
     }
     at = stop;
   }
@@ -848,8 +871,9 @@ export function scanNiftiHeader(header: NiftiHeader, path: string): ReaderResult
     seen.add(key);
     return true;
   });
-  // A bound or a deflated DICOM dataset leaves fields that can name a person unread (module doc).
-  if (incomplete === "limit" || incomplete === "unsupported-filter") {
+  // A bound, a deflated DICOM dataset, or an extension that can carry text skipped unread leaves
+  // fields that can name a person unread (module doc).
+  if (incomplete === "limit" || incomplete === "unsupported-filter" || header.skippedText > 0) {
     incomplete = "person-field-unread";
   }
   return incomplete === undefined

@@ -1,5 +1,5 @@
 /**
- * CLI `nemar admin import held` (epic #2713, #2715, ADR 0153), driven through the real entry point
+ * CLI `nemar admin import held` (epic #2713, #2715, ADR 0157), driven through the real entry point
  * (`bun run src/index.ts admin import held ...`) as a subprocess pointed at a local `Bun.serve()`
  * stand-in. The stand-in runs the REAL backend route, `GET /admin/imports/held` from
  * `backend/src/routes/admin`, on a real SQLite database with the production schema, so what the
@@ -153,6 +153,19 @@ describe("nemar admin import held", () => {
     );
     expect(r.stdout.indexOf("on000102")).toBeLessThan(r.stdout.indexOf("on000101"));
     expect(r.stdout).not.toMatch(/ 0 h/);
+  });
+
+  test("a mirror still short on time after its re-screen shows the spent re-screen", async () => {
+    seedWorld();
+    db.run(
+      `UPDATE publication_requests SET held_cause = 'no-rule',
+              held_detail = 'screen_incomplete: time, re-screened', held_at = ?
+        WHERE dataset_id = 'on000101'`,
+      [sqlite(HOUR)],
+    );
+    const r = await runCli(["admin", "import", "held"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toMatch(/on000101 +\d+ no-rule .*screen_incomplete: time, re-screened/);
   });
 
   test("no held mirror says so", async () => {

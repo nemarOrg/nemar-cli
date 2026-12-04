@@ -1,5 +1,5 @@
 /**
- * The owner's decision of 2026-12-03 (ADR 0153): the recording dates of the FIF, NIfTI and MEF3
+ * The owner's decision of 2026-12-03 (ADR 0157): the recording dates of the FIF, NIfTI and MEF3
  * readers are acknowledged under the credited rule like the other date readers', by the batch
  * acknowledgment and the server's own alike. Dates only, never names: the credited kinds are an
  * explicit allowlist here, so a birthdate or name kind can never slip in by its spelling.
@@ -10,8 +10,18 @@
  * The lead's rule of 2026-12-03: a reader joins `ACK_DATE_READERS` only if no credited incomplete
  * reason can hide a person field. Each date reader names here the reasons its unread person fields
  * are reported under (FIF: `person-field-unread` for a name, id, comment or description tag that is
- * not a string or is cut; MEF3: `encrypted`, since section 3 holds the subject's names; NIfTI: the
- * DICOM extension's patient elements), and none of them may be credited.
+ * not a string or is cut, or a walk a bound stopped before the measurement info closed; MEF3:
+ * `encrypted`, since section 3 holds the subject's names; NIfTI: the DICOM extension's patient
+ * elements and any extension left unread; SNIRF: a metaDataTags entry unread or a walk cut; NIRx
+ * and BrainVision: a subject block, comment or marker description cut, a file past its byte limit,
+ * or a file they cannot place; EDF: none, since it reads the fixed 256-byte header whole or fails,
+ * and its annotations and signal labels are out of scope, #2827, as ADR 0157 says), and none of
+ * them may be credited.
+ *
+ * This table checks the declared constants only. The behavior is enforced by the reader tests
+ * (`test/readers-*.test.ts`, which build each file that leaves a person field unread) and by the
+ * per-reader tests in `backend/test/import-auto-ack.test.ts`, which hold a mirror whose report
+ * carries a date reader's own verdict on such a file.
  *
  * CI TIER: unit-pure. Offline: it reads module constants only.
  */
@@ -47,6 +57,10 @@ const CREDITED_BEFORE = [
  * A reader joining `ACK_DATE_READERS` without an entry here fails, so the question is asked.
  */
 const PERSON_FIELD_REASONS: Readonly<Record<string, readonly string[]>> = {
+  edf: [],
+  snirf: ["person-field-unread"],
+  nirx: ["person-field-unread"],
+  brainvision: ["person-field-unread"],
   fif: ["person-field-unread"],
   nifti: ["person-field-unread"],
   mef3: ["encrypted", "person-field-unread"],
@@ -74,8 +88,7 @@ describe("the FIF, NIfTI and MEF3 dates are acknowledged once they exist, and no
   });
 
   test("no credited incomplete reason can hide a person field of a date reader", () => {
-    for (const [, reader] of DECIDED) {
-      if (!ACK_DATE_READERS.has(reader)) continue;
+    for (const reader of ACK_DATE_READERS) {
       const reasons = PERSON_FIELD_REASONS[reader];
       expect(reasons, `${reader} names its person-field reasons`).toBeDefined();
       for (const r of reasons ?? []) expect(ACK_CREDITED_INCOMPLETE.has(r)).toBe(false);

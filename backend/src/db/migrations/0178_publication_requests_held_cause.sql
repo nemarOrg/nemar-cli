@@ -1,5 +1,5 @@
 -- Every held OpenNeuro mirror carries one named cause, and the server acknowledges a mirror's
--- unread formats and image or document files (ADR 0153, epic #2713, #2715).
+-- unread formats and image or document files (ADR 0157, epic #2713, #2715).
 --
 --   held_cause                       why the request is held, one word of `HELD_CAUSES`
 --                                    (`shared/contract/publish-metrics.ts`); NULL is not decided.
@@ -18,7 +18,7 @@
 --   identifier_screen_ack_automated  1 when the recorded acknowledgment is the server's own act
 --                                    for a mirror (`identifier_screen_ack_by` is then the import's
 --                                    administrator account, the release's attribution, ADR
---                                    0152); 0 for a person's.
+--                                    0156); 0 for a person's.
 --
 -- A re-screen clears the cause, its detail and its time with the rest of the screen's columns
 -- (`RESET_SCREEN_COLUMNS_SQL`); `held_since` stays.

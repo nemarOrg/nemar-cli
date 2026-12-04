@@ -1,5 +1,5 @@
 /**
- * The import-state callback's body validator EXACTLY as `dev` had it at 22bf51cb, before ADR 0152
+ * The import-state callback's body validator EXACTLY as `dev` had it at 22bf51cb, before ADR 0156
  * added the data-check fields (`backend/src/routes/callbacks/import-state.ts`). Frozen on purpose:
  * the onboard workflow's org copy, and the CLI that runs in it, ship before the Worker that reads
  * the new fields, so their payload must pass THIS validator. Do not update it to match the route.

@@ -1,6 +1,6 @@
 /**
  * The server acknowledges an OpenNeuro mirror's unread formats and image or document files, and
- * every held mirror carries one cause (ADR 0153, epic #2713, #2715).
+ * every held mirror carries one cause (ADR 0157, epic #2713, #2715).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, and the real entry
  * points (`releaseHeldImport`, `sweepHeldImports`, `recheckCiPendingMirrors`, `notifyAdminsOfScreen`,
@@ -14,18 +14,34 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "bun";
 import { Hono } from "hono";
 import type { HeldImportsResponse } from "../../shared/contract/publish-metrics";
+import {
+  type FormatReader,
+  type ReaderLimits,
+  bufferSource,
+  cachedSource,
+  limitsFor,
+} from "../../shared/identifier-readers";
 import { type ScreenReport, parseScreenReport } from "../../shared/identifier-screen-report";
+import { BRAINVISION_READER } from "../../shared/readers/brainvision";
+import { FIF_READER } from "../../shared/readers/fif";
+import { MEF3_READER } from "../../shared/readers/mef3";
+import { NIFTI_READER } from "../../shared/readers/nifti";
+import { NIRX_READER } from "../../shared/readers/nirx";
+import { SNIRF_READER } from "../../shared/readers/snirf";
+import { TEXT_HEADER_MAX_BYTES } from "../../shared/readers/text-header";
 import {
   type StandIn,
   standInUrlFor,
   startStandIn,
 } from "../../test/fixtures/license-lineage/stand-in";
 import { adminRoutes } from "../src/routes/admin";
+import webhooks from "../src/routes/webhooks";
+import { signIdentifierScreenCallbackToken } from "../src/services/github";
 import {
   MIRROR_AUTO_ACK_LINE,
   RESET_SCREEN_COLUMNS_SQL,
@@ -35,6 +51,8 @@ import {
 import { mirrorMayAutoPublish, recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
 import {
   IMPORTER_HOLD_PREFIX,
+  RESCREEN_FAILED_AUDIT_ACTION,
+  RESCREEN_MAX_FAILED_STARTS,
   recheckCiPendingMirrors,
   releaseHeldImport,
   sweepHeldImports,
@@ -65,6 +83,8 @@ interface Dispatch {
 }
 
 let dispatches: Dispatch[] = [];
+/** The status the stand-in answers a screen dispatch with: 204, or a failure. */
+let screenDispatchStatus = 204;
 const heads = new Map<string, string>();
 const trees = new Map<string, string[] | "fail" | "truncated">();
 const files = new Map<string, Record<string, string>>();
@@ -77,7 +97,11 @@ const github: Server = Bun.serve({
   async fetch(req) {
     const p = new URL(req.url).pathname;
     if (req.method === "POST" && p === "/repos/nemarDatasets/.github/dispatches") {
-      dispatches.push((await req.json()) as Dispatch);
+      const d = (await req.json()) as Dispatch;
+      if (d.event_type === "run-identifier-screen" && screenDispatchStatus !== 204) {
+        return Response.json({ message: "x" }, { status: screenDispatchStatus });
+      }
+      dispatches.push(d);
       return new Response(null, { status: 204 });
     }
     const ref = /^\/repos\/nemarDatasets\/([^/]+)\/git\/ref\/heads\/main$/.exec(p);
@@ -166,6 +190,7 @@ beforeEach(async () => {
   registries = startStandIn();
   refused.length = 0;
   dispatches = [];
+  screenDispatchStatus = 204;
   mails = [];
   heads.clear();
   trees.clear();
@@ -176,6 +201,7 @@ beforeEach(async () => {
   d1 = realD1(db);
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
+  app.route("/webhooks", webhooks);
   importerId = seedUser("nemaradmin", "admin");
   otherAdminId = seedUser("reviewer", "admin");
   db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
@@ -621,7 +647,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_cause: "no-rule",
-      held_detail: "screen_incomplete",
+      held_detail: "person_field_unread",
     });
     // The same file cut by a byte bound elsewhere, its measurement date credited: acknowledged.
     db.run("DELETE FROM publication_requests");
@@ -632,6 +658,406 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain(
       "acknowledged: fif-meas-date, partial read:limit",
     );
+  });
+
+  // Each date reader's own verdict on a file that leaves a person field unread (ADR 0157), read
+  // as the screen reads it, is what the mirror's report carries: held, never acknowledged.
+  const FIXTURES = join(import.meta.dir, "../../test/fixtures");
+  const fixture = (path: string) => new Uint8Array(readFileSync(join(FIXTURES, path)));
+  const fixtureText = (path: string) => new TextDecoder().decode(fixture(path));
+  const padded = (text: string) =>
+    new TextEncoder().encode(`${text}\n${"; padding\n".repeat(TEXT_HEADER_MAX_BYTES / 10)}`);
+  async function readerVerdict(
+    reader: FormatReader,
+    bytes: Uint8Array,
+    path: string,
+    limits: ReaderLimits = limitsFor(reader, path),
+  ): Promise<string> {
+    const result = await reader.scan(cachedSource(bufferSource(bytes), limits), path, limits);
+    expect(result.coverage).toBe("partial");
+    return result.incomplete as string;
+  }
+  async function expectHeldFor(reader: string, kind: string, reason: string): Promise<void> {
+    expect(reason).toBe("person-field-unread");
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        kinds: { [kind]: 1 },
+        formats: {},
+        partial: {
+          reasons: [reason],
+          byFormat: { [reader]: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    // Its own detail: no acknowledgment covers it and a re-run will not clear it.
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "person_field_unread",
+    });
+    expect(approvals()).toEqual([]);
+  }
+
+  test("a SNIRF tag the walker did not read is never acknowledged", async () => {
+    const reason = await readerVerdict(
+      SNIRF_READER,
+      fixture("hdf5/snirf-tag-filtered.snirf"),
+      "sub-07/nirs/sub-07_task-rest_nirs.snirf",
+    );
+    await expectHeldFor("snirf", "snirf-measurement-date", reason);
+  });
+
+  test("a NIRx header past 1 MiB, whose rest can hold a subject block, is never acknowledged", async () => {
+    const path = "sub-01/nirs/NIRS-2019-10-02_003.hdr";
+    const header = fixtureText("text-headers/nirx/NIRS-2019-10-02_003.hdr");
+    const reason = await readerVerdict(NIRX_READER, padded(header), path);
+    await expectHeldFor("nirx", "nirx-header-date", reason);
+    // Twin: a Date= past the text bound names no person; the reader says `limit`, credited.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const longDate = header.replace('Date="Wed, Oct 2, 2019"', `Date="${"9".repeat(5000)}"`);
+    const limit = await readerVerdict(NIRX_READER, new TextEncoder().encode(longDate), path);
+    expect(limit).toBe("limit");
+    const credited = seed({
+      screen: report(MIRROR, "unchecked", {
+        kinds: { "nirx-header-date": 1 },
+        formats: {},
+        partial: {
+          reasons: [limit],
+          byFormat: { nirx: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
+  });
+
+  test("a BrainVision header past 1 MiB, whose rest can hold a comment, is never acknowledged", async () => {
+    const header = fixtureText("text-headers/brainvision/test.vhdr");
+    const reason = await readerVerdict(BRAINVISION_READER, padded(header), "sub-01/eeg/test.vhdr");
+    await expectHeldFor("brainvision", "brainvision-segment-date", reason);
+  });
+
+  test("a FIF walk a byte bound stopped before its measurement info closed is never acknowledged", async () => {
+    const reason = await readerVerdict(
+      FIF_READER,
+      fixture("fif/sub-A0523_edited_meg.fif"),
+      "sub-A0523/meg/sub-A0523_task-x_meg.fif",
+      { ...FIF_READER.limits, maxBytes: 100_000 },
+    );
+    await expectHeldFor("fif", "fif-meas-date", reason);
+  });
+
+  test("a NIfTI-2 header without its magic, its extensions unread, is never acknowledged", async () => {
+    const bytes = fixture("nifti/row_major.dconn.nii").slice();
+    bytes.fill(0, 4, 8);
+    const reason = await readerVerdict(NIFTI_READER, bytes, "sub-01/anat/sub-01_T1w.nii");
+    await expectHeldFor("nifti", "nifti-dicom-date", reason);
+  });
+
+  test("a MEF3 read left partial by a person field is never acknowledged; a MEF3 date is", async () => {
+    // The real reader over real MEF3 metadata (test/fixtures/mef3): what it says is what the
+    // report carries, so a reader that called a cut subject name a credited reason fails here.
+    const mef3Dir = join(import.meta.dir, "..", "..", "test", "fixtures", "mef3");
+    const session = "sub-c02_ses-Longterm_task-Stimulation_acq-Stim612001_run-72_ieeg.mefd";
+    const subjectTmet = `edited/${session}/subject.timd/subject-000000.segd/subject-000000.tmet`;
+    const realTmet = readdirSync(join(mef3Dir, session), { recursive: true })
+      .map(String)
+      .find((f) => f.endsWith(".tmet")) as string;
+    const scanMef3 = (bytes: Uint8Array, path: string) =>
+      MEF3_READER.scan(bufferSource(bytes), path, MEF3_READER.limits);
+    // Cut inside subject_name_1: the subject's names are not read.
+    const subject = new Uint8Array(readFileSync(join(mef3Dir, subjectTmet)));
+    const cut = await scanMef3(subject.slice(0, 13_350), subjectTmet);
+    expect(cut.coverage).toBe("partial");
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        formats: {},
+        partial: {
+          reasons: [cut.incomplete as string],
+          byFormat: { mef3: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "person_field_unread",
+    });
+    // A real session read in full: its start date alone, credited and acknowledged.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const real = await scanMef3(
+      new Uint8Array(readFileSync(join(mef3Dir, session, realTmet))),
+      `${session}/${realTmet}`,
+    );
+    expect(real.coverage).toBe("complete");
+    expect(real.findings.map((f) => f.kind)).toEqual(["mef3-start-date"]);
+    const credited = seed({
+      screen: report(MIRROR, "review", { kinds: { "mef3-start-date": 1 }, formats: {} }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("acknowledged: mef3-start-date");
+  });
+
+  /** A screen read short of `reasons` on one date reader, SNIRF (its date is credited). */
+  const shortOn = (...reasons: string[]) =>
+    report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1 },
+      formats: {},
+      partial: {
+        reasons,
+        byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
+      },
+    });
+
+  /** The re-screen reports: its result stored as the screen callback stores it. */
+  const screenReports = (id: number, r: ScreenReport) =>
+    db.run(
+      `UPDATE publication_requests
+          SET identifier_screen_status = ?, identifier_screen_report = ?,
+              identifier_screen_at = datetime('now', '+1 second')
+        WHERE id = ?`,
+      [r.scan?.status ?? null, JSON.stringify(r), id],
+    );
+
+  test("(a) a mirror short only on time is re-screened once; read in full, it is released", async () => {
+    // Time and unread recordings are never credited (ADR 0157, lead ruling 2026-12-03): a file
+    // stopped on the clock can hide a person field of any reader. Both are transient, so the
+    // request's one re-screen is spent on them before a person is asked.
+    const id = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "screen-missing",
+      held_detail: "retry: rescreened",
+    });
+    screenReports(
+      id,
+      report(MIRROR, "review", { kinds: { "snirf-measurement-date": 1 }, formats: {} }),
+    );
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).identifier_screen_ack_reason).toContain("acknowledged: snirf-measurement-date");
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("(b) short on time twice: held no-rule after exactly one re-screen, never a second", async () => {
+    const id = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    screenReports(id, shortOn("time"));
+    for (const trigger of ["screen-callback", "sweep"] as const) {
+      expect(await releaseHeldImport(env(), MIRROR, trigger)).toBe("acknowledgment-needed");
+      expect(row(id)).toMatchObject({
+        identifier_screen_ack_at: null,
+        held_cause: "no-rule",
+        held_detail: "screen_incomplete: time, re-screened",
+      });
+    }
+    expect(screens()).toHaveLength(1);
+    // The held queue names it, so a person sees the re-screen was spent.
+    expect((await held()).held[0]).toMatchObject({
+      cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    // Its twin short on a credited size limit is acknowledged at once.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const credited = seed({ screen: shortOn("limit") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
+  });
+
+  test("(c) short on encrypted or person-field-unread, alone or with time: held at once, no re-screen", async () => {
+    for (const reasons of [
+      ["encrypted"],
+      ["person-field-unread"],
+      ["time", "encrypted"],
+      ["time", "person-field-unread"],
+    ]) {
+      db.run("DELETE FROM publication_requests");
+      db.run("DELETE FROM import_jobs");
+      db.run("DELETE FROM datasets");
+      const id = seed({ screen: shortOn(...reasons) });
+      expect([reasons, await releaseHeldImport(env(), MIRROR, "screen-callback")]).toEqual([
+        reasons,
+        "acknowledgment-needed",
+      ]);
+      // A person field unread is named on its own (it never clears on a re-run); the rest are
+      // screen_incomplete.
+      const detail = reasons.includes("person-field-unread")
+        ? "person_field_unread"
+        : "screen_incomplete";
+      expect(row(id)).toMatchObject({ held_cause: "no-rule", held_detail: detail });
+    }
+    expect(screens()).toEqual([]);
+  });
+
+  test("short on time and a credited limit: re-screened, since only the time gap keeps it", async () => {
+    seed({ screen: shortOn("limit", "time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("short on time with MATLAB files queued: re-screened once, whatever reader fell short", async () => {
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        formats: {},
+        partial: {
+          reasons: ["time"],
+          byFormat: { mat: { files: 4, read: 1, partial: 3, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+    expect(row(id).held_detail).toBe("retry: rescreened");
+  });
+
+  test("short on time but held anyway (a BIDS photograph, an unmeasured image): held at once, no re-screen", async () => {
+    trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
+    const photo = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(photo)).toMatchObject({ held_cause: "photo-or-face", held_detail: "photo_file" });
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    trees.delete(MIRROR);
+    const images = report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1, "image-or-document-file": 2 },
+      formats: {},
+      partial: {
+        reasons: ["time"],
+        byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
+      },
+    });
+    const unmeasured = seed({ screen: images });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(unmeasured)).toMatchObject({
+      held_cause: "photo-or-face",
+      held_detail: "not_measured",
+    });
+    expect(screens()).toEqual([]);
+  });
+
+  test("a stale re-screen, then a screen short on time: the one re-screen is spent, held", async () => {
+    heads.set(MIRROR, MOVED);
+    const id = seed();
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    heads.set(MIRROR, HEAD);
+    screenReports(id, shortOn("time"));
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("a transient re-screen whose start fails: no release, and the failed starts are bounded", async () => {
+    screenDispatchStatus = 500;
+    const id = seed({ screen: shortOn("time") });
+    const outcomes: string[] = [];
+    for (let i = 0; i < RESCREEN_MAX_FAILED_STARTS + 2; i++) {
+      outcomes.push(await releaseHeldImport(env(), MIRROR, "sweep"));
+    }
+    expect(outcomes.slice(0, RESCREEN_MAX_FAILED_STARTS)).toEqual(
+      Array(RESCREEN_MAX_FAILED_STARTS).fill("rescreen-failed"),
+    );
+    expect(outcomes.slice(RESCREEN_MAX_FAILED_STARTS)).toEqual([
+      "rescreen-spent",
+      "rescreen-spent",
+    ]);
+    expect(approvals()).toEqual([]);
+    expect(screens()).toEqual([]);
+    expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
+  test("a transient gap whose re-screen starts already failed too often: held with the spent detail", async () => {
+    // Failed starts counted by earlier triggers (a dispatch outage), then a stored screen short on
+    // time: the re-screen is spent all the same, and the hold says so.
+    const id = seed({ screen: shortOn("time") });
+    for (let i = 0; i < RESCREEN_MAX_FAILED_STARTS; i++) {
+      db.run(
+        `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+         VALUES (NULL, ?, 'dataset', ?, ?)`,
+        [RESCREEN_FAILED_AUDIT_ACTION, MIRROR, JSON.stringify({ request_id: id })],
+      );
+    }
+    expect(await releaseHeldImport(env(), MIRROR, "sweep")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(screens()).toEqual([]);
+  });
+
+  test("a paced batch's screen short on time is held at once through the callback: no re-screen", async () => {
+    // The owner's paced re-screen (screen-batch) was this request's re-screen already.
+    const id = seed({ screen: null });
+    db.run(`INSERT INTO screen_batches (id, created_by, total, selection) VALUES (7, ?, 1, '[]')`, [
+      importerId,
+    ]);
+    db.run(
+      `UPDATE publication_requests SET identifier_screen_status = 'pending',
+              identifier_screen_nonce = 'batch-nonce', identifier_screen_batch_id = 7 WHERE id = ?`,
+      [id],
+    );
+    const token = await signIdentifierScreenCallbackToken(
+      { datasetId: MIRROR, requestId: id, nonce: "batch-nonce" },
+      "import-auto-ack-secret",
+    );
+    const res = await app.request(
+      "/webhooks/identifier-screen-result",
+      {
+        method: "POST",
+        headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_id: MIRROR, request_id: id, report: shortOn("time") }),
+      },
+      env(),
+    );
+    expect(res.status).toBe(200);
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(dispatches.filter((d) => d.event_type !== "run-publication-review")).toEqual([]);
+  });
+
+  test("a mirror short only on unread recordings is re-screened once, then held; an unread format is released", async () => {
+    // A recording of a format the scanner reads that was not read hides its person fields
+    // (ADR 0157, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
+    const unread = report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1 },
+      formats: {},
+      partial: {
+        reasons: ["recordings-unread"],
+        byFormat: { snirf: { files: 2, read: 1, partial: 0, failed: 1 } },
+      },
+    });
+    const id = seed({ screen: unread });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    screenReports(id, unread);
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: recordings-unread, re-screened",
+    });
+    expect(screens()).toHaveLength(1);
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const format = seed({ screen: report(MIRROR, "review", { formats: { ".set": 2 } }) });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(format)).toMatchObject({ held_cause: "unread-format" });
+    expect(row(format).identifier_screen_ack_reason).toContain("not read by NEMAR: .set");
   });
 
   test("a direct identifier is never acknowledged: direct-identifier", async () => {

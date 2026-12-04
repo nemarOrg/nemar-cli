@@ -24,7 +24,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:28-08:00 | R3: start-date offset rule accepted; session_name scanned with the subject-id rule at review severity (to send with R3's fix round) | lead |  |
 | 2026-12-03T14:28-08:00 | R2: comment-extension cap raised so large PAR comments get the free-text rules; no PAR-specific rule (to send with R2's fix round) | lead |  |
 | 2026-12-03T14:28-08:00 | OpenNeuro: one combined unsent draft at /Volumes/S1/nemar-work/openneuro-communique/; owner sends | owner |  |
-| 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0153 | owner |  |
+| 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0157 | owner |  |
 | 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
 | 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
 | 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
@@ -38,7 +38,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Owner raised today's agent budget to 60 (2026-12-03) | owner |  |
 | 2026-12-03T17:43-08:00 | R3: unkeyed session_name parts fire only when capitalized or caseless (accepted; both real fixtures and 640 public sessions silent) | lead |  |
 | 2026-12-03T17:47-08:00 | Program (triage session) now owns epic-to-dev and dev-to-main merges, ADR/migration numbers and patch milestones; release plan sent: A = epic (P1-P4, S1, R1-R3, #2724 seam), P5b via website flow, B = F1 follow-on | lead |  |
-| 2026-12-03T17:48-08:00 | P2: mirrors are credited by the import's own SourceDatasets entry, so recording dates qualify (owner decision Q4); ADR 0153 states it; no-rule split into release-gate plus held_detail | lead |  |
+| 2026-12-03T17:48-08:00 | P2: mirrors are credited by the import's own SourceDatasets entry, so recording dates qualify (owner decision Q4); ADR 0157 states it; no-rule split into release-gate plus held_detail | lead |  |
 | 2026-12-03T17:48-08:00 | Program: ADR numbers P1 0156, P2 0157, P3 0158, F1 0159 (renumber at epic-to-dev); Release A in 0.10.72 after G1a and MeSH; Release B (F1) in 0.10.74; epic-to-dev PR goes to the program lead | lead |  |
 | 2026-12-03T17:48-08:00 | P3 acceptance adds #2161, #1320 (orphan annex-uuid marker) and #1993 (tag-read denial); #1370, #1904, #2693 reconciled by cause in the first-24h watch after Release A | lead |  |
 | 2026-12-03T17:49-08:00 | P3: release order is a code gate (one dispatch until the org workflow readback shows the per-dataset group); headroom counts in-flight jobs; manual multi-id imports fan out per id; retry dispatches claim their row | lead |  |

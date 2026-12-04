@@ -1,7 +1,7 @@
 # ADR 0086: Publication requests are screened for identifiers in CI, and the admin mail waits for the verdict
 
 **Status:** accepted
-**Amended by:** ADR 0153 (on an OpenNeuro mirror the server records the acknowledgment itself)
+**Amended by:** ADR 0157 (on an OpenNeuro mirror the server records the acknowledgment itself)
 **Date:** 2026-10-05
 **Owner:** Seyed Yahya Shirazi
 
@@ -269,7 +269,9 @@ The batch acknowledgment of 2026-11-25 therefore also covers, on top of every co
 - **Recording dates, from one closed table** (`ACK_CREDITED_KINDS`): `edf-startdate`, `edf-recording-startdate`, `snirf-measurement-date`, `nirx-header-date`, `brainvision-segment-date` and `acq-time-dated`, the acquisition dates a recording carries in its header or scans table.
   A flagged EDF/BDF file is covered only when every header kind it carries is in the table.
 - **Partial reads of date-bearing recordings** (`ACK_CREDITED_INCOMPLETE`, `ACK_DATE_READERS`; review round 1): what is enforced is the format, through the reader. Every incomplete reason must be a recording reader's (`recordings-unread`, `limit`, `time`, `companion-missing`, `unsupported-version`, `unsupported-filter`, `unsupported-datatype`, `external-link`, `content-absent`), and every reader whose tally in the report (`read_by_format`) shows a partial or failed read must be EDF/BDF, SNIRF, NIRx or BrainVision.
+  *Amendment note (2026-12-03): ADR 0157, by the lead ruling of 2026-12-03, removes `time` and `recordings-unread` from the credited reasons (either can hide a person field of any reader); the text above is kept as decided.*
   A shortfall of the ZIP, MATLAB, HDF5, EEGLAB or Homer readers, an encrypted or corrupt recording, and the EDF/BDF header reasons (`edf-headers-*`: an unread patient or recording field) are never covered, nor is a report with no per-reader tally.
+  A recording field that can name a person left unread (`person-field-unread`) is never covered either, and is refused as `person_field_unread` (ADR 0157 names each date reader's cases).
 - **Screen states**: `review`, `not-screened`, `partially-screened` and `clean-edf-only-others-unscreened` as before, and an `unchecked` screen only when every gap is such a partial read (the classifier calls a screen whose findings are all dates and whose read is incomplete `unchecked`). A `dates-only` screen needs no acknowledgment (its gate is clear), so a batch records none.
 - **Only when the upstream is openly accessible** (review round 1): DataCite's access-rights statement (`info:eu-repo/semantics/openAccess` and its COAR and word forms) and the repository's own field where NEMAR reads one (Zenodo's `access_right` and `status`, figshare's `is_embargoed` and `is_confidential`, a Dataverse installation's restricted files); OpenNeuro's public snapshots and PhysioNet's open projects are open.
   Any restricted, embargoed or closed word wins over an open one, a record that says nothing is unknown, and unknown or a failed read is not eligible (`upstream_access`).
