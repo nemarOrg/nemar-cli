@@ -45,8 +45,9 @@
  * listed once. A `created` row adds a tag search and at most one submit: about 12. A terminal row
  * owed a settlement is verified the same way (about 25); one owed a copy of its files writes at most
  * five objects, reads as many and downloads one log (two attempts at most): about 15. The worst tick
- * is ten rows of each list at its worst, about 800, against the 1,000 a paid Worker invocation may
- * make, and that allowance is shared with the rest of the 30-minute block: which is why each list is
+ * is ten rows of each list at its worst, about 800, against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION
+ * in lib/invocation-budget.ts; the figure once written here was a tenth of that, so the caps are now
+ * conservative), and that allowance is shared with the rest of the 30-minute block: which is why each list is
  * capped at ten and the lists do not share a quota. A request's own reads are one attempt of at most
  * eight seconds (`REQUEST_READ`).
  */
