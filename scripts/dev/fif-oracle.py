@@ -15,12 +15,19 @@ Prints sorted JSON of the subject and measurement fields the TypeScript reader
 - `gzip`: the `FNAME` and `FCOMMENT` fields of a `.gz` file's header (RFC 1952), read here by hand
   because Python's `gzip` module does not return them.
 
+With ``--data-checksum`` (card F1, the FIF header scrub) it also prints ``file_sha256``, the SHA-256
+of the file's bytes, ``data_tags_sha256``, the SHA-256 of the bytes of every data tag in the tag
+directory in file order (a plain file), and ``data_sha256``, the SHA-256 of the samples MNE-Python
+reads (``raw.get_data()`` as little-endian float64; a raw recording, following its split parts),
+so a test can show that a patched file's data is the original's. Without it the output is as before.
+
 biosigio is the oracle only; the screen never imports it (rule of 2026-11-25). The values printed
 come from public fixtures or are made up; CI does not run Python and reads the committed JSON.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import sys
@@ -88,7 +95,26 @@ def info_of(path: str):
     return mne.io.read_info(path, verbose="ERROR"), "mne.io.read_info"
 
 
-def main(path: str) -> None:
+def data_checksums(path: str) -> dict:
+    """The file's SHA-256, its data tags' bytes' SHA-256, and the decoded samples' SHA-256."""
+    blob = Path(path).read_bytes()
+    out = {"file_sha256": hashlib.sha256(blob).hexdigest()}
+    if not path.endswith(".gz"):
+        fid, tree, directory = fiff_open(Path(path))
+        fid.close()
+        tags = hashlib.sha256()
+        for t in sorted(directory, key=lambda t: t.pos):
+            if t.kind in DATA_KINDS:
+                tags.update(blob[t.pos + 16 : t.pos + 16 + t.size])
+        out["data_tags_sha256"] = tags.hexdigest()
+        if any(dir_tree_find(tree, block) for block in RAW_BLOCKS):
+            raw, _ = MEGImporter()._read_raw(mne, path)
+            samples = raw.get_data().astype("<f8").tobytes()
+            out["data_sha256"] = hashlib.sha256(samples).hexdigest()
+    return out
+
+
+def main(path: str, checksums: bool = False) -> None:
     info, via = info_of(path)
     meas_date = info["meas_date"]
     stamp = None
@@ -136,8 +162,12 @@ def main(path: str) -> None:
         out["data_tags"] = [
             [int(t.pos), int(t.size)] for t in directory if t.kind in DATA_KINDS
         ]
+    if checksums:
+        out.update(data_checksums(path))
     print(json.dumps(out, sort_keys=True, indent=1, ensure_ascii=True))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    args = sys.argv[1:]
+    flag = "--data-checksum" in args
+    main([a for a in args if a != "--data-checksum"][0], flag)
