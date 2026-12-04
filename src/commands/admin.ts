@@ -260,6 +260,7 @@ import {
   stillWithdrawn,
 } from "../lib/withdrawn-datasets.js";
 import { computeCommand } from "./admin-compute.js";
+import { importHeldCommand } from "./admin-import-held.js";
 import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
 import { oidcCommand } from "./admin-oidc.js";
@@ -10261,6 +10262,8 @@ importWeeklyCommand
 importCommand.addCommand(importWeeklyCommand.name("weekly"));
 // Time to publish and availability (epic #2713, #2717): src/commands/admin-import-metrics.ts.
 importCommand.addCommand(importMetricsCommand);
+// The held mirror imports and their causes (epic #2713, #2715, ADR 0153): admin-import-held.ts.
+importCommand.addCommand(importHeldCommand);
 
 // ============================================================================
 // Username backfill (ADR 0042, #1253, epic #1250)

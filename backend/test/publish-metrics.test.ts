@@ -433,6 +433,49 @@ describe("open misses and their causes", () => {
     expect(miss(m, "ds000139")?.cause).toBe("held-for-screen");
   });
 
+  test("each miss names its request's held cause (ADR 0153), and a screen cause is a screen hold", async () => {
+    seedEpoch();
+    // The release stamped why: a photograph a person must look at.
+    const photo = seedMirror(140, { visibility: "private" });
+    seedSnapshot(140, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(140, "complete");
+    seedRequest(photo, "requested", null, "review");
+    // A clean verdict about a commit `main` has moved past: re-screened, no verdict yet.
+    const stale = seedMirror(141, { visibility: "private" });
+    seedSnapshot(141, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(141, "complete");
+    seedRequest(stale, "requested", null, "clean");
+    db.run("UPDATE publication_requests SET held_cause = 'photo-or-face' WHERE dataset_id = ?", [
+      photo,
+    ]);
+    db.run("UPDATE publication_requests SET held_cause = 'screen-missing' WHERE dataset_id = ?", [
+      stale,
+    ]);
+    // Blocked while BIDS validation runs: named by its block reason, and not the screen's hold.
+    const bids = seedMirror(142, { visibility: "private" });
+    seedSnapshot(142, "1.0.0", 3 * DAY, 3 * DAY);
+    seedJob(142, "complete");
+    seedRequest(bids, "blocked", null);
+    db.run(
+      "UPDATE publication_requests SET block_reason = 'bids_validation_pending' WHERE dataset_id = ?",
+      [bids],
+    );
+
+    const m = await metrics();
+    expect(miss(m, "ds000140")).toMatchObject({
+      cause: "held-for-screen",
+      held_cause: "photo-or-face",
+    });
+    expect(miss(m, "ds000141")).toMatchObject({
+      cause: "held-for-screen",
+      held_cause: "screen-missing",
+    });
+    expect(miss(m, "ds000142")).toMatchObject({ cause: "unknown", held_cause: "bids-pending" });
+    // A miss with no open request names none.
+    seedSnapshot(143, "1.0.0", 2 * DAY, 2 * DAY);
+    expect(miss(await metrics(), "ds000143")?.held_cause).toBeNull();
+  });
+
   test("the newest job of a source decides, and the mirror's own job wins over another", async () => {
     seedEpoch();
     // No mirror: two jobs under different dataset ids, the newer one says mirror lag.

@@ -93,6 +93,16 @@ const KIND_TABLE: Record<FindingKind, true> = {
   "fif-birthday": true,
   "fif-meas-date": true,
   "fif-freetext": true,
+  "nifti-freetext": true,
+  "nifti-dicom-patient-name": true,
+  "nifti-dicom-patient-contact": true,
+  "nifti-dicom-birthdate": true,
+  "nifti-dicom-patient-id": true,
+  "nifti-dicom-date": true,
+  "mef3-subject-name": true,
+  "mef3-subject-id": true,
+  "mef3-freetext": true,
+  "mef3-start-date": true,
 };
 export const FINDING_KINDS: readonly FindingKind[] = Object.keys(KIND_TABLE) as FindingKind[];
 const KIND_SET: ReadonlySet<string> = new Set(FINDING_KINDS);
@@ -171,6 +181,12 @@ export interface DatasetRecord {
    * never gating; absent when there is none.
    */
   companion_name_mismatch?: number;
+  /**
+   * Version 2, optional: BIDS photographs (`*_photo.<image>`) over the screened tree and its
+   * history, which the path scan accepts and never flags. Written by the publication screen when it
+   * read the history (ADR 0153); absent when it did not count them, which is not zero.
+   */
+  bids_photo_files?: number;
   /** Version 2: the version of each reader the scanner had. */
   readers?: Partial<Record<ReaderId, string>>;
   /** The fleet scan writes this; the publication report does not carry it (a pattern is not a vocabulary). */
@@ -473,8 +489,13 @@ function checkStatusOf(version: ReportVersion, record: DatasetRecord | Preflight
 
 /** The keys a version-2 scan adds to version 1's. */
 const V2_SCAN_KEYS = ["read_by_format", "companion_missing", "readers"] as const;
-/** Version-2 keys a scan carries only when they are non-zero: a report without one reads as before. */
-const V2_OPTIONAL_SCAN_KEYS = ["companion_name_mismatch"] as const;
+/**
+ * Version-2 keys a scan may leave out, so a report without one reads as before.
+ * `companion_name_mismatch` is written only when non-zero. `bids_photo_files` is written whenever
+ * the screen read the history, zero included, and the zero matters: an absent count is not zero,
+ * and the server's acknowledgment of a mirror refuses a screen without one (ADR 0153).
+ */
+const V2_OPTIONAL_SCAN_KEYS = ["companion_name_mismatch", "bids_photo_files"] as const;
 
 function parseRecord(x: unknown, version: ReportVersion): DatasetRecord {
   if (!isObject(x)) return bad("scan-shape");
@@ -552,6 +573,10 @@ function parseV2Fields(x: Record<string, unknown>, out: Record<string, unknown>)
   if (x.companion_name_mismatch !== undefined) {
     if (!isCount(x.companion_name_mismatch)) bad("scan-count");
     out.companion_name_mismatch = x.companion_name_mismatch;
+  }
+  if (x.bids_photo_files !== undefined) {
+    if (!isCount(x.bids_photo_files)) bad("scan-count");
+    out.bids_photo_files = x.bids_photo_files;
   }
   if (x.readers !== undefined) {
     const m = x.readers;

@@ -104,8 +104,14 @@ const S3_BUCKET = "nemar";
 const S3_REGION = "us-east-2";
 
 /** The dataset's `nemar-s3` remote, as prepare and finalize configure it. */
-function nemarS3RemoteConfig(nemarId: string): S3RemoteConfig {
-  return { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION };
+function nemarS3RemoteConfig(nemarId: string, testEndpoint?: string): S3RemoteConfig {
+  return {
+    name: "nemar-s3",
+    bucket: S3_BUCKET,
+    prefix: `${nemarId}/objects`,
+    region: S3_REGION,
+    ...(testEndpoint ? { testEndpoint } : {}),
+  };
 }
 /** Default parallel server-side copies per shard. Higher than the old 8 because
  *  the runner is no longer the byte bottleneck (copies stay on AWS's backbone). */
@@ -146,6 +152,11 @@ interface ImportOptions {
    * For tests; a run leaves it unset and asks openneuro.org.
    */
   openNeuroLookup?: Parameters<typeof fetchOpenNeuroLatestTag>[1];
+  /**
+   * TEST ONLY: the URL of a local S3 stand-in finalize points `nemar-s3` at
+   * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+   */
+  s3TestEndpoint?: string;
 }
 
 /**
@@ -2335,7 +2346,7 @@ export async function finalizeImport(
     cloneSpinner.succeed(`Cloned ${nemarId}`);
 
     const s3Creds = resolveS3Credentials();
-    const nemarS3 = nemarS3RemoteConfig(nemarId);
+    const nemarS3 = nemarS3RemoteConfig(nemarId, options.s3TestEndpoint);
     const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));

@@ -18,13 +18,16 @@
  *
  * Per dataset it also says whether the reader alone would hold it: any finding that is not a date
  * kind (`DATE_KINDS`, which never gate), or a partial or failed read. A reader may add facts of
- * its own ({@link FACTS}): yes-or-no questions about each file, counted, never a value.
+ * its own ({@link FACTS}): yes-or-no questions about each file, counted, never a value. Last, it
+ * says how the batch acknowledgment rules (`shared/upstream-ack.ts`, which P2 reuses) treat each
+ * kind and each partial-read reason the run met: covered for a credited upstream, or held.
  */
 
 import { parseArgs } from "node:util";
 import {
   type FormatReader,
   READERS,
+  READER_INCOMPLETE_REASONS,
   type RangeSource,
   ReadFailure,
   type ReaderId,
@@ -32,6 +35,18 @@ import {
 } from "../../shared/identifier-readers";
 import { DATE_KINDS, type FindingKind } from "../../shared/identifier-scan";
 import { FIF_NAME_PLACEHOLDERS, hasMneAnonymizeMarks, readFif } from "../../shared/readers/fif";
+import {
+  MEF3_METADATA_BYTES,
+  isMef3Placeholder,
+  mef3StartDate,
+  readMef3Metadata,
+} from "../../shared/readers/mef3";
+import {
+  ACK_CREDITED_INCOMPLETE,
+  ACK_CREDITED_KINDS,
+  ACK_DATE_READERS,
+  ACK_ELIGIBLE_KINDS,
+} from "../../shared/upstream-ack";
 
 const { values: args } = parseArgs({
   options: {
@@ -54,14 +69,23 @@ const { values: args } = parseArgs({
  * condition), whether MNE-Python's anonymizer wrote the file (its placeholder in a subject name or
  * the experimenter), whether the file holds a birthday, and both at once (the owner's question on
  * the birthday rule).
+ *
+ * MEF3 (card R3): whether section 2 or 3 is encrypted, whether a writer left meflib's in-memory
+ * "decrypted" mark on disk, whether the times are marked offset (negative) and whether the offset
+ * is in the file and not zero, whether both subject names are placeholders, and whether the start
+ * date a MEF3 reader shows is finer than the year.
  */
 const FACTS: Partial<
   Record<
     ReaderId,
-    (src: RangeSource, limits: FormatReader["limits"]) => Promise<Record<string, boolean>>
+    (
+      src: RangeSource,
+      path: string,
+      limits: FormatReader["limits"],
+    ) => Promise<Record<string, boolean>>
   >
 > = {
-  async fif(src, limits) {
+  async fif(src, _path, limits) {
     const read = await readFif(src, limits);
     const h = read.header;
     const anonymized = hasMneAnonymizeMarks(h);
@@ -80,6 +104,24 @@ const FACTS: Partial<
       birthday,
       "mne-anonymized-with-birthday": anonymized && birthday,
       "placeholder-name": placeholderName,
+    };
+  },
+  async mef3(src, path) {
+    const reading = readMef3Metadata(await src.read(0, MEF3_METADATA_BYTES));
+    if (reading.kind !== "metadata") return { [`not-read-${reading.kind}`]: true };
+    const m = reading.metadata;
+    const offset = m.section3?.recordingTimeOffset;
+    return {
+      "section-2-encrypted": (m.section2Encryption ?? 0) > 0,
+      "section-3-encrypted": (m.section3Encryption ?? 0) > 0,
+      "decrypted-mark-on-disk": (m.section2Encryption ?? 0) < 0 || (m.section3Encryption ?? 0) < 0,
+      "times-marked-offset": (m.storedStartTime ?? 0) < 0,
+      "offset-entered-not-zero": offset !== undefined && offset !== null && offset !== 0,
+      "subject-names-placeholders":
+        m.section3 !== null &&
+        isMef3Placeholder(m.section3.subjectName1, path) &&
+        isMef3Placeholder(m.section3.subjectName2, path),
+      "start-date-finer-than-year": mef3StartDate(m) !== null,
     };
   },
 };
@@ -141,7 +183,8 @@ for (const list of byDataset.values()) {
 
 interface FileOutcome {
   dataset: string;
-  outcome: "complete" | "partial" | "failed";
+  /** `not-applicable`: the reader found another format (an AppleDouble `._` file), unscreened. */
+  outcome: "complete" | "partial" | "failed" | "not-applicable";
   incomplete?: string;
   failure?: string;
   kinds: Record<string, { identifier: number; review: number }>;
@@ -159,7 +202,9 @@ async function worker() {
     const row = picked[next++] as (typeof rows)[number];
     const [dataset, size, key] = row;
     const full = key.startsWith("https://");
-    const src = cachedSource(httpSource(full ? key : args.url + key, Number(size)), reader.limits);
+    // Each path segment URL-encoded: S3 reads a bare `+` in a key (`aparc+aseg`) as a space.
+    const url = full ? key : args.url + key.split("/").map(encodeURIComponent).join("/");
+    const src = cachedSource(httpSource(url, Number(size)), reader.limits);
     const started = Date.now();
     const o: FileOutcome = {
       dataset,
@@ -174,7 +219,12 @@ async function worker() {
       const path = full ? `sourcedata/${row[3] ?? "file"}` : key.slice(dataset.length + 1);
       const result = await reader.scan(src, path, reader.limits);
       o.unscreened = result.unscreened ?? {};
-      o.outcome = result.coverage === "complete" && !src.limited ? "complete" : "partial";
+      o.outcome =
+        result.coverage === "not-applicable"
+          ? "not-applicable"
+          : result.coverage === "complete" && !src.limited
+            ? "complete"
+            : "partial";
       if (o.outcome === "partial") o.incomplete = result.incomplete ?? "limit";
       for (const f of result.findings) {
         const k = o.kinds[f.kind] ?? { identifier: 0, review: 0 };
@@ -184,7 +234,7 @@ async function worker() {
       const facts = FACTS[reader.id];
       if (facts) {
         try {
-          o.facts = await facts(src, reader.limits);
+          o.facts = await facts(src, path, reader.limits);
         } catch {
           o.facts = { "facts-unread": true };
         }
@@ -200,7 +250,8 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: Number(args.concurrency) }, worker));
 
-const files = outcomes.length;
+// Per 100 files the reader counted: a file it found to be another format is not one.
+const files = outcomes.filter((o) => o.outcome !== "not-applicable").length;
 const per100 = (n: number) => ((n * 100) / files).toFixed(2);
 const kindTotals: Record<string, { identifier: number; review: number; files: number }> = {};
 const kindByDataset: Record<string, Record<string, number>> = {};
@@ -226,7 +277,7 @@ console.log(
   `reader ${reader.id} v${reader.version}: ${files} files from ${byDataset.size} datasets`,
 );
 console.log(
-  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}`,
+  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}, not-applicable ${count((o) => o.outcome === "not-applicable")}`,
 );
 const tally = (key: "incomplete" | "failure") => {
   const m: Record<string, number> = {};
@@ -261,13 +312,16 @@ const held = datasets.filter((d) => outcomes.some((o) => o.dataset === d && hold
 console.log(
   `datasets held by this reader alone: ${held.length} of ${datasets.length} (${((held.length * 100) / Math.max(1, datasets.length)).toFixed(1)}%)`,
 );
-for (const d of held) {
+for (const d of datasets) {
   const why = new Set<string>();
   for (const o of outcomes.filter((x) => x.dataset === d)) {
     if (o.outcome !== "complete") why.add(o.incomplete ?? o.failure ?? o.outcome);
     for (const k of Object.keys(o.kinds)) if (!DATE_KINDS.has(k as FindingKind)) why.add(k);
   }
-  console.log(`  ${d}: ${[...why].sort().join(", ")}`);
+  const files = outcomes.filter((x) => x.dataset === d).length;
+  console.log(
+    `  ${d} (${files} files): ${why.size === 0 ? "not held" : [...why].sort().join(", ")}`,
+  );
 }
 const factNames = [...new Set(outcomes.flatMap((o) => Object.keys(o.facts ?? {})))];
 if (factNames.length > 0) {
@@ -280,5 +334,24 @@ if (factNames.length > 0) {
       `  ${name}: ${yes.length} of ${withFact.length}; datasets ${sets.length}: ${sets.join(" ")}`,
     );
   }
+}
+// How the batch acknowledgment rules P2 reuses treat what this run met (a credited upstream).
+console.log("batch acknowledgment (shared/upstream-ack.ts) for a credited upstream:");
+const dateReader = ACK_DATE_READERS.has(reader.id);
+console.log(`  reader ${reader.id} among the date readers: ${dateReader ? "yes" : "no"}`);
+// Every reason a reader may give, met in this run or not, so a reader's own reasons are answered.
+const met = new Set(outcomes.flatMap((o) => (o.incomplete ? [o.incomplete] : [])));
+for (const reason of READER_INCOMPLETE_REASONS) {
+  const covered = ACK_CREDITED_INCOMPLETE.has(reason) && dateReader;
+  console.log(
+    `  partial read (${reason}${met.has(reason) ? ", met" : ""}): ${covered ? "acknowledgeable" : "held"}`,
+  );
+}
+for (const kind of Object.keys(kindTotals).sort()) {
+  const k = kind as FindingKind;
+  const covered = ACK_ELIGIBLE_KINDS.has(k) || ACK_CREDITED_KINDS.has(k);
+  console.log(
+    `  finding ${kind}: ${covered ? "acknowledgeable" : DATE_KINDS.has(k) ? "clear alone (dates-only); held beside any unread format" : "held"}`,
+  );
 }
 if (args.json) await Bun.write(args.json, JSON.stringify(outcomes, null, 1));

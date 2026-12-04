@@ -2,6 +2,7 @@
 
 **Status:** accepted
 **Superseded in part by:** ADR 0152 (finalize's wait)
+**Amended by:** ADR 0153 (an OpenNeuro mirror's screen may be acknowledged by the server)
 **Date:** 2026-10-06
 **Owner:** Seyed Yahya Shirazi
 

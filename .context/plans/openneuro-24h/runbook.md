@@ -32,6 +32,7 @@ When every other step is done:
 2b. Since 2026-12-03 the program lead (the triage session) merges the epic into dev and runs the release (0.10.72 for Release A): send it the epic-to-dev PR when it is open, seam-reviewed and green, and the nemarDatasets/.github PR number.
 3. After it merges and dev CI is green: the release PR `dev` to `main` gets its own full-diff review (memory: release PR needs its own review). Ask the owner for the go; the owner merges.
 4. The pace brake: confirm `AUTO_IMPORT_MIN_INTERVAL_MIN` is absent from the deployed `[vars]` (P3 removes it).
+4b. After deploy, mirrors screened before P2 carry no BIDS photograph count and stay held as `photo-or-face`: ask the owner to run a paced re-screen of the held OpenNeuro mirrors (`nemar admin dataset publish screen-batch` on the held list), then watch them release.
 5. After deploy, read-only checks: `/health` version, `nemar admin import coverage --json`, `nemar admin import metrics`, the observability section; then ask the owner to set any pace brake off and watch the first 24 hours (a tick every 60 minutes reads coverage, held and metrics, and posts one summary to #2713 at the end).
 
 ## Never

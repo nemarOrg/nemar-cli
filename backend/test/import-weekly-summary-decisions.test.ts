@@ -1145,6 +1145,7 @@ describe("the time-to-publish section (epic #2713, #2717)", () => {
                 clock_started_at: "2026-09-01T00:00:00.000Z",
                 hours_waiting: 195,
                 cause: "quarantined",
+                held_cause: null,
                 backlog: false,
               },
             ],

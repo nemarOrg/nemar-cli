@@ -42,6 +42,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:48-08:00 | Program: ADR numbers P1 0156, P2 0157, P3 0158, F1 0159 (renumber at epic-to-dev); Release A in 0.10.72 after G1a and MeSH; Release B (F1) in 0.10.74; epic-to-dev PR goes to the program lead | lead |  |
 | 2026-12-03T17:48-08:00 | P3 acceptance adds #2161, #1320 (orphan annex-uuid marker) and #1993 (tag-read denial); #1370, #1904, #2693 reconciled by cause in the first-24h watch after Release A | lead |  |
 | 2026-12-03T17:49-08:00 | P3: release order is a code gate (one dispatch until the org workflow readback shows the per-dataset group); headroom counts in-flight jobs; manual multi-id imports fan out per id; retry dispatches claim their row | lead |  |
+| 2026-12-03T18:09-08:00 | P3 judgment calls accepted: org-copy gate also limits the daily sweep; a refused claimed retry keeps its claim; separate import_retry_dispatch reservation. P3 merges after P2 (ADR index gap) | lead |  |
+| 2026-12-03T18:15-08:00 | A reader joins ACK_DATE_READERS only if no credited incomplete reason can hide a person field: FIF gets person-field-unread; MEF3 encrypted and NIfTI DICOM patient elements never credited | lead |  |
+| 2026-12-03T18:24-08:00 | P3: --force past headroom accepted (operator act, help text says so); CLI lease-write tests must use an HTTP stand-in, not an injected function; docs for the new endpoint and --force at release | lead |  |
+| 2026-12-03T18:41-08:00 | P2 scope additions accepted: shared/readers/nifti.ts reports a cut header or deflated DICOM as person-field-unread; local dataset screen gains bids_photo_files | lead |  |
 
 ## Log
 
@@ -92,3 +96,18 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:51-08:00 | T1 PR 2783 (G1 patch, sandbox-proven loopback); review started |
 | 2026-12-03T17:55-08:00 | PR 2783 r1 clean + 1 suggestion; env-reader hardening filed #2786 |
 | 2026-12-03T18:01-08:00 | R1 merged (de777740); F1 dispatched; R2 and R3 merging the epic in |
+| 2026-12-03T18:09-08:00 | P3 r1 fixes 869587a9; r2 delta started; R3 merged epic (9bd3e30b) |
+| 2026-12-03T18:11-08:00 | P2 r1 fixes ff308ec7; r2 delta started; runbook: post-deploy re-screen of held mirrors |
+| 2026-12-03T18:12-08:00 | PR 2758 r2: 1 High (CLI fan-out without org-copy check or cap), 1 Medium, 2 Low; fix round sent |
+| 2026-12-03T18:15-08:00 | PR 2759 r2: 2 Important, 3 minor; fix round sent; release must run a screen batch over held mirrors (confirmed by review) |
+| 2026-12-03T18:15-08:00 | program lead: 0.10.69 live in production 2026-12-04 02:15:45 UTC (no epic content) |
+| 2026-12-03T18:21-08:00 | PR 2783 CI: marker read count assertion too strict on the runner; fix attempt 1 sent |
+| 2026-12-03T18:24-08:00 | P3 r2 fixes verified at 5b42411f; one test-seam change requested |
+| 2026-12-03T18:28-08:00 | P3 lease tests use an HTTP stand-in (e1f8c415); waits on P2 |
+| 2026-12-03T18:31-08:00 | R2 merged |
+| 2026-12-03T18:41-08:00 | P2 r2 fixes verified at 64787939 |
+| 2026-12-03T18:48-08:00 | PR 2783 CI: runner git-annex 10.20251029 makes 0 marker reads; fix attempt 2 sent; unit-pure shard 1 unrelated (rerun with the next push) |
+| 2026-12-03T18:55-08:00 | R3 merged; all three readers in the epic; T1 attempt 2 pushed 857b22f3 (proven on git-annex 10.20251029 offline in Docker and 10.20261113 sandboxed) |
+| 2026-12-03T19:04-08:00 | P2 CI: only docs-anchors (incomplete-person-field-unread); docs#160 opened from a 3-way merge against the epic's page |
+| 2026-12-03T19:15-08:00 | docs#160 review clean; merge when checks green (owner authority); T1 finalize test green on runner, compute-derivatives flake filed #2797 and rerun; docs ahead of production until Release A (noted for release) |
+| 2026-12-03T19:20-08:00 | docs#160 merged (8d83c598, Pages retry built); anchor live; P2 CI rerun |
