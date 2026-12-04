@@ -6,10 +6,14 @@
  *   - `scripts/ci/deny-production-hosts.sh` denies exactly the hosts in
  *     `src/lib/production-hosts.ts`. The script carries its own copy (it runs before the
  *     dependencies are installed), so the two lists are compared here.
- *   - Every workflow job that holds a `secrets.TEST_*` value runs that script before anything
- *     that could use the key: after its checkout and Setup Bun, before any step that sees the
- *     secret, under the same `if` as Setup Bun. The job's API URL override is a literal that is
- *     not a production host, and the job holds no `secrets.PROD_*` value. A job that calls a
+ *   - Every workflow job that holds a test key (`secrets.TEST_*` or `secrets['TEST_*']` in the
+ *     job or in the workflow's env, or `toJSON(secrets)`) runs that script before anything that
+ *     could use the key: after its checkout and Setup Bun, before any step that sees the secret,
+ *     under the same `if` as Setup Bun, with no `continue-on-error` on the step or the job. A
+ *     later step that sees the key runs under the deny step's own condition (or that and more)
+ *     and under no status function, so it never runs where the deny step failed or was skipped.
+ *     The API URL override is a literal that is not a production host, and the job holds no
+ *     `secrets.PROD_*` value. A job that calls a
  *     workflow of this repository and passes it a TEST_* secret by name makes every job of the
  *     callee subject to the same rule; a callee given `secrets: inherit` is checked as the
  *     workflow file it is, like every other.
@@ -57,20 +61,33 @@ type Step = {
   if?: string | boolean;
   env?: Record<string, unknown>;
   with?: Record<string, unknown>;
+  "continue-on-error"?: unknown;
 };
 type Job = {
   uses?: string;
   secrets?: "inherit" | Record<string, unknown>;
   env?: Record<string, unknown>;
   steps?: Step[];
+  "continue-on-error"?: unknown;
 };
-type Workflow = { jobs?: Record<string, Job> };
+type Workflow = { env?: Record<string, unknown>; jobs?: Record<string, Job> };
 
-const TEST_SECRET = /secrets\.TEST_/;
-const PROD_SECRET = /secrets\.PROD_/;
+/** A TEST_* or PROD_* secret in either expression form: `secrets.X` or `secrets['X']`. */
+// Matched against JSON text, where a double quote arrives escaped (`\"`).
+const TEST_SECRET = /secrets\s*(\.|\[\s*\\?['"])TEST_/;
+const PROD_SECRET = /secrets\s*(\.|\[\s*\\?['"])PROD_/;
+/** Every secret at once, TEST_* and PROD_* among them. */
+const ALL_SECRETS = /toJSON\(\s*secrets\s*\)/;
+/** A status function: a step under one runs after an earlier step failed, the deny step too. */
+const STATUS_FUNCTION = /\b(always|failure|cancelled)\s*\(/;
 
 function mentions(value: unknown, pattern: RegExp): boolean {
   return value !== undefined && pattern.test(JSON.stringify(value));
+}
+
+/** Does `value` hold a test key, by name or through `toJSON(secrets)`? */
+function holdsKey(value: unknown): boolean {
+  return mentions(value, TEST_SECRET) || mentions(value, ALL_SECRETS);
 }
 
 const isCheckout = (step: Step) => (step.uses ?? "").startsWith("actions/checkout@");
@@ -80,8 +97,14 @@ const isForkNotice = (step: Step) =>
   step.if === "env.FORK_PR == 'true'" && step.uses === undefined && !mentions(step, /secrets\./);
 
 /** The API URL override values a job sets, with where each is set. */
-function apiUrlOverrides(job: Job): { where: string; value: unknown }[] {
+function apiUrlOverrides(
+  job: Job,
+  workflowEnv?: Record<string, unknown>,
+): { where: string; value: unknown }[] {
   const found: { where: string; value: unknown }[] = [];
+  if (workflowEnv && API_URL_OVERRIDE in workflowEnv) {
+    found.push({ where: "workflow env", value: workflowEnv[API_URL_OVERRIDE] });
+  }
   if (job.env && API_URL_OVERRIDE in job.env) {
     found.push({ where: "job env", value: job.env[API_URL_OVERRIDE] });
   }
@@ -96,24 +119,50 @@ function apiUrlOverrides(job: Job): { where: string; value: unknown }[] {
   return found;
 }
 
-/** Why a job's steps break the rule; empty when they keep it. */
-function stepViolations(job: Job): string[] {
+const truthy = (value: unknown) => value !== undefined && value !== false && value !== "false";
+
+/**
+ * Why a job's steps break the rule; empty when they keep it. `envHoldsKey`: the job's own env or
+ * its workflow's holds a key, so every step sees it.
+ */
+function stepViolations(job: Job, envHoldsKey: boolean): string[] {
   const steps = job.steps ?? [];
   const at = steps.findIndex(isDeny);
   if (at === -1) return [`does not run ${DENY_SCRIPT}`];
+  const deny = steps[at];
   const problems: string[] = [];
+  // A failed proof must stop the job: continue-on-error would carry on with the key.
+  if (truthy(deny["continue-on-error"])) problems.push("the deny step has continue-on-error");
+  if (truthy(job["continue-on-error"])) problems.push("the job has continue-on-error");
   const before = steps.slice(0, at);
   const checkout = before.find(isCheckout);
   const setupBun = before.find(isSetupBun);
   if (!checkout) problems.push("runs the deny step before checking out the repository");
   if (!setupBun) problems.push("runs the deny step before Setup Bun, which its proof needs");
-  const jobHoldsKey = mentions(job.env, TEST_SECRET);
   for (const step of before) {
     const label = step.name ?? step.uses ?? step.run;
-    if (mentions(step, TEST_SECRET)) {
+    if (holdsKey(step)) {
       problems.push(`step "${label}" sees a TEST_* secret before the deny step`);
-    } else if (jobHoldsKey && !isCheckout(step) && !isSetupBun(step) && !isForkNotice(step)) {
+    } else if (envHoldsKey && !isCheckout(step) && !isSetupBun(step) && !isForkNotice(step)) {
       problems.push(`step "${label}" runs before the deny step while the job env holds a key`);
+    }
+  }
+  // A later step that sees the key runs only where the deny step ran and succeeded: no status
+  // function (which would run it after a failed deny), and the deny step's own condition.
+  for (const step of steps.slice(at + 1)) {
+    if (!envHoldsKey && !holdsKey(step)) continue;
+    const label = step.name ?? step.uses ?? step.run;
+    const cond = step.if === undefined ? undefined : String(step.if);
+    if (cond !== undefined && STATUS_FUNCTION.test(cond)) {
+      problems.push(`step "${label}" sees a key under a status function (${cond})`);
+    } else if (
+      deny.if !== undefined &&
+      cond !== String(deny.if) &&
+      !(cond ?? "").startsWith(`${String(deny.if)} && `)
+    ) {
+      problems.push(
+        `step "${label}" sees a key under ${String(cond)}, not the deny step's ${String(deny.if)}`,
+      );
     }
   }
   if (setupBun && steps[at].if !== setupBun.if) {
@@ -134,11 +183,18 @@ function fenceViolations(
   load: (name: string) => Workflow,
 ): string[] {
   const out: string[] = [];
+  // A key in the workflow's env reaches every job and every step.
+  const workflowHoldsKey = holdsKey(workflow.env);
   for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
     const where = `${file}#${name}`;
-    if (!mentions(job, TEST_SECRET)) continue;
-    if (mentions(job, PROD_SECRET)) out.push(`${where}: holds both a TEST_* and a PROD_* secret`);
-    for (const { where: place, value } of apiUrlOverrides(job)) {
+    if (!workflowHoldsKey && !holdsKey(job)) continue;
+    const scope = { env: workflow.env, job };
+    if (mentions(scope, ALL_SECRETS)) {
+      out.push(`${where}: holds every secret through toJSON(secrets)`);
+    } else if (mentions(scope, PROD_SECRET)) {
+      out.push(`${where}: holds both a TEST_* and a PROD_* secret`);
+    }
+    for (const { where: place, value } of apiUrlOverrides(job, workflow.env)) {
       if (typeof value !== "string" || value.includes("${{")) {
         out.push(`${where}: ${API_URL_OVERRIDE} in ${place} is not a literal`);
         continue;
@@ -162,14 +218,17 @@ function fenceViolations(
         out.push(`${where}: passes a TEST_* secret to ${job.uses}, outside this repository`);
         continue;
       }
-      for (const [calleeJob, callee] of Object.entries(load(local[1]).jobs ?? {})) {
-        for (const problem of stepViolations(callee)) {
+      const calleeWorkflow = load(local[1]);
+      for (const [calleeJob, callee] of Object.entries(calleeWorkflow.jobs ?? {})) {
+        const calleeEnvHoldsKey = holdsKey(calleeWorkflow.env) || holdsKey(callee.env);
+        for (const problem of stepViolations(callee, calleeEnvHoldsKey)) {
           out.push(`${where} -> ${local[1]}#${calleeJob}: ${problem}`);
         }
       }
       continue;
     }
-    for (const problem of stepViolations(job)) out.push(`${where}: ${problem}`);
+    const envHoldsKey = workflowHoldsKey || holdsKey(job.env);
+    for (const problem of stepViolations(job, envHoldsKey)) out.push(`${where}: ${problem}`);
   }
   return out;
 }
@@ -255,7 +314,72 @@ describe("the fence rule, on workflows written here", () => {
       jobs: { live: { env: keyEnv, steps: steps({ ...deny, if: "false" }, tests) } },
     };
     expect(fenceViolations("w.yml", wf, none)).toEqual([
+      `w.yml#live: step "Run tests" sees a key under env.FORK_PR != 'true', not the deny step's false`,
       "w.yml#live: the deny step's if (false) is not Setup Bun's (env.FORK_PR != 'true')",
+    ]);
+  });
+
+  test("continue-on-error on the deny step or its job is named", () => {
+    const onStep: Workflow = {
+      jobs: { live: { env: keyEnv, steps: steps({ ...deny, "continue-on-error": true }, tests) } },
+    };
+    expect(fenceViolations("w.yml", onStep, none)).toEqual([
+      "w.yml#live: the deny step has continue-on-error",
+    ]);
+    const onJob: Workflow = {
+      jobs: {
+        live: {
+          env: keyEnv,
+          "continue-on-error": "${{ matrix.experimental }}",
+          steps: steps(deny, tests),
+        },
+      },
+    };
+    expect(fenceViolations("w.yml", onJob, none)).toEqual([
+      "w.yml#live: the job has continue-on-error",
+    ]);
+  });
+
+  test("a later step that sees the key under a status function or another condition is named", () => {
+    for (const cond of ["always()", "failure() && env.FORK_PR != 'true'", "!cancelled()"]) {
+      const late: Step = { name: "Upload", run: "bun run x", if: cond, env: keyEnv };
+      const wf: Workflow = { jobs: { live: { steps: steps(deny, late) } } };
+      expect([cond, fenceViolations("w.yml", wf, none)]).toEqual([
+        cond,
+        [`w.yml#live: step "Upload" sees a key under a status function (${cond})`],
+      ]);
+    }
+    const other: Step = { name: "Run tests", run: "bun test", if: "github.event_name == 'push'" };
+    const wf: Workflow = { jobs: { live: { env: keyEnv, steps: steps(deny, other) } } };
+    expect(fenceViolations("w.yml", wf, none)).toEqual([
+      `w.yml#live: step "Run tests" sees a key under github.event_name == 'push', not the deny step's env.FORK_PR != 'true'`,
+    ]);
+    // The deny step's condition and more is fine: the step runs only where the deny ran.
+    const narrower: Step = { ...tests, if: "env.FORK_PR != 'true' && matrix.shard == 1" };
+    const ok: Workflow = { jobs: { live: { env: keyEnv, steps: steps(deny, narrower) } } };
+    expect(fenceViolations("w.yml", ok, none)).toEqual([]);
+  });
+
+  test("a key held by the workflow's env, by bracket name or through toJSON(secrets) makes a holder", () => {
+    const workflowEnv: Workflow = { env: keyEnv, jobs: { plain: { steps: steps(tests) } } };
+    expect(fenceViolations("w.yml", workflowEnv, none)).toEqual([
+      `w.yml#plain: does not run ${DENY_SCRIPT}`,
+    ]);
+    for (const expression of [
+      "${{ secrets['TEST_ADMIN_API_KEY'] }}",
+      '${{ secrets[ "TEST_USER_API_KEY" ] }}',
+    ]) {
+      const wf: Workflow = { jobs: { plain: { env: { K: expression }, steps: steps(tests) } } };
+      expect([expression, fenceViolations("w.yml", wf, none)]).toEqual([
+        expression,
+        [`w.yml#plain: does not run ${DENY_SCRIPT}`],
+      ]);
+    }
+    const all: Workflow = {
+      jobs: { plain: { env: { ALL: "${{ toJSON(secrets) }}" }, steps: steps(deny, tests) } },
+    };
+    expect(fenceViolations("w.yml", all, none)).toEqual([
+      "w.yml#plain: holds every secret through toJSON(secrets)",
     ]);
   });
 
