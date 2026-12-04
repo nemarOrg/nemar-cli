@@ -8,12 +8,23 @@
  * The wait goes through `setTransientRetrySleepForTests`, so nothing sleeps on the wall clock.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getCurrentUser } from "../src/lib/api/auth";
 import {
   API_URL_OVERRIDE_ENV,
   request,
   setTransientRetrySleepForTests,
 } from "../src/lib/api/client";
+import { getMyComputeJob } from "../src/lib/api/compute";
 import { ApiError, MaintenanceError } from "../src/lib/api/errors";
+import { triggerOpportunisticRefresh } from "../src/lib/completion/refresh";
+import {
+  enableDebug,
+  getRecordedHttpEntries,
+  resetDebugStateForTesting,
+} from "../src/lib/debug-log";
 
 type Answer = { status: number; body: unknown; headers?: Record<string, string> };
 
@@ -23,6 +34,9 @@ let waits: number[] = [];
 let stderrLines: string[] = [];
 let server: ReturnType<typeof Bun.serve> | undefined;
 let previousApiUrl: string | undefined;
+let previousConfigDir: string | undefined;
+let previousVerbose: string | undefined;
+let configDir = "";
 const originalStderrWrite = process.stderr.write.bind(process.stderr);
 
 const OK: Answer = { status: 200, body: { ok: true } };
@@ -53,12 +67,25 @@ beforeAll(() => {
     },
   });
   process.env[API_URL_OVERRIDE_ENV] = `http://127.0.0.1:${server.port}`;
+  // An isolated config with a throwaway key, so the authenticated reads below have a credential
+  // and nothing touches a real config directory.
+  configDir = mkdtempSync(join(tmpdir(), "nemar-transient-retry-"));
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({ activeAccount: "t", accounts: { t: { apiKey: "nemar_test_key" } } }),
+  );
+  previousConfigDir = process.env.NEMAR_CONFIG_DIR;
+  process.env.NEMAR_CONFIG_DIR = configDir;
+  previousVerbose = process.env.VERBOSE;
 });
 
 afterAll(() => {
   server?.stop(true);
   if (previousApiUrl === undefined) Reflect.deleteProperty(process.env, API_URL_OVERRIDE_ENV);
   else process.env[API_URL_OVERRIDE_ENV] = previousApiUrl;
+  if (previousConfigDir === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
+  else process.env.NEMAR_CONFIG_DIR = previousConfigDir;
+  rmSync(configDir, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -78,6 +105,9 @@ beforeEach(() => {
 afterEach(() => {
   process.stderr.write = originalStderrWrite;
   setTransientRetrySleepForTests(undefined);
+  resetDebugStateForTesting();
+  if (previousVerbose === undefined) Reflect.deleteProperty(process.env, "VERBOSE");
+  else process.env.VERBOSE = previousVerbose;
 });
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -124,6 +154,7 @@ describe("request() retries a transient 503 on a read", () => {
     for (const answer of [
       BARE_500,
       { status: 502, body: { error: "upstream" } },
+      { status: 504, body: "Gateway Timeout" },
       {
         status: 503,
         body: { error: "policy_unavailable" },
@@ -161,6 +192,34 @@ describe("request() retries a transient 503 on a read", () => {
     expect(received.length).toBe(1);
     expect(waits).toEqual([]);
     expect(stderrLines).toEqual([]);
+  });
+
+  test("only whole delay-seconds count: an empty, blank, fractional or date Retry-After is sent once", async () => {
+    for (const header of ["", "   ", "1.5", "-1", "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+      script = [{ ...UNAVAILABLE_10, headers: { "Retry-After": header } }, OK];
+      received = [];
+      const error = await rejection(request("/datasets"));
+      expect([header, (error as ApiError).statusCode]).toEqual([header, 503]);
+      expect([header, received.length]).toEqual([header, 1]);
+    }
+    expect(waits).toEqual([]);
+    script = [{ ...UNAVAILABLE_10, headers: { "Retry-After": " 5 " } }, OK];
+    received = [];
+    await request("/datasets");
+    expect(received.length).toBe(2);
+    expect(waits).toEqual([5_000]);
+  });
+
+  test("with --debug, each attempt is recorded with its index and the wait before a retry", async () => {
+    enableDebug();
+    script = [UNAVAILABLE_10, UNAVAILABLE_10, OK];
+    await request("/admin/repulls/1/screens");
+    const entries = getRecordedHttpEntries().map((e) => [e.status, e.attempt, e.retryWaitSeconds]);
+    expect(entries).toEqual([
+      [503, 1, 10],
+      [503, 2, 10],
+      [200, 3, undefined],
+    ]);
   });
 
   test("a 4xx on a GET is not retried", async () => {
@@ -225,6 +284,11 @@ describe("a caller's abort ends the wait", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).statusCode).toBe(0);
     expect((error as ApiError).message).toBe("Request aborted while waiting to retry");
+    expect((error as ApiError).details).toEqual({
+      httpStatus: 503,
+      retryAfterSeconds: 10,
+      originalError: "canceled by the caller",
+    });
     expect(received.length).toBe(1);
     expect(waits).toEqual([10_000]);
   });
@@ -242,5 +306,47 @@ describe("a caller's abort ends the wait", () => {
     const error = await rejection(request("/datasets", { signal: controller.signal }));
     expect((error as ApiError).statusCode).toBe(0);
     expect(received.length).toBe(1);
+  });
+});
+
+describe("the production reads that opt out send once", () => {
+  test("getMyComputeJob with retryTransient: false sends once; with no options it retries", async () => {
+    script = [UNAVAILABLE_10, OK];
+    const error = await rejection(getMyComputeJob("j1", { retryTransient: false }));
+    expect((error as ApiError).statusCode).toBe(503);
+    expect(received.length).toBe(1);
+    expect(waits).toEqual([]);
+
+    // The control: the same answers, no opt-out. The 200's body is not a job, so the call still
+    // rejects (on the contract); what matters is that it was sent twice.
+    script = [UNAVAILABLE_10, OK];
+    received = [];
+    await getMyComputeJob("j1").catch(() => undefined);
+    expect(received.length).toBe(2);
+    expect(waits).toEqual([10_000]);
+  });
+
+  test("getCurrentUser with retryTransient: false (the ORCID link wait's read) sends once", async () => {
+    script = [UNAVAILABLE_10, OK];
+    const error = await rejection(getCurrentUser({ retryTransient: false }));
+    expect((error as ApiError).statusCode).toBe(503);
+    expect(received.length).toBe(1);
+    expect(waits).toEqual([]);
+    expect(stderrLines).toEqual([]);
+  });
+
+  test("triggerOpportunisticRefresh sends once and writes no retry line", async () => {
+    // VERBOSE makes the swallowed failure print one line, which is how this test knows the
+    // fire-and-forget read has settled; without it the refresh prints nothing at all.
+    process.env.VERBOSE = "1";
+    script = [UNAVAILABLE_10, OK];
+    triggerOpportunisticRefresh();
+    while (!stderrLines.some((l) => l.startsWith("[completion] opportunistic refresh failed"))) {
+      await Bun.sleep(1);
+    }
+    expect(received.length).toBe(1);
+    expect(waits).toEqual([]);
+    expect(stderrLines.filter((l) => l.startsWith("NEMAR answered"))).toEqual([]);
+    expect(stderrLines).toHaveLength(1);
   });
 });
