@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T18:27-08:00 |
-| Next tick | 2026-12-03T18:57-08:00 |
+| Last tick | 2026-12-03T19:25-08:00 |
+| Next tick | 2026-12-03T19:55-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 41 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 43 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -66,18 +66,20 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | R2709 | Review outside PR 2709 for 2622 | - | reviewer | none | - | blocked | - | 2709 | r1 contract+verification: 4 Important, changes requested | 2026-12-03T15:59 | 1h | author deadline 2026-12-05T17:00; then maintainer pushes consolidation |
 | A1 | Migration number guard 2128 | - | worker | none | - | done | - | 2760 | r1 panel 4 Important 2 Moderate fixed; r2 delta clean | 2026-12-03T16:01 | 4h | merged c057373e |
 | A2 | Loopback-only unit tier 2724 | - | worker-hard | none | - | done | - | 2763 | r1 panel 2 Important 4 Moderate fixed; r2 delta 1 Important fixed (manager revert check: 25 pass 1 fail) | 2026-12-03T16:06 | 1d | merged 749280e6 (guard half); fixture half handed to the OpenNeuro stream |
-| A3 | Home-directory guard 1349 | - | worker | none | - | review | A2 | 2790 | r1 panel 1 Important (design) 6 Moderate fixed; r2 delta 1 Moderate fixed (db29080d), manager verified | 2026-12-03T18:28 | 4h | merge on green CI at db29080d |
+| A3 | Home-directory guard 1349 | - | worker | none | - | done | A2 | 2790 | r1 panel 1 Important (design) 6 Moderate fixed; r2 delta 1 Moderate fixed (db29080d), manager verified | 2026-12-03T18:28 | 4h | merged 6f06596a |
 | A4 | Seeded GitHub logins 1057 | - | worker | none | - | done | - | 2765 | r1 panel 2 Important 4 Moderate fixed; r2 delta clean | 2026-12-03T16:15 | 4h | merged 2567f0c9; lead seeds dev after the epic merges |
 | A5 | Fixture ids from a counter 2424 | - | worker | none | - | done | - | 2762 | r1 contract+verification: 2 Important, 3 Moderate, all fixed (record on PR); not substantial | 2026-12-03T16:08 | 3h | merged e7fe723b into the epic |
 | A6 | One workerd MD5 shim 2679 | - | worker-light | none | - | done | - | 2770 | r1 contract clean; verification 2 Moderate + 2 small fixed (not substantial) | 2026-12-03T16:16 | 2h | merged f0816747 (publish gate per lead ruling) |
 | A7 | Sweep closures and CODE items | - | reviewer | none | - | active | PS-A,PS-B | - | - | 2026-12-03T16:07 | 3h | 18 closed; 7 moved out; 7 prod reads with lead; A8, A9 for CODE rows |
 | GATE-A | G1a epic-to-dev PR | - | reviewer | none | - | todo | A1,A2,A3,A4,A5,A6,A7 | - | - | - | 1d | seam review, full CI green, then report to lead |
 | A8 | Retire hallu QA sync script 1764 | - | worker-light | none | - | done | - | 2767 | r1 single: 3 Moderate comment fixes (not substantial) | 2026-12-03T16:31 | 2h | merged 8b7ad7e2; owner step on the processing host |
-| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | CI at 951e4ccf; merge waits on Q1 default 2026-12-05T17:00 |
+| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | moved to G1b with 1280 (Q1 unanswered, lead ruling) |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
 | A11 | Idempotent npm preview publish | - | worker | none | - | done | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merged 01e5de74 |
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
+| EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixing by manager, 1 Moderate (locale budget) as A13 | 2026-12-03T19:30 | 4h | A13 running; records being fixed; CI running |
+| A13 | Locale budget fits job (seam F3) | - | worker | none | claude-worker | active | - | - | - | 2026-12-03T19:40 | 2h | impl-a13 running |
 
 ## Questions
 
@@ -133,7 +135,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2782 | reviewer | - | Opus medium | A11 | 2026-12-03T17:55 | done |
 | rev-2782-delta | reviewer | - | Opus medium | A11 | 2026-12-03T18:15 | done |
 | rev-2784 | reviewer | - | Opus medium | A12 | 2026-12-03T18:00 | done |
-| impl-a3 | implementer | claude-worker | Opus medium | A3 | 2026-12-03T18:28 | idle |
+| impl-a3 | implementer | claude-worker | Opus medium | A3 | 2026-12-03T18:28 | done |
 | rev-2790-contract | reviewer | - | Opus medium | A3 | 2026-12-03T18:37 | done |
 | rev-2790-verify | reviewer | - | Opus medium | A3 | 2026-12-03T18:37 | done |
 | rev-2790-delta | reviewer | - | Opus medium | A3 | 2026-12-03T18:50 | done |
+| rev-2801-seam | reviewer | - | Opus medium | EPIC-G1a | 2026-12-03T19:30 | done |
+| impl-a13 | implementer | claude-worker | Opus medium | A13 | 2026-12-03T19:40 | running |

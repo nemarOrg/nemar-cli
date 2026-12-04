@@ -27,6 +27,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | 2724: fixture patch goes to the OpenNeuro 24-hour stream; G1a keeps the class guard (2763) | lead |  |
 | 2026-12-03T17:43-08:00 | Production reads (7 sweep + 1057 security) go to the owner; 1057 token-hash check first | lead |  |
 | 2026-12-03T18:39-08:00 | A3 sentinel directory planted at 0700, not the card's 0500: completion cache and update-check swallow write errors, so 0500 hides a leaked write; at 0700 verify's listing catches it and config.json stays 0000 | manager | PR 2790 r1 reviewer 1, reproduced with writeCompletionCache |
+| 2026-12-03T19:05-08:00 | A3 scope extended: the sentinel caught 7 test files reading the real ~/.config/nemar (zarr-engine x5, recover-datasets, repull-automatic.unit); fix by a config-dir preload in bunfig (class fix), not per-file edits | manager | CI run 47254713778 shards 5 and 6, EACCES via getApiUrl |
 
 ## Log
 
@@ -51,3 +52,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:25-08:00 | merged 2784 (2751 pipeline-run budget) as a8051b98 |
 | 2026-12-03T18:26-08:00 | merged 2763 (2724 loopback-only guard) as 749280e6 |
 | 2026-12-03T18:53-08:00 | gate script read 2790 as green while its Tests run was still queued (only publish registered); no merge happened; gate now requires the head's Tests run completed/success; all 9 earlier merges re-verified against their Tests runs (success before merge) |
+| 2026-12-03T19:22-08:00 | merged 2790 (1349 home sentinel plus config-dir preload) as 6f06596a; all G1a cards merged |
+| 2026-12-03T19:24-08:00 | 1280 moved to 0.10.71 (Q1 unanswered when the rest of G1a was ready, per lead ruling); epic merged dev as 0a860fe8 |
