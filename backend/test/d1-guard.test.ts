@@ -9,14 +9,20 @@
  * real statement: a platform fault injected around the real code path. The `ANALYTICS_ERRORS` binding
  * appends to an array (as in `server-errors.test.ts`). The guard's sleep is replaced by one that records
  * what it was asked to sleep and returns at once, and its jitter source answers 0, so nothing waits on
- * the clock and every sleep is exact. One batch case runs on Miniflare's D1, whose `batch` refuses a
- * statement it did not make, to prove the guard hands the binding its own statements back.
+ * the clock and every sleep is exact (one case draws the largest jitter instead). The batch cases on
+ * Miniflare's D1 prove by identity that the guard hands the binding its own statements back: measured,
+ * Miniflare's `batch` would also run the guarded proxies, so a refusal could not show it. One case
+ * holds, under workerd with the deployed compatibility settings, the platform fact the guard stands on:
+ * an `AsyncLocalStorage` store reaches an awaited nested call and a `ctx.waitUntil` job.
  *
  * MUTATIONS (each fails a test below): delete `app.use("*", guardD1Requests)` in `index.ts` (the export,
  * write and overloaded cases); make `isReadOnlySql` accept any `WITH` (the `WITH ... INSERT` case);
  * raise `REQUEST_RETRY_POLICY.budgetMs` to infinity (the budget case); build a fresh guarded `DB` per
  * request (the identity case); copy the replaced response instead of building it fresh (the export
- * case's header assertions).
+ * case's header assertions); mark the storage-timeout reset retried (case 13); drop the jitter, or
+ * charge the budget the base delay only (case 14); invert the cause precedence (case 15); keep no
+ * header of the response an escaping throw replaces (the escaping-throw case); retry `exec`, or turn a
+ * synchronous throw into a rejection (the binding-surface case).
  *
  * CI TIER: unit-pure. A D1 in memory, an in-process Miniflare D1; no request leaves loopback.
  */
@@ -35,6 +41,7 @@ import {
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import { Miniflare } from "miniflare";
 import worker from "../src/index";
 import {
@@ -65,6 +72,7 @@ import type { Bindings, Variables } from "../src/types/bindings";
 import { type BatchedStatement, freshDb, interceptingD1, realD1 } from "./helpers/d1";
 import { logged } from "./helpers/logs";
 import { startOidcHarness } from "./helpers/oidc-harness";
+import { wranglerCompatibility } from "./helpers/worker-bundle";
 
 /** D1's own texts. The export one is the text production returned on 2026-09-24. */
 const EXPORT = "D1_ERROR: Currently processing a long-running export.";
@@ -629,6 +637,65 @@ describe("a request through the entry point (worker.fetch)", () => {
   });
 });
 
+describe("a request through the entry point: the schedule's edges", () => {
+  test("(13) the storage-timeout reset is never retried and answers 503 d1-reset", async () => {
+    const { DB, faults } = faultyD1({
+      matches: isMainCatalogQuery,
+      text: "D1_ERROR: D1 DB storage operation exceeded timeout which caused object to be reset.",
+    });
+    const res = await quietFetch(platformRequest("https://api.nemar.org/datasets"), env(DB));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("10");
+    expect((await res.json()) as unknown).toEqual(UNAVAILABLE_BODY);
+    expect(faults.attempts.filter(isMainCatalogQuery)).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+    expect(points.map((p) => p.blobs?.[6])).toEqual(["d1-reset"]);
+  });
+
+  test("(14) the largest jitter is slept and charged against the budget", async () => {
+    __setD1GuardTimingForTests({
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      random: () => 1,
+    });
+    // One read alone: 250 and 1,000 with 20% added fill the 1,500 ms budget exactly.
+    const one = faultyD1({ matches: isMainCatalogQuery, text: EXPORT, times: 2 });
+    expect(
+      (await quietFetch(platformRequest("https://api.nemar.org/datasets"), env(one.DB))).status,
+    ).toBe(200);
+    expect(sleeps).toEqual([300, 1200]);
+    // Two reads failing together, the first two sleeps at the largest jitter and the rest at none:
+    // 300 + 300 leave 900 of the budget, which does not cover the next 1,000. Charging only the base
+    // delays (250 + 250) would have left exactly 1,000, and a third sleep.
+    sleeps = [];
+    const draws = [1, 1];
+    __setD1GuardTimingForTests({
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      random: () => draws.shift() ?? 0,
+    });
+    const both = faultyD1({ text: EXPORT });
+    expect(
+      (await quietFetch(platformRequest("https://api.nemar.org/datasets"), env(both.DB))).status,
+    ).toBe(503);
+    expect(sleeps).toEqual([300, 300]);
+  });
+
+  test("(15) export outranks overloaded when one request runs into both", async () => {
+    // The page read is refused as overloaded (not retried); its count, read beside it, by the export.
+    const DB = interceptingD1(realD1(db), (sql) => {
+      if (isMainCatalogQuery(sql)) throw new Error(OVERLOADED);
+      if (sql.startsWith("SELECT COUNT(*) AS total")) throw new Error(EXPORT);
+    });
+    const res = await quietFetch(platformRequest("https://api.nemar.org/datasets"), env(DB));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("10");
+    expect(points.map((p) => p.blobs?.[6])).toEqual(["d1-export"]);
+  });
+});
+
 describe("the conversion rules, on the entry point's own two middlewares", () => {
   // Paths no route of the entry point reaches on demand (a 502 after a refused read, a throw that escapes
   // every error handler), on a Hono app that mounts the two middlewares exactly as `index.ts` does.
@@ -636,6 +703,8 @@ describe("the conversion rules, on the entry point's own two middlewares", () =>
     const a = new Hono<{ Bindings: Bindings; Variables: Variables }>();
     a.use("*", recordServerErrors);
     a.use("*", guardD1Requests);
+    // As on `api`: the CORS answer is set before the handler runs.
+    a.use("*", cors({ origin: (origin) => origin, credentials: true }));
     const refusedRead = async (c: { env: Bindings }) => {
       try {
         await c.env.DB.prepare("SELECT 1").first();
@@ -699,6 +768,21 @@ describe("the conversion rules, on the entry point's own two middlewares", () =>
     expect(points.map((p) => [p.doubles?.[0], p.blobs?.[6]])).toEqual([[503, "d1-overloaded"]]);
   });
 
+  test("the escaping-throw 503 keeps the CORS answer the request had set", async () => {
+    const { DB } = faultyD1({ text: EXPORT });
+    const res = await quiet(async () =>
+      app().fetch(
+        platformRequest("https://api.nemar.org/throw", { headers: { Origin: ORIGIN } }),
+        env(DB),
+        ctx,
+      ),
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
+    expect((await res.json()) as unknown).toEqual(UNAVAILABLE_BODY);
+  });
+
   test("with no transient refusal, an escaping throw still escapes", async () => {
     const { DB } = faultyD1();
     await expect(
@@ -759,6 +843,68 @@ describe("the handlers and the service-binding methods", () => {
     expect(faults.attempts).toHaveLength(1);
     expect(sleeps).toEqual([]);
     expect(guardD1Env({} as Bindings)).toEqual({} as Bindings);
+  });
+
+  test("the binding surface: exec is never retried, a synchronous throw stays one, a session is guarded", async () => {
+    // The bun:sqlite binding with the rest of D1's surface: `exec` refused by the export, a statement
+    // whose `first` throws synchronously, and `withSession` handing back the same binding as a session.
+    let execs = 0;
+    const { DB: base, faults } = faultyD1({
+      matches: (sql) => sql === "SELECT 2 AS two",
+      text: EXPORT,
+      times: 1,
+    });
+    const DB = new Proxy(base as object, {
+      get(target, prop) {
+        if (prop === "exec") {
+          return async () => {
+            execs += 1;
+            throw new Error(EXPORT);
+          };
+        }
+        if (prop === "withSession") return () => target;
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const statement = (target as D1Database).prepare(sql);
+            if (sql !== "SELECT 'sync'") return statement;
+            return new Proxy(statement as object, {
+              get(inner, key) {
+                if (key === "first") {
+                  return () => {
+                    throw new Error(EXPORT);
+                  };
+                }
+                const value = Reflect.get(inner, key);
+                return typeof value === "function" ? value.bind(inner) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await quiet(async () =>
+      guardD1Rpc({ DB } as Bindings, async (e) => {
+        await expect(e.DB.exec("SELECT 1")).rejects.toThrow(EXPORT);
+        expect(execs).toBe(1);
+        let syncThrow: unknown;
+        let returned: unknown;
+        try {
+          returned = e.DB.prepare("SELECT 'sync'").first();
+        } catch (err) {
+          syncThrow = err;
+        }
+        expect(returned).toBeUndefined();
+        expect(String(syncThrow)).toContain(EXPORT);
+        // A read through a session is retried like one through the binding.
+        const session = e.DB.withSession();
+        expect(await session.prepare("SELECT 2 AS two").first()).toBeTruthy();
+      }),
+    );
+    expect(faults.attempts.filter((sql) => sql === "SELECT 2 AS two")).toHaveLength(2);
+    expect(sleeps).toEqual([250]);
+    expect(lines).toEqual(["[d1-guard] unavailable cause=export retries=1"]);
   });
 });
 
@@ -869,5 +1015,64 @@ describe("batch on Miniflare's D1, the binding workerd hands a Worker", () => {
     expect(calls()).toBe(1);
     expect(sleeps).toEqual([]);
     expect(await d1.prepare("SELECT COUNT(*) AS n FROM t").first<number>("n")).toBe(0);
+  });
+});
+
+describe("under workerd, with the deployed compatibility settings", () => {
+  // The platform fact the guard stands on, as `oidc-jwks-memo-identity.test.ts` holds its own: the
+  // per-invocation state lives in an `AsyncLocalStorage` store, which must reach an awaited nested call
+  // (a host fork's sub-app) and a job handed to `ctx.waitUntil` after a timer. Not the guard itself:
+  // workerd's local D1 cannot be made to return a transient text, so its retries are proven under Bun.
+  let mf: Miniflare;
+
+  beforeAll(() => {
+    const { date, flags } = wranglerCompatibility();
+    mf = new Miniflare({
+      modules: true,
+      script: `
+        import { AsyncLocalStorage } from "node:async_hooks";
+        const als = new AsyncLocalStorage();
+        const seen = [];
+        async function nested() {
+          await null;
+          return als.getStore()?.id ?? null;
+        }
+        export default {
+          async fetch(request, env, ctx) {
+            if (new URL(request.url).pathname === "/seen") return Response.json(seen);
+            const state = { id: crypto.randomUUID() };
+            return als.run(state, async () => {
+              ctx.waitUntil(
+                (async () => {
+                  await new Promise((resolve) => setTimeout(resolve, 20));
+                  seen.push({ expected: state.id, got: als.getStore()?.id ?? null });
+                })(),
+              );
+              return Response.json({ expected: state.id, nested: await nested() });
+            });
+          },
+        };
+      `,
+      compatibilityDate: date,
+      compatibilityFlags: flags,
+    });
+  });
+
+  afterAll(async () => {
+    await mf.dispose();
+  });
+
+  test("an AsyncLocalStorage store reaches a nested call and a waitUntil job", async () => {
+    const answer = (await (await mf.dispatchFetch("http://localhost/a")).json()) as {
+      expected: string;
+      nested: string | null;
+    };
+    expect(answer.nested).toBe(answer.expected);
+    let seen: { expected: string; got: string | null }[] = [];
+    for (let i = 0; i < 50 && seen.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      seen = (await (await mf.dispatchFetch("http://localhost/seen")).json()) as typeof seen;
+    }
+    expect(seen).toEqual([{ expected: answer.expected, got: answer.expected }]);
   });
 });
