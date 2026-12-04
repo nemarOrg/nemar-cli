@@ -1034,6 +1034,8 @@
     "test/recording-stats.test.ts": 8,
     "test/recover-datasets.test.ts": 6,
     "test/reindex-lines.unit.test.ts": 90,
+    "test/release-deploy-plan.unit.test.ts": 4500,
+    "test/release-deploy-workflow.unit.test.ts": 200,
     "test/release-version-flag.test.ts": 6183,
     "test/rename-archives-safety.test.ts": 50990,
     "test/rename-archives-tagging.test.ts": 41299,
