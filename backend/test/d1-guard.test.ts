@@ -22,7 +22,8 @@
  * case's header assertions); mark the storage-timeout reset retried (case 13); drop the jitter, or
  * charge the budget the base delay only (case 14); invert the cause precedence (case 15); keep no
  * header of the response an escaping throw replaces (the escaping-throw case); retry `exec`, or turn a
- * synchronous throw into a rejection (the binding-surface case).
+ * synchronous throw into a rejection (the binding-surface case); count a batch as one statement, count
+ * only the first attempt of a retried read, or count into the innermost scope only (the counts cases).
  *
  * CI TIER: unit-pure. A D1 in memory, an in-process Miniflare D1; no request leaves loopback.
  */
@@ -45,10 +46,13 @@ import { cors } from "hono/cors";
 import { Miniflare } from "miniflare";
 import worker from "../src/index";
 import {
+  type D1Counts,
   HANDLER_RETRY_POLICY,
   REQUEST_RETRY_POLICY,
   __setD1GuardTimingForTests,
   classifyD1Error,
+  countD1,
+  currentD1Counts,
   guardD1,
   guardD1Env,
   guardD1Handlers,
@@ -59,6 +63,7 @@ import {
 import {
   ERROR_POINTS_PER_MINUTE,
   ERROR_REASON_HEADER,
+  type NonFetchHandlers,
   __resetServerErrorCapForTests,
   capKindOf,
   recordHandlerFailures,
@@ -939,14 +944,154 @@ describe("the handlers and the service-binding methods", () => {
   });
 });
 
+describe("D1 counts per invocation and per scope", () => {
+  /** The bun:sqlite binding with `raw` and `exec`, which `realD1` does not have, answered by SQLite. */
+  function fullSurface(base: D1Database): D1Database {
+    return new Proxy(base as object, {
+      get(target, prop) {
+        if (prop === "exec") {
+          return async (sql: string) => {
+            db.exec(sql);
+            return { count: 1, duration: 0 };
+          };
+        }
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const statement = (target as D1Database).prepare(sql) as unknown as {
+              bind(...values: unknown[]): unknown;
+              all(): Promise<{ results: Record<string, unknown>[] }>;
+            };
+            const surface: object = new Proxy(statement as object, {
+              get(inner, key) {
+                if (key === "bind") {
+                  return (...values: unknown[]) => {
+                    statement.bind(...values);
+                    return surface;
+                  };
+                }
+                if (key === "raw") {
+                  return async () => (await statement.all()).results.map((r) => Object.values(r));
+                }
+                const value = Reflect.get(inner, key);
+                return typeof value === "function" ? value.bind(inner) : value;
+              },
+            });
+            return surface;
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+  }
+
+  test("each statement call is one call and one statement, a batch one call and its length; nested scopes all count; results are unchanged", async () => {
+    let inner: { value: unknown; calls: number; statements: number } | undefined;
+    let seen: unknown[] = [];
+    let totals = null as D1Counts | null;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
+      queue: async () => {},
+      email: async () => {},
+      scheduled: async (_event, e) => {
+        const outer = await countD1(async () => {
+          const first = await e.DB.prepare("SELECT username FROM users WHERE id = ?")
+            .bind(memberId)
+            .first();
+          const all = await e.DB.prepare("SELECT username FROM users WHERE id = ?")
+            .bind(memberId)
+            .all();
+          inner = await countD1(async () => {
+            const raw = await e.DB.prepare("SELECT username FROM users WHERE id = ?")
+              .bind(memberId)
+              .raw();
+            const q = e.DB.prepare("SELECT 1 AS one");
+            const batch = await e.DB.batch([q, q, q]);
+            return [raw, batch.length];
+          });
+          const run = await e.DB.prepare("UPDATE users SET city = 'x' WHERE id = ?")
+            .bind(memberId)
+            .run();
+          await e.DB.exec("SELECT 1");
+          seen = [first, all.results, run.meta.changes];
+          return "outer";
+        });
+        expect(outer).toEqual({ value: "outer", calls: 6, statements: 8 });
+        totals = currentD1Counts();
+      },
+    });
+    const event = { cron: "0 3 * * *", scheduledTime: 0 } as unknown as ScheduledEvent;
+    await handlers.scheduled(event, env(fullSurface(realD1(db))), ctx);
+    expect(inner).toEqual({ value: [[["guarded"]], 3], calls: 2, statements: 4 });
+    expect(seen).toEqual([{ username: "guarded" }, [{ username: "guarded" }], 1]);
+    expect(totals).toEqual({ calls: 6, statements: 8 });
+    expect(currentD1Counts()).toBeNull();
+  });
+
+  test("a retried read counts every attempt D1 was handed, in the scope and the invocation", async () => {
+    const { DB, faults } = faultyD1({ text: EXPORT, times: 2 });
+    let counted: { calls: number; statements: number } | undefined;
+    let totals = null as D1Counts | null;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
+      queue: async () => {},
+      email: async () => {},
+      scheduled: async (_event, e) => {
+        const { calls, statements } = await countD1(() =>
+          e.DB.prepare("SELECT COUNT(*) AS n FROM users").first(),
+        );
+        counted = { calls, statements };
+        totals = currentD1Counts();
+      },
+    });
+    const event = { cron: "0 3 * * *", scheduledTime: 0 } as unknown as ScheduledEvent;
+    await quiet(async () => handlers.scheduled(event, env(DB), ctx));
+    expect(faults.attempts).toHaveLength(3);
+    expect(counted).toEqual({ calls: 3, statements: 3 });
+    expect(totals).toEqual({ calls: 3, statements: 3 });
+  });
+
+  test("a read-only batch of two refused once and retried is two calls and four statements", async () => {
+    const { DB, faults } = faultyD1({ batchText: EXPORT, batchTimes: 1 });
+    let counted: { value: number; calls: number; statements: number } | undefined;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
+      queue: async () => {},
+      email: async () => {},
+      scheduled: async (_event, e) => {
+        const q = e.DB.prepare("SELECT 1 AS one");
+        counted = await countD1(async () => (await e.DB.batch([q, q])).length);
+      },
+    });
+    const event = { cron: "0 3 * * *", scheduledTime: 0 } as unknown as ScheduledEvent;
+    await quiet(async () => handlers.scheduled(event, env(DB), ctx));
+    expect(faults.batches).toHaveLength(2);
+    expect(counted).toEqual({ value: 2, calls: 2, statements: 4 });
+  });
+
+  test("outside any invocation a scope still counts, and a scope's rejection is the work's own", async () => {
+    const DB = guardD1(realD1(db));
+    const { calls, statements } = await countD1(async () => {
+      await DB.prepare("SELECT 1").first();
+    });
+    expect({ calls, statements }).toEqual({ calls: 1, statements: 1 });
+    const thrown = new TypeError("work");
+    await expect(
+      countD1(() => {
+        throw thrown;
+      }),
+    ).rejects.toBe(thrown);
+    expect(currentD1Counts()).toBeNull();
+  });
+});
+
 describe("batch with something that is not an array", () => {
   test("goes to the binding unchanged: its own refusal, and a transient fault there is tried once", async () => {
     const { DB } = faultyD1();
+    let counted = null as D1Counts | null;
     const refusal = await quiet(async () =>
       guardD1Rpc({ DB } as Bindings, async (e) => {
         try {
           return { answered: await e.DB.batch("not an array" as never) };
         } catch (error) {
+          counted = currentD1Counts();
           return { refused: String(error) };
         }
       }),
@@ -954,6 +1099,8 @@ describe("batch with something that is not an array", () => {
     // The binding's own error, not the answer to an empty batch.
     expect(refusal).not.toHaveProperty("answered");
     expect((refusal as { refused: string }).refused).toContain("TypeError");
+    // One call handed to the binding, carrying no statement it could count.
+    expect(counted).toEqual({ calls: 1, statements: 0 });
 
     let calls = 0;
     const faulty = new Proxy(DB as object, {

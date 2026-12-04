@@ -75,7 +75,11 @@ import type {
   StartReviewResponse,
   WaiveNamingResponse,
 } from "../../../shared/contract/pr-review-admin.js";
-import type { NeurobagelWeekly, RfcWeekFacts } from "../../../shared/contract/weekly-attention.js";
+import type {
+  NeurobagelWeekly,
+  RfcWeekFacts,
+  TicketWeekFacts,
+} from "../../../shared/contract/weekly-attention.js";
 import type { LineageResult } from "../../../shared/license-lineage.js";
 import type { RepullWeekFacts } from "../../../shared/repull-observability.js";
 import type {
@@ -1791,7 +1795,13 @@ export type SummarySchemaState =
   | { kind: "stale"; schema_version: string }
   | { kind: "missing" }
   | { kind: "corrupt"; reason: string; preview: string }
-  | { kind: "error"; status: number; message: string };
+  | {
+      kind: "error";
+      /** How the probe failed (#632); absent from a backend that predates the kinds. */
+      error_kind?: "permission" | "transport" | "upstream_5xx" | "timeout" | "invalid";
+      status: number;
+      message: string;
+    };
 
 export interface SummaryVersionCoverage {
   dataset_id: string;
@@ -1812,6 +1822,15 @@ export interface SummaryCoverageReport {
     /** Absent from a backend that predates the corrupt state (#631). */
     corrupt?: number;
     error: number;
+    /**
+     * The failed probes by kind (#632); when present the five sum to `error`. Absent from a
+     * backend that predates the kinds.
+     */
+    error_permission?: number;
+    error_transport?: number;
+    error_upstream?: number;
+    error_timeout?: number;
+    error_invalid?: number;
   };
   versions: SummaryVersionCoverage[];
 }
@@ -2426,6 +2445,9 @@ export interface WeeklySummaryResponse {
     /** The RFC clock (the RFCs open or awaiting a decision; whether `rfc-clock` still runs); null
      *  when it could not be read, and absent from an older backend, which is also unknown. */
     rfcs?: RfcWeekFacts | null;
+    /** The support tickets' week as counts of the tickets every administrator may see; null when
+     *  it could not be read, and absent from an older backend, which is also unknown. */
+    tickets?: TicketWeekFacts | null;
     errors: { stage: string; error: string }[];
   } | null;
   issue: { number: number | null; action: "created" | "would-create" | "already-filed" } | null;
