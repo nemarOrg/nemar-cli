@@ -166,3 +166,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:40-08:00 | Resumed as g1-ci-foundation under owner-directed Codex-only routing across the three G1 slots. Inbox read through line 26. Matched clean B2c worktree and remote epic tip 5ff5f7c0. No open phase or final PR. |
 | 2026-12-04T08:40-08:00 | B2c resumed in the existing worktree after the lead cleared 0141. Verified thread 01a241ed-66b2-7103-8f10-0eb0df26ca2d, Sol medium, correct cwd. 39 GiB available. |
 | 2026-12-04T08:45-08:00 | B2c worker is active with scoped test and helper changes in progress. No worker report or phase PR yet. Mailbox current through line 26. |
+| 2026-12-04T08:49-08:00 | Each of the three migration 0141 scenarios passed independently in the worker receipt. B2c is running its targeted batches and negative checks. No new lead mail. |
