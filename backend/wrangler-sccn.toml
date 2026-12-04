@@ -126,13 +126,15 @@ workers_dev = true
 mode = "smart"
 
 # Scheduled cleanup: daily at 3 AM UTC
-# Two schedules share the scheduled() handler (it branches on event.cron):
+# Three schedules share the scheduled() handler (it branches on event.cron):
 #   "0 3 * * *"    daily cleanup/sweeps
 #   "*/30 * * * *" auto-import tick (#775) -- self-gates to ~90 min, so the
 #                  off-ticks are a single cheap D1 query. Prod only: [env.dev]
 #                  now HAS its own [triggers] (epic #923 Phase 7) but carries
 #                  only "0 4 * * *", and auto-import fires solely on the cron
 #                  string matching AUTO_IMPORT_CRON, so it never runs in dev.
+#   "20 5 * * *"   MeSH mirror sync -- production-only, its own invocation; it
+#                  returns before the daily section.
 [triggers]
 crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *"]
 

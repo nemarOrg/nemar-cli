@@ -930,6 +930,7 @@
     "test/manifest-flag-toggle.test.ts": 4,
     "test/manifest-jobs-migration.test.ts": 5,
     "test/mat-meta.test.ts": 216,
+    "test/mesh-sync-steps-parity.unit.test.ts": 50,
     "test/migration-0023.unit.test.ts": 5,
     "test/migration-number-check.unit.test.ts": 12500,
     "test/migration-prefixes.unit.test.ts": 200,

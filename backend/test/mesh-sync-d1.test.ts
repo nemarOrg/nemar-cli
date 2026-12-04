@@ -44,6 +44,15 @@ let counter = 0;
 const DB_COUNT = 30;
 let db: D1Database;
 
+/**
+ * Applying every migration to a fresh database can take well past Bun's 5 s hook default on a
+ * loaded CI runner. Teardown waits for setup to settle, so a setup that is still running is never
+ * left using a stub that `dispose` has poisoned.
+ */
+const SETUP_TIMEOUT_MS = 180_000;
+const TEARDOWN_TIMEOUT_MS = 30_000;
+let setup: Promise<void> | undefined;
+
 beforeAll(() => {
   nlm = startNlmMeshDownloadStandin();
   mf = new Miniflare({
@@ -53,25 +62,29 @@ beforeAll(() => {
       Array.from({ length: DB_COUNT }, (_, i) => [`DB${i + 1}`, `mesh-sync-${i + 1}`]),
     ),
   });
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
+  await setup?.catch(() => {});
   nlm.stop();
   await mf.dispose();
-});
+}, TEARDOWN_TIMEOUT_MS);
 
-beforeEach(async () => {
-  counter += 1;
-  if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
-  db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
-  await applyMigrations(db, migrationFiles());
-  nlm.releaseStalled();
-  nlm.files.clear();
-  nlm.headStatus.clear();
-  nlm.getOverride = null;
-  nlm.log.length = 0;
-  nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
-});
+beforeEach(() => {
+  setup = (async () => {
+    counter += 1;
+    if (counter > DB_COUNT) throw new Error("raise DB_COUNT");
+    db = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+    await applyMigrations(db, migrationFiles());
+    nlm.releaseStalled();
+    nlm.files.clear();
+    nlm.headStatus.clear();
+    nlm.getOverride = null;
+    nlm.log.length = 0;
+    nlm.files.set(YEAR, { xml: FIXTURE_XML, lastModified: LAST_MODIFIED, etag: ETAG });
+  })();
+  return setup;
+}, SETUP_TIMEOUT_MS);
 
 function step(opts: MeshSyncOptions = {}): Promise<MeshSyncStepResult> {
   return runMeshSyncStep(
