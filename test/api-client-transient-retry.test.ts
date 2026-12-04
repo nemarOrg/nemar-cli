@@ -220,6 +220,7 @@ describe("a caller's abort ends the wait", () => {
     const error = await rejection(request("/datasets", { signal: controller.signal }));
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).statusCode).toBe(0);
+    expect((error as ApiError).message).toBe("Request aborted while waiting to retry");
     expect(received.length).toBe(1);
     expect(waits).toEqual([10_000]);
   });
