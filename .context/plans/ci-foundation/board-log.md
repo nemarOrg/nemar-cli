@@ -56,3 +56,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:24-08:00 | 1280 moved to 0.10.71 (Q1 unanswered when the rest of G1a was ready, per lead ruling); epic merged dev as 0a860fe8 |
 | 2026-12-03T19:38-08:00 | nightly Full suite cancelled at its 50-min limit 2026-12-02/03 (runs 46857084640, 47082032277), test step about 49.5 min, locale not the cause: evidence for G1b B1 (1438) |
 | 2026-12-03T19:55-08:00 | merged 2803 (seam fix, locale budget) as c1176887 |
+| 2026-12-03T20:10-08:00 | epic PR 2801 green at c1176887 (Tests pull_request 47262698209 and push 47262689326 success), seam review converged; handed to the lead for the dev merge; G1 pauses |
