@@ -23,7 +23,7 @@ import {
   type AckResult,
   UPSTREAM_ACK_COPY,
 } from "../../shared/upstream-ack";
-import { applyEligible, dryRun, parseIdsFile } from "../../src/lib/upstream-ack-batch";
+import { applyEligible, dryRun, parseIdsFile, resultLines } from "../../src/lib/upstream-ack-batch";
 import {
   type StandIn,
   standInUrlFor,
@@ -684,6 +684,41 @@ describe("recording dates on a credited upstream", () => {
     expect(byId(body.results)).toEqual({ [NM807]: "acknowledged" });
     expect(ackRow(NM807)?.identifier_screen_ack_reason).toBe(e.reason as string);
     expect(ackRow(NM807)?.identifier_screen_ack_by).toBe(adminId);
+  });
+
+  test("a recording field that can name a person, left unread, is person_field_unread: credit or not, never a re-run", async () => {
+    // A NIRx header past 1 MiB beside a credited reason (ADR 0153): the screen says the person
+    // field went unread, and the batch names that, not "run the screen again".
+    const r = parseScreenReport({
+      version: 2,
+      scanner: "identifier-scan@abcdef1",
+      head: HEAD,
+      scan: {
+        id: NM807,
+        version: null,
+        scanned_at: "2026-12-03T12:00:00.000Z",
+        manifest_source: "clone",
+        status: "unchecked",
+        incomplete: true,
+        incomplete_reasons: ["limit", "person-field-unread"],
+        files: { total: 40, edf_bdf: 0, header_read: 0, header_read_failed: 0 },
+        findings_by_kind: { "nirx-header-date": 31 },
+        unscreened_formats: {},
+        read_by_format: { nirx: { files: 31, read: 29, partial: 2, failed: 0 } },
+        companion_missing: 0,
+        readers: {},
+      },
+    });
+    seed(NM807, r, {
+      "dataset_description.json": credit("nm000807-dataset_description-88fd47fc.json"),
+    });
+    const { body } = await post({ dataset_ids: [NM807] });
+    expect(byId(body.results)).toEqual({ [NM807]: "not_eligible:person_field_unread" });
+    const printed = resultLines("Dry run", body.results).join("\n");
+    const copy = UPSTREAM_ACK_COPY["not_eligible:person_field_unread"].statement;
+    expect(printed).toContain(`${NM807}  not_eligible:person_field_unread  ${copy}`);
+    expect(copy).toContain("running the screen again will not clear it");
+    expect(printed).not.toContain(UPSTREAM_ACK_COPY["not_eligible:screen_incomplete"].statement);
   });
 
   test("the same upstream named only in the README is not a credit", async () => {

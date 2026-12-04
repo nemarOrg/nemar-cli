@@ -220,6 +220,26 @@ describe("the closed table of recording dates", () => {
     }
   });
 
+  test("a person field a date reader left unread is person_field_unread, beside any other reason", () => {
+    // ADR 0153: never credited, and named apart from screen_incomplete, whose copy says to run
+    // the screen again; a re-run reads the same bytes.
+    for (const reasons of [
+      ["person-field-unread"],
+      ["limit", "person-field-unread"],
+      ["json-unread", "person-field-unread"],
+    ]) {
+      const r = report({
+        kinds: { "image-or-document-file": 3 },
+        reasons,
+        short: { snirf: { files: 51, partial: 1 } },
+      });
+      expect(screenEligibility(facts(r))).toEqual({
+        eligible: false,
+        reason: "person_field_unread",
+      });
+    }
+  });
+
   test("a flagged EDF/BDF file is covered only by its date kinds", () => {
     const dates = report({ kinds: { "edf-startdate": 6 }, byFile: { "edf-startdate": 6 } });
     expect(screenEligibility(facts(dates)).eligible).toBe(true);
@@ -377,9 +397,11 @@ describe("partial reads: date readers only (review round 1)", () => {
         reasons: [reason],
         short: { snirf: { files: 5, partial: 1 } },
       });
+      // A person field unread is named on its own (ADR 0153); every other is screen_incomplete.
+      const word = reason === "person-field-unread" ? "person_field_unread" : "screen_incomplete";
       expect({ reason, e: screenEligibility(facts(r)) }).toEqual({
         reason,
-        e: { eligible: false, reason: "screen_incomplete" },
+        e: { eligible: false, reason: word },
       });
     }
   });

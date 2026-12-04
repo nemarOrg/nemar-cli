@@ -634,7 +634,7 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_cause: "no-rule",
-      held_detail: "screen_incomplete",
+      held_detail: "person_field_unread",
     });
     // The same file cut by a byte bound elsewhere, its measurement date credited: acknowledged.
     db.run("DELETE FROM publication_requests");
@@ -677,10 +677,11 @@ describe("what is never acknowledged, and the cause it is held for", () => {
       }),
     });
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    // Its own detail: no acknowledgment covers it and a re-run will not clear it.
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_cause: "no-rule",
-      held_detail: "screen_incomplete",
+      held_detail: "person_field_unread",
     });
     expect(approvals()).toEqual([]);
   }

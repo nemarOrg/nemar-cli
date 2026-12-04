@@ -169,6 +169,7 @@ export const NOT_ELIGIBLE_REASONS = [
   "screen_state",
   "finding_kind",
   "screen_incomplete",
+  "person_field_unread",
   "screen_stale",
   "head_unverified",
   "tree_unreadable",
@@ -240,7 +241,7 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
   "never-acknowledged": ack(
-    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); a stale screen, an unchecked screen with any gap other than a date reader's partial read, an unread sidecar, table or code file, an encrypted or corrupt recording, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or (for recording dates) that is not open access.",
+    "Never acknowledged in a batch: a direct identifier; a free-text, local-path or other finding outside the closed table of recording dates (and any recording date when the dataset does not credit its upstream in SourceDatasets or its attestation); a stale screen, an unchecked screen with any gap other than a date reader's partial read, a recording field that can name a person left unread, an unread sidecar, table or code file, an encrypted or corrupt recording, or a failed side read; a request holding a photo, face or questionnaire file or a BIDS photograph; an upstream whose license was not read from its own record, or (for recording dates) that is not open access.",
     `${READ_SCREEN} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Review those requests individually: nemar admin dataset publish show <dataset-id>.",
   ),
@@ -338,6 +339,11 @@ export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
     "The screen did not read everything it reads, and what it left unread is not only recordings: a sidecar, table, text or code file (sampled, oversize or failed), a failed side read, the history or the manifest, which a batch acknowledgment never covers.",
     READ_SCREEN,
     "Run the screen again; if it stays incomplete, review the request individually.",
+  ),
+  "not_eligible:person_field_unread": ack(
+    "A recording field that can name a person (a name, an id, a comment or a description) was not read, or was read only in part. No acknowledgment covers it, and running the screen again will not clear it.",
+    READ_SCREEN,
+    "Check that field by hand in the recording's header, then review the request individually: nemar admin dataset publish show <dataset-id>.",
   ),
   "not_eligible:screen_stale": ack(
     "The screen read a commit that is no longer the repository's main branch.",
@@ -532,6 +538,11 @@ export function screenEligibility(f: ScreenFacts): Eligibility<{ credited: Credi
   const reasons: string[] = [];
   if (scan.incomplete !== false) {
     const listed = scan.incomplete_reasons ?? [];
+    // A person field a date reader left unread (ADR 0153) is named on its own: no acknowledgment
+    // covers it and a re-run reads the same bytes, so "run the screen again" would mislead.
+    if (listed.includes("person-field-unread")) {
+      return { eligible: false, reason: "person_field_unread" };
+    }
     if (listed.length === 0 || !listed.every((r) => ACK_CREDITED_INCOMPLETE.has(r))) {
       return { eligible: false, reason: "screen_incomplete" };
     }
