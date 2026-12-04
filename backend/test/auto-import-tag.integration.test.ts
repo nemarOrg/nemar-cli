@@ -72,6 +72,8 @@ describe("autoImportTick dispatches at the discovered tag", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0154) goes to the stand-in, never to raw.githubusercontent.com.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings;
 
     await autoImportTick(env);
