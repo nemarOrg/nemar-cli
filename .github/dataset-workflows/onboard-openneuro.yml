@@ -17,7 +17,7 @@
 # (or one shard) doesn't block the others; finalize's re-list verification gates
 # correctness per dataset.
 #
-# Trigger manually with a comma-separated list of OpenNeuro dataset IDs.
+# Trigger with `nemar admin import openneuro <ids>`, which sends one run per dataset ID.
 #
 # Pinned to an upstream snapshot tag (nemarOrg/nemar-cli#1909, ADR 0111 decision
 # 10): `openneuro_tag` names one for a single dataset, the auto-import sends the
@@ -57,9 +57,9 @@ on:
 # Per list, a second dispatch of the same id still waits for the first, and a third replaces the
 # second while it waits, which only drops a duplicate.
 #
-# A manual run of several ids is its own group, so it does not wait for a server dispatch of one of
-# them; the server leases a dataset it dispatched and never sends one already in flight, so start a
-# manual batch only for ids the importer is not running (`nemar admin import status`).
+# Every dispatch carries one id, so every run is in its own dataset's group: the server sends one id
+# per dispatch, and `nemar admin import openneuro` and `rework recover --apply` send one run per id.
+# A list typed into the Actions form by hand would be a group of its own; use the CLI instead.
 concurrency:
   group: onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}
   cancel-in-progress: false

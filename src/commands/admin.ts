@@ -3960,32 +3960,6 @@ addApplyOption(
 // ============================================================================
 
 /**
- * The onboard-openneuro.yml copy phase fans each dataset out into 8 shard
- * jobs, and GitHub caps a workflow's job matrix at 256 entries. Above 32
- * datasets in one dispatch, the matrix silently instantiates 0 copy jobs
- * instead of erroring, so a batch must be split before it reaches that cap.
- * 256 / 8 = 32; this stays a bit under that for headroom.
- */
-export const MAX_DATASETS_PER_DISPATCH = 30;
-
-/**
- * Split `ids` into chunks of at most `size`, preserving order. Pure so the
- * batching logic is unit-testable without a live `gh` call.
- */
-export function chunkDatasetIds(
-  ids: string[],
-  size: number = MAX_DATASETS_PER_DISPATCH,
-): string[][] {
-  if (ids.length === 0) return [];
-  if (ids.length <= size) return [ids];
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += size) {
-    chunks.push(ids.slice(i, i + size));
-  }
-  return chunks;
-}
-
-/**
  * The `--field` arguments of one `gh workflow run onboard-openneuro.yml`. `openneuro_tag` only when
  * a tag is given: a workflow older than the tag pin has no such input and GitHub answers 422 for an
  * unknown one, so a dispatch without `--tag` keeps its old shape. Exported for the test.
@@ -4018,33 +3992,25 @@ export function importTagOptionError(
 }
 
 /**
- * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for a
- * batch of OpenNeuro `ds######` ids -- the prepare/copy/finalize matrix
- * hardened in epic #967 Phases 1-3. Shared by `import openneuro`'s default
- * (non---local) branch, a brand-new import, and `rework recover --apply` (Phase
- * 5, #972), a re-copy of an existing import whose S3 content was found
- * empty; both dispatch the SAME workflow, one gh run per batch.
+ * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for OpenNeuro `ds######`
+ * ids, ONE RUN PER ID (nemar-cli ADR 0154). The workflow's concurrency group is the id list a run
+ * imports, so a run of one id waits for any other run of that id, the server's included; a run of
+ * several ids would be a group of its own and could overlap a run of one of them. Shared by
+ * `import openneuro`'s default (non---local) branch and `rework recover --apply`.
  *
- * Chunks `dsIds` to stay under the 256-job matrix cap (see
- * MAX_DATASETS_PER_DISPATCH), issuing one `gh workflow run` per chunk. Fails
- * fast on the first chunk that doesn't dispatch, naming which chunk so the
- * operator can resume from there instead of re-running the whole batch.
+ * Stops at the first id that does not dispatch, naming it and the ids not yet sent, so the
+ * operator can resume from there. Exported for the test, which runs it against a stand-in `gh`.
  */
-async function dispatchOpenNeuroImportWorkflow(
+export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
-  const chunks = chunkDatasetIds(dsIds);
-  if (chunks.length > 1) {
-    console.log(
-      chalk.dim(
-        `  Splitting ${dsIds.length} datasets into ${chunks.length} dispatches (matrix job cap).`,
-      ),
-    );
+  if (dsIds.length > 1) {
+    console.log(chalk.dim(`  Dispatching ${dsIds.length} runs, one per dataset.`));
   }
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
+  for (let i = 0; i < dsIds.length; i++) {
+    const id = dsIds[i] as string;
     const result = await runCommand([
       "gh",
       "workflow",
@@ -4052,12 +4018,13 @@ async function dispatchOpenNeuroImportWorkflow(
       "onboard-openneuro.yml",
       "--repo",
       "nemarDatasets/.github",
-      ...openNeuroDispatchFields(chunk, tag),
+      ...openNeuroDispatchFields([id], tag),
     ]);
     if (result.exitCode !== 0) {
+      const rest = dsIds.slice(i + 1);
       return {
         ok: false,
-        error: `chunk ${i + 1}/${chunks.length} (${chunk.join(",")}): ${result.stderr.trim()}`,
+        error: `${id} (${i + 1} of ${dsIds.length}): ${result.stderr.trim()}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
       };
     }
   }
@@ -4934,15 +4901,15 @@ Description:
       // recovery itself, only warn.
       //
       // Runs BEFORE the dispatch.ok check below, and unconditionally on
-      // verifiedTargets (not just the ids of chunks that actually fired):
+      // verifiedTargets (not just the ids whose run actually fired):
       // verifyImport already reclassified every one of verifiedTargets to
       // 'incomplete' with next_retry_at=now before we got here, so if a LATER
-      // chunk fails after an EARLIER chunk already ran `gh workflow run`, the
-      // already-dispatched datasets still need cooling down -- otherwise the
-      // cron re-dispatches exactly the datasets this whole mechanism exists to
-      // protect (the #981 bug, in the partial-failure case). Cooling down the
-      // ids whose dispatch never fired is harmless: the operator resumes the
-      // failed chunk manually, and any re-run of `recover` re-verifies first
+      // id fails after an EARLIER one already ran `gh workflow run` (one run
+      // per id, ADR 0154), the already-dispatched datasets still need cooling
+      // down -- otherwise the cron re-dispatches exactly the datasets this whole
+      // mechanism exists to protect (the #981 bug, in the partial-failure case).
+      // Cooling down the ids whose dispatch never fired is harmless: the operator
+      // resumes the ids not sent manually, and any re-run of `recover` re-verifies first
       // (resetting next_retry_at=now again), so this is overwritten either way.
       let cooldown: { updated: number } | { error: string };
       try {

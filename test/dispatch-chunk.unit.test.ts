@@ -1,57 +1,70 @@
 /**
- * Pure unit tests for chunkDatasetIds (src/commands/admin.ts), the batching
- * fix for the 256-job GitHub Actions matrix cap. onboard-openneuro.yml's copy
- * phase fans each dataset out into 8 shard jobs, so a single dispatch of more
- * than 32 datasets (256 / 8) silently instantiates 0 copy jobs instead of
- * erroring. No `gh` call, no network -- routes to the required unit-pure
- * tier.
+ * `dispatchOpenNeuroImportWorkflow` (src/commands/admin.ts) sends ONE onboard-openneuro run per
+ * dataset (ADR 0154): the workflow's concurrency group is the id list a run imports, so only a
+ * single-id run waits for the server's run of the same id. It runs the real function against a
+ * stand-in `gh` on PATH that records its arguments; nothing reaches GitHub.
  */
 
-import { describe, expect, test } from "bun:test";
-import { MAX_DATASETS_PER_DISPATCH, chunkDatasetIds } from "../src/commands/admin";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { dispatchOpenNeuroImportWorkflow } from "../src/commands/admin";
 
-describe("chunkDatasetIds", () => {
-  test("MAX_DATASETS_PER_DISPATCH is 30", () => {
-    expect(MAX_DATASETS_PER_DISPATCH).toBe(30);
+let dir = "";
+let savedPath: string | undefined;
+
+/** A `gh` that appends its arguments to `calls`, one line per run, and fails on `failOn`. */
+function standInGh(failOn = ""): void {
+  const script = `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$*" in *"${failOn || "__never__"}"*) echo "HTTP 422: refused" >&2; exit 1;; esac
+exit 0
+`;
+  writeFileSync(join(dir, "gh"), script);
+  chmodSync(join(dir, "gh"), 0o755);
+}
+const calls = () => readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "p3-gh-standin-"));
+  savedPath = process.env.PATH;
+  process.env.PATH = `${dir}:${savedPath ?? ""}`;
+});
+
+afterEach(() => {
+  process.env.PATH = savedPath;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("dispatchOpenNeuroImportWorkflow", () => {
+  test("three ids are three runs, one id each", async () => {
+    standInGh();
+    const r = await dispatchOpenNeuroImportWorkflow(["ds000001", "ds000002", "ds000003"]);
+    expect(r).toEqual({ ok: true });
+    expect(calls()).toEqual(
+      ["ds000001", "ds000002", "ds000003"].map(
+        (id) =>
+          `workflow run onboard-openneuro.yml --repo nemarDatasets/.github --field openneuro_ids=${id}`,
+      ),
+    );
   });
 
-  test("empty input -> no chunks", () => {
-    expect(chunkDatasetIds([])).toEqual([]);
+  test("a run that does not dispatch stops the rest and names what was not sent", async () => {
+    standInGh("ds000002");
+    const r = await dispatchOpenNeuroImportWorkflow(["ds000001", "ds000002", "ds000003"]);
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.error).toBe(
+      "ds000002 (2 of 3): HTTP 422: refused; not sent: ds000003",
+    );
+    expect(calls()).toHaveLength(2);
   });
 
-  test("exactly at the cap (30) -> one chunk", () => {
-    const ids = Array.from({ length: 30 }, (_, i) => `ds${i}`);
-    const chunks = chunkDatasetIds(ids);
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toEqual(ids);
-  });
-
-  test("31 ids -> [30, 1]", () => {
-    const ids = Array.from({ length: 31 }, (_, i) => `ds${i}`);
-    const chunks = chunkDatasetIds(ids);
-    expect(chunks.map((c) => c.length)).toEqual([30, 1]);
-  });
-
-  test("45 ids -> [30, 15]", () => {
-    const ids = Array.from({ length: 45 }, (_, i) => `ds${i}`);
-    const chunks = chunkDatasetIds(ids);
-    expect(chunks.map((c) => c.length)).toEqual([30, 15]);
-  });
-
-  test("60 ids -> [30, 30]", () => {
-    const ids = Array.from({ length: 60 }, (_, i) => `ds${i}`);
-    const chunks = chunkDatasetIds(ids);
-    expect(chunks.map((c) => c.length)).toEqual([30, 30]);
-  });
-
-  test("total is preserved and order retained across chunks", () => {
-    const ids = Array.from({ length: 73 }, (_, i) => `ds${String(i).padStart(6, "0")}`);
-    const chunks = chunkDatasetIds(ids);
-    expect(chunks.flat()).toEqual(ids);
-  });
-
-  test("a custom size is honored", () => {
-    const ids = ["a", "b", "c", "d", "e"];
-    expect(chunkDatasetIds(ids, 2)).toEqual([["a", "b"], ["c", "d"], ["e"]]);
+  test("a tag goes with its one dataset", async () => {
+    standInGh();
+    await dispatchOpenNeuroImportWorkflow(["ds004362"], "1.0.1");
+    expect(calls()).toEqual([
+      "workflow run onboard-openneuro.yml --repo nemarDatasets/.github --field openneuro_ids=ds004362 --field openneuro_tag=1.0.1",
+    ]);
   });
 });
