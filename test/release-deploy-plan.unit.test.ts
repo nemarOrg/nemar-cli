@@ -49,6 +49,7 @@ type Options = {
   unpublishedVersion?: boolean;
   preexistingTag?: boolean;
   strip?: "valid" | "wrong-parent" | "code-change" | "dev-bump";
+  stripOnAutoTag?: boolean;
   pushOnStrip?: boolean;
   differentTree?: boolean;
   divergentBase?: boolean;
@@ -81,6 +82,9 @@ printf 'gh %s\\n' "$*" >> "$CALLS"
 [ "$#" -eq 2 ] && [ "$1" = api ] || exit 97
 reply=$(jq -er --arg path "$2" '.[$path] // empty' "$REPLIES") || exit 98
 [ "$reply" != '!fail' ] || exit 1
+if [ "$2" = "$AUTO_TAG_ENDPOINT" ] && [ -n "$STRIP_ON_AUTO_TAG" ]; then
+  git --git-dir="$BARE_ORIGIN" update-ref refs/heads/main "$STRIP_ON_AUTO_TAG" || exit 96
+fi
 printf '%s\\n' "$reply"
 `,
     { mode: 0o755 },
@@ -138,7 +142,21 @@ printf '%s\\n' "$reply"
       commit("push on top of strip");
     }
   }
-  git(work, ["push", "-q", "origin", "main", "--tags"]);
+  if (options.stripOnAutoTag) {
+    git(work, [
+      "push",
+      "-q",
+      "origin",
+      `${merge}:refs/heads/main`,
+      "main:refs/heads/pending-strip",
+    ]);
+  } else {
+    git(work, ["push", "-q", "origin", "main", "--tags"]);
+  }
+  const tagStrip = () => {
+    git(work, ["tag", "-am", `Release ${VERSION}`, `v${VERSION}`, strip]);
+    git(work, ["push", "-q", "origin", `refs/tags/v${VERSION}`]);
+  };
   const endpoints = {
     autoTag: `actions/workflows/auto-tag.yml/runs?head_sha=${merge}&event=push&branch=main&per_page=100`,
     deploy: `actions/workflows/deploy-backend.yml/runs?head_sha=${merge}&event=push&branch=main&status=completed&per_page=1`,
@@ -175,8 +193,7 @@ printf '%s\\n' "$reply"
   };
 
   const run = (mode: "merge" | "strip", env: Record<string, string> = {}) => {
-    const ci = join(scratch, "ci");
-    mkdirSync(ci);
+    const ci = mkdtempSync(join(scratch, "ci-"));
     git(ci, ["init", "-q"]);
     git(ci, ["remote", "add", "origin", origin]);
     const sha = mode === "merge" ? merge : strip;
@@ -210,6 +227,9 @@ printf '%s\\n' "$reply"
         GH_REPO: REPO,
         CALLS: calls,
         REPLIES: replies,
+        AUTO_TAG_ENDPOINT: api(endpoints.autoTag),
+        BARE_ORIGIN: bare,
+        STRIP_ON_AUTO_TAG: options.stripOnAutoTag ? strip : "",
         ...env,
       },
     });
@@ -220,7 +240,7 @@ printf '%s\\n' "$reply"
       calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
     };
   };
-  return { run, merge, strip, endpoints, api, responses, prRun, prJobs };
+  return { run, merge, strip, tagStrip, endpoints, api, responses, prRun, prJobs };
 }
 
 const runs = (workflow_runs: unknown[]) => ({ total_count: workflow_runs.length, workflow_runs });
@@ -237,17 +257,15 @@ test.each([
   expect(result.calls).toEqual([]);
 });
 
-test.each([
-  { mergeVersion: VERSION },
-  { mergeAuthor: BOT },
-  { unpublishedVersion: true },
-  { preexistingTag: true },
-])("D2 runs the full gate without an expected strip (%j)", (options) => {
-  const f = fixture(options.preexistingTag ? { ...options, strip: "valid" } : options);
-  const result = f.run("merge");
-  expect(result.out).toBe(FALLBACK);
-  expect(result.calls).toEqual([]);
-});
+test.each([{ mergeVersion: VERSION }, { mergeAuthor: BOT }, { unpublishedVersion: true }])(
+  "D2 runs the full gate without an expected strip (%j)",
+  (options) => {
+    const f = fixture(options);
+    const result = f.run("merge");
+    expect(result.out).toBe(FALLBACK);
+    expect(result.calls).toEqual([]);
+  },
+);
 
 test.each([false, true])(
   "D3 defers to the 0.10.70 strip (another push on top: %s)",
@@ -258,6 +276,62 @@ test.each([false, true])(
     expect(result.notes).toContain(`deferred from ${f.merge} to release strip ${f.strip}`);
   },
 );
+
+test("D3 defers when the valid strip was already tagged before the first run", () => {
+  const f = fixture({ strip: "valid" });
+  f.tagStrip();
+  const result = f.run("merge");
+  expect(result.out).toBe("deploy=false\n");
+  expect(result.notes).toContain(`deferred from ${f.merge} to release strip ${f.strip}`);
+  expect(result.calls).toEqual([]);
+});
+
+test("D3 still defers a merge rerun after its strip was tagged", () => {
+  const f = fixture({ strip: "valid" });
+  expect(f.run("merge").out).toBe("deploy=false\n");
+  f.tagStrip();
+  const result = f.run("merge", { GITHUB_RUN_ATTEMPT: "2" });
+  expect(result.out).toBe("deploy=false\n");
+  expect(result.notes).toContain(`deferred from ${f.merge} to release strip ${f.strip}`);
+  expect(result.calls).toEqual([]);
+});
+
+test("D3 defers when the strip appears in the poll that reports auto-tag success", () => {
+  const f = fixture({ strip: "valid", stripOnAutoTag: true });
+  f.responses[f.endpoints.autoTag] = runs([{ status: "completed", conclusion: "success" }]);
+  const result = f.run("merge");
+  expect(result.out).toBe("deploy=false\n");
+  expect(result.notes).toContain(`deferred from ${f.merge} to release strip ${f.strip}`);
+  expect(result.calls).toEqual([`gh api ${f.api(f.endpoints.autoTag)}`]);
+});
+
+test("D4 runs the full gate when a pre-existing tag blocks auto-tag and no strip exists", () => {
+  const f = fixture({ preexistingTag: true });
+  f.responses[f.endpoints.autoTag] = runs([{ status: "completed", conclusion: "failure" }]);
+  const result = f.run("merge");
+  expect(result.out).toBe(FALLBACK);
+  expect(result.notes).toContain("Auto-tag failed");
+  expect(result.calls).toEqual([`gh api ${f.api(f.endpoints.autoTag)}`]);
+});
+
+test("D4 stops polling after auto-tag succeeds without a strip", () => {
+  const f = fixture();
+  f.responses[f.endpoints.autoTag] = runs([{ status: "completed", conclusion: "success" }]);
+  const result = f.run("merge");
+  expect(result.out).toBe(FALLBACK);
+  expect(result.notes).toContain("Auto-tag completed without a release strip");
+  expect(result.calls).toEqual([`gh api ${f.api(f.endpoints.autoTag)}`]);
+});
+
+test("D4 emits the fallback and exits zero on an unbound variable before planning", () => {
+  const f = fixture({ strip: "valid" });
+  const startup = join(scratch, "unset-seconds.sh");
+  writeFileSync(startup, "unset SECONDS\n");
+  const result = f.run("merge", { BASH_ENV: startup });
+  expect(result.out).toBe(FALLBACK);
+  expect(result.notes).toContain("SECONDS: unbound variable");
+  expect(result.calls).toEqual([]);
+});
 
 test.each(["wrong-parent", "code-change", "dev-bump"] as const)(
   "D4 refuses a %s strip and falls back after failed auto-tag",

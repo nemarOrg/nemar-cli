@@ -4,13 +4,26 @@
 
 set -uo pipefail
 
+note() { printf '%s\n' "$*" >&2; }
+
+emit_decision() {
+  printf '%s\n' "$@"
+  trap - EXIT
+  exit 0
+}
+
+# Bash can exit on an unbound variable before it reaches the planner.
+trap '
+  note "Release deploy unchanged; test-gate runs"
+  emit_decision deploy=true gate_reused=false
+' EXIT
+
 BOT_EMAIL="nemar-bot@users.noreply.github.com"
 sha="${GITHUB_SHA:-}"
 before="${BEFORE:-}"
 repo="${GH_REPO:-}"
 deadline=$((SECONDS + 480))
 
-note() { printf '%s\n' "$*" >&2; }
 is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ && "$1" != 0000000000000000000000000000000000000000 ]]; }
 
 # Network calls share the wait budget, even if a remote stops responding.
@@ -56,7 +69,8 @@ is_strip() {
 }
 
 plan_merge() {
-  local email version target tag_result parent_change candidates candidate runs pause attempt
+  local email version target parent_change candidates candidate runs pause attempt
+  local auto_tag_complete=false
   email=$(git show -s --format=%ae "$sha") || return 1
   version=$(version_at "$sha" package.json) || return 1
   if [[ ! "$version" =~ -dev[0-9]+$ || "$email" == "$BOT_EMAIL" ]]; then
@@ -69,26 +83,32 @@ plan_merge() {
   [[ "$parent_change" == 1 ]] || return 1
   target="${version%-dev*}"
   git check-ref-format "refs/tags/v$target" || return 1
-  bounded git ls-remote --exit-code --refs origin "refs/tags/v$target" >/dev/null
-  tag_result=$?
-  [[ "$tag_result" == 2 ]] || return 1
 
-  for ((attempt = 0; attempt <= 24; attempt++)); do
+  # Auto-tag may have already published the tag. Only the strip can defer a deploy.
+  for ((attempt = 0; ; attempt++)); do
     bounded git fetch --quiet --no-tags --depth=32 origin refs/heads/main || return 1
     candidates=$(git rev-list --parents --max-count=64 FETCH_HEAD |
       awk -v parent="$sha" 'NF == 2 && $2 == parent {print $1}') || return 1
     for candidate in $candidates; do
       if is_strip "$candidate" "$target"; then
         note "::notice::Production deploy deferred from $sha to release strip $candidate"
-        printf 'deploy=false\n'
-        return 0
+        emit_decision deploy=false
       fi
     done
 
+    if [[ "$auto_tag_complete" == true ]]; then
+      note "::notice::Auto-tag completed without a release strip for $sha"
+      return 1
+    fi
     runs=$(page "actions/workflows/auto-tag.yml/runs?head_sha=$sha&event=push&branch=main&per_page=100" workflow_runs) || return 1
     if ! jq -e 'all(.[]; (.status | type == "string") and (.status != "completed" or .conclusion == "success"))' <<<"$runs" >/dev/null; then
       note "::notice::Auto-tag failed or is unverifiable for $sha"
       return 1
+    fi
+    if jq -e 'length > 0 and all(.[]; .status == "completed" and .conclusion == "success")' <<<"$runs" >/dev/null; then
+      # The strip may have landed after this poll's fetch. Check main once more.
+      auto_tag_complete=true
+      continue
     fi
     pause=$((deadline - SECONDS))
     if (( attempt == 24 || pause <= 0 )); then break; fi
@@ -118,8 +138,7 @@ reuse_strip_gate() {
     jobs=$(page "actions/runs/$run/jobs?filter=latest&per_page=100" jobs) || return 1
     if jq -e '[.[] | select(.name == "test-gate") | .conclusion] == ["success"]' <<<"$jobs" >/dev/null; then
       note "::notice::test-gate skipped: $before passed it in deploy run $run"
-      printf 'gate_reused=true\ngate_source=deploy-run:%s\n' "$run"
-      return 0
+      emit_decision gate_reused=true "gate_source=deploy-run:$run"
     fi
   fi
 
@@ -152,15 +171,13 @@ reuse_strip_gate() {
     all(.[]; . as $name | [$jobs[] | select(.name == $name) | .conclusion] == ["success"])
   ' <<<"$jobs" >/dev/null || return 1
   note "::notice::test-gate skipped: release PR Tests run $run passed on the release tree"
-  printf 'gate_reused=true\ngate_source=pr-run:%s\n' "$run"
+  emit_decision gate_reused=true "gate_source=pr-run:$run"
 }
 
 if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/main && -z "${INPUT_SHA:-}" && -n "$repo" ]] && is_sha "$sha"; then
   case "${1:-}" in
-    merge) plan_merge && exit 0 ;;
-    strip) if is_sha "$before"; then reuse_strip_gate && exit 0; fi ;;
+    merge) plan_merge ;;
+    strip) if is_sha "$before"; then reuse_strip_gate; fi ;;
   esac
 fi
-note "Release deploy unchanged; test-gate runs"
-printf 'deploy=true\ngate_reused=false\n'
 exit 0
