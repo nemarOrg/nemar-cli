@@ -51,13 +51,15 @@
  * number with the extension flag set, is `partial` (`corrupt`); a DICOM extension in a transfer
  * syntax whose dataset is deflated is `partial` (`unsupported-filter`); a
  * 348-byte header without the NIfTI magic (ANALYZE 7.5, whose `data_history` holds more fields than
- * these) is screened by the five text fields above and is `partial` (`unsupported-version`), as is
- * a 540-byte header without NIfTI-2's magic. A file whose `sizeof_hdr` is neither 348 nor 540 in
- * either byte order is `partial` (`corrupt`), with no finding, unless it is a macOS AppleDouble or
- * AppleSingle file (`._name.nii.gz`), which is another format (`not-applicable`). A file shorter
- * than its header is `partial` (`corrupt`); a gzip name or comment past 64 KiB, or a prefix that
- * inflates past `maxInflatedBytes`, is `partial` (`limit`). Every `limit` and `unsupported-filter`
- * is reported as `person-field-unread` (ADR 0153, lead ruling 2026-12-03): what such a read leaves
+ * these) is screened by the five text fields above and is `partial` (`unsupported-version`); a
+ * 540-byte header without NIfTI-2's magic is read for its three text fields and not for its
+ * extensions, so it is `partial` (`person-field-unread`). A file whose `sizeof_hdr` is neither 348
+ * nor 540 in either byte order is `partial` (`corrupt`), with no finding, unless it is a macOS
+ * AppleDouble or AppleSingle file (`._name.nii.gz`), which is another format (`not-applicable`). A
+ * file shorter than its header is `partial` (`corrupt`); a gzip name or comment past 64 KiB, or a
+ * prefix that inflates past `maxInflatedBytes`, is `partial` (`limit`). Every `limit` and
+ * `unsupported-filter` is reported as `person-field-unread` (ADR 0153, lead ruling 2026-12-03):
+ * what such a read leaves
  * unread is a header text field, a gzip name or comment, or an extension (a DICOM extension's
  * patient elements, AFNI or comment text), each of which can name a person, so no acknowledgment
  * credits it. Like every reader, this module imports
@@ -413,8 +415,10 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
     return header;
   }
   if (format === "nifti2" && !MAGIC2.some((m) => startsWith(bytes, 4, m))) {
-    // A 540-byte header without NIfTI-2's magic: its fields are read, nothing after them.
-    header.incomplete = "unsupported-version";
+    // A 540-byte header without NIfTI-2's magic: its fields are read, nothing after them. Its
+    // extensions, if any, are unread, and an extension can hold DICOM patient elements or free
+    // text (ADR 0153): never a credited reason.
+    header.incomplete = "person-field-unread";
     return header;
   }
   await readExtensions(prefix, header, size);

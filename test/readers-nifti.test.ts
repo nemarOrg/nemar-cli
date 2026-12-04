@@ -610,14 +610,29 @@ describe("the DICOM extension, round 2", () => {
 });
 
 describe("headers and gzip, round 1", () => {
-  test("NIfTI-2 big-endian is read; a 540-byte header without NIfTI-2's magic is unsupported-version", async () => {
+  test("NIfTI-2 big-endian is read; a 540-byte header without NIfTI-2's magic is person-field-unread", async () => {
     const bytes = load("nifti2-bigendian.nii");
     const { result } = await scan(bytes);
     expect(result).toEqual({ findings: [], coverage: "complete" });
+    // Without the magic its extensions are not read, and one can name a person (ADR 0153).
     const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
     expect((await scan(nomagic)).result).toMatchObject({
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("a CIFTI-2 file without NIfTI-2's magic leaves its extension unread: person-field-unread", async () => {
+    const bytes = load("row_major.dconn.nii");
+    const header = await readNiftiHeader(bufferSource(bytes));
+    expect(header.extensions).toEqual([{ code: 32, size: 944 }]);
+    const nomagic = patched(bytes, 4, [0, 0, 0, 0]);
+    const unread = await readNiftiHeader(bufferSource(nomagic));
+    expect(unread.format).toBe("nifti2");
+    expect(unread.extensions).toEqual([]);
+    expect((await scan(nomagic)).result).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
     });
   });
 
