@@ -24,11 +24,11 @@ on:
     - cron: "0 10 * * *" # 10:00 UTC daily (~03:00 PT, off-hours)
   workflow_dispatch: {}
 
+# Read-only by default. Only the gate, which runs no tests and checks nothing out, may file the
+# issue and list the run's jobs; the shards check out the repository and run every test file
+# with their token in .git/config, so they get no more than read access to the contents.
 permissions:
   contents: read
-  issues: write
-  # The gate lists this run's jobs to name each shard's result in the issue.
-  actions: read
 
 concurrency:
   group: nightly-tests
@@ -46,8 +46,10 @@ jobs:
   # equal duration (`--timings`). On the seeded table the slowest slice is about 19.4 minutes with
   # 5 shards and 15.8 with 6, so 6 keeps the expected shard at most 20 minutes with room for the
   # suite to grow (it went from 935 to 1305 files in three weeks). Limit: 16 expected x 1.5 = 24,
-  # plus 8 for setup at its bounded worst (the German locale wait alone may take 390 s; a normal
-  # setup is under a minute) = 32.
+  # plus 8 for a normal setup with a warm git-annex cache, which covers the 390 s German locale
+  # wait (a normal setup is under a minute) = 32. A cold-cache mirror stall in the git-annex
+  # install can take about 28 minutes on its own (.github/actions/install-git-annex); that shard
+  # is then cut at its limit, and it surfaces as a cancelled shard and the issue.
   #
   # Each file runs in exactly one shard, so sharding adds no sign-ins against the auth email
   # budget of auth-passwordless.test.ts; a shard rerun does.
@@ -64,6 +66,8 @@ jobs:
     name: Full suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
     timeout-minutes: 32
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -231,6 +235,11 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The issue it files and the run's job list it reads; it checks nothing out.
+    permissions:
+      contents: read
+      issues: write
+      actions: read
     env:
       # The number of entries in nightly-shard's `matrix.shard`; the test pins the two together.
       SHARD_TOTAL: "6"

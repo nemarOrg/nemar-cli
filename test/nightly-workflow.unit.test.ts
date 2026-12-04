@@ -39,6 +39,7 @@ interface Step {
 }
 interface Job {
   name?: string;
+  permissions?: Record<string, string>;
   needs?: string | string[];
   if?: string;
   "timeout-minutes"?: number;
@@ -237,9 +238,15 @@ describe("the gate", () => {
     expect(needs).toContain("nightly-shard");
     expect(gate.if).toBe("always()");
     expect(String(gate.env?.SHARDS_RESULT)).toBe("${{ needs.nightly-shard.result }}");
-    // The job list it reads needs this permission; the issue it files needs the other.
-    expect(doc().permissions?.actions).toBe("read");
-    expect(doc().permissions?.issues).toBe("write");
+    // The job list it reads needs `actions: read`; the issue it files needs `issues: write`.
+    expect(gate.permissions).toEqual({ contents: "read", issues: "write", actions: "read" });
+  });
+
+  test("the shards, which run every test with a token in .git/config, get only read contents", () => {
+    // Neither write to issues nor read of the run's jobs reaches a shard, from its own block or
+    // from the workflow's.
+    expect(doc().permissions).toEqual({ contents: "read" });
+    expect(job("nightly-shard").permissions).toEqual({ contents: "read" });
   });
 
   test("the issue step comes before the failing step, so its condition is not read off it", () => {
