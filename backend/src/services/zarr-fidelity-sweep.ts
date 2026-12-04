@@ -109,7 +109,7 @@ import {
  * is what re-checks datasets stamped under the old rules; without it they
  * keep the old verdict until their `zarr_source_commit` moves, which for a
  * stable dataset is never. The verdict-vector test in
- * `test/zarr-fidelity-sweep-logic-version.test.ts` pins the outcomes of a
+ * `test/zarr-fidelity-sweep.test.ts` pins the outcomes of a
  * fixed set of stores together with this number and fails when one changes
  * alone.
  *
