@@ -19,14 +19,16 @@ State lives on `board.md`; history in `board-log.md`; cards in `cards/` (preambl
 | --- | --- | --- | --- |
 | PS-A, PS-B | the 34 likely fixed | `PS.md` | done: 18 closed with evidence, 7 moved out with a re-measure comment, 7 wait on production reads, 2 became cards (A8, A9) |
 | A1 | #2128 migration numbers | `A1.md` | merged (#2760) |
-| A2 | #2724 loopback-only unit tier | `A2.md` | PR #2763; the fixture half needs a seam in `src/lib/import-openneuro.ts` (OpenNeuro epic territory, question Q2) |
-| A3 | #1349 home sentinel | `A3.md` | after A2 merges |
+| A2 | #2724 loopback-only unit tier | `A2.md` | merged (#2763); the fixture half goes to the OpenNeuro stream (lead ruling), #2724 stays open for it |
+| A3 | #1349 home sentinel | `A3.md` | PR #2790 (directory at 0700, manager decision after review) |
 | A4 | #1057 seeded logins | `A4.md` | merged (#2765); the lead seeds dev after the epic merges |
 | A5 | #2424 fixture ids | `A5.md` | merged (#2762) |
-| A6 | #2679 MD5 shim | `A6.md` | PR #2770 |
+| A6 | #2679 MD5 shim | `A6.md` | merged (#2770) |
 | A8 | #1764 retire QA sync | `A8.md` | merged (#2767) |
 | A9 | #1280 allow-list domains | `A9.md` | PR #2772; merge waits on Q1 (default 2026-12-05 17:00), else moves to G1b |
-| A10 | #2771 German locale | `A10.md` | PR #2774 |
+| A10 | #2771 German locale | `A10.md` | merged (#2774) |
+| A11 | npm publish rerun (E403) | `A11.md` | merged (#2782) |
+| A12 | #2751 pipeline-run budget | `A12.md` | merged (#2784) |
 | R2709 | #2622 (outside PR) | review posted | author deadline 2026-12-05 17:00; the lead merges to `dev` |
 
 ## 2. G1b (0.10.71): outline, cards written after G1a merges

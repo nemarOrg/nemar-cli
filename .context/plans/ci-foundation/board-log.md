@@ -26,6 +26,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Merge gate: a phase PR is green when every Tests check passes and the only non-pass is a cancelled or E403 publish whose exact version answers 200 on registry.npmjs.org; logged per PR | lead |  |
 | 2026-12-03T17:43-08:00 | 2724: fixture patch goes to the OpenNeuro 24-hour stream; G1a keeps the class guard (2763) | lead |  |
 | 2026-12-03T17:43-08:00 | Production reads (7 sweep + 1057 security) go to the owner; 1057 token-hash check first | lead |  |
+| 2026-12-03T18:39-08:00 | A3 sentinel directory planted at 0700, not the card's 0500: completion cache and update-check swallow write errors, so 0500 hides a leaked write; at 0700 verify's listing catches it and config.json stays 0000 | manager | PR 2790 r1 reviewer 1, reproduced with writeCompletionCache |
 
 ## Log
 
@@ -47,3 +48,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:49-08:00 | 2763 and 2772 both edit backend/test/auth-code-echo-fence.test.ts: the second to merge takes the epic in by a merge and reruns its gates |
 | 2026-12-03T17:53-08:00 | merged 2774 (2771 locale) as 4b9b9418 and 2770 (2679 MD5 shim) as f0816747; publish cancelled after success, npm read-back 200, per lead ruling |
 | 2026-12-03T18:18-08:00 | merged 2782 (idempotent npm publish) as 01e5de74 |
+| 2026-12-03T18:25-08:00 | merged 2784 (2751 pipeline-run budget) as a8051b98 |
+| 2026-12-03T18:26-08:00 | merged 2763 (2724 loopback-only guard) as 749280e6 |
+| 2026-12-03T18:53-08:00 | gate script read 2790 as green while its Tests run was still queued (only publish registered); no merge happened; gate now requires the head's Tests run completed/success; all 9 earlier merges re-verified against their Tests runs (success before merge) |
