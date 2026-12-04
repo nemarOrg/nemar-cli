@@ -12,6 +12,7 @@
  * more than 100 bound parameters.
  */
 
+import type { D1Database } from "@cloudflare/workers-types";
 import { MESH_ACTIVATION_FLOORS, type MeshActivationFloors } from "./constants";
 import type { MeshDescriptorRecord } from "./descriptor-xml";
 import { normalizeMeshTerm } from "./normalize";

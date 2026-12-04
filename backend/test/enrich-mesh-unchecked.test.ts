@@ -148,7 +148,7 @@ describe("Stage 2b keeps a MeSH keyword when both MeSH sources are down", () => 
     expect(written.keywords).toContainEqual({ term: "resting state" });
 
     expect(lines).toContain(
-      '[llm-enrich]   MeSH unchecked: "Electroencephalography" (nlm: HTTP 503; ols4: HTTP 503)',
+      '[llm-enrich]   MeSH unchecked: "Electroencephalography" (mirror: mirror_empty; nlm: HTTP 503; ols4: HTTP 503)',
     );
     expect(lines).toContain(
       `[llm-enrich] Stage 2b (MeSH): ${REPO} - 0 confirmed, 0 corrected, 0 scheme removed, 1 unchecked, 0 via OLS4`,

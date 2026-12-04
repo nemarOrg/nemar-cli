@@ -464,7 +464,7 @@ export function decideSkipEnrichment(args: {
  *   1b. Discover author ORCIDs from referenced DOIs
  *   1c. Read participants.tsv for the metadata-columns writer
  *   2.  LLM enrichment (description, keywords, methods, ...)
- *   2b. MeSH term validation via NLM, with OLS4 when NLM cannot answer
+ *   2b. MeSH term validation via the local mirror, then NLM, then OLS4
  *   2c. Second ORCID discovery pass on LLM-extracted DOIs
  *   3.  LLM validation with up to 3 correction attempts
  *
@@ -975,10 +975,11 @@ export async function enrichDataset(
       `[llm-enrich] Stage 2 (enrich): ${datasetId} - extracted: ${enrichedFields.join(", ")}`,
     );
 
-    // Stage 2b: MeSH term validation (NLM, then OLS4 when NLM cannot answer; deterministic)
+    // Stage 2b: MeSH term validation (local mirror, then NLM, then OLS4; deterministic)
     let meshValidated = enriched;
     try {
       const meshResult = await validateMeshTerms(enriched, {
+        db: env.DB,
         nlmBaseUrl: env.MESH_NLM_BASE_URL,
         olsBaseUrl: env.MESH_OLS_BASE_URL,
       });
@@ -990,9 +991,13 @@ export async function enrichDataset(
           counts[entry.action]++;
           if (entry.source === "ols4") viaOls++;
           if (entry.action === "corrected") {
-            console.log(`[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}"`);
+            console.log(
+              `[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}" (${entry.source})`,
+            );
           } else if (entry.action === "scheme_removed") {
-            console.log(`[llm-enrich]   MeSH not found: "${entry.term}" (scheme stripped)`);
+            console.log(
+              `[llm-enrich]   MeSH not found: "${entry.term}" (scheme stripped, ${entry.source})`,
+            );
           } else if (entry.action === "unchecked") {
             console.log(`[llm-enrich]   MeSH unchecked: "${entry.term}" (${entry.reason})`);
           }
