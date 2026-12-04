@@ -150,6 +150,11 @@ const D1_RETRY_AFTER_SECONDS: Readonly<Record<D1Cause, number>> = {
   overloaded: 30,
 };
 
+/** The `Retry-After` seconds the guard answers for `cause`, for a route that builds its own 503. */
+export function d1RetryAfterSeconds(cause: D1Cause): number {
+  return D1_RETRY_AFTER_SECONDS[cause];
+}
+
 const READ_STARTS: ReadonlySet<string> = new Set(["SELECT", "EXPLAIN", "WITH"]);
 const WRITE_WORDS: ReadonlySet<string> = new Set([
   "INSERT",

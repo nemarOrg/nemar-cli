@@ -68,14 +68,15 @@ It needs nothing from us to run: no job, no load on the serving database.
 Verified on nemar-db on 2026-12-03: `time-travel info` returned a current bookmark ([read R5](https://github.com/nemarOrg/nemar-cli/issues/2757#issuecomment-7396565975)).
 
 **2. One export a day to `nemarOrg/nemar-db-backup` is the offline copy.**
-The daily schedule, the retries (3), the bookmarks (4) and the MeSH skip (5) apply from the merge of `nemarOrg/nemar-db-backup` PR #6;
-until the owner merges it, production still exports every 6 hours with none of them.
-The workflow then runs once a day at 04:40 UTC (cron `40 4 * * *`, off the top of the hour).
+The daily schedule, the retries (3), the bookmarks (4) and the MeSH skip (5) applied from the merge of `nemarOrg/nemar-db-backup` PR #6 (2026-12-04T04:57Z);
+before it, production exported every 6 hours with none of them.
+The workflow runs once a day at 04:40 UTC (cron `40 4 * * *`, off the top of the hour).
 The hour is provisional: it is a default until the database load by hour has been read, and may move to a quieter hour.
 04:40 UTC sits between two of the Worker's 30-minute ticks, but not far from the second:
 a late GitHub Actions start, a 6 to 8 minute run and the per-call retries can carry the export into the 05:00 UTC tick,
 whose handlers get a 10-second retry budget against it.
 The measured hour is chosen with both ticks and the 03:00 UTC daily cron in mind.
+The export can also overlap the 05:20 UTC MeSH mirror sync (ADR 0155): the D1 guard never retries the sync's chunk writes, so an export that overruns fails that day's load step, and the next day's sync recovers it.
 Everything else in the Decision above stands: plaintext SQL in a private repository, committed only when the content changed, kept indefinitely, with the self-verifying restore and the run-local harness.
 The existing git history, every hourly and 6-hourly snapshot in it, is kept.
 It is the copy for a point older than 30 days, and for a failure that takes Cloudflare's own history with it.
@@ -95,8 +96,7 @@ The bookmarks say where on the timeline to look; the dump is the copy.
 
 **5. Derived tables are kept as schema and skipped as rows.**
 The MeSH mirror (migration `0180_mesh_mirror.sql`: the `mesh_*` tables and the trigram fts5 table `mesh_label_fts`) is derived from NLM's yearly descriptor file.
-It is rebuilt from NLM by the MeSH mirror's sync (`nemar admin mesh sync`, and in production its daily cron, being built in the MeSH mirror epic) after a restore; until then the Worker reads the mirror as empty.
-The mirror's own ADR is written when that epic is finalized, so this paragraph cites the migration file instead of an ADR title.
+It is rebuilt from NLM by the MeSH mirror's sync (`nemar admin mesh sync`, and in production its daily cron at 05:20 UTC, which has landed; ADR 0155) after a restore; until then the Worker reads the mirror as empty.
 So the export captures the schema of every `mesh_*` table, `mesh_label_fts` included, and skips their rows and the fts5 shadow tables, and `manifest.json` names the skipped tables in `skipped_derived_tables`.
 This shortens nothing that cannot be rebuilt (the sync state, including a refused-file fingerprint, is recomputed by the next check);
 it keeps the virtual table out of `wrangler d1 export --table`, which refuses one, and keeps roughly 35 to 70 MB of rows out of `data.sql` (43.5 MB on 2026-12-03, against GitHub's 100 MB file limit).

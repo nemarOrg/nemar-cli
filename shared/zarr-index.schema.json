@@ -122,6 +122,11 @@
       "minimum": 0,
       "description": "Entries in pending[] -- recordings with no store yet that are still expected to convert on a later run."
     },
+    "empty_reason": {
+      "type": "string",
+      "enum": ["no_raw_recordings"],
+      "description": "Why this index serves nothing when the cause is the dataset's tree rather than a failure. no_raw_recordings: the walker found no raw recording at source_commit, so discovered_count is 0 and stores, failures and pending are empty. OPTIONAL and additive within v3: ABSENT on every other index, including a zero-store one whose recordings all failed (that one lists them in failures[] and pending[]). A run that publishes it reports its conversion as failed, never ready."
+    },
     "stores": {
       "type": "array",
       "items": {

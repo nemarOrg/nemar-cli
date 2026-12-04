@@ -1041,6 +1041,22 @@
                     "enum": [
                       true
                     ]
+                  },
+                  "codes": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "codes_truncated": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  },
+                  "last_error": {
+                    "type": "string"
                   }
                 },
                 "required": [

@@ -21,6 +21,7 @@ import {
   meshServiceSchema,
 } from "../../shared/contract/mesh";
 import worker from "../src/index";
+import { __setD1GuardTimingForTests } from "../src/lib/d1-guard";
 import {
   ERROR_REASON_HEADER,
   __resetServerErrorCapForTests,
@@ -222,6 +223,74 @@ async function expectUnreadable(res: Response): Promise<void> {
   expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
 }
 
+/** D1's own transient texts, as the D1 guard's tests use them. */
+const D1_EXPORT = "D1_ERROR: Currently processing a long-running export.";
+const D1_OVERLOADED = "D1_ERROR: D1 DB is overloaded. Requests queued for too long.";
+
+/**
+ * `base`, a real Miniflare D1, refusing with D1's own `text` where a transient platform condition
+ * would: every `batch` (the mirror-state read), or every run of the label-index statement (a
+ * contains lookup). Everything else reaches the real database; a platform fault injected around the
+ * real code path, as `d1-guard.test.ts` does.
+ */
+function transientD1(base: D1Database, text: string, at: "batch" | "label-index"): D1Database {
+  const refusing = (statement: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(statement as object, {
+      get(inner, key) {
+        if (key === "bind") {
+          return (...params: unknown[]) => refusing((inner as D1PreparedStatement).bind(...params));
+        }
+        if (key === "all" || key === "first" || key === "run" || key === "raw") {
+          return async () => {
+            throw new Error(text);
+          };
+        }
+        const value = Reflect.get(inner, key);
+        return typeof value === "function" ? value.bind(inner) : value;
+      },
+    }) as D1PreparedStatement;
+  return new Proxy(base as object, {
+    get(target, prop) {
+      if (prop === "batch" && at === "batch") {
+        return async () => {
+          throw new Error(text);
+        };
+      }
+      if (prop === "prepare" && at === "label-index") {
+        return (sql: string) => {
+          const statement = (target as D1Database).prepare(sql);
+          return sql.includes("mesh_label_fts MATCH") ? refusing(statement) : statement;
+        };
+      }
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+/** `request`'s answer and the server-error records it left. */
+async function recordingErrors(
+  db: D1Database,
+  path: string,
+): Promise<{ res: Response; reasons: unknown[] }> {
+  __resetServerErrorCapForTests();
+  const points: AnalyticsEngineDataPoint[] = [];
+  const recorder = {
+    writeDataPoint: (point?: AnalyticsEngineDataPoint) => {
+      if (point) points.push(point);
+    },
+  } as AnalyticsEngineDataset;
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const { res } = await loggingErrors(() =>
+      call(path, db, "", FOREIGN_ORIGIN, { ANALYTICS_ERRORS: recorder }),
+    );
+    return { res, reasons: points.map((p) => p.blobs?.[6]) };
+  } finally {
+    warn.mockRestore();
+  }
+}
+
 const uis = async (res: Response) =>
   ((await res.json()) as { resource: string }[]).map((d) => d.resource.split("/").pop());
 
@@ -334,6 +403,39 @@ describe("GET /mesh/lookup/descriptor", () => {
     );
     await expectUnreadable(res);
     expect(logged).toEqual(["[mesh] the descriptor lookup failed:"]);
+  });
+
+  test("an overloaded D1 answers the guard's Retry-After and is recorded as d1-overloaded", async () => {
+    const { res, reasons } = await recordingErrors(
+      transientD1(currentDb, D1_OVERLOADED, "batch"),
+      `${LOOKUP}?label=electroencephalography`,
+    );
+    expect(res.status).toBe(503);
+    expectAttribution(res, "none");
+    // The guard's wait for an overload, not the hour an empty mirror asks for.
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get(ERROR_REASON_HEADER)).toBeNull();
+    expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
+    expect(reasons).toEqual(["d1-overloaded"]);
+  });
+
+  test("a lookup refused by an export answers the guard's Retry-After as d1-export", async () => {
+    // The guard retries the read within the request's budget; its sleeps return at once here.
+    __setD1GuardTimingForTests({ sleep: async () => {}, random: () => 0 });
+    try {
+      const { res, reasons } = await recordingErrors(
+        transientD1(currentDb, D1_EXPORT, "label-index"),
+        `${LOOKUP}?match=contains&label=encephalog`,
+      );
+      expect(res.status).toBe(503);
+      expectAttribution(res, "none");
+      expect(res.headers.get("Retry-After")).toBe("10");
+      expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
+      expect(reasons).toEqual(["d1-export"]);
+    } finally {
+      __setD1GuardTimingForTests();
+    }
   });
 
   test("year is judged against the served release's year, not the clock's", async () => {
