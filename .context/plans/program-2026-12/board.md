@@ -44,6 +44,9 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
 | `backend/wrangler-sccn.toml` | mesh-mirror-manager: production cron "20 5 * * *" only | 2026-12-04 | MeSH epic-to-dev merge |
 | `shared/openapi.json` | mesh-mirror-manager: P5 entry only | 2026-12-04 | MeSH epic-to-dev merge |
+| `src/commands/admin.ts` (OpenNeuro) | on-streamline: P1 removes `--screen-wait-minutes`; P4, P2 register `import metrics`, `import held` | 2026-12-04 | Release A merge |
+| `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
+| `backend/wrangler-sccn.toml` (OpenNeuro) | on-streamline: `IMPORT_ADMIN_USER_ID` in [vars]; remove `AUTO_IMPORT_MIN_INTERVAL_MIN` | 2026-12-04 | Release A merge |
 | `.context/decisions/README.md` | shared, append-only (own rows; G2 may reword the 0004 and 0097 rows it amends) | 2026-12-03 | standing |
 | `backend/src/index.ts` (A6 line) | g2-reliability-floor: one `noStoreServerErrors` app.use line plus import | 2026-12-04 | G2a epic-to-dev merge |
 
@@ -92,3 +95,4 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 - 2026-12-04 01:50 UTC: 0.10.69 merged to main (b6412aa2); owner repins COMPUTE_RUNTIME_IMAGE after deploy.
 - 2026-12-04: MeSH epic placed in 0.10.71; D1 export must skip the mirror's derived and FTS5 tables (told G2).
 - 2026-12-04: OpenNeuro epic placed: Release A 0.10.72, Release B 0.10.74; ADRs 0156-0159; #2724 seam patch accepted by on-streamline.
+- 2026-12-04: three streams edit backend/src/index.ts and backend/wrangler-sccn.toml (G2, MeSH, OpenNeuro), and two edit src/commands/admin.ts (MeSH, OpenNeuro): each epic-to-dev merge rebases on dev and the lead checks those files at the gate. #2161, #1320, #1993 go into OpenNeuro P3's acceptance; #1370, #1904, #2693 are settled by production reads in Release A's first-24-hour watch.
