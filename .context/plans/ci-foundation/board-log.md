@@ -44,6 +44,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T23:25-08:00 | Lead: #2837 (live OpenNeuro count in auto-import-tag integration test) joins B3 and the quarantine list; the tracked row lands in B3's PR | lead |  |
 | 2026-12-04T00:08-08:00 | B4 deviations accepted: one-sleep guard that throws instead of hanging (no assertion changed), an added before, backtick-quoted emits in the fence | manager |  |
 | 2026-12-04T00:12-08:00 | B5c advisor: SOUND WITH CHANGES; merge path observes the strip commit (8 min) else full gate and deploy M; strip reuses the PR run only on tree equality, ancestry, latest-attempt green, named jobs incl. e2e-upload; one always-exit-0 script; no PR API; card rewritten with recommended Q1-Q4, sent to the lead | advisor |  |
+| 2026-12-04T00:12-08:00 | Lead confirmed B5c Q1-Q4 as recommended; dispatch after B2 merges; lead reads the diff before the epic merge; evidence 0.10.70 deployed once from merge 49025ebb (run 47290396945) | lead |  |
+| 2026-12-04T00:14-08:00 | B5 deviations accepted: wait also gates integration-dev-shard; inline install; the skip assertion's revert check shown on the parser with real skip output, no throwaway CI commit | manager |  |
+| 2026-12-04T00:16-08:00 | Owner routing (via lead, 2026-12-04): implementers split about half Claude, half Codex; Opus medium -> gpt-6.2-sol medium, Opus high/xhigh -> gpt-6.2-sol xhigh; reviews stay Claude Opus medium; all Codex if Claude refuses for usage; Codex workers per platforms.md recipe with thread id, model, effort on the board. Plan: B5c and B2b on Codex, B3 and B2c on Claude | owner |  |
+| 2026-12-04T00:16-08:00 | Codex worker sandbox measured: a linked worktree commit needs writable roots for <repo>/.git/worktrees/<name> AND <repo>/.git/objects, refs, logs (recipe's single root fails: 'unable to create temporary file'); gh and git push auth work inside; helper scratchpad/g1/codex-dispatch.sh | manager |  |
 
 ## Log
 
@@ -96,3 +100,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:05-08:00 | lead freed 32 worktrees (37 GiB free): three new worktrees at a time again; release 0.10.70 in production with G1a's guards |
 | 2026-12-04T00:08-08:00 | B4 PR 2840 (+93 -5) verified; r1 panel dispatched; B2 r1 complete, fix implementer dispatched with all five findings |
 | 2026-12-04T00:12-08:00 | B4 r1 verification in: 2 Minor (duplicate timings row; backtick sample missing from the fence self-test, multi-line forms out of reach); waiting for contract reviewer |
+| 2026-12-04T00:15-08:00 | B4 fixes verified at e10ef044; background gate-merge armed |
