@@ -38,7 +38,8 @@
  * name, and changes no job's outcome and no handler's. Inside the guard's invocation a write refused for
  * a transient D1 reason is also logged by the guard as `[d1-guard] unavailable ...`; that line is the
  * ledger's, not a job failure. A job that never settles writes no row and leaves its tick row
- * unfinished; read against the registry it becomes late, which is the point.
+ * unfinished; read against the registry it becomes late, which is the point. A tick-start write that
+ * never settles also leaves the tick row unfinished (its jobs' own rows are still written).
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
