@@ -538,6 +538,14 @@ async function decideRelease(
         const auto = await autoAcknowledgeMirror(env, datasetId, request);
         if (auto.kind === "stale")
           return rescreenOnce(env, datasetId, request.id, trigger, "stale");
+        // Short only on time or unread recordings: the request's one re-screen, if it is not
+        // spent; after it, the hold stamped above stands and nothing re-screens again.
+        if (auto.kind === "transient") {
+          if (await onceSpent(env.DB, RESCREEN_AUDIT_ACTION, datasetId, request.id)) {
+            return "acknowledgment-needed";
+          }
+          return rescreenOnce(env, datasetId, request.id, trigger, "transient");
+        }
         if (auto.kind !== "acknowledged") return "acknowledgment-needed";
         // The gates below read the acknowledgment from the row, as the orchestrator will.
         const acked = await readRequestInForce(env.DB, datasetId);

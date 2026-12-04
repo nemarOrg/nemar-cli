@@ -683,25 +683,106 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain("acknowledged: mef3-start-date");
   });
 
-  test("a mirror short only on unread recordings is never acknowledged; an unread format is", async () => {
+  /** A screen read short of `reasons` on one date reader, SNIRF (its date is credited). */
+  const shortOn = (...reasons: string[]) =>
+    report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1 },
+      formats: {},
+      partial: {
+        reasons,
+        byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
+      },
+    });
+
+  /** The re-screen reports: its result stored as the screen callback stores it. */
+  const screenReports = (id: number, r: ScreenReport) =>
+    db.run(
+      `UPDATE publication_requests
+          SET identifier_screen_status = ?, identifier_screen_report = ?,
+              identifier_screen_at = datetime('now', '+1 second')
+        WHERE id = ?`,
+      [r.scan?.status ?? null, JSON.stringify(r), id],
+    );
+
+  test("(a) a mirror short only on time is re-screened once; read in full, it is released", async () => {
+    // Time and unread recordings are never credited (ADR 0153, lead ruling 2026-12-03): a file
+    // stopped on the clock can hide a person field of any reader. Both are transient, so the
+    // request's one re-screen is spent on them before a person is asked.
+    const id = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    expect(screens()).toHaveLength(1);
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "screen-missing",
+      held_detail: "retry: rescreened",
+    });
+    screenReports(
+      id,
+      report(MIRROR, "review", { kinds: { "snirf-measurement-date": 1 }, formats: {} }),
+    );
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).identifier_screen_ack_reason).toContain("acknowledged: snirf-measurement-date");
+    expect(screens()).toHaveLength(1);
+  });
+
+  test("(b) short on time twice: held no-rule after exactly one re-screen, never a second", async () => {
+    const id = seed({ screen: shortOn("time") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    screenReports(id, shortOn("time"));
+    for (const trigger of ["screen-callback", "sweep"] as const) {
+      expect(await releaseHeldImport(env(), MIRROR, trigger)).toBe("acknowledgment-needed");
+      expect(row(id)).toMatchObject({
+        identifier_screen_ack_at: null,
+        held_cause: "no-rule",
+        held_detail: "screen_incomplete",
+      });
+    }
+    expect(screens()).toHaveLength(1);
+    // Its twin short on a credited size limit is acknowledged at once.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const credited = seed({ screen: shortOn("limit") });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
+  });
+
+  test("(c) short on encrypted or person-field-unread, alone or with time: held at once, no re-screen", async () => {
+    for (const reasons of [["encrypted"], ["person-field-unread"], ["time", "encrypted"]]) {
+      db.run("DELETE FROM publication_requests");
+      db.run("DELETE FROM import_jobs");
+      db.run("DELETE FROM datasets");
+      const id = seed({ screen: shortOn(...reasons) });
+      expect([reasons, await releaseHeldImport(env(), MIRROR, "screen-callback")]).toEqual([
+        reasons,
+        "acknowledgment-needed",
+      ]);
+      expect(row(id)).toMatchObject({ held_cause: "no-rule", held_detail: "screen_incomplete" });
+    }
+    expect(screens()).toEqual([]);
+  });
+
+  test("a mirror short only on unread recordings is re-screened once, then held; an unread format is released", async () => {
     // A recording of a format the scanner reads that was not read hides its person fields
     // (ADR 0153, lead ruling 2026-12-03). The owner's unread-FORMAT acknowledgment is untouched.
-    const id = seed({
-      screen: report(MIRROR, "unchecked", {
-        kinds: { "snirf-measurement-date": 1 },
-        formats: {},
-        partial: {
-          reasons: ["recordings-unread"],
-          byFormat: { snirf: { files: 2, read: 1, partial: 0, failed: 1 } },
-        },
-      }),
+    const unread = report(MIRROR, "unchecked", {
+      kinds: { "snirf-measurement-date": 1 },
+      formats: {},
+      partial: {
+        reasons: ["recordings-unread"],
+        byFormat: { snirf: { files: 2, read: 1, partial: 0, failed: 1 } },
+      },
     });
+    const id = seed({ screen: unread });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("rescreened");
+    screenReports(id, unread);
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
     expect(row(id)).toMatchObject({
       identifier_screen_ack_at: null,
       held_cause: "no-rule",
       held_detail: "screen_incomplete",
     });
+    expect(screens()).toHaveLength(1);
     db.run("DELETE FROM publication_requests");
     db.run("DELETE FROM import_jobs");
     db.run("DELETE FROM datasets");
@@ -709,34 +790,6 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
     expect(row(format)).toMatchObject({ held_cause: "unread-format" });
     expect(row(format).identifier_screen_ack_reason).toContain("not read by NEMAR: .set");
-  });
-
-  test("a mirror short only on time is never acknowledged: no-rule, screen_incomplete", async () => {
-    // A time shortfall stops a file or the dataset on the clock, outside any reader, so it can
-    // hide a person field of any reader (ADR 0153, lead ruling 2026-12-03). Its twin with a
-    // credited size limit on the same reader is acknowledged.
-    const short = (reason: string) =>
-      report(MIRROR, "unchecked", {
-        kinds: { "snirf-measurement-date": 1 },
-        formats: {},
-        partial: {
-          reasons: [reason],
-          byFormat: { snirf: { files: 2, read: 1, partial: 1, failed: 0 } },
-        },
-      });
-    const id = seed({ screen: short("time") });
-    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
-    expect(row(id)).toMatchObject({
-      identifier_screen_ack_at: null,
-      held_cause: "no-rule",
-      held_detail: "screen_incomplete",
-    });
-    db.run("DELETE FROM publication_requests");
-    db.run("DELETE FROM import_jobs");
-    db.run("DELETE FROM datasets");
-    const credited = seed({ screen: short("limit") });
-    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
-    expect(row(credited).identifier_screen_ack_reason).toContain("partial read:limit");
   });
 
   test("a direct identifier is never acknowledged: direct-identifier", async () => {

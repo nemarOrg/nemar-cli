@@ -606,8 +606,28 @@ export type MirrorAckDecision =
   | { kind: "held"; cause: HeldCause; detail: string }
   /** The screened commit is no longer `main`: the release re-screens once. */
   | { kind: "stale" }
+  /**
+   * Refused as incomplete, and every gap is one a second read may fill
+   * ({@link MIRROR_RESCREEN_REASONS}): held as `cause` and `detail`, and the release re-screens
+   * once if the request's one re-screen is not spent.
+   */
+  | { kind: "transient"; cause: HeldCause; detail: string }
   /** A read failed (GitHub, a registry): nothing concluded, tried again on the tick. */
   | { kind: "retry"; cause: HeldCause; detail: string };
+
+/**
+ * The incomplete reasons a second screen may clear: a file or a dataset stopped on the clock
+ * (`time`), and a recording of a readable format that was not read (`recordings-unread`). Both are
+ * transient (their remedy is to read again) and neither is ever credited (ADR 0153, lead ruling
+ * 2026-12-03), so a mirror short only on these is re-screened once before it is held.
+ */
+export const MIRROR_RESCREEN_REASONS: ReadonlySet<string> = new Set(["time", "recordings-unread"]);
+
+/** Is every incomplete reason of this report one a second screen may clear? */
+function shortOnlyTransiently(report: ScreenReport | null): boolean {
+  const reasons = report?.scan?.incomplete_reasons ?? [];
+  return reasons.length > 0 && reasons.every((r) => MIRROR_RESCREEN_REASONS.has(r));
+}
 
 const retry = (cause: HeldCause, why: string): MirrorAckDecision => ({
   kind: "retry",
@@ -645,7 +665,13 @@ export async function evaluateMirrorAck(
     cause: causeOfRefusal(why, report, credited) ?? "no-rule",
     detail: why,
   });
-  if (!screen.eligible) return held(screen.reason);
+  if (!screen.eligible) {
+    if (screen.reason === "screen_incomplete" && shortOnlyTransiently(report)) {
+      const cause = causeOfRefusal(screen.reason, report, null) ?? "no-rule";
+      return { kind: "transient", cause, detail: screen.reason };
+    }
+    return held(screen.reason);
+  }
   if (!report?.head || !report.scan) return held("no_screen");
   const photo = photoRefusal(report);
   if (photo) return { kind: "held", ...photo };
@@ -862,6 +888,8 @@ export type AutoAckOutcome =
   | { kind: "acknowledged"; clicker: number }
   | { kind: "held"; cause: HeldCause }
   | { kind: "stale" }
+  /** Held for a gap a second screen may clear: the release re-screens once if it may. */
+  | { kind: "transient" }
   | { kind: "retry" };
 
 /**
@@ -897,6 +925,10 @@ export async function autoAcknowledgeMirror(
       console.log(`[import-auto-ack] ${datasetId}: held, ${decision.cause} (${decision.detail})`);
       await stampHeldCause(env.DB, row.id, decision.cause, decision.detail);
       return { kind: "held", cause: decision.cause };
+    case "transient":
+      // Held as it is until a re-screen starts, which restamps it; held for good if none may.
+      await stampHeldCause(env.DB, row.id, decision.cause, decision.detail);
+      return { kind: "transient" };
     case "acknowledge": {
       let recorded = false;
       try {
