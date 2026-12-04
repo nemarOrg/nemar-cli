@@ -14,14 +14,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Key | Value |
 |---|---|
 | Plan | plan.md |
-| Handoff | handoff.md (2026-12-04, Codex resumed from c3b157b9) |
+| Handoff | See the December 4 lead handoff below. Earlier Claude handoff: handoff.md. |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | g1-ci-foundation |
-| State | running |
+| State | paused |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:33-08:00 |
-| Next tick | 2026-12-04T08:43-08:00 |
+| Last tick | 2026-12-04T08:37-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -202,7 +202,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241df-7232-79e0-8b26-090b0d22387a | implementer r1 | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:25-08:00 | reported |
 | 01a241e5-7272-7602-a193-7fadf87eac59 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:32-08:00 | reported |
 
-## Codex handoff, 2026-12-04
+## Previous Codex handoff, 2026-12-04
 
 Paused at the lead-only gate. The phase PRs and evidence take precedence over the earlier handoff.
 The inbox was processed through line 15. Start by reading any later entries and taking the lease as `g1-ci-foundation`.
@@ -221,3 +221,20 @@ The inbox was processed through line 15. Start by reading any later entries and 
   Fix-round reports and transcripts are under the session scratchpad's `g1-ci-foundation/<card>/r2/`.
 - At the epic-to-dev gate, sync the current `dev`. If #2852 has landed, remove the temporary ADR 0162 tolerated gap because the epic supplies that ADR. Request the lead's seam review and require green CI.
   The lead owns the epic merge and release. Keep #2822 open for the first nightly, release e2e-upload and post-release passwordless-auth checks.
+
+## Lead handoff, 2026-12-04 08:37 PT
+
+- Epic #2813, milestone 0.10.71, is at `5ff5f7c0`. Exact-head push Tests 47375543829 completed successfully.
+  This session merged B3 #2847 as `4ba8f4aa`, B6 #2846 as `2c974bb3`, and B2b #2848 as `5ff5f7c0`.
+  All three passed the lead's review, the scoped final-fix verification, exact-head Tests, and publish.
+- B2c has a clean worktree at `g1b-b2c` and no PR. No workers are running.
+  The lead authorized caller migration separately from guard type-checking.
+  The continuation found that migration 0141's later tests require the schema and rows created by its first test.
+  `QB2C-0141` asks the lead to authorize a test-only fixture that recreates the existing state per scenario on both engines.
+  Intake receipts are in the scratchpad at `g1-ci-foundation/B2c/r1/` and `g1-ci-foundation/B2c/r1-scope-cleared/`.
+- Resume B2c in its existing worktree after the ruling, then dispatch [B2d](cards/B2d.md) after B2c merges.
+  B2d owns guard registration and the type-boundary fixes under the lead's separate scope. The final PR requires both cards.
+- At the final sync, merge current `dev`, preserve the lead-approved OpenNeuro queue and snapshot assertions in the renamed unit-pure test, and remove the temporary ADR 0162 gap.
+  Open the final PR, request a seam review through the lead, and verify the required CI. The lead owns the merge and all releases.
+- A9 #2772 stays draft on `dev` outside G1b for Q1. #2822 stays open for its scheduled, release and post-release checks.
+  No issues were closed this session.
