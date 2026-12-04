@@ -7,7 +7,9 @@
  *
  * Covers:
  *   - isRecipientAllowlisted / isEmailDeliveryAllowed / redactRecipient:
- *     the pure predicates, exhaustively.
+ *     the pure predicates, exhaustively. A `@domain` entry admits mail only
+ *     under a reserved TLD that can never deliver (`.test`, `.example`,
+ *     `.invalid`, `.localhost`); `@nemar.org` admits nothing (issue #1280).
  *   - sendEmail's fence (driven through a real exported wrapper,
  *     sendRevocationEmail -- not a hand-copied re-implementation): a
  *     suppressed send never reaches the network and rejects with
@@ -64,24 +66,44 @@ describe("isRecipientAllowlisted", () => {
     expect(isRecipientAllowlisted("bob@example.org", "alice@example.org")).toBe(false);
   });
 
-  test("matches an @domain suffix entry against any local part", () => {
-    expect(isRecipientAllowlisted("anyone@nemar.org", "@nemar.org")).toBe(true);
-    expect(isRecipientAllowlisted("ANYONE@NEMAR.ORG", "@nemar.org")).toBe(true);
-    expect(isRecipientAllowlisted("anyone@notnemar.org", "@nemar.org")).toBe(false);
+  test("@nemar.org admits nothing: a real-domain entry is ignored", () => {
+    expect(isRecipientAllowlisted("anyone@nemar.org", "@nemar.org")).toBe(false);
+    expect(isRecipientAllowlisted("ANYONE@NEMAR.ORG", "@NEMAR.ORG")).toBe(false);
+    expect(isRecipientAllowlisted("testAdmin@nemar.org", "@nemar.test,@nemar.org")).toBe(false);
+    for (const entry of ["@example.org", "@gmail.com", "@test.nemar.org", "@nemar.testing"]) {
+      const recipient = `someone${entry}`;
+      expect([entry, isRecipientAllowlisted(recipient, entry)]).toEqual([entry, false]);
+    }
   });
 
-  test("an @domain entry does not match a bare substring of the domain", () => {
-    // "@nemar.org" must not match "user@sub.nemar.org.evil.com" or similar --
-    // domain comparison is exact-suffix-as-whole-domain, not `includes`.
-    expect(isRecipientAllowlisted("user@nemar.org.evil.com", "@nemar.org")).toBe(false);
-    expect(isRecipientAllowlisted("user@sub.nemar.org", "@nemar.org")).toBe(false);
+  test("an @domain entry under a reserved TLD admits that exact domain, case-insensitively", () => {
+    expect(isRecipientAllowlisted("a@nemar.test", "@nemar.test")).toBe(true);
+    expect(isRecipientAllowlisted("A@NEMAR.TEST", "@nemar.test")).toBe(true);
+    expect(isRecipientAllowlisted("a@nemar.test", "@NEMAR.TEST")).toBe(true);
+    for (const domain of ["nemar.example", "nemar.invalid", "nemar.localhost"]) {
+      expect([domain, isRecipientAllowlisted(`a@${domain}`, `@${domain}`)]).toEqual([domain, true]);
+    }
+    expect(isRecipientAllowlisted("a@notnemar.test", "@nemar.test")).toBe(false);
+  });
+
+  test("a reserved-TLD @domain entry does not match a subdomain or a suffix", () => {
+    // domain comparison is the whole domain, not `includes` or `endsWith`.
+    expect(isRecipientAllowlisted("a@sub.nemar.test", "@nemar.test")).toBe(false);
+    expect(isRecipientAllowlisted("a@nemar.test.evil.com", "@nemar.test")).toBe(false);
+  });
+
+  test("an exact real address admits only that address", () => {
+    expect(isRecipientAllowlisted("person@nemar.org", "person@nemar.org")).toBe(true);
+    expect(isRecipientAllowlisted("Person@Nemar.org", "person@nemar.org")).toBe(true);
+    expect(isRecipientAllowlisted("other@nemar.org", "person@nemar.org")).toBe(false);
   });
 
   test("parses comma-separated entries, trimming whitespace", () => {
-    const allowlist = " alice@example.org , @nemar.org ,bob@example.org";
+    const allowlist = " alice@example.org , @nemar.test ,bob@example.org, @nemar.org";
     expect(isRecipientAllowlisted("alice@example.org", allowlist)).toBe(true);
     expect(isRecipientAllowlisted("bob@example.org", allowlist)).toBe(true);
-    expect(isRecipientAllowlisted("testAdmin@nemar.org", allowlist)).toBe(true);
+    expect(isRecipientAllowlisted("fixture@nemar.test", allowlist)).toBe(true);
+    expect(isRecipientAllowlisted("testAdmin@nemar.org", allowlist)).toBe(false);
     expect(isRecipientAllowlisted("carol@example.org", allowlist)).toBe(false);
   });
 
@@ -107,11 +129,28 @@ describe("isEmailDeliveryAllowed", () => {
 
   for (const environment of ["development", "staging", "test", "", undefined]) {
     test(`ENVIRONMENT=${JSON.stringify(environment)} requires the allow-list`, () => {
-      const env: EmailDeliveryEnv = { ENVIRONMENT: environment, DEV_EMAIL_ALLOWLIST: "@nemar.org" };
-      expect(isEmailDeliveryAllowed("someone@nemar.org", env)).toBe(true);
+      const env: EmailDeliveryEnv = {
+        ENVIRONMENT: environment,
+        DEV_EMAIL_ALLOWLIST: "@nemar.test,person@nemar.org",
+      };
+      expect(isEmailDeliveryAllowed("someone@nemar.test", env)).toBe(true);
+      expect(isEmailDeliveryAllowed("person@nemar.org", env)).toBe(true);
+      expect(isEmailDeliveryAllowed("someone@nemar.org", env)).toBe(false);
       expect(isEmailDeliveryAllowed("real-user@gmail.com", env)).toBe(false);
     });
+
+    test(`ENVIRONMENT=${JSON.stringify(environment)}: @nemar.org admits nothing`, () => {
+      const env: EmailDeliveryEnv = { ENVIRONMENT: environment, DEV_EMAIL_ALLOWLIST: "@nemar.org" };
+      expect(isEmailDeliveryAllowed("someone@nemar.org", env)).toBe(false);
+      expect(isEmailDeliveryAllowed("testAdmin@nemar.org", env)).toBe(false);
+    });
   }
+
+  test("production with @nemar.org on the allow-list still delivers anywhere", () => {
+    const env: EmailDeliveryEnv = { ENVIRONMENT: "production", DEV_EMAIL_ALLOWLIST: "@nemar.org" };
+    expect(isEmailDeliveryAllowed("real-user@gmail.com", env)).toBe(true);
+    expect(isEmailDeliveryAllowed("someone@nemar.org", env)).toBe(true);
+  });
 
   test("a wholly unset env (undefined) refuses -- fails toward restricting, not allowing", () => {
     expect(isEmailDeliveryAllowed("someone@nemar.org", undefined)).toBe(false);
@@ -149,7 +188,7 @@ describe("sendEmail delivery fence (via sendRevocationEmail)", () => {
     await withFakeResend(async (calls) => {
       const env: EmailDeliveryEnv = {
         ENVIRONMENT: "development",
-        DEV_EMAIL_ALLOWLIST: "@nemar.org",
+        DEV_EMAIL_ALLOWLIST: "@nemar.test,testAdmin@nemar.org",
       };
       await expect(
         sendRevocationEmail(
@@ -180,11 +219,83 @@ describe("sendEmail delivery fence (via sendRevocationEmail)", () => {
     });
   });
 
+  for (const environment of ["development", "staging"]) {
+    test(`SUPPRESSED: ENVIRONMENT=${environment} with @nemar.org admits nobody@nemar.org, and the warning says the entry is ignored`, async () => {
+      const warnings: string[] = [];
+      const realWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args.map(String).join(" "));
+      };
+      try {
+        await withFakeResend(async (calls) => {
+          const env: EmailDeliveryEnv = {
+            ENVIRONMENT: environment,
+            DEV_EMAIL_ALLOWLIST: "@nemar.org",
+          };
+          const sent = sendRevocationEmail(
+            "testAdmin@nemar.org",
+            "testAdmin",
+            "fake-resend-key",
+            "NEMAR <noreply@nemar.org>",
+            undefined,
+            false,
+            env,
+          );
+          await expect(sent).rejects.toBeInstanceOf(DevEmailFenceError);
+          await expect(sent).rejects.toThrow(
+            "Add the exact recipient address to DEV_EMAIL_ALLOWLIST to permit this send.",
+          );
+          expect(calls.length).toBe(0);
+        });
+      } finally {
+        console.warn = realWarn;
+      }
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
+        "DEV_EMAIL_ALLOWLIST holds a domain entry for a real domain, which is ignored; list exact addresses",
+      );
+      // The redacted recipient only: never the full address.
+      expect(warnings[0]).toContain("t***@nemar.org");
+      expect(warnings[0]).not.toContain("testAdmin@nemar.org");
+    });
+  }
+
+  test("SUPPRESSED: an allow-list with no real-domain entry gets no ignored-entry note", async () => {
+    const warnings: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      await withFakeResend(async () => {
+        const env: EmailDeliveryEnv = {
+          ENVIRONMENT: "development",
+          DEV_EMAIL_ALLOWLIST: "@nemar.test",
+        };
+        await expect(
+          sendRevocationEmail(
+            "real-user@gmail.com",
+            "realuser",
+            "fake-resend-key",
+            "NEMAR <noreply@nemar.org>",
+            undefined,
+            false,
+            env,
+          ),
+        ).rejects.toBeInstanceOf(DevEmailFenceError);
+      });
+    } finally {
+      console.warn = realWarn;
+    }
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).not.toContain("real domain");
+  });
+
   test("ALLOWED: an allow-listed recipient on a non-production env passes the fence and reaches the network", async () => {
     await withFakeResend(async (calls) => {
       const env: EmailDeliveryEnv = {
         ENVIRONMENT: "development",
-        DEV_EMAIL_ALLOWLIST: "@nemar.org",
+        DEV_EMAIL_ALLOWLIST: "testAdmin@nemar.org",
       };
       await sendRevocationEmail(
         "testAdmin@nemar.org",
@@ -245,7 +356,10 @@ describe("sendBroadcast delivery fence", () => {
   test("a mixed batch sends only to allow-listed recipients; suppressed ones are counted, not attempted", async () => {
     const db = freshDb();
     const sentById = seedSender(db);
-    const env: EmailDeliveryEnv = { ENVIRONMENT: "development", DEV_EMAIL_ALLOWLIST: "@nemar.org" };
+    const env: EmailDeliveryEnv = {
+      ENVIRONMENT: "development",
+      DEV_EMAIL_ALLOWLIST: "testAdmin@nemar.org,testOwner@nemar.org",
+    };
 
     await withFakeResend(async (calls) => {
       const result = await sendBroadcast(
@@ -297,13 +411,14 @@ describe("sendBroadcast delivery fence", () => {
           group: "user:broadcastadmin",
           subject: "Test broadcast",
           bodyMarkdown: "Hello",
-          recipients: ["real-user-1@gmail.com", "real-user-2@yahoo.com"],
+          recipients: ["real-user-1@gmail.com", "testOwner@nemar.org"],
         },
         undefined,
         false,
         env,
       );
 
+      // "@nemar.org" is a real domain, so it admits testOwner@nemar.org no more than gmail.
       expect(calls.length).toBe(0);
       expect(result.suppressed_count).toBe(2);
       expect(result.recipient_count).toBe(0);

@@ -279,25 +279,72 @@ export class DevEmailFenceError extends Error {
 }
 
 /**
+ * Top-level domains reserved by RFC 2606 and RFC 6761 that can never deliver
+ * mail. A `@domain` entry on DEV_EMAIL_ALLOWLIST counts only under one of
+ * these (issue #1280): `@nemar.org` once let every fixture notice reach that
+ * domain's catch-all, which now opens a production support ticket each.
+ */
+const UNDELIVERABLE_TLDS: ReadonlySet<string> = new Set([
+  "test",
+  "example",
+  "invalid",
+  "localhost",
+]);
+
+function allowlistEntries(allowlist: string | undefined): string[] {
+  return (allowlist ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** True for a `@domain` entry whose domain sits under a reserved, undeliverable TLD. */
+function isUndeliverableDomainEntry(entry: string): boolean {
+  if (!entry.startsWith("@")) return false;
+  const lastLabel = entry.slice(entry.lastIndexOf(".") + 1);
+  return entry.length > 1 && UNDELIVERABLE_TLDS.has(lastLabel);
+}
+
+/**
  * Parse DEV_EMAIL_ALLOWLIST -- comma-separated exact addresses and/or
- * `@domain` suffixes -- and test `to` against it, case-insensitively.
+ * `@domain` entries -- and test `to` against it, case-insensitively.
+ * An exact address matches only itself. A `@domain` entry matches a
+ * recipient whose domain equals it exactly (no subdomain, no suffix), and
+ * only when the domain is under a reserved TLD that can never deliver
+ * (`.test`, `.example`, `.invalid`, `.localhost`); a `@domain` entry for
+ * any real domain admits nothing, so the allow-list can only ever name
+ * real people one address at a time. The secret's value is readable by
+ * the owner alone, so this rule has to live in code.
  * Exported so a test drives this exact parsing/matching instead of a
  * hand-copied re-implementation (`.rules/testing.md`).  An empty/unset
  * allowlist matches nothing (fail-closed): unset means "no one is
  * allow-listed," not "everyone is."
  */
 export function isRecipientAllowlisted(to: string, allowlist: string | undefined): boolean {
-  const entries = (allowlist ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
+  const entries = allowlistEntries(allowlist);
   if (entries.length === 0) return false;
 
   const recipient = to.trim().toLowerCase();
   const at = recipient.lastIndexOf("@");
   const domain = at >= 0 ? recipient.slice(at) : ""; // includes the leading "@"
 
-  return entries.some((entry) => (entry.startsWith("@") ? domain === entry : recipient === entry));
+  return entries.some((entry) =>
+    entry.startsWith("@")
+      ? isUndeliverableDomainEntry(entry) && domain === entry
+      : recipient === entry,
+  );
+}
+
+/**
+ * True when DEV_EMAIL_ALLOWLIST holds a `@domain` entry for a real domain,
+ * which {@link isRecipientAllowlisted} ignores. sendEmail says so when it
+ * refuses a send, so whoever set the secret learns why the entry admits
+ * nothing.
+ */
+export function allowlistHasIgnoredDomainEntry(allowlist: string | undefined): boolean {
+  return allowlistEntries(allowlist).some(
+    (entry) => entry.startsWith("@") && !isUndeliverableDomainEntry(entry),
+  );
 }
 
 /**
@@ -691,10 +738,14 @@ export async function sendEmail(
   const extraHeaders = validateMailHeaders(headers, deliveryEnv?.API_BASE_URL);
   if (!isEmailDeliveryAllowed(to, deliveryEnv)) {
     console.warn(
-      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST`,
+      `[email] suppressed send to ${redactRecipient(to)} (subject: "${subject}"): ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"} is not production and the recipient is not on DEV_EMAIL_ALLOWLIST${
+        allowlistHasIgnoredDomainEntry(deliveryEnv?.DEV_EMAIL_ALLOWLIST)
+          ? "; DEV_EMAIL_ALLOWLIST holds a domain entry for a real domain, which is ignored; list exact addresses"
+          : ""
+      }`,
     );
     throw new DevEmailFenceError(
-      `Refusing to deliver to a non-allow-listed recipient from a non-production worker (ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"}). Add the recipient (or its @domain) to DEV_EMAIL_ALLOWLIST to permit this send.`,
+      `Refusing to deliver to a non-allow-listed recipient from a non-production worker (ENVIRONMENT=${deliveryEnv?.ENVIRONMENT ?? "unset"}). Add the exact recipient address to DEV_EMAIL_ALLOWLIST to permit this send.`,
     );
   }
 
