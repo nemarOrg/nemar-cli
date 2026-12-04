@@ -163,6 +163,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "getLicenseLineage",
     "getMailAvailability",
     "getMailTicket",
+    "getMeshStatus",
     "getNeurobagelStatus",
     "getPrReview",
     "getPrReviewAuthor",
@@ -184,6 +185,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "markMailTicketSpam",
     "neurobagelRegenerate",
     "neurobagelVerify",
+    "postMeshSyncStep",
     "publishVersionDoi",
     "publishZarrCatalog",
     "putMailAvailability",
@@ -515,6 +517,8 @@ const POST_SPLIT_ADDITIONS = [
   "lockS3Objects", // #1912 phase 6f: POST /admin/datasets/:id/s3-lock with an explicit list
   "OBJECTS_PER_EXPLICIT_LOCK", // #1912 phase 6f: the explicit lock's batch size
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
+  "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
+  "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
 ];
 
 /**

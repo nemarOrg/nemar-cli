@@ -79,11 +79,28 @@ import {
 import type { OpenAPIObject } from "openapi3-ts/oas31";
 import { z } from "zod";
 import {
+  MESH_ACKNOWLEDGMENT,
+  MESH_STALE_NOTICE,
+  MESH_TERMS_URL,
+} from "../backend/src/services/mesh/attribution.js";
+import { MESH_MIN_SUBSTRING_CHARS } from "../backend/src/services/mesh/lookup.js";
+import {
   datasetDetailEnvelopeSchema,
   datasetFacetsEnvelopeSchema,
   datasetListEnvelopeSchema,
   datasetSearchEnvelopeSchema,
 } from "../shared/contract/dataset.js";
+import {
+  MESH_LOOKUP_LABEL_MAX_CHARS,
+  MESH_LOOKUP_LIMIT_DEFAULT,
+  MESH_LOOKUP_LIMIT_MAX,
+  MESH_LOOKUP_MATCHES,
+  MESH_LOOKUP_YEAR_CURRENT,
+  MESH_RETRY_AFTER_SECONDS,
+  meshErrorSchema,
+  meshLookupResponseSchema,
+  meshServiceSchema,
+} from "../shared/contract/mesh.js";
 import { strictVersionTagSchema } from "../shared/contract/version.js";
 import { FACETS, type FacetDefinition, type FacetValueKind } from "../shared/facets.js";
 import {
@@ -248,6 +265,55 @@ const errorResponseSchema = z
     details: z.string().optional(),
   })
   .passthrough();
+
+const meshLookupQuerySchema = z.object({
+  label: z
+    .string()
+    .describe(
+      `Required. Matched case-insensitively against preferred labels only, never entry terms (as NLM does): 1 to ${MESH_LOOKUP_LABEL_MAX_CHARS} characters after trimming.`,
+    ),
+  match: z
+    .enum(MESH_LOOKUP_MATCHES)
+    .optional()
+    .describe(
+      `How the label is matched. Default "exact". "contains" and "startswith" need at least ${MESH_MIN_SUBSTRING_CHARS} characters.`,
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MESH_LOOKUP_LIMIT_MAX)
+    .optional()
+    .describe(
+      `Most descriptors returned, 1 to ${MESH_LOOKUP_LIMIT_MAX}. Default ${MESH_LOOKUP_LIMIT_DEFAULT}.`,
+    ),
+  year: z
+    .string()
+    .optional()
+    .describe(
+      `"${MESH_LOOKUP_YEAR_CURRENT}" or the MeSH year the mirror serves (see GET /mesh); any other year is refused, since only one release is served.`,
+    ),
+});
+
+/** The attribution every answer of the MeSH routes carries, errors included. */
+const meshAttributionHeaders = z.object({
+  "X-MeSH-Attribution": z.string().describe(`Always "${MESH_ACKNOWLEDGMENT}"`),
+  "X-MeSH-Version": z
+    .string()
+    .describe('The served release\'s MeSH year, or "none" when nothing is served.'),
+  "X-MeSH-Source-Last-Modified": z
+    .string()
+    .optional()
+    .describe("NLM's Last-Modified for the served file, when known."),
+  "X-MeSH-Freshness": meshServiceSchema.shape.freshness,
+  "X-MeSH-Notice": z.string().optional().describe(`Only when stale: "${MESH_STALE_NOTICE}"`),
+  Link: z.string().describe(`<${MESH_TERMS_URL}>; rel="license"`),
+  "Access-Control-Allow-Origin": z.literal("*"),
+});
+
+const meshUnavailableHeaders = meshAttributionHeaders.extend({
+  "Retry-After": z.string().describe(`Seconds; always ${MESH_RETRY_AFTER_SECONDS}.`),
+});
 
 /**
  * zod-to-openapi (as of 7.3.4) renders `z.enum([...]).nullable()` as
@@ -437,6 +503,77 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
   });
 
+  const MeshLookupResponse = registry.register(
+    "MeshLookupResponse",
+    meshLookupResponseSchema.openapi({
+      description: "NLM's descriptor lookup answer: a bare array, possibly empty.",
+    }),
+  );
+  const MeshError = registry.register(
+    "MeshError",
+    meshErrorSchema.openapi({ description: "Error envelope of the MeSH routes." }),
+  );
+  const MeshService = registry.register(
+    "MeshService",
+    meshServiceSchema.openapi({ description: "GET /mesh: what the MeSH mirror serves." }),
+  );
+
+  registry.registerPath({
+    method: "get",
+    path: "/mesh/lookup/descriptor",
+    summary: "Look up MeSH descriptors by preferred label (NLM-compatible)",
+    description:
+      "The answer NLM's https://id.nlm.nih.gov/mesh/lookup/descriptor gives, served from NEMAR's " +
+      "local mirror of NLM's yearly descriptor file, so an NLM client switches by its base URL. " +
+      "No key; counted by the anonymous rate-limit bucket. Every answer, errors included, carries " +
+      "NLM's attribution, the MeSH version and the mirror's freshness in headers.",
+    tags: ["MeSH"],
+    request: { query: meshLookupQuerySchema },
+    responses: {
+      200: {
+        description:
+          "Matching descriptors, shortest label first. Cache-Control: public, max-age=3600.",
+        headers: meshAttributionHeaders,
+        content: { "application/json": { schema: MeshLookupResponse } },
+      },
+      400: {
+        description:
+          "A missing or invalid parameter, a contains or startswith label that is too short, or a year the mirror does not serve.",
+        headers: meshAttributionHeaders,
+        content: { "application/json": { schema: MeshError } },
+      },
+      503: {
+        description:
+          "The mirror serves no release yet, or cannot be read (`mirror_unavailable`); the headers then describe an empty mirror.",
+        headers: meshUnavailableHeaders,
+        content: { "application/json": { schema: MeshError } },
+      },
+    },
+  });
+
+  registry.registerPath({
+    method: "get",
+    path: "/mesh",
+    summary: "The MeSH mirror's version, source, freshness and attribution",
+    description:
+      "Answers 200 whether or not a release is served (503 only when the mirror cannot be read): with none, the version fields are null " +
+      'and `freshness` is "empty".',
+    tags: ["MeSH"],
+    responses: {
+      200: {
+        description: "The mirror's state.",
+        headers: meshAttributionHeaders,
+        content: { "application/json": { schema: MeshService } },
+      },
+      503: {
+        description:
+          "The mirror cannot be read (`mirror_unavailable`); the headers describe an empty mirror.",
+        headers: meshUnavailableHeaders,
+        content: { "application/json": { schema: MeshError } },
+      },
+    },
+  });
+
   const generator = new OpenApiGeneratorV31(registry.definitions);
   const document = generator.generateDocument({
     openapi: "3.1.0",
@@ -446,14 +583,21 @@ export function buildOpenApiDocument(): OpenAPIObject {
       description:
         "Public read surface of api.nemar.org's dataset catalog, generated from the shared " +
         "wire contract (shared/contract/) rather than hand-written (issue #937). Covers the " +
-        "catalog list, detail, search, and facet-vocabulary endpoints only -- write routes, " +
+        "catalog list, detail, search, and facet-vocabulary endpoints, and the public MeSH " +
+        "lookup, only -- write routes, " +
         "auth, admin, and sandbox endpoints are not documented here.",
     },
     servers: [
       { url: "https://api.nemar.org", description: "Production" },
       { url: "https://api-test.nemar.org", description: "Staging" },
     ],
-    tags: [{ name: "Datasets", description: "Public dataset catalog reads." }],
+    tags: [
+      { name: "Datasets", description: "Public dataset catalog reads." },
+      {
+        name: "MeSH",
+        description: "NLM-compatible MeSH descriptor lookup from NEMAR's mirror of NLM's data.",
+      },
+    ],
   });
   return fixNullableEnums(document);
 }

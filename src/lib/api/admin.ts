@@ -1582,6 +1582,8 @@ export interface AdminAlertPreferences {
   compute_requests: boolean;
   /** #2497 (ADR 0145): bucket-policy near-cap, full and incomplete-rollback alerts. */
   storage_alerts: boolean;
+  /** The local MeSH mirror is empty, stale, cannot check NLM, or refused NLM's newest file. */
+  mesh_alerts: boolean;
 }
 
 /**
@@ -2867,4 +2869,74 @@ export async function getUsernameById(id: number): Promise<string | null> {
     true,
   );
   return res.user.username;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The MeSH mirror (`GET /admin/mesh`, `POST /admin/mesh/sync`). The shapes are the backend's
+// `MeshMirrorState`, `MeshFreshness` and `MeshSyncStepResult` (backend/src/services/mesh/), written
+// here because the CLI does not import the backend.
+
+export interface MeshReleaseView {
+  generation: number;
+  meshYear: number;
+  sourceUrl: string;
+  sourceLastModified: string | null;
+  sourceEtag: string | null;
+  state: "loading" | "active" | "retired" | "abandoned";
+  cursor: number;
+  descriptorCount: number;
+  termCount: number;
+  startedAt: string;
+  activatedAt: string | null;
+  endedAt: string | null;
+  purgedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface MeshFileView {
+  year: number;
+  lastModified: string | null;
+  etag: string | null;
+}
+
+export interface MeshMirrorStateView {
+  active: MeshReleaseView | null;
+  orphanedActive: MeshReleaseView | null;
+  loading: MeshReleaseView | null;
+  unpurged: MeshReleaseView[];
+  sync: {
+    lastCheckAt: string | null;
+    lastCheckOkAt: string | null;
+    lastCheckError: string | null;
+    newestSeen: (MeshFileView & { at: string | null }) | null;
+    refused: (MeshFileView & { reason: string | null; at: string | null }) | null;
+    updatedAt: string | null;
+  };
+}
+
+export interface MeshStatusResponse {
+  state: MeshMirrorStateView;
+  freshness: { status: "empty" | "current" | "stale"; reasons: string[] };
+}
+
+export interface MeshSyncStepResponse {
+  step: string;
+  detail: string;
+  generation?: number;
+  state: MeshMirrorStateView;
+}
+
+/** `GET /admin/mesh`: the mirror's releases, its last check, and its freshness. */
+export async function getMeshStatus(): Promise<MeshStatusResponse> {
+  return request<MeshStatusResponse>("/admin/mesh", {}, true);
+}
+
+/** `POST /admin/mesh/sync`: one sync step; `force` checks now and reloads even an unchanged file. */
+export async function postMeshSyncStep(force: boolean): Promise<MeshSyncStepResponse> {
+  return request<MeshSyncStepResponse>(
+    "/admin/mesh/sync",
+    post(force ? { force: true } : {}),
+    true,
+  );
 }
