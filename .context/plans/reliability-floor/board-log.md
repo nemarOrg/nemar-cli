@@ -191,3 +191,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:03-08:00 | Observed B9 #2853 at 09ab0f90 with scoped two-file delta, clean worktree, 8 watcher tests, quick gates and mutating regressions passing as specified. Requested Claude delta and queued B4 fixes. |
 | 2026-12-04T08:04-08:00 | Verified B4 fix worker Sol xhigh in its own rollout. B9 Claude delta cleared head 09ab0f90 with all four dispositions; exact-head Tests still running. |
 | 2026-12-04T08:11-08:00 | Observed B4 #2854 fix head 5bbda368 and clean three-file delta. Verified recovery comment order, private reader mint/fallback mutations, ADR wording, lint baseline and quick gates. Tests 47372934792 in progress. |
+| 2026-12-04T08:15-08:00 | Squash merged B9 #2853 as 74dcce65 with two Claude review rounds, every applicable check passing and Tests 47371313529 completed/success. Confirmed MERGED, updated epic, removed clean B9 worktree. |
