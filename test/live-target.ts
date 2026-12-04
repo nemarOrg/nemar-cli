@@ -51,8 +51,8 @@ export const BLOCKED_API_URL = "http://127.0.0.1:1";
 
 export interface LiveTargetDecision {
   /** The DECLARED target: what suites should use to decide whether to skip.
-   *  Stays the production URL when blocked, so the existing `POINTS_AT_PROD`
-   *  checks in the six self-guarding suites keep skipping exactly as before. */
+   *  Stays the production URL when blocked, so `IS_PRODUCTION_TARGET` in `test/setup.ts`
+   *  and the suites that read `TEST_CONFIG.apiUrl` still see what was asked for. */
   declaredApiUrl: string;
   /** What a request should actually be sent to, and what child processes get. */
   effectiveApiUrl: string;

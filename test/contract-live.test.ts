@@ -50,7 +50,6 @@ const TEST_DATASET = process.env.TEST_DATA_DATASET ?? "nm099999";
 const headers: Record<string, string> = TEST_CONFIG.bypassToken
   ? { "X-Test-Bypass": TEST_CONFIG.bypassToken }
   : {};
-const POINTS_AT_PROD = API.includes("api.nemar.org") || API.includes("data.nemar.org");
 // See the note in the sibling live suites: `!process.env.TEST_ALLOW_PROD` treats
 // `TEST_ALLOW_PROD=0` as an opt-IN. `LIVE_TARGET_BLOCKED` is the strict version.
 // The declared-target check stays: this suite additionally requires a target to have
