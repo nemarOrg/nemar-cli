@@ -7,7 +7,7 @@
  * calls the listener it added (see `interrupt` in `compute-wait.unit.test.ts`).
  *
  * This fence reads every `*.test.ts` under `test/` and `backend/test/` and fails, naming file and line, on
- * an emit of a `SIG...` event on `process` or a `process.kill` aimed at `process.pid`. A helper that runs as
+ * an emit of a `SIG...` event on `process` or a `process.kill` aimed at `process.pid` or at 0 (the process group). A helper that runs as
  * its own child process (the scripts under `test/helpers/` started with `Bun.spawn`, such as
  * `prime-runner.ts`) may signal itself: it is not a `*.test.ts`, so it is out of this fence's reach by
  * construction.
@@ -22,7 +22,12 @@ import { join, relative } from "node:path";
 const ROOT = join(import.meta.dir, "..");
 const SCANNED = ["test", join("backend", "test")];
 
-const SELF_SIGNAL = [/process\.emit\(\s*["'`]SIG/, /process\.kill\(\s*process\.pid\b/];
+const SELF_SIGNAL = [
+  /process\.emit\(\s*["'`]SIG/,
+  /process\.kill\(\s*process\.pid\b/,
+  // pid 0 is the whole process group, the test runner included
+  /process\.kill\(\s*0\s*[,)]/,
+];
 
 /** Every `*.test.ts` under `dir`, as paths relative to the repository root. */
 function testFiles(dir: string): string[] {
@@ -49,10 +54,18 @@ describe("no test file signals the shared process", () => {
       `process.emit(${'"'}SIGINT");`,
       `process.emit(${"'"}SIGTERM');`,
       `process.kill(${"process.pid"}, "SIGINT");`,
+      `process.emit(${"`"}SIGINT\`);`,
+      `process.kill(${"0"}, "SIGTERM");`,
       "process.kill(child.pid, 'SIGKILL');",
       "process.kill(pid, 0);",
     ].join("\n");
-    expect(offenses("sample.test.ts", sample).map((o) => o.split(":")[1])).toEqual(["1", "2", "3"]);
+    expect(offenses("sample.test.ts", sample).map((o) => o.split(":")[1])).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
   });
 
   test("the scan covers both test trees", () => {
