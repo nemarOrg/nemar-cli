@@ -64,6 +64,11 @@
  * allowance (#2776). The observer's settle pass (about 900 D1 queries stated in compute-observer.ts, #2775)
  * is not in this table: it runs on the daily tick, through the tenant sweep's "week" mode, and in the
  * observer's POST route, never on the 30-minute tick.
+ *
+ * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
+ * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a
+ * handler's 10 s retry budget can spend dozens of them, so a tick that runs into a backup export uses
+ * more of the allowance than its stated bounds (#2776).
  */
 
 /** Subrequests one invocation may make on Workers Paid (the default; this Worker sets no `[limits]`). */
