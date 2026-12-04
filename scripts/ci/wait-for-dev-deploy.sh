@@ -55,11 +55,15 @@ done
 echo "$WORKFLOW run $run_id is the one for $COMMIT_SHA"
 
 while :; do
-  # One line: the run's status, then the deploy job's status and conclusion (empty when the run
-  # has no such job yet, or none at all because it deploys nothing).
-  if state="$(gh run view "$run_id" --json status,jobs --jq \
-    '.status + " " + ((.jobs[] | select(.name == "'"$DEPLOY_JOB"'") | .status + " " + (.conclusion // "")) // "")')"; then
-    read -r run_status job_status job_conclusion <<<"$state"
+  # One line of four words: the run's status and conclusion, then the deploy job's status and
+  # conclusion. "-" stands for an empty value: a conclusion not reached yet, or no deploy job
+  # (none yet, or none at all because the run deploys nothing).
+  if state="$(gh run view "$run_id" --json status,conclusion,jobs --jq \
+    'def word: if . == null or . == "" then "-" else . end;
+     [(.status | word), (.conclusion | word),
+      ([.jobs[] | select(.name == "'"$DEPLOY_JOB"'")][0] // {} | (.status | word), (.conclusion | word))]
+     | join(" ")')"; then
+    read -r run_status run_conclusion job_status job_conclusion <<<"$state"
     if [ "$job_status" = "completed" ]; then
       if [ "$job_conclusion" = "success" ]; then
         echo "::notice::the dev deploy for $COMMIT_SHA finished (run $run_id) after $((SECONDS - start))s"
@@ -68,6 +72,9 @@ while :; do
       open "the dev deploy of run $run_id ended as '$job_conclusion'"
     fi
     if [ "$run_status" = "completed" ]; then
+      if [ "$run_conclusion" != "success" ]; then
+        open "run $run_id ended as '$run_conclusion' without a finished dev deploy"
+      fi
       echo "::notice::run $run_id finished without a dev deploy (this push deploys nothing)"
       exit 0
     fi
