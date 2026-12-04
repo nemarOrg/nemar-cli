@@ -47,7 +47,9 @@ interface ZarrReadyBody {
   // including a total failure (status='failed') which previously sent none.
   errors?: number; // recordings that failed this run (0 = clean)
   failed?: string[]; // their source paths
-  failure_count?: number; // subset that are TYPED data failures
+  // The TYPED data failures the published index lists, carried ones included,
+  // when the body has `pending_count`; otherwise a subset of `errors`.
+  failure_count?: number;
   // Entries are `{path, code, reason}` as the converter writes them, but nothing
   // here reads a field off one: only the LENGTH is used (the per-entry detail
   // lives in the published index, see `zarrFailureColumns`). Typed as `unknown[]`
@@ -110,7 +112,8 @@ interface ZarrReadyBody {
  * Derive the Zarr failure-tracking columns persisted by /webhooks/zarr-ready
  * (#774). A 'ready' run can still be PARTIAL (errors>0 while the index has the
  * stores that converted); a 'failed' run is a total failure. `hadErrors` drives
- * `zarr_failed_at`, so a clean run clears the failure detail and the dashboard
+ * `zarr_failed_at`, so a clean run whose index lists no failures clears the
+ * failure detail and the dashboard
  * can sort/filter recent failures. Defensive against missing/garbage fields so
  * the always-200 callback contract holds.
  *
@@ -149,12 +152,19 @@ export function zarrFailureColumns(body: {
     typeof body.failure_count === "number" && Number.isFinite(body.failure_count)
       ? Math.max(0, Math.trunc(body.failure_count))
       : dataFailures.length;
-  // Typed data failures are a SUBSET of total errors; clamp so a converter bug
-  // (or a missing failure_count) can never render "3 data failures of 1 error".
-  const failureCount = Math.min(rawFailureCount, errors);
   const nonNegative = (value: unknown): number | null =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
   const pending = nonNegative(body.pending_count);
+  // A body that carries `pending_count` describes the published index's
+  // coverage, and its `failure_count` is the number of failures that index
+  // lists, carried from earlier runs included (#1666). `errors` counts only
+  // THIS run's failures, so a retry round or a published deferral reports 0
+  // errors over an index that still lists a typed failure: clamping to it
+  // would zero the count the index contradicts. Only an older body, with no
+  // coverage counts, still has typed failures as a subset of its own errors,
+  // and keeps the clamp so a converter bug (or a missing failure_count) can
+  // never render "3 data failures of 1 error".
+  const failureCount = pending === null ? Math.min(rawFailureCount, errors) : rawFailureCount;
   const discovered = nonNegative(body.discovered_count);
   // A sibling document the converter could not publish leaves the serving copy
   // internally inconsistent until the next run, and until now the ONLY trace of
@@ -180,8 +190,9 @@ export function zarrFailureColumns(body: {
     failureCount,
     deterministic: body.deterministic === true ? 1 : 0,
     // `count` is the reported entry count of the index's failures list,
-    // deliberately unclamped -- the clamped display count is the separate
-    // zarr_failure_count column (failureCount above). Row size is now
+    // deliberately unclamped. The display count is the separate
+    // zarr_failure_count column (failureCount above): clamped to `errors` only
+    // for a body without `pending_count`, otherwise the index's count. Row size is now
     // independent of how many recordings failed.
     //
     // `pending`/`discovered` are additive keys on the same bounded object
@@ -199,7 +210,10 @@ export function zarrFailureColumns(body: {
           ...(manifestUploadFailed ? { manifest_upload_failed: true } : {}),
         })
       : null,
-    hadErrors: errors > 0,
+    // Whether the dataset has failures to show: this run's, or the ones its
+    // published index still lists. With only `errors > 0`, a run that attempted
+    // nothing that failed cleared `zarr_failed_at` over an index listing failures.
+    hadErrors: errors > 0 || failureCount > 0,
   };
 }
 
@@ -337,7 +351,8 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
     // Failure detail for the observability dashboard (#774). Recorded on BOTH
     // terminal branches: a 'ready' run can be partial (some recordings failed) and
     // a 'failed' run is a total failure. `zarr_failed_at` is stamped only when this
-    // run had errors, so a clean run clears the detail.
+    // run had errors or its published index still lists failures, so a clean run
+    // over an index with none clears the detail.
     const f = zarrFailureColumns(body);
     let changed = 0;
     try {

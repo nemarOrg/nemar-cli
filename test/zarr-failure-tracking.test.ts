@@ -94,6 +94,38 @@ describe("zarrFailureColumns (#774)", () => {
     ).toBe(1);
   });
 
+  test("a coverage body's failure_count is the index's, unclamped by this run's errors (#1666)", () => {
+    // A body that carries `pending_count` describes the published index, whose
+    // failures can be carried from earlier runs; `errors` counts only this run's.
+    for (let errors = 0; errors <= 3; errors++) {
+      for (let failureCount = 0; failureCount <= 3; failureCount++) {
+        const entries = Array.from({ length: failureCount }, (_, i) => ({
+          path: `sub-0${i}/eeg/sub-0${i}_task-rest_eeg.edf`,
+          code: "corrupt_or_truncated",
+        }));
+        const label = JSON.stringify({ errors, failureCount });
+        const coverage = zarrFailureColumns({
+          errors,
+          failure_count: failureCount,
+          data_failures: entries,
+          pending_count: 1,
+          discovered_count: 2 + failureCount,
+        });
+        expect(coverage.failureCount, label).toBe(failureCount);
+        expect(coverage.hadErrors, label).toBe(errors > 0 || failureCount > 0);
+        expect(JSON.parse(coverage.dataFailuresJson as string).count, label).toBe(failureCount);
+        // Without coverage counts the clamp to this run's errors still holds.
+        const legacy = zarrFailureColumns({
+          errors,
+          failure_count: failureCount,
+          data_failures: entries,
+        });
+        expect(legacy.failureCount, label).toBe(Math.min(failureCount, errors));
+        expect(legacy.hadErrors, label).toBe(errors > 0);
+      }
+    }
+  });
+
   test("stored payload size is independent of the entries (counts + pointer only)", () => {
     // Successor to the old per-entry sanitize/length-cap test: since #1189
     // nothing from an entry is stored at all, so a huge or malformed item
