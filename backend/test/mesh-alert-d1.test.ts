@@ -12,12 +12,13 @@
  * Each window is tested at its boundary, matching its comparison as written: `behind_year` from
  * 4 January 00:00 UTC, `newer_release_unloaded` from exactly 3 days, `check_failing` past exactly
  * 35 days, a repeat held for 7 days at the second's resolution of `audit_log.timestamp`, and
- * `empty` quiet while a load written to within 48 hours is in progress.
+ * `empty` quiet while a load advances (no error recorded, written to within 48 hours, started
+ * within 72).
  *
  * MUTATIONS (each fails a test below): make the weekly claim's NOT EXISTS always true (the repeat
  * test); drop the 3-day grace on `newer_release_unloaded`; drop the 4 January start of
  * `behind_year`; drop the release of a claim nobody received; delete the alert's own production
- * guard (the non-production test); drop either new part of the `empty` rule.
+ * guard (the non-production test); drop any clause of the `empty` rule.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -27,7 +28,11 @@ import {
   type MeshAlertEvaluation,
   evaluateMeshAlert,
 } from "../src/services/mesh/alert";
-import { beginMeshGeneration, writeMeshSyncState } from "../src/services/mesh/store";
+import {
+  beginMeshGeneration,
+  recordMeshLoadError,
+  writeMeshSyncState,
+} from "../src/services/mesh/store";
 import type { Bindings } from "../src/types/bindings";
 import { MESH_SOURCE_2026, loadMeshFixture } from "./helpers/mesh-mirror";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
@@ -171,6 +176,39 @@ describe("an empty mirror", () => {
     expect(quiet.evaluation.conditions).toEqual([]);
     const due = await evaluate(new Date(NOW.getTime() + 2 * DAY));
     expect(due.evaluation.conditions).toEqual(["empty"]);
+  });
+
+  /** Open a load at `startedAt`; then, at `writtenAt`, record `error` on it as a step does. */
+  async function loadOpened(startedAt: Date, writtenAt: Date, error: string | null): Promise<void> {
+    const begun = await beginMeshGeneration(db, MESH_SOURCE_2026, startedAt);
+    if (!("generation" in begun)) throw new Error(`no generation: ${JSON.stringify(begun)}`);
+    await recordMeshLoadError(db, begun.generation, error, writtenAt);
+  }
+
+  test("a clean load started 1 day ago and written to 1 day ago is in progress: quiet", async () => {
+    await failedCheck(new Date(NOW.getTime() - DAY));
+    await loadOpened(new Date(NOW.getTime() - DAY), new Date(NOW.getTime() - DAY), null);
+    const r = await evaluate(NOW);
+    expect(r.evaluation).toEqual({ conditions: [], mailed: [] });
+  });
+
+  test("a load whose last step failed is not in progress, though written to 1 day ago: mails empty", async () => {
+    // Started 2 days ago, inside the 72-hour overrun, so only the recorded error decides.
+    await failedCheck(new Date(NOW.getTime() - 2 * DAY));
+    await loadOpened(
+      new Date(NOW.getTime() - 2 * DAY),
+      new Date(NOW.getTime() - DAY),
+      "HTTP 503 reading desc2026.gz",
+    );
+    const r = await evaluate(NOW);
+    expect(r.evaluation).toEqual({ conditions: ["empty"], mailed: ["empty"] });
+  });
+
+  test("a clean load written to 1 day ago but started 4 days ago has overrun: mails empty", async () => {
+    await failedCheck(new Date(NOW.getTime() - 4 * DAY));
+    await loadOpened(new Date(NOW.getTime() - 4 * DAY), new Date(NOW.getTime() - DAY), null);
+    const r = await evaluate(NOW);
+    expect(r.evaluation).toEqual({ conditions: ["empty"], mailed: ["empty"] });
   });
 
   test("after a failed first check with nothing loading: mails both admins once, held for 7 days, mails again after", async () => {

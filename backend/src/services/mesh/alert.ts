@@ -5,8 +5,9 @@
  * Five conditions, each mailed at most once a week under the `mesh_alerts` category:
  *
  *  - `empty`: no release is served, at least one check has been attempted, and no load is in
- *    progress (a loading release written to within the last 48 hours): a first load spans two
- *    runs, and the mirror is not news while it is still being filled;
+ *    progress: a first load spans two runs, and the mirror is not news while it is still being
+ *    filled. A loading release is in progress only while it advances: no error recorded on it,
+ *    written to within the last 48 hours, and started within the last 72;
  *  - `behind_year`: the served release's year is below the UTC year, from 4 January on, so the
  *    first days of a year (before NLM publishes, and before the cron has had a chance) stay quiet;
  *  - `newer_release_unloaded`: the last check saw a file other than the one served, and has seen
@@ -49,8 +50,10 @@ export const MESH_ALERT_REPEAT_MS = 7 * DAY_MS;
 export const MESH_ALERT_UNLOADED_GRACE_MS = 3 * DAY_MS;
 /** How long without a successful check before it is mailed. */
 export const MESH_ALERT_CHECK_FAILING_MS = 35 * DAY_MS;
-/** A loading release written to within this long is a load in progress, not an empty mirror. */
+/** A loading release not written to within this long has stalled. */
 export const MESH_ALERT_LOAD_STALLED_MS = 48 * 60 * 60 * 1000;
+/** A load started longer ago than this has overrun the two daily runs a load is designed to take. */
+export const MESH_ALERT_LOAD_OVERRUN_MS = 72 * 60 * 60 * 1000;
 /** `behind_year` is mailed only from this day of January (UTC) on. */
 export const MESH_ALERT_BEHIND_YEAR_FROM_DAY = 4;
 
@@ -79,8 +82,13 @@ export function meshAlertConditions(state: MeshMirrorState, now: Date): MeshAler
   const conditions: MeshAlertCondition[] = [];
   const freshness = meshMirrorFreshness(state, now);
   const loading = state.loading;
+  // A load is in progress only while it advances. A failing step records its error and moves
+  // `updated_at` forward too, so recency alone would keep a load that fails every day silent.
   const loadInProgress =
-    loading !== null && now.getTime() - Date.parse(loading.updatedAt) < MESH_ALERT_LOAD_STALLED_MS;
+    loading !== null &&
+    loading.lastError === null &&
+    now.getTime() - Date.parse(loading.updatedAt) < MESH_ALERT_LOAD_STALLED_MS &&
+    now.getTime() - Date.parse(loading.startedAt) < MESH_ALERT_LOAD_OVERRUN_MS;
   if (freshness.status === "empty" && state.sync.lastCheckAt !== null && !loadInProgress) {
     conditions.push("empty");
   }
