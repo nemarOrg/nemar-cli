@@ -136,3 +136,4 @@ A change to a workflow in nemarDatasets/.github that nemar-cli keeps an authorin
   4. Owed to the owner (production read, owner queue): count of hand-made batch acknowledgments since 2026-11-28 on screens short only on `time` or `recordings-unread` (non-mirror datasets).
   5. Follow-ups: #2811, #2827, #2828, #2829, #2837, #2839, #2797, #2753, #2720 (to be placed in milestones).
   Worktree epic-openneuro-24h holds two board-only local commits (droppable); f1-fif-scrub holds #2799's branch.
+- 2026-12-04: G2b epic #2863 merged into dev (c212b4d3) for 0.10.71; owner set HEARTBEAT_PUSH_SECRET (Infisical prod /backend + Worker), HEARTBEAT_TOKEN, hallu header file (verified 17:5x UTC). Sweep: closed #1513, #1491, #1058; #1515, #1518, #1977, #1396 stay on 0.10.70 pending owner checks. Owner rule: issues stay on their milestone until a release addresses them.
