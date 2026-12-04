@@ -52,6 +52,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:37-08:00 | Lead commissioned B2c and B6 cards in #2813. B2c follows B2b to serialize helper and callers. B6 remains in this epic. | lead |  |
 | 2026-12-04T00:47-08:00 | B3 lead granted the import-count window fix in weekly summary, tied to facts.windowStart and keeping the inclusive boundary. All six items proceed; gatherPublishMetrics and ticket work stay outside scope. | lead |  |
 | 2026-12-04T00:49-08:00 | B3 item 4 authorization includes the import-count query constant, its gatherImports binding and removal of the unused window modifier exclusively. Continuation uses the existing branch. | lead |  |
+| 2026-12-04T00:51-08:00 | Lead authorized B2b to fix the demonstrated R2-only probe gap with a real-channel guard. Ten loaded runs did not reproduce the natural trigger; do not continue investigating it. B2c starts after B2b merges. | lead |  |
 
 ## Log
 
