@@ -278,6 +278,7 @@
     "test/readers-homer-nirs.test.ts",
     "test/readers-mat-generic.test.ts",
     "test/readers-mef3.test.ts",
+    "test/readers-nifti.test.ts",
     "test/readers-nirx.test.ts",
     "test/readers-person-fields.test.ts",
     "test/readers-snirf.test.ts",

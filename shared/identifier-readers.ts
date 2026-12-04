@@ -30,6 +30,7 @@ import { HDF5_GENERIC_READER } from "./readers/hdf5-generic";
 import { HOMER_NIRS_READER } from "./readers/homer-nirs";
 import { MAT_GENERIC_READER } from "./readers/mat-generic";
 import { MEF3_READER } from "./readers/mef3";
+import { NIFTI_READER } from "./readers/nifti";
 import { NIRX_READER } from "./readers/nirx";
 import { SNIRF_READER } from "./readers/snirf";
 import { createZipReader } from "./readers/zip";
@@ -53,6 +54,7 @@ export const READER_IDS = [
   "mat",
   "zip",
   "fif",
+  "nifti",
   "mef3",
 ] as const;
 export type ReaderId = (typeof READER_IDS)[number];
@@ -382,6 +384,7 @@ export const READERS: readonly FormatReader[] = [
   MAT_GENERIC_READER,
   ZIP_READER,
   FIF_READER,
+  NIFTI_READER,
   MEF3_READER,
 ];
 

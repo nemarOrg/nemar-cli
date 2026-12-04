@@ -183,7 +183,8 @@ for (const list of byDataset.values()) {
 
 interface FileOutcome {
   dataset: string;
-  outcome: "complete" | "partial" | "failed";
+  /** `not-applicable`: the reader found another format (an AppleDouble `._` file), unscreened. */
+  outcome: "complete" | "partial" | "failed" | "not-applicable";
   incomplete?: string;
   failure?: string;
   kinds: Record<string, { identifier: number; review: number }>;
@@ -201,7 +202,9 @@ async function worker() {
     const row = picked[next++] as (typeof rows)[number];
     const [dataset, size, key] = row;
     const full = key.startsWith("https://");
-    const src = cachedSource(httpSource(full ? key : args.url + key, Number(size)), reader.limits);
+    // Each path segment URL-encoded: S3 reads a bare `+` in a key (`aparc+aseg`) as a space.
+    const url = full ? key : args.url + key.split("/").map(encodeURIComponent).join("/");
+    const src = cachedSource(httpSource(url, Number(size)), reader.limits);
     const started = Date.now();
     const o: FileOutcome = {
       dataset,
@@ -216,7 +219,12 @@ async function worker() {
       const path = full ? `sourcedata/${row[3] ?? "file"}` : key.slice(dataset.length + 1);
       const result = await reader.scan(src, path, reader.limits);
       o.unscreened = result.unscreened ?? {};
-      o.outcome = result.coverage === "complete" && !src.limited ? "complete" : "partial";
+      o.outcome =
+        result.coverage === "not-applicable"
+          ? "not-applicable"
+          : result.coverage === "complete" && !src.limited
+            ? "complete"
+            : "partial";
       if (o.outcome === "partial") o.incomplete = result.incomplete ?? "limit";
       for (const f of result.findings) {
         const k = o.kinds[f.kind] ?? { identifier: 0, review: 0 };
@@ -242,7 +250,8 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: Number(args.concurrency) }, worker));
 
-const files = outcomes.length;
+// Per 100 files the reader counted: a file it found to be another format is not one.
+const files = outcomes.filter((o) => o.outcome !== "not-applicable").length;
 const per100 = (n: number) => ((n * 100) / files).toFixed(2);
 const kindTotals: Record<string, { identifier: number; review: number; files: number }> = {};
 const kindByDataset: Record<string, Record<string, number>> = {};
@@ -268,7 +277,7 @@ console.log(
   `reader ${reader.id} v${reader.version}: ${files} files from ${byDataset.size} datasets`,
 );
 console.log(
-  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}`,
+  `complete ${count((o) => o.outcome === "complete")}, partial ${count((o) => o.outcome === "partial")}, failed ${count((o) => o.outcome === "failed")}, not-applicable ${count((o) => o.outcome === "not-applicable")}`,
 );
 const tally = (key: "incomplete" | "failure") => {
   const m: Record<string, number> = {};

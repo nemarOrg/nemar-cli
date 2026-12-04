@@ -60,10 +60,15 @@ const FIF =
   "the subject and measurement info blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
 const FIF_REMEDY =
   "Blank the field or replace it with a code (MNE-Python's raw.anonymize() does it for every field this names), save the file and upload again.";
-const MEF3 =
-  "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 const MATLAB_REMEDY =
   "Blank the value or replace it with a code in the file (in MATLAB, load it, edit the field and save it again) and upload again.";
+
+const NIFTI =
+  "the header of NIfTI .nii and .nii.gz files (its text fields, its DICOM, AFNI and comment extensions, and a .nii.gz file's gzip name and comment), never the image, so a face in the image is not checked (issue #2720)";
+const NIFTI_REMEDY =
+  "Blank the field (nibabel can rewrite a header and drop an extension: header['descrip'] = b'', or img.header.extensions.clear()) and upload again.";
+const MEF3 =
+  "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 
 const kind = (statement: string, read: string, remedy: string, name: FindingKind): Copy => ({
   statement,
@@ -349,6 +354,54 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     "Remove the path or the contact details from the field, save the file and upload again.",
     "fif-freetext",
   ),
+  "brainvision-marker-text": kind(
+    "A marker description in a BrainVision marker file, or text in a BrainVision file the reader could not place, holds an email address or a phone number.",
+    BRAINVISION,
+    "Remove the contact details from the marker descriptions of the .vmrk file and upload again.",
+    "brainvision-marker-text",
+  ),
+  "nirx-header-date": kind(
+    "The header of a NIRx recording holds an acquisition date finer than year and month.",
+    NIRX,
+    "Remove or coarsen the date if it could identify someone.",
+    "nirx-header-date",
+  ),
+  "nifti-freetext": kind(
+    "A text field of a NIfTI header, an AFNI or comment extension, or a .nii.gz file's gzip name or comment holds an email address or a phone number.",
+    NIFTI,
+    NIFTI_REMEDY,
+    "nifti-freetext",
+  ),
+  "nifti-dicom-patient-name": kind(
+    "The DICOM extension of a NIfTI file holds a patient's name, other name or birth name, or the patient's mother's birth name.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-patient-name",
+  ),
+  "nifti-dicom-patient-contact": kind(
+    "The DICOM extension of a NIfTI file holds a patient's address or telephone number.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-patient-contact",
+  ),
+  "nifti-dicom-birthdate": kind(
+    "The DICOM extension of a NIfTI file holds a patient's birth date finer than the year.",
+    NIFTI,
+    "Drop the DICOM extension from every NIfTI file that has one (or convert again without it) and upload again.",
+    "nifti-dicom-birthdate",
+  ),
+  "nifti-dicom-patient-id": kind(
+    "The DICOM extension of a NIfTI file holds a patient ID that is not the BIDS subject label, and may be a record number.",
+    NIFTI,
+    "Check that it names nobody; drop the DICOM extension (or convert again without it) if in doubt.",
+    "nifti-dicom-patient-id",
+  ),
+  "nifti-dicom-date": kind(
+    "The DICOM extension of a NIfTI file holds a study or acquisition date finer than the year.",
+    NIFTI,
+    "Remove or coarsen the date if it could identify someone (drop the DICOM extension).",
+    "nifti-dicom-date",
+  ),
   "mef3-subject-name": kind(
     "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, or its subject ID or session name holds a name.",
     MEF3,
@@ -372,18 +425,6 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     MEF3,
     "Remove or coarsen the date if it could identify someone (in MEF3, apply a recording time offset and do not keep the offset in the file).",
     "mef3-start-date",
-  ),
-  "brainvision-marker-text": kind(
-    "A marker description in a BrainVision marker file, or text in a BrainVision file the reader could not place, holds an email address or a phone number.",
-    BRAINVISION,
-    "Remove the contact details from the marker descriptions of the .vmrk file and upload again.",
-    "brainvision-marker-text",
-  ),
-  "nirx-header-date": kind(
-    "The header of a NIRx recording holds an acquisition date finer than year and month.",
-    NIRX,
-    "Remove or coarsen the date if it could identify someone.",
-    "nirx-header-date",
   ),
 };
 
@@ -855,6 +896,7 @@ export const READER_LABEL: Record<ReaderId, string> = {
   mat: "MATLAB",
   zip: "ZIP",
   fif: "FIF",
+  nifti: "NIfTI headers (not the image: faces unchecked)",
   mef3: "MEF3",
 };
 

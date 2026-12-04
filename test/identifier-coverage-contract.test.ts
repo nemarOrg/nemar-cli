@@ -172,6 +172,7 @@ describe("recordings are read through the registry", () => {
       mat: "1",
       zip: "1",
       fif: "1",
+      nifti: "1",
       mef3: "1",
     });
     // The twin: without the reader the same file is a format nobody reads.
@@ -399,6 +400,7 @@ describe("the registry and the page cache", () => {
       "mat",
       "zip",
       "fif",
+      "nifti",
       "mef3",
     ]);
   });

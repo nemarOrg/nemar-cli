@@ -84,6 +84,12 @@ export type FindingKind =
   | "fif-birthday"
   | "fif-meas-date"
   | "fif-freetext"
+  | "nifti-freetext"
+  | "nifti-dicom-patient-name"
+  | "nifti-dicom-patient-contact"
+  | "nifti-dicom-birthdate"
+  | "nifti-dicom-patient-id"
+  | "nifti-dicom-date"
   | "mef3-subject-name"
   | "mef3-subject-id"
   | "mef3-freetext"
@@ -115,6 +121,9 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "fif-subject-name",
   "fif-subject-id",
   "fif-birthday",
+  "nifti-dicom-patient-name",
+  "nifti-dicom-patient-contact",
+  "nifti-dicom-birthdate",
   "mef3-subject-name",
 ]);
 
@@ -131,6 +140,7 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "brainvision-segment-date",
   "nirx-header-date",
   "fif-meas-date",
+  "nifti-dicom-date",
   "mef3-start-date",
 ]);
 

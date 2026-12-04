@@ -510,6 +510,7 @@ describe("dateFindingCount and dateWarningLines", () => {
       "edf-startdate",
       "fif-meas-date",
       "mef3-start-date",
+      "nifti-dicom-date",
       "nirx-header-date",
       "snirf-measurement-date",
     ]);
