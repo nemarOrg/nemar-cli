@@ -157,7 +157,7 @@ async function runCli(args: string[], apiUrl: string) {
 }
 
 describe("mesh sync", () => {
-  test("loops until activated, sends force with the first step only, and exits 0", async () => {
+  test("loops until activated, sends force until the check answers, and exits 0", async () => {
     const server = startServer({
       steps: [
         stepAnswer("load_started", 3, 0),
@@ -176,6 +176,42 @@ describe("mesh sync", () => {
       expect(lines[1]).toMatch(/loaded_chunk\s+release 3\s+cursor 4,000/);
       expect(lines[2]).toMatch(/loaded_chunk\s+release 3\s+cursor 8,000/);
       expect(lines[3]).toMatch(/activated\s+release 3\s+cursor -/);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("force reaches the check behind two purges, and only the steps up to it", async () => {
+    const server = startServer({
+      steps: [
+        stepAnswer("purged", 1),
+        stepAnswer("purged", 1),
+        stepAnswer("load_started", 3, 0),
+        stepAnswer("loaded_chunk", 3, 4000),
+        stepAnswer("activated", 3),
+      ],
+    });
+    try {
+      const r = await runCli(["sync", "--force"], server.url);
+      expect(r.exitCode).toBe(0);
+      expect(server.syncBodies).toEqual([
+        { force: true },
+        { force: true },
+        { force: true },
+        {},
+        {},
+      ]);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a check that fails ends the forced loop without a second forced call", async () => {
+    const server = startServer({ steps: [stepAnswer("purged", 1), stepAnswer("failed")] });
+    try {
+      const r = await runCli(["sync", "--force"], server.url);
+      expect(r.exitCode).toBe(1);
+      expect(server.syncBodies).toEqual([{ force: true }, { force: true }]);
     } finally {
       server.stop();
     }
