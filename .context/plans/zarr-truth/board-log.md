@@ -27,3 +27,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:03-08:00 | 16:12 lead: ADR 0154 to A1 (forwarded); R1, R2, R3 D1 part, R3 host, R4, R5 go to the owner via the program board; B3 waits on R1 |
 | 2026-12-03T16:07-08:00 | 16:35 cards B1, Q1, C3 written; advisor check of C3 started (rule 19) |
 | 2026-12-03T16:07-08:00 | 16:07 correction: the previous line's time is 16:07, not 16:35 |
+| 2026-12-03T16:08-08:00 | 16:15 pre-screen #2292: zarr_queue.reconcile never requeues a failed or data_failed row except on a dataset version change or an explicit request, so a failure stays after the code that caused it is fixed (P6); outline step Q2 |
+| 2026-12-03T16:08-08:00 | 16:15 #1122: nemarDatasets/.github#103 merged 2026-09-29 (done); zarr-python-test is a required check on neither dev nor main (GitHub setting, owner); the rest are host steps (R5) |

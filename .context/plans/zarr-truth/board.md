@@ -66,10 +66,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C4 | #1666 carried failures survive a retry | - | worker | - | - | todo | C3 | - | - | - | 6h | card ready; dispatch after C3 merges |
 | Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | todo | - | - | - | - | 8h | card ready; backend webhook + read-only drift tool, no hallu-zarr.sh |
 | B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | todo | - | - | - | - | 4h | dispatch when a slot frees |
-| B2 | #1805 failure codes per dataset in API | - | worker | token | - | outline | C4 | - | - | - | 6h | openapi token from lead |
+| B2 | #1805 failure codes per dataset in API | - | worker | token | - | todo | C4 | - | - | - | 6h | card ready; after C4 merges, ask lead for openapi token |
 | B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
+| Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | - | outline | A1 | - | - | - | 4h | card after A1 merges (may touch hallu-zarr.sh) |
 
 ## Questions
 
