@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 43 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 44 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -78,8 +78,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
 | A11 | Idempotent npm preview publish | - | worker | none | - | done | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merged 01e5de74 |
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
-| EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixing by manager, 1 Moderate (locale budget) as A13 | 2026-12-03T19:30 | 4h | A13 running; records being fixed; CI running |
-| A13 | Locale budget fits job (seam F3) | - | worker | none | claude-worker | active | - | - | - | 2026-12-03T19:40 | 2h | impl-a13 running |
+| EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | final CI on c1176887 |
+| A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
 
 ## Questions
 
@@ -140,4 +140,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2790-verify | reviewer | - | Opus medium | A3 | 2026-12-03T18:37 | done |
 | rev-2790-delta | reviewer | - | Opus medium | A3 | 2026-12-03T18:50 | done |
 | rev-2801-seam | reviewer | - | Opus medium | EPIC-G1a | 2026-12-03T19:30 | done |
-| impl-a13 | implementer | claude-worker | Opus medium | A13 | 2026-12-03T19:40 | running |
+| impl-a13 | implementer | claude-worker | Opus medium | A13 | 2026-12-03T19:40 | done |
+| rev-2803 | reviewer | - | Opus medium | A13 | 2026-12-03T19:45 | done |

@@ -54,3 +54,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:53-08:00 | gate script read 2790 as green while its Tests run was still queued (only publish registered); no merge happened; gate now requires the head's Tests run completed/success; all 9 earlier merges re-verified against their Tests runs (success before merge) |
 | 2026-12-03T19:22-08:00 | merged 2790 (1349 home sentinel plus config-dir preload) as 6f06596a; all G1a cards merged |
 | 2026-12-03T19:24-08:00 | 1280 moved to 0.10.71 (Q1 unanswered when the rest of G1a was ready, per lead ruling); epic merged dev as 0a860fe8 |
+| 2026-12-03T19:38-08:00 | nightly Full suite cancelled at its 50-min limit 2026-12-02/03 (runs 46857084640, 47082032277), test step about 49.5 min, locale not the cause: evidence for G1b B1 (1438) |
+| 2026-12-03T19:55-08:00 | merged 2803 (seam fix, locale budget) as c1176887 |
