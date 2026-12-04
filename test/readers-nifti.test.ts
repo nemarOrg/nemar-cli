@@ -464,10 +464,11 @@ describe("bounds and partial reads", () => {
     const long = patched(base, 352, new Uint8Array(new Int32Array([128]).buffer));
     expect(dv.getInt32(352, true)).toBe(112);
     expect((await scan(long)).result).toMatchObject({ coverage: "partial", incomplete: "corrupt" });
-    // The magic zeroed: the four text fields are still screened, nothing after them.
+    // The magic zeroed: the four text fields are still screened, nothing after them. ANALYZE's
+    // `patient_id` (bytes 283 to 292) is not one of them: a person field unread (ADR 0153).
     const analyze = patched(await inflate(load("freetext-edited.nii.gz")), 344, [0, 0, 0, 0]);
     const read = (await scan(analyze)).result;
-    expect(read).toMatchObject({ coverage: "partial", incomplete: "unsupported-version" });
+    expect(read).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
     expect(kinds(read.findings)).toEqual(["local-user-path/review/nifti.descrip"]);
   });
 

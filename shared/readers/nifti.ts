@@ -51,7 +51,8 @@
  * number with the extension flag set, is `partial` (`corrupt`); a DICOM extension in a transfer
  * syntax whose dataset is deflated is `partial` (`unsupported-filter`); a
  * 348-byte header without the NIfTI magic (ANALYZE 7.5, whose `data_history` holds more fields than
- * these) is screened by the five text fields above and is `partial` (`unsupported-version`); a
+ * these, `patient_id` among them) is screened by the five text fields above and is `partial`
+ * (`person-field-unread`), since the others are not read; a
  * 540-byte header without NIfTI-2's magic is read for its three text fields and not for its
  * extensions, so it is `partial` (`person-field-unread`). A file whose `sizeof_hdr` is neither 348
  * nor 540 in either byte order is `partial` (`corrupt`), with no finding, unless it is a macOS
@@ -411,7 +412,9 @@ async function readHeader(prefix: Prefix): Promise<NiftiHeader> {
     raw: { fields: raw },
   };
   if (format === "analyze") {
-    header.incomplete = "unsupported-version";
+    // ANALYZE 7.5's `data_history` holds `patient_id` (bytes 283 to 292), `originator`, `generated`
+    // and `scannum`, which this reader does not read: a person field unread (ADR 0153).
+    header.incomplete = "person-field-unread";
     return header;
   }
   if (format === "nifti2" && !MAGIC2.some((m) => startsWith(bytes, 4, m))) {
