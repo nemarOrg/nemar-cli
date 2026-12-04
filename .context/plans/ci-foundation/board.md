@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:31-08:00 |
-| Next tick | 2026-12-04T09:36-08:00 |
+| Last tick | 2026-12-04T09:36-08:00 |
+| Next tick | 2026-12-04T09:41-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -93,7 +93,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
-| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | active | B2c | - | - | 2026-12-04T09:21-08:00 | 4h | Lead granted type-only scope for the seven diagnostics in four additional files. Continue in the clean existing g1b-b2d worktree. |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | review | B2c | 2862 | - | 2026-12-04T09:21-08:00 | 4h | Lead round 1 requested at fc0e75a2. Tests 47388688598 running. Both compiler configs, ratchet and local suites passed. |
 
 ## Questions
 
