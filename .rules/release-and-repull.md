@@ -10,6 +10,27 @@ The `package.json` version is owned by CI.
 Do not edit it, and do **not** run `./scripts/bump-version.sh` before a `dev` to `main` pull request: a manual bump desyncs the tag, the version and the npm release.
 How a version reaches npm, and when a bump by hand is ever right, is on the [release pipeline](https://docs.nemar.org/develop/release-pipeline/) page; the CI side (bump and sync commits, `[skip ci]`) is in `.rules/ci_cd.md`.
 
+## [STRICT] Sign the processing host's deploy tag for every release
+
+The processing host converts only on a `deploy/vX.Y.Z` tag signed by the owner's key (ADR 0154, #1379); a merge to `main` and the `vX.Y.Z` release tag change nothing there.
+Until the owner signs, the host keeps converting on the previous deploy tag and logs `WARN: vX.Y.Z released, no signed deploy tag; running deploy/vA.B.C` every run.
+The signing key and the allowed-signers file are the owner's; no agent creates, holds or uses either.
+
+After auto-tag has created `vX.Y.Z`, the owner runs, from a checkout of `nemarOrg/nemar-cli`:
+
+```bash
+git fetch origin --tags
+git -c gpg.format=ssh -c user.signingkey=$HOME/.ssh/nemar_deploy_signing.pub tag -s deploy/vX.Y.Z 'vX.Y.Z^{commit}' -m 'processing host deploy vX.Y.Z'
+git push origin refs/tags/deploy/vX.Y.Z
+```
+
+The host's anchor is an SSH allowed-signers file at `~/.config/nemar/zarr-deploy-allowed-signers` (or `ZARR_TRUST_FILE`), outside the clone, one line per key: `<principal> <public key>`.
+Without it, or without a deploy tag that verifies, every run exits 77 before touching the queue.
+`hallu-zarr.sh --verify-deploy` on the host shows the anchor, the deployed tag, the tag the next run would take and every refused tag with its reason, and changes nothing.
+A rollback is a new, higher deploy tag signed on the older commit: a tag below the deployed one is refused as a downgrade.
+`--test` runs take `deploy-dev/vX.Y.Z` tags, signed the same way on the commit to stage.
+`ZARR_DRIVER_REF` with `ZARR_DEPLOY_UNVERIFIED=1` follows a branch with no signature check; it is the owner's escape hatch, logged on every run, and nobody else sets it.
+
 ## [STRICT] The re-pull switches and caps are the owner's
 
 `AUTO_REPULL_ENABLED`, `AUTO_REPULL_MERGE_ENABLED`, `REPULL_DAILY_OPEN_CAP` and `REPULL_DAILY_MERGE_CAP` appear in no table of `backend/wrangler-sccn.toml`, and `backend/test/repull-switches-flag.test.ts` fails a change that adds one.
