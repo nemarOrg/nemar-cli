@@ -155,3 +155,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:19-08:00 | Squash merged B2 #2843 into #2804 epic as 473c098d after Claude reviews and completed/success Tests 47303564372 on head 9f9d2746. Observed MERGED state. |
 | 2026-12-04T01:20-08:00 | Fast-forwarded the epic worktree to 473c098d. Git worktree remove refused the clean merged B2 worktree because its .git entry is a symlink to the admin directory; retained pending safe repair. |
 | 2026-12-04T01:21-08:00 | B5 updated by a GitHub merge (d83fd856 includes B2 squash 473c098d), then the same worktree fast-forwarded. Verified Sol xhigh in the new worker rollout. B4 now depends on B5 for the lead-required endpoint acceptance. |
+| 2026-12-04T01:25-08:00 | Removed the clean merged B2 worktree without force after restoring its verified admin symlink as a standard Git pointer file. Other worktrees left in place. |
