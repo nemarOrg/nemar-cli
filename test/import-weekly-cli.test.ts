@@ -236,6 +236,9 @@ const HEALTHY = {
       filtered: { bulk: 0, auto_reply: 0, bounce: 0, rate_limited: 0 },
       spam: 0,
     },
+    heartbeats: { rows: [], late: 0, failing: 0, notWired: 0 },
+    d1Ticks: [],
+    credentials: { ok: 1, expiring: 0, expired: 0, rejected: 0, noExpiry: 0, stale: 0 },
     errors: [],
   },
   issue: null,
@@ -800,6 +803,11 @@ describe("nemar admin import weekly: the exit code mirrors the sibling command",
    */
   for (const [label, facts, code] of [
     ["a clean week", {}, 0],
+    [
+      "an older weekly response",
+      { heartbeats: undefined, d1Ticks: undefined, credentials: undefined },
+      1,
+    ],
     ["auto-import off", { autoImportEnabled: false }, 1],
     ["a coverage alarm", { coverageStatus: "alarm" }, 1],
     ["dispatches not landing", { dispatchLost: true }, 1],

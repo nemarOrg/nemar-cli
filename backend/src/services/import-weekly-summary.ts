@@ -29,6 +29,9 @@
  */
 
 import {
+  type CredentialWeekFacts,
+  type D1TickWeekFacts,
+  type HeartbeatWeekFacts,
   NEUROBAGEL_EXPECTED_DAILY_RUNS,
   type NeurobagelWeekly,
   type RfcWeekFacts,
@@ -271,6 +274,10 @@ export interface WeeklySummaryFacts {
    * failed: unknown, not zero, and a failed part is listed.
    */
   tickets: TicketWeekFacts | null;
+  heartbeats?: HeartbeatWeekFacts | null;
+  d1Ticks?: D1TickWeekFacts[] | null;
+  expectedD1Triggers?: readonly string[];
+  credentials?: CredentialWeekFacts | null;
 
   /** Anything that went wrong producing this report. Listed, never swallowed. */
   errors: { stage: string; error: string }[];
@@ -420,6 +427,18 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
               : []),
           ].join("\n"),
     "",
+    "## Scheduled jobs",
+    "",
+    ...heartbeatSection(f.heartbeats),
+    "",
+    "## D1 statements per tick",
+    "",
+    ...d1TickSection(f.d1Ticks),
+    "",
+    "## Credentials",
+    "",
+    ...credentialSection(f.credentials),
+    "",
     ...(f.errors.length > 0
       ? [
           "## Parts of this report that failed",
@@ -450,6 +469,57 @@ const UPSTREAM_LABELS: Record<UpstreamState, string> = {
   parked: "Parked",
   unchecked: "Could not be compared (OpenNeuro unavailable)",
 };
+
+function heartbeatSection(f: HeartbeatWeekFacts | null | undefined): string[] {
+  if (f == null) return ["Scheduled job states: **unknown**."];
+  const exceptions = f.rows.filter((row) => row.status !== "on_time");
+  return [
+    ...(exceptions.length > 0
+      ? [
+          "| Job | Source | State | Last outcome |",
+          "|---|---|---|---|",
+          ...exceptions.map(
+            (row) =>
+              `| \`${row.id}\` | ${row.source} | ${row.status === "unreadable" ? "unknown" : row.status} | ${row.lastOutcome ?? "unknown"} |`,
+          ),
+          "",
+        ]
+      : []),
+    `${count(f.rows.length - exceptions.length)} of ${count(f.rows.length)} jobs on time; ${count(f.notWired)} not wired yet (owner step).`,
+  ];
+}
+
+function d1TickSection(f: D1TickWeekFacts[] | null | undefined): string[] {
+  if (f == null) return [`D1 statements per tick: **${count(null)}**.`];
+  if (f.length === 0) return ["No ticks were recorded in this window."];
+  return [
+    "| Trigger | Ticks | Median calls | Max calls | Median statements | Max statements | Over 800 statements |",
+    "|---|---|---|---|---|---|---|",
+    ...f.map(
+      (tick) =>
+        `| \`${tick.cron}\` | ${count(tick.ticks)} | ${count(tick.medianCalls)} | ${count(tick.maxCalls)} | ${count(tick.medianStatements)} | ${count(tick.maxStatements)} | ${count(tick.overThreshold)} |`,
+    ),
+    "",
+    "Call and statement statistics use recorded measurements.",
+  ];
+}
+
+function credentialSection(f: CredentialWeekFacts | null | undefined): string[] {
+  const detail = "Names and dates: `GET /admin/heartbeats`.";
+  if (f == null) return ["Credential states: **unknown**.", "", detail];
+  return [
+    "| State | Count |",
+    "|---|---|",
+    `| OK | ${count(f.ok)} |`,
+    `| Expiring | ${count(f.expiring)} |`,
+    `| Expired | ${count(f.expired)} |`,
+    `| Rejected | ${count(f.rejected)} |`,
+    `| No expiry | ${count(f.noExpiry)} |`,
+    `| Stale | ${count(f.stale)} |`,
+    "",
+    detail,
+  ];
+}
 
 /**
  * The upstream freshness section: counts only, rendered through {@link count}, no dataset named

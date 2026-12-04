@@ -163,6 +163,39 @@ export function ticketAttention(t: TicketWeekFacts | null | undefined): string[]
 }
 
 /** The facts the verdict reads. Every field a consumer may lack is allowed to be absent or null. */
+export interface HeartbeatWeekFacts {
+  rows: {
+    id: string;
+    source: string;
+    status: "on_time" | "late" | "failing" | "not_wired" | "unreadable";
+    lastOkAt: string | null;
+    lastOutcome: string | null;
+  }[];
+  late: number;
+  failing: number;
+  notWired: number;
+}
+
+export interface D1TickWeekFacts {
+  cron: string;
+  ticks: number;
+  medianCalls: number | null;
+  maxCalls: number | null;
+  medianStatements: number | null;
+  maxStatements: number | null;
+  overThreshold: number;
+}
+
+/** Public counts only. Credential labels and probe dates belong to the admin ledger. */
+export interface CredentialWeekFacts {
+  ok: number;
+  expiring: number;
+  expired: number;
+  rejected: number;
+  noExpiry: number;
+  stale: number;
+}
+
 export interface WeeklyAttentionFacts {
   week: string;
   coverageStatus: "healthy" | "alarm" | "unknown" | null;
@@ -213,6 +246,11 @@ export interface WeeklyAttentionFacts {
    * attention; the other counts are reported, not attention (ADR 0053).
    */
   tickets?: TicketWeekFacts | null;
+  heartbeats?: HeartbeatWeekFacts | null;
+  d1Ticks?: D1TickWeekFacts[] | null;
+  /** Production triggers expected in this report, including any with no rows at all. */
+  expectedD1Triggers?: readonly string[];
+  credentials?: CredentialWeekFacts | null;
   errors: { stage: string; error: string }[];
 }
 
@@ -296,6 +334,40 @@ export function weeklyAttention(f: WeeklyAttentionFacts): WeeklyAttention {
   }
   // Unknown is a reason of its own, as every other unknown is (ADR 0054).
   problems.push(...ticketAttention(f.tickets));
+  if (f.heartbeats == null) {
+    problems.push("scheduled job states could not be determined");
+  } else {
+    if (f.heartbeats.late > 0) problems.push(`${f.heartbeats.late} scheduled job(s) late`);
+    if (f.heartbeats.failing > 0) problems.push(`${f.heartbeats.failing} failing`);
+    if (f.heartbeats.rows.some((row) => row.status === "unreadable")) {
+      problems.push("some scheduled job states could not be determined");
+    }
+  }
+  if (f.d1Ticks == null) {
+    problems.push("D1 statements per tick could not be determined");
+  } else {
+    const recorded = new Set(f.d1Ticks.filter((tick) => tick.ticks > 0).map((tick) => tick.cron));
+    if (f.d1Ticks.some((tick) => tick.overThreshold > 0)) {
+      problems.push("a tick used more than 800 D1 statements");
+    }
+    for (const cron of f.expectedD1Triggers ?? []) {
+      if (!recorded.has(cron)) problems.push(`no tick was recorded for \`${cron}\``);
+    }
+    if (
+      f.d1Ticks.some(
+        (tick) => tick.ticks > 0 && (tick.maxCalls === null || tick.maxStatements === null),
+      )
+    ) {
+      problems.push("some D1 tick measurements could not be determined");
+    }
+  }
+  if (f.credentials == null) {
+    problems.push("credential states could not be determined");
+  } else {
+    const { expiring, expired, rejected, stale } = f.credentials;
+    if (expiring + expired + rejected + stale > 0)
+      problems.push("credential states need attention");
+  }
   if (f.errors.length > 0) problems.push(`${f.errors.length} part(s) of this report failed`);
   return { attention: problems.length > 0, problems, notChecked };
 }
