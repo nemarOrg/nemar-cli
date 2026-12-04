@@ -28,11 +28,13 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   startLifecycleFixture,
 } from "../backend/test/helpers/compute-lifecycle-fixture";
 import { seedEegDataset } from "../backend/test/helpers/compute-pipeline-fixture";
+import { keepMiniflareForFile } from "../backend/test/helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "../backend/test/helpers/neurobagel-harness";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
@@ -40,8 +42,6 @@ const REPO_ROOT = join(import.meta.dir, "..");
 const handle = makeComputeApp();
 
 let fx: LifecycleFixture;
-let host: Miniflare;
-let derivatives: R2Bucket;
 let configDir: string;
 /** Requests the server saw (the `/notices` call of the CLI is not counted). */
 let seen: string[] = [];
@@ -58,7 +58,7 @@ const server = Bun.serve({
       req,
       fx.env({
         ENVIRONMENT: "development",
-        COMPUTE_DERIVATIVES: derivatives,
+        COMPUTE_DERIVATIVES: derivativesHost.current.bucket,
         COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
         ...workerEnv,
       }),
@@ -67,31 +67,33 @@ const server = Bun.serve({
 });
 const API = `http://127.0.0.1:${server.port}`;
 
+const derivativesHost = keepMiniflareForFile({
+  start: () =>
+    retryInfrastructure("miniflare", async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["COMPUTE_DERIVATIVES"],
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        return { mf, bucket };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    }),
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
+
 beforeAll(async () => {
   fx = await startLifecycleFixture();
-  const infra = await retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      return { mf, bucket };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
-  host = infra.mf;
-  derivatives = infra.bucket;
 }, 120_000);
 
 afterAll(async () => {
   server.stop(true);
-  await host?.dispose();
   await fx?.dispose();
 }, 30_000);
 
@@ -101,7 +103,7 @@ beforeEach(async () => {
   seen = [];
   workerEnv = {};
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-derivatives-cli-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });
@@ -217,7 +219,7 @@ describe("list and show", () => {
     expect(r.stdout).toContain(KEY);
     expect(r.stdout).toContain("canary");
     expect(r.stdout).toContain("no description yet");
-    await derivatives.put(
+    await derivativesHost.current.bucket.put(
       `d/${KEY}/derivative.json`,
       JSON.stringify({
         Citation: "Derived from nm000104 version v1.0.0 by NEMAR's nemar-floor 1.0.0.",

@@ -82,7 +82,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
-import { HARNESS_BUCKETS } from "./helpers/compute-harness";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE,
@@ -104,7 +104,7 @@ import {
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
 import { logged } from "./helpers/logs";
-import { MINIFLARE_RECOVERY_BUDGET_MS, keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
+import { keepMiniflareForFile } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
 
 // --- The world -------------------------------------------------------------------------------------------------
@@ -248,7 +248,7 @@ beforeEach(async () => {
   standin.clearFailures();
   resetLossy();
   await seedComputeUsers(fx.harness.db);
-}, MINIFLARE_RECOVERY_BUDGET_MS);
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

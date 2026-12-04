@@ -24,13 +24,16 @@ import type { Bindings } from "../../src/types/bindings";
 import { type ComputeS3Standin, startComputeS3Standin } from "./compute-s3-standin";
 import { freshDb, realD1 } from "./d1";
 import { applyMigrations, migrationFiles } from "./miniflare-d1";
-import { MiniflareKeeper, selectOne } from "./miniflare-lifecycle";
+import { MINIFLARE_RECOVERY_BUDGET_MS, MiniflareKeeper, selectOne } from "./miniflare-lifecycle";
 import { retryInfrastructure } from "./neurobagel-harness";
 
 export const HARNESS_BUCKETS = {
   records: "nemar-compute-records",
   results: "nemar-compute-results",
 } as const;
+
+/** Recovery plus the default hook allowance for bucket cleanup, SQLite setup and caller seeds. */
+export const COMPUTE_RESET_BUDGET_MS = MINIFLARE_RECOVERY_BUDGET_MS + 5_000;
 
 export interface ComputeHarness {
   mf: Miniflare;
@@ -53,11 +56,7 @@ export interface ComputeHarness {
    * stand-in's log and failures. `mf`, `records`, `results` and `d1` are the new instance's afterwards:
    * read them after a reset, never keep them from before one.
    *
-   * How much of that a caller gets depends on its `beforeEach` timeout. One that gives the hook
-   * `MINIFLARE_RECOVERY_BUDGET_MS` gets a full replacement: so far `compute-derivatives.test.ts`,
-   * `zarr-source-check.test.ts` and `test/compute-user-e2e-cli.test.ts`. One on bun's 5 s default gets a
-   * best-effort replacement: the probe, dispose and start may outlast the hook, and then that test fails
-   * at the hook's timeout too.
+   * Give the calling hook the recovery budget plus its existing allowance for cleanup and seeding.
    */
   reset(): Promise<void>;
   dispose(): Promise<void>;

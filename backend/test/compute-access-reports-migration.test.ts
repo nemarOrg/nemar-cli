@@ -16,7 +16,7 @@
  * Rows are never removed by a test: every case makes its own and reads only it.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -24,7 +24,7 @@ import {
   COMPUTE_ACCESS_REPORT_STATES,
   COMPUTE_WORD_RE,
 } from "../../shared/compute-state";
-import { type Engine, startEngines } from "./helpers/compute-engines";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 
 const FILE = "0119_compute_access_reports.sql";
@@ -36,18 +36,7 @@ let seq = 9000;
 const next = () => ++seq;
 const jobId = () => `job_${next().toString(16).padStart(24, "0")}`;
 
-const ENGINES: Engine[] = [];
-let dispose: () => Promise<void>;
-
-beforeAll(async () => {
-  const started = await startEngines();
-  ENGINES.push(...started.engines);
-  dispose = started.dispose;
-}, 60_000);
-
-afterAll(async () => {
-  await dispose?.();
-}, 30_000);
+const ENGINES = enginesForFile();
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   test(name, async () => {
