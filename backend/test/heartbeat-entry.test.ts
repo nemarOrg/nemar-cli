@@ -163,6 +163,28 @@ describe("worker.scheduled as the dev Worker", () => {
     ]);
   });
 
+  test("a finishTick waitUntil failure preserves the scheduled handler's own error", async () => {
+    const handlerError = new RangeError("job waitUntil refused");
+    const finishError = new TypeError("ledger waitUntil refused");
+    const rejectingCtx = {
+      ...ctx,
+      waitUntil(p: Promise<unknown>) {
+        waits.push(p);
+        throw waits.length === 1 ? handlerError : finishError;
+      },
+    };
+    const event = { cron: HALF_HOUR, scheduledTime: clockMs } as ScheduledEvent;
+
+    try {
+      await expect(worker.scheduled(event, envOf(realD1(db)), rejectingCtx)).rejects.toBe(
+        handlerError,
+      );
+    } finally {
+      await drain();
+    }
+    expect(waits).toHaveLength(2);
+  });
+
   test("(4) the MeSH trigger on the dev Worker: its tick row and tick-mesh, and no mesh-sync row (the job is production-only)", async () => {
     await logged(() => fire(MESH, envOf(realD1(db))));
     expect(heartbeatIds()).toEqual(["tick-mesh"]);

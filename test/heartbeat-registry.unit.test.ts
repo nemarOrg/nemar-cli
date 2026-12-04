@@ -265,7 +265,7 @@ describe("the class guard: every trigger and scheduled workflow has an entry", (
 
   test("every cron in backend/wrangler-sccn.toml (every environment) fires a trigger entry, and every trigger entry's cron is there", () => {
     const crons = wranglerCrons();
-    // Production's two and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
+    // Production's three and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
     expect(crons.length).toBeGreaterThanOrEqual(3);
     for (const cron of crons)
       expect({ cron, entry: triggerEntryFor(cron)?.id ?? null }).not.toEqual({

@@ -12,10 +12,10 @@
  *     beat to settle, beats started meanwhile included, and completes the tick row with `finished_at`,
  *     `jobs`, `jobs_failed` and the invocation's D1 totals (the ledger's own statements among them, all
  *     but this last one).
- * A handler's throw is rethrown unchanged once the `waitUntil` is registered. A cron the ledger's CHECK
- * would refuse (empty, over 64 characters, or a character other than a digit, a letter, a space or one
- * of `*`, `/`, `,`, `#`, `?`, `-`) is stored as `unknown`, so one odd trigger cannot fail the start's
- * whole batch.
+ * A handler's throw is rethrown unchanged even if registering the ledger's `waitUntil` fails.
+ * A cron the ledger's CHECK would refuse (empty, over 64 characters, or a character other than a digit,
+ * a letter, a space or one of `*`, `/`, `,`, `#`, `?`, `-`) is stored as `unknown`, so one odd trigger
+ * cannot fail the start's whole batch.
  *
  * `beat(id, work)` is how a job reports. It returns `work()`'s own promise, so it settles exactly as the
  * job does: the same value, the same rejection object, and every `.then` and `.catch` a caller chains
@@ -307,7 +307,14 @@ export function heartbeatHandlers<T extends NonFetchHandlers>(
       } catch (error) {
         thrown = { error };
       }
-      ctx.waitUntil(finishTick(state, cron, started));
+      try {
+        ctx.waitUntil(finishTick(state, cron, started));
+      } catch (error) {
+        if (!thrown) throw error;
+        console.error(
+          `[heartbeat] tick finalization waitUntil failed tick=${cron} error=${errorWord(error)}`,
+        );
+      }
       if (thrown) throw thrown.error;
     },
   };
