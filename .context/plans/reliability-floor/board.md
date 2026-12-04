@@ -19,14 +19,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T09:17-08:00 |
-| Next tick | 2026-12-04T09:22-08:00 |
+| Last tick | 2026-12-04T09:21-08:00 |
+| Next tick | 2026-12-04T09:26-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | B6 merged. B7 final fix head f3aee0aa awaits lead delta and Tests; QB7 closed. Seam authorization and dev sync are next. |
 | Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
-| Seam prep | Refreshed dev 175750bd. Dry merge still flags ADR index, both weekly services, decisions test and typecheck ratchet. Migration 0184 free on dev. Recheck open epics and wait for seam token/card. |
+| Seam prep | Dev 175750bd. Merge simulation with final B7 found six conflicts including admin route inventory. 0184 free on dev and known open epic refs. Gate and admin-docs draft ready after B7. |
 | #2776 evidence | 1,101 is a sum of stated 30-minute tick bounds, with 13 of 17 jobs unstated. See #2776 comment 7403858879. Actual production counts await the post-release ledger. |
 
 ## Parity
@@ -85,7 +85,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  | claude-opus | done | B4,B5 | 2856 | r1 Claude: 2 fixed. Lead r2 at 61cdf18c: ready on green CI, no new findings. | 2026-12-04T08:21-08:00 | 1d | #2856 squash merged as 73ed2098. Reviewed head 61cdf18c, every applicable check passed, Tests 47381983325 completed/success. |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | done | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 squash merged as 74dcce65. Reviewed head 09ab0f90 passed all applicable checks and Tests 47371313529 completed/success. |
-| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | review | B4,B8 | 2857 | r1 Claude: 4 fixed at f3aee0aa, r2 pending. QB7 owner counts-only. | 2026-12-04T08:41-08:00 | 1d | #2857 head f3aee0aa includes B6. Four scoped fixes and mutants verified. Await Claude delta and Tests 47385075014. |
+| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | review | B4,B8 | 2857 | r1 Claude: all 4 fixed. Lead r2 at f3aee0aa: ready on green, no findings. QB7 (a). | 2026-12-04T08:41-08:00 | 1d | #2857 approved at f3aee0aa. Await exact-head Tests 47385075014; the owner’s QB7 (a) is closed. |
+| BS | G2b dev merge and integration review |  | worker-hard |  |  | todo | B6,B7,B9 |  |  |  | 1d | Lead authorized gate/2804-dev-merge, true dev parent, migration 0184 and trigger wrap. Lead reviews, fast-forwards epic and opens final PR. |
+| BD | Heartbeat operations docs PR |  | worker |  |  | todo | B7 |  |  |  | 1d | Admin runbook drafted from verified B4–B7/B9 behavior. Worker opens nemarOrg/docs PR after B7. Lead merges in the release window. |
 
 ## Questions
 

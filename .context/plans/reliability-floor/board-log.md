@@ -45,6 +45,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:28-08:00 | B6 daily issue and marker disclose counts by credential state only; no labels, source, dates or token-derived text. Comment on non-ok count changes, recover in B4 order. Lead granted only result plumbing and 6-to-8 D1 fixture updates. | lead |  |
 | 2026-12-04T09:02-08:00 | Codex workers never invoke the Claude CLI or any other model or agent. PR reviews are only the lead’s Claude Opus medium records. Include this rule in every new worker prompt. | lead |  |
 | 2026-12-04T09:09-08:00 | QB7 (a): the weekly public issue shows credential state counts only. Labels and dates stay behind admin or owner authorization on GET /admin/heartbeats. Owner answer relayed 2026-12-04T17:07Z. | owner |  |
+| 2026-12-04T09:21-08:00 | Seam: Sol xhigh prepares an isolated real dev merge and three scoped fixes on gate/2804-dev-merge after B7. Lead owns seam review, fast-forward, epic PR opening, full CI, and integration merge. Docs PR opened by worker for release window. | lead |  |
 
 ## Log
 
@@ -216,3 +217,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:09-08:00 | Observed owner QB7 (a) and B7 round-1 review on ad46ae19. Queued both unknown-data fixes, the docblock, and index-prefix reuse on the B7 worktree, to include the merged B6 epic base. |
 | 2026-12-04T09:11-08:00 | Verified B7 review-fix Sol medium rollout, and merge 6ad28e58 contains exact B6 squash 73ed2098. Refreshed dev 175750bd and confirmed five dry-run conflict paths for seam; no edits applied. |
 | 2026-12-04T09:17-08:00 | Verified B7 #2857 f3aee0aa and its clean B6 base merge with all four dispositions, no worktree changes, local gates and fixture mutations. Requested lead delta. |
+| 2026-12-04T09:21-08:00 | Lead cleared B7 delta at f3aee0aa. Recorded seam sequencing and docs ownership, verified migration 0184 free across current dev and the three other epic heads, and drafted the private operations page in seam-prep. |
