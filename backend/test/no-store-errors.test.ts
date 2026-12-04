@@ -1,18 +1,21 @@
 /**
  * A server error never leaves cacheable (#2698, `middleware/no-store-errors.ts`): a response at or above
  * 500 leaves with `Cache-Control: no-store` and no other lifetime or validator header, a deliberate 503
- * that carries `Retry-After` keeps its own headers, and a response below 500 is untouched.
+ * keeps its `Retry-After`, body and other headers but is made uncacheable too, and a response below 500
+ * is untouched.
  *
  * Driven through the entry point (`worker.fetch`) over a real migrated D1 (bun:sqlite behind `realD1`)
  * wrapped by `interceptingD1`, which throws D1's own error text ahead of the real statement: a platform
- * fault injected around the real code path. The last two cases drive the middleware on a small app: one
- * for a 4xx that sets a lifetime (no entry-point 4xx in a unit test does), and one because Bun's responses
- * never have immutable headers: the response's `headers` is replaced by a `Headers` whose writes throw
- * workerd's own error, which is the platform condition the rebuild exists for.
+ * fault injected around the real code path. The last three cases drive the middleware on a small app:
+ * a 503 with `Retry-After` and a lifetime and a 4xx with a lifetime (no entry-point response in a unit
+ * test sets either), and a response with immutable headers, because Bun's responses never have them: its
+ * `headers` is replaced by a `Headers` whose writes throw workerd's own error, the platform condition the
+ * rebuild exists for.
  *
  * MUTATIONS (each fails a test below): delete `app.use("*", noStoreServerErrors)` in `index.ts` (cases 1
- * and 4); drop the `Retry-After` exception (cases 2a and 2b); compare with `>= 400` instead of `>= 500` (case 3b);
- * keep `CDN-Cache-Control` (case 5); skip `c.res = undefined` before the rebuilt response is set (case 5).
+ * and 4); exempt a response carrying `Retry-After` (cases 2a, 2b and 2c); compare with `>= 400` instead
+ * of `>= 500` (case 3b); keep `CDN-Cache-Control` (case 5); skip `c.res = undefined` before the rebuilt
+ * response is set (case 5).
  *
  * CI TIER: unit-pure. A D1 in memory; no request leaves loopback.
  */
@@ -105,22 +108,26 @@ describe("noStoreServerErrors through the entry point", () => {
     expect(res.headers.get("vary")).toContain("Authorization");
   });
 
-  test("(2a) the maintenance mode's 503 keeps its own headers", async () => {
+  test("(2a) the maintenance mode's 503 keeps Retry-After and its body, and leaves no-store", async () => {
     const res = await quietFetch(
       "https://api.nemar.org/datasets",
       env(d1(), { MAINTENANCE_MODE: "full" as Bindings["MAINTENANCE_MODE"] }),
     );
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("3600");
-    expect(res.headers.get("cache-control")).toBeNull();
+    expect((await res.json()) as { error: string; mode: string }).toMatchObject({
+      error: "Service Unavailable",
+      mode: "full",
+    });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
-  test("(2b) the data host's catalog index 503 keeps its own headers", async () => {
+  test("(2b) the data host's catalog index 503 keeps Retry-After and its body, and leaves no-store", async () => {
     const res = await quietFetch("https://data.nemar.org/?format=json", env(d1(NO_SUCH_TABLE)));
     expect(res.status).toBe(503);
     expect((await res.json()) as unknown).toEqual({ error: "catalog_unavailable" });
     expect(res.headers.get("retry-after")).toBe("30");
-    expect(res.headers.get("cache-control")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get("vary")).toContain("Accept");
   });
 
@@ -160,6 +167,21 @@ class ImmutableHeaders extends Headers {
 }
 
 describe("noStoreServerErrors on its own", () => {
+  test("(2c) a 503 with Retry-After and a lifetime leaves no-store and keeps Retry-After", async () => {
+    const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+    app.use("*", noStoreServerErrors);
+    app.get("/", (c) => {
+      c.header("Retry-After", "30");
+      c.header("Cache-Control", "public, s-maxage=300");
+      return c.json({ error: "busy" }, 503);
+    });
+    const res = await app.request("/");
+    expect(res.status).toBe(503);
+    expect((await res.json()) as unknown).toEqual({ error: "busy" });
+    expect(res.headers.get("retry-after")).toBe("30");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
   test("(3b) a 4xx keeps its lifetime: only a server error is made uncacheable", async () => {
     const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
     app.use("*", noStoreServerErrors);

@@ -9,20 +9,23 @@
  * `stale-while-revalidate=600` before it queries, so its own 500 carried them) cannot hand a transient
  * failure a lifetime.
  *
- * THE EXCEPTION. A response that carries `Retry-After` is left exactly as it is. It is a deliberate
- * refusal whose route chose its headers: the maintenance mode's 503, the data host's catalog index 503,
- * and the D1 guard's 503 ("A transient backend condition answers 503 with Retry-After", which already
- * says `no-store`). `Retry-After` is the signal that the status was decided, not fallen into.
+ * NO EXCEPTION. A deliberate refusal is made uncacheable too: the maintenance mode's 503, the data host's
+ * catalog index 503 and the D1 guard's 503 ("A transient backend condition answers 503 with
+ * Retry-After") keep `Retry-After`, their body and every other header, and get `no-store`. None of them
+ * sets a cache lifetime today, so nothing it means is lost, and a future one that sets a lifetime before
+ * it knows its outcome is covered as well.
  *
  * WHO CACHED IT. The Cloudflare edge stores a Worker-built response only through the Cache API, which
  * the routes that set these lifetimes do not use, so the exposure this closes is browsers and shared
  * proxies (corporate caches, the website's own fetch layer) that honor `max-age`, `s-maxage` and
  * `stale-while-revalidate` and would serve the failure again after the backend has recovered.
  *
- * MECHANICS. Responses below 500 are untouched. The body is passed through, never read. A response with
- * immutable headers (a fetched one, in workerd) is rebuilt; Hono's `res` setter copies the previous
- * response's headers onto the new one, so `c.res` is cleared first. A thrown error needs no case of its
- * own: Hono's error handlers turn it into a response before this middleware's code after `next()` runs.
+ * MECHANICS. Responses below 500 are untouched. The body is passed through, never read, and only the
+ * headers above change. A response with immutable headers (a fetched one, in workerd) is rebuilt; Hono's
+ * `res` setter copies the previous response's headers onto the new one, so `c.res` is cleared first.
+ * Thrown values need no case of their own: a thrown `Error` becomes a response through Hono's error
+ * handlers before this middleware's code after `next()` runs; anything else escapes to the runtime,
+ * whose 500 carries no lifetime.
  */
 
 import type { Context, Next } from "hono";
@@ -46,12 +49,12 @@ type NoStoreContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 /**
  * Registered on the entry point's `app` directly after `guardD1Requests`: after `next()`, a response at
- * or above 500 without `Retry-After` is made uncacheable, as the module comment says.
+ * or above 500 is made uncacheable, as the module comment says.
  */
 export async function noStoreServerErrors(c: NoStoreContext, next: Next): Promise<void> {
   await next();
   const res = c.res;
-  if (res.status < 500 || res.headers.has("Retry-After")) return;
+  if (res.status < 500) return;
   try {
     makeUncacheable(res.headers);
     return;
