@@ -14,7 +14,7 @@
  *
  * MUTATIONS (each fails a case below): export `guardD1Handlers(workerHandlers)` from the entry point
  * again (every case); drop `beat` from the auto-import site (cases 1 to 3); drop `tick-mesh` from the
- * registry (case 4).
+ * registry (case 4). Drop the finalization log or swallow the ledger's waitUntil error (error cases).
  *
  * CI TIER: unit-pure. A D1 in memory; no request leaves loopback.
  */
@@ -70,11 +70,14 @@ async function drain(): Promise<void> {
 }
 
 /** `worker.scheduled` with the system clock, which the entry point's ledger reads, pinned at `clockMs`. */
-async function fire(cron: string, env: Bindings): Promise<void> {
+async function fire(cron: string, env: Bindings, context = ctx): Promise<void> {
   setSystemTime(new Date(clockMs));
   try {
-    await worker.scheduled({ cron, scheduledTime: clockMs } as unknown as ScheduledEvent, env, ctx);
-    await drain();
+    try {
+      await worker.scheduled({ cron, scheduledTime: clockMs } as ScheduledEvent, env, context);
+    } finally {
+      await drain();
+    }
   } finally {
     setSystemTime();
   }
@@ -173,16 +176,29 @@ describe("worker.scheduled as the dev Worker", () => {
         throw waits.length === 1 ? handlerError : finishError;
       },
     };
-    const event = { cron: HALF_HOUR, scheduledTime: clockMs } as ScheduledEvent;
-
-    try {
-      await expect(worker.scheduled(event, envOf(realD1(db)), rejectingCtx)).rejects.toBe(
-        handlerError,
-      );
-    } finally {
-      await drain();
-    }
+    const lines = await logged(async () => {
+      await expect(fire(HALF_HOUR, envOf(realD1(db)), rejectingCtx)).rejects.toBe(handlerError);
+    });
     expect(waits).toHaveLength(2);
+    expect(lines).toContain(
+      "[heartbeat] tick finalization waitUntil failed tick=*/30 * * * * error=TypeError",
+    );
+  });
+
+  test("a finishTick waitUntil failure reaches the caller when the scheduled handler succeeds", async () => {
+    const finishError = new TypeError("ledger waitUntil refused");
+    const rejectingCtx = {
+      ...ctx,
+      waitUntil(p: Promise<unknown>) {
+        waits.push(p);
+        if (waits.length === 2) throw finishError;
+      },
+    };
+    await logged(async () => {
+      await expect(fire(HALF_HOUR, envOf(realD1(db)), rejectingCtx)).rejects.toBe(finishError);
+    });
+    expect(waits).toHaveLength(2);
+    expect(heartbeat("auto-import")).toMatchObject({ last_outcome: "ok" });
   });
 
   test("(4) the MeSH trigger on the dev Worker: its tick row and tick-mesh, and no mesh-sync row (the job is production-only)", async () => {

@@ -10,20 +10,22 @@
  *  - every `ctx.waitUntil(` takes `beat("<id>", () => job(...))`, optionally followed by the job's own
  *    `.then`, `.catch` and `.finally`, and the work is the RAW job call (a `.catch` inside the work would
  *    record every failure as `ok`);
+ *  - other references to `waitUntil`, including bound and destructured aliases, fail at the reference;
  *  - each id is registered for its region's tick, and every Worker job entry of each tick is used
  *    exactly once;
  *  - a branch on `event.cron` with no tick here, one that does not end in `return`, or a read of
  *    `event.cron` in any other shape fails, so a new trigger's branch is one table entry away.
  * The one exemption: the neurobagel reconcile hands the job a callback, `(work) => ctx.waitUntil(work)`,
- * whose `waitUntil` is the job's own; a `ctx.waitUntil` whose argument is the enclosing arrow's parameter,
- * inside a beat's work, is not a site. Each failure names its line and the id.
+ * whose `waitUntil` is the job's own. The callback must be the second argument of
+ * `runNeurobagelReconcileCron` in the work of `beat("neurobagel-reconcile", ...)`.
+ * Each failure names its line and the id when available.
  *
  * What it does not prove: that a job runs, or that `beat` records it. `backend/test/heartbeat.test.ts`
  * drives `worker.scheduled` for that.
  *
  * MUTATIONS (each fails a case below, the in-memory ones by construction): drop `beat` from a 30-minute
- * site; add a stray `ctx.waitUntil(somethingNew(env))`; add a branch on a new cron constant; give a daily
- * site a 30-minute id; move a `.catch` inside the work; map MESH_SYNC_CRON to the daily tick.
+ * site; add a stray `ctx.waitUntil(somethingNew(env))` or alias; add a branch on a new cron constant;
+ * give a daily site a 30-minute id; move a `.catch` inside the work; map MESH_SYNC_CRON to the daily tick.
  *
  * CI TIER: unit-pure. Offline: it reads files from disk and runs nothing.
  */
@@ -121,18 +123,53 @@ function chainRoot(expr: ts.Expression): ts.Expression {
 const isBeatCall = (node: ts.Node): node is ts.CallExpression =>
   ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "beat";
 
-/** True for `ctx.waitUntil(p)` where `p` is the enclosing arrow's parameter, inside a beat's work. */
+/** The direct `ctx.waitUntil(...)` call that owns this name, if any. */
+function directWaitUntil(name: ts.Node): ts.CallExpression | null {
+  const access = name.parent;
+  if (
+    !ts.isPropertyAccessExpression(access) ||
+    access.name !== name ||
+    access.questionDotToken ||
+    !ts.isIdentifier(access.expression) ||
+    access.expression.text !== "ctx"
+  ) {
+    return null;
+  }
+  const call = access.parent;
+  return ts.isCallExpression(call) && call.expression === access && !call.questionDotToken
+    ? call
+    : null;
+}
+
+/** The reconcile job alone hands its own work to the context through this callback. */
 function isExempt(call: ts.CallExpression): boolean {
   const [arg] = call.arguments;
   if (call.arguments.length !== 1 || !arg || !ts.isIdentifier(arg)) return false;
   const arrow = call.parent;
   if (!ts.isArrowFunction(arrow) || arrow.body !== call) return false;
-  if (!arrow.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === arg.text))
+  const [param] = arrow.parameters;
+  if (
+    arrow.parameters.length !== 1 ||
+    !param ||
+    !ts.isIdentifier(param.name) ||
+    param.name.text !== arg.text
+  )
     return false;
-  for (let node: ts.Node = arrow; node.parent; node = node.parent) {
-    if (isBeatCall(node)) return true;
+  const job = arrow.parent;
+  if (
+    !ts.isCallExpression(job) ||
+    !ts.isIdentifier(job.expression) ||
+    job.expression.text !== "runNeurobagelReconcileCron" ||
+    job.arguments[1] !== arrow
+  ) {
+    return false;
   }
-  return false;
+  const work = job.parent;
+  if (!ts.isArrowFunction(work) || work.body !== job) return false;
+  const beat = work.parent;
+  if (!isBeatCall(beat) || beat.arguments[1] !== work) return false;
+  const [id] = beat.arguments;
+  return !!id && ts.isStringLiteral(id) && id.text === "neurobagel-reconcile";
 }
 
 /** Splits `scheduled()` in `source` into regions and reads every `ctx.waitUntil` site. */
@@ -171,17 +208,18 @@ function scan(source: string): Scan {
         `line ${lineOf(node)}: event.cron is read outside an \`if (event.cron === CONSTANT)\` branch`,
       );
     }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.getText(sf) === "ctx.waitUntil"
-    ) {
-      const line = lineOf(node);
-      if (isExempt(node)) {
+    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === "waitUntil") {
+      const call = directWaitUntil(node);
+      if (!call) {
+        result.problems.push(`line ${lineOf(node)}: waitUntil must be a direct ctx.waitUntil call`);
+        return;
+      }
+      const line = lineOf(call);
+      if (isExempt(call)) {
         result.exempt.push(line);
       } else {
-        const [arg] = node.arguments;
-        const root = arg && node.arguments.length === 1 ? chainRoot(arg) : null;
+        const [arg] = call.arguments;
+        const root = arg && call.arguments.length === 1 ? chainRoot(arg) : null;
         const [idArg, work] = root && isBeatCall(root) ? root.arguments : [];
         if (!root || !isBeatCall(root) || root.arguments.length !== 2 || !idArg || !work) {
           result.problems.push(`line ${line}: ctx.waitUntil does not take beat("<id>", () => job)`);
@@ -328,6 +366,19 @@ describe("the guard refuses (in-memory copies of index.ts)", () => {
     ]);
   });
 
+  test.each([
+    "const enqueue = ctx.waitUntil.bind(ctx);",
+    "const { waitUntil: enqueue } = ctx;",
+    'const { ["waitUntil"]: enqueue } = ctx;',
+    'const enqueue = ctx["waitUntil"].bind(ctx);',
+  ])("a stray alias in scheduled(): %s", (alias) => {
+    const anchor = "    if (event.cron === MESH_SYNC_CRON) {";
+    const text = mutated(anchor, `    ${alias}\n    enqueue(somethingNew(env));\n${anchor}`);
+    expect(problemsOf(text)).toEqual([
+      `line ${lineAt(text, alias)}: waitUntil must be a direct ctx.waitUntil call`,
+    ]);
+  });
+
   test("a branch on a cron constant BRANCH_TICKS does not map", () => {
     const anchor = "    if (event.cron === AUTO_IMPORT_CRON) {";
     const text = mutated(
@@ -388,6 +439,16 @@ describe("the guard refuses (in-memory copies of index.ts)", () => {
     const text = mutated(anchor, `    [p].forEach((work) => ctx.waitUntil(work));\n${anchor}`);
     expect(problemsOf(text)).toEqual([
       `line ${lineAt(text, "[p].forEach")}: ctx.waitUntil does not take beat("<id>", () => job)`,
+    ]);
+  });
+
+  test("a callback in another beat's work is not exempt", () => {
+    const text = mutated(
+      "archiveRetrySweep(env))",
+      "archiveRetrySweep(env, (work) => ctx.waitUntil(work)))",
+    );
+    expect(problemsOf(text)).toEqual([
+      `line ${lineAt(text, "archiveRetrySweep(env, (work)")}: ctx.waitUntil does not take beat("<id>", () => job)`,
     ]);
   });
 });
