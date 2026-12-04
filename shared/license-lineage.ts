@@ -1179,12 +1179,6 @@ export function extractSources(inputs: SourceInputs): TextSources {
     refs.push(...found.refs);
     dropped += found.dropped;
   }
-  // A mirror's own snapshot, after everything the dataset declares: when SourceDatasets already
-  // names it, the de-duplication below keeps that entry and drops this one.
-  if (inputs.mirrorUpstream) {
-    const ref = refFromIdentifier(inputs.mirrorUpstream, "mirror");
-    if (ref) refs.push(ref);
-  }
   if (inputs.readme) {
     // A README names its own dataset: never NEMAR's own DOIs, which no upstream source carries.
     const found = sourcesFromText(inputs.readme, "readme", false);
@@ -1192,6 +1186,13 @@ export function extractSources(inputs: SourceInputs): TextSources {
       ...found.refs.filter((r) => !(r.kind === "doi" && r.doi.startsWith(`${NEMAR_DOI_PREFIX}/`))),
     );
     dropped += found.dropped;
+  }
+
+  // A mirror's own snapshot, after everything the dataset declares and its README: when any of
+  // them already names it, the de-duplication below keeps that entry and drops this one.
+  if (inputs.mirrorUpstream) {
+    const ref = refFromIdentifier(inputs.mirrorUpstream, "mirror");
+    if (ref) refs.push(ref);
   }
 
   const prefixed = dropReadmePrefixes(refs, inputs.readme);

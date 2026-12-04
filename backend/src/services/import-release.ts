@@ -38,8 +38,7 @@ import { type ScreenState, screenGate } from "../../../shared/identifier-screen-
 import { publishingStanding } from "../../../shared/publication-steps.js";
 import { LEDGER_REPO_PATH } from "../../../shared/repull-merge-acceptance.js";
 import { auditLogParams, auditLogStatement } from "../db/audit-log";
-import { type Bindings, hasRole, parseRole } from "../types/bindings";
-import { isActiveAccountStatus } from "./account-tier";
+import type { Bindings } from "../types/bindings";
 import {
   ACTIVE_REQUEST_TAIL_SQL,
   type DispatchableRequest,
@@ -62,8 +61,12 @@ import {
 import { readStoredReport, readStoredState } from "./identifier-screen-stored";
 import {
   ACKNOWLEDGE_STATES_SQL,
+  IMPORTER_HOLD_PREFIX,
   MIRROR_ID_RE,
+  RETRY_DETAIL_PREFIX,
   autoAcknowledgeMirror,
+  importerHeld,
+  isActiveAdmin,
   stampHeldCause,
 } from "./import-auto-ack";
 import { type ReviewGateResult, evaluateApprovalReviewGate } from "./publication-review-gate";
@@ -81,8 +84,8 @@ export type ReleaseTrigger = "screen-callback" | "acknowledgment" | "sweep" | "r
 /** Held requests the tick tries, at most. */
 export const RELEASE_SWEEP_LIMIT = 20;
 /**
- * A mirror whose automatic acknowledgment was refused on a read that may answer differently later
- * (`license-unknown`, `screen-missing`) is evaluated again at most this often by the tick.
+ * A mirror whose automatic acknowledgment could not be decided because a read failed (a held
+ * detail that starts `retry:`) is evaluated again at most this often by the tick.
  */
 export const AUTO_ACK_RETRY_HOURS = 6;
 /** Lapsed, errored server runs the tick re-dispatches, at most. */
@@ -209,30 +212,10 @@ export async function dataCoversHead(
 }
 
 /**
- * The words every hold the importer writes on a request begins with (`IMPORTER_HOLD_REASONS` in
- * `src/lib/import-publication.ts`, pinned to this by a test). A held import is published only by a
- * person's explicit approval: the server never releases it.
+ * The importer's hold words and the check for one, and the active-administrator test: declared in
+ * `import-auto-ack.ts`, which needs them too, and re-exported here for every existing importer.
  */
-export const IMPORTER_HOLD_PREFIX = "Held by the importer (ADR 0089):";
-
-/**
- * Did the importer hold this dataset's publication in its current attempt? A request denied with
- * one of the importer's hold reasons, filed at or after the job's `attempt_started_at`.
- */
-async function importerHeld(db: D1Database, datasetId: string): Promise<boolean> {
-  const row = await db
-    .prepare(
-      `SELECT 1 AS held FROM publication_requests pr
-         JOIN import_jobs j ON j.dataset_id = pr.dataset_id
-        WHERE pr.dataset_id = ? AND pr.status = 'denied'
-          AND substr(pr.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = ?
-          AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at
-        LIMIT 1`,
-    )
-    .bind(datasetId, IMPORTER_HOLD_PREFIX)
-    .first<{ held: number }>();
-  return row !== null;
-}
+export { IMPORTER_HOLD_PREFIX };
 
 // ============================================================================
 // The release
@@ -257,22 +240,6 @@ async function readRequestInForce(db: D1Database, datasetId: string): Promise<Re
     .prepare(`SELECT ${REQUEST_COLUMNS} ${ACTIVE_REQUEST_TAIL_SQL}`)
     .bind(datasetId)
     .first<RequestRow>();
-}
-
-/** The account is an active administrator now (the same test `resolveApprover` makes). */
-async function isActiveAdmin(db: D1Database, userId: number): Promise<boolean> {
-  const u = await db
-    .prepare("SELECT username, role, status, deleted_at FROM users WHERE id = ?")
-    .bind(userId)
-    .first<{
-      username: string | null;
-      role: string | null;
-      status: string;
-      deleted_at: string | null;
-    }>();
-  if (!u || u.deleted_at !== null || !isActiveAccountStatus(u.status)) return false;
-  const role = parseRole(u.role, u.username ?? undefined);
-  return role !== null && hasRole(role, "admin");
 }
 
 /** Has this request's one automatic `action` (a re-screen, a re-dispatch) been spent? */
@@ -455,9 +422,10 @@ export async function releaseHeldImport(
 }
 
 /**
- * The held cause each holding outcome names (ADR 0153). `acknowledgment-needed` is absent: the
- * automatic acknowledgment stamps the screen's own cause. An outcome absent here, and not a
- * dispatch refusal, holds nothing or says nothing new (in flight, not yet, not here, an error).
+ * The held cause each holding outcome names (ADR 0153); the outcome itself is the stamp's detail.
+ * `acknowledgment-needed` is absent: the automatic acknowledgment stamps the screen's own cause. An
+ * outcome absent here, and not a dispatch refusal, holds nothing or says nothing new (in flight,
+ * not yet, not here, an error).
  */
 const OUTCOME_CAUSES: Partial<Record<ReleaseOutcome, HeldCause>> = {
   "screen-blocks": "direct-identifier",
@@ -466,15 +434,15 @@ const OUTCOME_CAUSES: Partial<Record<ReleaseOutcome, HeldCause>> = {
   "rescreen-spent": "screen-missing",
   "rescreen-failed": "screen-missing",
   "head-unverified": "screen-missing",
-  "data-unverified": "no-rule",
-  "data-moved": "no-rule",
-  "clicker-not-admin": "no-rule",
-  "gate-refused": "no-rule",
+  "data-unverified": "release-gate",
+  "data-moved": "release-gate",
+  "clicker-not-admin": "release-gate",
+  "gate-refused": "release-gate",
 };
 
 /** The cause of a holding outcome, or null for one that holds nothing new. */
 export function causeOfOutcome(outcome: ReleaseOutcome): HeldCause | null {
-  if (outcome.startsWith("dispatch-")) return "no-rule";
+  if (outcome.startsWith("dispatch-")) return "release-gate";
   return OUTCOME_CAUSES[outcome] ?? null;
 }
 
@@ -490,7 +458,7 @@ async function stampOutcomeCause(
     const row = await env.DB.prepare(`SELECT id ${ACTIVE_REQUEST_TAIL_SQL}`)
       .bind(datasetId)
       .first<{ id: number }>();
-    if (row) await stampHeldCause(env.DB, row.id, cause);
+    if (row) await stampHeldCause(env.DB, row.id, cause, outcome);
   } catch (err) {
     console.error(`[import-release] held cause of ${datasetId}: ${errorMessage(err)}`);
   }
@@ -792,17 +760,18 @@ export async function recheckCiPendingMirrors(
         const res = await db
           .prepare(
             `UPDATE publication_requests SET block_reason = ?, updated_at = datetime('now'),
-                    held_cause = 'bids-failed', held_since = COALESCE(held_since, datetime('now'))
+                    held_cause = 'bids-failed', held_detail = ?, held_at = datetime('now'),
+                    held_since = COALESCE(held_since, datetime('now'))
               WHERE ${AS_READ_SQL}`,
           )
-          .bind(action.blockReason, ...asRead)
+          .bind(action.blockReason, action.blockReason, ...asRead)
           .run();
         if ((res.meta.changes ?? 0) > 0) tally.failed++;
         continue;
       }
       if (action.kind !== "unblock") {
         // Still pending or running: held for BIDS validation (ADR 0153). `updated_at` untouched.
-        await stampHeldCause(db, row.id, "bids-pending");
+        await stampHeldCause(db, row.id, "bids-pending", row.block_reason);
         continue;
       }
       // The minimums, as the daily sweep asks them; an OpenNeuro mirror is exempt, so this reads
@@ -823,7 +792,6 @@ export async function recheckCiPendingMirrors(
                   prescreen_status = NULL, prescreen_nonce = NULL,
                   prescreen_issue_url = NULL, prescreen_reasons = NULL,
                   ${RESET_SCREEN_COLUMNS_SQL},
-                  held_cause = NULL,
                   updated_at = datetime('now')
             WHERE ${AS_READ_SQL}`,
         )
@@ -901,11 +869,13 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
           AND (pr.identifier_screen_status IN ('clean', 'dates-only', 'no-recordings')
                OR pr.identifier_screen_ack_at IS NOT NULL
                -- ADR 0153: a screen awaiting an acknowledgment the server has not decided, or
-               -- decided on a read that may answer differently later (a license or a verdict),
-               -- at most every six hours.
+               -- could not decide because a read failed (a detail that starts 'retry:'), at most
+               -- every six hours. A refusal on what was read is final until the screen changes,
+               -- which clears the cause.
                OR (pr.identifier_screen_status IN (${ACKNOWLEDGE_STATES_SQL})
+                   AND pr.identifier_screen_ack_at IS NULL
                    AND (pr.held_cause IS NULL
-                        OR (pr.held_cause IN ('license-unknown', 'screen-missing')
+                        OR (substr(pr.held_detail, 1, ${RETRY_DETAIL_PREFIX.length}) = '${RETRY_DETAIL_PREFIX}'
                             AND (pr.auto_release_tried_at IS NULL
                                  OR pr.auto_release_tried_at < datetime('now', '-${AUTO_ACK_RETRY_HOURS} hours')))))
                OR ((pr.identifier_screen_status IS NULL

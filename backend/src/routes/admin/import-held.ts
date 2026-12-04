@@ -28,8 +28,8 @@ const HOUR_MS = 3_600_000;
  * `blocked`, or `denied` with the importer's hold filed in the job's current attempt.
  */
 export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.status, pr.block_reason,
-       pr.held_cause, pr.held_since, pr.requested_at,
-       pr.identifier_screen_status, pr.identifier_screen_report,
+       pr.held_cause, pr.held_detail, pr.held_at, pr.held_since, pr.requested_at,
+       pr.identifier_screen_status, pr.identifier_screen_report, pr.identifier_screen_at,
        pr.identifier_screen_ack_at, pr.identifier_screen_ack_automated,
        d.source_id, j.status AS job_status, j.data_verified_commit,
        (SELECT MIN(st.created_at) FROM openneuro_snapshot_times st
@@ -45,10 +45,11 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
             AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at))`;
 
 interface Row extends HeldRow {
+  status: HeldImport["status"];
   request_id: number;
+  held_detail: string | null;
   held_since: string | null;
   requested_at: string;
-  identifier_screen_ack_at: string | null;
   identifier_screen_ack_automated: number;
   source_id: string | null;
   job_status: string | null;
@@ -71,6 +72,7 @@ export function heldImportOf(r: Row, nowMs: number): HeldImport {
     source_id: r.source_id,
     status: r.status,
     cause: heldCauseOf(r),
+    held_detail: r.held_detail,
     held_since: sinceMs === null ? since : new Date(sinceMs).toISOString(),
     hours_held: hoursSince(nowMs, sinceMs) ?? 0,
     snapshot_created_at: snapshotMs === null ? null : new Date(snapshotMs).toISOString(),

@@ -12,7 +12,11 @@
 
 import chalk from "chalk";
 import { Command } from "commander";
-import type { HeldImport, HeldImportsResponse } from "../../shared/contract/publish-metrics.js";
+import type {
+  HeldCause,
+  HeldImport,
+  HeldImportsResponse,
+} from "../../shared/contract/publish-metrics.js";
 import { request } from "../lib/api/client.js";
 import { errorDetail } from "../lib/api/errors.js";
 import { requireAuth } from "../lib/cli-output.js";
@@ -23,18 +27,25 @@ import { markReportedExit } from "../lib/debug-log.js";
  * before its evaluation ends (a refusal names another cause). `dates` is left out: it is both what
  * a credited acknowledgment covers and what a refused one is held for.
  */
-const SERVER_ACKNOWLEDGED = new Set(["unread-format", "image-or-document"]);
+const SERVER_ACKNOWLEDGED: ReadonlySet<HeldCause> = new Set<HeldCause>([
+  "unread-format",
+  "image-or-document",
+]);
 
 function hours(v: number | null | undefined): string {
   return v == null ? "unknown" : `${v} h`;
 }
 
-/** What is left to happen, in a few words. */
+/** What is left to happen, and the word behind the cause, in a few words. */
 function note(h: HeldImport): string {
-  if (h.acknowledged_automatically) return "acknowledged by the server";
-  if (h.acknowledged) return "acknowledged";
-  if (h.status === "requested" && SERVER_ACKNOWLEDGED.has(h.cause)) return "server to acknowledge";
-  return "";
+  const parts: string[] = [];
+  if (h.acknowledged_automatically) parts.push("acknowledged by the server");
+  else if (h.acknowledged) parts.push("acknowledged");
+  else if (h.status === "requested" && SERVER_ACKNOWLEDGED.has(h.cause)) {
+    parts.push("server to acknowledge");
+  }
+  if (h.held_detail) parts.push(h.held_detail);
+  return parts.join("; ");
 }
 
 /** The list as lines, without color codes decided here (chalk honors NO_COLOR). */

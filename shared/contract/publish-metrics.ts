@@ -36,13 +36,16 @@ export type MissCause = (typeof MISS_CAUSES)[number];
  * - `direct-identifier`: a direct identifier; never acknowledged.
  * - `photo-or-face`: a photo, face or questionnaire file or a BIDS photograph, or an image or
  *   document file in the history the server cannot name; held for a person.
- * - `no-rule`: a finding no rule covers, a screen that left more than recordings unread, or a
- *   release gate only a person clears (data not verified or moved, the review, the account).
+ * - `no-rule`: a finding no rule covers, or a screen that left more than recordings unread.
+ * - `release-gate`: the screen allows it, and a release gate only a person clears holds it (data not
+ *   verified or moved, the review, the account, a refused dispatch, no GitHub credential); the
+ *   queue's `held_detail` names which.
  * - `screen-missing`: no verdict about the current content (none, failed, stale, unverifiable).
  * - `license-unknown`: the mirror's upstream license was not read from its own record.
+ * - `pending`: nothing holds it yet: a clear or acknowledged screen the release has not run on.
  *
  * The first two (and `dates`, when the dataset credits its open upstream) are what the server
- * acknowledges on a mirror; the rest wait for an administrator.
+ * acknowledges on a mirror; the rest wait for an administrator, or for the release.
  */
 export const HELD_CAUSES = [
   "unread-format",
@@ -54,8 +57,10 @@ export const HELD_CAUSES = [
   "direct-identifier",
   "photo-or-face",
   "no-rule",
+  "release-gate",
   "screen-missing",
   "license-unknown",
+  "pending",
 ] as const;
 export type HeldCause = (typeof HELD_CAUSES)[number];
 
@@ -193,8 +198,14 @@ export interface HeldImport {
   /** The OpenNeuro dataset it mirrors, or null when the dataset row names none. */
   source_id: string | null;
   /** `requested`, `blocked`, or `denied` for an import the importer held. */
-  status: string;
+  status: "requested" | "blocked" | "denied";
   cause: HeldCause;
+  /**
+   * The word behind the cause, as the server last stamped it: the refusal (`photo_file`,
+   * `not_own_upstream`), the release outcome (`data-moved`, `dispatch-...`), or a read to try again
+   * (`retry: ...`). Null when none was stamped.
+   */
+  held_detail: string | null;
   /** When the server first held it, else when it was requested (ISO 8601). */
   held_since: string;
   hours_held: number;

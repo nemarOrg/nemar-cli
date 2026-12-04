@@ -3,16 +3,19 @@
  * every held mirror carries one cause (ADR 0153, epic #2713, #2715).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, and the real entry
- * points (`releaseHeldImport`, `sweepHeldImports`, `recheckCiPendingMirrors`, the batch route and
- * `GET /admin/imports/held` through Hono's `app.request()`). GitHub is a `Bun.serve()` stand-in
- * (NEMAR_GITHUB_API_URL) that answers `main`'s head, the screened commit's recursive tree, the
- * repository files, the BIDS validation runs, and records every `repository_dispatch`. The license
- * registries are the RECORDED responses of `test/fixtures/license-lineage/` (OpenNeuro's
- * ds003645 v2.0.2, CC0). Any other host is refused and fails the test that reached it.
+ * points (`releaseHeldImport`, `sweepHeldImports`, `recheckCiPendingMirrors`, `notifyAdminsOfScreen`,
+ * the batch route and `GET /admin/imports/held` through Hono's `app.request()`). GitHub is a
+ * `Bun.serve()` stand-in (NEMAR_GITHUB_API_URL) that answers `main`'s head, the screened commit's
+ * recursive tree, a ref's commit, the repository files, the BIDS validation runs, and records every
+ * `repository_dispatch`. The license registries are the RECORDED responses of
+ * `test/fixtures/license-lineage/` (OpenNeuro's ds003645 v2.0.2, CC0). The administrators' mail is
+ * answered as accepted and its bodies kept. Any other host is refused and fails the test.
  */
 
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Server } from "bun";
 import { Hono } from "hono";
 import type { HeldImportsResponse } from "../../shared/contract/publish-metrics";
@@ -23,9 +26,13 @@ import {
   startStandIn,
 } from "../../test/fixtures/license-lineage/stand-in";
 import { adminRoutes } from "../src/routes/admin";
-import { screenEmailSection } from "../src/services/identifier-screen";
-import { MIRROR_AUTO_ACK_LINE } from "../src/services/identifier-screen";
-import { recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
+import {
+  MIRROR_AUTO_ACK_LINE,
+  RESET_SCREEN_COLUMNS_SQL,
+  notifyAdminsOfScreen,
+  screenEmailSection,
+} from "../src/services/identifier-screen";
+import { mirrorMayAutoPublish, recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
 import {
   IMPORTER_HOLD_PREFIX,
   recheckCiPendingMirrors,
@@ -34,7 +41,7 @@ import {
 } from "../src/services/import-release";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
-import { freshDb, realD1 } from "./helpers/d1";
+import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
 
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const MOVED = "fedcba9876543210fedcba9876543210fedcba98";
@@ -59,8 +66,10 @@ interface Dispatch {
 
 let dispatches: Dispatch[] = [];
 const heads = new Map<string, string>();
-const trees = new Map<string, string[] | "fail">();
+const trees = new Map<string, string[] | "fail" | "truncated">();
 const files = new Map<string, Record<string, string>>();
+/** The commit a ref (a version tag) names; the screened head unless a test says otherwise. */
+const refCommits = new Map<string, string>();
 let runs: Record<string, "success" | "failure" | "running"> = {};
 
 const github: Server = Bun.serve({
@@ -77,14 +86,18 @@ const github: Server = Bun.serve({
         object: { sha: heads.get(ref[1] as string) ?? HEAD, type: "commit" },
       });
     }
+    const commit = /^\/repos\/nemarDatasets\/([^/]+)\/commits\/([^/]+)$/.exec(p);
+    if (commit) {
+      return new Response(refCommits.get(decodeURIComponent(commit[2] as string)) ?? HEAD);
+    }
     const tree = /^\/repos\/nemarDatasets\/([^/]+)\/git\/trees\/([0-9a-f]{40})$/.exec(p);
     if (tree) {
       const t = trees.get(tree[1] as string) ?? PLAIN_TREE;
       if (t === "fail") return Response.json({ message: "Server Error" }, { status: 500 });
       return Response.json({
         sha: tree[2],
-        tree: t.map((path) => ({ path, type: "blob" })),
-        truncated: false,
+        tree: (t === "truncated" ? PLAIN_TREE : t).map((path) => ({ path, type: "blob" })),
+        truncated: t === "truncated",
       });
     }
     const runsOf =
@@ -113,19 +126,23 @@ const github: Server = Bun.serve({
 let registries: StandIn;
 const refused: string[] = [];
 const realFetch = globalThis.fetch;
+let mails: string[] = [];
 
 beforeAll(() => {
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
     `http://127.0.0.1:${github.port}`;
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url);
-    if (url.hostname === "api.resend.com") return Promise.resolve(Response.json({ id: "ok" }));
+    if (url.hostname === "api.resend.com") {
+      mails.push(await req.text());
+      return Response.json({ id: "ok" });
+    }
     const target = standInUrlFor(url, registries.bases);
     if (target !== null) return realFetch(new Request(target, req));
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return realFetch(req);
     refused.push(url.hostname);
-    return Promise.reject(new Error(`this test file does not reach ${url.hostname}`));
+    throw new Error(`this test file does not reach ${url.hostname}`);
   }) as typeof fetch;
 });
 
@@ -136,6 +153,7 @@ afterAll(() => {
 });
 
 let db: Database;
+let d1: D1Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let importerId: number;
 let otherAdminId: number;
@@ -144,11 +162,14 @@ beforeEach(async () => {
   registries = startStandIn();
   refused.length = 0;
   dispatches = [];
+  mails = [];
   heads.clear();
   trees.clear();
   files.clear();
+  refCommits.clear();
   runs = {};
   db = freshDb();
+  d1 = realD1(db);
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   importerId = seedUser("nemaradmin", "admin");
@@ -166,15 +187,16 @@ afterEach(() => {
   expect(registries.misses).toEqual([]);
 });
 
-function env(production = true): Bindings {
+function env(production = true, overrides: Partial<Bindings> = {}): Bindings {
   return {
-    DB: realD1(db),
+    DB: d1,
     ENVIRONMENT: production ? "production" : "test",
     GITHUB_ADMIN_PAT: "ghp_import_auto_ack_test",
     PRESCREEN_CALLBACK_SECRET: "import-auto-ack-secret",
     API_BASE_URL: "https://api.test.nemar.org",
     RESEND_API_KEY: "re_test",
     FROM_EMAIL: "NEMAR <noreply@nemar.org>",
+    ...overrides,
   } as Bindings;
 }
 
@@ -188,14 +210,21 @@ function seedUser(username: string, role: string): number {
     ?.id as number;
 }
 
-/** A report the production parser accepts. */
+/** A version-2 report the production parser accepts, with the screen's BIDS photograph count. */
 function report(
   datasetId: string,
   status: string,
-  o: { kinds?: Record<string, number>; formats?: Record<string, number> } = {},
+  o: {
+    kinds?: Record<string, number>;
+    formats?: Record<string, number>;
+    /** BIDS photographs over tree and history; `null` for a screen that did not count them. */
+    photos?: number | null;
+    edf?: number;
+  } = {},
 ): ScreenReport {
+  const edf = o.edf ?? 0;
   return parseScreenReport({
-    version: 1,
+    version: 2,
     scanner: "identifier-scan@abcdef1",
     head: HEAD,
     scan: {
@@ -206,9 +235,13 @@ function report(
       status,
       incomplete: false,
       incomplete_reasons: [],
-      files: { total: 20, edf_bdf: 0, header_read: 0, header_read_failed: 0 },
+      files: { total: 20, edf_bdf: edf, header_read: edf, header_read_failed: 0 },
       ...(o.kinds ? { findings_by_kind: o.kinds } : {}),
       unscreened_formats: o.formats ?? { ".set": 2 },
+      read_by_format: edf > 0 ? { edf: { files: edf, read: edf, partial: 0, failed: 0 } } : {},
+      companion_missing: 0,
+      readers: {},
+      ...(o.photos === null ? {} : { bids_photo_files: o.photos ?? 0 }),
     },
   });
 }
@@ -258,7 +291,8 @@ function seed(s: Seed = {}): number {
   if (r !== null) {
     db.run(
       `UPDATE publication_requests SET identifier_screen_status = ?, identifier_screen_report = ?,
-              identifier_screen_at = datetime('now'), identifier_screen_emailed_at = datetime('now')
+              identifier_screen_at = datetime('now', '-10 minutes'),
+              identifier_screen_emailed_at = datetime('now')
         WHERE id = ?`,
       [r.scan?.status ?? "error", JSON.stringify(r), requestId],
     );
@@ -271,8 +305,8 @@ function row(id: number) {
   return db
     .query(
       `SELECT status, identifier_screen_ack_by, identifier_screen_ack_reason,
-              identifier_screen_ack_at, identifier_screen_ack_automated, held_cause, held_since,
-              approval_requested_by
+              identifier_screen_ack_at, identifier_screen_ack_automated, held_cause, held_detail,
+              held_at, held_since, approval_requested_by
          FROM publication_requests WHERE id = ?`,
     )
     .get(id) as {
@@ -282,6 +316,8 @@ function row(id: number) {
     identifier_screen_ack_at: string | null;
     identifier_screen_ack_automated: number;
     held_cause: string | null;
+    held_detail: string | null;
+    held_at: string | null;
     held_since: string | null;
     approval_requested_by: number | null;
   };
@@ -289,6 +325,16 @@ function row(id: number) {
 
 const approvals = () => dispatches.filter((d) => d.event_type === "approve-publication");
 const screens = () => dispatches.filter((d) => d.event_type === "run-identifier-screen");
+const ackRows = () =>
+  db
+    .query("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'identifier_screen_acknowledged'")
+    .get();
+const candidate = (id: number) =>
+  db
+    .query(
+      "SELECT id, status, requested_by, identifier_screen_status, identifier_screen_report, identifier_screen_ack_at FROM publication_requests WHERE id = ?",
+    )
+    .get(id) as Parameters<typeof recordMirrorAcknowledgment>[1]["row"];
 
 async function held(): Promise<HeldImportsResponse> {
   const res = await app.request(
@@ -302,7 +348,8 @@ async function held(): Promise<HeldImportsResponse> {
 
 describe("the server acknowledges a mirror's unread formats and releases it", () => {
   test("an unread-format mirror, CC0 upstream from its derived OpenNeuro DOI: acknowledged under the importer, released once", async () => {
-    // No SourceDatasets: the upstream is derived from source_id and the version's recorded tag.
+    // No SourceDatasets: the upstream comes from source_id and the recorded tag of the version
+    // whose git tag is the screened commit.
     const id = seed({ description: DESCRIPTION_NO_SOURCE, versionTag: "2.0.2" });
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
     const r = row(id);
@@ -328,13 +375,7 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
     // Once: a second trigger finds the run claimed, and records no second acknowledgment.
     expect(await releaseHeldImport(env(), MIRROR, "sweep")).toBe("in-flight");
     expect(approvals()).toHaveLength(1);
-    expect(
-      db
-        .query(
-          "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'identifier_screen_acknowledged'",
-        )
-        .get(),
-    ).toEqual({ n: 1 });
+    expect(ackRows()).toEqual({ n: 1 });
   });
 
   test("the tag the mirror's own SourceDatasets names; image and document files acknowledged", async () => {
@@ -349,6 +390,17 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
       `public-upstream: same recordings as ${UPSTREAM} (cc0 1.0, read from openneuro); not read by NEMAR: none; images/documents acknowledged; policy ${POLICY}`,
     );
     expect(approvals()).toHaveLength(1);
+  });
+
+  test("recording dates: the import's own SourceDatasets entry is the credit, and they are acknowledged", async () => {
+    const id = seed({
+      screen: report(MIRROR, "review", { kinds: { "edf-startdate": 4 }, formats: {}, edf: 4 }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(id).held_cause).toBe("dates");
+    expect(row(id).identifier_screen_ack_reason).toBe(
+      `public-upstream: declares upstream ${UPSTREAM} (cc0 1.0, open access), credited in SourceDatasets; not read by NEMAR: none; acknowledged: edf-startdate; policy ${POLICY}`,
+    );
   });
 
   test("the commit's own SourceDatasets tag wins over an older recorded version's", async () => {
@@ -366,7 +418,7 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
     expect(approvals()).toHaveLength(1);
   });
 
-  test("a person's acknowledgment wins over nothing: it is theirs, never marked automated", async () => {
+  test("a person's acknowledgment is theirs, never marked automated", async () => {
     const id = seed();
     db.run(
       `UPDATE publication_requests SET identifier_screen_ack_by = ?, identifier_screen_ack_at = datetime('now'),
@@ -380,13 +432,32 @@ describe("the server acknowledges a mirror's unread formats and releases it", ()
 });
 
 describe("what is never acknowledged, and the cause it is held for", () => {
-  test("a BIDS photograph is photo-or-face, held for a person", async () => {
+  test("a BIDS photograph in the tree is photo-or-face, held for a person", async () => {
     trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
-    const id = seed();
+    const id = seed({ screen: report(MIRROR, "not-screened", { photos: 1 }) });
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
     expect(row(id).identifier_screen_ack_at).toBeNull();
     expect(row(id).held_cause).toBe("photo-or-face");
     expect(dispatches).toEqual([]);
+  });
+
+  test("a BIDS photograph only in the history is photo-or-face: the screen's count says so", async () => {
+    // The tree holds no photograph; the screen counted one over the tree and the history.
+    const id = seed({ screen: report(MIRROR, "not-screened", { photos: 1 }) });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "photo-or-face",
+      held_detail: "photo_file",
+      identifier_screen_ack_at: null,
+    });
+    expect(dispatches).toEqual([]);
+  });
+
+  test("a screen that did not count BIDS photographs holds the mirror as photo-or-face", async () => {
+    const id = seed({ screen: report(MIRROR, "not-screened", { photos: null }) });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id).held_cause).toBe("photo-or-face");
+    expect(row(id).held_detail).toBe("the screen did not count BIDS photographs");
   });
 
   test("a face file by name is photo-or-face", async () => {
@@ -410,6 +481,31 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(id).identifier_screen_ack_at).toBeNull();
   });
 
+  test("a requester who is no longer an active administrator: no acknowledgment is recorded", async () => {
+    const id = seed();
+    db.run("UPDATE users SET role = 'member' WHERE id = ?", [importerId]);
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "release-gate",
+      held_detail: "clicker-not-admin",
+    });
+    expect(ackRows()).toEqual({ n: 0 });
+    // The record's own guard refuses the demoted account too, whoever calls it.
+    expect(
+      await recordMirrorAcknowledgment(d1, {
+        datasetId: MIRROR,
+        row: candidate(id),
+        clickerId: importerId,
+        reason: "x",
+        cause: "unread-format",
+        details: {},
+      }),
+    ).toBe(false);
+    expect(ackRows()).toEqual({ n: 0 });
+    expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
   test("no known upstream snapshot is license-unknown, never acknowledged", async () => {
     // No SourceDatasets entry and no recorded version: no tag, so no lineage for the mirror.
     const id = seed({ description: DESCRIPTION_NO_SOURCE });
@@ -419,7 +515,19 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(dispatches).toEqual([]);
   });
 
-  test("an upstream whose license is not the snapshot's own is license-unknown", async () => {
+  test("a re-pull whose description names no tag: a version of another commit is not its snapshot", async () => {
+    // The recorded version's tag is another commit than the screened one.
+    refCommits.set("v1.0.0", MOVED);
+    const id = seed({ description: DESCRIPTION_NO_SOURCE, versionTag: "2.0.2" });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id).held_cause).toBe("license-unknown");
+    expect(row(id).held_detail).toBe(
+      "no snapshot tag: SourceDatasets names none, and version v1.0.0 is not the screened commit",
+    );
+    expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
+  test("an upstream whose license is not the snapshot's own is license-unknown, and never retried", async () => {
     // The dataset names a Dataverse record (CC0, compatible, read from its own record) before its
     // own snapshot: the rule would name that record, so the server does not acknowledge.
     const id = seed({
@@ -431,7 +539,43 @@ describe("what is never acknowledged, and the cause it is held for", () => {
       versionTag: "2.0.2",
     });
     expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
-    expect(row(id).held_cause).toBe("license-unknown");
+    expect(row(id)).toMatchObject({
+      held_cause: "license-unknown",
+      held_detail: "not_own_upstream",
+    });
+    expect(row(id).identifier_screen_ack_at).toBeNull();
+    // The tick does not take it again: the refusal is about what was read, not a failed read.
+    expect((await sweepHeldImports(env())).tried).toBe(0);
+  });
+
+  test("an upstream access nobody could read is asked again, never a dates hold", async () => {
+    // DataCite answers the snapshot with its license (so the lineage reads it from DataCite),
+    // then cannot be reached for its access rights.
+    const recorded = JSON.parse(
+      readFileSync(
+        join(import.meta.dir, "../../test/fixtures/license-lineage/01-datacite-openneuro-cc0.json"),
+        "utf-8",
+      ),
+    );
+    recorded.data.attributes.rightsList = [
+      {
+        rights: "Creative Commons Zero v1.0 Universal",
+        rightsUri: "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+        rightsIdentifier: "cc0-1.0",
+      },
+    ];
+    registries.override("openneuro.ds003645.v2.0.2", {
+      status: 200,
+      body: JSON.stringify(recorded),
+      times: 1,
+    });
+    registries.override("openneuro.ds003645.v2.0.2", { status: 503 });
+    const id = seed({
+      screen: report(MIRROR, "review", { kinds: { "edf-startdate": 4 }, formats: {}, edf: 4 }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id).held_cause).toBe("dates");
+    expect(row(id).held_detail).toBe("retry: upstream access unknown");
     expect(row(id).identifier_screen_ack_at).toBeNull();
   });
 
@@ -509,8 +653,126 @@ describe("what is never acknowledged, and the cause it is held for", () => {
   });
 });
 
+describe("a read that failed is asked again, never a verdict", () => {
+  test("a file list GitHub could not give: screen-missing, retried by the tick", async () => {
+    trees.set(MIRROR, "fail");
+    const id = seed();
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "screen-missing",
+      held_detail: "retry: file list unread",
+    });
+    // The next tick asks again, and this time the list reads.
+    trees.delete(MIRROR);
+    expect((await sweepHeldImports(env())).released).toBe(1);
+    expect(row(id).identifier_screen_ack_automated).toBe(1);
+  });
+
+  test("a truncated file list is an answer: held, not retried", async () => {
+    trees.set(MIRROR, "truncated");
+    const id = seed();
+    await releaseHeldImport(env(), MIRROR, "screen-callback");
+    expect(row(id)).toMatchObject({ held_cause: "no-rule", held_detail: "tree_unreadable" });
+    expect((await sweepHeldImports(env())).tried).toBe(0);
+  });
+
+  test("no GitHub credential is a release gate, retried", async () => {
+    const id = seed();
+    const noCredential = env(true, { GITHUB_ADMIN_PAT: undefined } as Partial<Bindings>);
+    expect(await releaseHeldImport(noCredential, MIRROR, "screen-callback")).toBe(
+      "acknowledgment-needed",
+    );
+    expect(row(id)).toMatchObject({
+      held_cause: "release-gate",
+      held_detail: "retry: no GitHub credential",
+    });
+  });
+
+  test("an evaluation that throws is screen-missing, retried", async () => {
+    const id = seed();
+    const throwing = interceptingD1(d1, (sql) => {
+      if (sql.includes("FROM datasets d LEFT JOIN import_jobs j")) throw new Error("D1 down");
+    });
+    expect(await releaseHeldImport(env(true, { DB: throwing }), MIRROR, "screen-callback")).toBe(
+      "acknowledgment-needed",
+    );
+    expect(row(id)).toMatchObject({
+      held_cause: "screen-missing",
+      held_detail: "retry: evaluation failed",
+    });
+  });
+
+  test("a request that moved between the read and the record is screen-missing, retried", async () => {
+    const id = seed();
+    // Another writer changes the stored screen after the evaluation read it, before the record.
+    let moved = false;
+    const moving = interceptingD1(d1, (sql) => {
+      if (!moved && sql.includes("FROM datasets d LEFT JOIN import_jobs j")) {
+        moved = true;
+        db.run(
+          "UPDATE publication_requests SET identifier_screen_report = identifier_screen_report || ' ' WHERE id = ?",
+          [id],
+        );
+      }
+    });
+    expect(await releaseHeldImport(env(true, { DB: moving }), MIRROR, "screen-callback")).toBe(
+      "acknowledgment-needed",
+    );
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "screen-missing",
+      held_detail: "retry: not recorded",
+    });
+    expect(ackRows()).toEqual({ n: 0 });
+  });
+});
+
+describe("a re-screen leaves no stale cause", () => {
+  test("the screen reset clears the cause, its detail and time, and keeps held_since", async () => {
+    trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
+    const id = seed();
+    await releaseHeldImport(env(), MIRROR, "sweep");
+    expect(row(id).held_cause).toBe("photo-or-face");
+    db.run(`UPDATE publication_requests SET ${RESET_SCREEN_COLUMNS_SQL} WHERE id = ?`, [id]);
+    expect(row(id)).toMatchObject({ held_cause: null, held_detail: null, held_at: null });
+    expect(row(id).held_since).not.toBeNull();
+  });
+
+  test("a stamp older than the screen is not read: the queue names the current screen", async () => {
+    const id = seed({ screen: report(MIRROR, "clean", { formats: {}, edf: 4 }) });
+    db.run(
+      `UPDATE publication_requests SET held_cause = 'photo-or-face', held_detail = 'photo_file',
+              held_at = datetime('now', '-1 hour') WHERE id = ?`,
+      [id],
+    );
+    const q = await held();
+    expect(q.held[0]?.cause).toBe("pending");
+  });
+
+  test("a release gate is release-gate with the outcome as its detail; a person's acknowledgment unstamped is release-gate", async () => {
+    // The data check covers another commit: the release holds it.
+    db.run("UPDATE import_jobs SET data_verified_commit = ?", [MOVED]);
+    const id = seed({ screen: report(MIRROR, "clean", { formats: {}, edf: 4 }) });
+    db.run("UPDATE import_jobs SET data_verified_commit = ? WHERE dataset_id = ?", [MOVED, MIRROR]);
+    expect(await releaseHeldImport(env(), MIRROR, "sweep")).toBe("data-moved");
+    expect(row(id)).toMatchObject({ held_cause: "release-gate", held_detail: "data-moved" });
+    // A person acknowledged a screen, and nothing has been stamped since it changed.
+    db.run(`UPDATE publication_requests SET ${RESET_SCREEN_COLUMNS_SQL} WHERE id = ?`, [id]);
+    const r = report(MIRROR, "not-screened");
+    db.run(
+      `UPDATE publication_requests SET identifier_screen_status = 'not-screened',
+              identifier_screen_report = ?, identifier_screen_at = datetime('now'),
+              identifier_screen_ack_by = ?, identifier_screen_ack_at = datetime('now'),
+              identifier_screen_ack_reason = 'read by hand'
+        WHERE id = ?`,
+      [JSON.stringify(r), otherAdminId, id],
+    );
+    expect((await held()).held[0]).toMatchObject({ cause: "release-gate", acknowledged: true });
+  });
+});
+
 describe("a batch acknowledgment releases a mirror at once", () => {
-  test("the route records the administrator's acknowledgment and the release dispatches it", async () => {
+  test("the route records the administrator's acknowledgment, the release dispatches it, and the result says so", async () => {
     // A mirror the publication-queue measurement read (the batch's own rule needs that).
     const MEASURED = "on008081";
     const id = seed({ dataset: MEASURED });
@@ -538,8 +800,8 @@ describe("a batch acknowledgment releases a mirror at once", () => {
       env(),
     );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { results: { outcome: string }[] };
-    expect(body.results.map((r) => r.outcome)).toEqual(["acknowledged"]);
+    const body = (await res.json()) as { results: { outcome: string; release?: string }[] };
+    expect(body.results.map((r) => [r.outcome, r.release])).toEqual([["acknowledged", "released"]]);
     // A person's act: never marked automated, and the run is that administrator's.
     expect(row(id).identifier_screen_ack_automated).toBe(0);
     expect(approvals()).toHaveLength(1);
@@ -554,15 +816,10 @@ describe("only an OpenNeuro mirror is ever touched", () => {
     expect(await releaseHeldImport(env(), "nm000331", "screen-callback")).toBe("not-mirror");
     expect(row(id).identifier_screen_ack_at).toBeNull();
     expect(row(id).held_cause).toBeNull();
-    // Even asked directly, the record's own guard refuses it.
-    const r = db
-      .query(
-        "SELECT id, status, requested_by, identifier_screen_status, identifier_screen_report, identifier_screen_ack_at FROM publication_requests WHERE id = ?",
-      )
-      .get(id) as Parameters<typeof recordMirrorAcknowledgment>[1]["row"];
-    const recorded = await recordMirrorAcknowledgment(realD1(db), {
+    // Even asked directly, the record refuses it.
+    const recorded = await recordMirrorAcknowledgment(d1, {
       datasetId: "nm000331",
-      row: r,
+      row: candidate(id),
       clickerId: importerId,
       reason: "x",
       cause: "unread-format",
@@ -575,16 +832,11 @@ describe("only an OpenNeuro mirror is ever touched", () => {
 
   test("the record's guard refuses a mirror id on a non-mirror request row", async () => {
     const id = seed({ dataset: "nm000331", source: "upload" });
-    const r = db
-      .query(
-        "SELECT id, status, requested_by, identifier_screen_status, identifier_screen_report, identifier_screen_ack_at FROM publication_requests WHERE id = ?",
-      )
-      .get(id) as Parameters<typeof recordMirrorAcknowledgment>[1]["row"];
     // A caller that names a mirror id but points at another request: the SQL guard is on the row.
     expect(
-      await recordMirrorAcknowledgment(realD1(db), {
+      await recordMirrorAcknowledgment(d1, {
         datasetId: MIRROR,
-        row: r,
+        row: candidate(id),
         clickerId: importerId,
         reason: "x",
         cause: "unread-format",
@@ -603,7 +855,7 @@ describe("only an OpenNeuro mirror is ever touched", () => {
 });
 
 describe("the queue and the mail", () => {
-  test("GET /admin/imports/held lists cause, hours held and hours since the snapshot", async () => {
+  test("GET /admin/imports/held lists cause, detail, hours held and hours since the snapshot", async () => {
     trees.set(MIRROR, [...PLAIN_TREE, "sub-01/eeg/sub-01_photo.jpg"]);
     const id = seed();
     db.run(
@@ -627,6 +879,7 @@ describe("the queue and the mail", () => {
       source_id: "ds003645",
       status: "requested",
       cause: "photo-or-face",
+      held_detail: "photo_file",
       acknowledged: false,
       acknowledged_automatically: false,
       job_status: "complete",
@@ -638,22 +891,41 @@ describe("the queue and the mail", () => {
     expect(h?.hours_since_snapshot).toBeLessThan(50.2);
   });
 
-  test("the admin mail says a mirror will be published automatically only when the rule covers it", () => {
-    const acked = report(MIRROR, "not-screened");
-    expect(screenEmailSection(MIRROR, "not-screened", JSON.stringify(acked)).next).toBe(
-      MIRROR_AUTO_ACK_LINE,
+  test("the admin mail says a mirror may be published automatically: production, no importer's hold, and a screen the rule covers", async () => {
+    const id = seed();
+    db.run("UPDATE publication_requests SET identifier_screen_emailed_at = NULL WHERE id = ?", [
+      id,
+    ]);
+    expect(await notifyAdminsOfScreen(env(), id)).toBe("sent");
+    expect(mails.some((m) => m.includes("This mirror may be published automatically"))).toBe(true);
+    expect(mails.some((m) => m.includes("see nemar admin import held"))).toBe(true);
+
+    // Outside production the release does not run: never said.
+    expect(await mirrorMayAutoPublish(env(false), MIRROR)).toBe(false);
+    // The importer held this attempt: only a person publishes it, so never said.
+    db.run(
+      `INSERT INTO publication_requests (dataset_id, requested_by, status, denied_reason, requested_at)
+       VALUES (?, ?, 'denied', ?, datetime('now'))`,
+      [MIRROR, importerId, `${IMPORTER_HOLD_PREFIX} a header could not be scrubbed`],
     );
+    mails = [];
+    db.run(
+      "UPDATE publication_requests SET identifier_screen_emailed_at = NULL, identifier_screen_mail_claimed_at = NULL WHERE id = ?",
+      [id],
+    );
+    expect(await notifyAdminsOfScreen(env(), id)).toBe("sent");
+    expect(mails.length).toBeGreaterThan(0);
+    expect(mails.some((m) => m.includes("may be published automatically"))).toBe(false);
+
+    // A screen the rule does not cover, or a deposit, is never said either.
     const freeText = report(MIRROR, "review", { kinds: { "local-user-path": 1 } });
-    expect(screenEmailSection(MIRROR, "review", JSON.stringify(freeText)).next).not.toBe(
-      MIRROR_AUTO_ACK_LINE,
-    );
-    // The same acknowledgeable screen on a deposit is not a mirror: no such line.
     expect(
-      screenEmailSection(
-        "nm000331",
-        "not-screened",
-        JSON.stringify(report("nm000331", "not-screened")),
-      ).next,
+      screenEmailSection(MIRROR, "review", JSON.stringify(freeText), { mirrorMayAutoPublish: true })
+        .next,
+    ).not.toBe(MIRROR_AUTO_ACK_LINE);
+    expect(
+      screenEmailSection(MIRROR, "not-screened", JSON.stringify(report(MIRROR, "not-screened")))
+        .next,
     ).not.toBe(MIRROR_AUTO_ACK_LINE);
   });
 });

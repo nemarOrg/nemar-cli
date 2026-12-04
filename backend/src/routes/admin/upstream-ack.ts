@@ -21,10 +21,15 @@
  * dispatches the approval attributed to the acknowledging administrator; a mirror the release
  * holds then is tried again by its 30-minute tick.
  *
- * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget. Network
- * reads per eligible-looking request: the repository's `main` ref, the screened commit's recursive
- * tree, up to six repository files and the registry records (cached per DOI); a request that fails
- * a database-only check reads nothing. The command pages at the same size.
+ * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget (1,000).
+ * Network reads per eligible-looking request: the repository's `main` ref, the screened commit's
+ * recursive tree, up to six repository files and the registry records (up to ten sources, cached
+ * per DOI), and for recording dates up to two access reads: about twenty. An apply then asks the
+ * release for each request it acknowledged (ADR 0152 and 0153), which for an `on` mirror reads
+ * `main` again, at most one comparison and one GitHub App token, and dispatches once: about five
+ * more. Twenty requests at about twenty-five each is about 500, inside the budget with GitHub's
+ * retries; a request that fails a database-only check reads nothing. The command pages at the
+ * same size. Each applied result carries `release`, the release's outcome word.
  *
  * Photo, face and questionnaire files are looked for twice: in the screened commit's own tree
  * (`treeEligibility`, the same classifier as the measurement), and in D2's measurement, which also
@@ -223,7 +228,10 @@ async function evaluate(
   const head = await verifyScreenHead(env, row.dataset_id, row, token);
   if (!head.ok) return no(head.refusal.gate === "stale" ? "screen_stale" : "head_unverified");
   if (!report?.head) return no("no_screen");
-  const tree = treeEligibility(await readTreePaths(row.dataset_id, report.head, token));
+  // A failed read and a truncated listing are both `tree_unreadable` here: a dry run is repeated by
+  // a person, who sees the word.
+  const listed = await readTreePaths(row.dataset_id, report.head, token);
+  const tree = treeEligibility(listed.kind === "ok" ? listed.paths : null);
   if (!tree.eligible) return no(tree.reason);
   const repo = row.github_repo ? extractRepoName(row.github_repo) : null;
   if (!repo) return no("lineage_unreadable");
@@ -450,9 +458,10 @@ export function registerUpstreamAckRoutes(admin: AdminRouter): void {
         return { ...ev.result, outcome: "not_recorded:write_failed" };
       }
       // ADR 0152 and 0153: an acknowledged mirror is released now, not on the next tick. Never
-      // throws; anything but an `on` request in production answers without doing anything.
-      await releaseHeldImport(c.env, row.dataset_id, "acknowledgment");
-      return { ...ev.result, outcome: "acknowledged" };
+      // throws; anything but an `on` request in production answers without doing anything
+      // (`not-mirror`, `non-production`), and the outcome is reported beside the acknowledgment.
+      const release = await releaseHeldImport(c.env, row.dataset_id, "acknowledgment");
+      return { ...ev.result, outcome: "acknowledged", release };
     });
     return c.json({ apply: true, policy, results, next: null });
   });

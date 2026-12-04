@@ -14,7 +14,7 @@
  * Pure: no network, no database. The route reads the facts and passes them in.
  */
 
-import type { FindingKind } from "./identifier-scan";
+import { BIDS_PHOTO_FILE, type FindingKind } from "./identifier-scan";
 import type { ScreenReport } from "./identifier-screen-report";
 import { EXCLUDED_NAME_CLASSES, excludedImageCount } from "./image-name-class";
 import {
@@ -41,7 +41,9 @@ const POLICY_URL = `${UPSTREAM_ACK_DOCS_URL}#${UPSTREAM_ACK_ANCHOR}`;
  * because of the Worker's per-invocation subrequest budget (1,000): each request that passes the
  * database checks costs about eight GitHub calls (the main ref, the screened tree, the description,
  * up to four README names, the enrichment) plus the registry records its lineage names (up to
- * ten, cached per DOI), so twenty stays well inside the budget and a hundred might not.
+ * ten, cached per DOI), and an applied mirror about five more for its release (ADR 0153: `main`,
+ * a comparison, a token, the dispatch), so twenty (about 500) stays inside the budget and a
+ * hundred might not.
  */
 export const ACK_BATCH_MAX = 20;
 
@@ -576,9 +578,11 @@ export function treeEligibility(paths: readonly string[] | null): Eligibility {
 /**
  * A BIDS photograph (`*_photo.<image>`: electrode or head photographs), which the screen accepts by
  * design and does not flag. It can show a face, so a request holding one is reviewed individually
- * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own.
+ * (lead ruling, 2026-11-25); this changes this eligibility rule only, never the screen's own. The
+ * pattern lives in `identifier-scan.ts`, where the screen counts these files over the tree and the
+ * history (`bids_photo_files`, ADR 0153).
  */
-export const BIDS_PHOTO_FILE = /_photo\.(jpe?g|png|gif|bmp|tiff?|webp|heic)$/i;
+export { BIDS_PHOTO_FILE };
 
 /**
  * The lineage check: a compatible outcome with at least one source read from its own record. The
@@ -705,6 +709,11 @@ export interface AckResult {
   reason?: string;
   lineage_outcome?: string;
   source?: { id: string; license: string | null; resolver: string | null };
+  /**
+   * An apply's acknowledged request only: what the server's release did with it at once (ADR 0152
+   * and 0153), as its outcome word (`released`, `not-mirror`, `data-moved`, ...).
+   */
+  release?: string;
 }
 
 /** An entry of an apply: what the dry run showed for one request. */

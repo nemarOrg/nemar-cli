@@ -72,7 +72,7 @@ import {
   screenView,
   workerErrorReport,
 } from "./identifier-screen-stored.js";
-import { mirrorScreenAcknowledgeable } from "./import-auto-ack.js";
+import { mirrorMayAutoPublish, mirrorScreenAcknowledgeable } from "./import-auto-ack.js";
 import { type ReviewGateResult, recordApprovalOverride } from "./publication-review-gate.js";
 import { reviewInFlightSql } from "./publication-review-rows.js";
 import { publicationReviewEmailSection, reviewEnabled } from "./publication-review-view.js";
@@ -119,8 +119,9 @@ export const IDENTIFIER_SCREEN_CALLBACK_PATH = "/webhooks/identifier-screen-resu
 /**
  * Every column the screen owns, reset to NULL. Spliced into the UPDATE that
  * unblocks a re-request, and into every dispatch, so a stale result, nonce,
- * email claim or acknowledgment can never carry over to new content. A module
- * constant, never input.
+ * email claim or acknowledgment can never carry over to new content. The held
+ * cause the server stamped from the old screen goes with them (ADR 0153; its
+ * `held_since` stays, the request's whole wait). A module constant, never input.
  */
 export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
        identifier_screen_nonce = NULL,
@@ -133,7 +134,10 @@ export const RESET_SCREEN_COLUMNS_SQL = `identifier_screen_status = NULL,
        identifier_screen_ack_reason = NULL,
        identifier_screen_ack_at = NULL,
        identifier_screen_batch_id = NULL,
-       identifier_screen_batch_settled_at = NULL`;
+       identifier_screen_batch_settled_at = NULL,
+       held_cause = NULL,
+       held_detail = NULL,
+       held_at = NULL`;
 
 /**
  * The admin re-run's claim guard: only an active request that can still be
@@ -165,17 +169,22 @@ function nextStep(gate: ScreenGate, datasetId: string): string | undefined {
 }
 
 /**
- * The next step for an OpenNeuro mirror whose screen the server will acknowledge itself (ADR 0153).
+ * The next step for an OpenNeuro mirror whose screen the server may acknowledge itself (ADR 0153).
  * Worker-fixed words.
  */
 export const MIRROR_AUTO_ACK_LINE =
-  "This mirror will be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0153). If its file list holds a photo, face or questionnaire file, or its upstream license cannot be read from OpenNeuro, it stays held and is listed by nemar admin import held.";
+  "This mirror may be published automatically: the server acknowledges what the screen could not read or found in image and document files, because the identical files are public on the upstream OpenNeuro snapshot under its license (ADR 0153). It may still be held (a photo, face or questionnaire file in its file list, an upstream license that cannot be read, or a release gate); see nemar admin import held.";
 
-/** The email section for a row's screen. */
+/**
+ * The email section for a row's screen. `mirrorMayAutoPublish` (`import-auto-ack.ts`: an `on` id,
+ * production, no importer's hold) is the caller's to ask, because it reads the database; left out,
+ * the mail never says a mirror may be published automatically.
+ */
 export function screenEmailSection(
   datasetId: string,
   rawStatus: unknown,
   rawReport: unknown,
+  opts: { mirrorMayAutoPublish?: boolean } = {},
 ): PublicationScreenSection {
   const view = screenView(datasetId, rawStatus, rawReport);
   if (view.state === "exempt") {
@@ -185,9 +194,11 @@ export function screenEmailSection(
     headline: view.headline,
     tone: view.tone,
     lines: view.lines,
-    next: mirrorScreenAcknowledgeable(datasetId, rawStatus, rawReport)
-      ? MIRROR_AUTO_ACK_LINE
-      : nextStep(screenGate(view.state), datasetId),
+    next:
+      opts.mirrorMayAutoPublish === true &&
+      mirrorScreenAcknowledgeable(datasetId, rawStatus, rawReport)
+        ? MIRROR_AUTO_ACK_LINE
+        : nextStep(screenGate(view.state), datasetId),
   };
 }
 
@@ -332,6 +343,7 @@ export async function notifyAdminsOfScreen(
       claim.dataset_id,
       claim.identifier_screen_status,
       claim.identifier_screen_report,
+      { mirrorMayAutoPublish: await mirrorMayAutoPublish(env, claim.dataset_id) },
     );
     const outcome = await mailPublicationRequest(env, {
       requestId,

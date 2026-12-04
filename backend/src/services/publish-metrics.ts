@@ -139,7 +139,8 @@ export const PUBLISH_METRICS_SOURCE_ROWS_SQL = `SELECT d.dataset_id, d.source_id
 
 /** Open publication requests of mirrors, newest first. */
 export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status,
-       pr.identifier_screen_report, pr.block_reason, pr.held_cause
+       pr.identifier_screen_report, pr.identifier_screen_at, pr.identifier_screen_ack_at,
+       pr.block_reason, pr.held_cause, pr.held_at
   FROM publication_requests pr
   JOIN datasets d ON d.dataset_id = pr.dataset_id
  WHERE ${MIRROR_WHERE}
@@ -236,11 +237,16 @@ export function clockStartMs(
   return scanBetween(scans, created, seen) ? seen : created;
 }
 
-/** Held causes that are not about the screen: BIDS validation, and a gate or finding no rule covers. */
+/**
+ * Held causes that are not the screen's hold: BIDS validation, a finding no rule covers (the
+ * screen state already says so when it is the screen's), a release gate, and nothing yet.
+ */
 const NOT_SCREEN_HOLDS: ReadonlySet<HeldCause> = new Set<HeldCause>([
   "bids-pending",
   "bids-failed",
   "no-rule",
+  "release-gate",
+  "pending",
 ]);
 
 /**
@@ -248,8 +254,8 @@ const NOT_SCREEN_HOLDS: ReadonlySet<HeldCause> = new Set<HeldCause>([
  * person would look: a request held by the identifier screen first, then what the import's last
  * error says, then whether anything was dispatched at all. The request's own held cause (ADR 0153)
  * is carried on the miss beside this (`held_cause`), and one about the screen's verdict or what it
- * covers is a screen hold here too; BIDS validation and `no-rule` (which may be a release gate
- * such as unverified data) are not the screen's, so they leave the order above to decide.
+ * covers is a screen hold here too; the others ({@link NOT_SCREEN_HOLDS}) leave the order above to
+ * decide.
  */
 export function missCause(args: {
   hasMirror: boolean;
@@ -395,8 +401,11 @@ export async function computePublishMetrics(
         status: string;
         identifier_screen_status: string | null;
         identifier_screen_report: string | null;
+        identifier_screen_at: string | null;
+        identifier_screen_ack_at: string | null;
         block_reason: string | null;
         held_cause: string | null;
+        held_at: string | null;
       }>(),
       db.prepare(PUBLISH_METRICS_SOURCE_ROWS_SQL).all<SourceRow>(),
     ]);
