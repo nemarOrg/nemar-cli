@@ -3071,6 +3071,9 @@ def test_the_checkout_is_the_verified_commit_even_if_the_tag_moves(deploy, tmp_p
     good = commit_marker(deploy.upstream, "# signed")
     sign_tag(deploy.upstream, "deploy/v1.1.0", good, deploy.keys["trusted"])
     attack = commit_marker(deploy.upstream)
+    # The clone already holds the attack commit (main is fetched like any branch),
+    # so the moved tag can name it.
+    _git(deploy.clone, "fetch", "-q", "origin")
     race_bin = tmp_path / "racebin"
     race_bin.mkdir()
     _write_exec(race_bin / "ssh-keygen", RACE_SSH_KEYGEN)
@@ -3084,6 +3087,9 @@ def test_the_checkout_is_the_verified_commit_even_if_the_tag_moves(deploy, tmp_p
         "RACE_TO": attack,
     })
     assert (tmp_path / "race-once").exists(), "the race never fired"
+    # The race really moved the tag: its ref now names the attack commit...
+    assert _git(deploy.clone, "rev-parse", "refs/tags/deploy/v1.1.0") == attack
+    # ...and the checkout is still the commit the verified tag object named.
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert deploy.head() == good
     assert not clone_has(deploy.clone, MARKER)
