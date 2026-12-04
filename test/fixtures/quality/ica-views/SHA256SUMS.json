@@ -3,7 +3,7 @@
   "description": "nemar-ica's product with every view, copied byte for byte from nemarOrg/nemar-process at source_commit (its README says how it is made): each copy's path here, its path in that repository, its size and its SHA-256. The fixture of the backend's quality phases B1 and B2 (ADR 0137, nemar-cli #2341).",
   "note": "Do not hand-edit; copy again from nemar-process with git show <source_commit>:<source> and update this file.",
   "source": "https://github.com/nemarOrg/nemar-process",
-  "source_commit": "c428d5731d548a3bcaac24912a6695d13efd0114",
+  "source_commit": "ae662b8922aff31a1378e416f806a1f21c7389a8",
   "attribution": "Derived from OpenNeuro ds007823 v1.0.1 (NEMAR on007823), CC0 1.0; see nemar-process tests/fixtures/eeg/README.md.",
   "files": [
     {
@@ -16,25 +16,25 @@
       "path": "product/desc-nemarica_datagate.json",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_datagate.json",
       "size": 388,
-      "sha256": "54428c5dc9d327c6913d278de8cf4b52695e499a6161dd5692b3b18a2f5b53dc"
+      "sha256": "102aa7d24d7a9fa66222af58268290f4013f9a773edd1e07f4bc5afc8c6c424d"
     },
     {
       "path": "product/desc-nemarica_dataquality.json",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_dataquality.json",
       "size": 7719,
-      "sha256": "0fc4dc62a66ae5638eb5c45534881dd927acc1b2d9c74fbdc2613dbc8c96197e"
+      "sha256": "80a3955b604cd1689f8979db4bf3613a93c9bc093693a7ada16f5bb8741fdc06"
     },
     {
       "path": "product/desc-nemarica_recordings.tsv",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_recordings.tsv",
       "size": 719,
-      "sha256": "747e7f2d6c5b219375d445535b0866b8d2cffa2cf9f2999c4d233f85f477f18f"
+      "sha256": "a1ff041cc0845757b65829c93a985fb89ffc7f144c341afdbe7ae21aeac47f3d"
     },
     {
       "path": "product/desc-nemarica_signalJourney.json",
       "source": "tests/fixtures/ica-views/product/desc-nemarica_signalJourney.json",
       "size": 27632,
-      "sha256": "9e02f4d09e2ce1fd2d91a42e7e82567b6b7e8dee688608fd39b68b79c0cfd8c2"
+      "sha256": "d9c8c32f3139700c9962ff37ab034c8efe71e91aaa31440d2fa6baa815eef957"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_asr.json",
@@ -70,13 +70,13 @@
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
       "size": 9265,
-      "sha256": "b1198d94147ab231a5a0287e897ef8334f0ae734323de2119b607347b7784b94"
+      "sha256": "c3682867b97dc8675c0b1f29fdda2d9630a40d137afc04bde8ce9820b288eb54"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
       "size": 10094,
-      "sha256": "3e7a5ae0fa4a9cce0a50791652616e019221d025ef93db803f60d02f426580d4"
+      "sha256": "45214a34a59e11742ba4be27092265e06caff815f37b2d8af794c635f73b79e9"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_icclasses.json",
@@ -94,7 +94,7 @@
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
       "size": 3322,
-      "sha256": "e09616fc5fbbd506bd4a4e2540e8d3a0ff1fd8fbf5dc7497744b44de86abb815"
+      "sha256": "bf7f39d2c3ed4464b03db5e598d8ad4d8c8fc8ea833c0855f89c295b900b09d8"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_samplemask.tsv",
@@ -112,7 +112,7 @@
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_signalJourney.json",
       "source": "tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_signalJourney.json",
       "size": 84915,
-      "sha256": "6a2bfc41490569247331e3617d592349ba182389e419f6faad6bf493629584f8"
+      "sha256": "7c28c97c3caa1fb619fd63134532d5bbae72537b284364ab4b3986c21d93ea93"
     },
     {
       "path": "product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_spectrum.tsv",
