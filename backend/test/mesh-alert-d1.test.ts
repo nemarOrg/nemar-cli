@@ -192,7 +192,8 @@ describe("an empty mirror", () => {
     expect(repeat.evaluation).toEqual({ conditions: ["empty"], mailed: [] });
     expect(repeat.sent).toHaveLength(0);
 
-    const later = await evaluate(new Date(NOW.getTime() + 7 * DAY + 1000));
+    // Exactly 7 days: the held stamp is no longer later than now minus 7 days.
+    const later = await evaluate(new Date(NOW.getTime() + 7 * DAY));
     expect(later.evaluation.mailed).toEqual(["empty"]);
     expect(later.sent).toHaveLength(2);
     expect(await stamps("empty")).toBe(2);
