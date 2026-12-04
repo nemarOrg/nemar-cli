@@ -111,6 +111,7 @@ describe("reading", () => {
       support_tickets: true,
       compute_requests: true,
       storage_alerts: true,
+      mesh_alerts: true,
       news: true,
       rfcs: true,
       maintenance: true,
