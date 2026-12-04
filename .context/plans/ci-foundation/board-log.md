@@ -49,6 +49,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:16-08:00 | Owner routing (via lead, 2026-12-04): implementers split about half Claude, half Codex; Opus medium -> gpt-6.2-sol medium, Opus high/xhigh -> gpt-6.2-sol xhigh; reviews stay Claude Opus medium; all Codex if Claude refuses for usage; Codex workers per platforms.md recipe with thread id, model, effort on the board. Plan: B5c and B2b on Codex, B3 and B2c on Claude | owner |  |
 | 2026-12-04T00:16-08:00 | Codex worker sandbox measured: a linked worktree commit needs writable roots for <repo>/.git/worktrees/<name> AND <repo>/.git/objects, refs, logs (recipe's single root fails: 'unable to create temporary file'); gh and git push auth work inside; helper scratchpad/g1/codex-dispatch.sh | manager |  |
 | 2026-12-04T00:31-08:00 | Owner handoff routes all G1b implementers to Codex Sol (medium for routine, xhigh for hard), within the existing three implementer slots; lead handles all Claude Opus medium reviews. | owner |  |
+| 2026-12-04T00:37-08:00 | Lead commissioned B2c and B6 cards in #2813. B2c follows B2b to serialize helper and callers. B6 remains in this epic. | lead |  |
 
 ## Log
 
@@ -112,3 +113,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:32-08:00 | Dispatched B2b r1 from 098899ac3912ad5428f1da2c49d30e91abbb87a6 with launcher PID 71579 under /private/tmp/claude-501/-Users-yahya-Documents-git-nemar-nemar-cli/e173ab72-6602-4461-8a33-d08428aad9df/scratchpad/g1-ci-foundation/B2b/r1 |
 | 2026-12-04T00:32-08:00 | Dispatched B5c r1 from 098899ac3912ad5428f1da2c49d30e91abbb87a6 with launcher PID 72239 under /private/tmp/claude-501/-Users-yahya-Documents-git-nemar-nemar-cli/e173ab72-6602-4461-8a33-d08428aad9df/scratchpad/g1-ci-foundation/B5c/r1 |
 | 2026-12-04T00:33-08:00 | Verified all three Codex threads against the worktree, model and xhigh effort in their own rollouts. Lead confirmed B5 r2 clean and asked for B2c and B6 cards in this epic. |
+| 2026-12-04T00:35-08:00 | Merged #2841 (B5) as 41b9da55 after lead r2 and exact-head Tests 47297048092 success. Runner git-annex 10.20261113: 100/100 across six files, none skipped (job 144919325469). |
+| 2026-12-04T00:37-08:00 | Removed clean, merged g1b-b5 worktree. GitHub auto-deleted its remote branch; local branch retains the reviewed pre-squash head. |

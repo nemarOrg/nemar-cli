@@ -89,9 +89,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
-| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2b | - | - | - | 4h | Lead authorized writing B2c; sequence after B2b to serialize helper and caller changes |
-| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | review | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Exact-head Tests 47297048092 completed/success; verify annex job receipt and merge gate |
+| B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
+| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | codex | active | S1,B2 | - | - | 2026-12-04T00:32-08:00 | 6h | Implementation r1 running from 098899ac; model and effort verified from rollout |
+| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | todo | S1,B4 | - | - | - | 6h | Card validated; dispatch when one of the three Codex implementer slots opens |
 
 ## Questions
 
