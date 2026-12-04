@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 # A sentinel at $HOME/.config/nemar for the unit-pure tier (#1349).
 #
-# Every test process gets an isolated NEMAR_CONFIG_DIR from test/setup.ts, so no pure test has any
-# business with the developer's real configuration directory. In CI the runner has none, so the
-# shard job plants one before its tests and checks it after them:
+# No pure test has any business with the developer's real configuration directory: a test file
+# that imports test/setup.ts gets a temporary NEMAR_CONFIG_DIR (setup.ts is not preloaded, so a
+# file that does not import it gets none), and the rest must set their own. Code that falls back
+# to homedir() (the completion cache, the update check) still lands here. In CI the runner has no
+# such directory, so the shard job plants one before its tests and checks it after them:
 #
 #   home-sentinel.sh setup  [state-file]   refuse (exit 2) if $HOME/.config/nemar exists; otherwise
 #                                          create it with a config.json holding a marker line, make
-#                                          the file mode 0000 and the directory mode 0500, and
+#                                          the file mode 0000 and the directory mode 0700, and
 #                                          record the listing, both modes and the file's SHA-256
-#   home-sentinel.sh verify [state-file]   fail (exit 1, one ::error:: per difference) when the
-#                                          listing, a mode or the file's hash differs from the record
+#   home-sentinel.sh verify [state-file]   fail (exit 1, one ::error:: per difference or per check
+#                                          it could not make) when the directory's mode, its
+#                                          listing, the file's mode or the file's hash differs
+#                                          from the record
 #
-# A read of the file and a write into the directory are refused by the operating system while the
-# tests run (the shard runs them as the unprivileged runner user); verify catches what a test could
-# still do as the owner, such as chmod the file, rewrite it and chmod it back. The state file
+# A read of config.json is refused by the operating system (the shard runs the tests as the
+# unprivileged runner user), so code that does not swallow the error fails on the spot. The
+# directory stays writable on purpose: code that swallows write errors would otherwise leave no
+# trace, while a write that lands is a listing or hash change that verify reports. The state file
 # defaults to $RUNNER_TEMP/home-sentinel.state. verify never deletes the sentinel.
 set -euo pipefail
 
@@ -67,14 +72,14 @@ if [ "$cmd" = setup ]; then
   printf '%s\n' "$MARKER" >"$file"
   sha=$(sha256_of "$file")
   chmod 0000 "$file"
-  chmod 0500 "$dir"
+  chmod 0700 "$dir"
   {
     echo "listing=$(listing_of "$dir")"
     echo "dir_mode=$(mode_of "$dir")"
     echo "file_mode=$(mode_of "$file")"
     echo "sha256=$sha"
   } >"$state"
-  echo "home-sentinel: planted $file (file 0000, directory 0500); state in $state"
+  echo "home-sentinel: planted $file (file 0000, directory 0700); state in $state"
   exit 0
 fi
 
@@ -91,10 +96,14 @@ report() {
   failed=1
 }
 
-listing=$(listing_of "$dir")
-[ "$listing" = "$(want listing)" ] || report "the entries of $dir changed: was '$(want listing)', now '$listing' (a test wrote to the real configuration directory)"
+# The directory's mode first: a mode that hides the listing is reported as itself.
 dir_mode=$(mode_of "$dir")
 [ "$dir_mode" = "$(want dir_mode)" ] || report "the mode of $dir changed: was $(want dir_mode), now $dir_mode"
+if listing=$(listing_of "$dir"); then
+  [ "$listing" = "$(want listing)" ] || report "the entries of $dir changed: was '$(want listing)', now '$listing' (a test wrote to the real configuration directory)"
+else
+  report "could not list $dir, so whether a test added a file is unknown"
+fi
 
 if [ ! -f "$file" ]; then
   report "$file is gone or no longer a regular file"
@@ -104,11 +113,14 @@ else
   if [ "$file_mode" != "$(want file_mode)" ]; then
     report "the mode of $file changed: was $(want file_mode), now $file_mode"
   else
-    # The file is unreadable by design; make it readable for the hash and put the mode back.
-    chmod 0400 "$file"
-    sha=$(sha256_of "$file")
-    chmod "$file_mode" "$file"
-    [ "$sha" = "$(want sha256)" ] || report "$file was rewritten: its SHA-256 was $(want sha256), now $sha"
+    # The file is unreadable by design: make it readable for the hash, then put the recorded mode
+    # back whether or not the hash worked.
+    if chmod 0400 "$file" && sha=$(sha256_of "$file"); then
+      [ "$sha" = "$(want sha256)" ] || report "$file was rewritten: its SHA-256 was $(want sha256), now $sha"
+    else
+      report "could not hash $file, so whether a test rewrote it is unknown"
+    fi
+    chmod "$(want file_mode)" "$file" || report "could not put the mode of $file back to $(want file_mode)"
   fi
 fi
 
