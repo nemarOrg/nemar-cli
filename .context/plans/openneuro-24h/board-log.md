@@ -190,3 +190,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:36-08:00 | PR 2844 delta: no production row touched; retry protection and legacy labels fixed in the last round |
 | 2026-12-04T00:51-08:00 | seam fixes verified at 44361cda; reindex reads main and S3, not git-annex (deviation 4 accepted) |
 | 2026-12-04T01:01-08:00 | seam fixes #2844 merged into the epic |
+| 2026-12-04T01:16-08:00 | epic PR 2838 full CI green on 61a949c6 (run 47302698491); a [skip ci] board commit left the head without required checks; pushing a board commit without the marker; no more epic-branch board pushes until the merge |
