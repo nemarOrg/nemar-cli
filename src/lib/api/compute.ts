@@ -99,7 +99,7 @@ import {
   type ComputeUserJobsResponse,
   ComputeUserJobsResponseSchema,
 } from "../../../shared/contract/compute-user.js";
-import { request } from "./client.js";
+import { type RequestOptions, request } from "./client.js";
 import { ApiError } from "./errors.js";
 
 /** `GET /admin/compute/policy` (owner): the policy in force, or the default while none is set. */
@@ -657,11 +657,17 @@ export async function listMyComputeJobs(
  */
 export async function getMyComputeJob(
   jobId: string,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number } & Pick<
+    RequestOptions,
+    "retryTransient"
+  > = {},
 ): Promise<ComputeUserJobResponse> {
   return request(
     `/compute/me/jobs/${encodeURIComponent(jobId)}`,
-    options.signal ? { signal: options.signal } : {},
+    {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.retryTransient === undefined ? {} : { retryTransient: options.retryTransient }),
+    },
     true,
     ComputeUserJobResponseSchema,
     "json",

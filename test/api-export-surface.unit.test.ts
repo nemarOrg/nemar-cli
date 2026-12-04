@@ -31,7 +31,14 @@ import { join } from "node:path";
 
 const MODULE_EXPORTS: Record<string, string[]> = {
   errors: ["ApiError", "MaintenanceError", "errorDetail", "isRouteNotFound"],
-  client: ["API_URL_OVERRIDE_ENV", "IS_DEV_BUILD", "checkHealth", "getApiUrl", "request"],
+  client: [
+    "API_URL_OVERRIDE_ENV",
+    "IS_DEV_BUILD",
+    "checkHealth",
+    "getApiUrl",
+    "request",
+    "setTransientRetrySleepForTests",
+  ],
   auth: [
     "checkGitHubUsername",
     "checkOrcidName",
@@ -317,7 +324,9 @@ const MODULE_EXPORTS: Record<string, string[]> = {
 };
 
 /** Exported only for sibling api/* modules; never part of the CLI surface. */
-const INTERNAL_WIRING = ["request"];
+// `setTransientRetrySleepForTests` is a test seam (#1995): the wait before request() retries a
+// transient 503, replaced so no test sleeps on the wall clock. Not CLI surface.
+const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
 
 /**
  * CLI-facing symbols added to lib/api/* AFTER the #908 split.

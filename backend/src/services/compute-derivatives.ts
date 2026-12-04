@@ -116,8 +116,10 @@ export const DERIVATIVE_DEFAULT_MAX_OBJECTS = 100;
 
 /**
  * The most an administrator may ask one call to copy. A copy makes four subrequests (the source's head, the
- * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 1,000, so
- * 150 copies are 600 and leave room for the keying reads and the deletes.
+ * copy, the target's head and the advance of its count in D1) and a Worker invocation makes at most 10,000
+ * subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts), so 150 copies are 600 and leave room
+ * for the keying reads and the deletes; the cap was set against a figure a tenth of that, so it is
+ * conservative. The 150 counts in D1 are 150 of the 1,000 D1 queries (D1_QUERIES_PER_INVOCATION).
  */
 export const DERIVATIVE_MAX_OBJECTS = 150;
 
