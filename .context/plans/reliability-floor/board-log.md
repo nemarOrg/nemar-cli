@@ -17,6 +17,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:10-08:00 | Advisor AC: SOUND WITH CHANGES. No write retries (revisit only with Cloudflare's written confirmation, export cause only). Stable guarded DB per isolate + AsyncLocalStorage state; 503 built from allowlisted headers; convert 500 and 401 only; d1 cap kind; allowlist SQL rule; Retry-After 10 (export, reset), 30 (overloaded); fetch retries 250/1000 ms, 1,500 ms budget | advisor |  |
 | 2026-12-03T16:10-08:00 | Guard wraps scheduled/queue/email for read retries only (no job or mail change); 'crons untouched' means no new cron or mail | manager |  |
 | 2026-12-03T16:50-08:00 | A2: mcp host keeps JSON-RPC 200 with isError on a D1 failure (the MCP protocol answers tool errors in-band); it gets the retries, not the 503; card case 8 for mcp waived, residual stated in d1-guard and ADR 0153 | manager |  |
+| 2026-12-03T16:56-08:00 | A5: the CLI retries only ADR 0153's contract (GET/HEAD, 503 + numeric Retry-After, not maintenance; min(RA,30) s, 2 retries); no bare-5xx retry (routes use 502/503 deliberately); opt-out for completion refresh and compute wait | manager |  |
+| 2026-12-03T17:01-08:00 | A4 stop cleared: comment corrections stand; observer/dispatch D1 margins filed as #2775 (compute program), tick D1 count as #2776 (G2b, measure via the guard and the ledger) | manager |  |
 
 ## Log
 
@@ -36,3 +38,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T16:46-08:00 | A1 #2761 squash-merged into the epic as 06e4912f on green checks (11 pass, 10 skipped) |
 | 2026-12-03T16:51-08:00 | A2 r1 panel in; fixes sent to implementer. New step A6: GET /datasets 500 carries public max-age=30, s-maxage=300, swr=600, which can extend a burst by up to 15 min (#2698 clean at 06:36) |
 | 2026-12-03T16:51-08:00 | Deviation: A2 r1 fix round makes 3 implementers (A2 fixes, A4, A5) for a while; no new dispatch until two report |
+| 2026-12-03T16:56-08:00 | A5 stop: upstream-status 502 page and switches read 500 would be retried; decision recorded, sent back |
+| 2026-12-03T17:01-08:00 | Filed #2775 and #2776 (follow-up budget: G2a closes at least 6) |
+| 2026-12-03T17:01-08:00 | A2 r1 fixes pushed (f8322a0d); r2 delta review started |
+| 2026-12-03T17:01-08:00 | A4 PR #2777 (808eeeb8); r1 review started |
+| 2026-12-03T17:02-08:00 | A2 r2 delta: ready; two suggestions sent |
+| 2026-12-03T17:04-08:00 | A2 r2 fixes in (0cccf10d); blocked on index token; reminded lead |
