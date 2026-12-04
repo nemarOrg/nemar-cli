@@ -127,9 +127,25 @@ describe("lookupMeshInMirror", () => {
     expect(await lookup("eep")).toEqual({ status: "not_found" });
   });
 
+  test("of two equally long labels holding the term, the lower normalized label wins", async () => {
+    // "Beta Synthetic Probe" sorts first by label, "Zeta Synthetic Probe" (D000002) by UI.
+    expect(await lookupMeshInMirror(synthetic, "synthetic probe", syntheticState)).toEqual({
+      status: "found",
+      ui: "D999997",
+      label: "Beta Synthetic Probe",
+      matched: "contains",
+    });
+  });
+
   test("a term under three characters never reaches the contains rung", async () => {
     // "ep" is inside "Sleep" and "Evoked Potentials, Visual", but a two-character term is too short.
     expect(await lookup("ep")).toEqual({ status: "not_found" });
+  });
+
+  test("FTS query syntax in a term is matched as text, never parsed", async () => {
+    for (const term of ['elec"tro', "NEAR(sleep memory)", "sleep*"]) {
+      expect(await lookup(term)).toEqual({ status: "not_found" });
+    }
   });
 
   test("a term in no label and no entry term is not found", async () => {
@@ -189,6 +205,35 @@ describe("searchMeshDescriptors", () => {
     expect(await uis("encephalog", "contains", 1)).toEqual(["D004569"]);
     // Shorter label first: "electromyography" (16) before "electroencephalography" (22).
     expect(await uis("electro", "contains")).toEqual(["D004576", "D004569"]);
+  });
+
+  test("contains breaks a length tie by normalized label, not by UI", async () => {
+    const got = await searchMeshDescriptors(
+      synthetic,
+      syntheticGeneration,
+      "synthetic probe",
+      "contains",
+      10,
+    );
+    expect(got).toEqual({
+      status: "ok",
+      descriptors: [
+        { ui: "D999997", label: "Beta Synthetic Probe" },
+        { ui: "D000002", label: "Zeta Synthetic Probe" },
+      ],
+    });
+  });
+
+  test("contains lists only labels that hold the term as written", async () => {
+    // desc2026 labels are ASCII, so the sigma record is synthetic. The trigram index folds the
+    // final sigma of "ςςς" into the "σσσ" of its label; instr does not.
+    const search = (term: string) =>
+      searchMeshDescriptors(synthetic, syntheticGeneration, term, "contains", 10);
+    expect(await search("ςςς")).toEqual({ status: "ok", descriptors: [] });
+    expect(await search("σσσ")).toEqual({
+      status: "ok",
+      descriptors: [{ ui: "D999998", label: "Σσσ Synthetic" }],
+    });
   });
 
   test("startswith lists labels by prefix in the same order", async () => {
