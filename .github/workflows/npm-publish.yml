@@ -210,11 +210,47 @@ jobs:
         if: steps.version.outputs.skip_publish == 'false'
         # Note: --provenance requires public repos; using OIDC auth without provenance for private repo
         # Use --ignore-scripts for dev to preserve URL injection (skip prepublishOnly rebuild)
+        #
+        # A rerun must not fail on a version that is already out. GitHub can record a job
+        # cancelled after it published (run 47240621186 logged its last step at 01:08:07 and was
+        # marked cancelled at 01:20:58), and the rerun then died on npm's E403 "cannot publish
+        # over the previously published versions" (run 47240966647). So ask the registry first,
+        # and act on its three answers: 200 means the version is there and this run publishes
+        # nothing; 404 means it is absent and this run publishes it; anything else means the
+        # registry could not say, and the step fails rather than guess "published".
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BRANCH: ${{ steps.version.outputs.branch }}
         run: |
-          if [ "${{ steps.version.outputs.branch }}" = "dev" ]; then
-            npm publish --tag ${{ steps.version.outputs.tag }} --access public --ignore-scripts
+          if [ -z "${VERSION:-}" ]; then
+            # An empty version would ask for the packument itself, which answers 200.
+            echo "::error::no version to publish"
+            exit 1
+          fi
+          URL="https://registry.npmjs.org/nemar-cli/${VERSION}"
+          STATUS=000
+          for attempt in 1 2 3; do
+            # -w prints 000 on a transport error; curl's own exit status is read as that too.
+            STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$URL") || STATUS=000
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "404" ]; then break; fi
+            echo "registry answered $STATUS for nemar-cli@${VERSION} (attempt $attempt of 3)"
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
+          done
+
+          if [ "$STATUS" = "200" ]; then
+            echo "::notice::nemar-cli@${VERSION} is already on the registry; this run publishes nothing"
+            exit 0
+          fi
+          if [ "$STATUS" != "404" ]; then
+            echo "::error::the registry could not say whether nemar-cli@${VERSION} exists (status ${STATUS})"
+            exit 1
+          fi
+
+          if [ "$BRANCH" = "dev" ]; then
+            npm publish --tag "$TAG" --access public --ignore-scripts
           else
-            npm publish --tag ${{ steps.version.outputs.tag }} --access public
+            npm publish --tag "$TAG" --access public
           fi
 
       - name: Comment on PR with install instructions
