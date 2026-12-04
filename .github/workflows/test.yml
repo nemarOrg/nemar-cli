@@ -1100,8 +1100,8 @@ jobs:
           ref: main
           token: ${{ secrets.DOCS_READ_TOKEN || github.token }}
 
-      # The pure tests run where nothing beyond loopback can be reached (scripts/ci/loopback-only.sh,
-      # #2724), so what they fetch is fetched here, with the network: the environments their `uv run`
+      # The pure tests run where egress is impossible (scripts/ci/loopback-only.sh, #2724), so what
+      # they fetch is fetched here, with the network: the environments their `uv run`
       # calls build. test/identifier-scrub.test.ts and test/identifier-dates.test.ts read EDF files
       # with edfio and numpy, test/identifier-scrub.test.ts runs scripts/scrub/git under
       # git-filter-repo 2.47.0, and test/repull-pipeline-run.test.ts runs scripts/ieeg_geometry from
@@ -1221,8 +1221,9 @@ jobs:
             cp test/unit-pure-timings.json "$out/timings-$half.json"
             # pipefail keeps bun's own exit status, so a failing test marks the step failed.
             # scripts/ci/loopback-only.sh runs bun, and everything it spawns, in a network namespace
-            # with only lo, proven before bun starts (#2724): a test that reaches beyond loopback
-            # fails here. A namespace it cannot set up or prove fails the half, never runs it open.
+            # with only lo, proven before bun starts (#2724): egress is impossible there, and the
+            # checks below fail a half whose log shows an attempt. A namespace it cannot set up or
+            # prove fails the half, never runs it open.
             scripts/ci/loopback-only.sh bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
               --reporter=junit --reporter-outfile="$out/junit-$half.xml" "${files[@]}" 2>&1 | tee "$log-$half" \
               || failed=1
@@ -1238,6 +1239,34 @@ jobs:
               echo "::error::bun printed no shard header, run summary or pass count for part $part/$parts, so what this shard ran is unknown"
               failed=1
               continue
+            fi
+            # The wrapper's proof line opens every half it ran; a half without it ran unfenced.
+            grep -q '^loopback-only: proven:' "$log-$half" || { echo "::error::part $part/$parts ran without a proven loopback-only namespace"; failed=1; }
+            # bun's own count of failed tests, read as well as its exit status.
+            failline=$(grep -E '^ *[0-9]+ fail$' <<<"$plain" | tail -1 || true)
+            h_failed=$(sed -E 's#^ *([0-9]+) fail$#\1#' <<<"$failline")
+            if [ -n "$h_failed" ] && [ "$h_failed" -gt 0 ]; then
+              echo "::error::part $part/$parts reports $h_failed failed test(s)"
+              failed=1
+            fi
+            # The namespace makes egress impossible, but code under test may catch the error and
+            # pass. An attempt shows in the log as a resolver or routing error: name each host it
+            # names, less the reserved names that can never resolve (RFC 2606, RFC 6761). An error's
+            # `code: "ENOTFOUND"` field repeats the line that names its host, so it is skipped.
+            egress=$(grep -E 'EAI_AGAIN|ENOTFOUND|ENETUNREACH|Network is unreachable' <<<"$plain" | grep -vE '^[[:space:]]*code: "' || true)
+            if [ -n "$egress" ]; then
+              while IFS= read -r host; do
+                case "${host,,}" in
+                  localhost | *.localhost | *.invalid | *.test | *.example) continue ;;
+                esac
+                echo "::error::part $part/$parts: a test tried to reach $host beyond loopback (the namespace refused it; see the log above)"
+                failed=1
+              done < <(while IFS= read -r line; do
+                host=$(sed -nE 's/.*(EAI_AGAIN|ENOTFOUND)[: ]+([A-Za-z0-9._-]+).*/\2/p' <<<"$line")
+                [ -n "$host" ] || host=$(sed -nE 's#.*https?://([^/:[:space:]"]+).*#\1#p' <<<"$line")
+                [ -n "$host" ] || host="an unnamed host (${line:0:160})"
+                echo "$host"
+              done <<<"$egress" | sort -u)
             fi
             read -r h_planned h_discovered < <(sed -E 's#^--shard=[0-9]+/[0-9]+: running ([0-9]+)/([0-9]+) test files.*#\1 \2#' <<<"$header")
             read -r h_tests h_ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")

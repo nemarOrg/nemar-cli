@@ -6,23 +6,35 @@
 #
 # The command runs in a new network namespace that has only `lo`, brought up, as the invoking user
 # (never root: root ignores file modes, which would hide permission failures), with the same
-# environment and working directory; the script exits with the command's status. Any test, or any
-# process it spawns (git-annex, aws, uv, deno), that reaches beyond loopback then fails, which an
-# in-process guard cannot promise for a child process.
+# environment and working directory; the script exits with the command's status. Inside it, egress
+# is impossible for the command and every process it spawns (git-annex, aws, uv, deno), which an
+# in-process guard cannot promise for a child process. A request beyond loopback fails at the
+# socket; whether the test then fails is up to the code under test, which may catch the error, so
+# the unit-pure step also reads each log for the attempt (`.github/workflows/test.yml`).
 #
 # Before the command, inside the namespace, the namespace is proven: `ip -o link show` lists only
-# `lo`, `ip route show` and `ip -6 route show` print no default route, and a TCP connection to a
-# listener this script opens on 127.0.0.1 succeeds. A failed proof, or any failure to set the
-# namespace up, exits 2 with a `::error::` line before the command runs: never run without it.
+# `lo`, `ip route show` and `ip -6 route show` print no default route, a TCP connection to a
+# listener this script opens on 127.0.0.1 carries a token, and, as the user, the Docker socket is
+# not writable. The command's output then starts with a `loopback-only: proven:` line. A failed
+# proof, or any failure to set the namespace up, exits 2 with a `::error::` line before the command
+# runs: never run without it.
+#
+# Only network sockets are fenced. Unix sockets live in the filesystem and cross namespaces, so two
+# ways back out are closed by hand: the command runs with no_new_privs (sudo and any other setuid
+# program cannot raise it again) and without the `docker` group (the Docker socket would start a
+# container on the host's network). The D-Bus system socket stays reachable; name resolution
+# through it (systemd-resolved) is a known residual risk, though a connection to what it resolves
+# still cannot leave.
 #
 # `--proof-only` runs the proof in the current namespace and nothing else; on a host with a real
 # interface it fails, which is how the proof itself is checked.
 #
-# Mechanism: `sudo unshare --net`, then `setpriv` back to the invoking user's uid, gid and groups.
-# The CI runner has passwordless sudo, and Ubuntu's AppArmor restriction on unprivileged user
-# namespaces leaves an unprivileged `unshare --user --net` unable to bring `lo` up. sudo resets the
-# environment, so the invoking environment is written to a file only this user can read and
-# restored, whole and alone (`env -i`), after the privileges are dropped.
+# Mechanism: `sudo unshare --net`, then `setpriv` back to the invoking user's uid, gid and groups
+# (less `docker`), with `--no-new-privs`. The CI runner has passwordless sudo, and Ubuntu's AppArmor
+# restriction on unprivileged user namespaces leaves an unprivileged `unshare --user --net` unable
+# to bring `lo` up. sudo resets the environment, so the invoking environment is written to a file
+# only this user can read and restored, whole and alone (`env -i`), after the privileges are
+# dropped.
 #
 # Linux only. Developer machines run the tests without it.
 
@@ -82,13 +94,14 @@ case "${1:-}" in
   __loopback_only_ns__)
     # Root, inside the new namespace: bring lo up, prove, then drop to the invoking user.
     shift
-    uid="$1" gid="$2" envfile="$3"
-    shift 3
+    uid="$1" gid="$2" groups="$3" envfile="$4"
+    shift 4
     need ip setpriv
     ip link set lo up || fail "could not bring lo up in the new network namespace"
     prove
-    echo "loopback-only: proven: only lo, no default route, 127.0.0.1 reachable" >&2
-    exec setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$BASH" "$self" __loopback_only_user__ "$envfile" "$@"
+    if [ -n "$groups" ]; then groupflag="--groups=$groups"; else groupflag="--clear-groups"; fi
+    exec setpriv --reuid="$uid" --regid="$gid" "$groupflag" --no-new-privs -- \
+      "$BASH" "$self" __loopback_only_user__ "$envfile" "$@"
     ;;
   __loopback_only_user__)
     # The invoking user again, still inside the namespace: restore the environment and the
@@ -97,6 +110,10 @@ case "${1:-}" in
     envfile="$1"
     shift
     [ "$(id -u)" != 0 ] || fail "the command would run as root"
+    # A writable Docker socket would start a container on the host's network.
+    if [ -e /var/run/docker.sock ] && [ -w /var/run/docker.sock ]; then
+      fail "/var/run/docker.sock is writable inside the namespace, a way back to the host's network"
+    fi
     mapfile -d '' vars < "$envfile" || fail "could not read the saved environment"
     [ "${#vars[@]}" -gt 0 ] || fail "the saved environment is empty"
     cwd=""
@@ -111,6 +128,7 @@ case "${1:-}" in
     cd "$cwd" || fail "could not enter $cwd"
     # Tells the invoking side that the command started, so its status is the command's.
     : > "$envfile.started" || fail "could not mark the command as started"
+    echo "loopback-only: proven: only lo, no default route, 127.0.0.1 reachable, uid $(id -u), no new privileges, no writable docker.sock" >&2
     exec env -i "${keep[@]}" "$@"
     ;;
 esac
@@ -140,8 +158,14 @@ if [ -r "$fb" ] && [ "$(cat "$fb")" = 0 ]; then
 fi
 chmod 600 "$envfile"
 LOOPBACK_ONLY_CWD="$PWD" env -0 > "$envfile"
+# The supplementary groups the command keeps: the invoking user's, less `docker`.
+docker_gid="$(getent group docker 2> /dev/null | cut -d: -f3 || true)"
+groups=""
+for g in $(id -G); do
+  [ "$g" = "$docker_gid" ] || groups="${groups:+$groups,}$g"
+done
 status=0
-sudo -n unshare --net -- "$BASH" "$self" __loopback_only_ns__ "$(id -u)" "$(id -g)" "$envfile" "$@" || status=$?
+sudo -n unshare --net -- "$BASH" "$self" __loopback_only_ns__ "$(id -u)" "$(id -g)" "$groups" "$envfile" "$@" || status=$?
 # A failure before the command started is the namespace's, never the command's: say so, exit 2.
 if [ ! -e "$envfile.started" ]; then
   fail "the namespace was not set up or not proven (exit $status), so the command did not run"
