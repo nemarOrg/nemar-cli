@@ -70,6 +70,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:39-08:00 | M1/S2 cycle: S2 merges M1's branch and lands in the epic with a merge commit, never a squash (a squash would drop dev's parentage); the mesh-mirror log entry keeps its dated number | lead |  |
 | 2026-12-03T22:46-08:00 | The held-import release sweep runs in its own production-only cron offset from the import tick (budget tables list it); the org workflow's ADR 0154 comment changes to 0158 in the program lead's release window | lead |  |
 | 2026-12-03T22:46-08:00 | Program lead: release sweep trigger "15,45 * * * *" (production-only), recorded on #2832; ADR 0154->0158 workflow comment in both repos at the release window | program-lead |  |
+| 2026-12-04T00:05-08:00 | Seam fixes: migrations become 0181-0183; a finalize killed before its data check goes to failed and is retried; enrichment runs before the publication request; P3 docs filed as #2839 | lead |  |
 
 ## Log
 
@@ -180,3 +181,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T23:38-08:00 | S3 verified at 7d9c3025; CI watched |
 | 2026-12-03T23:41-08:00 | P3 merged |
 | 2026-12-03T23:51-08:00 | S3 merged; every Release A step is in the epic; seam review next |
+| 2026-12-03T23:54-08:00 | dev merged into the epic again (481be94e, README union, stale gaps 0156-0158 dropped); epic-to-dev PR #2838 opened; seam review started |
+| 2026-12-04T00:05-08:00 | seam review: not-ready (migration numbers); fix round dispatched; #2839 filed |
+| 2026-12-04T00:05-08:00 | epic PR 2838 full CI on 481be94e: 53 pass, only lint red (migration numbers, in the seam fix round) |
+| 2026-12-04T00:09-08:00 | budget reset (daily): Agents today was 56 |
