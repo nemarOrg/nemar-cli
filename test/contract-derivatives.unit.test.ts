@@ -24,6 +24,7 @@ import {
   DerivativeContractError,
   type DerivativeKeyFields,
   INPUT_DIGEST_V2_FORMAT,
+  INPUT_DIGEST_V3_FORMAT,
   LOCATIONS_NONE,
   RETENTION_CLASSES,
   SERVING_INDEX_NONE,
@@ -33,11 +34,16 @@ import {
   SUPERSEDED_GRACE_DAYS,
   type StoreContentRow,
   type StoreRowV2,
+  type StoreUnreadRow,
+  UNREAD_CODE_RE,
+  UNREAD_MARK,
   derivativeKey,
   derivativeKeyText,
   inputDigest,
   inputDigestV2,
   inputDigestV2Text,
+  inputDigestV3,
+  inputDigestV3Text,
   storeContentHeader,
   storeContentSha256,
   storeLocationsSha256,
@@ -136,12 +142,23 @@ interface DigestV2Vector {
   digest: string;
 }
 
+interface DigestV3Vector {
+  name: string;
+  note?: string;
+  read: StoreRowV2[];
+  unread: StoreUnreadRow[];
+  text: string;
+  digest: string;
+}
+
 interface VectorFile {
   store_locations: LocationsVector[];
   input_digest_v2: DigestV2Vector[];
+  input_digest_v3: DigestV3Vector[];
   refused: {
     store_locations: Array<{ name: string; labels: ChannelText[]; attributes: unknown }>;
     input_digest_v2: Array<{ name: string; field: string; rows: unknown }>;
+    input_digest_v3: Array<{ name: string; field: string; read: unknown; unread: unknown }>;
   };
 }
 
@@ -196,6 +213,7 @@ describe("the vector file", () => {
       "input_digest",
       "store_locations",
       "input_digest_v2",
+      "input_digest_v3",
       "derivative_key",
     ]);
   });
@@ -1327,6 +1345,119 @@ describe("input digest, version 2 (rows of four fields)", () => {
       expect(entry.field).toBe(
         entry.name === "a row that is a list" ? "stores_content" : "locations",
       );
+    }
+  });
+});
+
+describe("input digest, version 3 (ADR 0123, amendment 2026-12-04)", () => {
+  const V3 = FILE.input_digest_v3;
+  const vectorV3 = (name: string): DigestV3Vector => {
+    const vector = V3.find((entry) => entry.name === name);
+    if (!vector) throw new Error(`no input digest v3 vector named ${name}`);
+    return vector;
+  };
+  const readRow = (over: Partial<StoreRowV2> = {}): StoreRowV2 => ({
+    path: "sub-01/eeg/sub-01_task-rest_eeg.edf",
+    group: "eeg",
+    content_sha256: "a".repeat(64),
+    locations: LOCATIONS_NONE,
+    ...over,
+  });
+  const unreadRow = (over: Partial<StoreUnreadRow> = {}): StoreUnreadRow => ({
+    path: "sub-02/eeg/sub-02_task-rest_eeg.edf",
+    group: "eeg",
+    code: "read_failed",
+    ...over,
+  });
+  const refusedField = (read: unknown, unread: unknown): string | undefined =>
+    refused(() => inputDigestV3Text(read as StoreRowV2[], unread as StoreUnreadRow[])).field;
+
+  test("the file holds the version 3 vectors, so a pass cannot be vacuous", () => {
+    expect(V3.map((v) => v.name)).toEqual([
+      "all read",
+      "one unread among reads",
+      "an unread row before a read row in code point order",
+      "an unread row after a read row in code point order",
+      "all unread",
+      "no rows",
+    ]);
+    expect(FILE.refused.input_digest_v3.length).toBe(20);
+  });
+
+  for (const vector of FILE.input_digest_v3) {
+    test(`${vector.name}: the text, and its SHA-256 from node:crypto`, async () => {
+      expect(inputDigestV3Text(vector.read, vector.unread)).toBe(vector.text);
+      expect(await inputDigestV3(vector.read, vector.unread)).toBe(vector.digest);
+      expect(vector.digest).toBe(`sha256:${sha256Of(vector.text)}`);
+      expect(vector.text.startsWith(`${INPUT_DIGEST_V3_FORMAT}\n`)).toBe(true);
+    });
+  }
+
+  test("the format, the mark and the code rule are the definition's", () => {
+    expect(INPUT_DIGEST_V3_FORMAT).toBe("nemar.input-digest.v3");
+    expect(UNREAD_MARK).toBe("unread");
+    expect(UNREAD_CODE_RE.test("a".repeat(40))).toBe(true);
+    expect(UNREAD_CODE_RE.test("a".repeat(41))).toBe(false);
+    expect(UNREAD_CODE_RE.test("read_failed\n")).toBe(false);
+  });
+
+  test("an all-read text is version 2's rows under another header, so the digests differ", () => {
+    const v3 = vectorV3("all read");
+    const v2 = DIGEST_V2_VECTORS[0];
+    expect(v3.read).toEqual(v2.rows);
+    expect(v3.text.slice(INPUT_DIGEST_V3_FORMAT.length)).toBe(
+      v2.text.slice(INPUT_DIGEST_V2_FORMAT.length),
+    );
+    expect(v3.digest).not.toBe(v2.digest);
+  });
+
+  test("read and unread rows sort together by code point, not by UTF-16 unit (MUTATION: sort each kind apart, or by UTF-16)", () => {
+    const before = vectorV3("an unread row before a read row in code point order");
+    expect(before.text.split("\n").slice(1, 3)).toEqual([
+      `sub-01/${HALFWIDTH_FULL_STOP}\teeg\t${UNREAD_MARK}\tconvert_failed`,
+      `sub-01/${GRINNING_FACE}\teeg\t${before.read[0].content_sha256}\tnone`,
+    ]);
+    const after = vectorV3("an unread row after a read row in code point order");
+    expect(after.text.split("\n")[2]).toBe(
+      `sub-01/${GRINNING_FACE}\teeg\t${UNREAD_MARK}\tconvert_failed`,
+    );
+  });
+
+  test("the rows may come in any order, and a different code, group or kind is a different digest", async () => {
+    const read = [readRow(), readRow({ path: "sub-03/x.edf" })];
+    const unread = [unreadRow(), unreadRow({ path: "sub-00/x.edf" })];
+    const base = await inputDigestV3(read, unread);
+    expect(await inputDigestV3([...read].reverse(), [...unread].reverse())).toBe(base);
+    expect(await inputDigestV3(read, [unreadRow({ code: "convert_failed" }), unread[1]])).not.toBe(
+      base,
+    );
+    expect(await inputDigestV3(read, [unreadRow({ group: "ieeg" }), unread[1]])).not.toBe(base);
+    // A store read is a different input from the same store unread.
+    expect(await inputDigestV3([...read, readRow({ path: unread[0].path })], [unread[1]])).not.toBe(
+      base,
+    );
+  });
+
+  test("no rows at all is the header alone; the keying check, not the definition, needs a read row", async () => {
+    expect(inputDigestV3Text([], [])).toBe(`${INPUT_DIGEST_V3_FORMAT}\n`);
+    expect(await inputDigestV3([], [])).toBe(vectorV3("no rows").digest);
+  });
+
+  test("each refused vector has no digest and names its field", async () => {
+    for (const entry of FILE.refused.input_digest_v3) {
+      expect(refusedField(entry.read, entry.unread), entry.name).toBe(entry.field);
+      const error = await rejects(
+        inputDigestV3(entry.read as StoreRowV2[], entry.unread as StoreUnreadRow[]),
+      );
+      expect(error.field).toBe(entry.field);
+    }
+  });
+
+  test("a path in a read row and an unread row is refused whichever order they sort in (MUTATION: check repeats within one kind only)", () => {
+    for (const path of ["a", "z"]) {
+      expect(
+        refusedField([readRow({ path })], [unreadRow({ path }), unreadRow({ path: "m" })]),
+      ).toBe("path");
     }
   });
 });
