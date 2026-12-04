@@ -341,7 +341,9 @@ describe("the production reads that opt out send once", () => {
     process.env.VERBOSE = "1";
     script = [UNAVAILABLE_10, OK];
     triggerOpportunisticRefresh();
-    while (!stderrLines.some((l) => l.startsWith("[completion] opportunistic refresh failed"))) {
+    // Bounded, so a regression fails on the counts below rather than on the test's timeout.
+    for (let turn = 0; turn < 200; turn++) {
+      if (stderrLines.some((l) => l.startsWith("[completion] opportunistic refresh failed"))) break;
       await Bun.sleep(1);
     }
     expect(received.length).toBe(1);
