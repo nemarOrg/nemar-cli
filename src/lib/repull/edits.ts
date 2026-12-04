@@ -384,17 +384,13 @@ export function canonicalValue(value: unknown): string {
 
 /**
  * A git-held FIF file as the import scrub leaves it (ADR 0159), or nothing: a file the scrub would
- * leave alone or refuse, and a file whose read throws (hostile bytes the reader does not class as
- * damaged), which is then unexplained, never a failed re-pull plan. `plan` is the import's planner;
- * a test hands in one that throws to reach the last case, which no known file does.
+ * leave alone or refuse, and a file whose read throws, which is then unexplained, never a failed
+ * re-pull plan.
  */
-export async function fifPatched(
-  path: string,
-  bytes: Buffer,
-  plan: typeof planFifPatch = planFifPatch,
-): Promise<Buffer[]> {
+async function fifPatched(path: string, bytes: Buffer): Promise<Buffer[]> {
+  // Untested defense: no input is known to make the in-memory reader throw.
   try {
-    const p = await plan(bufferSource(bytes), path);
+    const p = await planFifPatch(bufferSource(bytes), path);
     if (p.incomplete || p.refused || p.ranges.length === 0) return [];
     return [Buffer.from(applyPatchRanges(bytes, p.ranges))];
   } catch {

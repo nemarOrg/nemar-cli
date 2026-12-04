@@ -24,7 +24,7 @@ import { bufferSource } from "../shared/identifier-readers";
 import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
 import { buildDoiBadge } from "../shared/standard-edits/readme";
 import { mergeDescription } from "../src/lib/repull/description";
-import { type Side, bareDoi, explainEdit, fifPatched } from "../src/lib/repull/edits";
+import { type Side, bareDoi, explainEdit } from "../src/lib/repull/edits";
 import { badgeStrips } from "../src/lib/repull/overlay";
 import { toTagCheck } from "../src/lib/repull/preflight";
 import { bytesPhrase, orphanPhrase } from "../src/lib/repull/render";
@@ -136,20 +136,6 @@ describe("a scrubbed key needs the same declared size", () => {
   test("an unknown size on either side is not the same size", async () => {
     expect(await explainEdit("sub-01/eeg/x.edf", annex(UNSIZED), annex(OTHER), dead)).toBeNull();
     expect(await explainEdit("sub-01/eeg/x.edf", annex(SIZED), annex(UNSIZED), dead)).toBeNull();
-  });
-});
-
-describe("a FIF read that throws leaves the path unexplained, never fails the plan", () => {
-  test("a planner fault on hostile bytes is no patch", async () => {
-    const bytes = readFileSync(
-      join(import.meta.dir, "fixtures", "fif", "sub-A0523_task-edited_split-01_meg.fif"),
-    );
-    const throwing = async () => {
-      throw new RangeError("range");
-    };
-    expect(await fifPatched("sub-A0523/meg/x.fif", bytes, throwing)).toEqual([]);
-    // The real planner on the same bytes gives the one patch.
-    expect((await fifPatched("sub-A0523/meg/x.fif", bytes)).length).toBe(1);
   });
 });
 
