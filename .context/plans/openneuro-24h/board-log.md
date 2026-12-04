@@ -48,6 +48,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:41-08:00 | P2 scope additions accepted: shared/readers/nifti.ts reports a cut header or deflated DICOM as person-field-unread; local dataset screen gains bids_photo_files | lead |  |
 | 2026-12-03T20:31-08:00 | Owner: a private window only for each dataset's correction run is accepted; FIF dates under ADR 0091 filed as #2811 | owner |  |
 | 2026-12-03T20:31-08:00 | F1 is held out of the epic and retargets to dev after the epic merges (Release B, ADR 0159) | lead |  |
+| 2026-12-03T20:38-08:00 | F1: a FIF read that ends partial is refused at import and re-pull (ADR 0089, nothing unscrubbed is copied); structural bounds deterministic, the time bound retryable; implementer reports the partial rate on R1's corpus, stop above 2% | lead |  |
+| 2026-12-03T20:38-08:00 | F1: the three corrections run only after a release with this importer is deployed, replacing the runbook's re-pull hold | lead |  |
+| 2026-12-03T20:44-08:00 | P5b: a failed stats read hides the decorative card for one landing cache period (accepted); share definitions accepted if they match the dashboard's | lead |  |
+| 2026-12-03T20:48-08:00 | Availability share is complete / (mirrors - unknown) with coverage shown, on the website and the dashboard alike (ADR 0054); same rounding on both | lead |  |
+| 2026-12-03T20:58-08:00 | Owner: merge nemarDatasets/.github#174 now (per-dataset concurrency group; released Worker unaffected, more imports run in parallel) | owner |  |
+| 2026-12-03T21:03-08:00 | A time shortfall is never credited by the mirror acknowledgment (it can hide a person field of any reader); re-screen once, then held with its cause | lead |  |
+| 2026-12-03T21:06-08:00 | recordings-unread is not credited either (a readable-format file not read); a mirror short only on time or recordings-unread gets P2's single re-screen, then is held (no-rule, screen_incomplete) | lead |  |
+| 2026-12-03T21:15-08:00 | Five credited paths that hide a person field (SNIRF, NIRx, BrainVision, FIF before meas info, NIfTI-2) are fixed in the epic before Release A (card S3), not deferred: the epic makes the acknowledgment automatic | lead |  |
+| 2026-12-03T21:17-08:00 | Program rule: a change to a deployed dataset workflow (nemarDatasets/.github) lands with its nemar-cli authoring-copy PR to dev, merged by the program lead in one window; tell the program lead before any .github merge | program-lead |  |
 
 ## Log
 
@@ -115,3 +124,16 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:20-08:00 | docs#160 merged (8d83c598, Pages retry built); anchor live; P2 CI rerun |
 | 2026-12-03T20:31-08:00 | P2 and T1 merged; #2724 closed; P3 merging the epic in; F1 reviews next; P5b ready |
 | 2026-12-03T20:32-08:00 | P5b dispatched; F1 r1 panel started; F1 renaming its ADR to 0159 and held for dev |
+| 2026-12-03T20:33-08:00 | F1 ADR back to 0159, private-window rule in runbook and ADR (874fe657); held for dev |
+| 2026-12-03T20:34-08:00 | P3 merged the epic in (f185afc4); CI watched |
+| 2026-12-03T20:37-08:00 | PR 2799 r1 code+integrity: 0 Critical, 2 Important (one key two new keys at import; untested stops), 7 Suggestion; awaiting runbook lens |
+| 2026-12-03T20:38-08:00 | PR 2799 r1 runbook+seams: 0 Critical, 5 Important, 6 Suggestion; merged with lens A into one fix round |
+| 2026-12-03T20:44-08:00 | P5b website#643 reported (gates green); r1 review started |
+| 2026-12-03T20:48-08:00 | website#643 r1: 0 Critical, 2 Important, 7 Suggestion; all sent; dashboard alignment PR requested |
+| 2026-12-03T20:52-08:00 | P3 CI: 2 own failures (fix sent), parity needs nemarDatasets/.github PR, MEF3 date test red on the epic itself (S2 dispatched); api-test live flake |
+| 2026-12-03T20:58-08:00 | org PR nemarDatasets/.github#174 merged with owner authority |
+| 2026-12-03T21:03-08:00 | S2 PR 2820 green; time-credit gap found (registry time outcome) and ruled |
+| 2026-12-03T21:06-08:00 | S2 7c1d95d7: time uncredited; recordings-unread gap and no re-screen found; ruled |
+| 2026-12-03T21:11-08:00 | S2 ead18adb: recordings-unread uncredited, transient re-screen once; r1 panel started |
+| 2026-12-03T21:15-08:00 | PR 2820 r1 lens A: 0 Critical; 5 pre-existing credited person-field paths -> S3 dispatched; 6 suggestions + 3 test gaps to S2 with lens B |
+| 2026-12-03T21:17-08:00 | org #174 broke parity on every dev-based PR; program lead synced dev via #2824; my miss acknowledged |

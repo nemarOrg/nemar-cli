@@ -37,3 +37,8 @@ When every other step is done:
 
 ## Never
 The skill's Never list, plus: run production writes (the owner's, or the held-import release agent's under its own brief); touch the re-pull, compute or vector visibility switches; change `package.json` version; merge dev or main; merge nemar-observability or nemarDatasets/.github.
+
+## Deployed dataset workflows (program rule, 2026-12-04)
+
+A change to a workflow deployed in nemarDatasets/.github never merges alone: `test/dataset-workflow-parity.test.ts` compares every nemar-cli PR's authoring copy with the live org copy, so an org merge turns every PR whose base lacks the change red.
+Tell the program lead before any nemarDatasets/.github merge; the program lead merges it together with the nemar-cli authoring-copy PR into `dev`, in one window.
