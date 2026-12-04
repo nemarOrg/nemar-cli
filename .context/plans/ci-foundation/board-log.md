@@ -168,3 +168,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:45-08:00 | B2c worker is active with scoped test and helper changes in progress. No worker report or phase PR yet. Mailbox current through line 26. |
 | 2026-12-04T08:49-08:00 | Each of the three migration 0141 scenarios passed independently in the worker receipt. B2c is running its targeted batches and negative checks. No new lead mail. |
 | 2026-12-04T08:55-08:00 | B2c #2858 exact head 7417e940 verified. Targeted and neighboring receipts 2473 passed across 68 files, 0141 isolated and file-order tests passed, guard 5 passed with negative checks. Local D1 gate passed after isolation. Requested Claude round 1. |
+| 2026-12-04T09:00-08:00 | B2c worker exited 0 and filed its final report for 7417e940. PR, tests and evidence match. Awaiting round 1 and Tests completion. |

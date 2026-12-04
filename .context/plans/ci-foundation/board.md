@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T08:55-08:00 |
-| Next tick | 2026-12-04T09:00-08:00 |
+| Last tick | 2026-12-04T09:00-08:00 |
+| Next tick | 2026-12-04T09:05-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -201,7 +201,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241d2-59db-78c1-a546-d31e3cb2ee11 | round 2 final comment | codex | gpt-6.2-sol medium | B2b | 2026-12-04T08:10-08:00 | reported |
 | 01a241df-7232-79e0-8b26-090b0d22387a | implementer r1 | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:25-08:00 | reported |
 | 01a241e5-7272-7602-a193-7fadf87eac59 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:32-08:00 | reported |
-| 01a241ed-66b2-7103-8f10-0eb0df26ca2d | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:40-08:00 | running |
+| 01a241ed-66b2-7103-8f10-0eb0df26ca2d | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:40-08:00 | reported |
 
 ## Previous Codex handoff, 2026-12-04
 
