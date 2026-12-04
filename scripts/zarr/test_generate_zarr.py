@@ -14024,26 +14024,36 @@ class TestMainRetryPendingRound(unittest.TestCase):
         # The provenance changed (a new license), so A's published store is stale.
         # A deferral must not leave it in the index claiming the new commit and a
         # complete dataset: it is pending, and the next round rebuilds it.
+        #
+        # B converts in the deferring run, so the index still serves a store. Were
+        # every served store deferred, the run would refuse to publish an index
+        # serving none of them (#1802; TestMainKeepsTheServingCopy), which is a
+        # different question from this one.
         self.first_round()
         self.row = {**self.row, "license": "CC-BY-4.0"}
-        restore = self._no_scratch()
+        self.materialize_b()
+        saved = (generate_zarr.STREAM_EDF_MIN_BYTES, generate_zarr.SCRATCH_STREAM_FACTOR)
+        self._bigger_a_streams_with_an_absurd_charge()  # A is deferred, B fits
         rc, log, body = self.run_main("--retry-pending")
         self.assertEqual(rc, 0, log)
         self.assertIn("provenance changed", log)
+        self.assertIn(f"converted {self.B}", log)
         index = self.published_index()
-        self.assertEqual(index["stores"], [], "the stale store left the index")
+        self.assertEqual(
+            [s["path"] for s in index["stores"]], [self.B], "the stale store left the index"
+        )
         self.assertEqual(
             sorted((p["path"], p["reason"]) for p in index["pending"]),
-            [(self.A, "not_attempted"), (self.B, "not_attempted")],
+            [(self.A, "not_attempted")],
         )
-        self.assertEqual((body["pending_count"], body["not_attempted_count"]), (2, 2))
+        self.assertEqual((body["pending_count"], body["not_attempted_count"]), (1, 1))
         check_index_invariant(index)
         validate_document(index, INDEX_SCHEMA_PATH, "index")
-        restore()
-        self.materialize_b()
+        generate_zarr.STREAM_EDF_MIN_BYTES, generate_zarr.SCRATCH_STREAM_FACTOR = saved
         rc, log, _ = self.run_main("--retry-pending")
         self.assertEqual(rc, 0, log)
-        self.assertIn("converting only 2 pending recording(s)", log)
+        self.assertIn("converting only 1 pending recording(s)", log)
+        self.assertIn(f"converted {self.A}", log)
         index = self.published_index()
         self.assertEqual(sorted(s["path"] for s in index["stores"]), [self.A, self.B])
         self.assertEqual(index["license"], "CC-BY-4.0")
@@ -14053,7 +14063,16 @@ class TestMainRetryPendingRound(unittest.TestCase):
         # Without --clean the worklist is a diff from the index's commit, so a
         # deferred recording has to leave that commit where it was or the next run
         # would diff from a commit the recording was never built at.
-        self.first_round()
+        #
+        # B converts in the first run, so its store stays served while A's is
+        # deferred. Were every served store deferred, the run would refuse to
+        # publish an index serving none of them (#1802; TestMainKeepsTheServingCopy).
+        self.materialize_b()
+        rc, log, _ = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(
+            sorted(s["path"] for s in self.published_index()["stores"]), [self.A, self.B]
+        )
         first_commit = self._git("rev-parse", "HEAD")
         build_real_edf(os.path.join(self.repo, "sub-01", "eeg"), "sub-01_task-rest_eeg", seconds=12)
         self._git("add", "-A")
@@ -14066,16 +14085,16 @@ class TestMainRetryPendingRound(unittest.TestCase):
         index = self.published_index()
         self.assertEqual(index["source_commit"], first_commit, "the commit is held back")
         self.assertNotEqual(index["source_commit"], second_commit)
-        self.assertEqual(index["stores"], [], "A's store predates the change")
         self.assertEqual(
-            sorted(p["path"] for p in index["pending"]), [self.A, self.B]
+            [s["path"] for s in index["stores"]], [self.B], "A's store predates the change"
         )
+        self.assertEqual(sorted(p["path"] for p in index["pending"]), [self.A])
         restore()
         rc, log, _ = self.run_main(clean=False)
         self.assertEqual(rc, 0, log)
         self.assertIn(f"converted {self.A}", log)
         index = self.published_index()
-        self.assertEqual([s["path"] for s in index["stores"]], [self.A])
+        self.assertEqual(sorted(s["path"] for s in index["stores"]), [self.A, self.B])
         self.assertEqual(index["source_commit"], second_commit)
 
     def _manifest(self) -> dict:
