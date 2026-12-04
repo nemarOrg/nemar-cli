@@ -299,9 +299,10 @@ describe("coverage and summaries", () => {
       "sub-03/anat/t1.nii.gz",
       "participants.tsv",
     ]);
-    // The EEGLAB reader reads the .set and claims the .fdt beside it (card A5).
-    expect(cov.byReader).toEqual({ edf: 2, eeglab: 1 });
-    expect(cov.unscreened).toEqual({ ".fif.gz": 1, ".nii.gz": 1 });
+    // The EEGLAB reader reads the .set and claims the .fdt beside it (card A5); the FIF reader
+    // reads the .fif.gz (card R1).
+    expect(cov.byReader).toEqual({ edf: 2, eeglab: 1, fif: 1 });
+    expect(cov.unscreened).toEqual({ ".nii.gz": 1 });
   });
 
   test("summaries carry counts, and shapes carry no letters or digits", () => {

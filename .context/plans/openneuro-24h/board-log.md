@@ -38,6 +38,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Owner raised today's agent budget to 60 (2026-12-03) | owner |  |
 | 2026-12-03T17:43-08:00 | R3: unkeyed session_name parts fire only when capitalized or caseless (accepted; both real fixtures and 640 public sessions silent) | lead |  |
 | 2026-12-03T17:47-08:00 | Program (triage session) now owns epic-to-dev and dev-to-main merges, ADR/migration numbers and patch milestones; release plan sent: A = epic (P1-P4, S1, R1-R3, #2724 seam), P5b via website flow, B = F1 follow-on | lead |  |
+| 2026-12-03T17:48-08:00 | P2: mirrors are credited by the import's own SourceDatasets entry, so recording dates qualify (owner decision Q4); ADR 0153 states it; no-rule split into release-gate plus held_detail | lead |  |
+| 2026-12-03T17:48-08:00 | Program: ADR numbers P1 0156, P2 0157, P3 0158, F1 0159 (renumber at epic-to-dev); Release A in 0.10.72 after G1a and MeSH; Release B (F1) in 0.10.74; epic-to-dev PR goes to the program lead | lead |  |
+| 2026-12-03T17:48-08:00 | P3 acceptance adds #2161, #1320 (orphan annex-uuid marker) and #1993 (tag-read denial); #1370, #1904, #2693 reconciled by cause in the first-24h watch after Release A | lead |  |
+| 2026-12-03T17:49-08:00 | P3: release order is a code gate (one dispatch until the org workflow readback shows the per-dataset group); headroom counts in-flight jobs; manual multi-id imports fan out per id; retry dispatches claim their row | lead |  |
 
 ## Log
 
@@ -81,3 +85,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | docs#159 review: 3 Important (merge order, truncated block, stale prose) fixed by lead at 5df5875, blocks verified against generator; P2 and P3 r1 panels started |
 | 2026-12-03T17:45-08:00 | docs#159 merged (owner-authorized); observability#128 merged on owner instruction; P5a done |
 | 2026-12-03T17:47-08:00 | docs#159 live; reader CI reruns; triage informed of release plan; T1 dispatched; P2 r1 errors-lens report in (3 Important), awaiting code lens |
+| 2026-12-03T17:47-08:00 | PR 2758 r1 errors+seams: 0 Critical, 4 Important (incomplete-scan verdict, release-order storm, queued-only bound, stale coverage text), 5 Suggestion, stale-text list; awaiting code lens |
+| 2026-12-03T17:48-08:00 | PR 2759 r1: 1 Critical, 7 Important, rest moderate; fix round sent |
+| 2026-12-03T17:48-08:00 | program lead: numbers, milestones and hot files exchanged |
+| 2026-12-03T17:49-08:00 | PR 2758 r1: 0 Critical, 7 Important across two lenses; fix round sent with #2161, #1320, #1993 |
+| 2026-12-03T17:51-08:00 | T1 PR 2783 (G1 patch, sandbox-proven loopback); review started |
+| 2026-12-03T17:55-08:00 | PR 2783 r1 clean + 1 suggestion; env-reader hardening filed #2786 |
+| 2026-12-03T18:01-08:00 | R1 merged (de777740); F1 dispatched; R2 and R3 merging the epic in |

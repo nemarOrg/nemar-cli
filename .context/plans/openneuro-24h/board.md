@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 60 | 33 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 60 | 35 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,17 +62,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | P1 | publish held import on verdict (#2714) |  | hard |  | - | done | none | 2723 | r1 code+concurrency, errors+auth 15 fixed (1 Critical); r2 delta 4 fixed (lead verified 8528b11b, 84 tests) | 2026-12-03 09:14 | 2d | merged cb2faa4d |
 | P4 | time-to-publish and availability metrics (#2717) |  | implement |  | - | done | none | 2722 | r1 code+tests, errors+types 19 fixed; r2 delta 5 fixed (lead verified) | 2026-12-03 09:14 | 1d | merged 9812751d |
-| R1 | FIF reader (#2721) |  | hard |  | claude-opus | review | none | 2725 | r1 code+tests 10 fixed (1 Critical) + owner birthday rule; r2 delta 3 fixed (lead verified e9e18c6d, 575 tests) | 2026-12-03 09:14 | 2d | merge after docs#159 and CI |
-| R2 | NIfTI reader (#2721) |  | implement |  | claude-opus | review | none | 2727 | r1 code+tests+errors 8 fixed; r2 delta 3 fixed (lead verified fb84696e, 572 tests) | 2026-12-03 10:01 | 1d | merge after docs#159 and CI |
-| R3 | MEF3 reader (#2721) |  | hard |  | claude-opus | review | none | 2728 | r1 code+tests+errors 7 fixed; r2 delta 3 fixed (lead verifying 7070e3fb) | 2026-12-03 10:40 | 2d | lead verify; merge after docs#159 and CI |
-| P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | claude-opus | review | P1 | 2759 |  | 2026-12-03 15:30 | 2d | r1 panel |
-| P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | claude-opus | review | P1 | 2758 |  | 2026-12-03 15:30 | 2d | r1 panel |
+| R1 | FIF reader (#2721) |  | hard |  | - | done | none | 2725 | r1 code+tests 10 fixed (1 Critical) + owner birthday rule; r2 delta 3 fixed (lead verified e9e18c6d, 575 tests) | 2026-12-03 09:14 | 2d | merged de777740 |
+| R2 | NIfTI reader (#2721) |  | implement |  | claude-opus | review | none | 2727 | r1 code+tests+errors 8 fixed; r2 delta 3 fixed (lead verified fb84696e, 572 tests) | 2026-12-03 10:01 | 1d | merge epic (R1 landed); then merge on CI |
+| R3 | MEF3 reader (#2721) |  | hard |  | claude-opus | review | none | 2728 | r1 code+tests+errors 7 fixed; r2 delta 3 fixed (lead verifying 7070e3fb) | 2026-12-03 10:40 | 2d | merge epic (R1, R2); then merge on CI |
+| P2 | fix then publish, auto-acknowledge (#2715) |  | hard |  | claude-opus | review | P1 | 2759 |  | 2026-12-03 15:30 | 2d | r1 fixes (1 Critical history photos, 6 Important); then r2 delta |
+| P3 | no pace cap, quarantine recovery (#2716) |  | hard |  | claude-opus | review | P1 | 2758 |  | 2026-12-03 15:30 | 2d | r1 fixes (release-order gate, retry claims, fan-out, exact-scan verdicts); then r2 delta |
 | P5a | observability section (#2718) |  | implement |  | - | done | P4 | 128 | r1 code+tests+errors 7 fixed (lead verified c71f784) | 2026-12-03 15:40 | 1d | merged 4b6da826 (observability) |
 | P5b | website card and admin list (#2718) |  | implement |  |  | todo | P4,P2 |  |  |  | 1d | after P4 |
 | REL | seam review, release, start importing (#2719) |  | lead |  |  | outline | P1,P2,P3,P4,P5a,P5b,R1,R2,R3 |  |  |  | 2d | owner at C2 |
 | S1 | redaction markers are not names (#2715) |  | implement |  | - | done | none | 2726 | r1 code+tests clean, 2 nits fixed 94495b0f, lead verified | 2026-12-03 11:05 | 0.5d | merged 75e20a5b |
-| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  |  | todo | R1 |  |  |  | 3d | after R1 merges |
-| T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | claude-worker | active | none |  |  | 2026-12-03 18:00 | 0.5d | await report |
+| F1 | FIF header scrub, import and corrections (#2713) |  | hard |  | claude-worker | active | R1 |  |  | 2026-12-03 18:10 | 3d | await report |
+| T1 | land #2724 finalize-gate seam (G1 patch) |  | implement |  | claude-opus | review | none | 2783 | r1 code+tests clean + 1 suggestion fixed 8424cc04 (lead verified the revert checks) | 2026-12-03 18:00 | 0.5d | merge when CI green |
 
 ## Questions
 
@@ -101,13 +101,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | impl-R1 Opus-high | implementer | claude-worker |  | R1 Opus-high | 2026-12-03 09:14 | running |
 | impl-P1 | implementer | claude-worker | Opus high | P1 | 2026-12-03 09:14 | closed |
 | impl-P4 | implementer | claude-worker | Opus medium | P4 | 2026-12-03 09:14 | closed |
-| impl-R1 | implementer | claude-worker | Opus high | R1 | 2026-12-03 09:14 | idle |
+| impl-R1 | implementer | claude-worker | Opus high | R1 | 2026-12-03 09:14 | closed |
 | rev-2722-a | r1 code+tests | claude-opus | Opus medium | P4 | 2026-12-03 10:00 | done |
 | rev-2722-b | r1 errors+types | claude-opus | Opus medium | P4 | 2026-12-03 10:00 | done |
-| impl-R2 | implementer | claude-worker | Opus medium | R2 | 2026-12-03 10:01 | idle |
+| impl-R2 | implementer | claude-worker | Opus medium | R2 | 2026-12-03 10:01 | running |
 | rev-2723-a | r1 code+tests+concurrency | claude-opus | Opus medium | P1 | 2026-12-03 10:40 | done |
 | rev-2723-b | r1 errors+auth+types | claude-opus | Opus medium | P1 | 2026-12-03 10:40 | done |
-| impl-R3 | implementer | claude-worker | Opus high | R3 | 2026-12-03 10:40 | idle |
+| impl-R3 | implementer | claude-worker | Opus high | R3 | 2026-12-03 10:40 | running |
 | rev-2722-r2 | r2 delta | claude-opus | Opus medium | P4 | 2026-12-03 11:00 | done |
 | rev-2725-a | r1 code+tests | claude-opus | Opus medium | R1 | 2026-12-03 11:05 | done |
 | impl-S1 | implementer | claude-worker | Opus medium | S1 | 2026-12-03 11:05 | closed |
@@ -116,16 +116,18 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2728-a | r1 code+tests+errors | claude-opus | Opus medium | R3 | 2026-12-03 11:30 | done |
 | rev-2726-a | r1 code+tests | claude-opus | Opus medium | S1 | 2026-12-03 11:30 | done |
 | ops-exposure | verify FIF names, scrub plan, OpenNeuro draft | claude-opus | Opus medium | ops | 2026-12-03 11:30 | running |
-| impl-P2 | implementer | claude-worker | Opus high | P2 | 2026-12-03 15:30 | idle |
-| impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03 15:30 | idle |
+| impl-P2 | implementer | claude-worker | Opus high | P2 | 2026-12-03 15:30 | running |
+| impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03 15:30 | running |
 | rev-2727-r2 | r2 delta | claude-opus | Opus medium | R2 | 2026-12-03 15:30 | done |
 | rev-2725-r2 | r2 delta | claude-opus | Opus medium | R1 | 2026-12-03 16:00 | done |
 | impl-P5a | implementer | claude-worker | Opus medium | P5a | 2026-12-03 15:40 | closed |
 | rev-obs128-a | r1 code+tests+errors | claude-opus | Opus medium | P5a | 2026-12-03 16:20 | done |
 | rev-2728-r2 | r2 delta | claude-opus | Opus medium | R3 | 2026-12-03 16:35 | done |
 | rev-docs159 | docs review | claude-opus | Opus medium | docs | 2026-12-03 16:35 | done |
-| rev-2758-a | r1 review | claude-opus | Opus medium | P3 | 2026-12-03 16:55 | running |
-| rev-2758-b | r1 review | claude-opus | Opus medium | P3 | 2026-12-03 16:55 | running |
-| rev-2759-a | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | running |
+| rev-2758-a | r1 review | claude-opus | Opus medium | P3 | 2026-12-03 16:55 | done |
+| rev-2758-b | r1 review | claude-opus | Opus medium | P3 | 2026-12-03 16:55 | done |
+| rev-2759-a | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | done |
 | rev-2759-b | r1 review | claude-opus | Opus medium | P2 | 2026-12-03 16:55 | done |
-| impl-T1 | implementer | claude-worker | Opus medium | T1 | 2026-12-03 18:00 | running |
+| impl-T1 | implementer | claude-worker | Opus medium | T1 | 2026-12-03 18:00 | idle |
+| rev-2783 | r1 code+tests | claude-opus | Opus medium | T1 | 2026-12-03 18:30 | done |
+| impl-F1 | implementer | claude-worker | Opus high | F1 | 2026-12-03 18:10 | running |
