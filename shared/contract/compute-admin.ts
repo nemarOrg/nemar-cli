@@ -749,7 +749,7 @@ export const ComputePipelineRunResponseSchema = z
             /** A runner run's dataset: the memory its job would be granted, in MiB (ADR 0163). */
             memory_mb: z.number().int().positive().optional(),
             /** `sized` from the serving index, or the registry's figure. */
-            memory_basis: z.string().optional(),
+            memory_basis: z.enum(["sized", "registry"]).optional(),
           })
           .passthrough(),
       )
