@@ -63,6 +63,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:26-08:00 | Mailbox line 29 authorizes the four additional B2d files for the seven existing diagnostics. Prefer precise types; any unavoidable cast is local and explains the Bun/Workers collision. Escalate any further scope. | lead |  |
 | 2026-12-04T09:40-08:00 | Mailbox line 30: prepare a real dev merge on an isolated gate branch after B2d. Lead runs seam review, fast-forwards the epic and opens the epic-to-dev PR. | lead |  |
 | 2026-12-04T10:09-08:00 | Inbox line 32 clears the single import-auto-ack typed reader adjustment and requires it in the final PR body. Comparable type-only fixes may be listed; behavior changes require escalation. | lead |  |
+| 2026-12-04T13:22-08:00 | Pin CI's nemar-process checkout to the last b3 commit until #2866 lands | owner |  |
+| 2026-12-04T15:03-08:00 | G1b: mesh-store-d1 migrates in #2871; G9 (#2772), rest of G5 (#2859), G6 (#2377) descoped from #2813; ADR 0162 accepted in #2871 | owner |  |
 
 ## Log
 
@@ -196,3 +198,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T10:20-08:00 | Dev advanced to 4b274c21 while seam review was pending. Dry merge with 28ed795f succeeded. The resulting four-file patch is byte-identical to the new dev delta. Sent lead the current base for final comparison. |
 | 2026-12-04T10:33-08:00 | Paused after the 20-minute lead-review wait. No open epic-to-dev PR or further manager-authorized change. Candidate 28ed795f and receipts preserved, inbox through line 32. |
 | 2026-12-04T13:02-08:00 | Lead (program-lead) took over the paused G1 board; G1 manager session gone. Gate refreshed with dev cccc2b7c at 4e62a33e, PR #2871 opened, seam review (Opus medium) dispatched. |
+| 2026-12-04T13:09-08:00 | #2871 shard 3 red: compute-recipes-process-drift expects nemar-floor 1.0.0-b4 (nemar-process #164 merged 18:56Z, after dev's last green 18:46Z). Not the diff; blocks every PR. Asked owner Q2. |
+| 2026-12-04T13:25-08:00 | Seam review of #2871: not-ready pending owner descope (G9, G5, G6) and ADR 0162; findings 3,4,8,9,10 dispatched to a gate worker; 5,6 lead records. Pin PR #2872 opened for the b4 drift (owner Q-B4), #2866 told to undo it. integration-dev shard 3 red on NLM timeout (external; rerun after the pin). |
+| 2026-12-04T15:04-08:00 | #2872 r1 clean (one reviewer), suggestion fixed 2d2170c2; CI running. Gate fixes 08b71d26..036663f7 verified by report; round-2 worker on mesh-store-d1 and ADR 0162. #2813 descope posted; #2859 widened; #2871 body lists closures. |

@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | program-lead |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T13:02-08:00 |
-| Next tick | 2026-12-04T13:32-08:00 |
+| Last tick | 2026-12-04T15:04-08:00 |
+| Next tick | 2026-12-04T15:34-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 | B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | review | B2d | 2871 | - | 2026-12-04T09:56-08:00 | 4h | Gate 4e62a33e (dev cccc2b7c merged, clean; typecheck, lint pass). Seam review running; then fixes, green Tests on final head, lead merges. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | review | B2d | 2871 | seam r1: no defect; 5 findings fixed 036663f7; owner: mesh-store-d1 + ADR 0162 in round 2, G9/G5-rest/G6 descoped | 2026-12-04T09:56-08:00 | 4h | Round 2 worker (mesh-store-d1, ADR 0162); then merge dev after #2872 (b3 pin), rerun, green Tests, lead merges |
 
 ## Questions
 
@@ -110,6 +110,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB2C-0141 | B2c | May B2c make the migration 0141 scenarios independently recreate their existing state on both engines? | Authorize a test-only per-scenario fixture (Recommended) / Preserve the atomic 0141 scenario and test recovery around it | none | 2026-12-04T09:00 | closed | Granted: recreate migration 0141 pre-state per case on SQLite and D1, preserve all assertions, and run separately and in order. Escalate any other coupled caller individually. (owner, 2026-12-04T08:40-08:00) |
 | QB2D-IMPORTS | B2d | May B2d align the types in four more files reached through the lifecycle fixture on the merged B2c parent? | Authorize the four files for type-only fixes (Recommended) / Specify a narrower boundary that keeps the gate and runtime coverage | none | 2026-12-04T10:00-08:00 | closed | Granted: type-only changes in the four named files for seven diagnostics. Preserve bytes, hashing, routing and parsing. Keep both compilers, runtime coverage and ratchet gates. (owner, 2026-12-04T09:26-08:00) |
 | QB2G-ACK | GATE-B | May the G1b gate include the existing typed JSON reader at the one newly reached OpenNeuro auto-ack parse call site? | Authorize the one type-only call-site change (Recommended) / Specify another route to both clean compilers | none | 2026-12-04T11:00-08:00 | closed | Granted: use the existing JSON reader at the one auto-ack parse site, preserve request and result semantics, and include it in the final PR body. (owner, 2026-12-04T10:09-08:00) |
+| Q-B4 | - | nemar-process #164 (b4) merged to its dev at 18:56Z; CI checks out nemar-process dev, so compute-recipes-process-drift fails unit-pure shard 3 on every nemar-cli PR (#2871 included) until #2866 lands. How to unblock? | Pin CI's nemar-process checkout to the last b3 commit until #2866 (Recommended) / Finish the b4 release sequence now and land #2866 first / Merge #2871 over this one red check | none | 2026-12-04T17:00-08:00 | answered | Pin CI to b3 (owner, 2026-12-04) (owner, 2026-12-04T13:22-08:00) |
+| Q-SCOPE | - | G1b seam review: descope the unfinished goals from #2813 (G9 #2772 allow-list, G5 rest of Miniflare suites #2859, G6 #2377 re-pull setup) so it closes at the #2871 merge? | Descope all three to their own issues (Recommended) / Keep #2813 open until they land / Migrate mesh-store-d1 in #2871 and descope the rest | none | 2026-12-04T17:00-08:00 | answered | Migrate mesh-store-d1 in #2871 and descope the rest (owner) (owner, 2026-12-04T15:03-08:00) |
+| Q-ADR162 | - | ADR 0162 (default data host derives from the API host) is 'proposed' while #2871 ships it and ADR 0114 says it is superseded by it. Accept 0162 at the merge? | Accept ADR 0162 in #2871 (Recommended) / Keep proposed; reword 0114 and the code comment | none | 2026-12-04T17:00-08:00 | answered | Accept ADR 0162 in #2871 (owner) (owner, 2026-12-04T15:03-08:00) |
 
 ## Proposals
 
