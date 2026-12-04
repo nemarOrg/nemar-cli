@@ -874,7 +874,12 @@ describe("what is never acknowledged, and the cause it is held for", () => {
   });
 
   test("(c) short on encrypted or person-field-unread, alone or with time: held at once, no re-screen", async () => {
-    for (const reasons of [["encrypted"], ["person-field-unread"], ["time", "encrypted"]]) {
+    for (const reasons of [
+      ["encrypted"],
+      ["person-field-unread"],
+      ["time", "encrypted"],
+      ["time", "person-field-unread"],
+    ]) {
       db.run("DELETE FROM publication_requests");
       db.run("DELETE FROM import_jobs");
       db.run("DELETE FROM datasets");
