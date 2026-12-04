@@ -91,8 +91,12 @@ export const ANONYMITY_ATTEMPTED_AT_PATH = "$.anonymity_attempted_at";
 /**
  * When the archive last asked for this dataset's Zarr stores to be rebuilt.
  *
- * Written by the publication orchestrator when a deposit is de-anonymized, and
- * read by `scripts/zarr/zarr_queue.py` off the public catalog row. It exists
+ * Written by two callers: the publication orchestrator when a deposit is
+ * de-anonymized, and the GitHub push webhook (`routes/webhooks/github.ts`) when
+ * a push to a dataset's `main` changes a recording path (#1803: a source change
+ * that bumps no version used to leave the published stores built from an older
+ * commit, with nothing to look at the dataset again). Read by
+ * `scripts/zarr/zarr_queue.py` off the public catalog row. It exists
  * because the conversion pipeline had no per-dataset re-conversion lever at
  * all: `reconcile` re-queues on a `latest_version` change or a GLOBAL
  * `ZARR_ENGINE_VERSION` bump, and de-anonymization changes neither -- the tag
