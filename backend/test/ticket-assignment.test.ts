@@ -11,6 +11,7 @@ import {
   isRestrictedQueue,
   resolveAssignee,
   ticketVisibleTo,
+  ticketVisibleToEveryAdmin,
 } from "../src/services/ticket-assignment";
 import { freshDb, realD1 } from "./helpers/d1";
 import { seedUser } from "./helpers/tickets";
@@ -313,6 +314,52 @@ describe("ticketVisibleTo", () => {
     const u = seedTickets();
     expect(visible({ id: u.member, role: "member" })).toEqual([]);
     expect(() => ticketVisibleTo({ id: 1, role: "owner" }, "t; DROP TABLE x")).toThrow();
+  });
+});
+
+describe("ticketVisibleToEveryAdmin", () => {
+  /** Tickets whose row says unrestricted, in a queue whose tag is restricted whatever a row says. */
+  function seedTaggedTickets(): number {
+    const admin = seedUser(db, { role: "admin" });
+    const t = (ref: string, queue: string, restricted: number, excluded: number | null) =>
+      db.run(
+        "INSERT INTO mail_tickets (ref, queue_tag, restricted, excluded_user_id, requester_email) VALUES (?, ?, ?, ?, 'a@example.com')",
+        [ref, queue, restricted, excluded],
+      );
+    t("openaaaaaa", "q", 0, null);
+    t("restraaaaa", "q", 1, null);
+    t("openxaaaaa", "q", 0, admin);
+    t("securaaaaa", "security", 0, null);
+    t("conduaaaaa", "conduct", 0, null);
+    t("legalaaaaa", "legal-process", 0, null);
+    return admin;
+  }
+  const rows = (v: { sql: string; binds: unknown[] }, alias = "mail_tickets") =>
+    db
+      .query<{ ref: string }, never[]>(
+        `SELECT ref FROM mail_tickets ${alias} WHERE ${v.sql} ORDER BY ref`,
+      )
+      .all(...(v.binds as never[]))
+      .map((r) => r.ref);
+
+  test("only an unrestricted ticket, by flag and by tag, that excludes nobody", () => {
+    seedTaggedTickets();
+    expect(rows(ticketVisibleToEveryAdmin())).toEqual(["openaaaaaa"]);
+    expect(rows(ticketVisibleToEveryAdmin("t"), "t")).toEqual(["openaaaaaa"]);
+  });
+
+  test("an admin's own rule leaves out a restricted tag whose ticket row says unrestricted", () => {
+    const admin = seedTaggedTickets();
+    const other = seedUser(db, { role: "admin" });
+    expect(rows(ticketVisibleTo({ id: other, role: "admin" }, "t"), "t")).toEqual([
+      "openaaaaaa",
+      "openxaaaaa",
+    ]);
+    expect(rows(ticketVisibleTo({ id: admin, role: "admin" }, "t"), "t")).toEqual(["openaaaaaa"]);
+  });
+
+  test("a bad alias is refused", () => {
+    expect(() => ticketVisibleToEveryAdmin("t; DROP TABLE x")).toThrow();
   });
 });
 

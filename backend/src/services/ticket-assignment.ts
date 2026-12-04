@@ -253,9 +253,37 @@ export function ticketVisibleTo(
   const excluded = `(${alias}.excluded_user_id IS NULL OR ${alias}.excluded_user_id <> ?)`;
   if (viewer.role === "owner") return { sql: excluded, binds: [viewer.id] };
   if (viewer.role === "admin") {
-    return { sql: `(${alias}.restricted = 0 AND ${excluded})`, binds: [viewer.id] };
+    const open = unrestrictedTicket(alias);
+    return { sql: `(${open.sql} AND ${excluded})`, binds: [...open.binds, viewer.id] };
   }
   return { sql: "0", binds: [] };
+}
+
+/**
+ * The tickets an admin who is not an owner may see as far as restriction goes: the ticket's own
+ * flag is clear AND its queue tag is not in {@link RESTRICTED_TAGS}, which are restricted whatever
+ * a row or a column says. The tags are bound as parameters from the one declaration.
+ */
+function unrestrictedTicket(alias: string): TicketVisibility {
+  const tags = [...RESTRICTED_TAGS];
+  return {
+    sql: `${alias}.restricted = 0 AND ${alias}.queue_tag NOT IN (${tags.map(() => "?").join(", ")})`,
+    binds: tags,
+  };
+}
+
+/**
+ * The tickets EVERY admin may see: unrestricted (by flag and by tag) and excluding nobody. It is
+ * {@link ticketVisibleTo}'s admin rule taken for every viewer at once, for a reader that has no
+ * viewer, such as the weekly report's counts (#1967), where a ticket some admin may not know
+ * exists must not be counted even as a number. `alias` must be a plain identifier.
+ */
+export function ticketVisibleToEveryAdmin(alias = "mail_tickets"): TicketVisibility {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) {
+    throw new Error("ticketVisibleToEveryAdmin: bad alias");
+  }
+  const open = unrestrictedTicket(alias);
+  return { sql: `(${open.sql} AND ${alias}.excluded_user_id IS NULL)`, binds: open.binds };
 }
 
 /** One statement of {@link mailReleaseStatements}: the caller prepares it on its own D1. */
