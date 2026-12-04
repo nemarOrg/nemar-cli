@@ -343,7 +343,7 @@ export interface DerivativeRow {
    */
   parent_key: string | null;
   /**
-   * How many stores in scope its run did not read (ADR 0123, amendment 2026-12-04, migration 0184): at least 1
+   * How many stores in scope its run did not read (ADR 0123, amendment 2026-12-04, migration 0185): at least 1
    * for a partial derivative, keyed by a version 3 input digest with unread rows; null for every other row.
    */
   unread_stores: number | null;
