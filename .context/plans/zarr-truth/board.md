@@ -47,9 +47,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
-| Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
+| Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
 ## Waves
 
@@ -60,24 +60,24 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | - | todo | - | - | - | - | 8h | dispatch; ADR number and index token from lead |
-| C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | - | todo | - | - | - | - | 6h | dispatch |
+| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 8h | awaiting report; ADR 0154 forwarded |
+| C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 6h | awaiting report |
 | C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | outline | C1 | - | - | - | 8h | card after C1 merges |
 | C4 | #1666 carried failures survive a retry | - | worker | - | - | outline | C3 | - | - | - | 6h | card after C3 merges |
-| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | outline | A1 | - | - | - | 8h | card; shares hallu-zarr.sh with A1 |
-| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | outline | - | - | - | - | 4h | card |
+| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | todo | - | - | - | - | 8h | card ready; backend webhook + read-only drift tool, no hallu-zarr.sh |
+| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | todo | - | - | - | - | 4h | dispatch when a slot frees |
 | B2 | #1805 failure codes per dataset in API | - | worker | token | - | outline | C4 | - | - | - | 6h | openapi token from lead |
-| B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 from lead |
-| O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 from lead |
+| B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
+| O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | - | A1 adds one owner step per release: sign deploy/vX.Y.Z with an owner-held SSH key after auto-tag (advisor ruling on #1379). Accept this as the deploy model for the processing host? | accept (Recommended) / keep branch-following, close #1379 as accepted risk | accept (Recommended) | 2026-12-05T16:00-08:00 | open |  |
-| Q2 | - | Staging (--test) clone follows dev as the same unix user that can read the production AWS profile. Gate it with owner-signed deploy-dev/* tags, or a separate unix user? | deploy-dev signed tags (Recommended) / separate unix user | deploy-dev signed tags (Recommended) | 2026-12-05T16:00-08:00 | open |  |
-| Q3 | - | Deploy signing key type and a second signer? | ed25519-sk, no second signer (Recommended) / passphrase file key / add a second signer | ed25519-sk, no second signer (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+| Q1 | - | A1 adds one owner step per release: sign deploy/vX.Y.Z with an owner-held SSH key after auto-tag (advisor ruling on #1379). Accept this as the deploy model for the processing host? | accept (Recommended) / keep branch-following, close #1379 as accepted risk | none | 2026-12-05T16:00-08:00 | open |  |
+| Q2 | - | Staging (--test) clone follows dev as the same unix user that can read the production AWS profile. Gate it with owner-signed deploy-dev/* tags, or a separate unix user? | deploy-dev signed tags (Recommended) / separate unix user | none | 2026-12-05T16:00-08:00 | open |  |
+| Q3 | - | Deploy signing key type and a second signer? | ed25519-sk, no second signer (Recommended) / passphrase file key / add a second signer | none | 2026-12-05T16:00-08:00 | open |  |
 | Q4 | - | Hash-lock scripts/zarr/requirements.txt to close the PyPI path? | separate issue (Recommended) / inside A1 | separate issue (Recommended) | 2026-12-05T16:00-08:00 | open |  |
 
 ## Proposals
@@ -89,3 +89,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
+| a1-impl | implementer | claude-worker | Opus high | A1 | 2026-12-03T16:06 | running |
+| c1-impl | implementer | claude-worker | Opus medium | C1 | 2026-12-03T16:06 | running |
