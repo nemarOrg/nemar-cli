@@ -82,9 +82,10 @@ export const ACK_CREDITED_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>
   "nirx-header-date",
   "brainvision-segment-date",
   "acq-time-dated",
-  // Owner decision of 2026-12-03 (ADR 0153): the FIF reader's measurement date, as the other
-  // readers' dates. The NIfTI and MEF3 dates join when their readers do.
+  // Owner decision of 2026-12-03 (ADR 0153): the FIF reader's measurement date and the NIfTI DICOM
+  // extension's dates, as the other readers' dates. MEF3's joins when its reader does.
   "fif-meas-date",
+  "nifti-dicom-date",
 ]);
 
 /**
@@ -110,7 +111,9 @@ export const ACK_CREDITED_INCOMPLETE: ReadonlySet<string> = new Set([
 /**
  * The format readers whose partial or failed reads a credited acknowledgment covers: the readers
  * of the recording formats that carry the dates of {@link ACK_CREDITED_KINDS} (EDF/BDF, SNIRF,
- * NIRx, BrainVision, and FIF since the owner's decision of 2026-12-03, ADR 0153). A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
+ * NIRx, BrainVision, and FIF and NIfTI since the owner's decision of 2026-12-03, ADR 0153). A
+ * reader joins only if no credited incomplete reason can hide a person field it did not read: FIF
+ * and NIfTI report those as `person-field-unread`, which is never credited. A shortfall of any other reader (ZIP, MATLAB, HDF5, EEGLAB, Homer) stays
  * with a person, as the report's per-reader tally (`read_by_format`) shows it.
  */
 export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
@@ -119,6 +122,7 @@ export const ACK_DATE_READERS: ReadonlySet<string> = new Set([
   "nirx",
   "brainvision",
   "fif",
+  "nifti",
 ]);
 
 /**
@@ -230,7 +234,7 @@ const INDIVIDUAL =
  */
 export const UPSTREAM_ACK_COPY: Record<UpstreamAckEntry, Copy> = {
   "public-upstream-acknowledgment": ack(
-    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, FIF measurement dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx, BrainVision or FIF recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
+    "An administrator may acknowledge many identifier screens in one act when each request is a conversion of a public, redistributable upstream dataset whose license NEMAR read from the source's own record (DataCite, OpenNeuro or PhysioNet). Such an acknowledgment covers formats the scanner does not read and image, document or tooling files and, since 2026-11-28, when the dataset credits that upstream in its dataset_description.json SourceDatasets or its deposit attestation, and the upstream is open access, the acquisition dates its recordings carry (EDF/BDF start dates, SNIRF measurement dates, NIRx header dates, BrainVision segment dates, FIF measurement dates, NIfTI DICOM dates, dated scans tables) and partial reads of EDF/BDF, SNIRF, NIRx, BrainVision, FIF or NIfTI recordings, including an unchecked screen whose only gaps are such reads; conversion and curation edits never disqualify. A free-text or local-path finding, a direct identifier, an unread sidecar, table or code file, an encrypted or corrupt recording, a partial read of any other format, any other unchecked screen, a stale screen, or a request holding a photo, face or questionnaire file or a BIDS photograph is never acknowledged this way. Each acknowledgment records a reason naming the upstream, its license, how the dataset credits it, the acknowledged kinds and the unread formats, and is the calling administrator's own act: it satisfies that administrator's approval and no other's. The weekly re-screen reads these datasets again as readers are added.",
     `${READ_SCREEN} ${READ_HEAD} ${READ_TREE} ${READ_D2} ${READ_LINEAGE}`,
     "Nothing to do for an acknowledged request: approve it as usual. A request this does not cover is reviewed individually.",
   ),
