@@ -2006,15 +2006,15 @@ dataRoutes.get("/:datasetId/page-bundle.json", (c) => {
 //
 // Registered BEFORE `/:datasetId/:version/*` so the Hono router does not
 // interpret `qa` as a version param. The QA tree is NOT version-locked --
-// it reflects whichever pipeline run last published; the website expects
-// `/<id>/qa/...` not `/<id>/<v>/qa/...`. Phase 3 punts per-version QA.
+// it holds whatever the last pipeline run uploaded before the sync was retired; the
+// website expects `/<id>/qa/...` not `/<id>/<v>/qa/...`. Phase 3 punts per-version QA.
 //
 // Visibility: same gate as the rest of this sub-app — public datasets
 // only. Private/unknown datasets 404 with no existence leak.
 //
-// Cache-Control: 300s — QA artifacts are stable per pipeline run; 5 min is
-// a reasonable client-side cache while leaving the website responsive to
-// post-sync refreshes.
+// Cache-Control: 300s. QA artifacts no longer change; 5 min is a conservative client cache.
+// The sync that last refreshed them was retired on 2026-10-13, so only the uploads
+// already in S3 are served.
 // ===========================================================================
 async function qaHandler(
   env: Bindings,
@@ -2057,7 +2057,7 @@ async function qaHandler(
         },
       });
     }
-    // QA files in S3 already have BIDS-shaped keys (the sync mirrors paths
+    // QA files in S3 already have BIDS-shaped keys (the retired sync mirrored paths
     // directly under `<id>/qa/<bids-path>`), so the presigned URL basename
     // is already the BIDS name. No Content-Disposition override needed
     // here — that fix in #513 only applies to annex-keyed dataset files

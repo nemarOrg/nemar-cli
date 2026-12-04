@@ -126,7 +126,7 @@ Steps: channel-type removal, `pop_rmbase`, `pop_eegfiltnew` high-pass 0.5 Hz, `p
 It overwrites the `.set` in place, which is the only carrier of weights and masks; the masks index the imported recording after channel and sample deletion, not the raw file (verified).
 Provenance: status CSVs and `nemar.json` only; no parameters serialized; no signalJourney writer (verified).
 It ran on Expanse under the NEMAR account with one Slurm job per recording on partition `shared` (8 CPUs, 16 GB, 10 h), raw at `<project dir>/openneuro/<ds>`, output at `.../processed/<ds>` (verified: `run_pipeline.m`, `eeg_create_and_submit_job.m`).
-Its QA tree for 269 OpenNeuro datasets was mirrored hourly from Hallu to `s3://nemar/<id>/qa/` until that sync was retired on 2026-10-13; the route at `data.nemar.org/<id>/qa/*` still serves the objects already uploaded, unversioned (verified before retirement: `scripts/hallu-qa-sync.sh`, `backend/src/routes/data.ts` L2013-2169).
+Its QA output (a QA tree on 32 datasets, measured 2026-10-12; #511's 269 was the pipeline's 2024 status list) was mirrored hourly from Hallu to `s3://nemar/<id>/qa/` until that sync was retired on 2026-10-13; the route at `data.nemar.org/<id>/qa/*` still serves the objects already uploaded, unversioned (verified before retirement: `scripts/hallu-qa-sync.sh`, `backend/src/routes/data.ts` L2013-2169).
 The website renders it as the "Data quality" panel with the caption "Snapshots reflect the most recent run, not a specific dataset version" (verified: `QualityPanel.astro`).
 That panel is the surface the new product replaces.
 
@@ -936,7 +936,7 @@ a derived-annotations side panel following the pose-sidecar precedent; draw even
 `platform/derived-products/` contract, recipe pages, admin runbook, updates to `data-api.md` and `for-agents.md`; the policy page gains the no-endorsement statement and the license-inheritance table.
 
 **sccn/NEMAR-pipeline**:
-freeze; document that it is superseded for new runs; keep the `qa/` mirror until phase 7; port its `linenoise_magn` definition into the floor's QC for continuity.
+freeze; document that it is superseded for new runs; keep the `qa/` tree and its route until phase 7 (the hourly mirror was retired on 2026-10-13); port its `linenoise_magn` definition into the floor's QC for continuity.
 
 **OpenScience-Collective/osa**:
 prompt and tool-surface update once the MCP fields exist; the HPC icon stays "coming soon" (osa#436).
