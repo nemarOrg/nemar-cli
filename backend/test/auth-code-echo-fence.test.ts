@@ -54,10 +54,8 @@ import { freshDb, realD1 } from "./helpers/d1";
 
 const APP_ORIGIN = "https://app.nemar.org";
 
-// The shape backend/wrangler-sccn.toml's dev comment prescribes for the
-// DEV_EMAIL_ALLOWLIST secret: exact human addresses, never a real domain
-// (issue #1280). The synthetic `@nemar.test` entry is admitted because its
-// TLD can never deliver.
+// Exact human addresses (the toml's rule for the DEV_EMAIL_ALLOWLIST
+// secret), plus a reserved-TLD fixture domain the code admits (issue #1280).
 const DEV_EMAIL_ALLOWLIST_SHAPE = "@nemar.test,testadmin@nemar.org";
 
 let db: Database;
