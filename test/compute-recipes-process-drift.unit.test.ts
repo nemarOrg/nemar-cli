@@ -218,15 +218,31 @@ function assignmentOf(py: string, name: string): string | null {
   return m === null ? null : (m[1] as string).replace(/\s+/g, " ");
 }
 
-/** The body of a top-level `def <name>(...)` of a Python module, up to the next top-level line, or null. */
+/**
+ * The body of a `def <name>(...)` of a Python module, at the top level or indented (a method), up to the next
+ * non-blank line indented no deeper than the `def`, or null; the first such def wins. Whitespace is collapsed, and
+ * none is kept just inside brackets, so a reformat that only moves line breaks reads the same.
+ */
 function functionBodyOf(py: string, name: string): string | null {
-  const start = new RegExp(`^def ${name}\\(`, "m").exec(py);
+  const start = new RegExp(`^([ \\t]*)(?:async )?def ${name}\\(`, "m").exec(py);
   if (start === null) return null;
-  const rest = py.slice(start.index);
-  // A signature over several lines closes at the start of a line (`) -> Plan:`): that is not the next statement.
-  const end = /\n(?=[^\s)])/.exec(rest.slice(1));
-  const body = end === null ? rest : rest.slice(0, end.index + 1);
-  return body.replace(/\s+/g, " ");
+  const indent = (start[1] as string).length;
+  const lines = py.slice(start.index).split("\n");
+  let end = 1;
+  for (; end < lines.length; end++) {
+    const line = lines[end] as string;
+    if (line.trim() === "") continue;
+    const depth = line.length - line.trimStart().length;
+    // A signature over several lines closes at the def's own depth (`) -> Plan:`): that is not the next statement.
+    if (depth <= indent && !line.trimStart().startsWith(")")) break;
+  }
+  return lines
+    .slice(0, end)
+    .join("\n")
+    .replace(/\s+/g, " ")
+    .replace(/([([{]) /g, "$1")
+    .replace(/ ([)\]}])/g, "$1")
+    .trim();
 }
 
 /** The floor's width rule, the helpers it reads sizes through, the Zarr input whose constants it reads, and the docs. */
@@ -346,10 +362,14 @@ describe("the parsing of the nemar-process sources", () => {
   test("a function's body is read up to the next top-level line, whitespace collapsed", () => {
     const py =
       'def a(x: int) -> int:\n    """Doc."""\n    return max(1,\n        x)\n\n\ndef b():\n    pass\n';
-    expect(functionBodyOf(py, "a")).toBe('def a(x: int) -> int: """Doc.""" return max(1, x) ');
+    expect(functionBodyOf(py, "a")).toBe('def a(x: int) -> int: """Doc.""" return max(1, x)');
     expect(functionBodyOf(py, "c")).toBeNull();
     const signature = "def p(\n    x: int,\n) -> int:\n    return x\n\n\nY = 1\n";
-    expect(functionBodyOf(signature, "p")).toBe("def p( x: int, ) -> int: return x ");
+    expect(functionBodyOf(signature, "p")).toBe("def p(x: int,) -> int: return x");
+    // A method: its body ends at the next line no deeper than its def.
+    const method =
+      "class C:\n    @staticmethod\n    def m(s):\n        return [\n            x for x in s\n        ]\n\n    def n(self):\n        pass\n";
+    expect(functionBodyOf(method, "m")).toBe("def m(s): return [x for x in s]");
   });
 
   test("withoutSteps leaves the named steps out, and a checkpoint that ends empty", () => {
@@ -601,6 +621,14 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       // A mebibyte, which R divides by.
       expect(assignmentOf(width, "MIB")).toBe("1 << 20");
       // A store is sized by its one EEG group; none or several is an unknown size.
+      // The stores the Zarr input runs: those with ANY EEG group, in index order.
+      expect(functionBodyOf(zarr, "is_eeg")).toContain(
+        "return any(group.modality.upper() == EEG for group in store.groups)",
+      );
+      expect(functionBodyOf(zarr, "eeg_stores")).toContain(
+        "return [store for store in self.index.stores if self.is_eeg(store)]",
+      );
+      expect(assignmentOf(zarr, "EEG")).toBe('"EEG"');
       const dimensions = functionBodyOf(width, "store_dimensions");
       expect(dimensions).toContain(
         'groups = [group for group in store.groups if group.modality.upper() == "EEG"]',
@@ -609,7 +637,7 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       // The stores sized: an unknown size kept as None, a store over the bound dropped; R only when every one is known.
       const plan = functionBodyOf(parallel, "plan_for");
       expect(plan).toContain(
-        "loaded = [ None if found is None else found[0] * found[1] for found in sizes() if found is None or found[0] * found[1] <= limit ]",
+        "loaded = [None if found is None else found[0] * found[1] for found in sizes() if found is None or found[0] * found[1] <= limit]",
       );
       expect(plan).toContain(
         "if loaded and all(size is not None for size in loaded): r = worker_mib(max(size for size in loaded if size is not None))",
@@ -619,7 +647,7 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       );
       // The formulas, as text: one worker's peak, the cores' width and the memory fit.
       expect(functionBodyOf(parallel, "worker_mib")).toContain(
-        "return math.ceil( MARGIN * (BASE_MIB + BYTES_PER_CHANNEL_SAMPLE * channel_samples / width_rules.MIB) )",
+        "return math.ceil(MARGIN * (BASE_MIB + BYTES_PER_CHANNEL_SAMPLE * channel_samples / width_rules.MIB))",
       );
       expect(functionBodyOf(parallel, "cpu_width")).toContain(
         "return max(1, cores * 100 // CPU_PERCENT[input_kind])",
