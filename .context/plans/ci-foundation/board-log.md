@@ -48,6 +48,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:14-08:00 | B5 deviations accepted: wait also gates integration-dev-shard; inline install; the skip assertion's revert check shown on the parser with real skip output, no throwaway CI commit | manager |  |
 | 2026-12-04T00:16-08:00 | Owner routing (via lead, 2026-12-04): implementers split about half Claude, half Codex; Opus medium -> gpt-6.2-sol medium, Opus high/xhigh -> gpt-6.2-sol xhigh; reviews stay Claude Opus medium; all Codex if Claude refuses for usage; Codex workers per platforms.md recipe with thread id, model, effort on the board. Plan: B5c and B2b on Codex, B3 and B2c on Claude | owner |  |
 | 2026-12-04T00:16-08:00 | Codex worker sandbox measured: a linked worktree commit needs writable roots for <repo>/.git/worktrees/<name> AND <repo>/.git/objects, refs, logs (recipe's single root fails: 'unable to create temporary file'); gh and git push auth work inside; helper scratchpad/g1/codex-dispatch.sh | manager |  |
+| 2026-12-04T00:31-08:00 | Owner handoff routes all G1b implementers to Codex Sol (medium for routine, xhigh for hard), within the existing three implementer slots; lead handles all Claude Opus medium reviews. | owner |  |
 
 ## Log
 
@@ -106,3 +107,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:28-08:00 | merged 2821 (B2, Miniflare lifecycle helper, #2434) into the epic as 0760aa3d |
 | 2026-12-04T00:28-08:00 | merged 2840 (B4, no test signals the shared process, #2823) into the epic as 098899ac |
 | 2026-12-04T00:28-08:00 | handoff complete: lease released; board pushed for the Codex manager |
+| 2026-12-04T00:31-08:00 | Codex resumed the released lease at c3b157b9; confirmed epic tip 098899ac and B5 head e3a8a27a. Epic push Tests 47297800435 queued. No live Claude implementer at handoff. |

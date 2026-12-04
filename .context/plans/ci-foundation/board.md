@@ -14,14 +14,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Key | Value |
 |---|---|
 | Plan | plan.md |
-| Handoff | handoff.md (2026-12-04, Claude to Codex manager) |
+| Handoff | handoff.md (2026-12-04, Codex resumed from c3b157b9) |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
 | Manager id | g1-ci-foundation |
-| State | paused |
+| State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:28-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-04T00:29-08:00 |
+| Next tick | 2026-12-04T00:39-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -72,15 +72,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A4 | Seeded GitHub logins 1057 | - | worker | none | - | done | - | 2765 | r1 panel 2 Important 4 Moderate fixed; r2 delta clean | 2026-12-03T16:15 | 4h | merged 2567f0c9; lead seeds dev after the epic merges |
 | A5 | Fixture ids from a counter 2424 | - | worker | none | - | done | - | 2762 | r1 contract+verification: 2 Important, 3 Moderate, all fixed (record on PR); not substantial | 2026-12-03T16:08 | 3h | merged e7fe723b into the epic |
 | A6 | One workerd MD5 shim 2679 | - | worker-light | none | - | done | - | 2770 | r1 contract clean; verification 2 Moderate + 2 small fixed (not substantial) | 2026-12-03T16:16 | 2h | merged f0816747 (publish gate per lead ruling) |
-| A7 | Sweep closures and CODE items | - | reviewer | none | - | active | PS-A,PS-B | - | - | 2026-12-03T16:07 | 3h | 18 closed; 7 moved out; 7 prod reads with lead; A8, A9 for CODE rows |
-| GATE-A | G1a epic-to-dev PR | - | reviewer | none | - | todo | A1,A2,A3,A4,A5,A6,A7 | - | - | - | 1d | seam review, full CI green, then report to lead |
+| A7 | Sweep closures and CODE items | - | reviewer | none | - | blocked | PS-A,PS-B | - | - | 2026-12-03T16:07 | 3h | 18 closed, 7 moved; remaining production reads are with the lead, outside G1b |
+| GATE-A | G1a epic-to-dev PR | - | reviewer | none | - | dropped | A1,A2,A3,A4,A5,A6,A7 | - | - | - | 1d | Superseded by EPIC-G1a (#2801), merged as 5a18112f |
 | A8 | Retire hallu QA sync script 1764 | - | worker-light | none | - | done | - | 2767 | r1 single: 3 Moderate comment fixes (not substantial) | 2026-12-03T16:31 | 2h | merged 8b7ad7e2; owner step on the processing host |
-| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | PR 2772 base is dev: retarget to the epic before merging; waits on Q1 (default Proceed at 2026-12-05T17:00) |
+| A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | owner | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | Draft #2772 still targets dev; wait on Q1, default 2026-12-05T17:00, then retarget and refresh checks |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
 | A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
 | A11 | Idempotent npm preview publish | - | worker | none | - | done | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merged 01e5de74 |
 | A12 | Pipeline-run test budget 2751 | - | worker | none | - | done | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merged a8051b98 (one rerun: an unrelated 5 s flake, quarantined) |
-| EPIC-G1a | G1a epic to dev | - | manager | none | - | review | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | green (56 pass, 3 skip, CLEAN) at c1176887; seam reviewed; the lead merges to dev |
+| EPIC-G1a | G1a epic to dev | - | manager | none | - | done | - | 2801 | seam r1: 2 Important (records) fixed, 1 Moderate fixed in 2803; not substantial, no r2 | 2026-12-03T19:30 | 4h | Merged to dev by lead as 5a18112f; historical |
 | A13 | Locale budget fits job (seam F3) | - | worker | none | - | done | - | 2803 | r1 single: 2 Moderate 1 Minor fixed (23c7651a), manager verified | 2026-12-03T19:40 | 2h | merged c1176887 |
 | B2 | Miniflare isolation 2434 | - | worker-hard | none | - | done | - | 2821 | r1 panel: contract 1 I 1 M 1 Minor; verification 1 I 1 M; all fixed at a8cb3c48; not substantial; manager ran guard 3x (4 pass each) | 2026-12-03T20:40 | 6h | merged 0760aa3d (Tests 47296168902 green at a8cb3c48); unblocks B3, B2b, B5c, B2c |
 | B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | done | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | merged aa842f89 (Tests 47273888343 green at c4903025) |
@@ -89,8 +89,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | ready now (B2 merged); planned on Claude per the routing split |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | todo | B2 | - | - | - | 8h | ready now (B2 merged); planned on Codex gpt-6.2-sol xhigh |
-| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | write the card from the merged helper API (0760aa3d); covers 2821 F1 and the setup hook for seeding callers |
-| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | review | S1 | 2841 | r1 panel: 1 Critical (no backend install, CI 49/51) 4 Moderate 1 Minor, all accepted; substantial: r2 delta (Claude Opus medium) on 961f457a..new head | 2026-12-04T00:02 | 5h | r1 fixes pushed at e3a8a27a (6 fixed; clean-state proof 100/100 on 10.20261113); r2 delta review NOT yet dispatched (handoff: Codex manager requests it from the lead), then merge on green |
+| B2c | Other Miniflare users onto the helper | - | worker | none | - | outline | B2 | - | - | - | 4h | Lead to supply dispatchable card after #2821; cover recovery budget and seed setup hook |
+| B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | review | S1 | 2841 | r1 panel: 1 Critical (no backend install, CI 49/51) 4 Moderate 1 Minor, all accepted; substantial: r2 delta (Claude Opus medium) on 961f457a..new head | 2026-12-04T00:02 | 5h | Lead running r2 delta at e3a8a27a; Tests 47297048092 and exact annex count to verify |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | todo | S1,B2 | - | - | - | 6h | ready now (Q1-Q4 confirmed, B2 merged); planned on Codex gpt-6.2-sol xhigh; lead reads the diff before merge |
 
 ## Questions
