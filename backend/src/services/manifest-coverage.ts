@@ -21,7 +21,7 @@
  * already uses for its summary fan-in.
  */
 import type { Bindings } from "../types/bindings";
-import { loadSummary, s3OptionsFromEnv } from "./s3";
+import { S3ReadError, loadSummary, s3OptionsFromEnv } from "./s3";
 
 export type SchemaState =
   | { kind: "ok"; schema_version: string }
@@ -35,7 +35,17 @@ export type SchemaState =
    * the first CORRUPT_PREVIEW_CHARS characters of the raw body.
    */
   | { kind: "corrupt"; reason: string; preview: string }
-  | { kind: "error"; status: number; message: string };
+  /**
+   * The probe failed (#632). `error_kind` says how, so an operator can tell an IAM problem
+   * from an S3 outage without reading every message: `permission` (S3 refused the read or the
+   * request could not be signed), `transport` (the request never got an answer), `upstream_5xx`
+   * (S3 answered 429 or a 5xx), `timeout` (no answer within the probe's cap), `invalid` (a 200
+   * whose JSON object has no string `schema_version`). `status` is the HTTP status, 0 when there
+   * is none.
+   */
+  | { kind: "error"; error_kind: ProbeErrorKind; status: number; message: string };
+
+export type ProbeErrorKind = "permission" | "transport" | "upstream_5xx" | "timeout" | "invalid";
 
 export interface VersionRow {
   dataset_id: string;
@@ -57,7 +67,13 @@ export interface CoverageReport {
     stale: number;
     missing: number;
     corrupt: number;
+    /** Every failed probe; the five `error_*` counts below always sum to it. */
     error: number;
+    error_permission: number;
+    error_transport: number;
+    error_upstream: number;
+    error_timeout: number;
+    error_invalid: number;
   };
   versions: VersionCoverage[];
 }
@@ -90,6 +106,28 @@ export const CORRUPT_SUMMARY_LOG_TAG = "MANIFEST_COVERAGE_CORRUPT_SUMMARY";
  * the median (~700 ms direct curl seen in prod smoke).
  */
 const PROBE_TIMEOUT_MS = 8_000;
+
+/** The per-probe cap fired before the read answered; classified as `timeout`. */
+export class ProbeTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`probe timeout after ${ms}ms`);
+    this.name = "ProbeTimeoutError";
+  }
+}
+
+/**
+ * Map a thrown probe failure to its kind (#632). An `S3ReadError` carries its own kind and
+ * status; anything else that is not the probe's own timeout (a throw from the unsigned fetch, a
+ * stub's error) is `transport` with status 0.
+ */
+export function classifyProbeError(err: unknown): {
+  error_kind: ProbeErrorKind;
+  status: number;
+} {
+  if (err instanceof S3ReadError) return { error_kind: err.kind, status: err.status };
+  if (err instanceof ProbeTimeoutError) return { error_kind: "timeout", status: 0 };
+  return { error_kind: "transport", status: 0 };
+}
 
 /**
  * Pluggable "fetch one summary.json's raw text" function. The production
@@ -173,7 +211,9 @@ export async function probeSummary(
   fetchSummary: SummaryFetcher,
   datasetId: string,
   version: string,
+  timeoutMs: number = PROBE_TIMEOUT_MS,
 ): Promise<SchemaState> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Per-probe timeout via Promise.race. loadSummary doesn't accept an
     // AbortSignal today, so we can't cancel the underlying fetch — the
@@ -183,12 +223,9 @@ export async function probeSummary(
     // AbortSignal through loadSummary; tracked as a follow-up.
     const raw = await Promise.race([
       fetchSummary(datasetId, version),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`probe timeout after ${PROBE_TIMEOUT_MS}ms`)),
-          PROBE_TIMEOUT_MS,
-        ),
-      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ProbeTimeoutError(timeoutMs)), timeoutMs);
+      }),
     ]);
     if (raw === null) return { kind: "missing" };
     const corrupt = (reason: string): SchemaState => {
@@ -215,19 +252,24 @@ export async function probeSummary(
     const body = parsed as { schema_version?: unknown };
     const schema = typeof body.schema_version === "string" ? body.schema_version : "";
     if (!schema) {
-      return { kind: "error", status: 200, message: "missing schema_version" };
+      return {
+        kind: "error",
+        error_kind: "invalid",
+        status: 200,
+        message: "missing schema_version",
+      };
     }
     return compareSchemas(schema, TARGET_SCHEMA) === "ok"
       ? { kind: "ok", schema_version: schema }
       : { kind: "stale", schema_version: schema };
   } catch (err) {
-    // loadSummary throws on 403-after-fallback and 5xx. Surface as
-    // {kind: "error"} with the underlying message so the report can still
-    // render and the operator can grep for it. status=0 here is the
-    // "not an HTTP status" sentinel for thrown-from-fetch failures, matching
-    // the network-error tests below.
+    // loadSummary throws an S3ReadError on a refused, failed or 5xx read, and the race above
+    // rejects with a ProbeTimeoutError. Surface either as {kind: "error"} with its kind and the
+    // underlying message so the report can still render and the operator can grep for it.
     const message = err instanceof Error ? err.message : String(err);
-    return { kind: "error", status: 0, message };
+    return { kind: "error", ...classifyProbeError(err), message };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -243,6 +285,7 @@ export async function probeSummary(
 async function probeAll(
   rows: VersionRow[],
   fetchSummary: SummaryFetcher,
+  timeoutMs: number,
 ): Promise<VersionCoverage[]> {
   const out: VersionCoverage[] = new Array(rows.length);
   let cursor = 0;
@@ -252,7 +295,10 @@ async function probeAll(
       const i = cursor++;
       if (i >= rows.length) return;
       const row = rows[i];
-      out[i] = { ...row, state: await probeSummary(fetchSummary, row.dataset_id, row.version) };
+      out[i] = {
+        ...row,
+        state: await probeSummary(fetchSummary, row.dataset_id, row.version, timeoutMs),
+      };
     }
   }
 
@@ -275,10 +321,13 @@ async function probeAll(
 export async function buildCoverageReport(
   env: Bindings,
   fetchSummary?: SummaryFetcher,
+  options: { probeTimeoutMs?: number } = {},
 ): Promise<CoverageReport> {
   const fetcher = fetchSummary ?? defaultSummaryFetcher(env);
   const rows = await listAllPublishedVersions(env);
-  const versions = await probeAll(rows, fetcher);
+  const versions = await probeAll(rows, fetcher, options.probeTimeoutMs ?? PROBE_TIMEOUT_MS);
+  const errorsOf = (kind: ProbeErrorKind) =>
+    versions.filter((v) => v.state.kind === "error" && v.state.error_kind === kind).length;
 
   const totals = {
     versions: versions.length,
@@ -287,6 +336,11 @@ export async function buildCoverageReport(
     missing: versions.filter((v) => v.state.kind === "missing").length,
     corrupt: versions.filter((v) => v.state.kind === "corrupt").length,
     error: versions.filter((v) => v.state.kind === "error").length,
+    error_permission: errorsOf("permission"),
+    error_transport: errorsOf("transport"),
+    error_upstream: errorsOf("upstream_5xx"),
+    error_timeout: errorsOf("timeout"),
+    error_invalid: errorsOf("invalid"),
   };
 
   return {

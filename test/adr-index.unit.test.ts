@@ -37,8 +37,7 @@ function indexedFiles(readme: string): string[] {
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
 // Delete each entry below in the change that brings that ADR file to this branch.
 // 0159: held by the OpenNeuro 24-hour epic's FIF scrub (#2799, Release B); 0156 to 0158 landed with the epic.
-// 0161: held by the scheduled-job heartbeat ledger (branch feature/g2b-b5-heartbeat-push).
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 159, 161]);
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 159]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {

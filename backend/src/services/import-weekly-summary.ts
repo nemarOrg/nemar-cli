@@ -29,10 +29,18 @@
  */
 
 import {
+  type CredentialWeekFacts,
+  type D1TickWeekFacts,
+  type HeartbeatWeekFacts,
   NEUROBAGEL_EXPECTED_DAILY_RUNS,
   type NeurobagelWeekly,
   type RfcWeekFacts,
+  TICKET_ESCALATED_IDLE_DAYS,
+  TICKET_FILTERED_KINDS,
+  type TicketFilteredKind,
+  type TicketWeekFacts,
   WEEKLY_NEUROBAGEL_CHECKS,
+  hasRecordedCredentialState,
   weeklyAttention,
 } from "../../../shared/contract/weekly-attention.js";
 import {
@@ -265,6 +273,17 @@ export interface WeeklySummaryFacts {
   rfcs: RfcWeekFacts | null;
 
   /**
+   * The support tickets' week (#1967; ADR 0112): counts of the tickets every administrator may see
+   * (unrestricted, no excluded account), and nothing that names a ticket. `null` when the read
+   * failed: unknown, not zero, and a failed part is listed.
+   */
+  tickets: TicketWeekFacts | null;
+  heartbeats?: HeartbeatWeekFacts | null;
+  d1Ticks?: D1TickWeekFacts[] | null;
+  expectedD1Triggers?: readonly string[];
+  credentials?: CredentialWeekFacts | null;
+
+  /**
    * Time to publish and availability of the OpenNeuro mirrors (epic #2713, #2717), from
    * `services/publish-metrics.ts`. The section prints counts and causes only, no dataset named: the
    * report is filed on a public-facing repository. `null` when it could not be computed: unknown,
@@ -368,6 +387,10 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
     "",
     ...rfcSection(f.rfcs),
     "",
+    "## Support tickets",
+    "",
+    ...ticketSection(f.tickets),
+    "",
     "## Dispatch liveness",
     "",
     "| | |",
@@ -420,6 +443,18 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
               : []),
           ].join("\n"),
     "",
+    "## Scheduled jobs",
+    "",
+    ...heartbeatSection(f.heartbeats),
+    "",
+    "## D1 statements per tick",
+    "",
+    ...d1TickSection(f.d1Ticks),
+    "",
+    "## Credentials",
+    "",
+    ...credentialSection(f.credentials),
+    "",
     ...(f.errors.length > 0
       ? [
           "## Parts of this report that failed",
@@ -450,6 +485,58 @@ const UPSTREAM_LABELS: Record<UpstreamState, string> = {
   parked: "Parked",
   unchecked: "Could not be compared (OpenNeuro unavailable)",
 };
+
+function heartbeatSection(f: HeartbeatWeekFacts | null | undefined): string[] {
+  if (f == null) return ["Scheduled job states: **unknown**."];
+  const exceptions = f.rows.filter((row) => row.status !== "on_time");
+  return [
+    ...(exceptions.length > 0
+      ? [
+          "| Job | Source | State | Last outcome |",
+          "|---|---|---|---|",
+          ...exceptions.map(
+            (row) =>
+              `| \`${row.id}\` | ${row.source} | ${row.status === "unreadable" ? "unknown" : row.status} | ${row.lastOutcome ?? "unknown"} |`,
+          ),
+          "",
+        ]
+      : []),
+    `${count(f.rows.length - exceptions.length)} of ${count(f.rows.length)} jobs on time; ${count(f.notWired)} not wired yet (owner step).`,
+  ];
+}
+
+function d1TickSection(f: D1TickWeekFacts[] | null | undefined): string[] {
+  if (f == null) return [`D1 statements per tick: **${count(null)}**.`];
+  if (f.length === 0) return ["No ticks were recorded in this window."];
+  return [
+    "| Trigger | Ticks | Median calls | Max calls | Median statements | Max statements | Over 800 statements | Unmeasured |",
+    "|---|---|---|---|---|---|---|---|",
+    ...f.map(
+      (tick) =>
+        `| \`${tick.cron}\` | ${count(tick.ticks)} | ${count(tick.medianCalls)} | ${count(tick.maxCalls)} | ${count(tick.medianStatements)} | ${count(tick.maxStatements)} | ${count(tick.overThreshold)} | ${count(tick.unmeasured ?? null)} |`,
+    ),
+    "",
+    "Call and statement statistics use recorded measurements.",
+  ];
+}
+
+function credentialSection(f: CredentialWeekFacts | null | undefined): string[] {
+  const detail = "Names and dates: `GET /admin/heartbeats`.";
+  if (f == null) return ["Credential states: **unknown**.", "", detail];
+  if (!hasRecordedCredentialState(f)) return ["No credential state was recorded.", "", detail];
+  return [
+    "| State | Count |",
+    "|---|---|",
+    `| OK | ${count(f.ok)} |`,
+    `| Expiring | ${count(f.expiring)} |`,
+    `| Expired | ${count(f.expired)} |`,
+    `| Rejected | ${count(f.rejected)} |`,
+    `| No expiry | ${count(f.noExpiry)} |`,
+    `| Stale | ${count(f.stale)} |`,
+    "",
+    detail,
+  ];
+}
 
 /**
  * The upstream freshness section: counts only, rendered through {@link count}, no dataset named
@@ -655,6 +742,48 @@ function rfcSection(r: RfcWeekFacts | null): string[] {
   ];
 }
 
+/** How each quiet filing reads in the report. */
+const TICKET_FILTERED_LABELS: Record<TicketFilteredKind, string> = {
+  bulk: "Filed quietly as bulk or list mail",
+  auto_reply: "Filed quietly as an automatic reply",
+  bounce: "Filed quietly as a bounce",
+  rate_limited: "Filed quietly, sender over the hourly cap",
+};
+
+/**
+ * The support tickets' section (#1967; ADR 0112): present every week, counts only, rendered through
+ * {@link count}. The report is filed on a public-facing repository, so it counts only the tickets
+ * every administrator may see (unrestricted, no excluded account) and names none of them: no
+ * reference, subject, address, assignee or queue. What raises attention is decided by
+ * `ticketAttention` and reaches the headline through the shared rule, not here.
+ */
+function ticketSection(t: TicketWeekFacts | null): string[] {
+  if (t == null) {
+    return [
+      "The support ticket counts could not be read, so none of their numbers are available. This is **unknown**, not zero.",
+    ];
+  }
+  return [
+    "| | |",
+    "|---|---|",
+    `| Open | ${count(t.open)} |`,
+    `| Pending | ${count(t.pending)} |`,
+    `| Escalated | ${count(t.escalated)} |`,
+    `| Of those, unassigned | ${count(t.unassigned)} |`,
+    `| Oldest of those | ${t.oldestOpenDays === null ? "none" : `${count(t.oldestOpenDays)} days`} |`,
+    `| Escalated with no staff action for ${TICKET_ESCALATED_IDLE_DAYS} days | ${count(t.escalatedIdle)} |`,
+    `| Arrived this week | ${count(t.arrived)} |`,
+    ...TICKET_FILTERED_KINDS.map(
+      (k) => `| ${TICKET_FILTERED_LABELS[k]} this week | ${count(t.filtered[k])} |`,
+    ),
+    `| Marked spam, of this week's | ${count(t.spam)} |`,
+    "",
+    "Counts only, over the tickets every administrator may see; restricted queues are not counted here. An escalated ticket with no staff action for a week asks for attention (a requester's message is not one); every other count is reported and does not ask.",
+    "",
+    "Per-ticket detail is in the admin portal's Mail tab and `nemar admin mail`.",
+  ];
+}
+
 /**
  * The Neurobagel section. Counts and verdicts, and each check's own one-sentence reason (which
  * the sweep writes generically, with counts and public upstream tags only). `unchecked` is
@@ -731,6 +860,8 @@ export function weeklySummaryLogLine(f: WeeklySummaryFacts, issue: number | null
     `repull_unreported=${f.repulls == null ? "unknown" : count(f.repulls.dispatches.by_status.unreported)} ` +
     `rfc_listed=${f.rfcs?.index == null ? "unknown" : count(f.rfcs.index.listed.length)} ` +
     `rfc_clock=${f.rfcs?.workflow == null ? "unknown" : f.rfcs.workflow.state} ` +
+    `tickets_open=${f.tickets == null ? "unknown" : count(f.tickets.open)} ` +
+    `tickets_escalated_idle=${f.tickets == null ? "unknown" : count(f.tickets.escalatedIdle)} ` +
     `issue=${issue === null ? "none" : `#${issue}`} errors=${f.errors.length}`
   );
 }

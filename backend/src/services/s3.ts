@@ -865,6 +865,33 @@ export function versionArtifactKey(
 }
 
 /**
+ * What failed when a per-version JSON artifact could not be read (#632). The coverage report
+ * needs the kind, because an IAM or credentials problem needs a different operator action than
+ * an S3 outage or a network blip: a permission failure across most versions is the one that
+ * pages. The message is exactly the text `loadVersionJson` always threw, so the data routes'
+ * logs do not change.
+ *
+ * - `permission`: the signed request could not be built, or S3 answered 403 after the signed
+ *   fallback, or any other 4xx except 404, 408 and 429.
+ * - `upstream_5xx`: S3 answered 408 (request timeout), 429 (slow down) or a 5xx: S3 is busy or
+ *   failing, not refusing (anything not ok that is not one of the permission 4xx counts here).
+ * - `transport`: the signed fetch itself threw (DNS, connection refused, reset).
+ *
+ * `status` is the HTTP status S3 answered, 0 when there is none.
+ */
+export class S3ReadError extends Error {
+  readonly kind: "permission" | "upstream_5xx" | "transport";
+  readonly status: number;
+
+  constructor(message: string, kind: S3ReadError["kind"], status: number) {
+    super(message);
+    this.name = "S3ReadError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+/**
  * Shared loader for a per-version JSON sibling artifact (summary/records).
  * Same public-read strategy as getManifest(): unsigned-fetch-first so the
  * route survives a Worker-credentials outage; signed 403 fallback for
@@ -889,29 +916,48 @@ async function loadVersionJson(
   );
   const url = `${origin}/${encodedKey}`;
 
+  // A throw from this first, unsigned fetch propagates unchanged (a plain Error, not an
+  // S3ReadError), as it always has.
   let response = await fetch(url);
   if (response.status === 403) {
-    try {
-      const aws = createS3Client(options);
-      const signed = await aws.sign(url, { method: "GET" });
-      response = await fetch(signed);
-    } catch (err) {
-      throw new Error(
+    const fallbackFailed = (err: unknown, kind: S3ReadError["kind"]) =>
+      new S3ReadError(
         `${label} signed-fallback failed dataset=${datasetId} version=${version}: ${
           err instanceof Error ? err.message : String(err)
         }`,
+        kind,
+        0,
       );
+    // Signing and sending are separate steps so the error says which failed: a request that
+    // cannot be signed is a credentials problem, a signed request that cannot be sent is not.
+    let signed: Request;
+    try {
+      const aws = createS3Client(options);
+      signed = await aws.sign(url, { method: "GET" });
+    } catch (err) {
+      throw fallbackFailed(err, "permission");
+    }
+    try {
+      response = await fetch(signed);
+    } catch (err) {
+      throw fallbackFailed(err, "transport");
     }
   }
 
   if (response.status === 404) return null;
   if (response.status === 403) {
-    throw new Error(
+    throw new S3ReadError(
       `${label} 403 after fallback (credentials/permissions) for dataset=${datasetId} version=${version}`,
+      "permission",
+      403,
     );
   }
   if (!response.ok) {
-    throw new Error(`Failed to get ${label}: HTTP ${response.status}`);
+    const status = response.status;
+    // 408 and 429 are S3 being slow or throttling, not refusing: they must never page as IAM.
+    const refused = status >= 400 && status < 500 && status !== 408 && status !== 429;
+    const kind = refused ? "permission" : "upstream_5xx";
+    throw new S3ReadError(`Failed to get ${label}: HTTP ${status}`, kind, status);
   }
 
   return response.text();

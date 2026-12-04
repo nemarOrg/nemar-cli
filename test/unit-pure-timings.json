@@ -276,6 +276,10 @@
     "backend/test/github-default-branch.test.ts": 11,
     "backend/test/github-handle-guard.test.ts": 18,
     "backend/test/github-issues-listing.test.ts": 15,
+    "backend/test/heartbeat-check.test.ts": 408,
+    "backend/test/heartbeat-entry.test.ts": 303,
+    "backend/test/heartbeat-push.test.ts": 348,
+    "backend/test/heartbeat.test.ts": 512,
     "backend/test/hed-columns-migration.test.ts": 1321,
     "backend/test/hed-write.test.ts": 1144,
     "backend/test/held-cause-migration.test.ts": 665,
@@ -902,6 +906,7 @@
     "test/github-standin.unit.test.ts": 11,
     "test/has-hed-filter.test.ts": 24,
     "test/hdf5-meta.test.ts": 238,
+    "test/heartbeat-registry.unit.test.ts": 101,
     "test/hed.unit.test.ts": 2,
     "test/help-tiers.unit.test.ts": 3797,
     "test/hoist-root-options.unit.test.ts": 37,
@@ -1134,6 +1139,7 @@
     "test/s3-summary.test.ts": 1,
     "test/sandbox-save-push.unit.test.ts": 1658,
     "test/scancode-requirements.unit.test.ts": 15,
+    "test/scheduled-heartbeat-wiring.unit.test.ts": 130,
     "test/schema-check-contract.unit.test.ts": 1500,
     "test/screen-batch.unit.test.ts": 32,
     "test/search-column-width.unit.test.ts": 69,
@@ -1227,7 +1233,10 @@
     "test/zarr-gate-superset.unit.test.ts": 6,
     "test/zarr-read-report.test.ts": 594,
     "test/zarr-schema-contract.test.ts": 387,
-    "test/zarr-write-out.test.ts": 48
+    "test/zarr-write-out.test.ts": 48,
+    "test/check-scheduled-watch.unit.test.ts": 119,
+    "backend/test/admin-heartbeats.test.ts": 483,
+    "backend/test/credential-probe.test.ts": 472
   },
   "version": 1
 }

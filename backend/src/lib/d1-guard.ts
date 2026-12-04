@@ -50,6 +50,13 @@
  * invocation that carries every binding of the original and that one guarded `DB`; the original env is
  * never changed.
  *
+ * COUNTS (#2776, the ADR "Every scheduled job reports to one heartbeat ledger"). Every attempt D1 is
+ * handed is counted, a retried one again (D1 ran it): `first`, `all`, `raw`, `run` and `exec` add one
+ * call and one statement, a `batch` adds one call and as many statements as it holds. The counts go to
+ * the invocation's totals (`currentD1Counts`) and to every `countD1` scope open around the call, so a
+ * nested scope's calls are also its outer scopes'. Counting changes no retry, conversion or result, and
+ * a call outside any invocation still counts in the scopes open around it.
+ *
  * Logging: one `console.warn` per invocation that ends unavailable, naming the cause and the number of
  * retries, never the SQL or its bindings.
  *
@@ -289,6 +296,10 @@ interface D1GuardState {
   nonRead: boolean;
   /** Retries made. */
   retries: number;
+  /** D1 calls handed to the binding, a retried attempt counted again. */
+  calls: number;
+  /** Statements in those calls: one per statement call, a batch's length per batch. */
+  statements: number;
 }
 
 interface InvocationState extends D1GuardState {
@@ -299,6 +310,63 @@ interface InvocationState extends D1GuardState {
 }
 
 const invocation = new AsyncLocalStorage<InvocationState>();
+
+/** D1 calls and the statements they carried. */
+export interface D1Counts {
+  calls: number;
+  statements: number;
+}
+
+/** The `countD1` scopes open around the current call, outermost first. */
+const scopes = new AsyncLocalStorage<readonly D1Counts[]>();
+
+/** Adds one attempt to the invocation's totals and to every open scope. */
+function tally(statements: number): void {
+  const state = invocation.getStore();
+  if (state) {
+    state.calls += 1;
+    state.statements += statements;
+  }
+  for (const counter of scopes.getStore() ?? []) {
+    counter.calls += 1;
+    counter.statements += statements;
+  }
+}
+
+/**
+ * Runs `work` in one more counting scope and hands back its outcome as a promise (a synchronous throw
+ * becomes a rejection; a native promise `work` returns is returned as it is) beside the scope's live
+ * counts, which keep growing while calls made inside `work` keep running.
+ */
+export function trackD1<T>(work: () => T | Promise<T>): {
+  result: Promise<T>;
+  counts: Readonly<D1Counts>;
+} {
+  const counts: D1Counts = { calls: 0, statements: 0 };
+  const result = scopes.run([...(scopes.getStore() ?? []), counts], () => {
+    try {
+      return Promise.resolve(work());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  });
+  return { result, counts };
+}
+
+/** `work`'s value with the D1 calls and statements made inside it; rejects as `work` does. */
+export async function countD1<T>(
+  work: () => T | Promise<T>,
+): Promise<{ value: T; calls: number; statements: number }> {
+  const { result, counts } = trackD1(work);
+  const value = await result;
+  return { value, calls: counts.calls, statements: counts.statements };
+}
+
+/** The current invocation's D1 totals so far, or null outside any guarded invocation. */
+export function currentD1Counts(): D1Counts | null {
+  const state = invocation.getStore();
+  return state ? { calls: state.calls, statements: state.statements } : null;
+}
 
 /** How the guard sleeps and draws jitter; replaced only by tests, so none waits on the clock. */
 interface D1GuardTiming {
@@ -400,9 +468,10 @@ function guardStatement(statement: object, isRead: () => boolean): object {
       if (typeof value !== "function") return value;
       if (STATEMENT_RUNNERS.has(prop)) {
         return (...args: unknown[]) =>
-          guardedCall(isRead, () =>
-            (value as (...a: unknown[]) => Promise<unknown>).apply(target, args),
-          );
+          guardedCall(isRead, () => {
+            tally(1);
+            return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          });
       }
       if (prop === "bind") {
         return (...args: unknown[]) => {
@@ -445,7 +514,10 @@ function guardPreparer<T extends object>(target: T): T {
           if (!Array.isArray(statements)) {
             return guardedCall(
               () => false,
-              () => call(statements, ...rest) as Promise<unknown>,
+              () => {
+                tally(0);
+                return call(statements, ...rest) as Promise<unknown>;
+              },
             );
           }
           const list = statements;
@@ -455,14 +527,20 @@ function guardPreparer<T extends object>(target: T): T {
           const isRead = () =>
             list.length > 0 &&
             list.every((s) => typeof s === "object" && s !== null && readOf.get(s)?.() === true);
-          return guardedCall(isRead, () => call(raw, ...rest) as Promise<unknown>);
+          return guardedCall(isRead, () => {
+            tally(raw.length);
+            return call(raw, ...rest) as Promise<unknown>;
+          });
         };
       }
       if (prop === "exec") {
         return (...args: unknown[]) =>
           guardedCall(
             () => false,
-            () => call(...args) as Promise<unknown>,
+            () => {
+              tally(1);
+              return call(...args) as Promise<unknown>;
+            },
           );
       }
       if (prop === "withSession") {
@@ -502,6 +580,8 @@ function newState(policy: D1RetryPolicy): InvocationState {
     unavailable: null,
     nonRead: false,
     retries: 0,
+    calls: 0,
+    statements: 0,
     delaysMs: policy.delaysMs,
     ended: false,
     logged: false,

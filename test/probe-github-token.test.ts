@@ -17,10 +17,22 @@
  * it to the live tier even though it never touches a real backend.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { json, startFakeGithub } from "./helpers/fetch-counter";
 
 const SCRIPT = new URL("../scripts/ci/probe-github-token.ts", import.meta.url).pathname;
+let temp: string;
+
+beforeEach(async () => {
+  temp = await mkdtemp(join(tmpdir(), "probe-github-token-"));
+});
+
+afterEach(async () => {
+  await rm(temp, { recursive: true, force: true });
+});
 
 interface RunResult {
   exitCode: number;
@@ -51,8 +63,9 @@ async function runProbe(
   args: string[],
   env: Record<string, string | undefined>,
 ): Promise<RunResult> {
-  const proc = Bun.spawn(["bun", "run", SCRIPT, ...args], {
-    env: { ...process.env, ...env },
+  const proc = Bun.spawn([process.execPath, "run", "--no-env-file", SCRIPT, ...args], {
+    cwd: temp,
+    env: { NEMAR_CONFIG_DIR: temp, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -65,6 +78,67 @@ async function runProbe(
 }
 
 describe("probe-github-token", () => {
+  test("appends one fact per response and leaves the report intact on unavailable reads", async () => {
+    const token = "report-test-token";
+    const reportPath = join(temp, "credentials.jsonl");
+    const report = Bun.file(reportPath);
+    const expiryOk = new Date(Date.now() + 45 * 86_400_000);
+    const expirySoon = new Date(Date.now() + 20 * 86_400_000);
+    const expiryPast = new Date(Date.now() - 86_400_000);
+    const responses = [
+      [200, formatGithubExpiry(expiryOk)],
+      [200, formatGithubExpiry(expirySoon)],
+      [200, formatGithubExpiry(expiryPast)],
+      [200, null],
+      [401, null],
+      [503, null],
+      [200, token],
+    ] as const;
+    let index = 0;
+    const fake = startFakeGithub({
+      "GET /user": () => {
+        const [status, expiry] = responses[index++];
+        const headers = expiry ? { "github-authentication-token-expiration": expiry } : undefined;
+        // If an upstream response echoes authorization, neither output nor JSONL may repeat it.
+        return Response.json({ login: token }, { status, headers });
+      },
+    });
+    const probe = () =>
+      runProbe(["GH_TOKEN", "--fail-days", "14", "--report-file", reportPath], {
+        GH_TOKEN: token,
+        GITHUB_API_BASE_URL: fake.url,
+      });
+    try {
+      for (const code of [0, 0, 1, 0, 1, 1, 0]) {
+        const result = await probe();
+        expect(result.exitCode).toBe(code);
+        expect((result.stdout + result.stderr).includes(token)).toBe(false);
+      }
+    } finally {
+      fake.stop();
+    }
+    const before = await report.text();
+    const unavailable = await probe();
+    expect(unavailable.exitCode).toBe(1);
+    expect(unavailable.stdout).toContain("network error");
+    expect((unavailable.stdout + unavailable.stderr + before).includes(token)).toBe(false);
+    expect(await report.text()).toBe(before);
+    expect(
+      before
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual(
+      [
+        { state: "ok", expires_at: new Date(formatGithubExpiry(expiryOk)).toISOString() },
+        { state: "expiring", expires_at: new Date(formatGithubExpiry(expirySoon)).toISOString() },
+        { state: "expired", expires_at: new Date(formatGithubExpiry(expiryPast)).toISOString() },
+        { state: "no_expiry", expires_at: null },
+        { state: "rejected", expires_at: null },
+      ].map((row) => ({ label: "GH_TOKEN", ...row })),
+    );
+  });
+
   test("401 fails with a labeled error naming the secret, owner, scopes, and rotation command", async () => {
     const fake = startFakeGithub({
       "GET /user": () => json(401, { message: "Bad credentials" }),

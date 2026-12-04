@@ -7,7 +7,7 @@
  * CI TIER: unit-pure. Both HTTP services run on loopback.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { PER_DATASET_CONCURRENCY_GROUP, autoImportTick } from "../src/services/auto-import";
 import { OPENNEURO_GRAPHQL_URL } from "../src/services/openneuro-discovery";
 import type { Bindings } from "../src/types/bindings";
@@ -15,6 +15,7 @@ import { freshDb, realD1 } from "./helpers/d1";
 
 const UPSTREAM_ID = "ds000248";
 const UPSTREAM_TAG = "1.2.4";
+const SCAN_AT = new Date("2025-03-04T05:06:07Z");
 
 describe("autoImportTick dispatches at the discovered tag", () => {
   test("the dispatch payload and the audit row carry the tag OpenNeuro reports as latest", async () => {
@@ -84,9 +85,8 @@ describe("autoImportTick dispatches at the discovered tag", () => {
         GITHUB_RAW_BASE: server.url.origin,
       } as unknown as Bindings;
 
-      const scanStartedAt = Date.now();
+      setSystemTime(SCAN_AT);
       await autoImportTick(env);
-      const scanFinishedAt = Date.now();
 
       // Both datasets are eligible. With 39 runs queued and the per-dataset group
       // live, the tick has headroom for only the first dataset.
@@ -115,15 +115,11 @@ describe("autoImportTick dispatches at the discovered tag", () => {
           source_id: id,
           tag,
           created_at: created,
-          first_seen_at: expect.any(String),
+          first_seen_at: SCAN_AT.toISOString(),
         })),
       );
-      for (const { first_seen_at } of times) {
-        const firstSeenAt = Date.parse(first_seen_at);
-        expect(firstSeenAt).toBeGreaterThanOrEqual(scanStartedAt);
-        expect(firstSeenAt).toBeLessThanOrEqual(scanFinishedAt);
-      }
     } finally {
+      setSystemTime();
       globalThis.fetch = priorFetch;
       seams.NEMAR_GITHUB_API_URL = priorGithub;
       server.stop(true);
