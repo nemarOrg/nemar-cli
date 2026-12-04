@@ -52,7 +52,7 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 
 ## Counters
 
-- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); 0155 mesh-mirror-manager (MeSH mirror); 0156 to 0159 on-streamline (P1 release on verdict, P2 held causes, P3 pace and quarantine, F1 FIF scrub); next free is 0160; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
+- ADR numbers: 0153 g2-reliability-floor (transient condition answers 503 with Retry-After); 0154 g8-zarr-truth (processing host deploys only owner-signed tags); 0155 mesh-mirror-manager (MeSH mirror); 0156 to 0159 on-streamline (P1 release on verdict, P2 held causes, P3 pace and quarantine, F1 FIF scrub); 0160 g8-zarr-truth (failed conversion retried once on engine or reader change; partially supersedes ADR 0033); next free is 0161; the OpenNeuro epic holds its own on its branch and renumbers at its epic-to-dev merge. Ask the lead for a number; cite ADRs by title in code and cards.
 - D1 migrations: dev's highest is 0176; the OpenNeuro epic holds 0177 to 0179; MeSH holds 0180; number at the gate, above the highest on dev and on any open epic branch.
 
 ## Owner queue
