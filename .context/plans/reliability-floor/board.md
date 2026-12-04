@@ -67,7 +67,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | done |  | 2778 | r1 panel: 3 important 6 sugg fixed; r2 delta ready, 2 sugg fixed (307ab0b2) | 2026-12-03T16:16 | 1d | merged 5265c97b into epic (21 pass, 5 skipped) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  | claude-worker | done | A2 | 2789 | r1 panel: 1 important type error + 5 untested paths + 2 medium ADR + 7 low fixed, 1 rejected (shared index row); r2 delta ready | 2026-12-03T20:41 | 1d | merged 43f18744 |
 | A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  | claude-worker | done |  | 2777 | r1: 1 critical 4 important 4 sugg fixed; r2: tick-row finding rejected (settle pass runs only in week mode, daily tick); clarifying sentence added | 2026-12-03T17:25 | 1d | merged f1188596 into epic (rerun after infra and an unrelated 5 s timeout: 21 pass, 5 skipped) |
-| AS | G2a seam review and epic-to-dev PR |  | reviewer |  |  | review | A1,A1b,A2,A3,A4,A4b,A5,A6 | 2800 | seam r1: 3 important 5 sugg, all fixed (A7 #2802, docs#161, records); seam r2: ready | 2026-12-04T00:20 | 1d | #2802 merge; then wait for G1a on dev, merge dev, CI green, report |
+| AS | G2a seam review and epic-to-dev PR |  | reviewer |  | claude-opus | review | A1,A1b,A2,A3,A4,A4b,A5,A6 | 2800 | seam r1: 3 important 5 sugg, all fixed (A7 #2802, docs#161, records); seam r2: ready | 2026-12-04T00:20 | 1d | #2802 merge; then wait for G1a on dev, merge dev, CI green, report |
 | A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  | claude-worker | done | A2 | 2788 | r1 code+errors+tests: 2 minor fixed (no-store on every 5xx; comment); no r2 (fixes not substantial, diff verified by manager) | 2026-12-03T20:41 | 0.5d | merged 50650291 |
 | A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | done | A1 | 2785 | r1 code+tests+errors+comments: 2 medium 7 low fixed; r2 delta ready, 1 wording + 1 check fixing | 2026-12-03T18:50 | 0.5d | #2785 merged 9dfda7c1; backup#6 head 1e3268d in the owner window |
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
@@ -80,6 +80,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  |  | todo |  |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | G2b epic #2804; after B4 and B8 |
 
 ## Questions
 
@@ -93,6 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | QB5 | B4 | See #2804 (QB5) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
 | QB6 | B4 | See #2804 (QB6) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
 | QB7 | B4 | See #2804 (QB7) | (a) (Recommended) / (b) / (c) | none | 2026-12-08T17:00 | open |  |
+| QB4 | B5 | Host cron inventory, see #2804 | (a) (Recommended) / (b) | (a) (Recommended) | 2026-12-08T17:00 | open |  |
 
 ## Proposals
 
