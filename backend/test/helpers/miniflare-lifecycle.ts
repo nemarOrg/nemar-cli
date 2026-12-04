@@ -41,9 +41,21 @@ export const MINIFLARE_PROBE_BUDGET_MS = 2_000;
 /** How long disposing an instance may take before it is left behind (a dead one disposes at once). */
 export const MINIFLARE_DISPOSE_BUDGET_MS = 5_000;
 
-/** A probe, a dispose and a start: the budget of a `beforeEach` that may replace an instance. */
+/**
+ * What a hook gets beyond the budgets it races, so the helper's own bound fires first and says what
+ * did not answer, instead of bun's hook timeout firing at the same instant and saying only "timed out".
+ */
+export const MINIFLARE_HOOK_MARGIN_MS = 1_000;
+
+/**
+ * The budget of a `beforeEach` that may replace an instance: a probe, a dispose and a start, each
+ * bounded inside the helper, plus the hook margin.
+ */
 export const MINIFLARE_RECOVERY_BUDGET_MS =
-  MINIFLARE_PROBE_BUDGET_MS + MINIFLARE_DISPOSE_BUDGET_MS + MINIFLARE_START_BUDGET_MS;
+  MINIFLARE_PROBE_BUDGET_MS +
+  MINIFLARE_DISPOSE_BUDGET_MS +
+  MINIFLARE_START_BUDGET_MS +
+  MINIFLARE_HOOK_MARGIN_MS;
 
 /** What a caller's start returns: the instance and whatever its setup made on it. */
 export interface MiniflareInstance {
@@ -103,6 +115,23 @@ async function probeFailure<S extends MiniflareInstance>(
   }
 }
 
+/**
+ * Start an instance within the start budget. A start that answers after the budget is disposed when it
+ * does, so a late workerd is not left running beside the next attempt.
+ */
+async function startWithin<S extends MiniflareInstance>(spec: MiniflareSpec<S>): Promise<S> {
+  const started = spec.start();
+  try {
+    return await within(started, MINIFLARE_START_BUDGET_MS, "starting Miniflare and its setup");
+  } catch (err) {
+    started.then(
+      (late) => late.mf.dispose().catch(() => {}),
+      () => {},
+    );
+    throw err;
+  }
+}
+
 /** Dispose an instance, giving up (and saying so) after the budget rather than hanging a hook. */
 async function disposeWithin(mf: Miniflare, file: string): Promise<void> {
   try {
@@ -124,7 +153,10 @@ export class MiniflareKeeper<S extends MiniflareInstance> {
     this.#spec = spec;
   }
 
-  /** Start the first instance and run its setup. */
+  /**
+   * Start the first instance and run its setup, bounded only by the caller's `beforeAll` (a harness
+   * whose start retries infrastructure gives it far more than the start budget).
+   */
   static async start<S extends MiniflareInstance>(
     spec: MiniflareSpec<S>,
   ): Promise<MiniflareKeeper<S>> {
@@ -139,7 +171,10 @@ export class MiniflareKeeper<S extends MiniflareInstance> {
     return this.#current;
   }
 
-  /** Probe the instance; when it does not answer, dispose it, start a new one and run the setup again. */
+  /**
+   * Probe the instance; when it does not answer, dispose it, start a new one and run the setup again.
+   * Each step has its own bound (probe, dispose, start), so the whole fits `MINIFLARE_RECOVERY_BUDGET_MS`.
+   */
   async ensureAlive(): Promise<boolean> {
     const dead = this.#current;
     const reason = dead
@@ -152,7 +187,7 @@ export class MiniflareKeeper<S extends MiniflareInstance> {
     );
     this.#current = undefined;
     if (dead) await disposeWithin(dead.mf, file);
-    this.#current = await this.#spec.start();
+    this.#current = await startWithin(this.#spec);
     return true;
   }
 
@@ -176,13 +211,13 @@ export function keepMiniflareForFile<S extends MiniflareInstance>(
   const bound: MiniflareSpec<S> = { ...spec, file };
   beforeAll(async () => {
     keeper = await MiniflareKeeper.start(bound);
-  }, MINIFLARE_START_BUDGET_MS);
+  }, MINIFLARE_START_BUDGET_MS + MINIFLARE_HOOK_MARGIN_MS);
   beforeEach(async () => {
     await keeper?.ensureAlive();
   }, MINIFLARE_RECOVERY_BUDGET_MS);
   afterAll(async () => {
     await keeper?.dispose();
-  }, MINIFLARE_DISPOSE_BUDGET_MS);
+  }, MINIFLARE_DISPOSE_BUDGET_MS + MINIFLARE_HOOK_MARGIN_MS);
   return {
     get current(): S {
       if (!keeper)
