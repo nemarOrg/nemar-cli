@@ -51,6 +51,10 @@ beforeAll(() => {
           { status: 201 },
         );
       }
+      // The auto-import reads the queue's depth before it dispatches (ADR 0154): an empty queue.
+      if (req.method === "GET" && pathname.endsWith("/actions/runs")) {
+        return Response.json({ total_count: 0, workflow_runs: [] });
+      }
       if (req.method === "POST" && pathname.endsWith("/dispatches")) {
         const body = (await req.json()) as { event_type: string };
         dispatches.push(body.event_type);
