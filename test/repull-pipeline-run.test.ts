@@ -89,6 +89,41 @@ afterEach(() => {
   for (const k of ["STANDIN_MODE", "STANDIN_VERSION"]) Reflect.deleteProperty(process.env, k);
 });
 
+// Budgets for the tests that spawn children (git, the stand-in, `uv`), sized from measurements on
+// 2026-12-03 (#2751), each at least 4 times the slowest, rounded up to 5 s. Bun's 5 s default
+// is not enough on a loaded CI runner, where the first `uv run` also builds the package's
+// environment.
+// Stand-in and git tests: slowest 0.76 s locally under a parallel test load.
+const STANDIN_BUDGET_MS = 10_000;
+// The package itself: slowest 3.45 s locally with an empty uv cache and no environment yet;
+// CI already took over 5 s for what took 1.1 s here with a warm environment.
+const PACKAGE_BUDGET_MS = 30_000;
+
+// A test abandoned at its budget keeps running: Bun kills its child (exit 143), and the body's
+// rejection then surfaces as an unhandled error in whichever test runs next. Each spawning test's
+// body is held here with its rejection handled, and the next test starts only once it has settled.
+let inFlight: Promise<unknown> | null = null;
+afterEach(async () => {
+  const body = inFlight;
+  inFlight = null;
+  await body;
+}, PACKAGE_BUDGET_MS);
+const spawning =
+  (budget: number) =>
+  (name: string, body: () => Promise<unknown>): void => {
+    test(
+      name,
+      () => {
+        const p = body();
+        inFlight = p.catch(() => {});
+        return p;
+      },
+      budget,
+    );
+  };
+const standinTest = spawning(STANDIN_BUDGET_MS);
+const packageTest = spawning(PACKAGE_BUDGET_MS);
+
 const run = (
   commit: string,
   over: {
@@ -115,39 +150,48 @@ function files(r: Regeneration): PipelineFiles {
 const table = (n: number) => `name\tx\nA1\t${n}\n`;
 
 describe("the files come from the snapshot", () => {
-  test("a snapshot with a subject's electrodes table gets its outputs and the ownership record", async () => {
-    const out = files(await run(await snapshot({ [TABLE]: table(1) })));
-    expect([...out.write.keys()].sort()).toEqual([SIDECAR, OUT, OWNERSHIP_PATH].sort());
-    expect(out.write.get(OUT)).toContain(table(1));
-    expect(out.remove).toEqual([]);
-    const record = JSON.parse(out.write.get(OWNERSHIP_PATH) as string);
-    expect(Object.keys(record.paths).sort()).toEqual([SIDECAR, OUT].sort());
-    expect(readPipelineOwned(Buffer.from(out.write.get(OWNERSHIP_PATH) as string)).paths).toEqual(
-      [SIDECAR, OUT].sort(),
-    );
-  });
+  standinTest(
+    "a snapshot with a subject's electrodes table gets its outputs and the ownership record",
+    async () => {
+      const out = files(await run(await snapshot({ [TABLE]: table(1) })));
+      expect([...out.write.keys()].sort()).toEqual([SIDECAR, OUT, OWNERSHIP_PATH].sort());
+      expect(out.write.get(OUT)).toContain(table(1));
+      expect(out.remove).toEqual([]);
+      const record = JSON.parse(out.write.get(OWNERSHIP_PATH) as string);
+      expect(Object.keys(record.paths).sort()).toEqual([SIDECAR, OUT].sort());
+      expect(readPipelineOwned(Buffer.from(out.write.get(OWNERSHIP_PATH) as string)).paths).toEqual(
+        [SIDECAR, OUT].sort(),
+      );
+    },
+  );
 
-  test("an unchanged input gives byte-identical outputs, again and in another commit", async () => {
-    const first = files(await run(await snapshot({ [TABLE]: table(1), "README.md": "a\n" })));
-    const again = files(await run(await snapshot({ [TABLE]: table(1), "README.md": "b\n" })));
-    expect([...again.write]).toEqual([...first.write]);
-  });
+  standinTest(
+    "an unchanged input gives byte-identical outputs, again and in another commit",
+    async () => {
+      const first = files(await run(await snapshot({ [TABLE]: table(1), "README.md": "a\n" })));
+      const again = files(await run(await snapshot({ [TABLE]: table(1), "README.md": "b\n" })));
+      expect([...again.write]).toEqual([...first.write]);
+    },
+  );
 
-  test("a changed input changes the outputs", async () => {
+  standinTest("a changed input changes the outputs", async () => {
     const a = files(await run(await snapshot({ [TABLE]: table(1) })));
     const b = files(await run(await snapshot({ [TABLE]: table(2) })));
     expect(b.write.get(OUT)).not.toBe(a.write.get(OUT));
     expect(b.write.get(OUT)).toContain(table(2));
   });
 
-  test("a snapshot with no electrodes table and no ownership record changes nothing", async () => {
-    const out = files(await run(await snapshot({ "README.md": "a\n" })));
-    expect(isEmptyRegeneration(out)).toBe(true);
-  });
+  standinTest(
+    "a snapshot with no electrodes table and no ownership record changes nothing",
+    async () => {
+      const out = files(await run(await snapshot({ "README.md": "a\n" })));
+      expect(isEmptyRegeneration(out)).toBe(true);
+    },
+  );
 });
 
 describe("the child's environment", () => {
-  test("no credential of the CLI's reaches it", async () => {
+  standinTest("no credential of the CLI's reaches it", async () => {
     const secrets = {
       AWS_ACCESS_KEY_ID: "AKIAFIXTUREFIXTURE",
       AWS_SECRET_ACCESS_KEY: "fixture-secret-fixture-secret",
@@ -166,27 +210,35 @@ describe("the child's environment", () => {
 });
 
 describe("owned files", () => {
-  test("an owned file the run still makes is changed, with the new ownership record", async () => {
-    const first = files(await run(await snapshot({ [TABLE]: table(1) })));
-    const old = Object.fromEntries(first.write);
-    const out = files(
-      await run(await snapshot({ ...old, [TABLE]: table(2) }), { owned: [OUT, SIDECAR] }),
-    );
-    expect(out.write.get(OUT)).toContain(table(2));
-    expect(out.write.has(SIDECAR)).toBe(false);
-    expect(out.write.has(OWNERSHIP_PATH)).toBe(true);
-  });
+  standinTest(
+    "an owned file the run still makes is changed, with the new ownership record",
+    async () => {
+      const first = files(await run(await snapshot({ [TABLE]: table(1) })));
+      const old = Object.fromEntries(first.write);
+      const out = files(
+        await run(await snapshot({ ...old, [TABLE]: table(2) }), { owned: [OUT, SIDECAR] }),
+      );
+      expect(out.write.get(OUT)).toContain(table(2));
+      expect(out.write.has(SIDECAR)).toBe(false);
+      expect(out.write.has(OWNERSHIP_PATH)).toBe(true);
+    },
+  );
 
-  test("an owned file the run no longer makes is removed with its ownership entry", async () => {
-    const first = files(await run(await snapshot({ [TABLE]: table(1) })));
-    const out = files(
-      await run(await snapshot({ ...Object.fromEntries(first.write) }), { owned: [OUT, SIDECAR] }),
-    );
-    expect(out.remove.sort()).toEqual([SIDECAR, OUT].sort());
-    expect(JSON.parse(out.write.get(OWNERSHIP_PATH) as string).paths).toEqual({});
-  });
+  standinTest(
+    "an owned file the run no longer makes is removed with its ownership entry",
+    async () => {
+      const first = files(await run(await snapshot({ [TABLE]: table(1) })));
+      const out = files(
+        await run(await snapshot({ ...Object.fromEntries(first.write) }), {
+          owned: [OUT, SIDECAR],
+        }),
+      );
+      expect(out.remove.sort()).toEqual([SIDECAR, OUT].sort());
+      expect(JSON.parse(out.write.get(OWNERSHIP_PATH) as string).paths).toEqual({});
+    },
+  );
 
-  test("a hand-edited owned file is kept as it is", async () => {
+  standinTest("a hand-edited owned file is kept as it is", async () => {
     const first = files(await run(await snapshot({ [TABLE]: table(1) })));
     const old = Object.fromEntries(first.write);
     old[OUT] = "edited by hand\n";
@@ -195,21 +247,24 @@ describe("owned files", () => {
     expect(out.kept).toBeGreaterThan(0);
   });
 
-  test("upstream's file at an owned path wins: it is left alone and leaves the ownership record", async () => {
-    const first = files(await run(await snapshot({ [TABLE]: table(1) })));
-    const old = Object.fromEntries(first.write);
-    old[SIDECAR] = '{"iEEGCoordinateSystem": "upstream"}\n';
-    const out = files(
-      await run(await snapshot({ ...old, [TABLE]: table(1) }), {
-        owned: [OUT, SIDECAR],
-        upstreamWins: [SIDECAR],
-      }),
-    );
-    expect(out.write.has(SIDECAR)).toBe(false);
-    expect(out.remove).not.toContain(SIDECAR);
-    const record = JSON.parse(out.write.get(OWNERSHIP_PATH) as string);
-    expect(Object.keys(record.paths)).toEqual([OUT]);
-  });
+  standinTest(
+    "upstream's file at an owned path wins: it is left alone and leaves the ownership record",
+    async () => {
+      const first = files(await run(await snapshot({ [TABLE]: table(1) })));
+      const old = Object.fromEntries(first.write);
+      old[SIDECAR] = '{"iEEGCoordinateSystem": "upstream"}\n';
+      const out = files(
+        await run(await snapshot({ ...old, [TABLE]: table(1) }), {
+          owned: [OUT, SIDECAR],
+          upstreamWins: [SIDECAR],
+        }),
+      );
+      expect(out.write.has(SIDECAR)).toBe(false);
+      expect(out.remove).not.toContain(SIDECAR);
+      const record = JSON.parse(out.write.get(OWNERSHIP_PATH) as string);
+      expect(Object.keys(record.paths)).toEqual([OUT]);
+    },
+  );
 });
 
 describe("a regeneration that cannot be trusted is a failure with no files", () => {
@@ -220,38 +275,50 @@ describe("a regeneration that cannot be trusted is a failure with no files", () 
     return r.ok ? "" : r.code;
   };
 
-  test("the program fails", async () => expect(await failure("fail")).toBe("pipeline-run-failed"));
-  test("it prints no report", async () =>
-    expect(await failure("not-json")).toBe("pipeline-report"));
-  test("its report is of another snapshot", async () =>
-    expect(await failure("wrong-commit")).toBe("pipeline-report"));
-  test("it writes a file it did not report", async () =>
-    expect(await failure("undeclared")).toBe("pipeline-undeclared-write"));
-  test("it writes a file git would annex", async () =>
-    expect(await failure("big")).toBe("pipeline-output-invalid"));
+  standinTest("the program fails", async () =>
+    expect(await failure("fail")).toBe("pipeline-run-failed"),
+  );
+  standinTest("it prints no report", async () =>
+    expect(await failure("not-json")).toBe("pipeline-report"),
+  );
+  standinTest("its report is of another snapshot", async () =>
+    expect(await failure("wrong-commit")).toBe("pipeline-report"),
+  );
+  standinTest("it writes a file it did not report", async () =>
+    expect(await failure("undeclared")).toBe("pipeline-undeclared-write"),
+  );
+  standinTest("it writes a file git would annex", async () =>
+    expect(await failure("big")).toBe("pipeline-output-invalid"),
+  );
 
-  test("its version is not the one this release runs", async () => {
+  standinTest("its version is not the one this release runs", async () => {
     process.env.STANDIN_VERSION = "9.9.9";
     const r = await run(await snapshot({ [TABLE]: table(1) }));
     expect(r).toMatchObject({ ok: false, code: "pipeline-version" });
   });
 
-  test("the new main is not in the repository", async () => {
+  standinTest("the new main is not in the repository", async () => {
     const r = await run("0".repeat(40));
     expect(r).toMatchObject({ ok: false, code: "pipeline-snapshot" });
   });
 
-  test("the override is refused unless it is an absolute path beside the test base", async () => {
-    const commit = await snapshot({ [TABLE]: table(1) });
-    for (const env of [
-      { NEMAR_REPULL_ORIGIN_BASE: "/x", NEMAR_IEEG_GEOMETRY_RUNNER: "standin" },
-      { NEMAR_IEEG_GEOMETRY_RUNNER: STANDIN },
-    ]) {
-      expect(await run(commit, { env })).toMatchObject({ ok: false, code: "pipeline-unavailable" });
-    }
-  });
+  standinTest(
+    "the override is refused unless it is an absolute path beside the test base",
+    async () => {
+      const commit = await snapshot({ [TABLE]: table(1) });
+      for (const env of [
+        { NEMAR_REPULL_ORIGIN_BASE: "/x", NEMAR_IEEG_GEOMETRY_RUNNER: "standin" },
+        { NEMAR_IEEG_GEOMETRY_RUNNER: STANDIN },
+      ]) {
+        expect(await run(commit, { env })).toMatchObject({
+          ok: false,
+          code: "pipeline-unavailable",
+        });
+      }
+    },
+  );
 
-  test("a project directory without the package is refused", async () => {
+  standinTest("a project directory without the package is refused", async () => {
     const commit = await snapshot({ [TABLE]: table(1) });
     expect(await run(commit, { env: { NEMAR_IEEG_GEOMETRY_DIR: dir } })).toMatchObject({
       ok: false,
@@ -368,22 +435,25 @@ describe.skipIf(which("uv") === null)("the package itself", () => {
     return out;
   };
 
-  test("writes the label track's sidecar and its ownership record, the same every time", async () => {
-    const tree = readFixture();
-    const first = await real(tree);
-    expect(first.ok, JSON.stringify(first)).toBe(true);
-    const out = files(first);
-    expect([...out.write.keys()].sort()).toEqual([COORD, OWNERSHIP_PATH].sort());
-    const again = files(
-      await real({ ...tree, "README.md": "Electrodes are in fsaverage space.\n" }),
-    );
-    expect([...again.write]).toEqual([...out.write]);
-    expect(JSON.parse(out.write.get(OWNERSHIP_PATH) as string).pipeline_version).toBe(
-      IEEG_GEOMETRY_PIPELINE_VERSION,
-    );
-  });
+  packageTest(
+    "writes the label track's sidecar and its ownership record, the same every time",
+    async () => {
+      const tree = readFixture();
+      const first = await real(tree);
+      expect(first.ok, JSON.stringify(first)).toBe(true);
+      const out = files(first);
+      expect([...out.write.keys()].sort()).toEqual([COORD, OWNERSHIP_PATH].sort());
+      const again = files(
+        await real({ ...tree, "README.md": "Electrodes are in fsaverage space.\n" }),
+      );
+      expect([...again.write]).toEqual([...out.write]);
+      expect(JSON.parse(out.write.get(OWNERSHIP_PATH) as string).pipeline_version).toBe(
+        IEEG_GEOMETRY_PIPELINE_VERSION,
+      );
+    },
+  );
 
-  test("a snapshot that already holds the outputs changes nothing", async () => {
+  packageTest("a snapshot that already holds the outputs changes nothing", async () => {
     const tree = readFixture();
     const out = files(await real(tree));
     const held = { ...tree, ...Object.fromEntries(out.write) };
