@@ -129,3 +129,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:56-08:00 | Lead posted the #2434 diagnostic record after the connector refused the issue comment. |
 | 2026-12-04T00:56-08:00 | B5c report verified. Manager reran four targeted files (248 pass, 0 fail), bash -n, shellcheck, actionlint, and checked the two append-only timing rows. Lead r1 requested. |
 | 2026-12-04T01:00-08:00 | B5c r1 disposition: accepted the already-tagged strip race and fallback hardening findings. Fix on #2845 branch and request one lead delta review. |
+| 2026-12-04T01:07-08:00 | Verified B6 #2846 exact head, scoped process helper and guard, four revert receipts, pinned Bun 1.4.3 manager run (206/206). Lead r1 requested. |
