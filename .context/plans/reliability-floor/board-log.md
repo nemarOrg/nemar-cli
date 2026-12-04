@@ -40,6 +40,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:34-08:00 | Lead assigned heartbeat migration 0184 at the dev-merge gate. Verified current dev contains OpenNeuro d06dd98f, migrations 0181-0183, and the 15,45 production trigger. Integrate trigger wiring at the same gate. | lead |  |
 | 2026-12-04T01:59-08:00 | Lead granted B4 counts 18/46/49 and exactly one named daily job exception protected by mutation, B9 counted crons 15, and one measured append-only timing row per new pure test under B4/B6/B7/B9. | lead |  |
 | 2026-12-04T02:11-08:00 | At the epic gate, remove ADR 0161 from TOLERATED_GAPS after merging dev if #2852 introduced the temporary gap. Keep all unrelated entries. | lead |  |
+| 2026-12-04T07:57-08:00 | B9 #2853 r1: lead ruled 26-hour freshness; yesterday 12:00 UTC is stale at 15:00 UTC and 13:00 UTC is the healthy boundary. All four findings accepted. | lead |  |
 
 ## Log
 
@@ -180,3 +181,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T02:20-08:00 | Preflighted the eventual seam: current dev adds HELD_IMPORT_SWEEP_CRON in an early-return branch with one production-guarded scheduled job. Existing AST guard needs its branch mapping. B9 Tests completed/success, Claude review still outstanding. |
 | 2026-12-04T02:26-08:00 | B9 round-1 wait reached 20 minutes. Green Tests cannot clear the review gate; one status reminder sent. B4 integration-dev shard 1/6 still running. |
 | 2026-12-04T02:28-08:00 | Paused under the owner stop condition: B4 and B9 are open and ready with all checks green and successful exact-head Tests, but neither lead round-1 record has returned. B6/B7 wait on B4; epic-to-dev and release remain lead-owned. |
+| 2026-12-04T07:57-08:00 | Resumed owner-authorized Codex lease. Observed B9 r1 at 780bff29 on #2853 and opened a scoped Sol medium fix dispatch. B4 #2854 still awaits the lead review already running. |

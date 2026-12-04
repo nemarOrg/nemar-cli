@@ -17,13 +17,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2804-epic-heartbeat-ledger |
 | Manager id | g2-reliability-floor |
-| State | paused |
+| State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T02:28-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-04T07:57-08:00 |
+| Next tick | 2026-12-04T08:02-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
-| Handoff | Codex paused for lead reviews on #2853 and #2854. Clean worktrees preserved; board log has merge receipts, remaining dependencies and seam work. |
+| Handoff | Codex resumed. B9 round-1 fixes are queued; B4 awaits the existing Claude review. See board log and lead mailbox. |
 | Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 
@@ -50,7 +50,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 13 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 14 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -78,11 +78,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | done | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | #2843 squash merged as 473c098d. Reviewed head 9f9d2746, all checks pass, Tests 47303564372 completed/success. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | codex | review | B2,B5 | 2854 |  | 2026-12-04T01:40-08:00 | 1.5d | #2854 head 083a4c9e, all PR checks pass and Tests 47313990217 completed/success. Await Claude Opus medium round 1 through lead. |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | review | B2,B5 | 2854 |  | 2026-12-04T01:40-08:00 | 1.5d | #2854 head 083a4c9e, all PR checks pass and Tests 47313990217 completed/success. Await Claude Opus medium round 1 through lead. |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 |  | 2026-12-04T01:44-08:00 | 0.5d | #2853 head 780bff29, all PR checks pass and Tests 47312435406 completed/success. Await Claude Opus medium round 1 through lead. |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | codex | active | B5 | 2853 | r1 Claude at 780bff29: 1 Important and 3 suggestions accepted. Delta required. | 2026-12-04T01:44-08:00 | 0.5d | Sol medium round-1 fixes queued via lead sandbox launch. Apply 26 h, stdout diagnostics, future skew and loopback violations. Request Claude delta on pushed head. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
