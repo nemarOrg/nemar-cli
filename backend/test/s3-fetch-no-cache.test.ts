@@ -38,10 +38,10 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { withWorkerdMd5 } from "../../test/helpers/workerd-md5";
 import {
   type PresignedUrlOptions,
   archiveKey,
@@ -208,33 +208,6 @@ describe("fetchS3Object sends the signed request with cache no-store", () => {
     ]);
   });
 });
-
-/**
- * workerd's WebCrypto digests MD5, which `lockObjectKeys` needs for PutObjectRetention's
- * `Content-MD5` before it sends its HEAD; Bun's does not ("Unrecognized algorithm name"). So, as
- * `withWorkerdMd5` in `test/helpers/repull-pr-world.ts` does, Bun's `crypto.subtle.digest` gets
- * that one algorithm through `node:crypto` while the call runs: the runtime the Worker has, not a
- * stand-in for any NEMAR code. Every other algorithm is Bun's own.
- */
-async function withWorkerdMd5<T>(run: () => Promise<T>): Promise<T> {
-  const subtle = crypto.subtle as { digest: SubtleCrypto["digest"] };
-  const real = subtle.digest.bind(crypto.subtle);
-  subtle.digest = (async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
-    const name = typeof algorithm === "string" ? algorithm : algorithm.name;
-    if (name.toUpperCase() !== "MD5") return real(algorithm, data);
-    const bytes =
-      data instanceof ArrayBuffer
-        ? new Uint8Array(data)
-        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    const out = createHash("md5").update(bytes).digest();
-    return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-  }) as SubtleCrypto["digest"];
-  try {
-    return await run();
-  } finally {
-    subtle.digest = real;
-  }
-}
 
 describe("fetchSignedNoStore sends only GET and HEAD", () => {
   test("a signed PUT is refused before anything is sent", async () => {
