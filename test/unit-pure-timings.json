@@ -1147,6 +1147,7 @@
     "test/webhook-zarr-dispatch.test.ts": 7,
     "test/webhooks-route-inventory.unit.test.ts": 54,
     "test/withdrawn-datasets.test.ts": 16,
+    "test/workerd-md5.unit.test.ts": 50,
     "test/workflow-fork-shims.test.ts": 86,
     "test/workflow-gh-calls.test.ts": 522,
     "test/workflow-sync.test.ts": 23,
