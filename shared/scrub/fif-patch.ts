@@ -187,7 +187,8 @@ export async function planFifPatch(src: RangeSource, path: string): Promise<FifP
 
 /** A copy of `bytes` with every range written over it. Throws when a range leaves the bytes. */
 export function applyPatchRanges(bytes: Uint8Array, ranges: readonly PatchRange[]): Uint8Array {
-  const out = bytes.slice();
+  // A copy, never a view: `Buffer#slice` shares memory, and the caller keeps the original.
+  const out = new Uint8Array(bytes);
   for (const r of ranges) {
     if (r.offset < 0 || r.offset + r.bytes.length > out.length) {
       throw new RangeError("patch range outside the file");

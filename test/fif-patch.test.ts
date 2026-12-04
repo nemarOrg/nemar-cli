@@ -185,6 +185,15 @@ describe("what MNE-Python reads from the patched files (oracle, committed)", () 
   }
 });
 
+describe("applying a patch", () => {
+  test("returns a copy and leaves the original, a Buffer included, as it was", () => {
+    const original = Buffer.from("0123456789", "latin1");
+    const out = applyPatchRanges(original, [{ offset: 2, bytes: Uint8Array.from([0, 0]) }]);
+    expect(Buffer.from(out).toString("latin1")).toBe("01\u0000\u0000456789");
+    expect(original.toString("latin1")).toBe("0123456789");
+  });
+});
+
 describe("the replacement bytes", () => {
   test("1 January of the same year, in the reader's calendar", () => {
     for (const iso of ["1987-06-14", "2000-12-31", "1900-03-01", "2024-02-29"]) {

@@ -1277,7 +1277,8 @@ function patchedWindowLoose(
   start: number,
   ranges: ReadonlyArray<{ offset: number; bytes: Uint8Array }>,
 ): Uint8Array {
-  const out = bytes.slice();
+  // A copy, never a view: `Buffer#slice` shares memory, and the caller keeps the original.
+  const out = new Uint8Array(bytes);
   for (const r of ranges) {
     const from = Math.max(r.offset, start);
     const to = Math.min(r.offset + r.bytes.length, start + bytes.length);
