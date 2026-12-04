@@ -59,6 +59,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:04-08:00 | Lead inbox line 20: B3 final sync preserves queue headroom and snapshot time checks in the renamed unit-pure test. Each needs an individual revert receipt. Remove the 0162 stale gap. | lead |  |
 | 2026-12-04T08:18-08:00 | Lead inbox line 22: A9 #2772 stays outside G1b, held for owner Q1. Open the epic-to-dev PR without #1280 and record the hold in its body. | lead |  |
 | 2026-12-04T08:31-08:00 | Lead inbox line 23: B2c proceeds with caller migration. Post-B2c B2d owns the type-boundary correction and guard registration within #2813. Final PR waits on both. | lead |  |
+| 2026-12-04T08:40-08:00 | Mailbox line 26: B2c may recreate the migration 0141 pre-state per case on both engines. Verify every case alone and together. Pause other coupled callers individually and continue the independent inventory. | lead |  |
 
 ## Log
 
@@ -162,3 +163,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:31-08:00 | B2c resumed in the original clean worktree. Verified new Codex Sol medium rollout. Lead-authorized B2d card is queued after B2c. |
 | 2026-12-04T08:33-08:00 | B2c hit the dependent-state stop in compute-pipeline-stamps-migration.test.ts, with no local edits. Asked the lead for same-card test-only treatment. |
 | 2026-12-04T08:37-08:00 | Epic push Tests 47375543829 completed/success at 5ff5f7c0. Only B2c’s scope ruling now blocks further work; B2d and final integration follow B2c. |
+| 2026-12-04T08:40-08:00 | Resumed as g1-ci-foundation under owner-directed Codex-only routing across the three G1 slots. Inbox read through line 26. Matched clean B2c worktree and remote epic tip 5ff5f7c0. No open phase or final PR. |
+| 2026-12-04T08:40-08:00 | B2c resumed in the existing worktree after the lead cleared 0141. Verified thread 01a241ed-66b2-7103-8f10-0eb0df26ca2d, Sol medium, correct cwd. 39 GiB available. |
