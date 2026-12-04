@@ -66,7 +66,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | P4 | [#2734 validator mirror first](cards/P4.md) | - | worker |  | claude-worker | done | P1,P2 | 2779 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug + 2 rulings fixed; r2 delta clean | 2026-12-03T17:35 | 5h | merged 604ac640 (checks green on f4dbe25e); worktree removed |
 | P5 | [#2735 public lookup](cards/P5.md) | - | worker |  | claude-worker | done | P4 | 2787 | r1 contract+verification: 2 Imp, 2 Mod, 1 Sug fixed, 1 Sug rejected; r2 delta clean (+1 optional taken) | 2026-12-03T18:15 | 5h | merged 5f99df66 (checks green on a298adc3); worktree removed |
 | P6 | [#2736 cron and alert](cards/P6.md) | - | worker |  | claude-worker | done | P3 | 2794 | r1 contract+verification: 4 Imp, 2 Sug, 2 decisions, 1 check fixed; r2 1 Imp fixed (bfbc37d8), verified | 2026-12-03T18:40 | 6h | merged f9343ea7 (Tests completed/success on 707da164, attempt 2 after a locale-install fault) |
-| F1 | Finalize: merge dev, ADR, seam review, epic PR | - | lead |  | claude-worker | review | P1,P2,P3,P4,P5,P6 | 2807 | seam r1: ready-with-fixes; 2 Imp (trigram gate wording, docs untracked) fixed in PR body + docs#162; 3 Mod in fix PR F2 | 2026-12-03T19:30 | 4h | F2 fix PR (steps const + CLI test, ADR receipts, wrangler comment if granted); CI on #2807 |
+| F1 | Finalize: merge dev, ADR, seam review, epic PR | - | lead |  | claude-worker | review | P1,P2,P3,P4,P5,P6 | 2807 | seam r1: ready-with-fixes; 2 Imp (trigram gate wording, docs untracked) fixed in PR body + docs#162; 3 Mod in fix PR F2 | 2026-12-03T19:30 | 4h | epic at cd43a435 (G1a merged; migration-number guard passes: 0180 above 0176); F2 adding hook timeouts, then PR; #2807 waits on owner Q3 |
 
 ## Questions
 
@@ -74,7 +74,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|
 | Q1 | F1 | Backup must skip mirror rows and FTS shadow tables before the migration reaches prod (owner-items.md Q1 has the drafted lib.sh change). Who applies it? | Owner applies the drafted lib.sh change before the release (Recommended) / Manager opens a PR on nemar-db-backup for owner review | none | 2026-12-10T17:00 | closed | lead passed the backup exclusion to G2, whose D1 backup change owns it |
 | Q2 | P5 | docs.nemar.org page for the public MeSH lookup lives in nemarOrg/docs, outside this workspace. How to cover it? | Owner adds a short API-reference section after release, from OpenAPI (Recommended) / Manager drafts the page text in the plan pack for the owner to paste | none | 2026-12-10T17:00 | closed | tracked as nemarOrg/docs#162 |
-| Q3 | F1 | Verify the FTS5 trigram tokenizer on a scratch remote D1 before the epic merges into dev (owner-items.md Q3 has the three commands). | Owner runs the scratch-D1 probe before the dev merge (Recommended) / Owner accepts the risk and lets the dev deploy be the probe | none | 2026-12-10T17:00 | open |  |
+| Q3 | F1 | Verify the FTS5 trigram tokenizer on a scratch remote D1 before the epic merges into dev (owner-items.md Q3 has the three commands). | Owner runs the scratch-D1 probe before the dev merge (Recommended) / Owner accepts the risk and lets the dev deploy be the probe | none | 2026-12-10T17:00 | closed | 2026-12-04 lead ran the probe with owner approval: trigram accepted, MATCH returned [{rowid:1}]; probe DB deleted |
 | Q4 | F1 | Re-enrich datasets whose MeSH tags were stripped during the 2026-12-03 NLM outage? No epic goal covers repairing past output. | Owner decides after release; manager lists affected runs from logs if asked (Recommended) / Out of scope | none | 2026-12-10T17:00 | closed | lead: out of scope; filed #2812 for the owner |
 
 ## Proposals
@@ -113,4 +113,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-F1 | reviewer | claude-worker | Opus medium | F1 | 2026-12-03T19:50 | done |
 | rev-P6-delta | reviewer | claude-worker | Opus medium | P6 | 2026-12-03T20:30 | done |
 | rev-seam | reviewer | claude-worker | Opus medium | F1 | 2026-12-03T21:20 | done |
-| impl-F2 | implementer | claude-worker | Opus medium | F1 | 2026-12-03T21:45 | waiting |
+| impl-F2 | implementer | claude-worker | Opus medium | F1 | 2026-12-03T21:45 | fixing |

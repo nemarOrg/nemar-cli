@@ -42,6 +42,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:06-08:00 | Merge gate also requires gh run list --commit <head> --workflow Tests to show a completed success run | owner | program lead refinement: gh pr checks can exit 0 while Tests is still queued |
 | 2026-12-03T19:15-08:00 | A loading release counts as in progress for the empty alert only while lastError is null, updatedAt within 48 h and startedAt within 72 h | mesh-mirror-manager | round 2 showed each failed step refreshes updated_at, so a stuck load hid the empty alert for 35 days |
 | 2026-12-03T20:33-08:00 | Wrangler comment block granted for the seam fix; #2807 waits for the owner's trigram probe or acceptance; re-enrichment out of scope (#2812) | owner | program lead via coordinator |
+| 2026-12-03T20:42-08:00 | Remote D1 supports the trigram tokenizer (probe 2026-12-04); 0180 stands; #2812 approved by the owner for a later milestone | owner | program lead relay |
 
 ## Log
 
@@ -81,3 +82,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:20-08:00 | seam review: ready-with-fixes; PR body extended (trigram merge gate box, nemar-db-backup#6, docs#162, manual issue closes); docs issue nemarOrg/docs#162 opened; F2 fix PR dispatched; wrangler comment grant asked of the lead |
 | 2026-12-03T20:24-08:00 | epic PR c2b78f23: push-run Tests success; PR-run Tests failed only on the German locale install (infra); the F2 merge will produce a new head and run |
 | 2026-12-03T20:33-08:00 | owner-items Q3 expanded (exact commands, expected JSON, refusal forms); #2812 filed; merging dev with G1a into the epic |
+| 2026-12-03T20:40-08:00 | dev with G1a merged into epic (cd43a435): typecheck, lint, migration-number-check --base origin/dev, G1a tests pass; local all-MeSH run hit a 5 s hook timeout in mesh-validate-mirror-d1 under load; added to F2 |
