@@ -430,6 +430,42 @@ describe("a malformed file ends the load", () => {
   });
 });
 
+describe("gzip bytes no runtime decoded", () => {
+  test("a gzip body sent without Content-Encoding is decompressed by the parser and loads", async () => {
+    nlm.files.set(YEAR, {
+      xml: FIXTURE_XML,
+      lastModified: LAST_MODIFIED,
+      etag: ETAG,
+      contentEncoding: false,
+    });
+    const run = await stepUntil(["activated", "failed", "abandoned"], { chunkDescriptors: 100 });
+    expect(run.steps).toEqual(["load_started", "activated"]);
+    expect(run.last.state.active).toMatchObject({ descriptorCount: DESCRIPTORS, termCount: TERMS });
+  });
+
+  test("a cut gzip body fails, stays loading with its error, and a later full body completes", async () => {
+    nlm.files.set(YEAR, {
+      xml: FIXTURE_XML,
+      lastModified: LAST_MODIFIED,
+      etag: ETAG,
+      contentEncoding: false,
+    });
+    expect((await step()).step).toBe("load_started");
+    const compressed = Bun.gzipSync(FIXTURE_XML).byteLength;
+    nlm.getOverride = { cutBodyAt: Math.floor(compressed / 2) };
+    const r = await step({ chunkDescriptors: 100 });
+    expect(r.step).toBe("failed");
+    expect(r.state.active).toBeNull();
+    expect(r.state.loading).toMatchObject({ state: "loading", cursor: 0 });
+    expect(r.state.loading?.lastError).toBeTruthy();
+
+    nlm.getOverride = null;
+    const done = await step({ chunkDescriptors: 100 });
+    expect(done.step).toBe("activated");
+    expect(done.state.active).toMatchObject({ descriptorCount: DESCRIPTORS, lastError: null });
+  });
+});
+
 describe("the file is gone", () => {
   test("a GET answering 410 abandons the release as source_gone, and the mirror checks again", async () => {
     expect((await step()).step).toBe("load_started");
