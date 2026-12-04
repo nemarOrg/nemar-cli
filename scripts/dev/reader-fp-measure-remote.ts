@@ -34,6 +34,7 @@ import {
   cachedSource,
 } from "../../shared/identifier-readers";
 import { DATE_KINDS, type FindingKind } from "../../shared/identifier-scan";
+import { FIF_NAME_PLACEHOLDERS, hasMneAnonymizeMarks, readFif } from "../../shared/readers/fif";
 import {
   MEF3_METADATA_BYTES,
   isMef3Placeholder,
@@ -64,14 +65,47 @@ const { values: args } = parseArgs({
  * Facts a reader's measurement also counts, per file: each a yes-or-no question, read again from
  * the same page cache (no new fetch for what the scan read).
  *
+ * FIF (card R1): whether a data tag sat outside and before the measurement info (the card's stop
+ * condition), whether MNE-Python's anonymizer wrote the file (its placeholder in a subject name or
+ * the experimenter), whether the file holds a birthday, and both at once (the owner's question on
+ * the birthday rule).
+ *
  * MEF3 (card R3): whether section 2 or 3 is encrypted, whether a writer left meflib's in-memory
  * "decrypted" mark on disk, whether the times are marked offset (negative) and whether the offset
  * is in the file and not zero, whether both subject names are placeholders, and whether the start
  * date a MEF3 reader shows is finer than the year.
  */
 const FACTS: Partial<
-  Record<ReaderId, (src: RangeSource, path: string) => Promise<Record<string, boolean>>>
+  Record<
+    ReaderId,
+    (
+      src: RangeSource,
+      path: string,
+      limits: FormatReader["limits"],
+    ) => Promise<Record<string, boolean>>
+  >
 > = {
+  async fif(src, _path, limits) {
+    const read = await readFif(src, limits);
+    const h = read.header;
+    const anonymized = hasMneAnonymizeMarks(h);
+    const birthday = h.subjects.some((s) => s.birthday !== undefined);
+    const placeholderName = h.subjects.some((s) =>
+      [s.firstName, s.middleName, s.lastName].some(
+        (v) => v !== undefined && FIF_NAME_PLACEHOLDERS.has(v.trim().toLowerCase()),
+      ),
+    );
+    return {
+      "data-before-meas-info": read.dataBeforeMeasInfo,
+      "next-jump-before-meas-info-closed": read.jumped,
+      "meas-info-closed": read.measInfoClosed,
+      "subject-block": h.subjects.length > 0,
+      "mne-anonymized": anonymized,
+      birthday,
+      "mne-anonymized-with-birthday": anonymized && birthday,
+      "placeholder-name": placeholderName,
+    };
+  },
   async mef3(src, path) {
     const reading = readMef3Metadata(await src.read(0, MEF3_METADATA_BYTES));
     if (reading.kind !== "metadata") return { [`not-read-${reading.kind}`]: true };
@@ -192,7 +226,7 @@ async function worker() {
       const facts = FACTS[reader.id];
       if (facts) {
         try {
-          o.facts = await facts(src, path);
+          o.facts = await facts(src, path, reader.limits);
         } catch {
           o.facts = { "facts-unread": true };
         }

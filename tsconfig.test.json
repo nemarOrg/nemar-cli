@@ -273,6 +273,7 @@
     "test/range-parser.unit.test.ts",
     "test/readers-brainvision.test.ts",
     "test/readers-eeglab.test.ts",
+    "test/readers-fif.test.ts",
     "test/readers-hdf5-generic.test.ts",
     "test/readers-homer-nirs.test.ts",
     "test/readers-mat-generic.test.ts",

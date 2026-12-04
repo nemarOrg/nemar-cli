@@ -56,6 +56,10 @@ const EEGLAB =
   "the text fields of EEGLAB .set files (classic MAT-files and v7.3), never the signal data and never the .fdt file";
 const MATLAB_TEXT =
   "every character array of a MATLAB file (EEGLAB .set, Homer .nirs or .mat), walking its structs and cells; numeric arrays only under an identifier-key name, and signal data never";
+const FIF =
+  "the subject and measurement info blocks of FIF files (.fif and .fif.gz, and the gzip header's file name and comment), never the signal data";
+const FIF_REMEDY =
+  "Blank the field or replace it with a code (MNE-Python's raw.anonymize() does it for every field this names), save the file and upload again.";
 const MEF3 =
   "the universal header and the time-series metadata (sections 1 to 3) of every MEF3 .tmet file, never the signal (.tdat), the records (.rdat) or video metadata (.vmet), and never an encrypted section";
 const MATLAB_REMEDY =
@@ -314,6 +318,36 @@ export const KIND_COPY: Record<FindingKind, Copy> = {
     MATLAB_TEXT,
     "Scrub the field (blank it, or for a birth date keep the year only) in every file that has it, and resubmit.",
     "mat-identifier-field",
+  ),
+  "fif-subject-name": kind(
+    "The subject block of a FIF file holds a first, middle or last name.",
+    FIF,
+    FIF_REMEDY,
+    "fif-subject-name",
+  ),
+  "fif-subject-id": kind(
+    "The subject block of a FIF file has a hospital id (his_id) that holds a name, or text that is neither the BIDS subject label nor a short code.",
+    FIF,
+    "Replace his_id with the BIDS subject label or another code (MNE-Python's raw.anonymize() sets it to 0), save the file and upload again.",
+    "fif-subject-id",
+  ),
+  "fif-birthday": kind(
+    "The subject block of a FIF file holds a birthday finer than the year.",
+    FIF,
+    "Remove the birthday, or keep its year only (1 January), save the file and upload again.",
+    "fif-birthday",
+  ),
+  "fif-meas-date": kind(
+    "The measurement date of a FIF file, or the time stamp of its file or measurement id, is an acquisition date finer than year and month.",
+    FIF,
+    "Remove or coarsen the date if it could identify someone.",
+    "fif-meas-date",
+  ),
+  "fif-freetext": kind(
+    "A subject comment or measurement description of a FIF file, or the file name or comment of its gzip header, holds a path into someone's home directory or contact details.",
+    FIF,
+    "Remove the path or the contact details from the field, save the file and upload again.",
+    "fif-freetext",
   ),
   "mef3-subject-name": kind(
     "A subject name field of a MEF3 file (subject_name_1 or subject_name_2) holds a value that is not a placeholder, or its subject ID or session name holds a name.",
@@ -820,6 +854,7 @@ export const READER_LABEL: Record<ReaderId, string> = {
   "homer-nirs": "Homer .nirs",
   mat: "MATLAB",
   zip: "ZIP",
+  fif: "FIF",
   mef3: "MEF3",
 };
 

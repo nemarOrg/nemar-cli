@@ -79,6 +79,11 @@ export type FindingKind =
   | "mat-freetext"
   | "mat-freetext-name"
   | "mat-identifier-field"
+  | "fif-subject-name"
+  | "fif-subject-id"
+  | "fif-birthday"
+  | "fif-meas-date"
+  | "fif-freetext"
   | "mef3-subject-name"
   | "mef3-subject-id"
   | "mef3-freetext"
@@ -107,6 +112,9 @@ export const DIRECT_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "eeglab-subject-name",
   "mat-freetext-name",
   "mat-identifier-field",
+  "fif-subject-name",
+  "fif-subject-id",
+  "fif-birthday",
   "mef3-subject-name",
 ]);
 
@@ -122,6 +130,7 @@ export const DATE_KINDS: ReadonlySet<FindingKind> = new Set<FindingKind>([
   "snirf-measurement-date",
   "brainvision-segment-date",
   "nirx-header-date",
+  "fif-meas-date",
   "mef3-start-date",
 ]);
 
