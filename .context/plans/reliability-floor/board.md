@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T02:15-08:00 |
-| Next tick | 2026-12-04T02:20-08:00 |
+| Last tick | 2026-12-04T02:20-08:00 |
+| Next tick | 2026-12-04T02:25-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
@@ -82,7 +82,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 |  | 2026-12-04T01:44-08:00 | 0.5d | Scoped and locally verified at 780bff29. Claude round 1 requested; Tests 47312435406 in progress. |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 |  | 2026-12-04T01:44-08:00 | 0.5d | Tests 47312435406 completed/success at 780bff29. Await lead Claude round 1 requested 02:05 PST; no merge yet. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
