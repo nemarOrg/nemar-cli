@@ -33,6 +33,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:06-08:00 | D21: lead refinement: before a phase merge, gh run list --commit <head> --workflow Tests must show a completed run with conclusion success, in addition to gh pr checks exit 0 (scripted in the session's gatemerge.sh) | lead |  |
 | 2026-12-03T19:14-08:00 | D22: C5 (the --clean unlisting of a served recording whose rebuild fails, an ADR 0023 gap) needs a design decision against the index invariant and the deferral rule; filed as #2796 for wave 2, before the reconversion, not built in wave 1 (follow-up budget: one filed against the wave-1 closures) | manager |  |
 | 2026-12-03T19:16-08:00 | D23: lead granted shared/openapi.json to G8 for B2 (#1805), regenerated with bun run generate-openapi only, until the epic-to-dev merge; at a conflict regenerate from merged sources (MeSH P5 also changes it) | lead |  |
+| 2026-12-03T19:54-08:00 | D24: B2 keeps per-code counts (codes, codes_truncated) in zarr_data_failures and drops the five examples: ADR 'Operational rows carry counts and pointers, not per-file lists' rejects truncated per-file lists in this column; reasons per recording stay at detail_ref, the published index (C3 publishes it for total failures). Detail response only, as #1805 asks. My card missed the ADR | manager |  |
+| 2026-12-03T19:57-08:00 | D25: B2 deviations accepted (catalog.ts projection, code cut 64, caps declared once, three tests updated, detail only per #1805) | manager |  |
 
 ## Log
 
@@ -96,3 +98,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:36-08:00 | 19:36 C4 fixes at 5caec972: mixed-path retry test (mutant red), clamp comments reworded, publish-then-fail body restates the published index (published_failures), 907 minimal tests OK |
 | 2026-12-03T19:46-08:00 | 19:46 C4 #2798 squash-merged into the epic branch as 1061205d (Tests completed success on 5caec972) |
 | 2026-12-03T19:47-08:00 | 19:47 B2 dispatched (Opus medium) on 1061205d with the openapi token |
+| 2026-12-03T19:54-08:00 | 19:54 B2 report in, PR #2805 head ac4cd047; verification found the five examples conflict with ADR 0036; sent back before review |
+| 2026-12-03T19:57-08:00 | 19:57 B2 revised at 80235493 (examples dropped; codes kept; 147 backend and 104 root tests pass); r1 panel started |
+| 2026-12-03T19:59-08:00 | 19:59 B2 r1 in: projection garbage rejection untested (Important, both reviewers), truncation boundary, toMatchObject weakening, ZARR_FAILURE_CODES_MAX docblock. All fix, sent. Residual: a numeric-looking code would sort first by JS key order (codes are snake_case today). Reviewer scratch g8/verif-2805, g8/rv-bak, g8/b2c left (rm refused) |
+| 2026-12-03T20:02-08:00 | 20:02 B2 fixes at e25533b6: projection garbage tests (3 mutants red), 20/21 boundary (>= red), toEqual restored, docblock corrected; plus a non-string code counts as uncoded; 152 backend and 104 root tests pass |
+| 2026-12-03T20:12-08:00 | 20:12 #2805 CI on e25533b6: shard 6 'the package itself > writes the label track's sidecar and its ownership record, the same every time' hit the 5 s timeout again (second time today, also on #2768); unrelated; one rerun started; reported to the lead for G1 |
+| 2026-12-03T20:20-08:00 | 20:20 B2 #2805 squash-merged into the epic branch as 4ce230d5 (Tests completed success on e25533b6 after one rerun) |
+| 2026-12-03T20:20-08:00 | 20:20 #1806 moved from 0.10.75 to 0.10.76: its first acceptance item is a production measurement (R1) the owner has not run; the epic closes without it (brief rule: work that misses a slot moves to the next milestone) |

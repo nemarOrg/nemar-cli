@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 27 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 29 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -66,8 +66,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | C4 | #1666 carried failures survive a retry | - | worker | - | claude-worker | done | C3 | 2798 | r1 code+errors+comments+tests 2 Moderate + 1 gap fixed (5caec972); no r2 (not substantial) | 2026-12-03T19:13 | 6h | merged 1061205d |
 | Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | claude-worker | done | - | 2773 | r1 code+errors+comments+tests 1 Important 2 Moderate fixed (ad072060); no r2 (not substantial) | 2026-12-03T17:05 | 8h | merged e186b185 |
 | B1 | #1567 sweep logic version re-arms stamps | - | worker | - | claude-worker | done | - | 2766 | r1 code+errors+comments+tests 1 Moderate fixed (f79a3bc5); no r2 (not substantial) | 2026-12-03T16:30 | 4h | merged 5484f97a |
-| B2 | #1805 failure codes per dataset in API | - | worker | - | claude-worker | active | C4 | - | - | 2026-12-03T19:47 | 6h | awaiting report |
-| B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
+| B2 | #1805 failure codes per dataset in API | - | worker | - | claude-worker | done | C4 | 2805 | r1 code+types+comments+tests+errors 1 Important 3 Moderate fixed (e25533b6); no r2 (not substantial) | 2026-12-03T19:47 | 6h | merged 4ce230d5 |
+| B3 | #1806 every served store has a verdict | - | worker | R1 | - | dropped | B1 | - | - | - | 6h | moved #1806 to milestone 0.10.76: R1 (owner production read) has not returned |
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
 | Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | claude-worker | done | A1 | 2791 | r1 code+errors+comments+tests 4 Moderate fixed (d6136327); no r2 (not substantial) | 2026-12-03T18:19 | 4h | merged 6b1d7f12 |
@@ -117,4 +117,6 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | c4-impl | implementer | claude-worker | Opus medium | C4 | 2026-12-03T19:13 | done |
 | c4-rev-contract | reviewer | claude-opus | Opus medium | C4 | 2026-12-03T19:22 | done |
 | c4-rev-verify | reviewer | claude-opus | Opus medium | C4 | 2026-12-03T19:22 | done |
-| b2-impl | implementer | claude-worker | Opus medium | B2 | 2026-12-03T19:47 | running |
+| b2-impl | implementer | claude-worker | Opus medium | B2 | 2026-12-03T19:47 | done |
+| b2-rev-contract | reviewer | claude-opus | Opus medium | B2 | 2026-12-03T19:57 | done |
+| b2-rev-verify | reviewer | claude-opus | Opus medium | B2 | 2026-12-03T19:57 | done |
