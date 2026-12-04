@@ -203,6 +203,27 @@ describe("parseMeshDescriptors refuses what is not a complete descriptor file", 
     expect((error as MeshXmlError).recordIndex).toBe(0);
   });
 
+  test("a record that never closes stops at the size cap, without reading the body to its end", async () => {
+    // The file's own header and the opening of its first record, then 10 MiB that never close it.
+    const head = encode(FIXTURE_TEXT.slice(0, FIXTURE_TEXT.indexOf("<DescriptorUI>")));
+    const filler = encode(" ".repeat(64 * 1024));
+    const fillerChunks = 160;
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled === 0) controller.enqueue(head);
+        else if (pulled <= fillerChunks) controller.enqueue(filler);
+        else controller.close();
+        pulled += 1;
+      },
+    });
+    const { records, error } = await collectUntilError(body);
+    expect(records).toEqual([]);
+    expect((error as MeshXmlError).code).toBe("malformed_record");
+    expect((error as MeshXmlError).recordIndex).toBe(0);
+    expect(pulled).toBeLessThan(fillerChunks);
+  });
+
   test("a record without a UI throws malformed_record", async () => {
     const broken = FIXTURE_TEXT.replace("<DescriptorUI>D000346</DescriptorUI>", "");
     expect(broken).not.toBe(FIXTURE_TEXT);
