@@ -261,6 +261,7 @@ const ENTRIES: HeartbeatEntry[] = [
   // Scheduled workflows in this repository.
   github("nightly-tests", "nemarOrg/nemar-cli", "nightly-tests.yml", "0 10 * * *", DAY),
   github("credential-probe", "nemarOrg/nemar-cli", "credential-probe.yml", "0 13 * * *", DAY),
+  github("scheduled-watch", "nemarOrg/nemar-cli", "scheduled-watch.yml", "0 15 * * *", DAY),
   github("check-summary-drift", "nemarOrg/nemar-cli", "check-summary-drift.yml", "0 9 * * 1", WEEK),
   github("bump-validator", "nemarOrg/nemar-cli", "bump-validator.yml", "0 6 1 * *", MONTH),
 

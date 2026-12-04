@@ -227,8 +227,8 @@ describe("cadence follows the cron", () => {
         checked.push(e.id);
       }
     }
-    // The three triggers, nine workflows and two host lines.
-    expect(new Set(checked).size).toBe(14);
+    // The three triggers, ten workflows and two host lines.
+    expect(new Set(checked).size).toBe(15);
   });
 
   test("a Worker job is due every 30 minutes on the 30-minute trigger and daily on the daily one, unless named sparser", () => {
