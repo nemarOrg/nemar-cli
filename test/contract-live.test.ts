@@ -23,6 +23,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import "./setup";
 import {
@@ -136,16 +139,27 @@ d("live wire contract", () => {
 
   test("getCurrentUser() unwraps the envelope to a flat user (#899)", async () => {
     if (!TEST_CONFIG.adminApiKey) return; // no key configured; skip
-    // setup.ts isolates NEMAR_CONFIG_DIR to a temp dir, so writing the key here
-    // does not touch the developer's real config.
-    setConfig("apiKey", TEST_CONFIG.adminApiKey);
-    const user = await getCurrentUser();
-    // Flat field access must work — the bug returned the {user,token} envelope,
-    // so these reads were all undefined at runtime.
-    expect(typeof user.email).toBe("string");
-    expect(user.role).toBeTruthy();
-    // And it must be the unwrapped user, not the nested envelope.
-    expect("user" in (user as Record<string, unknown>)).toBe(false);
+    // The key goes into a config directory of this test's own, removed afterwards. The
+    // process-wide temporary one (test/helpers/config-dir-preload.ts) is shared by every
+    // file that runs after this one, and a key left there was sent by a later clone test
+    // to the production data host (#2822); the preload now fails a test that leaves one.
+    const previousConfigDir = process.env.NEMAR_CONFIG_DIR;
+    const configDir = mkdtempSync(join(tmpdir(), "nemar-contract-live-"));
+    process.env.NEMAR_CONFIG_DIR = configDir;
+    try {
+      setConfig("apiKey", TEST_CONFIG.adminApiKey);
+      const user = await getCurrentUser();
+      // Flat field access must work — the bug returned the {user,token} envelope,
+      // so these reads were all undefined at runtime.
+      expect(typeof user.email).toBe("string");
+      expect(user.role).toBeTruthy();
+      // And it must be the unwrapped user, not the nested envelope.
+      expect("user" in (user as Record<string, unknown>)).toBe(false);
+    } finally {
+      if (previousConfigDir === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
+      else process.env.NEMAR_CONFIG_DIR = previousConfigDir;
+      rmSync(configDir, { recursive: true, force: true });
+    }
   });
 
   test("GET /users/me matches the {user, token} envelope", async () => {

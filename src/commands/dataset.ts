@@ -5307,7 +5307,9 @@ async function cloneViaDataHost(
           `Error: ${clip(onlyHost, 100)} is not a data host this CLI sends your API key to.`,
         ),
       );
-      console.log(chalk.dim(`  Allowed: ${allowedDataHosts().join(", ")}`));
+      console.log(
+        chalk.dim(`  Allowed: ${allowedDataHosts().join(", ") || "none for the API in use"}`),
+      );
       console.log(chalk.dim("  NEMAR_DATA_HOSTS adds https origins (for staging)."));
       process.exit(1);
     }
@@ -5327,7 +5329,9 @@ async function cloneViaDataHost(
   }
   for (const entry of rejectedDataHostEntries()) {
     console.log(
-      chalk.yellow(`  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin.`),
+      chalk.yellow(
+        `  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin, or a production host while the API is not production.`,
+      ),
     );
   }
 

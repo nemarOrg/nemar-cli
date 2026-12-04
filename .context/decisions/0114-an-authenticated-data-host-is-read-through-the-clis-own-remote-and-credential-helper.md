@@ -7,6 +7,10 @@
 
 Issue #1977.
 
+Partially superseded by [ADR 0162](0162-the-default-data-host-derives-from-the-api-host.md) (issue #2822):
+the default of the data host list is the API host's data host, no longer the build's, and `NEMAR_DATA_HOSTS` cannot add a production host under a non-production API.
+The rest of this ADR stands.
+
 ## Context
 
 NEMAR can serve a dataset from an authenticated data host: a NEMAR host (`https://private.nemar.org` in production, `https://private-test.nemar.org` on staging) that answers only to a signed-in account that may read the dataset.
@@ -25,6 +29,7 @@ The same problem applies to the configuration of any git-annex special remote: i
 **The key goes only to origins on the CLI's own list.**
 `src/lib/data-hosts.ts` is the one place that says which origins, besides the NEMAR API, the CLI may send an API key to.
 The list is the build's default (`https://private.nemar.org`, or `https://private-test.nemar.org` in a dev build) plus the origins in `NEMAR_DATA_HOSTS` (comma-separated), which exists for staging and for tests.
+_Superseded by [ADR 0162](0162-the-default-data-host-derives-from-the-api-host.md): the default is the data host of the API the key is sent to, not the build's; the clause above is kept as the record._
 An entry must be a bare `https` origin; `http` is accepted for a loopback address only, so a test can run a data host on its own machine and a key can never cross a network in clear text.
 `NEMAR_DATA_HOSTS_ONLY=1` drops the default, so a test can keep a lookup from reaching a real host; it can only narrow the list.
 Origins are compared exactly (scheme, host, port).
