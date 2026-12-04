@@ -109,16 +109,19 @@ function boundErrorText(text: string): string {
 const TRANSIENT_RETRY_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 
 /** The longest `Retry-After` a read waits out before its next attempt, in seconds. */
-export const TRANSIENT_RETRY_AFTER_CAP_SECONDS = 30;
+const TRANSIENT_RETRY_AFTER_CAP_SECONDS = 30;
 /** Retries after a transient 503 (so at most three attempts). */
-export const TRANSIENT_RETRY_AFTER_MAX_RETRIES = 2;
+const TRANSIENT_RETRY_AFTER_MAX_RETRIES = 2;
 
-/** The seconds a response's `Retry-After` header names: finite and at least 0, or undefined. */
+/**
+ * The seconds a response's `Retry-After` header names, or undefined. Only the delay-seconds form of
+ * RFC 9110 (a whole number of seconds) counts: an empty or blank header, a fraction or an HTTP date
+ * is not the transient contract.
+ */
 function retryAfterSecondsOf(response: Response): number | undefined {
   const header = response.headers.get("retry-after");
-  if (header === null) return undefined;
-  const seconds = Number(header);
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+  if (header === null || !/^\s*\d+\s*$/.test(header)) return undefined;
+  return Number(header);
 }
 
 /**
@@ -170,13 +173,27 @@ export function setTransientRetrySleepForTests(sleep: TransientRetrySleep | unde
   transientRetrySleep = sleep ?? timerSleep;
 }
 
-/** The wait before a retry; a caller's abort ends it at once and rejects as an aborted request. */
-async function waitBeforeRetry(seconds: number, signal: AbortSignal | undefined): Promise<void> {
+/**
+ * The wait before a retry; a caller's abort ends it at once and rejects as an aborted request that
+ * keeps what NEMAR answered (`httpStatus`, `retryAfterSeconds`) in its details.
+ */
+async function waitBeforeRetry(
+  seconds: number,
+  answered: Response,
+  signal: AbortSignal | undefined,
+): Promise<void> {
   await transientRetrySleep(Math.round(seconds * 1000), signal);
   if (signal?.aborted) {
     const reason: unknown = signal.reason;
     throw new ApiError(0, "Request aborted while waiting to retry", {
-      originalError: reason instanceof Error ? reason.message : String(reason),
+      httpStatus: answered.status,
+      retryAfterSeconds: retryAfterSecondsOf(answered),
+      originalError:
+        reason instanceof Error
+          ? reason.message
+          : reason === undefined
+            ? "aborted"
+            : String(reason),
     });
   }
 }
@@ -230,9 +247,14 @@ export async function request<T>(
   const method = options.method || "GET";
   const requestBody = typeof options.body === "string" ? options.body : undefined;
 
+  const retryable = retryTransient && TRANSIENT_RETRY_METHODS.has(method.toUpperCase());
+
   // One exchange: the fetch and the body read. Called again, with the same URL, headers and body,
-  // when a read is answered with a transient 503 (`transientRetryWaitSeconds`).
-  const sendOnce = async (): Promise<{ response: Response; rawBody: string }> => {
+  // when a read is answered with a transient 503. `retryWaitSeconds` is the wait before the next
+  // attempt, or null when this answer is final; `--debug` records it with the attempt's index.
+  const sendOnce = async (
+    attempt: number,
+  ): Promise<{ response: Response; rawBody: string; retryWaitSeconds: number | null }> => {
     const startedAt = Date.now();
 
     let response: Response;
@@ -261,6 +283,7 @@ export async function request<T>(
           requestHeaders: headers,
           requestBody,
           error: fetchError instanceof Error ? fetchError.message : String(fetchError),
+          attempt,
         });
       }
       throw new ApiError(0, `Network error: Could not connect to ${getApiUrl()}`, {
@@ -291,6 +314,7 @@ export async function request<T>(
           requestHeaders: headers,
           requestBody,
           error: readError instanceof Error ? readError.message : String(readError),
+          attempt,
         });
       }
       // statusCode 0, not response.status: a stream dying mid-body is a
@@ -305,6 +329,10 @@ export async function request<T>(
         originalError: readError instanceof Error ? readError.message : String(readError),
       });
     }
+    const retryWaitSeconds =
+      retryable && attempt <= TRANSIENT_RETRY_AFTER_MAX_RETRIES
+        ? transientRetryWaitSeconds(response, rawBody)
+        : null;
     if (isDebugEnabled()) {
       recordHttpExchange({
         method,
@@ -314,22 +342,22 @@ export async function request<T>(
         requestHeaders: headers,
         requestBody,
         responseBody: rawBody,
+        attempt,
+        ...(retryWaitSeconds === null ? {} : { retryWaitSeconds }),
       });
     }
-    return { response, rawBody };
+    return { response, rawBody, retryWaitSeconds };
   };
 
-  let { response, rawBody } = await sendOnce();
-  if (retryTransient && TRANSIENT_RETRY_METHODS.has(method.toUpperCase())) {
-    for (let retries = 0; retries < TRANSIENT_RETRY_AFTER_MAX_RETRIES; retries++) {
-      const waitSeconds = transientRetryWaitSeconds(response, rawBody);
-      if (waitSeconds === null) break;
-      process.stderr.write(
-        `NEMAR answered ${response.status}; retrying in ${waitSeconds} s (${retries + 1} of ${TRANSIENT_RETRY_AFTER_MAX_RETRIES}).\n`,
-      );
-      await waitBeforeRetry(waitSeconds, options.signal ?? undefined);
-      ({ response, rawBody } = await sendOnce());
-    }
+  let attempt = 1;
+  let { response, rawBody, retryWaitSeconds } = await sendOnce(attempt);
+  while (retryWaitSeconds !== null) {
+    process.stderr.write(
+      `NEMAR answered ${response.status}; retrying in ${retryWaitSeconds} s (${attempt} of ${TRANSIENT_RETRY_AFTER_MAX_RETRIES}).\n`,
+    );
+    await waitBeforeRetry(retryWaitSeconds, response, options.signal ?? undefined);
+    attempt += 1;
+    ({ response, rawBody, retryWaitSeconds } = await sendOnce(attempt));
   }
 
   if (responseMode === "text" && response.ok) {
