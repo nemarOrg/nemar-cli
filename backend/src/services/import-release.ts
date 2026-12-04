@@ -301,8 +301,9 @@ async function claimOnce(
 
 /**
  * Re-run the request's screen once; a second non-clear stays held. The one re-screen is shared by
- * every cause: a stale screen, a screen with no verdict, a mirror short on time or unread
- * recordings (ADR 0153), and a paced screen batch, whose screen counts as it.
+ * every cause: a stale screen, a screen with no verdict, and a mirror short on time or unread
+ * recordings (ADR 0153). For that transient gap only, a paced screen batch's screen counts as the
+ * re-screen; a stale batch screen still gets its own.
  * The single re-screen is spent only by a screen that was dispatched: a start that failed (the
  * Worker could not mint a token, GitHub refused) or one the re-run guard refused (a fresh screen is
  * already running) leaves it for the next trigger. The guard is what keeps two triggers from both
