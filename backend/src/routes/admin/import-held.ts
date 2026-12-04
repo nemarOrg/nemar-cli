@@ -35,7 +35,7 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
        pr.held_cause, pr.held_detail, pr.held_at, pr.held_since, pr.requested_at,
        pr.identifier_screen_status, pr.identifier_screen_report, pr.identifier_screen_at,
        pr.identifier_screen_ack_at, pr.identifier_screen_ack_automated,
-       d.source_id, j.status AS job_status, j.data_verified_commit,
+       d.source_id, j.status AS job_status, j.data_verified_commit, j.attempt_started_at,
        (SELECT MIN(st.created_at) FROM openneuro_snapshot_times st
          WHERE st.source_id = d.source_id AND st.created_at IS NOT NULL) AS snapshot_created_at
   FROM publication_requests pr

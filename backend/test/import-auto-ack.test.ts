@@ -1437,8 +1437,8 @@ describe("the queue and the mail", () => {
       job_status: "failed",
       data_verified: false,
     });
-    // A job left complete without a check (an import from before the check) is named the same way,
-    // even when the stamp the release last wrote says something else.
+    // A complete job whose attempt recorded no check is named the same way, even when the stamp
+    // the release last wrote says something else.
     db.run("UPDATE import_jobs SET status = 'complete' WHERE dataset_id = ?", [MIRROR]);
     db.run(
       "UPDATE publication_requests SET held_cause = 'photo-or-face', held_detail = 'photo_file', held_at = datetime('now') WHERE id = ?",

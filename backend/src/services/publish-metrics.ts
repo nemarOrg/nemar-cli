@@ -150,7 +150,7 @@ export const PUBLISH_METRICS_SOURCE_ROWS_SQL = `SELECT d.dataset_id, d.source_id
 export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status,
        pr.identifier_screen_report, pr.identifier_screen_at, pr.identifier_screen_ack_at,
        pr.block_reason, pr.held_cause, pr.held_detail, pr.held_at,
-       j.status AS job_status, j.data_verified_commit
+       j.status AS job_status, j.data_verified_commit, j.attempt_started_at
   FROM publication_requests pr
   JOIN datasets d ON d.dataset_id = pr.dataset_id
   LEFT JOIN import_jobs j ON j.dataset_id = pr.dataset_id

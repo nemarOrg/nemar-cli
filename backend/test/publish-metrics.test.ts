@@ -482,6 +482,29 @@ describe("open misses and their causes", () => {
     expect(miss(await metrics(), "ds000143")?.held_cause).toBeNull();
   });
 
+  test("a legacy job (no attempt stamp) blocked for failed BIDS validation shows the BIDS cause in both", async () => {
+    seedEpoch();
+    const id = seedMirror(151, { visibility: "private" });
+    seedSnapshot(151, "1.0.0", 3 * DAY, 3 * DAY);
+    // Imported before migration 0181: no attempt stamp and no data check.
+    seedJob(151, "complete");
+    seedRequest(id, "blocked", null);
+    db.run(
+      "UPDATE publication_requests SET block_reason = 'bids_validation_failed' WHERE dataset_id = ?",
+      [id],
+    );
+    const res = await app.request(
+      "/admin/imports/held",
+      { headers: { Authorization: `Bearer ${ADMIN_KEY}` } },
+      env(),
+    );
+    const listed = ((await res.json()) as HeldImportsResponse).held;
+    expect(listed.map((h) => [h.dataset_id, h.cause, h.held_detail])).toEqual([
+      [id, "bids-failed", null],
+    ]);
+    expect(miss(await metrics(), "ds000151")?.held_cause).toBe("bids-failed");
+  });
+
   test("an importer-held mirror carries the cause the held list gives it", async () => {
     seedEpoch();
     const id = seedMirror(150, { visibility: "private" });

@@ -401,6 +401,8 @@ export interface HeldRow {
   job_status: string | null;
   /** The job's recorded data check for its current attempt (ADR 0156). */
   data_verified_commit: string | null;
+  /** When the job's current attempt started; null for a job whose attempt predates migration 0181. */
+  attempt_started_at: string | null;
 }
 
 const BIDS_FAILED: PublicationBlockReason = "bids_validation_failed";
@@ -408,10 +410,13 @@ const SCREEN_FINDINGS: PublicationBlockReason = "identifier_screen_findings";
 
 /**
  * The release's job gate as a held row shows it (ADR 0156): `job-not-complete` when the import job
- * is not `complete` (or there is none), `data-unverified` when its current attempt recorded no data
- * check, else null. The release refuses on either with the same words.
+ * is not `complete`, `data-unverified` when its current attempt recorded no data
+ * check, else null. The release refuses on either with the same words. A job whose attempt
+ * predates migration 0181 (no `attempt_started_at`, or no job row at all) never recorded a check
+ * and keeps the manual approval: no gate, so its block reason or stored cause stands.
  */
 export function jobGateOf(row: HeldRow): "job-not-complete" | "data-unverified" | null {
+  if (row.attempt_started_at === null) return null;
   if (row.job_status !== "complete") return "job-not-complete";
   if (row.data_verified_commit === null) return "data-unverified";
   return null;
