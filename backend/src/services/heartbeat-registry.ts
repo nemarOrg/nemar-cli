@@ -292,7 +292,7 @@ export const HEARTBEAT_REGISTRY: readonly HeartbeatEntry[] = Object.freeze(
 );
 
 /** The trigger entry a cron expression fires, or null for a trigger the registry does not know. */
-export function tickEntryForCron(cron: string): WorkerTriggerEntry | null {
+export function triggerEntryFor(cron: string): WorkerTriggerEntry | null {
   return (
     HEARTBEAT_REGISTRY.filter((e): e is WorkerTriggerEntry => e.crons !== undefined).find((e) =>
       e.crons.includes(cron),

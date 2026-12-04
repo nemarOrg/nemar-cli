@@ -22,7 +22,7 @@ import { parse } from "yaml";
 import {
   HEARTBEAT_REGISTRY,
   type HeartbeatEntry,
-  tickEntryForCron,
+  triggerEntryFor,
   workerJobIds,
 } from "../backend/src/services/heartbeat-registry";
 
@@ -263,7 +263,7 @@ describe("the class guard: every trigger and scheduled workflow has an entry", (
     // Production's two and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.
     expect(crons.length).toBeGreaterThanOrEqual(3);
     for (const cron of crons)
-      expect({ cron, entry: tickEntryForCron(cron)?.id ?? null }).not.toEqual({
+      expect({ cron, entry: triggerEntryFor(cron)?.id ?? null }).not.toEqual({
         cron,
         entry: null,
       });

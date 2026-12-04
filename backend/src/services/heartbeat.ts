@@ -46,7 +46,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { currentD1Counts, trackD1 } from "../lib/d1-guard";
 import type { NonFetchHandlers } from "../middleware/server-errors";
 import type { Bindings } from "../types/bindings";
-import { type HeartbeatSource, tickEntryForCron } from "./heartbeat-registry";
+import { type HeartbeatSource, triggerEntryFor } from "./heartbeat-registry";
 
 /**
  * One run's outcome into `job_heartbeats`, in one statement. Binds: job id, source, started, finished,
@@ -228,7 +228,7 @@ export function beat<T>(id: string, work: () => T | Promise<T>): Promise<T> {
 async function startTick(db: D1Database, cron: string, startedAt: string): Promise<number | null> {
   try {
     const statements = [db.prepare(INSERT_TICK_RUN_SQL).bind(cron, startedAt)];
-    const entry = tickEntryForCron(cron);
+    const entry = triggerEntryFor(cron);
     if (entry) {
       statements.push(
         db
