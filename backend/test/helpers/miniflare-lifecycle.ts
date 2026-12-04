@@ -10,12 +10,13 @@
  * after it in the 0.10.69 deploy gate.
  *
  * Before each test the instance gets a binding probe followed by an unbounded synchronous proxy read.
- * The CI job timeout caps a hang in that read. A warm R2 list can succeed with stale reply IDs. The
- * guard reproduced this state by deliberately withholding one reply. The natural trigger remains
- * unverified (#2434). When either probe fails, the dead
- * instance is disposed, a new one is started, and the caller's own setup (migrations, seed) runs on it
- * again, with one line logged that names the file and the reason. The test that timed out still fails;
- * only the tests after it are spared. Nothing is skipped or retried, and no test body runs twice.
+ * The CI job timeout caps a hang in that read, and the guard child has a 45-second timeout.
+ * A warm R2 list can succeed with stale reply IDs. The guard reproduced this state by deliberately
+ * withholding one reply. The natural trigger remains unverified (#2434).
+ * When either probe fails, the dead instance is disposed, a new one is started, and the caller's
+ * own setup (migrations, seed) runs on it again, with one line logged that names the file and the
+ * reason. The test that timed out still fails; only the tests after it are spared. Nothing is skipped
+ * or retried, and no test body runs twice.
  *
  * Anything a file captured from the old instance (a bucket, a D1 binding) is dead after a replacement:
  * read it from `current` in the test or in a `beforeEach` registered after this helper's.
