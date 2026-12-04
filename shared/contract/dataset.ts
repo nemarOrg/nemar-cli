@@ -244,9 +244,9 @@ export const catalogItemSchema = catalogItemObjectSchema.superRefine((val, ctx) 
 export type CatalogItem = z.infer<typeof catalogItemObjectSchema>;
 
 /**
- * Bound of the failure-code summary inside `zarr_data_failures` (#1805),
- * declared once for the writer (`zarrFailureColumns`), the projection
- * (`parseZarrDataFailures`) and the contract below.
+ * Most codes the failure-code summary inside `zarr_data_failures` carries
+ * (#1805). The writer (`zarrFailureColumns`) enforces it; the contract below
+ * documents it and does not check it.
  */
 export const ZARR_FAILURE_CODES_MAX = 20;
 
@@ -333,7 +333,7 @@ export const datasetDetailSchema = catalogItemObjectSchema
         manifest_upload_failed: z.literal(true).optional(),
         /**
          * Failures per code over the published index's `failures` list (#1805):
-         * at most 20 codes, highest count first, ties by code; an entry with no
+         * at most ZARR_FAILURE_CODES_MAX codes, highest count first, ties by code; an entry with no
          * code counts under "uncoded". Present only when the list has an entry.
          */
         codes: z.record(z.string(), z.number().int().nonnegative()).optional(),

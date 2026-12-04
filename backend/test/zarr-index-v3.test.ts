@@ -204,11 +204,12 @@ describe("zarrFailureColumns carries the coverage counts", () => {
       pending_count: 5,
       discovered_count: 43,
     });
-    expect(JSON.parse(f.dataFailuresJson as string)).toMatchObject({
+    expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
       count: 36,
       detail_ref: "zarr/index.json",
       pending: 5,
       discovered: 43,
+      codes: { uncoded: 36 },
     });
   });
 

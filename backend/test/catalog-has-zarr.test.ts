@@ -15,7 +15,7 @@ import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { z } from "zod";
-import { datasetDetailSchema } from "../../shared/contract/dataset";
+import { ZARR_FAILURE_CODES_MAX, datasetDetailSchema } from "../../shared/contract/dataset";
 import { registerZarrReadyRoutes } from "../src/routes/callbacks/zarr-ready";
 import {
   deriveZarrIndexUrl,
@@ -814,7 +814,7 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     await post({
       dataset_id: DATASET,
       status: "failed",
-      errors: 6,
+      errors: 7,
       data_failures: [
         "junk",
         null,
@@ -822,19 +822,50 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
         { path: "q", code: "x".repeat(10_000), reason: "r" },
         { path: "s", code: "zz_last_by_name", reason: "r" },
         { path: "t", code: "zz_last_by_name", reason: "r" },
+        // A non-string code counts as "uncoded", the same as a missing one.
+        { path: "u", code: 7, reason: "r" },
       ],
     });
     const summary = (await detail()).zarr_data_failures;
-    expect(summary?.count).toBe(6);
+    expect(summary?.count).toBe(7);
     // A code is a key of `codes`, so it is cut too.
     const longCode = `${"x".repeat(63)}…`;
-    expect(summary?.codes).toEqual({ zz_last_by_name: 2, file_read_error: 1, [longCode]: 1 });
+    expect(summary?.codes).toEqual({
+      zz_last_by_name: 2,
+      file_read_error: 1,
+      uncoded: 1,
+      [longCode]: 1,
+    });
     // The most frequent code ranks first even though it sorts last by name.
     expect(Object.keys(summary?.codes ?? {})).toEqual([
       "zz_last_by_name",
       "file_read_error",
+      "uncoded",
       longCode,
     ]);
+  });
+
+  test("codes_truncated appears only past ZARR_FAILURE_CODES_MAX distinct codes", async () => {
+    const names = (n: number) =>
+      Array.from({ length: n }, (_, i) => `code_${String(i).padStart(2, "0")}`);
+    const postCodes = (n: number) =>
+      post({
+        dataset_id: DATASET,
+        status: "failed",
+        errors: n,
+        data_failures: names(n).map((code) => ({ path: code, code, reason: "r" })),
+      });
+
+    await postCodes(ZARR_FAILURE_CODES_MAX);
+    const atCap = (await detail()).zarr_data_failures;
+    expect(Object.keys(atCap?.codes ?? {})).toEqual(names(ZARR_FAILURE_CODES_MAX));
+    expect(atCap && "codes_truncated" in atCap).toBe(false);
+
+    await postCodes(ZARR_FAILURE_CODES_MAX + 1);
+    const pastCap = (await detail()).zarr_data_failures;
+    // Equal counts, so the tie rule drops the last code by name.
+    expect(Object.keys(pastCap?.codes ?? {})).toEqual(names(ZARR_FAILURE_CODES_MAX));
+    expect(pastCap?.codes_truncated).toBe(true);
   });
 
   test("the stored summary stays bounded: 1,000 failures over 40 codes in under 4 KiB", async () => {
@@ -920,6 +951,37 @@ describe("parseZarrDataFailures: malformed input logs and returns null (PR #1201
   afterEach(() => {
     console.error = originalError;
   });
+
+  test("garbage per-code counts and a non-true codes_truncated are dropped, not served", () => {
+    const result = parseZarrDataFailures(
+      JSON.stringify({
+        count: 1,
+        detail_ref: "zarr/index.json",
+        codes: { ok: 2, neg: -1, frac: 1.5, str: "2", nul: null },
+        codes_truncated: "yes",
+      }),
+      "nm044006",
+    );
+    expect(result).toEqual({ count: 1, detail_ref: "zarr/index.json", codes: { ok: 2 } });
+    expect(datasetDetailSchema._def.schema.shape.zarr_data_failures.safeParse(result).success).toBe(
+      true,
+    );
+  });
+
+  for (const [label, codes] of [
+    ["an array", [1, 2]],
+    ["a string", "ok"],
+    ["an object with no valid entry", { neg: -1, str: "2" }],
+  ] as const) {
+    test(`codes as ${label} is absent from the projection`, () => {
+      const result = parseZarrDataFailures(
+        JSON.stringify({ count: 1, detail_ref: "zarr/index.json", codes }),
+        "nm044006",
+      );
+      expect(result).toEqual({ count: 1, detail_ref: "zarr/index.json" });
+      expect(result && "codes" in result).toBe(false);
+    });
+  }
 
   test("an unparseable non-empty string logs '[catalog] zarr_data_failures unparseable...' and returns null", () => {
     const result = parseZarrDataFailures("{not valid json", "nm044005");
