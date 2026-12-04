@@ -19,6 +19,7 @@ import {
   parseVerified,
   parseZarrVerified,
   patchDigest,
+  rangesDigest,
 } from "../../scripts/scrub/contract";
 
 const H1 = "a".repeat(64);
@@ -158,6 +159,76 @@ describe("stage files", () => {
     expect(() => parsePatches(JSON.stringify({ [OLD]: "ab".repeat(255) }))).toThrow(ContractError);
     expect(() => parsePatches(JSON.stringify({ [OLD]: "AB".repeat(256) }))).toThrow(ContractError);
     expect(() => parsePatches(JSON.stringify({ nope: "ab".repeat(256) }))).toThrow(ContractError);
+  });
+
+  test("patches.json version 2: ranges in the key's size, sorted, disjoint, hashing to what they say", () => {
+    const FIF = `SHA256E-s1000--${H1}.fif`;
+    const range = (offset: number, bytes: number[]) => ({
+      offset,
+      length: bytes.length,
+      hex: Buffer.from(bytes).toString("hex"),
+      sha256After: createHash("sha256").update(Buffer.from(bytes)).digest("hex"),
+    });
+    const fif = (ranges: unknown[], extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        version: 2,
+        patches: { [FIF]: { format: "fif", label: "A0523", ranges, ...extra } },
+      });
+    const good = parsePatches(fif([range(10, [65, 0]), range(40, [1, 2, 3, 4])]));
+    expect(good[FIF]?.format).toBe("fif");
+    expect(good[FIF]?.label).toBe("A0523");
+    expect(good[FIF]?.ranges.map((r) => [r.offset, [...r.bytes]])).toEqual([
+      [10, [65, 0]],
+      [40, [1, 2, 3, 4]],
+    ]);
+    // Bound by its ranges: another offset or other bytes is another digest.
+    expect(good[FIF]?.digest).toBe(
+      rangesDigest([
+        { offset: 10, hex: "4100" },
+        { offset: 40, hex: "01020304" },
+      ]),
+    );
+    expect(parsePatches(fif([range(11, [65, 0]), range(40, [1, 2, 3, 4])]))[FIF]?.digest).not.toBe(
+      good[FIF]?.digest,
+    );
+    const refused = [
+      fif([]),
+      fif([range(40, [1]), range(10, [2])]),
+      fif([range(10, [1, 2]), range(11, [3])]),
+      fif([range(999, [1, 2])]),
+      fif([{ ...range(10, [1, 2]), sha256After: H2 }]),
+      fif([{ ...range(10, [1, 2]), length: 3 }]),
+      fif([{ ...range(10, [1, 2]), extra: 1 }]),
+      fif([range(10, [1])], { format: "edf" }),
+      fif([range(10, [1])], { label: "sub-01/x" }),
+      JSON.stringify({ version: 3, patches: {} }),
+      JSON.stringify({ version: 2, patches: {}, more: 1 }),
+      // An EDF patch is exactly the 256-byte header.
+      JSON.stringify({
+        version: 2,
+        patches: { [OLD]: { format: "edf", ranges: [range(1, [1])] } },
+      }),
+      // A .fif.gz is never patched in place.
+      JSON.stringify({
+        version: 2,
+        patches: {
+          [`SHA256E-s1000--${H1}.fif.gz`]: { format: "fif", label: null, ranges: [range(1, [1])] },
+        },
+      }),
+    ];
+    for (const text of refused) expect(() => parsePatches(text), text).toThrow(ContractError);
+    const header = Array.from({ length: 256 }, (_, i) => i % 251);
+    const edf = parsePatches(
+      JSON.stringify({
+        version: 2,
+        patches: { [OLD]: { format: "edf", ranges: [range(0, header)] } },
+      }),
+    );
+    expect(edf[OLD]?.ranges[0]?.bytes.length).toBe(256);
+    // A version 1 file still loads, bound as it always was.
+    const v1 = parsePatches(JSON.stringify({ [OLD]: "ab".repeat(256) }));
+    expect(v1[OLD]?.digest).toBe(patchDigest("ab".repeat(256)));
+    expect(v1[OLD]?.ranges).toEqual([{ offset: 0, bytes: new Uint8Array(256).fill(0xab) }]);
   });
 
   test("keymap.json: only SHA256E pairs, never identity", () => {

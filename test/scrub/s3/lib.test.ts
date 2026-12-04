@@ -85,6 +85,55 @@ describe("planAssembly", () => {
     expect(planAssembly(13 * MIB).parts.length).toBe(2);
   });
 
+  test("a FIF patch anywhere: every layout tiles the object, holds the patch in its one uploaded part, and has no runt", () => {
+    const spans = [
+      { start: 100, end: 400 },
+      { start: 8 * MIB - 10, end: 8 * MIB + 10 },
+      { start: 64 * MIB - 1, end: 64 * MIB + 300 },
+      { start: 64 * MIB, end: 64 * MIB + 300 },
+      { start: 70 * MIB + 7, end: 70 * MIB + 5000 },
+      { start: 9 * GIB + 123, end: 9 * GIB + 9000 },
+    ];
+    for (const size of [20 * MIB + 123, 100 * MIB, 10 * GIB]) {
+      for (const max of [5 * MIB, 6 * MIB, 4 * GIB]) {
+        if (size / max > MAX_PARTS - 10) continue;
+        for (const span of spans) {
+          if (span.end > size) continue;
+          const label = `${size}/${max}/${span.start}`;
+          const l = planAssembly(size, max, span);
+          const uploads = l.parts.filter((p) => p.kind === "upload");
+          expect(uploads.length, label).toBe(1);
+          const up = uploads[0] as { start: number; end: number };
+          expect(up.start <= span.start && up.end >= span.end - 1, label).toBe(true);
+          expect(up.end - up.start + 1, label).toBeLessThanOrEqual(128 * MIB);
+          let next = 0;
+          l.parts.forEach((p, i) => {
+            expect(p.number, label).toBe(i + 1);
+            expect(p.start, label).toBe(next);
+            next = p.end + 1;
+            const len = p.end - p.start + 1;
+            if (i < l.parts.length - 1)
+              expect(len, `${label}/${i}`).toBeGreaterThanOrEqual(5 * MIB);
+            if (p.kind === "copy") expect(len, label).toBeLessThanOrEqual(max);
+          });
+          expect(next, label).toBe(size);
+        }
+      }
+    }
+    // A patch near the start is in part 1, as an EDF header is.
+    expect(planAssembly(20 * MIB, undefined, { start: 100, end: 400 }).parts[0]).toEqual({
+      number: 1,
+      kind: "upload",
+      start: 0,
+      end: 8 * MIB - 1,
+    });
+    // A patch past the end, or empty, is no span.
+    expect(() => planAssembly(20 * MIB, undefined, { start: 10, end: 10 })).toThrow(StageError);
+    expect(() => planAssembly(20 * MIB, undefined, { start: 10, end: 20 * MIB + 1 })).toThrow(
+      StageError,
+    );
+  });
+
   test("refuses what it cannot lay out", () => {
     expect(() => planAssembly(255)).toThrow(StageError);
     expect(() => planAssembly(20 * MIB, 5 * MIB - 1)).toThrow(StageError);
