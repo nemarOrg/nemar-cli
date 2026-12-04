@@ -37,7 +37,8 @@ const DEADLINE = Number(/deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)/.exec(STA
 const WAIT_BOUND = Number(/for _ in \$\(seq 1 (\d+)\); do/.exec(STEP)?.[1]);
 if (!(DEADLINE > 0 && WAIT_BOUND > 0))
   throw new Error("could not read the deadline or the wait bound");
-// The kill grace and the sleep the wait bound allows beyond the deadline.
+// What the wait bound allows beyond the deadline: the 10-second kill grace and 5-second sleep,
+// plus slack.
 const WAIT_ALLOWANCE = 60;
 
 const STUBS: Record<string, string> = {
@@ -200,12 +201,11 @@ describe("german-locale start phase", () => {
     // A recovery before each of attempts 2 to 5, none before attempt 1.
     expect(indexes(r.calls, isRecovery)).toHaveLength(4);
     expect(isRecovery(r.calls[0] ?? "")).toBe(false);
-    // The last attempt asks for 600 seconds and gets the deadline's 330 (the stand-in clock
-    // does not move, so all of it is left).
-    expect(r.calls.filter((l) => l.startsWith("timeout ") && l.endsWith(INSTALL))).toEqual([
-      ...Array(4).fill(`timeout -k 10 300 ${INSTALL}`),
-      `timeout -k 10 330 ${INSTALL}`,
-    ]);
+    // Every attempt gives the install 300 seconds (the stand-in clock does not move, so the
+    // deadline never cuts it here).
+    expect(r.calls.filter((l) => l.startsWith("timeout ") && l.endsWith(INSTALL))).toEqual(
+      Array(5).fill(`timeout -k 10 300 ${INSTALL}`),
+    );
     expect(r.stderr).toContain("apt attempt 5 failed or timed out");
   });
 
@@ -252,7 +252,8 @@ describe("german-locale wait phase", () => {
 
   test("the wait bound is the start deadline plus the 60-second allowance", () => {
     // The job-limit arithmetic in the action's comments budgets the wait bound as the deadline
-    // plus 60 seconds (kill grace and sleep); a change to one number alone breaks it.
+    // plus 60 seconds (the 10-second kill grace and 5-second sleep, plus slack); a change to one
+    // number alone breaks it.
     expect(WAIT_BOUND).toBe(DEADLINE + WAIT_ALLOWANCE);
   });
 });

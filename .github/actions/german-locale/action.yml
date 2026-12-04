@@ -24,12 +24,14 @@ runs:
             # setsid detaches it from this step, so the runner does not stop it when the step ends.
             # A fresh `apt-get update` first, because a cached git-annex install runs none.
             # The install includes a download from the runner's apt mirror, which can crawl at about
-            # 50 kB/s, so it gets 300 seconds (600 on the last attempt, which the deadline below
-            # cuts to the time left) and the update keeps 60. A timeout that kills the install
-            # mid-configuration leaves dpkg interrupted, and every later apt call then fails at once
-            # until `dpkg --configure -a` runs, so each retry recovers dpkg first (#2771). The whole loop has a 330-second deadline: each command's
-            # limit is cut to the time left, and when none is left the loop writes failed. `-k 10`
-            # makes each limit hard: a command that ignores SIGTERM gets SIGKILL 10 seconds later.
+            # 50 kB/s, so each attempt gives the install 300 seconds and the update 60, each cut to
+            # the time left before the deadline below. After a full 300-second timeout too little is
+            # left for another install, so the retries cover fast failures: a timeout that kills the
+            # install mid-configuration leaves dpkg interrupted, and every later apt call then fails
+            # at once until `dpkg --configure -a` runs, so each retry recovers dpkg first (#2771).
+            # The whole loop has a 330-second deadline: when no time is left the loop writes failed.
+            # `-k 10` makes each limit hard: a command that ignores SIGTERM gets SIGKILL 10 seconds
+            # later.
             #
             # The deadline is sized so a job whose install SUCCEEDS just before it still runs its
             # tests inside its 20-minute limit (unit-pure shards in test.yml, test-gate shards in
@@ -38,9 +40,10 @@ runs:
             # 47246092546, 47245995667, 47058223808), in seconds: job start to this step 53
             # (run 47256872567), this step to the wait step 18 (47245995667), wait step to the
             # test step 17 (47256896559), test step 464 (run 47255231330, job 144780900118), test
-            # step end to job end 10 (47256896559). Worst case: 53 + 18 + wait bound 390 + 17 +
-            # 464 x 1.25 = 580 + 10 = 1068 s, under 18 minutes (1080 s). The third user,
-            # nightly-tests.yml, has a 50-minute limit, so the same 390 seconds fit it with more room.
+            # step end to job end 10 (47256896559). Worst case:
+            # 53 + 18 + 390 (wait bound) + 17 + 580 (464 x 1.25) + 10 = 1068 s, under 18 minutes
+            # (1080 s). The third user, nightly-tests.yml, has a 50-minute limit, so the same 390
+            # seconds fit it with more room.
             setsid bash -c '
               deadline=$(( $(date +%s) + 330 ))
               # bounded LIMIT COMMAND...: run COMMAND as root under LIMIT or the time left, if less.
@@ -59,8 +62,7 @@ runs:
                 if [ "$attempt" -gt 1 ]; then
                   bounded 120 dpkg --configure -a || echo "dpkg --configure -a failed before attempt $attempt" >&2
                 fi
-                install_limit=300; [ "$attempt" -eq 5 ] && install_limit=600
-                if bounded 60 apt-get -o DPkg::Lock::Timeout=60 update && bounded "$install_limit" apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
+                if bounded 60 apt-get -o DPkg::Lock::Timeout=60 update && bounded 300 apt-get -o DPkg::Lock::Timeout=60 install -y language-pack-de-base; then
                   echo ok > "$0"; exit 0
                 fi
                 echo "apt attempt $attempt failed or timed out" >&2
