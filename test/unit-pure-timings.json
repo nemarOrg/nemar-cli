@@ -370,6 +370,8 @@
     "backend/test/mcp-search-datasets-filters.test.ts": 742,
     "backend/test/mcp-search-datasets.unit.test.ts": 29,
     "backend/test/mcp-sharding.test.ts": 9,
+    "backend/test/mesh-alert-d1.test.ts": 5600,
+    "backend/test/mesh-cron-d1.test.ts": 8060,
     "backend/test/mesh-descriptor-xml.test.ts": 116,
     "backend/test/mesh-live-sources.test.ts": 232,
     "backend/test/mesh-lookup-d1.test.ts": 2600,
