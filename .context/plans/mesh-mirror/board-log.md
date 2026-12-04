@@ -40,3 +40,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:25-08:00 | P1 r1: contract 1 Moderate (outage observability); verification 1 Important (NLM item-shape guard untested), 1 Moderate (OLS shape guard); empty-base suggestion; all accepted, sent to impl-P1 |
 | 2026-12-03T15:31-08:00 | P1 fixes verified on ef0995b0 (40 tests pass); review record posted as PR comment; CI watch running |
 | 2026-12-03T15:46-08:00 | P1 CI on ef0995b0: unit-pure timings missing (diff; sent to impl-P1), live NLM test failed under the outage (base; dev merge fixes), dataset-workflow-parity drift from nemarDatasets/.github #173 (infra; PR #2752 into dev) |
+| 2026-12-03T15:56-08:00 | P2 report verified (PR 2756, migration 0180); deviations accepted; r1 panel started |
+| 2026-12-03T16:01-08:00 | P1 merged into epic as b7367b63 (checks green on ab1d5b29); #2730 commented, stays open until dev |
+| 2026-12-03T16:03-08:00 | P2 r1: contract Imp (freshness null rule), Sug (counts in batch), Sug (zero-term record), residual begin race; verification Imp (retire-guard race untested), Sug (record cap untested); all accepted |
+| 2026-12-03T16:32-08:00 | P2 CI on adc1bfad: unit-pure shard 6 failed on test/repull-pipeline-run.test.ts (5 s timeout, exit 143), unrelated to the diff; one rerun of failed jobs started |
+| 2026-12-03T16:50-08:00 | P2 merged into epic as 19290bdc after one rerun of an unrelated flake; checkpoint: P3 and P6 cards amended with the merged store API (sameMeshFile, writeMeshSyncState, raced) |
