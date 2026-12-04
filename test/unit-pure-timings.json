@@ -523,6 +523,7 @@
     "backend/test/quality-documents.test.ts": 1105,
     "backend/test/quality-processing-route.test.ts": 3289,
     "backend/test/quality-route.test.ts": 3831,
+    "backend/test/queue-failure-record.test.ts": 313,
     "backend/test/rate-limit-admin.test.ts": 1282,
     "backend/test/rate-limit-buckets.test.ts": 958,
     "backend/test/rate-limit-bypass.test.ts": 13,
