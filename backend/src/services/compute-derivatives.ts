@@ -16,8 +16,10 @@
  *    writes nothing. No compute switch is read and none is added: the binding is the switch, and the owner
  *    adds it in a reviewed change.
  *  - THE KEY IS THE CONTRACT'S. `derivativeKey` of `shared/contract/derivatives.ts`, from the stamp's own
- *    columns; the input digest of a Zarr input is RECOMPUTED here with `inputDigestV2` and never the
- *    version 1 `inputDigest`, so nothing is ever keyed under version 1. A first derivative stands: a second
+ *    columns; the input digest of a Zarr input is RECOMPUTED here with `inputDigestV2`, or `inputDigestV3` for
+ *    a record that states that scheme (ADR 0123, amendment 2026-12-04), and never the version 1 `inputDigest`,
+ *    so nothing is ever keyed under version 1. A version 3 run that left stores unread is keyed, and its row
+ *    and description say how many (`unread_stores`, `Partial`): it is a partial derivative. A first derivative stands: a second
  *    job with the same key adds nothing (`ON CONFLICT(key) DO NOTHING`), while that derivative is copying, stored,
  *    `catalog` or `published`. A key whose `canary` row FAILED or EXPIRED is not held for ever (card C2b, ADR 0148
  *    decision 10): a later stamp of it starts the same row again (`RESTORE_KEY_SQL`) once every object of the
@@ -62,6 +64,7 @@ import {
   recipeKeysServingIndex,
   recipeQualityPlugins,
   recipeRequiredOutputs,
+  zarrInputV3Refusal,
 } from "../../../shared/compute-recipes.js";
 import {
   SERVING_INDEX_CONTAINER_PATH,
@@ -78,9 +81,11 @@ import {
   SERVING_PROFILE_SENTENCE,
   SUPERSEDED_GRACE_DAYS,
   type StoreRowV2,
+  type StoreUnreadRow,
   derivativeKey,
   derivativeKeyText,
   inputDigestV2,
+  inputDigestV3,
   validateDerivativeKeyFields,
 } from "../../../shared/contract/derivatives.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
@@ -279,6 +284,8 @@ export const UNKEYABLE_WORDS = [
   "recipe_unknown",
   "dataset_gone",
   "serving_index_unattested",
+  "digest_scheme_unknown",
+  "unread_rows_differ",
 ] as const;
 
 export type UnkeyableWord = (typeof UNKEYABLE_WORDS)[number];
@@ -335,11 +342,16 @@ export interface DerivativeRow {
    * stamp; null for a run that started from no parent.
    */
   parent_key: string | null;
+  /**
+   * How many stores in scope its run did not read (ADR 0123, amendment 2026-12-04, migration 0184): at least 1
+   * for a partial derivative, keyed by a version 3 input digest with unread rows; null for every other row.
+   */
+  unread_stores: number | null;
 }
 
 export const DERIVATIVE_COLUMNS = `key, dataset_id, version, recipe, recipe_version, engine, input, profile,
   input_digest, serving_index, quality_plugins, image_digest, job_id, stamp_id, state, retention, failure, copied, object_count, bytes,
-  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key`;
+  attempts, last_attempt_at, ended_at, created_at, stored_at, superseded_at, expires_at, doi, parent_key, unread_stores`;
 
 // --- Availability -------------------------------------------------------------------------------------------
 
@@ -466,6 +478,8 @@ type Keying =
       imageDigest: string;
       objectCount: number;
       bytes: number;
+      /** The stores a version 3 run left unread, when there are any: a partial derivative. Null otherwise. */
+      unreadStores: number | null;
     }
   | { kind: "unkeyable"; word: UnkeyableWord; field?: string }
   | { kind: "later" };
@@ -534,7 +548,9 @@ const handedSourceCommits = (args: readonly string[]): string[] =>
  * commit the spec hands as `--source-commit`, when it hands one; no row of the recordings
  * table has a transient code; for a Zarr input the record's `stores_unread` is an empty list, its
  * `stores_content` a non-empty list, the paths of its rows exactly its `stores` (each once), and the
- * RECOMPUTED `inputDigestV2` of those rows equals the record's `input_digest` and the stamp's; last, the eight
+ * RECOMPUTED `inputDigestV2` of those rows equals the record's `input_digest` and the stamp's, or, for a record
+ * that states `input_digest_scheme` (version 3), `zarrInputV3Refusal` holds, no unread row has a transient
+ * code, and the RECOMPUTED `inputDigestV3` of the read and unread rows equals both; last, the eight
  * key fields are accepted by the contract's validator. Every function of the shared contract module may throw
  * `DerivativeContractError`, and here that is one stamp's `undigestable` or `key_invalid`, never the sync's.
  * A bucket that throws is `later`: nothing is decided from what could not be read.
@@ -640,9 +656,40 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     if (recordDoc.kind !== "ok") return unkeyable("record_unreadable");
     const nemar = asObject(asObject(asObject(recordDoc.value)?.extensions)?.nemar);
 
-    // 4. A Zarr input: what the run read must be shown whole, and its digest recomputed, version 2 only.
-    if (stamp.input === "zarr") {
-      const block = asObject(nemar?.input);
+    // 4. A Zarr input: what the run read must be shown whole, and its digest recomputed. A record that states a
+    // scheme is version 3 (ADR 0123, amendment 2026-12-04): its unread stores are rows of the digest, so a
+    // partial run is keyed, marked with how many stores it lacks. A record that states none is version 2,
+    // whose rule is unchanged: any unread store leaves it unkeyed.
+    let unreadStores: number | null = null;
+    const zarrBlock = stamp.input === "zarr" ? asObject(nemar?.input) : null;
+    if (zarrBlock !== null && Object.hasOwn(zarrBlock, "input_digest_scheme")) {
+      const refusal = zarrInputV3Refusal(zarrBlock);
+      if (refusal !== null) return unkeyable(refusal);
+      // A store a rerun could read is not a fact of the input: a transient code is never keyed.
+      const unreadRows = zarrBlock.stores_unread_rows as Record<string, unknown>[];
+      if (
+        unreadRows.some(
+          (row) => typeof row.code === "string" && TRANSIENT_RECORDING_CODES.includes(row.code),
+        )
+      ) {
+        return unkeyable("transient_failure");
+      }
+      let digest: string;
+      try {
+        digest = await inputDigestV3(
+          zarrBlock.stores_content as StoreRowV2[],
+          unreadRows as unknown as StoreUnreadRow[],
+        );
+      } catch (err) {
+        if (err instanceof DerivativeContractError) return unkeyable("undigestable", err.field);
+        throw err;
+      }
+      if (zarrBlock.input_digest !== digest || stamp.input_digest !== digest) {
+        return unkeyable("digest_mismatch");
+      }
+      unreadStores = unreadRows.length > 0 ? unreadRows.length : null;
+    } else if (stamp.input === "zarr") {
+      const block = zarrBlock;
       const unread = block?.stores_unread;
       if (!Array.isArray(unread) || unread.length !== 0) return unkeyable("stores_unread");
       const rows = block?.stores_content;
@@ -718,6 +765,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
       imageDigest,
       objectCount: product.files.length,
       bytes,
+      unreadStores,
     };
   } catch (err) {
     if (err instanceof DerivativeContractError) return unkeyable("key_invalid", err.field);
@@ -787,15 +835,17 @@ export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
  * `?7` input, `?8` profile, `?9` input digest, `?10` image digest, `?11` job, `?12` stamp, `?13` file count,
  * `?14` bytes, `?15` the serving index of a version 2 key (null for a version 1 key), `?16` the recipe version's
  * quality plugins as a JSON array, `?17` its checkpoint map (each null when the registry does not hold that
- * version) and `?18` the parent's key the stamp records (null for none). A second job with the same key adds
+ * version), `?18` the parent's key the stamp records (null for none) and `?19` how many stores the run left
+ * unread (null for none: only a partial version 3 run has any). A second job with the same key adds
  * nothing: the first derivative stands (unless that row has failed or expired, `RESTORE_KEY_SQL`). And nothing is made
  * for a dataset that is gone or no longer eligible (a deletion or an unpublish between the scan and the insert): a derivative of a deleted dataset
  * must not outlive the deletion's dating of its rows.
  */
 const insertDerivativeSql = (eligible: string): string => `INSERT INTO compute_derivatives
   (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest, image_digest,
-   job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key)
-  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+   job_id, stamp_id, object_count, bytes, serving_index, quality_plugins, checkpoint_map, parent_key,
+   unread_stores)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
    WHERE EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ?2 AND ${eligible})
   ON CONFLICT(key) DO NOTHING`;
 
@@ -1263,6 +1313,7 @@ async function keyNewStamps(
             qualityPluginsOf(f.recipe, f.recipe_version),
             checkpointMapOf(f.recipe, f.recipe_version),
             stamp.parent_key,
+            decision.unreadStores,
           )
           .run();
       } catch (err) {
@@ -1471,6 +1522,9 @@ async function describe(
     Profile: row.profile,
     ...(row.profile === "serving" ? { Description: SERVING_PROFILE_SENTENCE } : {}),
     Citation: citation,
+    // A partial derivative (ADR 0123, amendment 2026-12-04) says so, and how many stores it lacks; which ones
+    // and why are in the recipe's record, `stores_unread_rows`.
+    ...(row.unread_stores === null ? {} : { Partial: { unread_stores: row.unread_stores } }),
     files: files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })),
   };
   return `${JSON.stringify(description, null, 2)}\n`;
