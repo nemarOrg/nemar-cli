@@ -97,8 +97,17 @@ function extractRecord(xml: string, index: number): MeshDescriptorRecord {
   }
   const terms: string[] = [];
   const conceptsAt = xml.indexOf("<ConceptList>");
-  const conceptsEnd = xml.indexOf("</ConceptList>", conceptsAt);
-  if (conceptsAt !== -1 && conceptsEnd !== -1) {
+  const conceptsEnd = conceptsAt === -1 ? -1 : xml.indexOf("</ConceptList>", conceptsAt);
+  if (conceptsAt !== -1 && conceptsEnd === -1) {
+    throw new MeshXmlError(
+      "malformed_record",
+      `record ${index} (${ui}) has an unclosed ConceptList`,
+      {
+        recordIndex: index,
+      },
+    );
+  }
+  if (conceptsAt !== -1) {
     const concepts = xml.slice(conceptsAt, conceptsEnd);
     for (const m of concepts.matchAll(TERM_RE)) {
       const term = decodeXmlText(STRING_RE.exec(m[1])?.[1] ?? "").trim();

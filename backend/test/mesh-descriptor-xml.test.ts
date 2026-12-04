@@ -194,6 +194,15 @@ describe("parseMeshDescriptors refuses what is not a complete descriptor file", 
     expect((error as MeshXmlError).recordIndex).toBe(2);
   });
 
+  test("a record whose concept list is never closed throws malformed_record", async () => {
+    const broken = FIXTURE_TEXT.replace("</ConceptList>", "");
+    expect(broken).not.toBe(FIXTURE_TEXT);
+    const { records, error } = await collectUntilError(streamOf(encode(broken)));
+    expect(records).toEqual([]);
+    expect((error as MeshXmlError).code).toBe("malformed_record");
+    expect((error as MeshXmlError).recordIndex).toBe(0);
+  });
+
   test("a record without a UI throws malformed_record", async () => {
     const broken = FIXTURE_TEXT.replace("<DescriptorUI>D000346</DescriptorUI>", "");
     expect(broken).not.toBe(FIXTURE_TEXT);
