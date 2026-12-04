@@ -122,6 +122,7 @@ const awaiting = (
     lastError: "stuck > 6h (scheduled sweep)",
     attemptStartedAt: ATTEMPT,
     openRequestAt: "2026-12-03 03:09:30",
+    dataVerifiedCommit: "c".repeat(40),
     ...over,
   },
 });
@@ -162,6 +163,19 @@ describe("awaiting_publication (ADR 0156)", () => {
     expect(decideImportRecovery(awaiting({ attemptStartedAt: null })).action).toBe("rollback");
   });
 
+  test("no data check recorded in this attempt: left failed for the retry lane, never awaiting", () => {
+    expect(decideImportRecovery(awaiting({ dataVerifiedCommit: null }))).toEqual({
+      action: "retry_finalize",
+      reason: "data_unverified",
+    });
+    // Not this attempt's request: decided as before.
+    expect(
+      decideImportRecovery(
+        awaiting({ dataVerifiedCommit: null, openRequestAt: "2026-11-01 00:00:00" }),
+      ).action,
+    ).toBe("rollback");
+  });
+
   test("a specific error is a real failure, not a run that only lost its exit", () => {
     expect(
       decideImportRecovery(awaiting({ lastError: "Failed to clone on000001: Permission denied" }))
@@ -175,7 +189,13 @@ describe("runImportRecovery leaves an awaiting import complete", () => {
     ({ DB: realD1(db), ENVIRONMENT: "test", IMPORT_AUTO_ROLLBACK: "true" }) as unknown as Bindings;
   const seed = (
     db: ReturnType<typeof freshDb>,
-    opts: { stage: string; lastError: string; requestedAt: string },
+    opts: {
+      stage: string;
+      lastError: string;
+      requestedAt: string;
+      /** This attempt's recorded data check; null when finalize never reported one. */
+      dataVerifiedCommit?: string | null;
+    },
   ) => {
     db.run(
       "INSERT INTO users (id, username, email, status, role) VALUES (42, 'importer', 'importer@example.org', 'approved', 'admin')",
@@ -186,9 +206,14 @@ describe("runImportRecovery leaves an awaiting import complete", () => {
     );
     db.run(
       `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
-                                attempt_started_at, integrity_checked_at)
-       VALUES ('on000001', 'openneuro', 'ds000001', ?, 'failed', ?, ?, '2026-12-03 04:00:00')`,
-      [opts.stage, opts.lastError, ATTEMPT],
+                                attempt_started_at, integrity_checked_at, data_verified_commit)
+       VALUES ('on000001', 'openneuro', 'ds000001', ?, 'failed', ?, ?, '2026-12-03 04:00:00', ?)`,
+      [
+        opts.stage,
+        opts.lastError,
+        ATTEMPT,
+        opts.dataVerifiedCommit === undefined ? "c".repeat(40) : opts.dataVerifiedCommit,
+      ],
     );
     db.run(
       `INSERT INTO publication_requests (dataset_id, requested_by, status, requested_at)

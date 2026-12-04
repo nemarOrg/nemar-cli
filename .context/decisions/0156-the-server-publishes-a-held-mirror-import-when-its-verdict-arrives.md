@@ -54,7 +54,10 @@ An acknowledgment recorded without an approval (the batch acknowledgment) is fou
 All of them are production only: the dev Worker shares `nemarDatasets`, and its dispatch id pattern accepts `on` ids.
 
 **Recovery never quarantines this attempt's request.**
-`decideImportRecovery` answers `awaiting_publication` when the stage is `finalize`, the error is the generic orphan kind or the reporter's "no failure line", and the dataset's open request was filed at or after `attempt_started_at`.
+`decideImportRecovery` answers `awaiting_publication` when the stage is `finalize`, the error is the generic orphan kind or the reporter's "no failure line", the dataset's open request was filed at or after `attempt_started_at`, and the attempt recorded its data check (`data_verified_commit` is not null; every attempt start clears it).
+A job that matches but recorded no check died between its request and its report (seam review, lead ruling of 2026-12-04): left `complete`, the release would wait forever for a check nobody sends.
+It answers `retry_finalize` instead: the job stays `failed`, "publication requested but no data check recorded; the retry re-runs finalize" is appended to `last_error`, `completed_at` is set so the retry lane's fast first retry (ADR 0158) re-runs the import, and an `import_finalize_unverified` audit row is written; the failure issue is filed as for any failure.
+Until it completes, the held list and the publish metrics name the request `release-gate`, with the detail `job-not-complete` (or `data-unverified` for a `complete` job without a check), whatever the release last stamped.
 The job is then left `complete` at `finalize`, its `last_error` kept with "awaiting publication" appended, and `integrity_checked_at` cleared so the integrity check runs again; no failure issue is filed for it. If that write fails, the job is quarantined (`awaiting_publication_unrecorded`), never rolled back, and the failure issue is filed.
 The gate applies only to approvals: an upstream re-pull's new version (ADR 0111) is not a publication request and never reaches `runPublicationApproval`, whose one caller is the `/approve` route (pinned by a test).
 A failure in prepare or copy, a specific error, or an open request older than the attempt is decided as before.

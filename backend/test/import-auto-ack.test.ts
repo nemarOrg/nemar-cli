@@ -49,6 +49,7 @@ import {
   screenEmailSection,
 } from "../src/services/identifier-screen";
 import { mirrorMayAutoPublish, recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
+import { DATA_UNVERIFIED_NOTE, runImportRecovery } from "../src/services/import-recovery";
 import {
   IMPORTER_HOLD_PREFIX,
   RESCREEN_FAILED_AUDIT_ACTION,
@@ -57,6 +58,7 @@ import {
   releaseHeldImport,
   sweepHeldImports,
 } from "../src/services/import-release";
+import { FAST_FIRST_RETRY_DELAY_MS, FAST_FIRST_RETRY_QUERY } from "../src/services/import-retry";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
@@ -1395,6 +1397,55 @@ describe("the queue and the mail", () => {
     expect(h?.hours_held).toBeLessThan(30.2);
     expect(h?.hours_since_snapshot).toBeGreaterThanOrEqual(49.9);
     expect(h?.hours_since_snapshot).toBeLessThan(50.2);
+  });
+
+  test("a finalize killed between its request and its data check: failed, retried, and held by the release gate", async () => {
+    // ADR 0156 seam: finalize requested publication, then died before it reported its data check.
+    // The stuck sweep marks such a job `failed` with its generic words; recovery runs next.
+    const id = seed({ screen: report(MIRROR, "clean", { formats: {}, edf: 2 }) });
+    db.run(
+      `UPDATE import_jobs SET status = 'failed', last_error = 'stuck > 6h (scheduled sweep)',
+              data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL,
+              attempt_started_at = datetime('now', '-2 hours')
+        WHERE dataset_id = ?`,
+      [MIRROR],
+    );
+    expect(await runImportRecovery(env().DB, env(), MIRROR)).toBe("failed");
+    const job = db
+      .query("SELECT status, last_error, completed_at FROM import_jobs WHERE dataset_id = ?")
+      .get(MIRROR) as { status: string; last_error: string; completed_at: string };
+    expect(job.status).toBe("failed");
+    expect(job.last_error).toBe(`stuck > 6h (scheduled sweep); ${DATA_UNVERIFIED_NOTE}`);
+    // The retry lane's fast first retry takes it once its delay has passed.
+    const later = Date.now() + FAST_FIRST_RETRY_DELAY_MS + 60_000;
+    const sqlite = (ms: number) => new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+    const lane = db
+      .query(FAST_FIRST_RETRY_QUERY)
+      .all(sqlite(later), 10, sqlite(later - FAST_FIRST_RETRY_DELAY_MS)) as {
+      dataset_id: string;
+    }[];
+    expect(lane.map((r) => r.dataset_id)).toEqual([MIRROR]);
+
+    // The release does not take it, and says why; so does the held list.
+    expect(await releaseHeldImport(env(), MIRROR, "sweep")).toBe("job-not-complete");
+    expect(row(id)).toMatchObject({ held_cause: "release-gate", held_detail: "job-not-complete" });
+    let h = (await held()).held;
+    expect(h).toHaveLength(1);
+    expect(h[0]).toMatchObject({
+      cause: "release-gate",
+      held_detail: "job-not-complete",
+      job_status: "failed",
+      data_verified: false,
+    });
+    // A job left complete without a check (an import from before the check) is named the same way,
+    // even when the stamp the release last wrote says something else.
+    db.run("UPDATE import_jobs SET status = 'complete' WHERE dataset_id = ?", [MIRROR]);
+    db.run(
+      "UPDATE publication_requests SET held_cause = 'photo-or-face', held_detail = 'photo_file', held_at = datetime('now') WHERE id = ?",
+      [id],
+    );
+    h = (await held()).held;
+    expect(h[0]).toMatchObject({ cause: "release-gate", held_detail: "data-unverified" });
   });
 
   test("the admin mail says a mirror may be published automatically: production, no importer's hold, and a screen the rule covers", async () => {

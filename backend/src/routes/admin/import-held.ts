@@ -17,7 +17,7 @@ import type {
   HeldImportsResponse,
 } from "../../../../shared/contract/publish-metrics.js";
 import { parseSqliteUtc } from "../../services/auto-import";
-import { type HeldRow, MIRROR_ID_RE, heldCauseOf } from "../../services/import-auto-ack";
+import { type HeldRow, MIRROR_ID_RE, heldCauseDetailOf } from "../../services/import-auto-ack";
 import { IMPORTER_HOLD_PREFIX } from "../../services/import-release";
 import type { AdminRouter } from "./shared";
 
@@ -47,13 +47,10 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
 interface Row extends HeldRow {
   status: HeldImport["status"];
   request_id: number;
-  held_detail: string | null;
   held_since: string | null;
   requested_at: string;
   identifier_screen_ack_automated: number;
   source_id: string | null;
-  job_status: string | null;
-  data_verified_commit: string | null;
   snapshot_created_at: string | null;
 }
 
@@ -66,13 +63,14 @@ export function heldImportOf(r: Row, nowMs: number): HeldImport {
   const since = r.held_since ?? r.requested_at;
   const sinceMs = parseSqliteUtc(since);
   const snapshotMs = parseSqliteUtc(r.snapshot_created_at);
+  const { cause, detail } = heldCauseDetailOf(r);
   return {
     dataset_id: r.dataset_id,
     request_id: r.request_id,
     source_id: r.source_id,
     status: r.status,
-    cause: heldCauseOf(r),
-    held_detail: r.held_detail,
+    cause,
+    held_detail: detail,
     held_since: sinceMs === null ? since : new Date(sinceMs).toISOString(),
     hours_held: hoursSince(nowMs, sinceMs) ?? 0,
     snapshot_created_at: snapshotMs === null ? null : new Date(snapshotMs).toISOString(),

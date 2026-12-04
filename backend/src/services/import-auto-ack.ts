@@ -382,26 +382,56 @@ export interface HeldRow {
   status: string;
   block_reason: string | null;
   held_cause: string | null;
+  held_detail: string | null;
   held_at: string | null;
   identifier_screen_status: string | null;
   identifier_screen_report: string | null;
   identifier_screen_at: string | null;
   identifier_screen_ack_at: string | null;
+  /** The mirror's import job's status, null when it has none. */
+  job_status: string | null;
+  /** The job's recorded data check for its current attempt (ADR 0156). */
+  data_verified_commit: string | null;
 }
 
 const BIDS_FAILED: PublicationBlockReason = "bids_validation_failed";
 const SCREEN_FINDINGS: PublicationBlockReason = "identifier_screen_findings";
 
 /**
- * The one cause of a held mirror request. A blocked request is named by its block reason, which is
- * current, and an importer's hold (a denied request, the queue's only denied one) is
- * `scrub-needed`: the release never decides either. A request awaiting an administrator carries
- * the cause the release stamped, unless the stamp predates the screen it now holds; then, or before
- * any stamp, an acknowledged request is held by a release gate, and any other is named by its
- * screen alone.
+ * The release's job gate as a held row shows it (ADR 0156): `job-not-complete` when the import job
+ * is not `complete` (or there is none), `data-unverified` when its current attempt recorded no data
+ * check, else null. The release refuses on either with the same words.
  */
+export function jobGateOf(row: HeldRow): "job-not-complete" | "data-unverified" | null {
+  if (row.job_status !== "complete") return "job-not-complete";
+  if (row.data_verified_commit === null) return "data-unverified";
+  return null;
+}
+
+/**
+ * The one cause of a held mirror request, and the word behind it. An importer's hold (a denied
+ * request, the queue's only denied one) is `scrub-needed`: only a person's approval publishes it.
+ * A request whose import job is not complete, or whose data is unverified, is held by a release
+ * gate whatever else holds it, because the release can take it only once finalize has run to the
+ * end (ADR 0156); the detail is the gate's word. Otherwise a blocked request is named by its block
+ * reason, which is current, and the release never decides it. A request awaiting an administrator
+ * carries the cause the release stamped, unless the stamp predates the screen it now holds; then,
+ * or before any stamp, an acknowledged request is held by a release gate, and any other is named by
+ * its screen alone. The detail is the stamped one.
+ */
+export function heldCauseDetailOf(row: HeldRow): { cause: HeldCause; detail: string | null } {
+  if (row.status === "denied") return { cause: "scrub-needed", detail: row.held_detail };
+  const gate = jobGateOf(row);
+  if (gate !== null) return { cause: "release-gate", detail: gate };
+  return { cause: storedOrScreenCause(row), detail: row.held_detail };
+}
+
+/** The one cause of a held mirror request ({@link heldCauseDetailOf}). */
 export function heldCauseOf(row: HeldRow): HeldCause {
-  if (row.status === "denied") return "scrub-needed";
+  return heldCauseDetailOf(row).cause;
+}
+
+function storedOrScreenCause(row: HeldRow): HeldCause {
   if (row.status === "blocked") {
     if ((CI_PENDING_BLOCK_REASONS as readonly (string | null)[]).includes(row.block_reason)) {
       return "bids-pending";

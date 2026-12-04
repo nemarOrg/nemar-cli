@@ -452,6 +452,7 @@ const OUTCOME_CAUSES: Partial<Record<ReleaseOutcome, HeldCause>> = {
   "rescreen-spent": "screen-missing",
   "rescreen-failed": "screen-missing",
   "head-unverified": "screen-missing",
+  "job-not-complete": "release-gate",
   "data-unverified": "release-gate",
   "data-moved": "release-gate",
   "clicker-not-admin": "release-gate",

@@ -460,6 +460,11 @@ describe("open misses and their causes", () => {
       "UPDATE publication_requests SET block_reason = 'bids_validation_pending' WHERE dataset_id = ?",
       [bids],
     );
+    // Each import recorded its data check (ADR 0156); without one the release gate names it.
+    db.run(
+      "UPDATE import_jobs SET data_verified_commit = ? WHERE dataset_id IN ('on000140', 'on000141', 'on000142')",
+      ["c".repeat(40)],
+    );
 
     const m = await metrics();
     expect(miss(m, "ds000140")).toMatchObject({

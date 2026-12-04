@@ -101,7 +101,7 @@ const sqlite = (msAgo: number) =>
   new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace("T", " ");
 
 /**
- * Two held mirrors: one awaiting a person for a photograph, held 30 hours, its snapshot seen 50
+ * Two held mirrors, each finalized: one awaiting a person for a photograph, held 30 hours, its snapshot seen 50
  * hours ago; one blocked by BIDS validation, with no snapshot NEMAR has seen.
  */
 function seedWorld(): void {
@@ -113,6 +113,12 @@ function seedWorld(): void {
       `INSERT INTO datasets (dataset_id, name, owner_user_id, source, source_id, visibility, is_sandbox)
        VALUES (?, 'x', 1, 'openneuro', ?, 'private', 0)`,
       [id, `ds${id.slice(2)}`],
+    );
+    // Finalized: complete, its data check recorded (ADR 0156), so the release gate holds neither.
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, data_verified_commit)
+       VALUES (?, 'openneuro', ?, 'finalize', 'complete', ?)`,
+      [id, `ds${id.slice(2)}`, "c".repeat(40)],
     );
     db.run(
       `INSERT INTO publication_requests (dataset_id, requested_by, status, block_reason, requested_at,

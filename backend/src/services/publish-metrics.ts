@@ -69,7 +69,7 @@ import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
 import { SYSTEM_USER_ID } from "../lib/constants";
 import type { Bindings } from "../types/bindings.js";
 import { parseSqliteUtc } from "./auto-import.js";
-import { type HeldCause, heldCauseOf } from "./import-auto-ack.js";
+import { type HeldCause, type HeldRow, heldCauseOf } from "./import-auto-ack.js";
 import { OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
 import { readUpstreamSnapshots } from "./openneuro-snapshots.js";
 
@@ -137,12 +137,14 @@ export const PUBLISH_METRICS_SOURCE_ROWS_SQL = `SELECT d.dataset_id, d.source_id
  WHERE d.source = 'openneuro' AND d.source_id IS NOT NULL
    AND d.owner_user_id != ${SYSTEM_USER_ID}`;
 
-/** Open publication requests of mirrors, newest first. */
+/** Open publication requests of mirrors, newest first, with the import job the release reads. */
 export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status,
        pr.identifier_screen_report, pr.identifier_screen_at, pr.identifier_screen_ack_at,
-       pr.block_reason, pr.held_cause, pr.held_at
+       pr.block_reason, pr.held_cause, pr.held_detail, pr.held_at,
+       j.status AS job_status, j.data_verified_commit
   FROM publication_requests pr
   JOIN datasets d ON d.dataset_id = pr.dataset_id
+  LEFT JOIN import_jobs j ON j.dataset_id = pr.dataset_id
  WHERE ${MIRROR_WHERE}
    AND pr.status IN (${OPEN_REQUEST_STATUSES.map((s) => `'${s}'`).join(", ")})
  ORDER BY pr.id DESC`;
@@ -396,17 +398,7 @@ export async function computePublishMetrics(
   if (!publicOnly) {
     const [jobRes, reqRes, rowRes] = await Promise.all([
       db.prepare(PUBLISH_METRICS_JOBS_SQL).all<JobRow>(),
-      db.prepare(PUBLISH_METRICS_OPEN_REQUESTS_SQL).all<{
-        dataset_id: string;
-        status: string;
-        identifier_screen_status: string | null;
-        identifier_screen_report: string | null;
-        identifier_screen_at: string | null;
-        identifier_screen_ack_at: string | null;
-        block_reason: string | null;
-        held_cause: string | null;
-        held_at: string | null;
-      }>(),
+      db.prepare(PUBLISH_METRICS_OPEN_REQUESTS_SQL).all<HeldRow>(),
       db.prepare(PUBLISH_METRICS_SOURCE_ROWS_SQL).all<SourceRow>(),
     ]);
     if (!jobRes.results || !reqRes.results || !rowRes.results) {
