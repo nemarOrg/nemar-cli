@@ -1,0 +1,70 @@
+# ADR 0153: The server acknowledges a mirror's unread formats and names every held cause
+
+**Status:** accepted
+**Date:** 2026-12-03
+**Owner:** Seyed Yahya Shirazi
+**Amends:** ADR 0086 (the batch acknowledgment is an administrator's act) and ADR 0089 (a held import is published only by a person), for OpenNeuro mirrors (`on` ids) only
+
+Epic #2713, issue #2715.
+
+## Context
+
+An OpenNeuro mirror is a copy of a public snapshot: its bytes are already public upstream, under the upstream's license.
+Its identifier screen asks for an acknowledgment whenever it holds a format no reader parses or an image or document file, and since ADR 0152 the server publishes a mirror only once its screen is clear or acknowledged.
+Every acknowledgment was a person's (ADR 0086, the batch acknowledgment of 2026-11-25 included), and ADR 0089 refused any automatic one, so these mirrors waited for a person whose reading could add nothing the upstream had not already published.
+Held mirrors also gave no reason in one word, so nobody could see what the 24-hour goal was missing on.
+
+Owner decision of 2026-12-03: on a mirror, the server acknowledges unread formats and image or document files with a recorded reason naming the upstream id and snapshot tag; direct identifiers never pass.
+Lead ruling of the same day, inside the amendments' limits: photographs, faces, questionnaires and BIDS photographs stay held for a person.
+
+## Decision
+
+**The server acknowledges a mirror's screen under the batch acknowledgment's rules, not new ones** (`backend/src/services/import-auto-ack.ts`).
+When the release (ADR 0152) finds an `on` request whose screen asks for an acknowledgment nobody gave, it evaluates `screenEligibility`, `treeEligibility`, `lineageEligibility`, `reasonEligibility` and `buildAckReason` from `shared/upstream-ack.ts` (ADR 0086, amendments of 2026-11-25 and 2026-11-28), in the route's order: the screen, then `main`'s head, then the screened commit's file list, then the lineage, then the upstream's access when recording dates are covered.
+So a direct identifier, a free-text or local-path finding, an unread sidecar, table or code file, a partial read of a non-date reader, a stale screen, and a photo, face or questionnaire file or BIDS photograph are never acknowledged.
+Two things differ, for a mirror only:
+
+- **The history.** The publication-queue measurement (`not_measured`) is replaced by the screen's own count: a screen that could not walk the history says `history-unread`, which the rule refuses, and its `image-or-document-file` count covers the tree and the history.
+  When that count equals the screened tree's own (the same `scanPaths` classifier), every such file is in the tree, where its name is read; when it is larger, the history holds files the server cannot name, and the mirror is held as `photo-or-face`.
+- **The lineage gains the mirror's own snapshot.** `10.18112/openneuro.<ds>.v<tag>`, from `datasets.source_id` and the latest `dataset_versions.source_version`, else the tag the dataset's own `SourceDatasets` entry names (the import writes one), resolved by the existing OpenNeuro resolver as a source of origin `mirror` (`shared/license-lineage.ts`); `mirror` is not a credit (`CREDIT_ORIGINS` is unchanged), so recording dates still need the dataset's own `SourceDatasets` or attestation.
+  The source the reason names must be that snapshot.
+  No tag, an unresolved or incompatible lineage, or another source named first is `license-unknown`, never acknowledged; a registry that did not answer is asked again.
+
+**The record.** The acknowledgment is recorded under the import's administrator account (`requested_by`, the account ADR 0152 attributes a clear release to), because the approval honors an acknowledgment only for its recorder; with `identifier_screen_ack_automated = 1` (migration 0178), the reason from `buildAckReason`, and an `identifier_screen_acknowledged` audit row carrying the lineage, `automated: true` and the upstream DOI, in one transaction behind one guard: the request is an `on` id, still `requested`, has no acknowledgment, and holds exactly the screen evaluated.
+No other request can carry an automatic acknowledgment, and the admin-only rule is unchanged: the recorder is an active administrator, re-checked by the release and by the orchestrator.
+A trigger lowers the flag whenever another write sets or clears the acknowledgment (a person's over it, a re-screen's reset).
+The release then dispatches the approval at once.
+Production only, as the release is.
+
+**Every held mirror carries one cause**, from a closed list (`HELD_CAUSES`, `shared/contract/publish-metrics.ts`), stored on the request (`held_cause`, `held_since`):
+`unread-format` and `image-or-document` (what the server acknowledges), `dates` (dates it cannot acknowledge), `bids-pending`, `bids-failed`, `scrub-needed` (a finding the import scrub fixes on an import already pushed, which ADR 0089 refuses to scrub again, and an import the importer held: the ADR 0085 correction tooling, run by an administrator, no automatic retry), `direct-identifier`, `photo-or-face`, `no-rule` (a finding no rule covers, or a gate only a person clears), `screen-missing` and `license-unknown`.
+The release and its tick stamp them; a blocked or importer-held request is named from its block or hold reason.
+`GET /admin/imports/held` and `nemar admin import held` list them with hours held and hours since the earliest snapshot NEMAR saw; the publish metrics carry the cause on each open miss.
+The per-screen admin mail says a mirror will be published automatically when its screen passes the rule's screen half, and that its file list or upstream license may still hold it.
+
+**The batch acknowledgment releases at once**: its route asks the release for each mirror it acknowledged, instead of leaving it to the next tick.
+
+The tick evaluates an acknowledgment the server has not decided, and one it refused on a read that may answer differently (`license-unknown`, `screen-missing`) at most every six hours.
+
+## Consequences
+
+- A mirror held only for unread formats or image and document files on a CC0 or other compatible OpenNeuro snapshot is published minutes after its screen reports, with no person in the path.
+- The FIF, NIfTI and MEF3 recording dates (`fif-meas-date`, `nifti-dicom-date`, `mef3-start-date`) and their readers join `ACK_CREDITED_KINDS` and `ACK_DATE_READERS` when those readers' kinds exist (owner decision of 2026-12-03); they apply to the batch acknowledgment and this one alike.
+- An automatic acknowledgment is the import administrator's act on the record; reading `identifier_screen_ack_automated` is how a person tells it from their own.
+- Every evaluation costs about a dozen GitHub and registry reads; the tick bounds how often a refused one is repeated.
+- A mirror whose history holds an image the screen counted but the tree does not is held for a person even if the file is a harmless figure: unnamed is not assumed harmless.
+- `scrub-needed` waits for an administrator with the correction tooling; nothing retries it.
+
+## Alternatives considered
+
+- **New, mirror-only acknowledgment rules.** Two rules for one question drift; the batch's rule is the one the owner and the reviews have read.
+- **Acknowledge photographs and faces too, since the bytes are public upstream.** The lead's ruling keeps them with a person: a face is the one image whose publication a mirror adds reach to.
+- **List the history through GitHub's API.** A mirror carries OpenNeuro's whole history; one call per commit does not fit a Worker's subrequest budget, and the screen already walked it.
+- **Credit the mirror's own snapshot as if the dataset declared it.** The 2026-11-28 amendment's credit is the dataset's own declaration;
+  NEMAR's record of where it copied from is not, and the recorded reason must not say otherwise.
+
+## Receipts
+
+- `backend/src/services/import-auto-ack.ts`, `backend/src/services/import-release.ts`, `backend/src/routes/admin/import-held.ts`, `backend/src/routes/admin/upstream-ack.ts`, `backend/src/services/publish-metrics.ts`, `backend/src/services/identifier-screen.ts` (`MIRROR_AUTO_ACK_LINE`), `shared/license-lineage.ts` (origin `mirror`), `backend/src/db/migrations/0178_publication_requests_held_cause.sql`, `src/commands/admin-import-held.ts`.
+- Tests: `backend/test/import-auto-ack.test.ts`, `backend/test/held-cause-migration.test.ts`, `backend/test/publish-metrics.test.ts`, `test/import-held-cli.test.ts`.
+- ADR 0086 (the screen and its acknowledgment), ADR 0089 (the import scrub), ADR 0085 (corrections of published data), ADR 0152 (the release).
