@@ -23,7 +23,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 | G1 CI and test foundation | g1-ci-foundation | 0.10.70 done on dev; 0.10.71 (G1b), 0.10.76 | G1a merged (#2801, 5a18112f); G1b epic #2813 feature/issue-2813-epic-g1b-test-isolation | G1b running, Miniflare isolation first | 2026-12-04 |
 | G2 runtime reliability floor | g2-reliability-floor | 0.10.72 done on dev; 0.10.74 (G2b) | G2a merged (#2800, 3ea42b71); G2b epic #2804 feature/issue-2804-epic-heartbeat-ledger | G2b: B1 #2806, B3 #2815, B8 #2814 merged into epic #2804; B2, B5 next after the 08:00 UTC budget reset (paused) | 2026-12-04 |
 | G8 wave 1 Zarr failure truth | g8-zarr-truth | 0.10.75 (#1806 to 0.10.76) | feature/issue-2754-epic-zarr-truth (epic #2754), epic-to-dev #2808 | seam fixes; owner said merge when green (staging cron exits 77 until owner steps) | 2026-12-04 |
-| MeSH mirror #2731 | mesh-mirror-manager | 0.10.71 | feature/issue-2731-epic-mesh-mirror, epic-to-dev #2807 | seam review and CI; trigram probe passed | 2026-12-04 |
+| MeSH mirror #2731 | done | 0.10.71 | merged to dev (#2807, c32ef342) | done; issues closed | 2026-12-04 |
 | OpenNeuro 24 h #2713 | on-streamline session | 0.10.72 (Release A, epic-to-dev about 2026-12-05), 0.10.74 (Release B, F1, about 2026-12-07) | feature/issue-2713-epic-openneuro-24h | running | |
 | Compute program | compute driver | (own) | various | running | |
 | Cost loop #2633, publication queue | paused, owned | | | paused | |
@@ -39,9 +39,6 @@ Hot files: `src/commands/admin.ts`, `backend/src/index.ts`, `backend/wrangler-sc
 | --- | --- | --- | --- |
 | `.github/workflows/test.yml` | g1-ci-foundation (G1b, epic #2813) | 2026-12-04 | G1b epic-to-dev merge |
 | `test/unit-pure-timings.json` | shared, append-only (one row per new pure test; no edits to others' rows) | 2026-12-03 | standing |
-| `src/commands/admin.ts` | mesh-mirror-manager: one import and one addCommand line, plus seven additive `mesh_alerts` lines beside `storage_alerts` | 2026-12-04 | MeSH epic-to-dev merge |
-| `backend/src/index.ts` (MeSH lines) | mesh-mirror-manager, shared additive: /mesh mount, one GET / entry, one scheduled() cron branch | 2026-12-04 | MeSH epic-to-dev merge |
-| `backend/wrangler-sccn.toml` | mesh-mirror-manager: production cron "20 5 * * *" only | 2026-12-04 | MeSH epic-to-dev merge |
 | `shared/openapi.json` | mesh-mirror-manager (P5 entry) and g8-zarr-truth (B2, #1805), both by `bun run generate-openapi` only; on conflict regenerate from merged sources | 2026-12-04 | each epic-to-dev merge |
 | `src/commands/admin.ts` (OpenNeuro) | on-streamline: P1 removes `--screen-wait-minutes`; P4, P2 register `import metrics`, `import held` | 2026-12-04 | Release A merge |
 | `backend/src/index.ts` (OpenNeuro) | on-streamline: release sweep in the */30 production branch, `/stats` mount, P3 tick wiring | 2026-12-04 | Release A merge |
@@ -121,3 +118,4 @@ A change to a workflow in nemarDatasets/.github that nemar-cli keeps an authorin
 - 2026-12-04 05:12 UTC: owner approved; lead tombstoned the five production fixture accounts (ids 7-11) through DELETE /admin/users/by-id (masked, revoked, no live tokens). Dev untouched.
 - 2026-12-04: MeSH docs PR nemarOrg/docs#164 open (closes docs#162); merge at the MeSH production release; its policy line in policies/ai-use.md needs its effective date set to the merge day; admin/commands.mdx regenerates after release. Docs note: the public lookup matches preferred labels only (as NLM does); entry terms are used by enrichment only.
 - 2026-12-04: G2 paused at its daily budget; resume after 08:00 UTC with B2 (beat wrap of scheduled()) and B5 (push endpoint). Owner queue for G2: QB2, QB4 (default), QB7; Q1/Q2 on #2757; production reads R1, R2, R4 (R3's window has expired).
+- 2026-12-04: MeSH mirror merged to dev (#2807, merge c32ef342; F2 #2819 683a2862 into the epic first, dev merged into the epic by the lead at fd34c228). #2730, #2731, #2732-#2736 closed with receipts. Worktree epic-mesh-mirror kept: it holds the manager's uncommitted board edits.
