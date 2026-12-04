@@ -4,8 +4,9 @@
  * Tests CLI commands by spawning subprocesses.
  * Requires test users to be set up in the database.
  *
- * NOTE: These tests manipulate the user's real config file.
- * The config is backed up and restored after tests.
+ * Every run uses an isolated config directory: test/setup.ts points NEMAR_CONFIG_DIR at
+ * a temp directory for the whole process, and each test that writes config builds its own
+ * directory with createTestContext(). Nothing here reads or writes ~/.config/nemar.
  */
 
 import {
@@ -22,7 +23,6 @@ import {
 // CI runners may experience cold starts and higher latency
 setDefaultTimeout(30000);
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -52,16 +52,6 @@ import { LIVE_TARGET_BLOCKED, TEST_CONFIG, sleep } from "./setup";
  * getting a real 401, a non-existent dataset getting a real 404. That is what this
  * annotation is really recording.
  */
-// Standardized config path: ~/.config/nemar/ on all platforms
-function getConfigDir(): string {
-  const home = process.env.HOME || "";
-  return join(home, ".config", "nemar");
-}
-
-const CONFIG_DIR = getConfigDir();
-const CONFIG_FILE = join(CONFIG_DIR, "config.json");
-const CONFIG_BACKUP = join(CONFIG_DIR, "config.json.backup");
-
 // Test context - each test creates its own isolated config directory
 interface TestContext {
   configDir: string;
@@ -137,24 +127,13 @@ function clearTestConfig(ctx: TestContext) {
   }
 }
 
-// Backup real config before all tests
-beforeAll(() => {
-  if (existsSync(CONFIG_FILE)) {
-    copyFileSync(CONFIG_FILE, CONFIG_BACKUP);
-  }
-});
-
 // Add delay between tests to avoid rate limiting
 beforeEach(async () => {
   await sleep(300);
 });
 
-// Restore real config and cleanup test directories after all tests
+// Cleanup test directories after all tests
 afterAll(() => {
-  if (existsSync(CONFIG_BACKUP)) {
-    copyFileSync(CONFIG_BACKUP, CONFIG_FILE);
-    unlinkSync(CONFIG_BACKUP);
-  }
   // Cleanup test config directories
   const testConfigsDir = join(import.meta.dir, ".test-configs");
   if (existsSync(testConfigsDir)) {
