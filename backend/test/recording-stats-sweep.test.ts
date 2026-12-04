@@ -94,6 +94,7 @@ function fakeIndex(recordingStats: RecordingStats): ZarrIndexInfo {
     engineVersion: "3",
     etag: "etag1",
     recordingStats,
+    eegStoreSizes: null,
   };
 }
 

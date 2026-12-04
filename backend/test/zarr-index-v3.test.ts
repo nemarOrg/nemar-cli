@@ -743,6 +743,11 @@ describe("getZarrIndex reads raw v1 and v3 JSON off the wire", () => {
     expect(info?.recordingStats.recordingCount).toBe(5);
     expect(info?.recordingStats.recordingsUnavailable).toBe(3);
     expect(info?.recordingStats.totalRecordingDuration).toBe(372);
+    // The stores a floor run would run, by their EEG group's size: what its memory is sized from (ADR 0163).
+    expect(info?.eegStoreSizes).toEqual([
+      { channels: 129, samples: 43_000 },
+      { channels: 64, samples: 50_000 },
+    ]);
   });
 
   test("a non-string engine_version is rejected rather than coerced", async () => {
