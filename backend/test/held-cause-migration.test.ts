@@ -5,7 +5,8 @@
  * Runs against a real in-memory SQLite database via bun:sqlite (no mocks), applying every
  * migration in order so the schema matches production, then asserting:
  *
- *   1. `held_cause` and `held_since` exist, nullable, with no default; the automated flag is
+ *   1. `held_cause`, `held_detail`, `held_at` and `held_since` exist, nullable, with no default; the
+ *      automated flag is
  *      NOT NULL DEFAULT 0 and refuses anything but 0 and 1;
  *   2. a row written before them reads back NULL, NULL and 0 (no acknowledgment is automated);
  *   3. the trigger keeps the flag true to the acknowledgment on record, whoever writes it: the
@@ -68,7 +69,7 @@ describe("migration 0178: held cause and the automated acknowledgment", () => {
   test("adds the columns: two nullable, the flag NOT NULL DEFAULT 0 and only 0 or 1", () => {
     const db = freshDb();
     const cols = db.prepare("PRAGMA table_info(publication_requests)").all() as Column[];
-    for (const name of ["held_cause", "held_since"]) {
+    for (const name of ["held_cause", "held_detail", "held_at", "held_since"]) {
       const col = cols.find((c) => c.name === name);
       expect(col, name).toBeDefined();
       expect(col?.notnull).toBe(0);
@@ -91,7 +92,13 @@ describe("migration 0178: held cause and the automated acknowledgment", () => {
     const before = (db.prepare("PRAGMA table_info(publication_requests)").all() as Column[]).map(
       (c) => c.name,
     );
-    for (const name of ["held_cause", "held_since", "identifier_screen_ack_automated"]) {
+    for (const name of [
+      "held_cause",
+      "held_detail",
+      "held_at",
+      "held_since",
+      "identifier_screen_ack_automated",
+    ]) {
       expect(before).not.toContain(name);
     }
     seedRequest(db);

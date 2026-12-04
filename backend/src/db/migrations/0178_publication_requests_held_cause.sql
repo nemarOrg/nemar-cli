@@ -7,12 +7,20 @@
 --                                    automatic acknowledgment (`import-auto-ack.ts`). No CHECK: the
 --                                    list is closed in code (`isHeldCause` on every read), and a
 --                                    word added later must not need a rebuild of this table.
+--   held_detail                      the word behind the cause: the refusal, the release outcome,
+--                                    or `retry: ...` for a read that failed, which the tick tries
+--                                    again.
+--   held_at                          when the cause was last stamped; a stamp older than the
+--                                    request's screen (`identifier_screen_at`) is not read.
 --   held_since                       when the server first held the request (the Worker's clock);
 --                                    kept across later causes, so the queue's hours are the
 --                                    request's whole wait.
+--
+-- A re-screen clears the cause, its detail and its time with the rest of the screen's columns
+-- (`RESET_SCREEN_COLUMNS_SQL`); `held_since` stays.
 --   identifier_screen_ack_automated  1 when the recorded acknowledgment is the server's own act
 --                                    for a mirror (`identifier_screen_ack_by` is then the import's
---                                    administrator account, P1's clicker); 0 for a person's.
+--                                    administrator account, the release's attribution, ADR 0152); 0 for a person's.
 --
 -- The flag is read only beside `identifier_screen_ack_at`. The trigger keeps it true to the
 -- acknowledgment on record whoever writes the columns: an UPDATE that sets or clears
@@ -22,6 +30,8 @@
 -- requires no acknowledgment on record, so the flag is 0 then), and the trigger leaves that alone.
 
 ALTER TABLE publication_requests ADD COLUMN held_cause TEXT;
+ALTER TABLE publication_requests ADD COLUMN held_detail TEXT;
+ALTER TABLE publication_requests ADD COLUMN held_at TEXT;
 ALTER TABLE publication_requests ADD COLUMN held_since TEXT;
 ALTER TABLE publication_requests ADD COLUMN identifier_screen_ack_automated INTEGER NOT NULL DEFAULT 0
   CHECK (identifier_screen_ack_automated IN (0, 1));
