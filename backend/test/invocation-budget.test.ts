@@ -118,6 +118,9 @@ const CORRECT = [
   /\b1,?000\s*(?:\/|keys\b|objects\b|to a call\b)/gi,
 ];
 
+/** A 1,000 that is a duration: followed by a time unit, with a space, a hyphen or nothing between. */
+const DURATION = /\b1,?000(?:\s+|-)?(?:ms|s|sec|secs|seconds?|minutes?)\b/gi;
+
 const RULES: { name: string; test: (s: string) => boolean }[] = [
   {
     name: "1,000 paired with subrequests",
@@ -129,8 +132,10 @@ const RULES: { name: string; test: (s: string) => boolean }[] = [
   },
   {
     name: "1,000 called an invocation's allowance without D1",
+    // A 1,000 followed by a time unit ("1,000 ms", "1,000-ms", "1000 seconds") is a duration, never an
+    // allowance, so it is taken out before this rule looks for a 1,000.
     test: (s) =>
-      /\b1,?000\b/.test(s) &&
+      /\b1,?000\b/.test(s.replace(DURATION, " ")) &&
       !/D1|quer|subrequest/i.test(s) &&
       (/invocation/i.test(s) ||
         (/\bWorkers?\b/.test(s) && /allowance|ceiling|\bcap\b|limit/i.test(s))),
@@ -251,6 +256,20 @@ describe("the comment scan fires", () => {
         ].join("\n"),
       ),
     ).toEqual([]);
+  });
+
+  test.each([
+    [
+      "a retry after 1,000 ms",
+      "/** A request (`fetch`) and a service-binding call (RPC) retry a statement after 250 ms and 1,000 ms; a scheduled invocation waits longer. */\n",
+    ],
+    [
+      "a 1,000-ms wait",
+      "/** Each Worker invocation waits a 1,000-ms backoff before its cap is checked. */\n",
+    ],
+    ["1000 seconds", "/** An invocation may run for 1000 seconds at most. */\n"],
+  ])("not on a duration: %s", (_, text) => {
+    expect(plant(text)).toEqual([]);
   });
 
   test("not across two sentences", () => {
