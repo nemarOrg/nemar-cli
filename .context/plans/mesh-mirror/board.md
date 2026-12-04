@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | mesh-mirror-manager |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T15:10-08:00 |
-| Next tick | 2026-12-03T15:40-08:00 |
+| Last tick | 2026-12-03T16:54-08:00 |
+| Next tick | 2026-12-03T17:24-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:07-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 8 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 16 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -62,17 +62,17 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | P1 | [#2730 tri-state live lookups](cards/P1.md) | - | worker |  | claude-worker | done |  | 2750 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug, all fixed (ef0995b0); no r2 (not substantial) | 2026-12-03T15:12 | 3h | merged b7367b63; worktree removed |
 | P2 | [#2732 schema, parser, store](cards/P2.md) | - | worker-hard |  | claude-worker | done |  | 2756 | r1 contract+verification: 2 Imp, 4 Sug fixed; r2 delta clean | 2026-12-03T15:40 | 1d | merged 19290bdc; worktree removed |
-| P3 | [#2733 sync step, admin, CLI](cards/P3.md) | - | worker-hard |  |  | todo | P2 |  |  |  | 1d | after P2; checkpoint re-read |
-| P4 | [#2734 validator mirror first](cards/P4.md) | - | worker |  |  | todo | P1,P2 |  |  |  | 5h | after P1, P2 |
-| P5 | [#2735 public lookup](cards/P5.md) | - | worker |  |  | todo | P4 |  |  |  | 5h | after P4 |
-| P6 | [#2736 cron and alert](cards/P6.md) | - | worker |  |  | todo | P3 |  |  |  | 6h | after P3 |
+| P3 | [#2733 sync step, admin, CLI](cards/P3.md) | - | worker-hard |  | claude-worker | review | P2 | 2780 | r1 contract+verification: 2 Imp, 1 Mod, 2 residual, 1 Sug + probe decision fixed; r2 1 Imp fixed (4df3cd27), verified | 2026-12-03T17:35 | 1d | CI on 4df3cd27; tokens granted (admin.ts, README) |
+| P4 | [#2734 validator mirror first](cards/P4.md) | - | worker |  | claude-worker | done | P1,P2 | 2779 | r1 contract+verification: 1 Imp, 2 Mod, 1 Sug + 2 rulings fixed; r2 delta clean | 2026-12-03T17:35 | 5h | merged 604ac640 (checks green on f4dbe25e); worktree removed |
+| P5 | [#2735 public lookup](cards/P5.md) | - | worker |  |  | todo | P4 |  |  |  | 5h | after P4; index.ts additive grant (mount + GET / entry); openapi.json entry only |
+| P6 | [#2736 cron and alert](cards/P6.md) | - | worker |  |  | todo | P3 |  |  |  | 6h | after P3; index.ts grant (one early-return branch), wrangler prod cron only |
 | F1 | Finalize: merge dev, ADR, seam review, epic PR | - | lead |  |  | todo | P1,P2,P3,P4,P5,P6 |  |  |  | 4h | manager; stop after review |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | F1 | Backup must skip mirror rows and FTS shadow tables before the migration reaches prod (owner-items.md Q1 has the drafted lib.sh change). Who applies it? | Owner applies the drafted lib.sh change before the release (Recommended) / Manager opens a PR on nemar-db-backup for owner review | none | 2026-12-10T17:00 | open |  |
+| Q1 | F1 | Backup must skip mirror rows and FTS shadow tables before the migration reaches prod (owner-items.md Q1 has the drafted lib.sh change). Who applies it? | Owner applies the drafted lib.sh change before the release (Recommended) / Manager opens a PR on nemar-db-backup for owner review | none | 2026-12-10T17:00 | closed | lead passed the backup exclusion to G2, whose D1 backup change owns it |
 | Q2 | P5 | docs.nemar.org page for the public MeSH lookup lives in nemarOrg/docs, outside this workspace. How to cover it? | Owner adds a short API-reference section after release, from OpenAPI (Recommended) / Manager drafts the page text in the plan pack for the owner to paste | none | 2026-12-10T17:00 | open |  |
 | Q3 | F1 | Verify the FTS5 trigram tokenizer on a scratch remote D1 before the epic merges into dev (owner-items.md Q3 has the three commands). | Owner runs the scratch-D1 probe before the dev merge (Recommended) / Owner accepts the risk and lets the dev deploy be the probe | none | 2026-12-10T17:00 | open |  |
 
@@ -93,3 +93,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-P2-contract | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T16:25 | done |
 | rev-P2-verification | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T16:25 | done |
 | rev-P2-delta | reviewer | claude-worker | Opus medium | P2 | 2026-12-03T17:00 | done |
+| impl-P3 | implementer | claude-worker | Opus high | P3 | 2026-12-03T17:35 | idle |
+| impl-P4 | implementer | claude-worker | Opus medium | P4 | 2026-12-03T17:35 | closed |
+| rev-P4-contract | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T17:20 | done |
+| rev-P4-verification | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T17:20 | done |
+| rev-P3-contract | reviewer | claude-worker | Opus medium | P3 | 2026-12-03T17:20 | done |
+| rev-P3-verification | reviewer | claude-worker | Opus medium | P3 | 2026-12-03T17:35 | done |
+| rev-P4-delta | reviewer | claude-worker | Opus medium | P4 | 2026-12-03T18:05 | done |
+| rev-P3-delta | reviewer | claude-worker | Opus medium | P3 | 2026-12-03T18:30 | done |
