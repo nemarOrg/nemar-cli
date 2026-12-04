@@ -39,7 +39,7 @@ import { readLedger, recordLedgerState } from "../src/services/neurobagel-plan";
 import { neurobagelStatus } from "../src/services/neurobagel-status";
 import { runNeurobagelVerificationSweep } from "../src/services/neurobagel-verify";
 import type { Bindings } from "../src/types/bindings";
-import { freshDb, realD1, wrapD1 } from "./helpers/d1";
+import { freshDb, interceptingD1, realD1, wrapD1 } from "./helpers/d1";
 import {
   RECORDED,
   type UpstreamStandin,
@@ -1659,5 +1659,240 @@ describe("the Neurobagel section of the weekly report", () => {
       expect(body).not.toMatch(/nm09999[5-8]/);
       expect(body).toContain("3 Neurobagel finding(s) need attention");
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The support tickets' section (#1967; ADR 0112)
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 86_400_000;
+let ticketSeq = 0;
+
+interface TicketSeed {
+  queue?: string;
+  restricted?: 0 | 1;
+  excluded?: number | null;
+  status?: "open" | "pending" | "escalated" | "closed" | "spam";
+  assignee?: number | null;
+  createdDaysAgo: number;
+  updatedDaysAgo?: number;
+  filtered?: "bulk" | "auto_reply" | "bounce" | "rate_limited" | null;
+  purged?: boolean;
+}
+
+/** A ticket row as the ingest path leaves one, with stamps in SQLite's shape from NOW. */
+function seedTicket(db: Database, t: TicketSeed): void {
+  ticketSeq += 1;
+  // A ten-character reference in the base32 alphabet the table checks.
+  const ref = `tkt${String(ticketSeq)
+    .padStart(7, "a")
+    .replace(/[0-9]/g, (d) => "abcdefghij"[Number(d)])}`;
+  const created = sqliteUtc(new Date(NOW.getTime() - t.createdDaysAgo * DAY_MS));
+  const updated = sqliteUtc(
+    new Date(NOW.getTime() - (t.updatedDaysAgo ?? t.createdDaysAgo) * DAY_MS),
+  );
+  db.query(
+    `INSERT INTO mail_tickets (ref, queue_tag, restricted, excluded_user_id, status, assignee_user_id,
+       requester_email, subject, created_at, updated_at, last_message_at, filtered, purged_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    ref,
+    t.queue ?? "support",
+    t.restricted ?? 0,
+    t.excluded ?? null,
+    t.status ?? "open",
+    t.assignee ?? null,
+    "requester@example.invalid",
+    `Ticket ${ref}`,
+    created,
+    updated,
+    updated,
+    t.filtered ?? null,
+    t.purged ? updated : null,
+  );
+}
+
+/** An ordinary week: an open unassigned ticket, a pending one, and an escalated one idle 8 days. */
+function seedOrdinaryWeek(db: Database): void {
+  seedTicket(db, { status: "open", createdDaysAgo: 3 });
+  seedTicket(db, { status: "pending", assignee: 5, createdDaysAgo: 2 });
+  seedTicket(db, { status: "escalated", assignee: 6, createdDaysAgo: 10, updatedDaysAgo: 8 });
+}
+
+/**
+ * One ticket of every shape a count reads (old open unassigned work, a pending arrival, an escalated
+ * ticket idle past the week, a bulk filing and a spam ticket this week), all hidden by `hide`: if
+ * any of them leaked into any count, that count would move.
+ */
+function seedHidden(db: Database, hide: Partial<TicketSeed>): void {
+  seedTicket(db, { status: "open", createdDaysAgo: 30, ...hide });
+  seedTicket(db, { status: "pending", createdDaysAgo: 1, ...hide });
+  seedTicket(db, { status: "escalated", createdDaysAgo: 20, updatedDaysAgo: 9, ...hide });
+  seedTicket(db, { status: "open", filtered: "bulk", createdDaysAgo: 1, ...hide });
+  seedTicket(db, { status: "spam", createdDaysAgo: 1, ...hide });
+}
+
+const ticketProblems = (f: Parameters<typeof weeklyAttention>[0]): string[] =>
+  weeklyAttention(f).problems.filter((p) => /ticket/.test(p));
+
+function ticketSectionOf(body: string): string {
+  const start = body.indexOf("## Support tickets");
+  if (start === -1) return "";
+  const rest = body.slice(start + 3);
+  const next = rest.search(/^## /m);
+  return next === -1 ? body.slice(start) : body.slice(start, start + 3 + next);
+}
+
+describe("the support tickets section of the weekly report", () => {
+  test("an ordinary week is counted, and an escalated ticket idle for 8 days asks for attention", async () => {
+    const db = freshDb();
+    seedOrdinaryWeek(db);
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+
+    expect(r.facts?.tickets).toEqual({
+      open: 1,
+      pending: 1,
+      escalated: 1,
+      unassigned: 1,
+      arrived: 2,
+      oldestOpenDays: 10,
+      escalatedIdle: 1,
+      filtered: { bulk: 0, auto_reply: 0, bounce: 0, rate_limited: 0 },
+      spam: 0,
+    });
+    expect(r.facts?.errors.filter((e) => e.stage === "tickets")).toEqual([]);
+    expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([
+      "1 escalated ticket(s) untouched for 7 days",
+    ]);
+    expect(r.renderedBody).toContain("1 escalated ticket(s) untouched for 7 days");
+    const section = ticketSectionOf(r.renderedBody ?? "");
+    expect(section).toContain("| Open | 1 |");
+    expect(section).toContain("| Oldest of those | 10 days |");
+    expect(section).toContain("| Escalated and untouched for 7 days | 1 |");
+  });
+
+  test("an escalated ticket changed within the week does not ask", async () => {
+    const db = freshDb();
+    seedTicket(db, { status: "escalated", createdDaysAgo: 10, updatedDaysAgo: 6 });
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+    expect(r.facts?.tickets?.escalatedIdle).toBe(0);
+    expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([]);
+  });
+
+  test("restricted, excluded and purged tickets are not counted anywhere, and the body does not change", async () => {
+    const plain = freshDb();
+    seedOrdinaryWeek(plain);
+    const baseline = await runWeeklyImportSummary(
+      envFor(plain),
+      { now: NOW, force: true },
+      recordingDeps(),
+    );
+
+    const hidden = freshDb();
+    seedOrdinaryWeek(hidden);
+    // A restricted queue by its tag, with the row's flag saying unrestricted.
+    seedHidden(hidden, { queue: "security", restricted: 0 });
+    seedHidden(hidden, { queue: "legal-process", restricted: 0 });
+    // A ticket restricted by its own column, in an ordinary queue.
+    seedHidden(hidden, { queue: "support", restricted: 1 });
+    // A ticket that excludes an account: that account never sees it, even as a count.
+    seedHidden(hidden, { queue: "support", excluded: 42 });
+    // A purged ticket is a summary, not work.
+    seedHidden(hidden, { queue: "support", purged: true });
+    const withHidden = await runWeeklyImportSummary(
+      envFor(hidden),
+      { now: NOW, force: true },
+      recordingDeps(),
+    );
+
+    // Every count, not only `open`.
+    expect(withHidden.facts?.tickets).toEqual(baseline.facts?.tickets as NonNullable<unknown>);
+    expect(withHidden.facts?.tickets?.open).toBe(1);
+    expect(withHidden.renderedBody).toBe(baseline.renderedBody);
+    // Nothing that names a ticket reaches the public body.
+    expect(withHidden.renderedBody).not.toContain("tkt");
+    expect(withHidden.renderedBody).not.toContain("requester@");
+    expect(withHidden.renderedBody).not.toContain("legal-process");
+    expect(withHidden.renderedBody).not.toContain("security");
+  });
+
+  test("a bulk filing and a spam ticket this week are counted as such, not as arrivals", async () => {
+    const db = freshDb();
+    seedTicket(db, { status: "open", filtered: "bulk", createdDaysAgo: 1 });
+    seedTicket(db, { status: "spam", createdDaysAgo: 2 });
+    // Last week's spam is not this week's.
+    seedTicket(db, { status: "spam", createdDaysAgo: 8 });
+
+    const r = await runWeeklyImportSummary(envFor(db), { now: NOW, force: true }, recordingDeps());
+
+    expect(r.facts?.tickets?.filtered).toEqual({
+      bulk: 1,
+      auto_reply: 0,
+      bounce: 0,
+      rate_limited: 0,
+    });
+    expect(r.facts?.tickets?.spam).toBe(1);
+    expect(r.facts?.tickets?.arrived).toBe(0);
+    const section = ticketSectionOf(r.renderedBody ?? "");
+    expect(section).toContain("| Filed quietly as bulk or list mail this week | 1 |");
+    expect(section).toContain("| Marked spam, of this week's | 1 |");
+    expect(section).toContain("| Arrived this week | 0 |");
+  });
+
+  test("a failed read is unknown, never zero, asks for attention, and the rest of the report renders", async () => {
+    const db = freshDb();
+    seedImported(db, "ds000001", { daysAgo: 1 });
+    seedOrdinaryWeek(db);
+    const env = {
+      ...envFor(db),
+      DB: interceptingD1(realD1(db), (sql) => {
+        if (sql.includes("FROM mail_tickets"))
+          throw new Error("D1_ERROR: Network connection lost.");
+      }),
+    } as Bindings;
+
+    const r = await runWeeklyImportSummary(env, { now: NOW, force: true }, recordingDeps());
+
+    expect(r.facts?.tickets).toBeNull();
+    expect(r.facts?.errors.filter((e) => e.stage === "tickets")).toEqual([
+      { stage: "tickets", error: "D1_ERROR: Network connection lost." },
+    ]);
+    const section = ticketSectionOf(r.renderedBody ?? "");
+    expect(section).toContain("**unknown**, not zero");
+    expect(section).not.toMatch(/\| 0 \|/);
+    expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([
+      "support ticket counts could not be determined",
+    ]);
+    expect(r.renderedBody).toContain("Needs attention");
+    expect(r.renderedBody).toContain("support ticket counts could not be determined");
+    // Other sections still render from their own reads.
+    expect(r.facts?.importedThisWeek).toBe(1);
+    expect(r.renderedBody).toContain("## RFC clock");
+  });
+
+  test("no tickets at all is a measured zero, oldest 'none', and asks for nothing", async () => {
+    const r = await runWeeklyImportSummary(
+      envFor(freshDb()),
+      { now: NOW, force: true },
+      recordingDeps(),
+    );
+
+    expect(r.facts?.tickets).toEqual({
+      open: 0,
+      pending: 0,
+      escalated: 0,
+      unassigned: 0,
+      arrived: 0,
+      oldestOpenDays: null,
+      escalatedIdle: 0,
+      filtered: { bulk: 0, auto_reply: 0, bounce: 0, rate_limited: 0 },
+      spam: 0,
+    });
+    expect(ticketProblems(r.facts as NonNullable<typeof r.facts>)).toEqual([]);
+    const section = ticketSectionOf(r.renderedBody ?? "");
+    expect(section).toContain("| Open | 0 |");
+    expect(section).toContain("| Oldest of those | none |");
   });
 });

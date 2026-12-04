@@ -32,6 +32,7 @@
  */
 
 import {
+  TICKET_ESCALATED_IDLE_DAYS,
   type VerdictDays,
   WEEKLY_NEUROBAGEL_CHECKS,
 } from "../../../shared/contract/weekly-attention.js";
@@ -72,6 +73,7 @@ import {
 import { readLedger } from "./neurobagel-plan.js";
 import { VERIFY_ACTIONS, parseHeartbeat } from "./neurobagel-verify.js";
 import { gatherRfcFacts } from "./rfc-weekly.js";
+import { RESTRICTED_TAGS } from "./ticket-assignment.js";
 import { gatherRepullFacts } from "./upstream-repull-weekly.js";
 import { runUpstreamFleetSummary } from "./upstream-status.js";
 
@@ -213,6 +215,44 @@ export const NEUROBAGEL_FINDINGS_QUERY = `SELECT action, resource_id, details FR
      AND timestamp >= ? AND timestamp < ?`;
 
 /**
+ * The support tickets' week (#1967; ADR 0112, "Inbound mail becomes support tickets"), in ONE read.
+ *
+ * Counts only the tickets every administrator may see, and with no viewer in hand that is the
+ * admin half of `ticketVisibleTo` taken for every viewer at once: `restricted = 0` and no excluded
+ * account, because an excluded account never sees a ticket, not even as a count. A queue whose tag
+ * is in `RESTRICTED_TAGS` is restricted whatever its row or the ticket's column says, so those tags
+ * are excluded too, bound as parameters from the one declaration. A purged ticket is a summary, not
+ * work, and is not counted. No query here touches `users`.
+ *
+ * Binds, numbered: ?1 the window start, ?2 the escalation idle cutoff, ?3 the report's instant, and
+ * ?4 onward the restricted tags. Every stamp is in SQLite's `datetime()` shape, from the report's
+ * own `now` (ADR 0054).
+ */
+export function ticketWeekQuery(restrictedTagCount: number): string {
+  const tags = Array.from({ length: restrictedTagCount }, (_, i) => `?${i + 4}`).join(", ");
+  const recentNotSpam = "created_at >= ?1 AND status <> 'spam'";
+  return `SELECT
+       COALESCE(SUM(status = 'open'), 0) AS open,
+       COALESCE(SUM(status = 'pending'), 0) AS pending,
+       COALESCE(SUM(status = 'escalated'), 0) AS escalated,
+       COALESCE(SUM(status IN ('open', 'pending', 'escalated') AND assignee_user_id IS NULL), 0) AS unassigned,
+       MIN(CASE WHEN status IN ('open', 'pending', 'escalated') THEN created_at END) AS oldest_open_at,
+       COALESCE(SUM(status = 'escalated' AND updated_at < ?2), 0) AS escalated_idle,
+       COALESCE(SUM(${recentNotSpam} AND filtered IS NULL), 0) AS arrived,
+       COALESCE(SUM(${recentNotSpam} AND filtered = 'bulk'), 0) AS filtered_bulk,
+       COALESCE(SUM(${recentNotSpam} AND filtered = 'auto_reply'), 0) AS filtered_auto_reply,
+       COALESCE(SUM(${recentNotSpam} AND filtered = 'bounce'), 0) AS filtered_bounce,
+       COALESCE(SUM(${recentNotSpam} AND filtered = 'rate_limited'), 0) AS filtered_rate_limited,
+       COALESCE(SUM(created_at >= ?1 AND status = 'spam'), 0) AS spam
+     FROM mail_tickets
+     WHERE restricted = 0
+       AND excluded_user_id IS NULL
+       AND purged_at IS NULL
+       AND created_at < ?3
+       AND queue_tag NOT IN (${tags})`;
+}
+
+/**
  * What happened to this week's issue.
  *
  * `already-filed` is its own value rather than a reused `would-create` because the
@@ -339,6 +379,7 @@ export async function runWeeklyImportSummary(
     upstream: null,
     repulls: null,
     rfcs: null,
+    tickets: null,
     errors: [],
   };
 
@@ -387,6 +428,7 @@ export async function runWeeklyImportSummary(
   await gatherUpstream(env, facts);
   await gatherRepulls(env, facts, now);
   await gatherRfcs(env, facts, now, deps);
+  await gatherTickets(env, facts, now);
 
   // Rendered before posting, and returned whether or not the post happens: a dry
   // run's whole value is seeing this.
@@ -505,6 +547,65 @@ async function gatherRfcs(
   } catch (err) {
     facts.rfcs = null;
     facts.errors.push({ stage: "rfcs", error: errText(err) });
+  }
+}
+
+/**
+ * The support tickets' week (#1967): one SELECT ({@link ticketWeekQuery}). A failed read leaves
+ * `tickets` null (unknown, never zero) and lists a failed part with stage `tickets`; every other
+ * section is untouched.
+ */
+async function gatherTickets(env: Bindings, facts: WeeklySummaryFacts, now: Date): Promise<void> {
+  try {
+    const tags = [...RESTRICTED_TAGS];
+    const row = await env.DB.prepare(ticketWeekQuery(tags.length))
+      .bind(
+        toSqliteUtc(new Date(now.getTime() - WINDOW_MS)),
+        toSqliteUtc(new Date(now.getTime() - TICKET_ESCALATED_IDLE_DAYS * 86_400_000)),
+        toSqliteUtc(now),
+        ...tags,
+      )
+      .first<{
+        open: number;
+        pending: number;
+        escalated: number;
+        unassigned: number;
+        oldest_open_at: string | null;
+        escalated_idle: number;
+        arrived: number;
+        filtered_bulk: number;
+        filtered_auto_reply: number;
+        filtered_bounce: number;
+        filtered_rate_limited: number;
+        spam: number;
+      }>();
+    if (row === null) throw new Error("D1 returned no row for the ticket counts");
+    let oldestOpenDays: number | null = null;
+    if (row.oldest_open_at !== null) {
+      const at = parseSqliteUtc(row.oldest_open_at);
+      // An unreadable stamp is not "none": the whole read is unknown.
+      if (at === null) throw new Error("the oldest open ticket's created_at could not be read");
+      oldestOpenDays = daysSince(at, now.getTime());
+    }
+    facts.tickets = {
+      open: row.open,
+      pending: row.pending,
+      escalated: row.escalated,
+      unassigned: row.unassigned,
+      arrived: row.arrived,
+      oldestOpenDays,
+      escalatedIdle: row.escalated_idle,
+      filtered: {
+        bulk: row.filtered_bulk,
+        auto_reply: row.filtered_auto_reply,
+        bounce: row.filtered_bounce,
+        rate_limited: row.filtered_rate_limited,
+      },
+      spam: row.spam,
+    };
+  } catch (err) {
+    facts.tickets = null;
+    facts.errors.push({ stage: "tickets", error: errText(err) });
   }
 }
 

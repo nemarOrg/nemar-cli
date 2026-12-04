@@ -108,6 +108,57 @@ export interface RfcWeekFacts {
   attention: string[];
 }
 
+// The support tickets' week (#1967; ADR 0112, "Inbound mail becomes support tickets"). Declared
+// here, with no imports, because the Worker writes it and `nemar admin import weekly` reads it.
+
+/**
+ * Days an escalated ticket may go without a change before the week asks for attention. A
+ * ticket handed to its escalation owner and then left alone for a week is the one ticket the
+ * report names as a reason to look; the rest of the section is reported, not attention.
+ */
+export const TICKET_ESCALATED_IDLE_DAYS = 7;
+
+/** The kinds `mail_tickets.filtered` holds (migration 0111), in the order the report lists them. */
+export const TICKET_FILTERED_KINDS = ["bulk", "auto_reply", "bounce", "rate_limited"] as const;
+export type TicketFilteredKind = (typeof TICKET_FILTERED_KINDS)[number];
+
+/**
+ * The support tickets' week, as COUNTS ONLY, over the tickets every administrator may see: not
+ * restricted (neither by its row nor by its queue's tag) and with no excluded account. The report
+ * is filed on a public-facing repository, so no reference, subject, address, assignee or queue is
+ * carried, and a ticket an administrator may not know exists is not counted at all, not even as a
+ * number. Every count is measured; the whole value is `null` when the read failed.
+ */
+export interface TicketWeekFacts {
+  /** Tickets in each working status now. */
+  open: number;
+  pending: number;
+  escalated: number;
+  /** Of those three statuses, the tickets nobody holds. */
+  unassigned: number;
+  /** Tickets created in the window that are neither spam nor filtered. */
+  arrived: number;
+  /** Whole days since the oldest ticket in a working status was created; `null` when there is none. */
+  oldestOpenDays: number | null;
+  /** Escalated tickets with no change for more than {@link TICKET_ESCALATED_IDLE_DAYS} days. */
+  escalatedIdle: number;
+  /** Tickets created in the window, not spam, filed quietly, by why. */
+  filtered: Record<TicketFilteredKind, number>;
+  /** Tickets created in the window that are spam now. */
+  spam: number;
+}
+
+/** The reasons the ticket week asks for attention: an unknown week, and an escalation left idle. */
+export function ticketAttention(t: TicketWeekFacts | null | undefined): string[] {
+  if (t === null || t === undefined) return ["support ticket counts could not be determined"];
+  if (t.escalatedIdle > 0) {
+    return [
+      `${t.escalatedIdle} escalated ticket(s) untouched for ${TICKET_ESCALATED_IDLE_DAYS} days`,
+    ];
+  }
+  return [];
+}
+
 /** The facts the verdict reads. Every field a consumer may lack is allowed to be absent or null. */
 export interface WeeklyAttentionFacts {
   week: string;
@@ -153,6 +204,12 @@ export interface WeeklyAttentionFacts {
    * none.
    */
   rfcs?: { attention: readonly string[] } | null;
+  /**
+   * The support tickets' week (#1967): null when it could not be read, absent when the consumer
+   * predates it, which is also unknown. Only an escalated ticket idle for a week asks for
+   * attention; the other counts are reported, not attention (ADR 0053).
+   */
+  tickets?: TicketWeekFacts | null;
   errors: { stage: string; error: string }[];
 }
 
@@ -234,6 +291,8 @@ export function weeklyAttention(f: WeeklyAttentionFacts): WeeklyAttention {
   } else {
     problems.push(...f.rfcs.attention);
   }
+  // Unknown is a reason of its own, as every other unknown is (ADR 0054).
+  problems.push(...ticketAttention(f.tickets));
   if (f.errors.length > 0) problems.push(`${f.errors.length} part(s) of this report failed`);
   return { attention: problems.length > 0, problems, notChecked };
 }

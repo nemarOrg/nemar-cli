@@ -32,6 +32,10 @@ import {
   NEUROBAGEL_EXPECTED_DAILY_RUNS,
   type NeurobagelWeekly,
   type RfcWeekFacts,
+  TICKET_ESCALATED_IDLE_DAYS,
+  TICKET_FILTERED_KINDS,
+  type TicketFilteredKind,
+  type TicketWeekFacts,
   WEEKLY_NEUROBAGEL_CHECKS,
   weeklyAttention,
 } from "../../../shared/contract/weekly-attention.js";
@@ -261,6 +265,13 @@ export interface WeeklySummaryFacts {
    */
   rfcs: RfcWeekFacts | null;
 
+  /**
+   * The support tickets' week (#1967; ADR 0112): counts of the tickets every administrator may see
+   * (unrestricted, no excluded account), and nothing that names a ticket. `null` when the read
+   * failed: unknown, not zero, and a failed part is listed.
+   */
+  tickets: TicketWeekFacts | null;
+
   /** Anything that went wrong producing this report. Listed, never swallowed. */
   errors: { stage: string; error: string }[];
 }
@@ -352,6 +363,10 @@ export function buildWeeklySummaryBody(f: WeeklySummaryFacts, nowIso: string): s
     "## RFC clock",
     "",
     ...rfcSection(f.rfcs),
+    "",
+    "## Support tickets",
+    "",
+    ...ticketSection(f.tickets),
     "",
     "## Dispatch liveness",
     "",
@@ -640,6 +655,48 @@ function rfcSection(r: RfcWeekFacts | null): string[] {
   ];
 }
 
+/** How each quiet filing reads in the report. */
+const TICKET_FILTERED_LABELS: Record<TicketFilteredKind, string> = {
+  bulk: "Filed quietly as bulk or list mail",
+  auto_reply: "Filed quietly as an automatic reply",
+  bounce: "Filed quietly as a bounce",
+  rate_limited: "Filed quietly, sender over the hourly cap",
+};
+
+/**
+ * The support tickets' section (#1967; ADR 0112): present every week, counts only, rendered through
+ * {@link count}. The report is filed on a public-facing repository, so it counts only the tickets
+ * every administrator may see (unrestricted, no excluded account) and names none of them: no
+ * reference, subject, address, assignee or queue. What raises attention is decided by
+ * `ticketAttention` and reaches the headline through the shared rule, not here.
+ */
+function ticketSection(t: TicketWeekFacts | null): string[] {
+  if (t == null) {
+    return [
+      "The support ticket counts could not be read, so none of their numbers are available. This is **unknown**, not zero.",
+    ];
+  }
+  return [
+    "| | |",
+    "|---|---|",
+    `| Open | ${count(t.open)} |`,
+    `| Pending | ${count(t.pending)} |`,
+    `| Escalated | ${count(t.escalated)} |`,
+    `| Of those, unassigned | ${count(t.unassigned)} |`,
+    `| Oldest of those | ${t.oldestOpenDays === null ? "none" : `${count(t.oldestOpenDays)} days`} |`,
+    `| Escalated and untouched for ${TICKET_ESCALATED_IDLE_DAYS} days | ${count(t.escalatedIdle)} |`,
+    `| Arrived this week | ${count(t.arrived)} |`,
+    ...TICKET_FILTERED_KINDS.map(
+      (k) => `| ${TICKET_FILTERED_LABELS[k]} this week | ${count(t.filtered[k])} |`,
+    ),
+    `| Marked spam, of this week's | ${count(t.spam)} |`,
+    "",
+    "Counts only, over the tickets every administrator may see; restricted queues are not counted here. An escalated ticket untouched for a week asks for attention; every other count is reported and does not ask.",
+    "",
+    "Per-ticket detail is in the admin portal's Mail tab.",
+  ];
+}
+
 /**
  * The Neurobagel section. Counts and verdicts, and each check's own one-sentence reason (which
  * the sweep writes generically, with counts and public upstream tags only). `unchecked` is
@@ -716,6 +773,8 @@ export function weeklySummaryLogLine(f: WeeklySummaryFacts, issue: number | null
     `repull_unreported=${f.repulls == null ? "unknown" : count(f.repulls.dispatches.by_status.unreported)} ` +
     `rfc_listed=${f.rfcs?.index == null ? "unknown" : count(f.rfcs.index.listed.length)} ` +
     `rfc_clock=${f.rfcs?.workflow == null ? "unknown" : f.rfcs.workflow.state} ` +
+    `tickets_open=${f.tickets == null ? "unknown" : count(f.tickets.open)} ` +
+    `tickets_escalated_idle=${f.tickets == null ? "unknown" : count(f.tickets.escalatedIdle)} ` +
     `issue=${issue === null ? "none" : `#${issue}`} errors=${f.errors.length}`
   );
 }
