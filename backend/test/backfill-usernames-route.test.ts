@@ -55,10 +55,12 @@ function env(): Bindings {
     ENVIRONMENT: "test",
     ORCID_PUB_API_BASE: pubBase,
     RESEND_API_KEY: "fake-resend-key",
-    // Everything the fence would let through in a non-production environment.
-    // The synthetic-target rule inside issueEmailVerificationCode is narrower
-    // still (@nemar.test only), which is what the fence tests below rely on.
-    DEV_EMAIL_ALLOWLIST: "@nemar.test,@example.org",
+    // What the fence lets through in a non-production environment: the
+    // synthetic domain, plus one exact real-looking address (a real domain
+    // is admitted only address by address). The synthetic-target rule inside
+    // issueEmailVerificationCode is narrower still (@nemar.test only), which
+    // is what the fence tests below rely on.
+    DEV_EMAIL_ALLOWLIST: "@nemar.test,a.real.person@example.org",
     FROM_EMAIL: "NEMAR <noreply@nemar.org>",
     ENCRYPTION_KEY: "backfill-usernames-test-encryption-key-0123",
   } as unknown as Bindings;
@@ -394,7 +396,7 @@ describe("backfill-usernames: the verify-your-email message", () => {
   });
 
   test("never reaches a real address in a non-production environment", async () => {
-    // THE FENCE. `example.org` is on DEV_EMAIL_ALLOWLIST above, so the generic
+    // THE FENCE. This address is on DEV_EMAIL_ALLOWLIST above, so the generic
     // sendEmail fence would have let it through -- what stops it is the
     // narrower synthetic-target rule inside issueEmailVerificationCode, which
     // writes NOTHING for an address that is not a test fixture. This is the

@@ -19,18 +19,20 @@
  * never reach anyway.
  *
  * The fix has two layers, both covered here:
- *   1. wrangler-sccn.toml's dev DEV_EMAIL_ALLOWLIST widened to
- *      "@nemar.org,@nemar.test" (defense in depth for the admin/owner
- *      real-delivery path, which is echo-INELIGIBLE and still needs a
- *      real send -- see the "admin/owner" describe block below).
+ *   1. wrangler-sccn.toml's dev DEV_EMAIL_ALLOWLIST was then widened to
+ *      "@nemar.org,@nemar.test" for the admin/owner real-delivery path,
+ *      which is echo-INELIGIBLE and still needs a real send. Since issue
+ *      #1280 it is a dev Worker secret holding exact human addresses, and
+ *      services/email.ts ignores a `@domain` entry for a real domain, so
+ *      an admin is reached only when named address by address -- see the
+ *      "admin/owner" describe block below.
  *   2. routes/auth-web.ts now skips the real send entirely for an
  *      echo-eligible recipient in non-production, so these two routes
  *      never depend on DEV_EMAIL_ALLOWLIST for their fixture/synthetic
  *      traffic at all. The primary describe blocks below deliberately
  *      run WITHOUT DEV_EMAIL_ALLOWLIST in the env to prove that
  *      independence; a separate describe block re-adds the exact
- *      wrangler-sccn.toml value to confirm the real deploy config also
- *      works.
+ *      allow-list of the deployable shape to confirm it also works.
  *
  * Real engine throughout: bun:sqlite behind realD1 (every migration
  * applied), real Hono dispatch via app.request(), a real session cookie
@@ -53,11 +55,9 @@ import { asSend, withFakeResend } from "./helpers/resend";
 
 const APP_ORIGIN = "https://app.nemar.org";
 
-// Duplicated from backend/wrangler-sccn.toml's [env.dev.vars]
-// DEV_EMAIL_ALLOWLIST -- kept in sync by the "matches the real deploy
-// config" describe block below re-declaring it verbatim in a comment
-// any reviewer can diff against the toml by eye.
-const TOML_DEV_EMAIL_ALLOWLIST = "@nemar.org,@nemar.test";
+// Exact human addresses (the toml's rule for the DEV_EMAIL_ALLOWLIST
+// secret), plus a reserved-TLD fixture domain the code admits (issue #1280).
+const DEV_EMAIL_ALLOWLIST_SHAPE = "@nemar.test,testadmin@nemar.org";
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
@@ -239,10 +239,10 @@ describe("POST /auth/email/change/request: @nemar.test targets never attempt rea
   });
 });
 
-describe("matches the real deploy config (backend/wrangler-sccn.toml's DEV_EMAIL_ALLOWLIST)", () => {
-  test("the exact dev DEV_EMAIL_ALLOWLIST value also lets an @nemar.test fixture through (regression guard for the toml)", async () => {
+describe("an allow-list of the deployable shape (exact addresses, never a real domain)", () => {
+  test("it also lets an @nemar.test fixture through", async () => {
     seedUser({ username: "test-user", email: "test-user@nemar.test" });
-    const env = baseEnv({ DEV_EMAIL_ALLOWLIST: TOML_DEV_EMAIL_ALLOWLIST });
+    const env = baseEnv({ DEV_EMAIL_ALLOWLIST: DEV_EMAIL_ALLOWLIST_SHAPE });
 
     const res = await app.request(
       "/auth/code/request",
@@ -260,9 +260,9 @@ describe("matches the real deploy config (backend/wrangler-sccn.toml's DEV_EMAIL
     expect(fetchCalls).toEqual([]);
   });
 
-  test("the exact dev DEV_EMAIL_ALLOWLIST value lets the admin real-delivery path through too", async () => {
+  test("it lets the admin real-delivery path through when the admin is named exactly", async () => {
     seedUser({ username: "test-admin", email: "testadmin@nemar.org", role: "admin" });
-    const env = baseEnv({ DEV_EMAIL_ALLOWLIST: TOML_DEV_EMAIL_ALLOWLIST });
+    const env = baseEnv({ DEV_EMAIL_ALLOWLIST: DEV_EMAIL_ALLOWLIST_SHAPE });
 
     // Resend is moved to a local server (helpers/resend.ts) that rejects the
     // fake API key with a 401, as the real API does; nothing leaves loopback.
@@ -289,5 +289,23 @@ describe("matches the real deploy config (backend/wrangler-sccn.toml's DEV_EMAIL
     expect(res.status).toBe(503);
     expect(sent.map((c) => c.path)).toEqual(["/emails"]);
     expect(sent.map((c) => asSend(c).to)).toEqual([["testadmin@nemar.org"]]);
+  });
+
+  test("the old @nemar.org domain entry no longer reaches the admin (#1280)", async () => {
+    seedUser({ username: "test-admin", email: "testadmin@nemar.org", role: "admin" });
+    const env = baseEnv({ DEV_EMAIL_ALLOWLIST: "@nemar.org,@nemar.test" });
+
+    const res = await app.request(
+      "/auth/code/request",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "testadmin@nemar.org" }),
+      },
+      env,
+    );
+
+    expect(res.status).toBe(503);
+    expect(fetchCalls).toEqual([]);
   });
 });
