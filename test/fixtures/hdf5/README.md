@@ -12,7 +12,7 @@ uv run --with 'h5py==3.16.0' python scripts/dev/hdf5-oracle.py --generate test/f
 The committed oracle files were printed by h5py 3.16.0.
 CI does not run Python; the tests read the committed JSON.
 
-The thirteen HDF5 files total 6,677,136 bytes (under 6.5 MiB).
+The seventeen HDF5 files total 6,762,696 bytes (under 6.5 MiB).
 They are committed as plain git blobs, not git-annex pointers (`git -c annex.largefiles=nothing add`).
 
 ## Real recordings
@@ -84,6 +84,27 @@ SHA-256:
 - `unscanned-strings.h5`: `3f9b829cc1bc56d8b8cadf46aab4ee04e50fd8276cb382b262eb7f1f96b20cd2`
 - `numeric-identifiers.h5`: `370d1933faf01604796f29cf0400fa01012b688c44e4076336cfb9b41674e234`
 - `skipped-identifier.h5`: `2543fed6b19458bade2b68f364b595387863957f328cbcc41db471ba44cfb0b7`
+
+## SNIRF variants for unread person fields (epic #2713, ADR 0153)
+
+`scripts/dev/hdf5-oracle.py --person-field-variants test/fixtures/hdf5` writes these four synthetic SNIRF files with h5py 3.16.0; every value is made up.
+Each is a minimal SNIRF 1.1 layout (`formatVersion`, `/nirs/metaDataTags` with the required tags and a day-precise `MeasurementDate`, a 200-sample `data1`, a probe) with one change in `/nirs/metaDataTags`.
+The SNIRF reader reports each as `partial` (`person-field-unread`); the generic HDF5 reader keeps the walker's reason.
+Their oracle files were printed as above.
+
+| File | Bytes | Change |
+|---|---|---|
+| `snirf-tag-mrn-unread.snirf` | 19,880 | A tag `MRN` of 100 integers, too large for the walker to return (`limit` as generic HDF5) |
+| `snirf-tag-long-comment.snirf` | 25,680 | A tag `Comment` of 6,600 characters, past the text rules' 4,096 (`limit` as generic HDF5) |
+| `snirf-tag-filtered.snirf` | 20,904 | `SubjectID` stored with a Fletcher-32 filter, never read (`unsupported-filter` as generic HDF5) |
+| `snirf-tag-external.snirf` | 19,096 | A tag `Operator` that is an external link, never followed (`external-link` as generic HDF5) |
+
+SHA-256:
+
+- `snirf-tag-mrn-unread.snirf`: `3fa4cd5282db579551d32094023ac002ff602b5fb09f62ef3b16c60798c73f4d`
+- `snirf-tag-long-comment.snirf`: `6d409f25707739bececff17cd2830053d13fce504bb54200577a3de8304479a2`
+- `snirf-tag-filtered.snirf`: `91c49b7b2e7817605ea3086f542478b590ef5e37f91300cb440f46d3ddf4ab99`
+- `snirf-tag-external.snirf`: `ea1cc23dcf93ba9e00c976475453405384289e1d7f3d7ceca6efc865a3373ef7`
 
 ## Identifier field names
 
