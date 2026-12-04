@@ -13,7 +13,6 @@
 import { describe, expect, test } from "bun:test";
 import { findRecipe } from "../../shared/compute-recipes";
 import {
-  FLOOR_LARGEST_CHANNEL_SAMPLES,
   FLOOR_MEMORY_MAX_MB,
   FLOOR_MEMORY_MIN_MB,
   FLOOR_PARENT_MIB,
@@ -30,6 +29,8 @@ const sizes = (n: number, channels: number, samples: number): FloorStoreSize[] =
 
 /** An hour of 64 channels at 250 Hz. */
 const HOUR_64 = { channels: 64, samples: 900_000 };
+/** A boundary case beyond the current Zarr read bound. */
+const HUGE = { channels: 200, samples: 1_000_000 };
 
 describe("one worker's peak, as nemar-process computes it", () => {
   test("the figures nemar-process's docs state: 6,363 MiB for an hour of 64 channels at 250 Hz, 320 for nothing", () => {
@@ -39,15 +40,13 @@ describe("one worker's peak, as nemar-process computes it", () => {
     expect(floorWorkerMib(64 * 75_000)).toBe(824);
   });
 
-  test("the ceiling holds one worker of the largest store the input reads, so no sized job is granted less than one recording needs", () => {
-    expect(FLOOR_LARGEST_CHANNEL_SAMPLES).toBe(89_478_485);
-    const one = FLOOR_PARENT_MIB + floorWorkerMib(FLOOR_LARGEST_CHANNEL_SAMPLES);
+  test("the ceiling holds one worker at the documented Zarr input bound", () => {
+    const largestReadable = 89_478_485;
+    const one = FLOOR_PARENT_MIB + floorWorkerMib(largestReadable);
     expect(one).toBe(9963);
     expect(one).toBeLessThanOrEqual(FLOOR_MEMORY_MAX_MB);
     // That store alone: 9,963 rounded up to 10,240, granted as it is.
-    expect(
-      floorMemoryMb([{ channels: 1, samples: FLOOR_LARGEST_CHANNEL_SAMPLES }], 4, REGISTRY),
-    ).toEqual({
+    expect(floorMemoryMb([{ channels: 1, samples: largestReadable }], 4, REGISTRY)).toEqual({
       basis: "sized",
       memoryMb: 10240,
       width: 1,
@@ -119,20 +118,22 @@ describe("the grant at its boundaries (MUTATION: each named line of floorMemoryM
     expect(Math.floor((FLOOR_MEMORY_MAX_MB - FLOOR_PARENT_MIB) / 6363)).toBe(2);
   });
 
-  test("a store above the input's limit sizes nothing but still counts as a recording; when every store is above it, the floor (MUTATION: size every store)", () => {
-    const huge = { channels: 1000, samples: 100_000_000 };
-    expect(floorMemoryMb([huge, { channels: 64, samples: 75_000 }], 4, REGISTRY)).toEqual({
+  test("one store above the input's bound drives the grant to the ceiling (MUTATION: drop oversized stores)", () => {
+    expect(floorMemoryMb([HUGE], 4, REGISTRY)).toEqual({
       basis: "sized",
-      // 256 + 2 * 824 = 1904
-      memoryMb: 2048,
-      width: 2,
-      workerMib: 824,
+      memoryMb: 16384,
+      width: 1,
+      workerMib: 21301,
     });
-    expect(floorMemoryMb([huge, huge], 4, REGISTRY)).toEqual({
+  });
+
+  test("a huge store among small ones drives the grant to the ceiling and counts toward width (MUTATION: drop oversized stores)", () => {
+    const small = { channels: 64, samples: 75_000 };
+    expect(floorMemoryMb([small, HUGE, small], 4, REGISTRY)).toEqual({
       basis: "sized",
-      memoryMb: FLOOR_MEMORY_MIN_MB,
-      width: 2,
-      workerMib: null,
+      memoryMb: 16384,
+      width: 3,
+      workerMib: 21301,
     });
   });
 });

@@ -34,10 +34,8 @@
  * A `nemar-floor` job on the Zarr input is granted memory sized from its dataset by nemar-process's own width rule
  * (ADR 0163; `backend/src/services/compute-floor-memory.ts`), so its constants, its formulas and the rule that picks
  * the stores it sizes are copies of `recipes/nemar_process/nemar_floor/parallel.py`, `common/width.py` and
- * `common/zarr_input.py`, compared here as text from the same checkout. The store bound is
- * `DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE`; eegprep-lean's `PEAK_BYTES_PER_SAMPLE` is in no file of that
- * checkout, so its 24 and the bound it makes (89,478,485 channel-samples) are compared with the sentence
- * nemar-process's `docs/recipes.md` states them in.
+ * `common/zarr_input.py`, compared here as text from the same checkout. The job's read bound is checked
+ * against nemar-process's documentation only. Every EEG store with a known size contributes to the grant.
  *
  * The parsing helpers are pinned on literal text by the first cases below.
  */
@@ -48,7 +46,6 @@ import { join } from "node:path";
 import {
   FLOOR_BASE_MIB,
   FLOOR_BYTES_PER_CHANNEL_SAMPLE,
-  FLOOR_LARGEST_CHANNEL_SAMPLES,
   FLOOR_MARGIN,
   FLOOR_MAX_WIDTH,
   FLOOR_PARENT_MIB,
@@ -610,14 +607,11 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       expect(assignmentOf(parallel, "CPU_PERCENT")).toContain(`"zarr": ${FLOOR_ZARR_CPU_PERCENT}`);
       expect(assignmentOf(parallel, "MAX_WIDTH")).toBe("zarr_input.MAX_CONCURRENT_READS");
       expect(assignmentOf(zarr, "MAX_CONCURRENT_READS")).toBe(String(FLOOR_MAX_WIDTH));
-      // The store bound: DEFAULT_MAX_BYTES over eegprep-lean's 24 bytes a channel-sample.
+      // Document nemar-process's read bound, independent of grant sizing.
       expect(assignmentOf(zarr, "DEFAULT_MAX_BYTES")).toBe("2 * 1024**3");
-      expect(FLOOR_LARGEST_CHANNEL_SAMPLES).toBe(Math.floor((2 * 1024 ** 3) / 24));
-      // eegprep-lean's 24 bytes a channel-sample, and the bound, as nemar-process's docs state them.
       expect(doc).toContain(
         "`DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`, 2 GiB at 24 bytes, 89,478,485 channel-samples",
       );
-      expect(FLOOR_LARGEST_CHANNEL_SAMPLES.toLocaleString("en-US")).toBe("89,478,485");
       // A mebibyte, which R divides by.
       expect(assignmentOf(width, "MIB")).toBe("1 << 20");
       // A store is sized by its one EEG group; none or several is an unknown size.
