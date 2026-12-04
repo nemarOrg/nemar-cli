@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T09:50-08:00 |
-| Next tick | 2026-12-04T09:55-08:00 |
+| Last tick | 2026-12-04T09:52-08:00 |
+| Next tick | 2026-12-04T09:57-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | #2863 opened at lead-reviewed 14825b71; full CI active. Docs#167 review fixes queued. Epic merge, release and live setup belong to lead/owner. |
@@ -28,6 +28,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 | Seam prep | Dev 175750bd. Merge simulation with final B7 found six conflicts including admin route inventory. 0184 free on dev and known open epic refs. Gate and admin-docs draft ready after B7. |
 | #2776 evidence | 1,101 is a sum of stated 30-minute tick bounds, with 13 of 17 jobs unstated. See #2776 comment 7403858879. Actual production counts await the post-release ledger. |
+| Release placement | G2b plan milestone 0.10.74. Lead assigned final PR #2863 to 0.10.71 if it reaches dev before the cut. Release placement and live follow-ups belong to lead. |
 
 ## Parity
 
@@ -87,7 +88,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | done | B5 | 2853 | r1 Claude: all four fixed. r2 Claude: ready at 09ab0f90, no new findings. | 2026-12-04T01:44-08:00 | 0.5d | #2853 squash merged as 74dcce65. Reviewed head 09ab0f90 passed all applicable checks and Tests 47371313529 completed/success. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  | claude-opus | done | B4,B8 | 2857 | r1 Claude: all 4 fixed. Lead r2 at f3aee0aa: ready on green, no findings. QB7 (a). | 2026-12-04T08:41-08:00 | 1d | #2857 squash merged as 0a2785bf on reviewed head f3aee0aa, applicable checks pass, Tests 47385075014 completed/success. QB7 (a). |
 | BS | G2b dev merge and integration review |  | worker-hard |  | claude-opus | review | B6,B7,B9 | 2863 | Lead seam: ready at 1f238ecb; one doc suggestion fixed on final 14825b71 and recorded in #2863. | 2026-12-04T09:26-08:00 | 1d | Epic-to-dev #2863 opened by lead on 14825b71; full Tests 47391089919 active. Lead owns merge. |
-| BD | Heartbeat operations docs PR |  | worker |  | codex | active | B7 |  | Lead r1 on docs#167: 7 text fixes accepted. No second full review. | 2026-12-04T09:40-08:00 | 1d | Docs text-only fixes queued on 55c864e via verified four-root recipe. Release PR remains draft. |
+| BD | Heartbeat operations docs PR |  | worker |  | codex | active | B7 |  | Lead r1 on docs#167: 7 text fixes accepted. No second full review. | 2026-12-04T09:40-08:00 | 1d | Docs text fixes in verified Sol medium thread; keep docs#167 draft. Lead reads fix before release merge. |
 
 ## Questions
 
@@ -161,3 +162,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24209-346c-7051-866d-94cc2a58fe94 | implementer | codex | gpt-6.2-sol medium | B7 r1 fixes | 2026-12-04T09:11-08:00 | done |
 | 01a24218-c825-70c3-a171-9ebe31debeab | implementer | codex | gpt-6.2-sol xhigh | BS | 2026-12-04T09:28-08:00 | done |
 | 01a24225-d531-7ed3-b3e0-49ede2fd3bcf | implementer | codex | gpt-6.2-sol medium | BD | 2026-12-04T09:42-08:00 | done |
+| 01a2422e-703f-71c1-ad0c-105a4fc5c9a4 | implementer | codex | gpt-6.2-sol medium | BD r1 fixes | 2026-12-04T09:52-08:00 | active |
