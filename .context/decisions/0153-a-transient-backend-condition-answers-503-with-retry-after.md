@@ -39,7 +39,8 @@ One guard at the binding, `backend/src/lib/d1-guard.ts`, whose module comment is
   and only the `Access-Control-*`, `Vary` and `X-Request-Id` headers of the response it replaces.
   When a write failed under `reset`, the message says the change may or may not have been saved and asks the client to check before retrying.
   The body has no `mode` field, so the CLI never reads it as the maintenance mode.
-  A 502, 503 or 504 keeps its own answer (a route's deliberate 503 keeps its body and its `Retry-After`) and only gains the reason; every other status is left as it is.
+  A 502, 503 or 504 keeps its own answer (a route's deliberate 503 keeps its body and its `Retry-After`) and gains the d1 reason only when it carries none; every other status is left as it is.
+  A thrown value that escapes every error handler (Hono rethrows one that is not an `Error`) in such a request becomes the same 503, keeping the allowlisted headers the request had set.
 - **The record.** The 503 reaches `nemar_api_errors` with the reason `d1-export`, `d1-reset` or `d1-overloaded`, counted under a cap of its own (the amendment of 2026-12-03 to ADR 0151, "Production logs are sampled at 0.2, and every server failure is recorded unsampled in Analytics Engine").
 - **What a client may do.** A client may repeat an idempotent request (a `GET`, a read) after `Retry-After`.
   It must not blindly repeat a write: it checks whether the change happened first.
@@ -57,8 +58,12 @@ One guard at the binding, `backend/src/lib/d1-guard.ts`, whose module comment is
   a read D1 executed whose answer was lost is run again (harmless for a read);
   `overloaded` and the storage-timeout reset are not retried;
   an export takes many short locks (one table at a time), so a request may succeed between them;
-  a tool call on the mcp host that still fails is answered by the MCP SDK as a JSON-RPC result with status 200, which is not converted;
-  a handler's failure keeps its `exception:<name>` reason.
+  a handler's failure keeps its `exception:<name>` reason;
+  a promise shared across requests (the in-flight refresh in `routes/compute/read.ts`, for one) runs in the state of the request that created it, so a second request that awaits it gets neither its retries nor the conversion;
+  a route that swallows a D1 failure and answers a 404 or an empty 200 gets no 503 and no record.
+- **The mcp host.** It gets the guarded D1 and its retries, but a tool call that still fails is not converted: the MCP protocol answers a tool's error as a JSON-RPC result with HTTP status 200, and only a 500 or a 401 is replaced.
+- **Proven where.** Under workerd, with the deployed compatibility settings, a test holds the platform fact the guard stands on (an `AsyncLocalStorage` store reaches an awaited nested call and a `ctx.waitUntil` job after a timer), and the bundled Worker loads the module and serves every RPC method through the guard.
+  A retried read and a 503 conversion inside workerd are not tested, because its local D1 cannot be made to return a transient text; they are proven under Bun only.
 
 ## Alternatives considered
 
