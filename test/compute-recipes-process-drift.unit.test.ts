@@ -32,10 +32,12 @@
  * (`EXIT_ICA_DATA_GATED`, cli.py's `GATED_EXITS`), whose word `NEMAR_ICA_GATED_EXITS` copies.
  *
  * A `nemar-floor` job on the Zarr input is granted memory sized from its dataset by nemar-process's own width rule
- * (ADR 0163; `backend/src/services/compute-floor-memory.ts`), so its constants and its three formulas are copies of
- * `recipes/nemar_process/nemar_floor/parallel.py` and `recipes/nemar_process/common/zarr_input.py`, compared here
- * from the same checkout. eegprep-lean's `PEAK_BYTES_PER_SAMPLE` (24) is not in that checkout; the store bound it
- * makes is checked against the figure nemar-process's `docs/recipes.md` states.
+ * (ADR 0163; `backend/src/services/compute-floor-memory.ts`), so its constants, its formulas and the rule that picks
+ * the stores it sizes are copies of `recipes/nemar_process/nemar_floor/parallel.py`, `common/width.py` and
+ * `common/zarr_input.py`, compared here as text from the same checkout. The store bound is
+ * `DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE`; eegprep-lean's `PEAK_BYTES_PER_SAMPLE` is in no file of that
+ * checkout, so its 24 and the bound it makes (89,478,485 channel-samples) are compared with the sentence
+ * nemar-process's `docs/recipes.md` states them in.
  *
  * The parsing helpers are pinned on literal text by the first cases below.
  */
@@ -227,9 +229,11 @@ function functionBodyOf(py: string, name: string): string | null {
   return body.replace(/\s+/g, " ");
 }
 
-/** The floor's width rule, and the Zarr input whose constants it reads. */
+/** The floor's width rule, the helpers it reads sizes through, the Zarr input whose constants it reads, and the docs. */
 const FLOOR_PARALLEL = "recipes/nemar_process/nemar_floor/parallel.py";
+const WIDTH_RULES = "recipes/nemar_process/common/width.py";
 const ZARR_INPUT = "recipes/nemar_process/common/zarr_input.py";
+const RECIPES_DOC = "docs/recipes.md";
 
 /** The recipes' shared entry module, whose exit codes `terminalEntryExits` copies. */
 const RECIPE_CLI = "recipes/nemar_process/cli.py";
@@ -562,7 +566,9 @@ describe("the registry matches the nemar-process sources", () => {
 describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)", () => {
   const DIR = process.env.NEMAR_PROCESS_DIR;
   const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
-  const files = DIR ? [FLOOR_PARALLEL, ZARR_INPUT].map((f) => join(DIR, f)) : null;
+  const files = DIR
+    ? [FLOOR_PARALLEL, WIDTH_RULES, ZARR_INPUT, RECIPES_DOC].map((f) => join(DIR, f))
+    : null;
   const present = files?.every((f) => existsSync(f)) ?? false;
 
   test.skipIf(!required && !present)(
@@ -572,6 +578,8 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       for (const f of files ?? []) expect(existsSync(f), `${f} is not there`).toBe(true);
       const parallel = readFileSync(join(DIR as string, FLOOR_PARALLEL), "utf8");
       const zarr = readFileSync(join(DIR as string, ZARR_INPUT), "utf8");
+      const width = readFileSync(join(DIR as string, WIDTH_RULES), "utf8");
+      const doc = readFileSync(join(DIR as string, RECIPES_DOC), "utf8").replace(/\s+/g, " ");
       expect(assignmentOf(parallel, "BASE_MIB")).toBe(String(FLOOR_BASE_MIB));
       expect(assignmentOf(parallel, "BYTES_PER_CHANNEL_SAMPLE")).toBe(
         String(FLOOR_BYTES_PER_CHANNEL_SAMPLE),
@@ -585,6 +593,27 @@ describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)"
       // The store bound: DEFAULT_MAX_BYTES over eegprep-lean's 24 bytes a channel-sample.
       expect(assignmentOf(zarr, "DEFAULT_MAX_BYTES")).toBe("2 * 1024**3");
       expect(FLOOR_LARGEST_CHANNEL_SAMPLES).toBe(Math.floor((2 * 1024 ** 3) / 24));
+      // eegprep-lean's 24 bytes a channel-sample, and the bound, as nemar-process's docs state them.
+      expect(doc).toContain(
+        "`DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`, 2 GiB at 24 bytes, 89,478,485 channel-samples",
+      );
+      expect(FLOOR_LARGEST_CHANNEL_SAMPLES.toLocaleString("en-US")).toBe("89,478,485");
+      // A mebibyte, which R divides by.
+      expect(assignmentOf(width, "MIB")).toBe("1 << 20");
+      // A store is sized by its one EEG group; none or several is an unknown size.
+      const dimensions = functionBodyOf(width, "store_dimensions");
+      expect(dimensions).toContain(
+        'groups = [group for group in store.groups if group.modality.upper() == "EEG"]',
+      );
+      expect(dimensions).toContain("if len(groups) != 1: return None");
+      // The stores sized: an unknown size kept as None, a store over the bound dropped; R only when every one is known.
+      const plan = functionBodyOf(parallel, "plan_for");
+      expect(plan).toContain(
+        "loaded = [ None if found is None else found[0] * found[1] for found in sizes() if found is None or found[0] * found[1] <= limit ]",
+      );
+      expect(plan).toContain(
+        "if loaded and all(size is not None for size in loaded): r = worker_mib(max(size for size in loaded if size is not None))",
+      );
       expect(functionBodyOf(parallel, "largest")).toContain(
         "return zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE",
       );
