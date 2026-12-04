@@ -112,15 +112,10 @@ jobs:
               sys.exit(0)  # fall through to the report-broken branch
           PYEOF
 
-          HTTP_CODE=$(curl -s -o /tmp/coverage.json -w "%{http_code}" \
-            "${{ env.PROD_API_URL }}/admin/summary/coverage" \
-            -H "Authorization: Bearer $ADMIN_API_KEY" \
-            --max-time 60)
-
-          # Always seed sentinel outputs so downstream `fromJSON(...)` never
-          # evaluates against an empty string (which silently skips the step
-          # in GitHub Actions). A backend regression or payload-shape change
-          # surfaces explicitly as drift=-1 → "report broken" issue.
+          # Seed sentinel outputs FIRST, before anything that can fail, so downstream
+          # `fromJSON(...)` never evaluates against an empty string (which silently skips the
+          # step in GitHub Actions). A failed fetch or a payload-shape change surfaces
+          # explicitly as drift=-1 → "report broken" issue.
           {
             echo "target_schema=unknown"
             echo "versions=0"
@@ -134,7 +129,15 @@ jobs:
             echo "fetch_error="
           } >> "$GITHUB_OUTPUT"
 
-          if [ "$HTTP_CODE" -ne 200 ]; then
+          # `|| true`: a curl that cannot connect or times out exits non-zero, which under the
+          # runner's `bash -e` would end this step with no `fetch_error`. Its -w still prints 000,
+          # which the check below turns into a report-broken issue.
+          HTTP_CODE=$(curl -s -o /tmp/coverage.json -w "%{http_code}" \
+            "${{ env.PROD_API_URL }}/admin/summary/coverage" \
+            -H "Authorization: Bearer $ADMIN_API_KEY" \
+            --max-time 60) || true
+
+          if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::Coverage endpoint returned HTTP $HTTP_CODE"
             head -c 1024 /tmp/coverage.json || true
             echo "fetch_error=Coverage endpoint returned HTTP $HTTP_CODE" >> "$GITHUB_OUTPUT"
@@ -329,8 +332,10 @@ jobs:
         timeout-minutes: 20
         env:
           ADMIN_API_KEY: ${{ secrets.PROD_ADMIN_API_KEY }}
+          # Fifteen minutes; an environment value so a test can run this block without waiting.
+          REPROBE_DELAY_SECONDS: 900
         run: |
-          sleep 900
+          sleep "$REPROBE_DELAY_SECONDS"
           # `|| true`: a curl that cannot connect or times out exits non-zero, which would end
           # this step before it records why. Its -w still prints 000, which the check below reports.
           HTTP_CODE=$(curl -s -o /tmp/coverage-reprobe.json -w "%{http_code}" \
@@ -344,13 +349,38 @@ jobs:
           fi
           python3 "$RUNNER_TEMP/parse-coverage.py" /tmp/coverage-reprobe.json
 
+      - name: Build re-probe note
+        # The first probe had a permission majority and the re-probe did not confirm it, or
+        # could not be read. `always()`: a re-probe step that FAILED (killed at its timeout)
+        # must still leave this note for the drift issue, not silence.
+        id: reprobe_note
+        if: always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.fetch.outputs.majority_permission == 'true' && steps.reprobe.outputs.majority_permission != 'true'
+        env:
+          FIRST_COUNT: ${{ steps.fetch.outputs.majority_count }}
+          VERSIONS: ${{ steps.fetch.outputs.versions }}
+          REPROBE_COUNT: ${{ steps.reprobe.outputs.majority_count }}
+          REPROBE_VERSIONS: ${{ steps.reprobe.outputs.versions }}
+          REPROBE_ERROR: ${{ steps.reprobe.outputs.fetch_error }}
+        run: |
+          if [ -n "$REPROBE_ERROR" ] || [ -z "$REPROBE_COUNT" ]; then
+            NOTE="Permission failures on the first probe: ${FIRST_COUNT}/${VERSIONS}. The re-probe 15 minutes later could not be read (${REPROBE_ERROR:-no report}), so this is not escalated; re-run this workflow to check again."
+          else
+            NOTE="Permission failures on the first probe: ${FIRST_COUNT}/${VERSIONS}; on the re-probe 15 minutes later: ${REPROBE_COUNT}/${REPROBE_VERSIONS}. Not a majority both times, so not escalated to P1."
+          fi
+          {
+            echo "note<<EOF_NOTE"
+            echo "$NOTE"
+            echo "EOF_NOTE"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Open / update drift issue
         # Skip only when the permission majority held on the re-probe: that case opens its own
         # P1 issue below ("probe failing") with a different remediation path. Opening BOTH
         # would just spam the operator with two issues for the same root cause. A majority of
         # transport, 5xx or timeout failures, and a permission majority that cleared on the
-        # re-probe, land here with their per-kind counts.
-        if: fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'
+        # re-probe or could not be re-read, land here with their per-kind counts. `always()`
+        # so a failed re-probe step still files this issue with its note.
+        if: always() && fromJSON(steps.fetch.outputs.drift) > 0 && steps.reprobe.outputs.majority_permission != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DRIFT: ${{ steps.fetch.outputs.drift }}
@@ -358,23 +388,12 @@ jobs:
           MISSING: ${{ steps.fetch.outputs.missing }}
           ERROR_COUNT: ${{ steps.fetch.outputs.error }}
           ISSUE_BODY: ${{ steps.body.outputs.body }}
-          FIRST_MAJORITY: ${{ steps.fetch.outputs.majority_permission }}
-          FIRST_COUNT: ${{ steps.fetch.outputs.majority_count }}
-          VERSIONS: ${{ steps.fetch.outputs.versions }}
-          REPROBE_COUNT: ${{ steps.reprobe.outputs.majority_count }}
-          REPROBE_VERSIONS: ${{ steps.reprobe.outputs.versions }}
-          REPROBE_ERROR: ${{ steps.reprobe.outputs.fetch_error }}
+          REPROBE_NOTE: ${{ steps.reprobe_note.outputs.note }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/retry.sh"
-          if [ "$FIRST_MAJORITY" = "true" ]; then
-            # The first probe had a permission majority and the re-probe did not confirm it.
-            if [ -n "$REPROBE_ERROR" ] || [ -z "$REPROBE_COUNT" ]; then
-              NOTE="Permission failures on the first probe: ${FIRST_COUNT}/${VERSIONS}. The re-probe 15 minutes later could not be read (${REPROBE_ERROR:-no report}), so this is not escalated; re-run this workflow to check again."
-            else
-              NOTE="Permission failures on the first probe: ${FIRST_COUNT}/${VERSIONS}; on the re-probe 15 minutes later: ${REPROBE_COUNT}/${REPROBE_VERSIONS}. Not a majority both times, so not escalated to P1."
-            fi
-            ISSUE_BODY="${ISSUE_BODY}"$'\n\n### Re-probe\n\n'"${NOTE}"
+          if [ -n "$REPROBE_NOTE" ]; then
+            ISSUE_BODY="${ISSUE_BODY}"$'\n\n### Re-probe\n\n'"${REPROBE_NOTE}"
           fi
           # The title and the lookup that finds it again share this one prefix, so they
           # cannot drift apart. It must not be a prefix of the probe-broken or report-broken
