@@ -107,8 +107,8 @@ export interface ChunkPlan {
  * long recording -- a converter regression, or a future widening of the pyramid
  * rule -- makes level 1 the only candidate no matter how small `width_px` is,
  * and one anonymous call then fans out to tens of thousands of simultaneous
- * fetches. Past Cloudflare's 1000-subrequest ceiling that surfaces as an opaque
- * exception rather than an answer.
+ * fetches. Past the 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts)
+ * one invocation may make, that surfaces as an opaque exception rather than an answer.
  *
  * 64 is comfortably above every legitimate plan and far below any platform
  * limit. The same reasoning as `MAX_STORE_FANOUT_ENTRIES` in `get-events.ts`.
