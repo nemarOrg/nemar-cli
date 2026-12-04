@@ -42,6 +42,7 @@ import {
 import { fundPlatform, seedUser, setPolicy } from "./helpers/compute-seed";
 
 let fx: LifecycleFixture;
+/** Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner. */
 let miniflareOwner = 0;
 
 beforeAll(async () => {

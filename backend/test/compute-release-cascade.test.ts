@@ -67,7 +67,7 @@ const OWNER_KEY = "release-owner-key-0123456789abcdef0123456789abcdef";
 let fx: LifecycleFixture;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 
-/** An owner of Miniflare's D1 (never reset) and the key its routes are called with. */
+/** Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner and key. */
 let d1Owner = 0;
 
 beforeAll(async () => {
@@ -803,7 +803,7 @@ describe("the compute statements are in the SAME batch as the credential revocat
   async function seedOn(env: Bindings): Promise<Target> {
     const username = `samebatch${++counter}${Math.floor(Math.random() * 1e6)}`;
     const id = await seedUser(env.DB, { username });
-    // The platform budget of a database that is never reset (Miniflare's D1): generous, and added to.
+    // Fund the platform generously for this case. Ordinary resets preserve the existing D1 balance.
     await fundPlatform(env.DB, "people", 1_000_000_000);
     await fundAccount(env.DB, id, 100_000, "cpu");
     const job = await jobFor(env, id);

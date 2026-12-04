@@ -113,9 +113,9 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await h.reset();
-  // Miniflare's D1 is never reset; the jobs of an earlier case would count, so this file empties the table
-  // (nothing references a job row) and every case reads absolute numbers. The ledger's holds stay, and the
-  // pools they are taken from are funded generously.
+  // Ordinary resets preserve Miniflare D1. A replacement gets a freshly migrated database.
+  // Clear the job table so each case can read absolute counts, then each case seeds its own data.
+  // This cleanup leaves ledger holds in place. Each case funds its pools generously.
   await (h.d1 as D1Database).prepare("DELETE FROM compute_jobs").run();
 }, COMPUTE_RESET_BUDGET_MS);
 

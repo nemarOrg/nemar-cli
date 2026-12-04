@@ -83,7 +83,10 @@ const setPolicy = (d1: D1Database, ownerId: number, over: Record<string, unknown
     ...over,
   });
 
-/** An owner of the Miniflare D1, which is never reset: the policy is restored to the default before each case. */
+/**
+ * Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner.
+ * The policy is restored to the default before each case.
+ */
 let miniflareOwner = 0;
 
 beforeAll(async () => {
@@ -105,7 +108,7 @@ afterAll(async () => {
   await h?.dispose();
 }, 30_000);
 
-/** The two engines a job is created on. Miniflare's D1 is never reset, so a case reads only its own. */
+/** The two engines a job is created on. Each case reads its own jobs because D1 can retain earlier jobs. */
 interface World {
   name: string;
   d1: D1Database;
@@ -380,7 +383,7 @@ describe("a refused hold leaves no trace", () => {
   });
 
   onBoth("when the platform budget cannot cover it", async (w) => {
-    // The budget is shared by every case on a database that is never reset, so spend it down
+    // The D1 budget can carry over from earlier cases, so spend it down
     // exactly: a hold of everything it has left makes the next one the first to fail.
     const accountId = await seedUser(w.d1);
     await fundAccount(w.d1, accountId, 100_000);
@@ -684,7 +687,7 @@ describe("the pipelines' live cap, a guard inside the hold (issue #2121)", () =>
           ? jobSpec({ partition: "large-shared" })
           : jobSpec({ partition: "gpu-shared", gpus: 1 }),
     });
-  /** Pipeline jobs live in a pool now, by the statement the guard counts with. Miniflare's D1 is never reset. */
+  /** Count live pipeline jobs in a pool with the guard's query. D1 can retain jobs from earlier cases. */
   const live = async (w: World, pool: Pool) =>
     (await w.d1.prepare(PIPELINE_LIVE_JOBS_SQL).bind(pool).first<{ n: number }>())?.n ?? 0;
   /** The owner's caps: a case sets each pool's to what is live there plus the room it wants. */
@@ -764,8 +767,7 @@ describe("the other sources", () => {
     "a pipeline job is held on the pipelines pool, counts against no person, and is NEMAR's own",
     async (w) => {
       const owner = await seedUser(w.d1, { role: "owner" });
-      // The pipelines' own live cap is not what this case is about, and Miniflare's D1 is never reset, so
-      // the jobs the cap cases above leave live must not decide it.
+      // Set the live cap high enough for this case even if D1 still holds jobs from the cap cases above.
       await setPolicy(w.d1, owner, {
         maxLiveJobsPerPerson: 1,
         pipelines: { ...DEFAULT_COMPUTE_POLICY.pipelines, maxLiveJobs: { cpu: 1000, gpu: 1000 } },

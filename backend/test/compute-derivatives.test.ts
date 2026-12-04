@@ -82,8 +82,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
-import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
-import { HARNESS_BUCKETS } from "./helpers/compute-harness";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE,
