@@ -1009,7 +1009,7 @@ function setDiffSize(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
 }
 
 /**
- * A recording the S3 plan reads (`isScrubRecording`): EDF, BDF, FIF and `.fif.gz` (ADR 0153). The
+ * A recording the S3 plan reads (`isScrubRecording`): EDF, BDF, FIF and `.fif.gz` (ADR 0159). The
  * name and the failure words (`edf-key-unaccounted`, `edf-path-not-a-pointer`, `edfKeys`) predate
  * FIF and are kept, so a proof from before still reads; they cover every such recording.
  */

@@ -17,7 +17,7 @@
  *   location-log proof, the old key retired in the git-annex branch as ADR 0085's `annex-registry`
  *   retires one;
  * - a FIF recording's identifying subject values (a name, a `his_id` read as a name, a birthday
- *   finer than the year), replaced in place, size for size, by ADR 0153's rule
+ *   finer than the year), replaced in place, size for size, by ADR 0159's rule
  *   (`shared/scrub/fif-patch.ts`, the rule ADR 0085's plan uses for FIF), proven by
  *   `proveFifPatch`, and through the same key replacement; the FIF reader reads upstream by ranged
  *   reads, as far as the screen does. A FIF file holding identifiers that cannot be replaced in
@@ -232,7 +232,7 @@ export const MAX_SCANS_TABLE_BYTES = 8 * 1024 * 1024;
 
 /**
  * A recording whose header the scrub reads and may patch: EDF, BDF, FIF or `.fif.gz`, any case
- * (ADR 0153 added FIF). One rule for the importer and the upstream re-pull, which read the same
+ * (ADR 0159 added FIF). One rule for the importer and the upstream re-pull, which read the same
  * paths.
  */
 export const RECORDING_PATH = /\.(edf|bdf|fif|fif\.gz)$/i;
@@ -284,7 +284,7 @@ export interface UpstreamReader {
   header(source: UpstreamSource): Promise<HeaderRead>;
   /**
    * `length` bytes from `offset` (fewer only at the object's end), and the object's whole size when
-   * the server says it: how the FIF reader reads upstream, as far as it needs (ADR 0153).
+   * the server says it: how the FIF reader reads upstream, as far as it needs (ADR 0159).
    */
   range(source: UpstreamSource, offset: number, length: number): Promise<RangeRead>;
   /** The whole object, streamed to `dest`. */
@@ -511,7 +511,7 @@ export function httpUpstreamReader(
 export interface ImportScrubCounts {
   /** EDF, BDF and FIF files in the tree. */
   recordings: number;
-  /** Of those, FIF files (`.fif`, `.fif.gz`; ADR 0153). */
+  /** Of those, FIF files (`.fif`, `.fif.gz`; ADR 0159). */
   fif_recordings: number;
   /** FIF files read only in part (past the reader's bounds, or damaged) with nothing found: left for the screen. */
   fif_headers_partial: number;
@@ -780,7 +780,7 @@ function patchInPlace(path: string, dates: boolean): void {
 }
 
 // ---------------------------------------------------------------------------------------
-// FIF (ADR 0153)
+// FIF (ADR 0159)
 // ---------------------------------------------------------------------------------------
 
 /** What every FIF file the scrub patches changes: identification only, never a date. */
@@ -892,7 +892,7 @@ function judgeFif(plan: FifPatchPlan): FifJudgment {
 }
 
 /**
- * Patch a FIF recording on disk in place (ADR 0153): read it again and require the same patch as
+ * Patch a FIF recording on disk in place (ADR 0159): read it again and require the same patch as
  * was planned from upstream's bytes, keep each range's original bytes in memory, write the ranges
  * and nothing else, read them back, and prove the result with `proveFifPatch` against the file with
  * the originals put back. Refuses with `scrub-unverified` otherwise. `path` is the dataset path,
@@ -1263,7 +1263,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     source: UpstreamSource;
     size: number;
     change: HeaderChange;
-    /** A FIF recording's patch, planned from upstream's bytes (ADR 0153). */
+    /** A FIF recording's patch, planned from upstream's bytes (ADR 0159). */
     fif?: PatchRange[];
   }> = [];
   reads.forEach((read, i) => {

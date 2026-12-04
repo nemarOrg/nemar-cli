@@ -350,7 +350,7 @@ interface ManifestKeys {
   badKeys: number;
   /**
    * The BIDS subject label of each path a key is named at (null for a path with none): the FIF
-   * rules read a file by its label, and a FIF name is replaced by it (ADR 0153). Labels, never
+   * rules read a file by its label, and a FIF name is replaced by it (ADR 0159). Labels, never
    * paths, and only in memory.
    */
   labels: Map<string, Set<string | null>>;
@@ -891,7 +891,7 @@ export function patchedWindow(data: Uint8Array, start: number, patch: Patch): Ui
 }
 
 /**
- * A FIF object held whole: prove the patch on it before it is written, with the reader (ADR 0153).
+ * A FIF object held whole: prove the patch on it before it is written, with the reader (ADR 0159).
  * A multipart object is proven from S3 by the verify stage.
  */
 async function proveFifWhole(original: Uint8Array, made: Uint8Array, patch: Patch): Promise<void> {
@@ -1192,7 +1192,7 @@ export function fifWindows(
 }
 
 /**
- * Verify one assembled FIF object (ADR 0153): every patched range holds the patch, the FIF reader
+ * Verify one assembled FIF object (ADR 0159): every patched range holds the patch, the FIF reader
  * proves the patch on the old and new objects (the identifier tags are exactly the ranges, the tag
  * layout is unchanged, and the rules find no identifier in the new one), and in sampled windows and
  * around every range each new byte is the old byte with the patch applied, so every byte outside the

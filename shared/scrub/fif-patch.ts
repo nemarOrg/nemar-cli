@@ -1,5 +1,5 @@
 /**
- * The FIF header scrub (ADR 0153, extending ADR 0085 and ADR 0089): a FIF recording's identifying
+ * The FIF header scrub (ADR 0159, extending ADR 0085 and ADR 0089): a FIF recording's identifying
  * subject values are replaced IN PLACE, size for size, so every tag keeps its size and its `next`
  * pointer, the tag directory stays valid, and every byte outside the replaced tag data is the
  * original byte.

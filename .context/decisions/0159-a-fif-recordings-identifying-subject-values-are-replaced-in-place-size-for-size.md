@@ -1,9 +1,8 @@
-# ADR 0153: A FIF recording's identifying subject values are replaced in place, size for size, by the import and by every correction
+# ADR 0159: A FIF recording's identifying subject values are replaced in place, size for size, by the import and by every correction
 
 **Status:** accepted
 **Date:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
-**Number:** the program assigned this decision ADR 0159; it carries 0153, the next free number on the epic branch when it was pushed, and is renumbered 0159 when the epic merges into `dev`.
 
 Epic #2713 (the OpenNeuro 24-hour plan), card F1.
 Extends ADR 0085 (a privacy correction scrubs every version in place) and ADR 0089 (an import scrubs before it copies) from EDF and BDF to FIF, and builds on the FIF reader of card R1 (`shared/readers/fif.ts`, PR #2725).
@@ -59,7 +58,8 @@ FIF measurement dates are not changed on import: ADR 0091's rule is EDF's and BD
 - A held MEG mirror can be fixed by its import and published.
 - The corrected files differ from upstream in their subject tags only; MNE-Python reads names that hold the subject label and trailing NUL bytes, and a birthday on 1 January.
 - Not closed: a subject block the reader does not reach (past its 8 MiB, 20,000-tag bounds, or after the measurement info closes, such as a second measurement block) is not read, and a plan or import that hits the bounds refuses or leaves the file for the screen, never vouches it clean; a `.fif.gz` with identifiers needs a person (re-compression changes every byte and the size).
-- FIF measurement dates on a first import are not set to 1 January; whether ADR 0091 should cover FIF (`meas_date`, the file and measurement ids, and every block id's timestamp, all or nothing) is the owner's decision.
+- FIF measurement dates on a first import are not set to 1 January; whether ADR 0091 should cover FIF (`meas_date`, the file and measurement ids, and every block id's timestamp, all or nothing) is a follow-up issue (owner's answer of 2026-12-03), not part of this decision.
+- A corrected dataset is private only for the length of its correction run (owner's answer of 2026-12-03): unpublished just before the run, because `delete-old` deletes only behind an anonymous refusal, and published again right after the verification of step 16; its public issue says so.
 - The CI path filter for the scrub suites does not yet name `shared/scrub/**` or `shared/readers/**`, which the scrub tools now import.
 
 ## Alternatives considered

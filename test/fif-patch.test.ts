@@ -1,5 +1,5 @@
 /**
- * The FIF header scrub (`shared/scrub/fif-patch.ts`, ADR 0153): a FIF recording's names, a `his_id`
+ * The FIF header scrub (`shared/scrub/fif-patch.ts`, ADR 0159): a FIF recording's names, a `his_id`
  * read as a name and a birthday finer than the year are replaced in place, size for size, on R1's
  * real fixtures and on edited copies (`test/fixtures/fif/README.md`, which also says how the split
  * fixtures and the oracle files under `scrub/` were made).

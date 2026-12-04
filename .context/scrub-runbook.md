@@ -28,7 +28,7 @@ Step numbers 0 to 17 are fixed, because code comments cite them; a step added la
 - Step 15c: rebuild the archive, before the flip.
 - Step 16: screen from inside (with the census of prefixes nothing else lists), make public (box), verify from outside.
 - Step 17: afterwards.
-- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0153, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
+- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0159, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
 
 ## Setup
 
@@ -1417,9 +1417,9 @@ Read-only plans made on 2026-10-04: nm000186 has 3 tags and 176 keys (541 MB to 
 Those plan files predate `patchesSha256` and are refused by every later stage, so plan again.
 The Zarr copy of nm000348 holds none of the removed members, and its zarr stage run is a clean proof with nothing to remove.
 
-## FIF recordings (ADR 0153)
+## FIF recordings (ADR 0159)
 
-Since ADR 0153 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
+Since ADR 0159 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
 What differs:
 
 - **Plan (step 1).**
@@ -1488,23 +1488,25 @@ Then remove the working directory `$W`.
 ### The three FIF corrections (owner's decision of 2026-12-03)
 
 on007523, on004078 and on007353 are corrected in every version, in the open, one at a time, smallest first: on007523 (579 FIF files), then on004078 (1,440), then on007353 (1,235, of which 240 carry a birthday).
-Each gets a public issue on `nemarOrg/nemar-cli` before its run, saying that a privacy correction of subject fields in its FIF headers is under way, with no value.
-They stay public until their run begins; the run itself follows this runbook from "Before each dataset" (item 3 makes the dataset private for the run, because `delete-old` deletes only behind an anonymous refusal) to step 16, which makes it public again.
+Each gets a public issue on `nemarOrg/nemar-cli` before its run, saying, with no value, that a privacy correction of subject fields in its FIF headers is under way and that the dataset is private only while its correction runs.
+**The private window is the length of the run, and nothing more** (owner's answer of 2026-12-03): each dataset stays public until its run begins, is unpublished just before it (item 3 of "Before each dataset", because `delete-old` deletes only behind an anonymous refusal), and is published again right after the verification of step 16.
+Never unpublish one ahead of its run, and never leave one private after its step 16 passes; if a run stops for a person, say on the issue how long the dataset will stay private.
 For each, with `D` set to the dataset and every go given in the words of "Boxes and the go":
 
 ```bash
 D=on007523; W=$HOME/scrub-work/$D; T=scripts/scrub; mkdir -p -m 700 "$W"   # then on004078, then on007353
-# Before each dataset, items 1 to 8 (item 3: nemar admin dataset unpublish $D, then C6)
+# Before each dataset, items 1 to 8; item 3 just before step 0, not earlier: nemar admin dataset unpublish $D, then C6
 git clone https://github.com/nemarDatasets/$D $W/clone && (cd $W/clone && git annex init)     # step 0, with the bundle and blob list as written there
 bun run $T/s3/s3-scrub.ts plan --dataset $D --out $W                                         # step 1: expect exit 0 and needScrub above 0
 bun run $T/plan/build-git-plan.ts --repo $W/clone --dataset $D --out $W/git-plan.json --s3-plan $W/plan.json > $W/git-plan.report.json   # step 2
-# steps 3 to 17 exactly as written above
+# steps 3 to 15c exactly as written above
+# step 16 right after, the same day: screen from inside, publish again (box), verify from outside; then step 17
 ```
 
 What step 1 should show, from the read-only check of 2026-12-03 (`v1.0.0` only, counts only): on007523, a scrub for every file with a surname (503) or a birthday (233), their union; on004078, all 1,440; on007353, the 240 files MNE-Python did not anonymize, and none of its 995 anonymized ones (their shifted birthdays carry the marks).
 A count far from these is a stop: read why before planning again, and never go on with a plan whose `needScrub` is 0 on these datasets.
 Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
-An `on` mirror's re-pull reads upstream's unscrubbed files again: until a release whose importer scrubs FIF (ADR 0153) runs the re-pull, hold the re-pull of these three (step 8c), because an older importer would copy the originals back.
+An `on` mirror's re-pull reads upstream's unscrubbed files again: until a release whose importer scrubs FIF (ADR 0159) runs the re-pull, hold the re-pull of these three (step 8c), because an older importer would copy the originals back.
 
 ## Residuals: what this procedure does not remove
 
