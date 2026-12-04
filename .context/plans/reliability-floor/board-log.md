@@ -21,6 +21,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:01-08:00 | A4 stop cleared: comment corrections stand; observer/dispatch D1 margins filed as #2775 (compute program), tick D1 count as #2776 (G2b, measure via the guard and the ledger) | manager |  |
 | 2026-12-03T17:43-08:00 | Lead: unit-pure-timings.json and the ADR index are shared append-only (own rows only); index.ts token extended to A6's line | lead |  |
 | 2026-12-03T17:44-08:00 | Lead merge-gate ruling: a phase PR is green when every Tests check passes and the only non-pass is a cancelled or E403 publish job whose exact version answers 200 on registry.npmjs.org; log it per PR | lead |  |
+| 2026-12-03T18:28-08:00 | A6: every 5xx leaves uncacheable (no Retry-After exception); Retry-After and other headers kept | manager |  |
 
 ## Log
 
@@ -69,3 +70,12 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:13-08:00 | A1b #2785 squash-merged as 9dfda7c1 (11 pass, 10 skipped) |
 | 2026-12-03T18:16-08:00 | A2 #2769 squash-merged as b243cbce |
 | 2026-12-03T18:17-08:00 | A3 and A6 dispatched on epic tip b243cbce |
+| 2026-12-03T18:19-08:00 | A4 #2777 squash-merged as f1188596 |
+| 2026-12-03T18:26-08:00 | A6 #2788 (a634a448); r1 review started |
+| 2026-12-03T18:27-08:00 | A3 #2789 (1e5048f9); r1 panel started |
+| 2026-12-03T18:30-08:00 | Deleting the reviewer's scratch copy scratchpad/g2/A3-review was denied by the permission system; left in place for the owner |
+| 2026-12-03T18:30-08:00 | A3 r1 panel in; 15 items sent back |
+| 2026-12-03T18:31-08:00 | A6 r1 fixes in (10c79287); manager verified the one-line rule change; no round 2 |
+| 2026-12-03T18:35-08:00 | A3 r1 fixes pushed (cd4de296); r2 delta started |
+| 2026-12-03T18:36-08:00 | A3 r2 delta: ready |
+| 2026-12-03T18:36-08:00 | Filed #2792 (idempotency half of #2475, for the publication flow); G2a filed 3, will close at least 6 |
