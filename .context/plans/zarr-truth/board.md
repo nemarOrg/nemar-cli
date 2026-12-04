@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 16 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 21 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,27 +60,27 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | review | - | 2768 | r1 code+errors+tests+comments 7 Moderate fixed (8bcf58b6); r2 delta clean | 2026-12-03T16:06 | 8h | CI; adr-index red only on missing 0153 (lead question open) |
+| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | done | - | 2768 | r1 code+errors+tests+comments 7 Moderate fixed (8bcf58b6); r2 delta clean | 2026-12-03T16:06 | 8h | merged 75a10ed4 |
 | C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | done | - | 2764 | r1 code+errors+tests+comments 4 Moderate fixed (c61606a9); no r2 (not substantial) | 2026-12-03T16:06 | 6h | merged e7ba5335 |
-| C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | todo | C1 | - | - | - | 8h | card written; advisor check (rule 19, data integrity) running; dispatch after C1 merges |
+| C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | claude-worker | review | C1 | 2781 | r1 code+errors+tests+comments 2 Important 1 Moderate fixed (c526dcde); r2 delta clean | 2026-12-03T17:14 | 8h | CI on c526dcde, then merge |
 | C4 | #1666 carried failures survive a retry | - | worker | - | - | todo | C3 | - | - | - | 6h | card ready; dispatch after C3 merges |
-| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | claude-worker | review | - | 2773 | r1 code+errors+comments+tests 1 Important 2 Moderate fixed (ad072060); no r2 (not substantial) | 2026-12-03T17:05 | 8h | CI on ad072060, then merge |
-| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | claude-worker | review | - | 2766 | r1 code+errors+comments+tests 1 Moderate fixed (f79a3bc5); no r2 (not substantial) | 2026-12-03T16:30 | 4h | CI on 14089535, then merge |
+| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | claude-worker | done | - | 2773 | r1 code+errors+comments+tests 1 Important 2 Moderate fixed (ad072060); no r2 (not substantial) | 2026-12-03T17:05 | 8h | merged e186b185 |
+| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | claude-worker | done | - | 2766 | r1 code+errors+comments+tests 1 Moderate fixed (f79a3bc5); no r2 (not substantial) | 2026-12-03T16:30 | 4h | merged 5484f97a |
 | B2 | #1805 failure codes per dataset in API | - | worker | token | - | todo | C4 | - | - | - | 6h | card ready; after C4 merges, ask lead for openapi token |
 | B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
-| Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | - | outline | A1 | - | - | - | 4h | card after A1 merges (may touch hallu-zarr.sh) |
+| Q2 | #2292 class: failed rows re-arm on engine or reader change | - | worker | - | claude-worker | active | A1 | - | - | 2026-12-03T18:19 | 4h | awaiting report |
 | C5 | --clean drops a failing recording's served store from the index (ADR 0023 gap) | - | worker-hard | - | - | outline | C4 | - | - | - | 6h | advisor finding on C3; design after C4; host problem must not unserve a store |
 
 ## Questions
 
 | ID | Step | Question | Options | Default | Needed by | State | Answer |
 |---|---|---|---|---|---|---|---|
-| Q1 | - | A1 adds one owner step per release: sign deploy/vX.Y.Z with an owner-held SSH key after auto-tag (advisor ruling on #1379). Accept this as the deploy model for the processing host? | accept (Recommended) / keep branch-following, close #1379 as accepted risk | none | 2026-12-05T16:00-08:00 | open |  |
-| Q2 | - | Staging (--test) clone follows dev as the same unix user that can read the production AWS profile. Gate it with owner-signed deploy-dev/* tags, or a separate unix user? | deploy-dev signed tags (Recommended) / separate unix user | none | 2026-12-05T16:00-08:00 | open |  |
-| Q3 | - | Deploy signing key type and a second signer? | ed25519-sk, no second signer (Recommended) / passphrase file key / add a second signer | none | 2026-12-05T16:00-08:00 | open |  |
-| Q4 | - | Hash-lock scripts/zarr/requirements.txt to close the PyPI path? | separate issue (Recommended) / inside A1 | separate issue (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+| Q1 | - | A1 adds one owner step per release: sign deploy/vX.Y.Z with an owner-held SSH key after auto-tag (advisor ruling on #1379). Accept this as the deploy model for the processing host? | accept (Recommended) / keep branch-following, close #1379 as accepted risk | none | 2026-12-05T16:00-08:00 | closed | accept the owner-signed deploy tag model (owner, 2026-12-03T17:43-08:00) |
+| Q2 | - | Staging (--test) clone follows dev as the same unix user that can read the production AWS profile. Gate it with owner-signed deploy-dev/* tags, or a separate unix user? | deploy-dev signed tags (Recommended) / separate unix user | none | 2026-12-05T16:00-08:00 | closed | gate staging with owner-signed deploy-dev/* tags (owner, 2026-12-03T17:43-08:00) |
+| Q3 | - | Deploy signing key type and a second signer? | ed25519-sk, no second signer (Recommended) / passphrase file key / add a second signer | none | 2026-12-05T16:00-08:00 | closed | ed25519-sk, one signer (owner, 2026-12-03T17:43-08:00) |
+| Q4 | - | Hash-lock scripts/zarr/requirements.txt to close the PyPI path? | separate issue (Recommended) / inside A1 | separate issue (Recommended) | 2026-12-05T16:00-08:00 | closed | separate issue (default) (owner, 2026-12-03T17:43-08:00) |
 
 ## Proposals
 
@@ -107,3 +107,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | q1-rev-contract | reviewer | claude-opus | Opus medium | Q1 | 2026-12-03T16:52 | done |
 | q1-rev-verify | reviewer | claude-opus | Opus medium | Q1 | 2026-12-03T16:52 | done |
 | a1-rev-delta | reviewer | claude-opus | Opus medium | A1 | 2026-12-03T17:11 | done |
+| c3-impl | implementer | claude-worker | Opus high | C3 | 2026-12-03T17:14 | done |
+| c3-rev-contract | reviewer | claude-opus | Opus medium | C3 | 2026-12-03T17:38 | done |
+| c3-rev-verify | reviewer | claude-opus | Opus medium | C3 | 2026-12-03T17:38 | done |
+| c3-rev-delta | reviewer | claude-opus | Opus medium | C3 | 2026-12-03T18:04 | done |
+| q2-impl | implementer | claude-worker | Opus medium | Q2 | 2026-12-03T18:19 | running |
