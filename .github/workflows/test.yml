@@ -2146,8 +2146,10 @@ jobs:
     runs-on: ubuntu-latest
     # p95 0.3 min (42 green runs to 2026-10-13); 10 is the floor.
     timeout-minutes: 10
-    needs: changes
-    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true'
+    # It calls the dev Worker, so it starts after the dev deploy on a push to dev, as api-test
+    # (see wait-for-dev-deploy).
+    needs: [changes, wait-for-dev-deploy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.tests == 'true') }}
     env:
       # FORK GUARD (ADR 0149). A fork pull request gets no repository secrets, so this job
       # prints one notice and succeeds instead of failing at authentication; every other step

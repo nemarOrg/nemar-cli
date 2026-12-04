@@ -5,10 +5,10 @@
  *     unverified-remote gate from a pinned, SHA256-checked package, runs every test file that
  *     probes the gate, and fails when any test skips. A test file that probes the gate and is
  *     missing from its list would skip on every other leg and run nowhere.
- *   - THE LIVE JOBS WAIT FOR THE DEV DEPLOY (#1798). On a push to dev, `api-test` and the
- *     `integration-dev` shards need `wait-for-dev-deploy`, which waits for the auto-bump-dev.yml
- *     run of the same commit to finish its dev deploy; on a pull request or an epic-branch push
- *     the wait is skipped and the live jobs still run.
+ *   - THE LIVE JOBS WAIT FOR THE DEV DEPLOY (#1798). On a push to dev, `api-test`, the
+ *     `integration-dev` shards and `zenodo-sandbox-test` need `wait-for-dev-deploy`, which
+ *     waits for the auto-bump-dev.yml run of the same commit to finish its dev deploy; on a
+ *     pull request or an epic-branch push the wait is skipped and the live jobs still run.
  *
  * CI TIER: unit-pure. Offline: it reads files and parses YAML.
  */
@@ -22,7 +22,7 @@ const ROOT = join(import.meta.dir, "..");
 const WORKFLOWS = join(ROOT, ".github", "workflows");
 const WAIT_SCRIPT = "scripts/ci/wait-for-dev-deploy.sh";
 const WAIT_JOB = "wait-for-dev-deploy";
-const LIVE_JOBS = ["api-test", "integration-dev-shard", "integration-dev"];
+const LIVE_JOBS = ["api-test", "integration-dev-shard", "integration-dev", "zenodo-sandbox-test"];
 
 type Step = {
   name?: string;
