@@ -4278,10 +4278,6 @@ const importOpenneuroCommand = new Command("openneuro")
     "Raise the ceiling on how much data the prepare phase will move from this host (default 5 GiB): data git holds, and recordings the identifier scrub downloads to rewrite their headers. The import aborts rather than silently spending hours on it (ADR 0060, ADR 0089). Recordings whose only change would be their acquisition date are downloaded only if they all fit, and otherwise keep the date (ADR 0091).",
   )
   .option(
-    "--screen-wait-minutes <n>",
-    "How long finalize waits for the identifier screen's verdict before leaving the publication for an admin (default: what the finalize job's 90-minute timeout leaves, at most 45; ADR 0089).",
-  )
-  .option(
     "--tag <tag>",
     "Import this upstream snapshot tag (e.g. 1.0.1) instead of OpenNeuro's latest. One dataset only; with --phase, prepare only. Without it, prepare asks OpenNeuro for the latest tag; it never imports the mirror's default HEAD (ADR 0111). A tag not yet on the GitHub mirror is refused as a mirror lag. When dispatching the workflow, nemarDatasets/.github must carry the onboard-openneuro.yml that takes openneuro_tag (GitHub answers 422 otherwise).",
   )
@@ -4296,7 +4292,6 @@ const importOpenneuroCommand = new Command("openneuro")
         phase?: string;
         shard?: string;
         normalizeMaxGb?: string;
-        screenWaitMinutes?: string;
         tag?: string;
       },
     ) => {
@@ -4342,20 +4337,6 @@ const importOpenneuroCommand = new Command("openneuro")
         normalizeMaxBytes = Math.floor(gb * 1024 ** 3);
       }
 
-      let screenWaitMs: number | undefined;
-      if (options.screenWaitMinutes !== undefined) {
-        const minutes = Number(options.screenWaitMinutes);
-        if (!Number.isFinite(minutes) || minutes <= 0) {
-          console.error(
-            chalk.red(
-              `Invalid --screen-wait-minutes "${options.screenWaitMinutes}". Expected a positive number of minutes.`,
-            ),
-          );
-          process.exit(1);
-        }
-        screenWaitMs = Math.floor(minutes * 60_000);
-      }
-
       // Single-phase execution for the sharded CI workflow (prepare/copy/finalize).
       if (options.phase) {
         const validPhases = ["prepare", "copy", "finalize"];
@@ -4388,7 +4369,6 @@ const importOpenneuroCommand = new Command("openneuro")
           trustUpstream: options.trustUpstream,
           persistStaging: true,
           normalizeMaxBytes,
-          screenWaitMs,
           tag: options.tag,
         };
         try {
@@ -4420,7 +4400,6 @@ const importOpenneuroCommand = new Command("openneuro")
             skipData: options.skipData,
             trustUpstream: options.trustUpstream,
             normalizeMaxBytes,
-            screenWaitMs,
             tag: options.tag,
           });
         } catch (error) {

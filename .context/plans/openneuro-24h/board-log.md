@@ -28,6 +28,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
 | 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
 | 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
+| 2026-12-03T15:25-08:00 | R3 session_name: name reading only (identifier); codes, BIDS-shaped values and the directory name fire nothing; keeps the FP gate | lead |  |
+| 2026-12-03T15:30-08:00 | Load average about 40: P5a held back until a worker slot frees; P2 and P3 dispatched | lead |  |
+| 2026-12-03T15:36-08:00 | ds003483 constant last-name word: implementer classifies it privately; a generic non-name token joins the placeholder list (tested with a different word), else it stays held and a dataset-level constant-value rule is filed | lead |  |
+| 2026-12-03T15:39-08:00 | MNE anonymize marks = experimenter mne_anonymize AND description MNE_ANONYMIZED_DESCRIPTION in the FIFFB_MEAS info block (both, as MNE always writes them since 2019); applies the owner's birthday ruling precisely | lead |  |
+| 2026-12-03T15:48-08:00 | P5a: per-day trend recomputed from source accepted; no admin drill-down (P5b's admin list covers it); schema.ts and dashboard edits accepted | lead |  |
 
 ## Log
 
@@ -53,3 +58,14 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:53-08:00 | P1 post-r2 fixes verified by lead at 8528b11b |
 | 2026-12-03T15:12-08:00 | P4 merged (9812751d); S1 shard rerun (locale apt flake); P1 CI fix sent; org PR #173 opened; card F1 added |
 | 2026-12-03T15:13-08:00 | triage (0.10.69 release) informed: no conflict with #2586; ADR renumber at epic-to-dev |
+| 2026-12-03T15:14-08:00 | org PR nemarDatasets/.github#173 merged on the owner's instruction |
+| 2026-12-03T15:25-08:00 | R3 r1 fixes pushed 6b74896a; session_name narrowed by lead |
+| 2026-12-03T15:29-08:00 | P1 merged (cb2faa4d); S1 shard 6 flaked again on #2751, rerun; P2 and P3 now ready |
+| 2026-12-03T15:30-08:00 | P2, P3 dispatched; R2 r1 fixes 713e3e3c, r2 delta started; S1 rerun after flake #2751 |
+| 2026-12-03T15:33-08:00 | PR 2727 r2: 1 Medium, 1 Low, 1 nit; fix round sent |
+| 2026-12-03T15:36-08:00 | R1 r1 fixes f38c59c1 (FP: review 2.12/100, holds 13 of 49); r2 delta started |
+| 2026-12-03T15:37-08:00 | ds003483 word is class (b), stays held; dataset-level constant-name rule filed as #2753 |
+| 2026-12-03T15:38-08:00 | S1 merged (75e20a5b) |
+| 2026-12-03T15:38-08:00 | P5a dispatched (nemar-observability) |
+| 2026-12-03T15:39-08:00 | PR 2725 r2: 1 Important (single mark too weak), 2 minor; fix round sent |
+| 2026-12-03T15:48-08:00 | docs PR nemarOrg/docs#159 opened (FIF, NIfTI anchors; MEF3 to follow); R1, R2 verified; P5a PR observability#128 in review |

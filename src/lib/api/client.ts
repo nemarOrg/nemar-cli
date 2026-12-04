@@ -235,7 +235,12 @@ export async function request<T>(
     data = JSON.parse(rawBody) as Record<string, unknown>;
   } catch {
     // Response wasn't valid JSON
-    throw new ApiError(response.status, `Invalid response from server (status ${response.status})`);
+    const invalid = new ApiError(
+      response.status,
+      `Invalid response from server (status ${response.status})`,
+    );
+    invalid.responseHeaders = response.headers;
+    throw invalid;
   }
 
   if (!response.ok) {
@@ -381,6 +386,7 @@ export async function request<T>(
     if (typeof data.error === "string") apiError.code = data.error;
     if (typeof data.reason === "string") apiError.reason = data.reason;
     apiError.rawBody = data;
+    apiError.responseHeaders = response.headers;
     const retryAfter = Number(response.headers.get("retry-after"));
     if (
       response.headers.get("retry-after") !== null &&

@@ -775,12 +775,16 @@ Description:
   state_moved, or not_recorded:write_failed (nothing written; repeat the run). A request is eligible only when it is a conversion of a
   public, redistributable upstream whose license was read from the source's
   own record, and its screen found nothing but unread formats and image,
-  document or tooling files. Nothing is approved.
+  document or tooling files. This command approves nothing itself, BUT an
+  acknowledged OpenNeuro mirror (an on dataset) whose import is complete and
+  whose data check is recorded is RELEASED FOR PUBLICATION AUTOMATICALLY: the
+  server dispatches its approval within 30 minutes, attributed to you.
 
   The dry run always runs and prints first. With --apply, only what it
   reported eligible is recorded, each with a reason naming the upstream, its
   license and the unread formats, linked to the policy. The acknowledgment
-  counts for your own approval only. A request that changed after the dry run
+  counts for your own approval only, and for an OpenNeuro mirror it is that
+  approval: the mirror is published without a further step. A request that changed after the dry run
   is reported as state_moved and nothing is recorded for it.
 
   ${UPSTREAM_ACK_COPY["never-acknowledged"].statement}
@@ -819,9 +823,12 @@ Examples:
         } else {
           for (const line of resultLines("Dry run:", dry)) console.log(plain(line));
           for (const line of policyLines()) console.log(plain(line));
-          if (applied)
+          if (applied) {
             for (const line of resultLines("Applied:", applied)) console.log(plain(line));
-          else console.log(UPSTREAM_ACK_COPY["cli:nothing_recorded"].statement);
+            console.log(
+              "An acknowledged OpenNeuro mirror (an on dataset) whose import is complete is released for publication automatically: the server dispatches its approval within 30 minutes, attributed to you (ADR 0152).",
+            );
+          } else console.log(UPSTREAM_ACK_COPY["cli:nothing_recorded"].statement);
         }
       } catch (error) {
         failWith(error, null, UPSTREAM_ACK_COPY["cli:failed"].statement, undefined, {

@@ -13,8 +13,12 @@
  * it showed. For each one the route reads the request again, compares, runs the whole rule again,
  * and records the acknowledgment with `recordScreenAcknowledgment`, as the calling administrator,
  * conditional on the exact stored report it read. A request that changed answers `state_moved`
- * and nothing is recorded for it. Nothing is approved: an acknowledgment is a recorded reason on
- * the request, which counts only for the administrator who gave it (ADR 0086).
+ * and nothing is recorded for it. The route itself approves nothing: an acknowledgment is a
+ * recorded reason on the request, which counts only for the administrator who gave it (ADR 0086).
+ * But for an OpenNeuro mirror (an `on` dataset) whose import is complete and whose data check is
+ * recorded, the acknowledgment RELEASES IT FOR PUBLICATION automatically: the server's release
+ * (ADR 0152, `services/import-release.ts`) dispatches the approval within 30 minutes, attributed
+ * to the acknowledging administrator.
  *
  * At most {@link ACK_BATCH_MAX} (20) requests per call, for the Worker's subrequest budget. Network
  * reads per eligible-looking request: the repository's `main` ref, the screened commit's recursive

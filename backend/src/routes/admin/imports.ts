@@ -24,7 +24,7 @@ import { type GitHubRepo, createRepository, deleteRepository } from "../../servi
 import { getDatasetsToken } from "../../services/github-auth";
 import type { DatasetVersionIntegrityResult } from "../../services/import-integrity";
 import { integrityAuditSummary, verifyDatasetVersionS3 } from "../../services/import-integrity";
-import { IMPORT_STATUSES } from "../../services/import-recovery";
+import { ATTEMPT_START_SET_SQL, IMPORT_STATUSES } from "../../services/import-recovery";
 import { recoverRow } from "../../services/import-retry";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
 import { hasRole } from "../../types/bindings";
@@ -224,12 +224,15 @@ export function registerImportRoutes(admin: AdminRouter): void {
           try {
             await db
               .prepare(
-                `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at)
-               VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'))
+                // The attempt starts here (ADR 0152): stamped, and any earlier data check cleared.
+                `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
+                                         attempt_started_at)
+               VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'), datetime('now'))
                ON CONFLICT(dataset_id) DO UPDATE SET
                  source = excluded.source, source_id = excluded.source_id,
                  stage = 'prepare', status = 'preparing',
-                 last_error = NULL, completed_at = NULL, updated_at = datetime('now')`,
+                 last_error = NULL, completed_at = NULL, updated_at = datetime('now'),
+                 ${ATTEMPT_START_SET_SQL}`,
               )
               .bind(dataset_id, source || "openneuro", source_id)
               .run();
@@ -507,7 +510,8 @@ export function registerImportRoutes(admin: AdminRouter): void {
     const res = await c.env.DB.prepare(
       `UPDATE import_jobs
        SET status = 'preparing', stage = 'prepare', last_error = NULL, completed_at = NULL,
-           blocklisted = 0, blocklist_reason = NULL, next_retry_at = NULL, updated_at = datetime('now')
+           blocklisted = 0, blocklist_reason = NULL, next_retry_at = NULL, updated_at = datetime('now'),
+           ${ATTEMPT_START_SET_SQL}
      WHERE dataset_id = ? AND status IN ('failed', 'quarantined', 'incomplete')`,
     )
       .bind(datasetId)

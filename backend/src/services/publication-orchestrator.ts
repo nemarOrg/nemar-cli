@@ -94,6 +94,7 @@ import {
 } from "./github";
 import { getDatasetsToken } from "./github-auth";
 import { checkApprovalScreenGate } from "./identifier-screen";
+import { DATA_UNVERIFIED, DATA_UNVERIFIED_MESSAGE, importDataUnverified } from "./import-release";
 import { generateManifest } from "./manifest";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
@@ -3124,6 +3125,14 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   // half way is a run that started: it is continued, not gated.
   const startedPublishing = resume && standing === "publishing";
   if (!startedPublishing) {
+    // The data gate (ADR 0152): an OpenNeuro mirror whose import attempt began after migration 0177
+    // is approved only with finalize's size-checked tree check on record, because no publication
+    // step checks that the data is in the bucket. Refused before the screen gate records anything.
+    // Shaped `{ error: <sentence>, code: <word> }`, so every client prints the sentence.
+    if (await importDataUnverified(db, datasetId)) {
+      console.warn(`[publish] ${datasetId}: approval refused, the import's data is not verified`);
+      return c.json({ error: DATA_UNVERIFIED_MESSAGE, code: DATA_UNVERIFIED }, 409);
+    }
     const gate = await checkApprovalScreenGate(env, {
       requestId: request.id,
       datasetId,
