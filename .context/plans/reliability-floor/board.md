@@ -1,0 +1,89 @@
+# G2 reliability floor
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | feature/issue-2757-epic-reliability-floor |
+| Manager id | g2-reliability-floor |
+| State | running |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | 2026-12-03T16:02-08:00 |
+| Next tick | 2026-12-03T16:32-08:00 |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-03T15:59-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Copilot | Notes |
+|---|---|---|---|---|
+| worker-light | Haiku max | gpt-6-luna max | cost-efficient coding model | clear, repeatable cards from a fully specified brief |
+| worker | Opus medium | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
+| worker-hard | Opus high | gpt-6.1-terra xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
+| lead | Opus high | gpt-6.2-sol xhigh | strong reasoning model | default for planning, design, first-level advice |
+| frontier | Fable | gpt-6.2-astra xhigh | strongest model | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Opus medium | gpt-6-luna max | balanced coding model | a different model family from the implementer when possible |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | worker-light, worker, worker-hard | 2 | | G2 has 2 implementer slots (program brief); no GUI or computer use |
+| claude-opus | Claude | lead | 1 | | advisor consults (Opus high, or Fable when the owner asks) |
+| codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 40 | 3 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
+| Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
+| AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | active |  |  |  | 2026-12-03T16:05 | 2h | advisor running (Opus high) |
+| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:06 | 1d | implementer running (Opus medium) |
+| A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  |  | todo | AC |  |  |  | 1.5d | needs advisor ruling and index.ts token |
+| A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | active |  |  |  | 2026-12-03T16:16 | 1d | implementer running (Opus medium) |
+| A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  |  | todo | A2 |  |  |  | 1d | after A2 merges (same vocabulary, same ADR amendment) |
+| A4 | [One stated per-invocation budget (#2591)](cards/A4.md) |  | worker |  |  | todo |  |  |  |  | 1d | next free slot; comment-only in compute files |
+| AS | G2a seam review and epic-to-dev PR |  | reviewer |  |  | outline | A1,A2,A3,A4,A5 |  |  |  | 1d | after phases merge |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+| Q1 | A1 | #1734 in the ADR 0004 amendment: how long are D1 backup snapshots kept, and are the retired password hashes scrubbed from history? | Scrub hashes once, keep every snapshot indefinitely (Recommended) / Scrub once, thin to daily for 1 year then monthly / No scrub, wording only | none | 2026-12-07T17:00 | open |  |
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|
+| a6da70a4 | implementer | claude-worker | Opus medium | A1 | 2026-12-03T16:06 | running |
+| aa3e970b | advisor | claude-opus | Opus high | AC | 2026-12-03T16:05 | running |
+| a4b950ea | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:16 | running |
