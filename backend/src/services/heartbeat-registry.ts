@@ -1,0 +1,257 @@
+/**
+ * The heartbeat registry: every scheduled job NEMAR runs, one entry each (the ADR "Every scheduled job
+ * reports to one heartbeat ledger"). Code, not data: a job is added in a reviewed change, and
+ * `test/heartbeat-registry.unit.test.ts` refuses a Worker trigger in `backend/wrangler-sccn.toml` or a
+ * scheduled workflow in `.github/workflows/` that has no entry here.
+ *
+ * THREE SOURCES.
+ *  - `worker`: a sub-job of the Worker's `scheduled()` (`tick` says which trigger runs it), reported by
+ *    `beat` in `services/heartbeat.ts`; and the two triggers themselves (`tick-30m`, `tick-daily`, with
+ *    the cron expressions that fire them), reported at each tick's start.
+ *  - `github`: a scheduled workflow (`repo`, `workflow`, `cron`), whose runs the daily check pulls.
+ *  - `host`: a crontab line on one of our hosts (`pushSource`, `cron`), which pushes its own outcome.
+ *    `wired: false` until the owner has wrapped the line: such an entry is listed and raises nothing.
+ *
+ * IDS. A Worker job's id is its log tag in `scheduled()` without the brackets (`[pr-review-sweep]` gives
+ * `pr-review-sweep`), or its function's name in kebab-case where the call site has no tag
+ * (`scheduledCleanup` gives `scheduled-cleanup`); two jobs that share a tag carry a suffix
+ * (`compute-tenant-live` and `compute-tenant-week`). Ids are `[a-z0-9-]`, at most 64 characters, unique.
+ *
+ * LATE AND GRACE. A job is late when `now - (last_ok_at ?? first_seen_at) > everyMinutes + graceMinutes`.
+ * Grace is 90 minutes for a 30-minute job, 6 hours for a daily one, a day for a weekly one and two days
+ * for a monthly one; a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its
+ * cadence. A monthly cadence is counted as 31 days, the longest month.
+ *
+ * ENVIRONMENTS. `all` for a job that also runs on the dev Worker's trigger (the daily jobs outside the
+ * production-only block, and the daily trigger itself), `production` for everything else.
+ */
+
+export type HeartbeatSource = "worker" | "github" | "host";
+export type WorkerTick = "30m" | "daily";
+
+export interface HeartbeatEntry {
+  /** The ledger's `job_id`. */
+  readonly id: string;
+  readonly source: HeartbeatSource;
+  /** A Worker sub-job: the trigger that runs it. */
+  readonly tick?: WorkerTick;
+  /** A Worker trigger entry: every cron expression that fires it (production and `[env.dev]`). */
+  readonly crons?: readonly string[];
+  /** A GitHub workflow: `owner/name`. */
+  readonly repo?: string;
+  /** A GitHub workflow: the file name under `.github/workflows/`. */
+  readonly workflow?: string;
+  /** A GitHub workflow or a host line: its cron expression, exactly as the file spells it. */
+  readonly cron?: string;
+  /** A host line: the push source its token is minted for. */
+  readonly pushSource?: string;
+  /** How often the job is expected to run, in minutes. */
+  readonly everyMinutes: number;
+  /** How long past `everyMinutes` a missing run is tolerated, in minutes. */
+  readonly graceMinutes: number;
+  readonly environments: "production" | "all";
+  /** False for a push source the owner has not installed yet. */
+  readonly wired: boolean;
+}
+
+const HALF_HOUR = 30;
+const HOUR = 60;
+const DAY = 1_440;
+const WEEK = 10_080;
+/** A monthly cadence, counted as the longest month. */
+const MONTH = 31 * DAY;
+
+/** A Worker job's grace for its cadence. */
+function workerGrace(everyMinutes: number): number {
+  if (everyMinutes <= HALF_HOUR) return 90;
+  if (everyMinutes <= DAY) return 360;
+  if (everyMinutes <= WEEK) return DAY;
+  return 2 * DAY;
+}
+
+/** A GitHub workflow's or host line's grace: the larger of 2 hours and a quarter of its cadence. */
+function pulledGrace(everyMinutes: number): number {
+  return Math.max(120, Math.ceil(everyMinutes / 4));
+}
+
+function worker(
+  id: string,
+  tick: WorkerTick,
+  environments: "production" | "all" = "production",
+  everyMinutes: number = tick === "30m" ? HALF_HOUR : DAY,
+): HeartbeatEntry {
+  return {
+    id,
+    source: "worker",
+    tick,
+    everyMinutes,
+    graceMinutes: workerGrace(everyMinutes),
+    environments,
+    wired: true,
+  };
+}
+
+function github(
+  id: string,
+  repo: string,
+  workflow: string,
+  cron: string,
+  everyMinutes: number,
+  wired = true,
+): HeartbeatEntry {
+  return {
+    id,
+    source: "github",
+    repo,
+    workflow,
+    cron,
+    everyMinutes,
+    graceMinutes: pulledGrace(everyMinutes),
+    environments: "production",
+    wired,
+  };
+}
+
+function host(id: string, pushSource: string, cron: string, everyMinutes: number): HeartbeatEntry {
+  return {
+    id,
+    source: "host",
+    pushSource,
+    cron,
+    everyMinutes,
+    graceMinutes: pulledGrace(everyMinutes),
+    environments: "production",
+    wired: false,
+  };
+}
+
+const ENTRIES: HeartbeatEntry[] = [
+  // The Worker's two triggers, written at the start of every tick.
+  {
+    id: "tick-30m",
+    source: "worker",
+    crons: ["*/30 * * * *"],
+    everyMinutes: HALF_HOUR,
+    graceMinutes: workerGrace(HALF_HOUR),
+    environments: "production",
+    wired: true,
+  },
+  {
+    id: "tick-daily",
+    source: "worker",
+    // Production's `[triggers]`, then `[env.dev.triggers]`.
+    crons: ["0 3 * * *", "0 4 * * *"],
+    everyMinutes: DAY,
+    graceMinutes: workerGrace(DAY),
+    environments: "all",
+    wired: true,
+  },
+
+  // `scheduled()`, the 30-minute trigger, in call order.
+  worker("auto-import", "30m"),
+  worker("identifier-screen-sweep", "30m"),
+  worker("pr-review-sweep", "30m"),
+  worker("publication-review-sweep", "30m"),
+  worker("auto-deny-resume", "30m"),
+  worker("identifier-sweep", "30m"),
+  // Called on every tick; it claims and delivers once a week.
+  worker("identifier-sweep-weekly", "30m"),
+  worker("repull-advance", "30m"),
+  worker("compute-advance", "30m"),
+  worker("compute-cancel", "30m"),
+  worker("compute-uploads", "30m"),
+  worker("compute-runner-queue", "30m"),
+  // `[compute-derivatives]` tags the tick here and the daily sweep below.
+  worker("compute-derivatives-tick", "30m"),
+  worker("access-report", "30m"),
+  worker("compute-reaper", "30m"),
+  // `[compute-tenant]` tags the live sweep here and the week sweep below.
+  worker("compute-tenant-live", "30m"),
+  worker("oidc-logout", "30m"),
+
+  // `scheduled()`, the daily trigger, in call order.
+  worker("scheduled-cleanup", "daily", "all"),
+  worker("drain-embedding-dirty", "daily", "all"),
+  worker("archive-retry-sweep", "daily"),
+  worker("manifest-sweep", "daily"),
+  worker("reconcile-reserved-version-dois", "daily"),
+  worker("auto-deny-digest", "daily"),
+  worker("repull-dispatch", "daily"),
+  worker("repull-scheduler", "daily"),
+  worker("compute-pipeline-dispatch", "daily"),
+  worker("compute-tenant-week", "daily"),
+  worker("compute-retention", "daily"),
+  worker("compute-derivatives-sweep", "daily"),
+  worker("import-retry", "daily"),
+  worker("import-issue-sweep", "daily"),
+  worker("import-coverage", "daily"),
+  // Called on Mondays only (`shouldRunWeeklySummary`).
+  worker("import-weekly", "daily", "production", WEEK),
+  worker("availability-report-sweep", "daily"),
+  worker("recording-stats-sweep", "daily"),
+  worker("signal-defaults-sweep", "daily"),
+  worker("anonymity-sweep", "daily"),
+  // `[neurobagel]` tags both the reconcile and the verification sweep.
+  worker("neurobagel-reconcile", "daily"),
+  worker("neurobagel-verification", "daily"),
+  worker("citation-sync", "daily", "all"),
+  worker("data-papers-sync", "daily", "all"),
+  worker("ticket-retention", "daily", "all"),
+  worker("zarr-catalog", "daily", "all"),
+  worker("zarr-fidelity-sweep", "daily", "all"),
+
+  // Scheduled workflows in this repository.
+  github("nightly-tests", "nemarOrg/nemar-cli", "nightly-tests.yml", "0 10 * * *", DAY),
+  github("credential-probe", "nemarOrg/nemar-cli", "credential-probe.yml", "0 13 * * *", DAY),
+  github("check-summary-drift", "nemarOrg/nemar-cli", "check-summary-drift.yml", "0 9 * * 1", WEEK),
+  github("bump-validator", "nemarOrg/nemar-cli", "bump-validator.yml", "0 6 1 * *", MONTH),
+
+  // Scheduled workflows in other repositories, entered by hand (a unit test cannot read them; the daily
+  // check's read of each repository's scheduled runs finds one that has no entry).
+  github(
+    "citations-nightly-pipeline",
+    "nemarOrg/nemar-citations",
+    "nightly-pipeline.yml",
+    "0 11 * * *",
+    DAY,
+  ),
+  github(
+    "observability-health-monitor",
+    "nemarOrg/nemar-observability",
+    "health-monitor.yml",
+    "*/15 * * * *",
+    15,
+  ),
+  github(
+    "observability-manifest-monitor",
+    "nemarOrg/nemar-observability",
+    "manifest-monitor.yml",
+    "23 11 * * *",
+    DAY,
+  ),
+  github("rfcs-rfc-clock", "nemarOrg/rfcs", "rfc-clock.yml", "0 14 * * *", DAY),
+  // Private: not read until the owner decides how it is read.
+  github("db-backup", "nemarOrg/nemar-db-backup", "backup.yml", "0 */6 * * *", 6 * HOUR, false),
+
+  // Host crontab lines, not wired until the owner wraps them. Hallu's Zarr conversion cron.
+  host("hallu-zarr", "hallu", "30 * * * *", HOUR),
+  // `scripts/hallu-sync.sh`, at the cron its header gives; the installed crontab line is unverified.
+  host("hallu-sync", "hallu", "0 * * * *", HOUR),
+];
+
+/** Every entry, frozen. */
+export const HEARTBEAT_REGISTRY: readonly HeartbeatEntry[] = Object.freeze(
+  ENTRIES.map((entry) =>
+    Object.freeze(entry.crons ? { ...entry, crons: Object.freeze([...entry.crons]) } : entry),
+  ),
+);
+
+/** The trigger entry a cron expression fires, or null for a trigger the registry does not know. */
+export function tickEntryForCron(cron: string): HeartbeatEntry | null {
+  return HEARTBEAT_REGISTRY.find((entry) => entry.crons?.includes(cron)) ?? null;
+}
+
+/** The ids of the Worker sub-jobs on one trigger, in call order. */
+export function workerJobIds(tick: WorkerTick): string[] {
+  return HEARTBEAT_REGISTRY.filter((entry) => entry.tick === tick).map((entry) => entry.id);
+}
