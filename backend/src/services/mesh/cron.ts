@@ -1,6 +1,9 @@
 /**
- * The MeSH mirror's daily cron: loops the sync's steps within one invocation's budget, then
- * evaluates the admin alert. Production-only: `scheduled()` starts it only in production, and it
+ * The MeSH mirror's daily cron: evaluates the admin alert on the state earlier runs left, loops
+ * the sync's steps within one invocation's budget, then evaluates the alert again. The first
+ * evaluation is there because the platform may end a run inside the loop (a load is the costly
+ * part), and a run that never reaches its end must still alert; the weekly claim keeps the second
+ * evaluation from mailing a condition the first one already mailed. Production-only: `scheduled()` starts it only in production, and it
  * refuses on its own anywhere else, because its alert mails the admins and the dev Worker shares
  * production's `users` table.
  *
@@ -57,10 +60,11 @@ export interface MeshCronResult {
   /** The last step taken (`failed` when a step threw), or null when no step ran. */
   last: MeshSyncStep | null;
   freshness: MeshFreshness;
+  /** The conditions mailed by this run, before or after its steps. */
   alerted: MeshAlertCondition[];
 }
 
-/** Run the sync's steps and the alert; null when refused outside production. */
+/** Run the alert, the sync's steps and the alert again; null when refused outside production. */
 export async function runMeshSyncCron(
   env: Bindings,
   opts: MeshCronOptions = {},
@@ -75,6 +79,7 @@ export async function runMeshSyncCron(
   const maxSteps = opts.maxSteps ?? MESH_CRON_MAX_STEPS;
   const maxMillis = opts.maxMillis ?? MESH_CRON_MAX_MILLIS;
   const maxChunkSteps = opts.maxChunkSteps ?? MESH_CRON_MAX_CHUNK_STEPS;
+  const before = await evaluateMeshAlert(env, now);
   const started = Date.now();
   let steps = 0;
   let chunkSteps = 0;
@@ -103,8 +108,9 @@ export async function runMeshSyncCron(
     last = "failed";
   }
   const freshness = meshMirrorFreshness(await readMeshMirrorState(env.DB), now);
-  const { mailed } = await evaluateMeshAlert(env, now);
-  return { steps, last, freshness, alerted: mailed };
+  const after = await evaluateMeshAlert(env, now);
+  const alerted = [...new Set([...before.mailed, ...after.mailed])];
+  return { steps, last, freshness, alerted };
 }
 
 /** The run's one log line, and whether it is an error line. */
