@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 24 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 27 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -63,10 +63,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | done | - | 2768 | r1 code+errors+tests+comments 7 Moderate fixed (8bcf58b6); r2 delta clean | 2026-12-03T16:06 | 8h | merged 75a10ed4 |
 | C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | done | - | 2764 | r1 code+errors+tests+comments 4 Moderate fixed (c61606a9); no r2 (not substantial) | 2026-12-03T16:06 | 6h | merged e7ba5335 |
 | C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | claude-worker | done | C1 | 2781 | r1 code+errors+tests+comments 2 Important 1 Moderate fixed (c526dcde); r2 delta clean | 2026-12-03T17:14 | 8h | merged ed86792e |
-| C4 | #1666 carried failures survive a retry | - | worker | - | claude-worker | active | C3 | - | - | 2026-12-03T19:13 | 6h | awaiting report |
+| C4 | #1666 carried failures survive a retry | - | worker | - | claude-worker | done | C3 | 2798 | r1 code+errors+comments+tests 2 Moderate + 1 gap fixed (5caec972); no r2 (not substantial) | 2026-12-03T19:13 | 6h | merged 1061205d |
 | Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | claude-worker | done | - | 2773 | r1 code+errors+comments+tests 1 Important 2 Moderate fixed (ad072060); no r2 (not substantial) | 2026-12-03T17:05 | 8h | merged e186b185 |
 | B1 | #1567 sweep logic version re-arms stamps | - | worker | - | claude-worker | done | - | 2766 | r1 code+errors+comments+tests 1 Moderate fixed (f79a3bc5); no r2 (not substantial) | 2026-12-03T16:30 | 4h | merged 5484f97a |
-| B2 | #1805 failure codes per dataset in API | - | worker | token | - | todo | C4 | - | - | - | 6h | card ready; after C4 merges, ask lead for openapi token |
+| B2 | #1805 failure codes per dataset in API | - | worker | - | claude-worker | active | C4 | - | - | 2026-12-03T19:47 | 6h | awaiting report |
 | B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
 | O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
@@ -114,4 +114,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | q2-impl | implementer | claude-worker | Opus medium | Q2 | 2026-12-03T18:19 | done |
 | q2-rev-contract | reviewer | claude-opus | Opus medium | Q2 | 2026-12-03T18:37 | done |
 | q2-rev-verify | reviewer | claude-opus | Opus medium | Q2 | 2026-12-03T18:37 | done |
-| c4-impl | implementer | claude-worker | Opus medium | C4 | 2026-12-03T19:13 | running |
+| c4-impl | implementer | claude-worker | Opus medium | C4 | 2026-12-03T19:13 | done |
+| c4-rev-contract | reviewer | claude-opus | Opus medium | C4 | 2026-12-03T19:22 | done |
+| c4-rev-verify | reviewer | claude-opus | Opus medium | C4 | 2026-12-03T19:22 | done |
+| b2-impl | implementer | claude-worker | Opus medium | B2 | 2026-12-03T19:47 | running |

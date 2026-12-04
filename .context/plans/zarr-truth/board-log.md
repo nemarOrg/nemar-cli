@@ -32,6 +32,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:37-08:00 | D20: lead assigned ADR 0160 'A failed conversion is retried once when the engine or reader that failed it changes' (partially supersedes ADR 0033's terminal-row sentence, marked, never deleted); conditions: PR body states the most failed/data_failed rows a release can re-arm unattended (from code or a fixture) and the host's existing daily caps stay the bound | lead |  |
 | 2026-12-03T19:06-08:00 | D21: lead refinement: before a phase merge, gh run list --commit <head> --workflow Tests must show a completed run with conclusion success, in addition to gh pr checks exit 0 (scripted in the session's gatemerge.sh) | lead |  |
 | 2026-12-03T19:14-08:00 | D22: C5 (the --clean unlisting of a served recording whose rebuild fails, an ADR 0023 gap) needs a design decision against the index invariant and the deferral rule; filed as #2796 for wave 2, before the reconversion, not built in wave 1 (follow-up budget: one filed against the wave-1 closures) | manager |  |
+| 2026-12-03T19:16-08:00 | D23: lead granted shared/openapi.json to G8 for B2 (#1805), regenerated with bun run generate-openapi only, until the epic-to-dev merge; at a conflict regenerate from merged sources (MeSH P5 also changes it) | lead |  |
 
 ## Log
 
@@ -90,3 +91,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:13-08:00 | 19:13 C4 dispatched (Opus medium) on ed86792e |
 | 2026-12-03T19:14-08:00 | 19:14 filed #2796 (C5 finding) for wave 2; C5 dropped from wave 1 |
 | 2026-12-03T19:15-08:00 | 19:15 Q2 #2791 squash-merged into the epic branch as 6b1d7f12 (Tests completed success on d6136327 after one rerun of an unrelated admission-ledger test) |
+| 2026-12-03T19:22-08:00 | 19:22 C4 report in, PR #2798 head 02c97647, 5 files inside the card, no deviations; r1 panel started |
+| 2026-12-03T19:28-08:00 | 19:28 C4 r1 in: contract 1 Moderate (stale clamp comments; residual: publish-then-fail body sends run failures), verification 1 Moderate (mutant 'failure_entries or index failures' survives; 5 backend mutations red). All fix plus the publish-then-fail restatement; sent. Reviewer scratch g8/rev-c4-verif left (rm refused) |
+| 2026-12-03T19:36-08:00 | 19:36 C4 fixes at 5caec972: mixed-path retry test (mutant red), clamp comments reworded, publish-then-fail body restates the published index (published_failures), 907 minimal tests OK |
+| 2026-12-03T19:46-08:00 | 19:46 C4 #2798 squash-merged into the epic branch as 1061205d (Tests completed success on 5caec972) |
+| 2026-12-03T19:47-08:00 | 19:47 B2 dispatched (Opus medium) on 1061205d with the openapi token |
