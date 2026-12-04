@@ -1150,6 +1150,11 @@ export const ComputeRunQualityResponseSchema = z
         expires_at: nullableString,
         superseded_at: nullableString,
         serving_index: nullableString,
+        /**
+         * How many stores in scope the run left unread, for a partial derivative (ADR 0123, amendment
+         * 2026-12-04); null for one that lacks none. Absent from a Worker older than the field.
+         */
+        unread_stores: z.number().int().nullable().optional(),
       })
       .passthrough()
       .nullable(),

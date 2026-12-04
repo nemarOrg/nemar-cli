@@ -52,6 +52,7 @@
 
 import {
   type ComputeRecipe,
+  INPUT_DIGEST_SCHEME_V3,
   NOTHING_TO_PROCESS_WORD,
   type RecipeExecutor,
   type RecipeInput,
@@ -98,6 +99,7 @@ import {
 } from "../../../shared/contract/compute.js";
 import type { Bindings } from "../types/bindings.js";
 import { type FloorStoreSize, recipeMemory } from "./compute-floor-memory.js";
+import { readInputStores } from "./compute-input-stores.js";
 import {
   ComputeJobError,
   type ComputeJobRow,
@@ -1370,6 +1372,13 @@ function failureWord(job: JobEnd, recipeName: string): string {
     : "job_failed";
 }
 
+/** An object a JSON reader made, or null. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 /** The largest dataset record the sync reads: the recipe caps it at 256 KB. */
 const RECORD_READ_MAX_BYTES = 512 * 1024;
 
@@ -1416,12 +1425,22 @@ async function readFinishedRecord(
     const record: RecipeRecord | null = readRecipeRecord(value);
     if (record === null) return { kind: "failed", word: "record_unreadable" };
     if (record.recipe !== recipe.name) return { kind: "failed", word: "record_mismatch" };
+    // A version 3 Zarr record keeps its per-store lists in a file of their own (ADR 0123, amendment
+    // 2026-12-04), read here by its fixed name and checked against the record before the coverage uses it.
+    const block = asRecord(asRecord(asRecord(value)?.extensions)?.nemar)?.input;
+    const inputBlock = asRecord(block);
+    const stores =
+      input === "zarr" &&
+      inputBlock !== null &&
+      inputBlock.input_digest_scheme === INPUT_DIGEST_SCHEME_V3
+        ? await readInputStores(bucket, recipe, jobId, inputBlock)
+        : undefined;
     return {
       kind: "ok",
       version: record.version,
       engine: record.engine,
       inputKind: record.inputKind,
-      fields: stampInputFields(value, input),
+      fields: stampInputFields(value, input, stores),
     };
   } catch {
     return { kind: "later", reason: "read_failed" };

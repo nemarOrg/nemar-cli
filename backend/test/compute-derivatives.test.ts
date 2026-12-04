@@ -22,6 +22,7 @@ import {
   RECIPE_SOURCE_COMMIT_FLAG,
   findRecipe,
   recipeArguments,
+  recipeInputStoresPath,
   recipeRequiredOutputs,
 } from "../../shared/compute-recipes";
 import {
@@ -36,6 +37,7 @@ import {
   derivativeKeyText,
   inputDigest,
   inputDigestV2,
+  inputDigestV3,
 } from "../../shared/contract/derivatives";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../src/db/audit-log";
 import {
@@ -54,11 +56,13 @@ import {
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
   derivativesLogLine,
+  partialGuardSql,
   promoteDerivative,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
+import { readInputStores } from "../src/services/compute-input-stores";
 import {
   dispatchPipelineJob,
   recipeJobSpec,
@@ -345,6 +349,19 @@ interface ZarrJobOptions {
   process?: unknown;
   /** Dispatch as an administrator's rerun (ADR 0118, amendment of 2026-11-30). */
   rerun?: boolean;
+  /**
+   * A version 3 record (ADR 0123, amendment 2026-12-04): its `stores_unread_rows`, with the scheme stated and
+   * the default digest `inputDigestV3` of the rows and these. Left out, the record is version 2 as before.
+   */
+  unreadRows?: unknown;
+  /** The `input_digest_scheme` a version 3 record states; default `nemar.input-digest.v3`. */
+  scheme?: unknown;
+  /**
+   * The per-store file of a version 3 record: written and named by default; `omit` writes none (the record still
+   * names one), `tamper` writes other bytes than the record names, and `unnamed` writes it but the record names
+   * no `stores_file`.
+   */
+  storesFile?: "omit" | "tamper" | "unnamed" | "longer";
 }
 
 interface Made {
@@ -365,6 +382,7 @@ async function finishJob(
   table: string,
   extra: number,
   names: string[] = [],
+  more: Array<[string, string]> = [],
 ): Promise<Map<string, string>> {
   const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
   const wanted = recipeRequiredOutputs(floor);
@@ -375,6 +393,7 @@ async function finishJob(
   for (let n = 1; n <= extra; n++)
     files.set(`product/sub-0${n}_qc.json`, JSON.stringify({ n, id }));
   for (const name of names) files.set(`product/${name}`, JSON.stringify({ name, id }));
+  for (const [path, text] of more) files.set(path, text);
   const manifest: Array<{ path: string; size: number; sha256: string }> = [];
   for (const [path, text] of files) {
     const bytes = enc(text);
@@ -404,13 +423,37 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
   const version = r.version;
   const rows = o.rows ?? rowsOf(STORES);
+  const v3 = o.unreadRows !== undefined || o.scheme !== undefined;
   let digest = o.digest;
   if (digest === undefined) {
     try {
-      digest = await inputDigestV2(rows as never);
+      digest = v3
+        ? await inputDigestV3(rows as never, (o.unreadRows ?? []) as never)
+        : await inputDigestV2(rows as never);
     } catch {
       digest = `sha256:${"0123456789abcdef".repeat(4)}`;
     }
+  }
+  const lists = {
+    stores: o.stores ?? STORES,
+    stores_content: rows,
+    stores_unread: o.unread ?? [],
+  };
+  // A version 3 record keeps scalars only; its lists are the per-store file (ADR 0123, amendment 2026-12-04).
+  const more: Array<[string, string]> = [];
+  let storesFile: { sha256: string; bytes: number } | undefined;
+  if (v3) {
+    const text = JSON.stringify({
+      ...lists,
+      stores_unread_rows: o.unreadRows ?? [],
+      reader_locations: null,
+    });
+    const bytes = enc(text);
+    storesFile = { sha256: await sha256Hex(bytes), bytes: bytes.length };
+    const path = recipeInputStoresPath(findRecipe("nemar-floor") as never);
+    if (o.storesFile === "tamper") more.push([path, text.replace("eeg", "meg")]);
+    else if (o.storesFile === "longer") more.push([path, `${text} `]);
+    else if (o.storesFile !== "omit") more.push([path, text]);
   }
   const record = recipeRecord({
     dataset: { id, version, source_commit: COMMIT },
@@ -421,9 +464,12 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
       kind: "zarr",
       zarr_engine_version: "0.4.2",
       input_digest: digest,
-      stores: o.stores ?? STORES,
-      stores_content: rows,
-      stores_unread: o.unread ?? [],
+      ...(v3
+        ? {
+            input_digest_scheme: o.scheme ?? "nemar.input-digest.v3",
+            ...(o.storesFile === "unnamed" ? {} : { stores_file: storesFile }),
+          }
+        : lists),
     },
   });
   const files = await finishJob(
@@ -434,6 +480,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
     tableOf(o.codes),
     o.extra ?? 3,
     o.names ?? [],
+    more,
   );
   if (o.recording) {
     const key = recordKey(r.jobId, "spec.json");
@@ -554,6 +601,7 @@ interface Der {
   image_digest: string;
   input_digest: string;
   parent_key: string | null;
+  unread_stores: number | null;
 }
 
 const all = async (env: Bindings, where = "1 = 1"): Promise<Der[]> =>
@@ -1383,8 +1431,14 @@ describe("every keying check of the ADR, each failed alone", () => {
     expect((await one(env)).stamp_id).toBe(made.stampId);
   });
 
-  test("a recording that ended out_of_memory is transient, and so are internal_error, disk_error and time_budget (transient_failure)", async () => {
-    for (const code of ["out_of_memory", "internal_error", "disk_error", "time_budget"]) {
+  test("a recording that ended out_of_memory is transient, and so are internal_error, disk_error, time_budget and read_unavailable (transient_failure)", async () => {
+    for (const code of [
+      "out_of_memory",
+      "internal_error",
+      "disk_error",
+      "time_budget",
+      "read_unavailable",
+    ]) {
       await fx.reset();
       await emptyDerivatives();
       standin.log.length = 0;
@@ -1395,7 +1449,8 @@ describe("every keying check of the ADR, each failed alone", () => {
 
   test("a recording that ended load_failed is deterministic and is keyed", async () => {
     const env = envOf();
-    await zarrJob({ codes: ["load_failed", "ica_degenerate"] });
+    // too_large is a fixed limit of the recipe, and read_failed a permanent read failure: neither is transient.
+    await zarrJob({ codes: ["load_failed", "ica_degenerate", "too_large", "read_failed"] });
     expect(await syncAll(env)).toMatchObject({ created: 1, stored: 1 });
     expect((await one(env)).state).toBe("stored");
   });
@@ -1668,6 +1723,370 @@ describe("every keying check of the ADR, each failed alone", () => {
       expect(UNKEYABLE_WORDS as readonly string[]).toContain(word);
     }
     expect(r).toMatchObject({ examined: 3, created: 1, stored: 1 });
+  });
+});
+
+// --- A run that left stores unread (input digest version 3) -----------------------------------------------------------
+
+describe("a version 3 run that left stores unread is keyed, and marked partial (ADR 0123, amendment 2026-12-04)", () => {
+  const UNREAD = "sub-03/eeg/sub-03_task-rest_eeg.edf";
+  const IN_SCOPE = [...STORES, UNREAD];
+  const unreadRow = (over: Record<string, unknown> = {}) => ({
+    path: UNREAD,
+    group: "eeg",
+    code: "read_failed",
+    ...over,
+  });
+  /** Two stores read, one unread: what nemar-process writes for one unreadable file. */
+  const partial = (over: ZarrJobOptions = {}) =>
+    zarrJob({ stores: IN_SCOPE, unread: [UNREAD], unreadRows: [unreadRow()], ...over });
+
+  async function expectUnkeyable(make: () => Promise<Made>, word: string, field?: string) {
+    const env = envOf();
+    await make();
+    let result: Awaited<ReturnType<typeof syncAll>> | undefined;
+    const lines = await logged(async () => {
+      result = await syncAll(env);
+    });
+    expect(await all(env)).toHaveLength(0);
+    expect((result as NonNullable<typeof result>).derivative_unkeyable).toEqual({ [word]: 1 });
+    const line = lines.find((l) => l.includes("derivative_unkeyable")) as string;
+    expect(line).toContain(field === undefined ? `word=${word}` : `word=${word} field=${field}`);
+    expect(
+      (await env.DB.prepare("SELECT word FROM compute_derivative_skips").first<{ word: string }>())
+        ?.word,
+    ).toBe(word);
+  }
+
+  test("its key is the version 3 digest of read and unread rows, the row counts the unread store, and the description says it is partial", async () => {
+    const env = envOf();
+    const made = await partial();
+    expect(await syncAll(env)).toMatchObject({ created: 1, stored: 1, derivative_unkeyable: {} });
+    const row = await one(env);
+    const digest = await inputDigestV3(rowsOf(STORES) as never, [unreadRow()] as never);
+    expect(row.input_digest).toBe(digest);
+    expect(row.key).toBe(await keyOfStamp(env, made.stampId));
+    expect(row.unread_stores).toBe(1);
+    const description = JSON.parse(
+      (await (await derivatives.get(`d/${row.key}/derivative.json`))?.text()) as string,
+    );
+    expect(description.Partial).toEqual({ unread_stores: 1 });
+    expect(description.key_text).toContain(`\ninput_digest ${digest}\n`);
+
+    // An administrator reads it in the list, the show and the run's quality.
+    const list = await call("GET", `/compute/derivatives?dataset=${made.id}`, "admin");
+    expect((list.body.derivatives as Der[])[0]?.unread_stores).toBe(1);
+    const shown = await call("GET", `/compute/derivatives/${row.key}`, "admin");
+    expect(shown.body).toMatchObject({
+      derivative: { unread_stores: 1 },
+      description: { Partial: { unread_stores: 1 } },
+    });
+    const quality = await call("GET", `/compute/pipeline/runs/${made.stampId}/quality`, "admin");
+    expect(quality.status).toBe(200);
+    expect((quality.body.derivative as Record<string, unknown>).unread_stores).toBe(1);
+  });
+
+  test("a version 3 run that read every store is keyed whole: no unread count, no Partial", async () => {
+    const env = envOf();
+    await zarrJob({ unreadRows: [] });
+    expect(await syncAll(env)).toMatchObject({ created: 1, stored: 1 });
+    const row = await one(env);
+    expect(row.input_digest).toBe(await inputDigestV3(rowsOf(STORES) as never, []));
+    expect(row.input_digest).not.toBe(await inputDigestV2(rowsOf(STORES) as never));
+    expect(row.unread_stores).toBeNull();
+    const description = JSON.parse(
+      (await (await derivatives.get(`d/${row.key}/derivative.json`))?.text()) as string,
+    );
+    expect(description).not.toHaveProperty("Partial");
+  });
+
+  test("a version 2 record (no scheme) with the same unread store stays unkeyable (MUTATION: read every record as version 3)", () =>
+    expectUnkeyable(
+      () => zarrJob({ stores: IN_SCOPE, unread: [UNREAD], stampDigest: undefined }),
+      "stores_unread",
+    ));
+
+  test("an unread store with a transient code is transient_failure, each of the five (MUTATION: drop the unread rows' transient check)", async () => {
+    for (const code of [
+      "out_of_memory",
+      "internal_error",
+      "disk_error",
+      "time_budget",
+      "read_unavailable",
+    ]) {
+      await fx.reset();
+      await emptyDerivatives();
+      standin.log.length = 0;
+      await seedComputeUsers(fx.harness.db);
+      await expectUnkeyable(
+        () => partial({ unreadRows: [unreadRow({ code })] }),
+        "transient_failure",
+      );
+    }
+  });
+
+  test("a scheme that is not version 3 is digest_scheme_unknown (MUTATION: treat any stated scheme as version 3)", () =>
+    expectUnkeyable(
+      () =>
+        partial({
+          scheme: "nemar.input-digest.v4",
+          digest: `sha256:${"1".repeat(64)}`,
+          stampDigest: `sha256:${"1".repeat(64)}`,
+        }),
+      "digest_scheme_unknown",
+    ));
+
+  test("unread rows that do not name the unread list's stores are unread_rows_differ", () =>
+    expectUnkeyable(
+      () => partial({ unread: [STORES[0]], stampDigest: `sha256:${"2".repeat(64)}` }),
+      "unread_rows_differ",
+    ));
+
+  test("a store both read and unread is stores_differ", () =>
+    expectUnkeyable(
+      () =>
+        partial({
+          rows: rowsOf(IN_SCOPE),
+          stores: [...IN_SCOPE, UNREAD],
+          stampDigest: `sha256:${"3".repeat(64)}`,
+        }),
+      "stores_differ",
+    ));
+
+  test("no store read at all is no_stores_content, even with a digest", () =>
+    expectUnkeyable(
+      () =>
+        partial({
+          rows: [],
+          stores: [UNREAD],
+          stampDigest: `sha256:${"4".repeat(64)}`,
+        }),
+      "no_stores_content",
+    ));
+
+  test("an unread code outside its rule is undigestable, naming code", () =>
+    expectUnkeyable(
+      () =>
+        partial({
+          unreadRows: [unreadRow({ code: "Read-Failed" })],
+          stampDigest: `sha256:${"5".repeat(64)}`,
+        }),
+      "undigestable",
+      "code",
+    ));
+
+  test("a stated digest that is not the version 3 digest of its rows is digest_mismatch (MUTATION: compare with the version 2 digest of the read rows)", async () => {
+    const stated = await inputDigestV2(rowsOf(STORES) as never);
+    await expectUnkeyable(() => partial({ digest: stated }), "digest_mismatch");
+  });
+
+  test("a rerun that fails the same way is the same key, and a rerun that reads everything is another", async () => {
+    const env = envOf();
+    const first = await partial();
+    await syncAll(env);
+    const held = await one(env);
+    const id = first.id;
+    await partial({ id, rerun: true });
+    expect(await syncAll(env)).toMatchObject({ created: 0, duplicate: 1 });
+    expect(await all(env)).toHaveLength(1);
+    await zarrJob({ id, rerun: true, stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
+    expect(await syncAll(env)).toMatchObject({ created: 1 });
+    const rows = await all(env);
+    expect(rows).toHaveLength(2);
+    const whole = rows.find((r) => r.key !== held.key) as Der;
+    expect(whole.unread_stores).toBeNull();
+    expect(held.unread_stores).toBe(1);
+  });
+
+  test("a partial derivative is not raised over a whole catalog one unless allow_partial is given, and then supersedes it (MUTATION: drop the partial check)", async () => {
+    const env = envOf();
+    const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
+    await syncAll(env);
+    const wholeRow = await one(env);
+    expect((await retention(wholeRow.key, "admin", "catalog")).status).toBe(200);
+    await partial({ id: whole.id, rerun: true });
+    await syncAll(env);
+    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    expect(partialRow.unread_stores).toBe(1);
+
+    const refused = await retention(partialRow.key, "admin", "catalog");
+    expect(refused).toMatchObject({ status: 409, body: { code: "partial_supersedes_whole" } });
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("canary");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).toBeNull();
+
+    const allowed = await call(
+      "POST",
+      `/compute/derivatives/${partialRow.key}/retention`,
+      "admin",
+      {
+        class: "catalog",
+        allow_partial: true,
+      },
+    );
+    expect(allowed.status).toBe(200);
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("catalog");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).not.toBeNull();
+    const audit = await env.DB.prepare(
+      "SELECT details FROM audit_log WHERE action = 'compute.derivative.promoted' AND resource_id = ?1",
+    )
+      .bind(partialRow.key)
+      .first<{ details: string }>();
+    expect(JSON.parse(audit?.details as string)).toMatchObject({ allow_partial: true });
+  });
+
+  test("the guarded promotion changes nothing when a whole catalog row appears between the pre-read and the batch, so nothing is superseded (MUTATION: drop the guard)", async () => {
+    const env = envOf();
+    const whole = await zarrJob({ stores: IN_SCOPE, rows: rowsOf(IN_SCOPE), unreadRows: [] });
+    await syncAll(env);
+    const wholeRow = await one(env);
+    await partial({ id: whole.id, rerun: true });
+    await syncAll(env);
+    const partialRow = (await all(env)).find((r) => r.key !== wholeRow.key) as Der;
+    // Meanwhile (after a pre-read that found no whole catalog row), the whole row is promoted.
+    await sql(env, PROMOTE_CATALOG_SQL, wholeRow.key);
+    const batch = (guard: boolean) => [
+      env.DB.prepare(
+        `${PROMOTE_CATALOG_SQL} ${guard ? `AND ${partialGuardSql("compute_derivatives")}` : ""}`,
+      ).bind(partialRow.key),
+      env.DB.prepare(SUPERSEDE_CATALOG_SQL).bind(
+        partialRow.dataset_id,
+        partialRow.recipe,
+        partialRow.input,
+        partialRow.profile,
+        partialRow.key,
+      ),
+    ];
+    const guarded = await env.DB.batch(batch(true));
+    expect(guarded[0]?.meta.changes).toBe(0);
+    expect(guarded[1]?.meta.changes).toBe(0);
+    expect((await one(env, `key = '${partialRow.key}'`)).retention).toBe("canary");
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).toBeNull();
+    // Unguarded (allow_partial), the same batch promotes and supersedes.
+    const allowed = await env.DB.batch(batch(false));
+    expect(allowed[0]?.meta.changes).toBe(1);
+    expect((await one(env, `key = '${wholeRow.key}'`)).superseded_at).not.toBeNull();
+  });
+
+  test("a partial derivative with no whole catalog row to supersede is raised without the flag", async () => {
+    const env = envOf();
+    await partial();
+    await syncAll(env);
+    const row = await one(env);
+    expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
+  });
+
+  test("a version 3 product of 700 stores, one unread, keys: its lists live in the per-store file, not the record", async () => {
+    const env = envOf();
+    const paths = Array.from(
+      { length: 700 },
+      (_, i) =>
+        `sub-${String(i).padStart(3, "0")}/ses-01/eeg/sub-${String(i).padStart(3, "0")}_ses-01_task-restingstate_run-01_eeg.edf`,
+    );
+    const unread = paths[350] as string;
+    const read = paths.filter((p) => p !== unread);
+    const made = await zarrJob({
+      stores: paths,
+      rows: rowsOf(read),
+      unread: [unread],
+      unreadRows: [unreadRow({ path: unread })],
+    });
+    expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
+    const row = await one(env);
+    expect(row.unread_stores).toBe(1);
+    expect(row.input_digest).toBe(
+      await inputDigestV3(rowsOf(read) as never, [unreadRow({ path: unread })] as never),
+    );
+    // The record holds no list; the file holds all of them.
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const record = JSON.parse(
+      made.files.get(recipeRequiredOutputs(floor).record.slice("product/".length)) as string,
+    );
+    expect(record.extensions.nemar.input).not.toHaveProperty("stores_content");
+    expect(record.extensions.nemar.input.stores_file.bytes).toBeGreaterThan(150_000);
+    // The file is part of the product, so the stored derivative holds it.
+    expect(await keysUnder(row.key)).toContain(`d/${row.key}/desc-nemarfloor_inputstores.json`);
+  });
+
+  test("a version 3 record whose per-store file is missing is stores_file_unreadable (MUTATION: fall back to the record's lists)", () =>
+    expectUnkeyable(() => partial({ storesFile: "omit" }), "stores_file_unreadable"));
+
+  test("a per-store file whose bytes are not the ones the record names is stores_file_mismatch (MUTATION: skip the digest check)", () =>
+    expectUnkeyable(() => partial({ storesFile: "tamper" }), "stores_file_mismatch"));
+
+  test("a per-store file one byte longer than the record names is stores_file_mismatch (its size differs; the digest would refuse it too)", () =>
+    expectUnkeyable(() => partial({ storesFile: "longer" }), "stores_file_mismatch"));
+
+  test("a per-store file above the cap is stores_file_unreadable and is never buffered", async () => {
+    const made = await partial();
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const record = JSON.parse(
+      made.files.get(recipeRequiredOutputs(floor).record.slice("product/".length)) as string,
+    );
+    const block = record.extensions.nemar.input as Record<string, unknown>;
+    const bytes = (block.stores_file as { bytes: number }).bytes;
+    expect(await readInputStores(fx.harness.results, floor, made.jobId, block)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await readInputStores(fx.harness.results, floor, made.jobId, block, bytes - 1)).toEqual({
+      kind: "refused",
+      word: "stores_file_unreadable",
+    });
+  });
+
+  test("a version 3 record that names no per-store file is stores_file_mismatch", () =>
+    expectUnkeyable(() => partial({ storesFile: "unnamed" }), "stores_file_mismatch"));
+
+  test("the stamp itself reads the per-store file: whole, it keeps the digest; missing or tampered, it refuses it with the file's word", async () => {
+    const env = envOf();
+    const stampDigest = async (stampId: number) =>
+      (
+        await env.DB.prepare("SELECT input_digest FROM compute_pipeline_stamps WHERE id = ?1")
+          .bind(stampId)
+          .first<{ input_digest: string | null }>()
+      )?.input_digest;
+    let good: Made | undefined;
+    const goodLines = await logged(async () => {
+      good = await partial();
+    });
+    expect(goodLines.some((l) => l.includes("stamp_field_refused"))).toBe(false);
+    expect(await stampDigest((good as Made).stampId)).toBe(
+      await inputDigestV3(rowsOf(STORES) as never, [unreadRow()] as never),
+    );
+    for (const [storesFile, word] of [
+      ["omit", "stores_file_unreadable"],
+      ["tamper", "stores_file_mismatch"],
+    ] as const) {
+      const lines = await logged(async () => {
+        await partial({ storesFile });
+      });
+      expect(
+        lines.some((l) => l.includes(`stamp_field_refused field=input_digest reason=${word}`)),
+      ).toBe(true);
+    }
+  });
+
+  test("the table refuses an unread count below one or that is not an integer (text that reads as an integer is stored as one)", async () => {
+    const env = envOf();
+    await partial();
+    await syncAll(env);
+    const row = await one(env);
+    for (const value of [0, -1, 1.5, "two"]) {
+      let message = "";
+      try {
+        await sql(
+          env,
+          "UPDATE compute_derivatives SET unread_stores = ?1 WHERE key = ?2",
+          value,
+          row.key,
+        );
+      } catch (err) {
+        message = String(err);
+      }
+      expect([value, message]).toEqual([
+        value,
+        expect.stringContaining("compute_derivatives_unread_stores"),
+      ]);
+    }
   });
 });
 
@@ -2424,6 +2843,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
           row.serving_index,
           row.quality_plugins,
           row.checkpoint_map,
+          null,
           null,
         )
         .run();
