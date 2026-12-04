@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T07:56-08:00 |
-| Next tick | 2026-12-04T08:06-08:00 |
+| Last tick | 2026-12-04T07:59-08:00 |
+| Next tick | 2026-12-04T08:09-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 22 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 25 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -87,12 +87,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
 | S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | Merged fbf34e85; proof in api-test and e2e-sandbox; #2822 closure waits on first nightly, release e2e-upload and post-release passwordless-auth |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
-| B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | review | B2 | 2847 | Lead r1 at 7eef30fb: 1 Important and 5 suggestions accepted (comment 7407041421); #2849 included and delta r2 required. | 2026-12-04T00:49-08:00 | 8h | Checks exit 0 and Tests 47313510424 completed/success at 547cc2ee. Includes #2849. Await lead REVIEWED r2 and recheck full gate before merge. |
-| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | blocked | B2 | 2848 | Lead r1 at fc10f6ca: 1 Important and 3 suggestions accepted (PR comment 7406979886); delta r2 required. | 2026-12-04T00:56-08:00 | 8h | Lead ruling on test TypeScript scope. Local r1 fixes preserved. Adding guard yields 61 out-of-scope diagnostics, helper-only passes. #2848 still fc10f6ca. |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | 2847 | Lead r1 at 7eef30fb: 1 Important and 5 suggestions accepted (comment 7407041421); #2849 included and delta r2 required. | 2026-12-04T00:49-08:00 | 8h | Dispatched r2-final-fixes; observe worker report and exact-head Tests. |
+| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | 2848 | Lead r1 at fc10f6ca: 1 Important and 3 suggestions accepted (PR comment 7406979886); delta r2 required. | 2026-12-04T00:56-08:00 | 8h | Dispatched r1-fixes-resumed; observe worker report and exact-head Tests. |
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
-| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | review | S1,B4 | 2846 | Lead r1 at 0cd726a1: 3 suggestions accepted (PR comment 7406985186); delta r2 required for process ownership change. | 2026-12-04T00:45-08:00 | 6h | Checks exit 0 and Tests 47313500431 completed/success at 5fc4d9ca. Await lead REVIEWED r2 and recheck full gate before merge. |
+| B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | codex | active | S1,B4 | 2846 | Lead r1 at 0cd726a1: 3 suggestions accepted (PR comment 7406985186); delta r2 required for process ownership change. | 2026-12-04T00:45-08:00 | 6h | Dispatched r2-final-fixes; observe worker report and exact-head Tests. |
 
 ## Questions
 
@@ -190,6 +190,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a24054-4dec-7383-9a76-f125561e1875 | fix implementer for r1 findings | codex | gpt-6.2-sol medium | B2b | 2026-12-04T01:13-08:00 | reported |
 | 01a24054-515c-7d70-ba9d-321c58f963d4 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B6 | 2026-12-04T01:13-08:00 | reported |
 | 01a24057-075c-7872-b7c0-747d17afeb41 | fix implementer for r1 findings | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T01:16-08:00 | reported |
+| 01a241c7-7e1e-7ec0-ab6d-2a4efb07b92d | round 1 fix continuation | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T08:00-08:00 | running |
+| 01a241c7-7ef1-7192-80ae-daa0ed6a61e1 | round 2 final fixes | codex | gpt-6.2-sol medium | B3 | 2026-12-04T08:00-08:00 | running |
+| 01a241c7-8028-7df2-93cc-86a73d1318d9 | round 2 final fixes | codex | gpt-6.2-sol medium | B6 | 2026-12-04T08:00-08:00 | running |
 
 ## Codex handoff, 2026-12-04
 
