@@ -12,8 +12,8 @@
  *
  * MUTATIONS (each fails a case below): count a batch as one statement in the guard (case 2); make `beat`
  * return a fresh promise that resolves `undefined` on a rejection (case 1's catch); write the tick's end
- * without waiting for its beats (case 3); let a ledger write's failure reach the job (case 4); record
- * outside a tick (case 5); store the error's message in `last_error` (case 1).
+ * without waiting for its beats (case 3); drop the catch around a job's upsert (case 4's one line); store
+ * the error's message in `last_error` (case 1).
  *
  * CI TIER: unit-pure. A D1 in memory; no request leaves loopback.
  */
