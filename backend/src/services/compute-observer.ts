@@ -77,9 +77,10 @@ export const OBSERVER_BODY_MAX_BYTES = 1024 * 1024;
 export const OBSERVER_ROWS_MAX = 5000;
 
 /**
- * The most jobs one pass settles. Each is a few D1 queries, and an invocation may make 1,000 D1 queries
- * (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts); the subrequest allowance once named here is the
- * wrong one for statements.
+ * The most jobs one pass settles. Each is up to 6 D1 queries (the final settlement's write and read, its
+ * batch, and a partner's pool reads; #2775), so a pass is up to about 900, against 1,000 D1 queries
+ * (D1_QUERIES_PER_INVOCATION in lib/invocation-budget.ts) for the whole invocation; the subrequest
+ * allowance once named here is the wrong one for statements.
  */
 export const OBSERVER_SETTLE_PER_PASS = 150;
 
