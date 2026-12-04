@@ -30,23 +30,53 @@ const ROOT = new URL("..", import.meta.url).pathname;
 const WORKFLOWS = join(ROOT, ".github/workflows");
 const THIS_REPO = "nemarOrg/nemar-cli";
 
-/** Every `crons` list under any `triggers` table of the Worker's configuration, every environment's. */
-function wranglerCrons(): string[] {
+/** Each `triggers` table of the Worker's configuration, by its dotted path, with its `crons` list. */
+function triggerTables(): Record<string, string[]> {
   const config = Bun.TOML.parse(readFileSync(join(ROOT, "backend/wrangler-sccn.toml"), "utf8"));
-  const found: string[] = [];
-  const walk = (node: unknown, key: string | null) => {
+  const found: Record<string, string[]> = {};
+  const walk = (node: unknown, path: string[]) => {
     if (typeof node !== "object" || node === null || Array.isArray(node)) return;
     const table = node as Record<string, unknown>;
-    if (key === "triggers") {
+    if (path.at(-1) === "triggers") {
       const crons = table.crons;
       if (!Array.isArray(crons)) throw new Error("a triggers table without a crons list");
-      found.push(...crons.map(String));
+      found[path.join(".")] = crons.map(String);
     }
-    for (const [k, v] of Object.entries(table)) walk(v, k);
+    for (const [k, v] of Object.entries(table)) walk(v, [...path, k]);
   };
-  walk(config, null);
+  walk(config, []);
   return found;
 }
+
+/** Every cron of every `triggers` table, every environment's. */
+function wranglerCrons(): string[] {
+  return Object.values(triggerTables()).flat();
+}
+
+/**
+ * The cadence, in minutes, of the cron shapes the registry uses; anything else throws, so a new shape
+ * has to be taught here rather than pass unchecked.
+ */
+function cadenceOf(cron: string): number {
+  const fields = cron.split(" ");
+  if (fields.length !== 5) throw new Error(`not a five-field cron: ${cron}`);
+  const [minute, hour, day, month, weekday] = fields as [string, string, string, string, string];
+  const num = (f: string) => /^\d+$/.test(f);
+  const every = (f: string) => /^\*\/(\d+)$/.exec(f)?.[1];
+  if (month !== "*") throw new Error(`a cron with a month field: ${cron}`);
+  const stepMinutes = every(minute);
+  if (stepMinutes && hour === "*" && day === "*" && weekday === "*") return Number(stepMinutes);
+  if (num(minute) && hour === "*" && day === "*" && weekday === "*") return 60;
+  const stepHours = every(hour);
+  if (num(minute) && stepHours && day === "*" && weekday === "*") return Number(stepHours) * 60;
+  if (num(minute) && num(hour) && day === "*" && weekday === "*") return 1_440;
+  if (num(minute) && num(hour) && day === "*" && num(weekday)) return 10_080;
+  if (num(minute) && num(hour) && num(day) && weekday === "*") return 31 * 1_440;
+  throw new Error(`a cron shape cadenceOf does not know: ${cron}`);
+}
+
+/** Daily-trigger jobs called less often than every tick, and their cadence. */
+const SPARSER_DAILY_JOBS: Readonly<Record<string, number>> = { "import-weekly": 10_080 };
 
 /** Each scheduled workflow file of this repository with its cron expressions. */
 function scheduledWorkflows(): { file: string; crons: string[] }[] {
@@ -179,7 +209,55 @@ describe("the registry's entries", () => {
   });
 });
 
+describe("cadence follows the cron", () => {
+  test("every entry with a cron is due as often as that cron fires; every trigger's crons agree with it", () => {
+    const checked: string[] = [];
+    for (const e of HEARTBEAT_REGISTRY) {
+      for (const cron of e.cron !== undefined ? [e.cron] : (e.crons ?? [])) {
+        expect({ id: e.id, cron, every: e.everyMinutes }).toEqual({
+          id: e.id,
+          cron,
+          every: cadenceOf(cron),
+        });
+        checked.push(e.id);
+      }
+    }
+    // The two triggers, nine workflows and two host lines.
+    expect(new Set(checked).size).toBe(13);
+  });
+
+  test("a Worker job is due every 30 minutes on the 30-minute trigger and daily on the daily one, unless named sparser", () => {
+    for (const e of HEARTBEAT_REGISTRY) {
+      if (e.source !== "worker" || e.tick === undefined) continue;
+      const expected =
+        e.tick === "30m" ? cadenceOf("*/30 * * * *") : (SPARSER_DAILY_JOBS[e.id] ?? 1_440);
+      expect({ id: e.id, every: e.everyMinutes }).toEqual({ id: e.id, every: expected });
+    }
+    for (const id of Object.keys(SPARSER_DAILY_JOBS)) expect(byId(id)?.tick).toBe("daily");
+  });
+
+  test("cadenceOf reads each shape it knows and refuses the rest", () => {
+    expect(
+      ["*/15 * * * *", "30 * * * *", "0 */6 * * *", "0 3 * * *", "0 9 * * 1", "0 6 1 * *"].map(
+        cadenceOf,
+      ),
+    ).toEqual([15, 60, 360, 1_440, 10_080, 44_640]);
+    expect(() => cadenceOf("0 3 * 1 *")).toThrow();
+    expect(() => cadenceOf("0 3,15 * * *")).toThrow();
+  });
+});
+
 describe("the class guard: every trigger and scheduled workflow has an entry", () => {
+  test("the Worker's trigger tables hold exactly production's two crons and the dev environment's one", () => {
+    const tables = Object.fromEntries(
+      Object.entries(triggerTables()).map(([path, crons]) => [path, [...crons].sort()]),
+    );
+    expect(tables).toEqual({
+      triggers: ["*/30 * * * *", "0 3 * * *"],
+      "env.dev.triggers": ["0 4 * * *"],
+    });
+  });
+
   test("every cron in backend/wrangler-sccn.toml (every environment) fires a trigger entry, and every trigger entry's cron is there", () => {
     const crons = wranglerCrons();
     // Production's two and `[env.dev]`'s one, as read: a parser that found none would pass vacuously.

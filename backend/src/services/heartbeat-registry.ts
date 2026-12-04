@@ -29,22 +29,10 @@
 export type HeartbeatSource = "worker" | "github" | "host";
 export type WorkerTick = "30m" | "daily";
 
-export interface HeartbeatEntry {
+/** What every entry carries. */
+interface EntryBase {
   /** The ledger's `job_id`. */
   readonly id: string;
-  readonly source: HeartbeatSource;
-  /** A Worker sub-job: the trigger that runs it. */
-  readonly tick?: WorkerTick;
-  /** A Worker trigger entry: every cron expression that fires it (production and `[env.dev]`). */
-  readonly crons?: readonly string[];
-  /** A GitHub workflow: `owner/name`. */
-  readonly repo?: string;
-  /** A GitHub workflow: the file name under `.github/workflows/`. */
-  readonly workflow?: string;
-  /** A GitHub workflow or a host line: its cron expression, exactly as the file spells it. */
-  readonly cron?: string;
-  /** A host line: the push source its token is minted for. */
-  readonly pushSource?: string;
   /** How often the job is expected to run, in minutes. */
   readonly everyMinutes: number;
   /** How long past `everyMinutes` a missing run is tolerated, in minutes. */
@@ -53,6 +41,63 @@ export interface HeartbeatEntry {
   /** False for a push source the owner has not installed yet. */
   readonly wired: boolean;
 }
+
+/** A sub-job of the Worker's `scheduled()`, reported by `beat`. */
+export interface WorkerJobEntry extends EntryBase {
+  readonly source: "worker";
+  /** The trigger that runs it. */
+  readonly tick: WorkerTick;
+  readonly crons?: never;
+  readonly repo?: never;
+  readonly workflow?: never;
+  readonly cron?: never;
+  readonly pushSource?: never;
+}
+
+/** One of the Worker's triggers, reported at each tick's start. */
+export interface WorkerTriggerEntry extends EntryBase {
+  readonly source: "worker";
+  /** Every cron expression that fires it (production's and `[env.dev]`'s). */
+  readonly crons: readonly string[];
+  readonly tick?: never;
+  readonly repo?: never;
+  readonly workflow?: never;
+  readonly cron?: never;
+  readonly pushSource?: never;
+}
+
+/** A GitHub scheduled workflow, pulled by the daily check. */
+export interface GithubWorkflowEntry extends EntryBase {
+  readonly source: "github";
+  /** `owner/name`. */
+  readonly repo: string;
+  /** The file name under `.github/workflows/`. */
+  readonly workflow: string;
+  /** Its cron expression, exactly as the file spells it. */
+  readonly cron: string;
+  readonly tick?: never;
+  readonly crons?: never;
+  readonly pushSource?: never;
+}
+
+/** A crontab line on one of our hosts, which pushes its own outcome. */
+export interface HostLineEntry extends EntryBase {
+  readonly source: "host";
+  /** The push source its token is minted for. */
+  readonly pushSource: string;
+  /** Its cron expression, as its crontab line spells it. */
+  readonly cron: string;
+  readonly tick?: never;
+  readonly crons?: never;
+  readonly repo?: never;
+  readonly workflow?: never;
+}
+
+export type HeartbeatEntry =
+  | WorkerJobEntry
+  | WorkerTriggerEntry
+  | GithubWorkflowEntry
+  | HostLineEntry;
 
 const HALF_HOUR = 30;
 const HOUR = 60;
@@ -79,7 +124,7 @@ function worker(
   tick: WorkerTick,
   environments: "production" | "all" = "production",
   everyMinutes: number = tick === "30m" ? HALF_HOUR : DAY,
-): HeartbeatEntry {
+): WorkerJobEntry {
   return {
     id,
     source: "worker",
@@ -98,7 +143,7 @@ function github(
   cron: string,
   everyMinutes: number,
   wired = true,
-): HeartbeatEntry {
+): GithubWorkflowEntry {
   return {
     id,
     source: "github",
@@ -112,7 +157,7 @@ function github(
   };
 }
 
-function host(id: string, pushSource: string, cron: string, everyMinutes: number): HeartbeatEntry {
+function host(id: string, pushSource: string, cron: string, everyMinutes: number): HostLineEntry {
   return {
     id,
     source: "host",
@@ -247,8 +292,11 @@ export const HEARTBEAT_REGISTRY: readonly HeartbeatEntry[] = Object.freeze(
 );
 
 /** The trigger entry a cron expression fires, or null for a trigger the registry does not know. */
-export function tickEntryForCron(cron: string): HeartbeatEntry | null {
-  return HEARTBEAT_REGISTRY.find((entry) => entry.crons?.includes(cron)) ?? null;
+export function tickEntryForCron(cron: string): WorkerTriggerEntry | null {
+  for (const entry of HEARTBEAT_REGISTRY) {
+    if (entry.crons?.includes(cron)) return entry as WorkerTriggerEntry;
+  }
+  return null;
 }
 
 /** The ids of the Worker sub-jobs on one trigger, in call order. */
