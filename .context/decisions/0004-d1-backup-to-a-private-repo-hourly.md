@@ -79,6 +79,12 @@ A restore to either bookmark does not reproduce the dump exactly:
 the dump spans the window, table by table, and bookmarks advance even without writes (Cloudflare's maintenance moves them).
 The bookmarks say where on the timeline to look; the dump is the copy.
 
+**5. Derived tables are kept as schema and skipped as rows.**
+The MeSH mirror (migration `0180_mesh_mirror.sql`: the `mesh_*` tables and the trigram fts5 table `mesh_label_fts`) is derived from NLM's yearly descriptor file, and `nemar admin mesh sync` or its daily cron rebuilds it from NLM after a restore, which the Worker reads as an empty mirror until then.
+So the export captures the schema of every `mesh_*` table, `mesh_label_fts` included, and skips their rows and the fts5 shadow tables, and `manifest.json` names the skipped tables in `skipped_derived_tables`.
+This shortens nothing that cannot be rebuilt;
+it keeps the virtual table out of `wrangler d1 export --table`, which refuses one, and keeps roughly 35 to 70 MB of rows out of `data.sql` (43.5 MB on 2026-12-03, against GitHub's 100 MB file limit).
+
 ### What can be recovered, before and after
 
 | What is recovered | Before (to 2026-12-03) | After |
