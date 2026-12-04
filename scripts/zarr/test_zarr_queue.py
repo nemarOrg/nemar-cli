@@ -1582,16 +1582,18 @@ class EngineStampRequeueTest(unittest.TestCase):
         res = reconcile(self.conn, [("nm000001", "v1.0.0")], 3600)
         self.assertEqual((res["enqueued"], res["engine_stale"]), (0, 0))
 
-    def test_the_stamp_governs_done_rows_only(self):
-        # A terminal row is terminal for reasons the stamp knows nothing about
-        # (#774). Widening discovery does not make an unreadable recording
-        # readable, so an engine bump must not revive `failed`/`data_failed`.
-        mark_fail(self.conn, "nm000001", "unreadable", 5, 1800, deterministic=True)
-        self.conn.execute("UPDATE jobs SET engine_version=? WHERE dataset_id='nm000001'", ("1",))
-        self.conn.commit()
+    def test_engine_stale_counts_done_rows_only(self):
+        # A failed row under an old engine is retried since #2292, but it is
+        # reported as `failed_stale`, not `engine_stale`: the latter is what an
+        # operator reads as the cost of a bump to the converted archive.
+        mark_fail(
+            self.conn, "nm000001", "unreadable", 5, 1800, deterministic=True,
+            engine_version=self.OLD_ENGINE,
+        )
         res = reconcile(self.conn, [("nm000001", "v1.0.0")], 3600)
-        self.assertEqual((res["enqueued"], res["engine_stale"]), (0, 0))
-        self.assertEqual(self.row()["status"], "data_failed")
+        self.assertEqual((res["engine_stale"], res["engine_requeued"]), (0, 0))
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (1, 1))
+        self.assertEqual(self.row()["status"], "pending")
 
 
 class EngineBumpGuardTest(unittest.TestCase):
@@ -2455,6 +2457,339 @@ class EngineBumpCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(f"engine={ZARR_ENGINE_VERSION}", out)
         self.assertIn("engine_stale=0", out)
+
+
+class FailedRowRearmTest(unittest.TestCase):
+    """#2292: a failure is retried once the code that failed it changes.
+
+    nm000411 failed on 2026-10-18 and was never looked at again: a `failed` or
+    `data_failed` row was revisited only by a new dataset version or a named
+    request, so a failure outlived every biosigIO release and engine change that
+    might have fixed it. Real SQLite, driven through `mark_fail` and `reconcile`
+    as the drain and the cron drive them.
+    """
+
+    READER = "1.2.14"
+    NEW_READER = "1.2.15"
+    OLD_ENGINE = "1"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self._tmp.name, "q.db")
+        self.conn = connect(self.db)
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def fail_one(self, dataset_id, *, deterministic=True, max_attempts=5, **stamps):
+        """Enqueue, claim and fail one dataset the way the drain does."""
+        reconcile(self.conn, [(dataset_id, "v1.0.0")], 3600)
+        claimed = claim_next(self.conn)
+        self.assertEqual(claimed["dataset_id"], dataset_id)
+        return mark_fail(
+            self.conn, dataset_id, "unreadable", max_attempts, 1800,
+            deterministic=deterministic, **stamps,
+        )
+
+    def row(self, dataset_id="nm000001"):
+        return self.conn.execute(
+            "SELECT status, attempts, latest_version, engine_version, failed_biosigio,"
+            " next_retry_at, last_error, updated_at FROM jobs WHERE dataset_id=?",
+            (dataset_id,),
+        ).fetchone()
+
+    def test_a_terminal_failure_records_the_code_it_failed_under(self):
+        self.assertEqual(self.fail_one("nm000001", biosigio_version=self.READER), "data_failed")
+        row = self.row()
+        self.assertEqual(row["engine_version"], ZARR_ENGINE_VERSION)
+        self.assertEqual(row["failed_biosigio"], self.READER)
+
+    def test_a_failure_under_the_current_code_stays(self):
+        self.fail_one("nm000001", biosigio_version=self.READER)
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.READER
+        )
+        self.assertEqual((res["enqueued"], res["failed_stale"]), (0, 0))
+        self.assertEqual(res["failed_requeued"], 0)
+        self.assertEqual(self.row()["status"], "data_failed")
+
+    def test_a_biosigio_change_requeues_the_failure_once(self):
+        self.fail_one("nm000001", biosigio_version=self.READER)
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.NEW_READER
+        )
+        self.assertEqual((res["enqueued"], res["failed_stale"]), (1, 1))
+        self.assertEqual(res["failed_requeued"], 1)
+        row = self.row()
+        self.assertEqual((row["status"], row["attempts"]), ("pending", 0))
+        self.assertEqual(row["latest_version"], "v1.0.0")
+        # A second reconcile before the drain claims it leaves it exactly as it
+        # was: requeueing wrote nothing that reads as stale again.
+        before = tuple(row)
+        time.sleep(1.1)  # updated_at is in seconds; a touch would now show
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.NEW_READER
+        )
+        self.assertEqual((res["enqueued"], res["failed_stale"]), (0, 0))
+        self.assertEqual(tuple(self.row()), before)
+
+    def test_failing_again_under_the_new_reader_ends_the_retry(self):
+        self.fail_one("nm000001", biosigio_version=self.READER)
+        reconcile(self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.NEW_READER)
+        claim_next(self.conn)
+        mark_fail(
+            self.conn, "nm000001", "still unreadable", 5, 1800,
+            deterministic=True, biosigio_version=self.NEW_READER,
+        )
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.NEW_READER
+        )
+        self.assertEqual((res["enqueued"], res["failed_stale"]), (0, 0))
+        self.assertEqual(self.row()["status"], "data_failed")
+
+    def test_a_failure_under_an_older_engine_is_requeued(self):
+        # An exhausted infra failure this time, the other terminal status.
+        status = self.fail_one(
+            "nm000001", deterministic=False, max_attempts=1,
+            engine_version=self.OLD_ENGINE, biosigio_version=self.READER,
+        )
+        self.assertEqual(status, "failed")
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.READER
+        )
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (1, 1))
+        self.assertEqual(self.row()["status"], "pending")
+
+    def test_a_failure_recorded_before_the_stamps_is_requeued(self):
+        """A row written by the pre-#2292 queue: no `failed_biosigio` column at
+        all, and no engine stamp, because `mark_fail` never wrote one and the
+        engine-stamp seeding is scoped to `done` rows."""
+        self.conn.close()
+        os.remove(self.db)
+        legacy = sqlite3.connect(self.db)
+        legacy.executescript(
+            "CREATE TABLE jobs (dataset_id TEXT PRIMARY KEY, latest_version TEXT,"
+            " converted_version TEXT, status TEXT NOT NULL DEFAULT 'pending',"
+            " attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,"
+            " next_retry_at INTEGER NOT NULL DEFAULT 0, enqueued_at TEXT,"
+            " updated_at INTEGER NOT NULL DEFAULT 0, engine_version TEXT,"
+            " pending_count INTEGER NOT NULL DEFAULT 0,"
+            " retry_round INTEGER NOT NULL DEFAULT 0, requeue_stamp TEXT);"
+            "INSERT INTO jobs(dataset_id, latest_version, status, attempts, last_error)"
+            " VALUES ('nm000411', 'v1.0.0', 'failed', 8, 'conversion failed');"
+        )
+        legacy.commit()
+        legacy.close()
+        self.conn = connect(self.db)  # migrates
+        row = self.row("nm000411")
+        self.assertIsNone(row["engine_version"])
+        self.assertIsNone(row["failed_biosigio"])
+        # Even when the driver could not read biosigIO: the missing ENGINE stamp
+        # is enough.
+        res = reconcile(self.conn, [("nm000411", "v1.0.0")], 3600)
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (1, 1))
+        self.assertEqual(self.row("nm000411")["status"], "pending")
+
+    def test_an_unknown_reader_never_makes_a_failure_stale_on_its_own(self):
+        # Recorded with a known reader, reconciled without one.
+        self.fail_one("nm000001", biosigio_version=self.READER)
+        # Recorded while the reader was unknown too (stored NULL): read as stale
+        # here, this row would be retried on every tick of the outage.
+        self.fail_one("nm000002")
+        self.assertIsNone(self.row("nm000002")["failed_biosigio"])
+        res = reconcile(self.conn, [("nm000001", "v1.0.0"), ("nm000002", "v1.0.0")], 3600)
+        self.assertEqual((res["enqueued"], res["failed_stale"]), (0, 0))
+        self.assertEqual(
+            (self.row("nm000001")["status"], self.row("nm000002")["status"]),
+            ("data_failed", "data_failed"),
+        )
+        # Once the reader is known again, the row it was not recorded for is
+        # retried once; the one recorded under the same reader stays.
+        res = reconcile(
+            self.conn,
+            [("nm000001", "v1.0.0"), ("nm000002", "v1.0.0")],
+            3600,
+            biosigio_version=self.READER,
+        )
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (1, 1))
+        self.assertEqual(self.row("nm000001")["status"], "data_failed")
+        self.assertEqual(self.row("nm000002")["status"], "pending")
+
+    def test_a_rescheduled_failure_leaves_the_stamps_as_they_were(self):
+        # Terminal under the old reader, retried, then an infra failure that is
+        # rescheduled: not a verdict, so the earlier stamps stay.
+        self.fail_one("nm000001", engine_version=self.OLD_ENGINE, biosigio_version=self.READER)
+        reconcile(self.conn, [("nm000001", "v1.0.0")], 3600, biosigio_version=self.NEW_READER)
+        claim_next(self.conn)
+        status = mark_fail(
+            self.conn, "nm000001", "worker crashed", 5, 1800, biosigio_version=self.NEW_READER
+        )
+        self.assertEqual(status, "pending")
+        row = self.row()
+        self.assertEqual(row["engine_version"], self.OLD_ENGINE)
+        self.assertEqual(row["failed_biosigio"], self.READER)
+
+    def _many(self, stale, current):
+        stale_ids = [f"nm{n:06d}" for n in range(1, stale + 1)]
+        current_ids = [f"nm{n:06d}" for n in range(stale + 1, stale + current + 1)]
+        for dataset_id in stale_ids:
+            self.fail_one(dataset_id, biosigio_version=self.READER)
+        for dataset_id in current_ids:
+            self.fail_one(dataset_id, biosigio_version=self.NEW_READER)
+        return stale_ids, current_ids
+
+    def statuses(self, ids):
+        return [self.row(i)["status"] for i in ids]
+
+    def test_more_stale_failures_than_the_limit_requeue_none_without_the_ack(self):
+        # Four stale and two current: the current two must not be counted, or
+        # the reported number is not the cost of the ack.
+        stale_ids, current_ids = self._many(4, 2)
+        catalog = [(i, "v1.0.0") for i in stale_ids + current_ids]
+        res = reconcile(
+            self.conn, catalog, 3600, engine_requeue_limit=3, biosigio_version=self.NEW_READER
+        )
+        self.assertEqual(res["failed_requeue_blocked"], 4)
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (4, 0))
+        self.assertEqual(res["enqueued"], 0)
+        self.assertEqual(self.statuses(stale_ids + current_ids), ["data_failed"] * 6)
+        # The ack applies all of them, and only them.
+        res = reconcile(
+            self.conn, catalog, 3600, engine_requeue_limit=3, engine_requeue_ack=True,
+            biosigio_version=self.NEW_READER,
+        )
+        self.assertEqual((res["failed_requeue_blocked"], res["failed_requeued"]), (0, 4))
+        self.assertEqual(self.statuses(stale_ids), ["pending"] * 4)
+        self.assertEqual(self.statuses(current_ids), ["data_failed"] * 2)
+
+    def test_at_the_limit_needs_no_ack(self):
+        stale_ids, _ = self._many(3, 0)
+        res = reconcile(
+            self.conn, [(i, "v1.0.0") for i in stale_ids], 3600,
+            engine_requeue_limit=3, biosigio_version=self.NEW_READER,
+        )
+        self.assertEqual((res["failed_requeue_blocked"], res["failed_requeued"]), (0, 3))
+
+    def test_failures_share_the_limit_without_changing_the_engine_guard(self):
+        """Two stamp-stale `done` rows and two stale failures under a limit of 3.
+
+        The `done` rows are judged on their own count, as before #2292, so they
+        are requeued; the failures are judged on the total (4 > 3), so the limit
+        bounds what one run requeues without an ack.
+        """
+        stale_ids, _ = self._many(2, 0)
+        done_ids = ["nm000101", "nm000102"]
+        for dataset_id in done_ids:
+            reconcile(self.conn, [(dataset_id, "v1.0.0")], 3600)
+            claim_next(self.conn)
+            mark_done(self.conn, dataset_id, "v1.0.0", engine_version=self.OLD_ENGINE)
+        res = reconcile(
+            self.conn, [(i, "v1.0.0") for i in stale_ids + done_ids], 3600,
+            engine_requeue_limit=3, biosigio_version=self.NEW_READER,
+        )
+        self.assertFalse(res["engine_requeue_blocked"])
+        self.assertEqual(res["engine_requeued"], 2)
+        self.assertEqual(res["failed_requeue_blocked"], 2)
+        self.assertEqual(self.statuses(done_ids), ["pending"] * 2)
+        self.assertEqual(self.statuses(stale_ids), ["data_failed"] * 2)
+
+    def test_the_suppression_flag_counts_but_does_not_requeue(self):
+        self._many(1, 0)
+        res = reconcile(
+            self.conn, [("nm000001", "v1.0.0")], 3600,
+            engine_requeue=False, biosigio_version=self.NEW_READER,
+        )
+        self.assertEqual((res["failed_stale"], res["failed_requeued"]), (1, 0))
+        self.assertEqual(res["failed_requeue_blocked"], 0)
+        self.assertEqual(self.row()["status"], "data_failed")
+
+
+class FailedRowRearmCliTest(unittest.TestCase):
+    """#2292 through the CLI the driver runs: `fail --biosigio-version` records
+    the reader, and `reconcile --biosigio-version` compares against it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self._tmp.name, "q.db")
+        self.ids = [f"nm{n:06d}" for n in range(1, 4)]
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _main(self, *argv):
+        out, errbuf = io.StringIO(), io.StringIO()
+        saved, sys.argv = sys.argv, ["zarr_queue.py", "--db", self.db, *argv]
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errbuf):
+                code = main()
+        finally:
+            sys.argv = saved
+        return code, out.getvalue(), errbuf.getvalue()
+
+    def _reconcile(self, *extra):
+        routes = {
+            "/datasets": (
+                200,
+                {
+                    "datasets": [
+                        {"dataset_id": i, "visibility": "public", "latest_version": "v1.0.0"}
+                        for i in self.ids
+                    ],
+                    "total_count": len(self.ids),
+                },
+            )
+        }
+        with _CannedHTTPServer(routes) as srv:
+            return self._main("reconcile", "--api-base", srv.base, *extra)
+
+    def statuses(self):
+        conn = connect(self.db)
+        self.addCleanup(conn.close)
+        return [r["status"] for r in conn.execute("SELECT status FROM jobs ORDER BY dataset_id")]
+
+    def fail_all(self, reader):
+        self._reconcile("--biosigio-version", reader)
+        for dataset_id in self.ids:
+            code, out, _ = self._main("next")
+            self.assertTrue(out.startswith(dataset_id), out)
+            code, out, _ = self._main(
+                "fail", dataset_id, "unreadable", "--deterministic", "--biosigio-version", reader
+            )
+            self.assertEqual((code, out.strip()), (0, f"{dataset_id} -> data_failed"))
+
+    def test_fail_records_the_reader_it_is_given(self):
+        self.fail_all("1.2.14")
+        conn = connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(
+            {r["failed_biosigio"] for r in conn.execute("SELECT failed_biosigio FROM jobs")},
+            {"1.2.14"},
+        )
+
+    def test_a_new_reader_requeues_and_the_line_says_so(self):
+        self.fail_all("1.2.14")
+        code, out, _ = self._reconcile("--biosigio-version", "1.2.14")
+        self.assertIn("biosigio=1.2.14 failed_stale=0 failed_requeued=0", out)
+        code, out, _ = self._reconcile("--biosigio-version", "1.2.15")
+        self.assertEqual(code, 0)
+        self.assertIn("biosigio=1.2.15 failed_stale=3 failed_requeued=3", out)
+        self.assertEqual(self.statuses(), ["pending"] * 3)
+
+    def test_a_blocked_retry_is_announced_on_both_streams(self):
+        self.fail_all("1.2.14")
+        code, out, err = self._reconcile(
+            "--biosigio-version", "1.2.15", "--engine-requeue-limit", "2"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("FAILED REQUEUE PENDING ACK: 3 failed", out)
+        self.assertIn("FAILED REQUEUE PENDING ACK: 3 failed", err)
+        self.assertEqual(self.statuses(), ["data_failed"] * 3)
+        code, out, _ = self._reconcile(
+            "--biosigio-version", "1.2.15", "--engine-requeue-limit", "2", "--engine-requeue-ack"
+        )
+        self.assertNotIn("PENDING ACK", out)
+        self.assertEqual(self.statuses(), ["pending"] * 3)
 
 
 # Identity and an empty global config for the git the tests (and the tool) run,

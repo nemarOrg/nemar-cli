@@ -102,7 +102,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   engine_version    TEXT,
   pending_count     INTEGER NOT NULL DEFAULT 0,
   retry_round       INTEGER NOT NULL DEFAULT 0,
-  requeue_stamp     TEXT
+  requeue_stamp     TEXT,
+  failed_biosigio   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 """
@@ -120,6 +121,11 @@ _ADDED_COLUMNS = (
     # TEXT on purpose -- see `_requeue_is_stale` for why NULL must never read as
     # "requeue me", which is the same trap `engine_version` had.
     ("requeue_stamp", "TEXT"),
+    # nemarOrg/nemar-cli#2292: the biosigIO release a `failed`/`data_failed` row
+    # failed under (its engine goes in `engine_version`). NULL on every row that
+    # failed before the column existed, and `_failure_is_stale` reads that NULL as
+    # "failed under code nobody recorded", so such a row is retried once.
+    ("failed_biosigio", "TEXT"),
 )
 
 DATASET_ID_RE = re.compile(r"^(nm|on)[0-9]{6}$")
@@ -420,6 +426,39 @@ def _requeue_is_stale(stamp: str | None, requested: str | None) -> bool:
     return stamp != requested
 
 
+def _failure_is_stale(
+    engine_stamp: str | None,
+    biosigio_stamp: str | None,
+    engine_current: str,
+    biosigio_current: str | None,
+) -> bool:
+    """True when a `failed`/`data_failed` row failed under code no longer in force.
+
+    A failure is terminal for the DATA it saw (#774), not for the code that read
+    it: nm000411 failed on 2026-10-18 and was never looked at again, through every
+    biosigIO release and engine change since (nemarOrg/nemar-cli#2292). So a
+    failed row is retried once the engine (`ZARR_ENGINE_VERSION`) or the biosigIO
+    release it failed under is no longer the current one.
+
+    **A NULL stamp IS stale here**, the opposite of `_engine_is_stale`, and the
+    difference is the blast radius. A NULL engine stamp on a `done` row would hand
+    the whole archive back; a NULL on a failed row means the failure was recorded
+    before `mark_fail` stamped anything, which is exactly the row #2292 is about.
+    The guard in `reconcile` still holds a large first batch for an ack.
+
+    **An unknown current biosigIO never makes a row stale on its own.** When the
+    driver could not read the installed release, the biosigIO comparison is
+    skipped entirely, NULL stamp included: otherwise a failure recorded during
+    that outage (stamped NULL) would read as stale on every tick and be retried
+    every hour for as long as the outage lasted.
+    """
+    if engine_stamp is None or _engine_is_stale(engine_stamp, engine_current):
+        return True
+    if not biosigio_current:
+        return False
+    return biosigio_stamp != biosigio_current
+
+
 def reconcile(
     conn: sqlite3.Connection,
     datasets: list[tuple[str, str]],
@@ -432,6 +471,7 @@ def reconcile(
     engine_requeue_limit: int | None = None,
     engine_requeue_ack: bool = False,
     accept_exemplars: bool = False,
+    biosigio_version: str | None = None,
 ) -> dict:
     """Enqueue datasets needing (re)conversion + recover stale inprogress rows.
 
@@ -475,6 +515,19 @@ def reconcile(
     The stamp-only requeues are therefore COLLECTED during the walk and applied
     after it, once the total is known. Version-change requeues are applied
     inline as before: they are not what the guard is about.
+
+    A `failed` or `data_failed` row is retried once when the engine or the
+    biosigIO release it failed under is no longer current
+    (`_failure_is_stale`; nemarOrg/nemar-cli#2292). `biosigio_version` is the
+    release the driver has installed, None when it could not read it. Those
+    retries sit behind the same guard and the same ack: they are collected,
+    `failed_stale` counts them, and they are held (`failed_requeue_blocked`
+    says how many) when they and the stamp-only `done` requeues TOGETHER exceed
+    `engine_requeue_limit`. Counting the `done` requeues in does not change what
+    the guard does to those: they are judged on their own count as before. It
+    makes the limit bound everything a run can requeue without an ack. Retrying
+    writes neither stamp, so the row stays pending until the drain claims it,
+    and the next failure stamps the versions it failed under.
 
     `listing_complete` enables the `unlisted` sweep: a row for a dataset the
     catalog no longer lists is parked as `unlisted` so `claim_next` stops handing
@@ -525,6 +578,11 @@ def reconcile(
     # Held until the walk finishes so the guard below can judge the whole bump
     # rather than the first N rows of it.
     stamp_only: list[tuple[str, str]] = []
+    # The same for failed rows whose failure the current code has not seen
+    # (#2292), held for the same guard.
+    biosigio_now = biosigio_version or None
+    failed_stale = 0
+    failed_rearm: list[tuple[str, str]] = []
     for dataset_id, latest in datasets:
         # nm099999 is the private E2E fixture, deliberately never converted; it is
         # an expected skip, not an anomaly, so it is not counted as rejected.
@@ -537,8 +595,8 @@ def reconcile(
             continue
         row = conn.execute(
             "SELECT status, converted_version, latest_version, engine_version,"
-            " pending_count, retry_round, next_retry_at, requeue_stamp FROM jobs"
-            " WHERE dataset_id=?",
+            " pending_count, retry_round, next_retry_at, requeue_stamp, failed_biosigio"
+            " FROM jobs WHERE dataset_id=?",
             (dataset_id,),
         ).fetchone()
         if row is None:
@@ -647,6 +705,11 @@ def reconcile(
             # against latest_version, NOT converted_version (which is NULL on a
             # failure, so the old check re-queued every reconcile and wedged the
             # queue on one unconvertible dataset).
+            stale_failure = _failure_is_stale(
+                row["engine_version"], row["failed_biosigio"], engine_version, biosigio_now
+            )
+            if stale_failure:
+                failed_stale += 1
             if latest and _vtag(latest) != _vtag(row["latest_version"]):
                 conn.execute(
                     "UPDATE jobs SET latest_version=?, status='pending', attempts=0,"
@@ -669,6 +732,11 @@ def reconcile(
                 )
                 enq += 1
                 requeue_requested += 1
+            elif stale_failure and engine_requeue:
+                # The code that failed it has changed (#2292). Deferred to the
+                # guard below, like a stamp-only requeue, because the first run
+                # after this shipped finds every failure recorded before it.
+                failed_rearm.append((dataset_id, latest or row["latest_version"]))
         elif status == "unlisted":
             # Back in the catalog, so it is convertible again. Reset attempts:
             # whatever failed before was about a dataset in a different state.
@@ -719,6 +787,28 @@ def reconcile(
         engine_requeued = len(stamp_only)
         enq += engine_requeued
 
+    # Failed rows judged against the same limit, counted TOGETHER with the
+    # stamp-only rows so the limit bounds the whole unattended requeue. Held
+    # all-or-nothing for the same reason; the ack releases both.
+    failed_requeued = 0
+    failed_requeue_blocked = 0
+    if failed_rearm:
+        if (
+            engine_requeue_limit is not None
+            and len(stamp_only) + len(failed_rearm) > engine_requeue_limit
+            and not engine_requeue_ack
+        ):
+            failed_requeue_blocked = len(failed_rearm)
+        else:
+            for dataset_id, target in failed_rearm:
+                conn.execute(
+                    "UPDATE jobs SET latest_version=?, status='pending', attempts=0,"
+                    " next_retry_at=0, last_error=NULL, updated_at=? WHERE dataset_id=?",
+                    (target, now, dataset_id),
+                )
+            failed_requeued = len(failed_rearm)
+            enq += failed_requeued
+
     unlisted = 0
     if listing_complete:
         # Compare against a temp table rather than an inlined `NOT IN (?, ?, ...)`:
@@ -757,6 +847,9 @@ def reconcile(
         "engine_requeued": engine_requeued,
         "engine_pending": len(stamp_only) if engine_requeue_blocked else 0,
         "engine_requeue_blocked": engine_requeue_blocked,
+        "failed_stale": failed_stale,
+        "failed_requeued": failed_requeued,
+        "failed_requeue_blocked": failed_requeue_blocked,
         "pending_outstanding": pending_outstanding,
         "pending_requeued": pending_requeued,
         "pending_exhausted": pending_exhausted,
@@ -925,6 +1018,8 @@ def mark_fail(
     max_attempts: int,
     backoff_base: int,
     deterministic: bool = False,
+    engine_version: str = ZARR_ENGINE_VERSION,
+    biosigio_version: str | None = None,
 ) -> str:
     """Record a failure and return the resulting status.
 
@@ -933,6 +1028,13 @@ def mark_fail(
     identically on every retry, so retrying only wedges the queue (#774). An
     infra failure reschedules (pending + backoff) until max_attempts, then
     terminal `failed`.
+
+    A terminal outcome also records the engine and the biosigIO release the
+    dataset failed under (`engine_version`, `failed_biosigio`), so `reconcile`
+    can retry it once either changes (#2292). `biosigio_version` is None when the
+    driver could not read it, which is stored as NULL. A rescheduled `pending`
+    outcome writes neither: it is not a verdict yet, and the stamps a row
+    already carries are left as they were.
     """
     row = conn.execute("SELECT attempts FROM jobs WHERE dataset_id=?", (dataset_id,)).fetchone()
     attempts = (row["attempts"] if row else 0) + 1
@@ -942,11 +1044,27 @@ def mark_fail(
         status, next_retry = "failed", 0
     else:
         status, next_retry = "pending", _now() + backoff_seconds(attempts, backoff_base)
-    conn.execute(
-        "UPDATE jobs SET status=?, attempts=?, last_error=?, next_retry_at=?, updated_at=?"
-        " WHERE dataset_id=?",
-        (status, attempts, error[:1000], next_retry, _now(), dataset_id),
-    )
+    if status == "pending":
+        conn.execute(
+            "UPDATE jobs SET status=?, attempts=?, last_error=?, next_retry_at=?, updated_at=?"
+            " WHERE dataset_id=?",
+            (status, attempts, error[:1000], next_retry, _now(), dataset_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE jobs SET status=?, attempts=?, last_error=?, next_retry_at=?, updated_at=?,"
+            " engine_version=?, failed_biosigio=? WHERE dataset_id=?",
+            (
+                status,
+                attempts,
+                error[:1000],
+                next_retry,
+                _now(),
+                engine_version,
+                biosigio_version or None,
+                dataset_id,
+            ),
+        )
     conn.commit()
     return status
 
@@ -1667,6 +1785,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="also enqueue the dev exemplar fleet (xx099900-xx099999); the staging"
         " profile's flag, refused against api.nemar.org",
     )
+    p.add_argument(
+        "--biosigio-version",
+        default=None,
+        help="the biosigIO release the converter has installed. A failed or"
+        " data_failed row that failed under another release is retried once"
+        " (#2292). Omitted: only the engine stamp is compared",
+    )
 
     sub.add_parser("next")
 
@@ -1708,6 +1833,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--deterministic",
         action="store_true",
         help="typed DATA failure: terminal `data_failed` now, no retry/requeue (#774)",
+    )
+    p.add_argument(
+        "--biosigio-version",
+        default=None,
+        help="the biosigIO release this failure happened under, recorded on a terminal"
+        " outcome so reconcile can retry the dataset once it changes (#2292)",
     )
 
     p = sub.add_parser(
@@ -1818,6 +1949,7 @@ def main() -> int:
             engine_requeue_ack=args.engine_requeue_ack,
             accept_exemplars=args.accept_exemplars,
             requeue_requests=fetch_requeue_requests(catalog_rows),
+            biosigio_version=args.biosigio_version,
         )
         rejected_note = f"rejected={res['rejected']}"
         if res["rejected_sample"]:
@@ -1840,7 +1972,10 @@ def main() -> int:
             # a steady zero is what makes the run that says otherwise legible.
             f"pending_outstanding={res['pending_outstanding']} "
             f"pending_requeued={res['pending_requeued']} "
-            f"pending_exhausted={res['pending_exhausted']}"
+            f"pending_exhausted={res['pending_exhausted']} "
+            # #2292, on every run for the same reason engine_stale is.
+            f"biosigio={args.biosigio_version or '(unknown)'} "
+            f"failed_stale={res['failed_stale']} failed_requeued={res['failed_requeued']}"
             + (
                 " (engine requeue SUPPRESSED by --no-engine-requeue)"
                 if args.no_engine_requeue and res["engine_stale"]
@@ -1859,6 +1994,17 @@ def main() -> int:
                 f" limit of {args.engine_requeue_limit}. NOTHING was requeued for the"
                 " stamp this run. Preview it with `engine-preview`, then apply with"
                 " --engine-requeue-ack."
+            )
+            print(message)
+            print(message, file=sys.stderr)
+        if res["failed_requeue_blocked"]:
+            # Both streams, for the reason the engine notice above gives.
+            message = (
+                f"FAILED REQUEUE PENDING ACK: {res['failed_requeue_blocked']} failed or"
+                " data_failed row(s) failed under an engine or biosigIO release that is no"
+                " longer current, and with the stamp-only requeues that is more than the"
+                f" limit of {args.engine_requeue_limit}. NOTHING was requeued for that"
+                " this run. List them with `stats`, then apply with --engine-requeue-ack."
             )
             print(message)
             print(message, file=sys.stderr)
@@ -1950,6 +2096,7 @@ def main() -> int:
             args.max_attempts,
             args.backoff_base,
             deterministic=args.deterministic,
+            biosigio_version=args.biosigio_version,
         )
         print(f"{args.dataset} -> {status}")
         return 0
