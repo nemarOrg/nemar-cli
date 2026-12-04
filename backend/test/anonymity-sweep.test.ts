@@ -614,6 +614,8 @@ describe("the deterministic matchers", () => {
       "Anonymized for review",
       "Omitted for double-blind review",
       "Funding information removed for review",
+      // nm000284's production entry, still flagged after #1517 until "source" joined the connectors.
+      "Funding source withheld for anonymous review",
       "Hidden for review",
       "Available after review",
       "Available after publication",
@@ -633,6 +635,8 @@ describe("the deterministic matchers", () => {
     for (const real of [
       "Anonymous Donor Foundation",
       "Blinded Veterans Association",
+      // A connector word does not launder a real funder: "Open Source" names an initiative.
+      "Open Source Software Foundation",
       "National Institutes of Health",
       "NIH Grant R01MH123456",
       "European Research Council Grant 12345",
