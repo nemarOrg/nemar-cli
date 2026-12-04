@@ -224,6 +224,23 @@ describe("loading a generation", () => {
     expect(await rowCounts(db, g)).toEqual({ descriptors: 0, terms: 0, fts: 0 });
   });
 
+  test("a batch holding a record whose label is not among its terms is refused whole", async () => {
+    const db = await freshD1();
+    const g = await begin(db);
+    const [first] = await fixtureBatches(5);
+    // D004569 as parsed, less its preferred term: what a record that lost its concept list,
+    // or its label's term, reaches the store as.
+    const records = first.records.map((r) =>
+      r.ui === "D004569" ? { ...r, terms: r.terms.filter((t) => t !== r.label) } : r,
+    );
+    expect(records.find((r) => r.ui === "D004569")?.terms.length).toBe(3);
+    await expect(writeMeshDescriptorBatch(db, g, records, first.cursorAfter, NOW)).rejects.toThrow(
+      "D004569",
+    );
+    expect(await rowCounts(db, g)).toEqual({ descriptors: 0, terms: 0, fts: 0 });
+    expect((await releaseRow(db, g))?.cursor).toBe(0);
+  });
+
   test("a second begin while one is loading answers alreadyLoading", async () => {
     const db = await freshD1();
     const g = await begin(db);

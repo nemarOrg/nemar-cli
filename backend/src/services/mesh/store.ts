@@ -344,13 +344,18 @@ export async function writeMeshDescriptorBatch(
     labelNorm: normalizeMeshTerm(r.label),
   }));
   const terms: [string, string, string][] = [];
-  for (const r of records) {
+  for (const [i, r] of records.entries()) {
     const seen = new Set<string>();
     for (const term of r.terms) {
       const norm = normalizeMeshTerm(term);
       if (norm === "" || seen.has(norm)) continue;
       seen.add(norm);
       terms.push([norm, r.ui, term]);
+    }
+    // In NLM's file the preferred label is always one of the record's terms; a record without it
+    // lost its concept list, and exact-term matching would silently miss its own label.
+    if (!seen.has(descriptors[i].labelNorm)) {
+      throw new Error(`MeSH record ${r.ui} does not list its label "${r.label}" among its terms`);
     }
   }
   const descriptorJson = JSON.stringify(descriptors);
