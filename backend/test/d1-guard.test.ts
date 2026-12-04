@@ -532,6 +532,37 @@ describe("a request through the entry point (worker.fetch)", () => {
     ]);
   });
 
+  test("(8z) the zarr host converts its visibility gate refused by the export, keeping its own CORS answer", async () => {
+    // The zarr sub-app is dispatched from the host fork with its own `onError` (a 500 carrying the
+    // zarr CORS headers) and never passes through the api stack; the entry's guard must still see it.
+    const { DB, faults } = faultyD1({ text: EXPORT });
+    const res = await quietFetch(
+      platformRequest(`https://zarr.nemar.org/${ID}/zarr/index.json`, {
+        headers: { Origin: ORIGIN },
+      }),
+      env(DB),
+    );
+    expect(res.status).toBe(503);
+    expect((await res.json()) as unknown).toEqual(UNAVAILABLE_BODY);
+    expect(res.headers.get("retry-after")).toBe("10");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get(ERROR_REASON_HEADER)).toBeNull();
+    // The zarr sub-app's own CORS answer, not the api host's: its restricted method list and the
+    // headers zarrita reads back.
+    expect(res.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+    expect(res.headers.get("access-control-allow-methods")).toBe("GET, HEAD, OPTIONS");
+    expect(res.headers.get("access-control-expose-headers")).toBe(
+      "ETag, Content-Length, Content-Range, Accept-Ranges",
+    );
+    expect(res.headers.get("vary")).toBe("Origin");
+    // The one gate read, attempted three times on the request schedule.
+    expect(faults.attempts).toEqual(
+      Array(3).fill("SELECT visibility FROM datasets WHERE dataset_id = ?"),
+    );
+    expect(sleeps).toEqual([250, 1000]);
+    expect(points.map((p) => p.blobs?.at(-1))).toEqual(["d1-export"]);
+  });
+
   test("(8') the mcp host gets the guarded D1; a tool that still fails is the SDK's 200, left as it is", async () => {
     // The MCP SDK answers a tool that threw as a JSON-RPC result with status 200, not a 500, so there is
     // nothing to convert: the guard replaces only a 500 or a 401 (a residual, stated in d1-guard.ts).

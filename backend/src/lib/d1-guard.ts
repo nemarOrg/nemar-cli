@@ -29,7 +29,9 @@
  * 1,000 ms; a `queue`, `scheduled` or `email` invocation after 200, 600 and 1,500 ms. Each sleep gets up
  * to 20% added jitter, and every sleep of an invocation comes out of one budget (1,500 ms for a request
  * or RPC, 10,000 ms for a handler): a retry happens only while what is left covers its sleep. Jobs a
- * request or handler hands to `waitUntil` share its budget.
+ * request or handler hands to `waitUntil` share its budget. Every retry is one more D1 query counted
+ * against `D1_QUERIES_PER_INVOCATION` (`lib/invocation-budget.ts`), and a handler's 10 s of sleep can
+ * buy dozens of them, out of the same allowance its jobs already share (#2776).
  *
  * WHAT A CLIENT SEES. A statement that still fails is rethrown UNCHANGED, so every route's own catch and
  * fallback runs as before, and the invocation is marked unavailable with its cause (`export` over
