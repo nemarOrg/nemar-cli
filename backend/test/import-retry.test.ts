@@ -931,6 +931,11 @@ describe("recoverQuarantinedImports: every quarantine retried, reclassified as r
       );
     expect(daily("2026-12-03 12:00:00")).toEqual([]);
     expect(daily("2026-12-03 18:00:00")).toEqual(["on009133"]);
+    // Failed long ago and never retried, so only the refusal keeps it out of the fast lane.
+    db.run(
+      "UPDATE import_jobs SET completed_at = '2026-12-01 00:00:00', updated_at = '2026-12-01 00:00:00' WHERE dataset_id = 'on009133'",
+    );
+    expect(daily("2026-12-04 00:00:00")).toEqual(["on009133"]);
     expect(fast("2026-12-04 00:00:00", "2026-12-03 23:30:00")).toEqual([]);
   });
 
