@@ -1065,7 +1065,9 @@ jobs:
             recipes/nemar_process/cli.py
             uv.lock
           sparse-checkout-cone-mode: false
-          ref: dev
+          # DRAFT (nemar-cli b4 follow-up): the 1.0.0-b4 recipes live on nemar-process #164's branch until it
+          # merges there; set back to `dev` before this merges.
+          ref: fix/per-file-failure-isolation
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason
