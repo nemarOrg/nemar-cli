@@ -394,5 +394,23 @@ describe.skipIf(!awsInstalled)("finalizeImport stops at the gate", () => {
     // The enabled remote was vouched for against the stand-in, with the dummy key.
     const marker = stand.calls("GetObject").filter((e) => e.key === `${S3_PREFIX}annex-uuid`);
     expect(marker.map((e) => [e.status, e.keyId])).toEqual([[200, "ASIATESTDUMMY000001"]]);
+    // The bucket listing behind the availability line was answered by the stand-in.
+    const listings = stand.calls("ListObjectsV2").filter((e) => e.key === S3_PREFIX);
+    expect(listings.length).toBeGreaterThan(0);
+    // The clone's enabled nemar-s3 names the stand-in, so a remote pointed back at AWS fails here
+    // even without a network sandbox.
+    const remoteLog = await ok(
+      ["git", "show", "refs/heads/git-annex:remote.log"],
+      join(workDir, `${FINAL_ID}-finalize`),
+    );
+    const enabled = remoteLog.split("\n").find((l) => l.startsWith(`${remoteUuid} `)) ?? "";
+    const fields = new Map(
+      enabled.split(" ").map((f) => f.split("=", 2) as [string, string | undefined]),
+    );
+    expect([fields.get("host"), fields.get("port"), fields.get("protocol")]).toEqual([
+      "127.0.0.1",
+      new URL(stand.url).port,
+      "http",
+    ]);
   }, 180_000);
 });
