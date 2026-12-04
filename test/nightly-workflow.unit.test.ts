@@ -66,7 +66,8 @@ const stepNamed = (j: Job, name: string): Step => {
 const stepIndex = (j: Job, name: string) => (j.steps ?? []).findIndex((s) => s.name === name);
 const shardStep = (): Step => {
   const runs = (job("nightly-shard").steps ?? []).filter((s) => s.run?.includes("bun test "));
-  if (runs.length !== 1) throw new Error(`expected one step running bun test, found ${runs.length}`);
+  if (runs.length !== 1)
+    throw new Error(`expected one step running bun test, found ${runs.length}`);
   return runs[0] as Step;
 };
 
@@ -87,7 +88,10 @@ function evaluateIf(
   expr: string | undefined,
   ctx: { needs: Record<string, string>; priorFailed: boolean },
 ): boolean {
-  const source = (expr ?? "").trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+  const source = (expr ?? "")
+    .trim()
+    .replace(/^\$\{\{([\s\S]*)\}\}$/, "$1")
+    .trim();
   const withStatus =
     source === ""
       ? "success()"
@@ -165,7 +169,9 @@ describe("the shard matrix", () => {
     expect(run).toContain('[ "$ran" != "$planned" ]');
     expect(run).toContain('[ "$discovered" != "${#files[@]}" ]');
     expect(run).toContain('[ "$ran" -lt 1 ] || [ "$tests" -lt 1 ]');
-    expect(run).toContain('if [ ${#files[@]} -eq 0 ]; then echo "No test files matched" >&2; exit 1; fi');
+    expect(run).toContain(
+      'if [ ${#files[@]} -eq 0 ]; then echo "No test files matched" >&2; exit 1; fi',
+    );
   });
 
   test("the timings table is the format bun reads, with a positive duration per file", () => {
@@ -224,7 +230,7 @@ describe("the file selection, run in bash against this checkout", () => {
 });
 
 describe("the gate", () => {
-  test('keeps the check name, needs the matrix and runs whatever the shards did', () => {
+  test("keeps the check name, needs the matrix and runs whatever the shards did", () => {
     const gate = job("nightly");
     expect(gate.name).toBe("Full suite against dev");
     const needs = Array.isArray(gate.needs) ? gate.needs : [gate.needs];
@@ -293,10 +299,7 @@ describe("the gate", () => {
       const summary = join(temp, "summary.md");
       writeFileSync(summary, "");
       if (jobs) {
-        writeFileSync(
-          join(temp, "shard-jobs.tsv"),
-          jobs.map(([n, r]) => `${n}\t${r}\n`).join(""),
-        );
+        writeFileSync(join(temp, "shard-jobs.tsv"), jobs.map(([n, r]) => `${n}\t${r}\n`).join(""));
       }
       const gate = job("nightly");
       const env = {
@@ -340,7 +343,11 @@ describe("the gate", () => {
     ];
 
     test("all shards green: files nothing and exits 0", () => {
-      const r = runGate("green", "success", shardJobs(() => "success"));
+      const r = runGate(
+        "green",
+        "success",
+        shardJobs(() => "success"),
+      );
       expect(r.resultsStatus, r.resultsErr).toBe(0);
       expect(r.reachesIssue).toBe(false);
       expect(r.finalStatus, r.finalOut).toBe(0);
@@ -363,7 +370,11 @@ describe("the gate", () => {
     });
 
     test("one failed shard: reaches the issue step and exits non-zero", () => {
-      const r = runGate("failed", "failure", shardJobs((i) => (i === 1 ? "failure" : "success")));
+      const r = runGate(
+        "failed",
+        "failure",
+        shardJobs((i) => (i === 1 ? "failure" : "success")),
+      );
       expect(r.reachesIssue).toBe(true);
       expect(r.finalStatus).not.toBe(0);
       expect(r.table).toContain(`| 1/${total()} | failure |`);
@@ -380,7 +391,9 @@ describe("the gate", () => {
     });
 
     test("a shard missing from the job list is named as not listed", () => {
-      const jobs = shardJobs(() => "success").filter(([n]) => n !== `Full suite shard 2/${total()}`);
+      const jobs = shardJobs(() => "success").filter(
+        ([n]) => n !== `Full suite shard 2/${total()}`,
+      );
       const r = runGate("missing", "failure", jobs);
       expect(r.table).toContain(`| 2/${total()} | not listed (never ran`);
       expect(r.table).toContain(`| 4/${total()} | success |`);
