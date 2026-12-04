@@ -871,8 +871,9 @@ export function versionArtifactKey(
  * logs do not change.
  *
  * - `permission`: the signed request could not be built, or S3 answered 403 after the signed
- *   fallback, or any other 4xx except 404 and 429.
- * - `upstream_5xx`: S3 answered 429 or a 5xx (anything not ok that is not a 4xx counts here).
+ *   fallback, or any other 4xx except 404, 408 and 429.
+ * - `upstream_5xx`: S3 answered 408 (request timeout), 429 (slow down) or a 5xx: S3 is busy or
+ *   failing, not refusing (anything not ok that is not one of the permission 4xx counts here).
  * - `transport`: the signed fetch itself threw (DNS, connection refused, reset).
  *
  * `status` is the HTTP status S3 answered, 0 when there is none.
@@ -952,7 +953,9 @@ async function loadVersionJson(
   }
   if (!response.ok) {
     const status = response.status;
-    const kind = status >= 400 && status < 500 && status !== 429 ? "permission" : "upstream_5xx";
+    // 408 and 429 are S3 being slow or throttling, not refusing: they must never page as IAM.
+    const refused = status >= 400 && status < 500 && status !== 408 && status !== 429;
+    const kind = refused ? "permission" : "upstream_5xx";
     throw new S3ReadError(`Failed to get ${label}: HTTP ${status}`, kind, status);
   }
 

@@ -328,7 +328,17 @@ describe("buildCoverageReport", () => {
 
 describe("error kinds through buildCoverageReport, real loadSummary against an S3 stand-in (#632)", () => {
   // What the stand-in answers for each dataset's summary.json, keyed by dataset id.
-  type Answer = "403" | "500" | "429" | "hold" | "empty" | "404" | "corrupt" | "ok";
+  type Answer =
+    | "403"
+    | "500"
+    | "429"
+    | "408"
+    | "403-then-503"
+    | "hold"
+    | "empty"
+    | "404"
+    | "corrupt"
+    | "ok";
   const ANSWERS: Record<string, Answer> = {
     nm000201: "403",
     nm000202: "500",
@@ -338,6 +348,8 @@ describe("error kinds through buildCoverageReport, real loadSummary against an S
     nm000206: "404",
     nm000207: "corrupt",
     nm000208: "ok",
+    nm000210: "408",
+    nm000211: "403-then-503",
   };
   /** Every request the stand-in saw: the dataset id and whether it carried a SigV4 signature. */
   const seen: { id: string; signed: boolean }[] = [];
@@ -350,8 +362,16 @@ describe("error kinds through buildCoverageReport, real loadSummary against an S
       port: 0,
       fetch(req) {
         const id = new URL(req.url).pathname.split("/")[1] ?? "";
-        seen.push({ id, signed: req.headers.get("authorization")?.startsWith("AWS4-") ?? false });
+        const signed = req.headers.get("authorization")?.startsWith("AWS4-") ?? false;
+        seen.push({ id, signed });
         switch (ANSWERS[id]) {
+          case "408":
+            return new Response("<Error><Code>RequestTimeout</Code></Error>", { status: 408 });
+          case "403-then-503":
+            // The unsigned read is refused; the signed fallback finds S3 unavailable.
+            return signed
+              ? new Response("<Error><Code>ServiceUnavailable</Code></Error>", { status: 503 })
+              : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
           case "403":
             return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
           case "500":
@@ -491,6 +511,52 @@ describe("error kinds through buildCoverageReport, real loadSummary against an S
     });
     expect(stateOf(report, "nm000208")?.kind).toBe("ok");
     expect(report.totals.error_timeout).toBe(1);
+    expectKindsSumToError(report);
+  });
+
+  test("408 is S3 being slow, not a refusal: upstream_5xx, never permission", async () => {
+    const report = await buildCoverageReport(envFor(server.url.origin, ["nm000210"]));
+    expect(stateOf(report, "nm000210")).toEqual({
+      kind: "error",
+      error_kind: "upstream_5xx",
+      status: 408,
+      message: "Failed to get loadSummary: HTTP 408",
+    });
+    expect(report.totals.error_permission).toBe(0);
+    expectKindsSumToError(report);
+  });
+
+  test("an unsigned 403 then a signed 503 is upstream_5xx: the signed answer decides", async () => {
+    const report = await buildCoverageReport(envFor(server.url.origin, ["nm000211"]));
+    expect(stateOf(report, "nm000211")).toEqual({
+      kind: "error",
+      error_kind: "upstream_5xx",
+      status: 503,
+      message: "Failed to get loadSummary: HTTP 503",
+    });
+    expect(seen.filter((r) => r.id === "nm000211")).toEqual([
+      { id: "nm000211", signed: false },
+      { id: "nm000211", signed: true },
+    ]);
+    expectKindsSumToError(report);
+  });
+
+  test("a fallback that cannot be signed (no access key bound) is permission", async () => {
+    // A Worker whose AWS_ACCESS_KEY_ID secret is missing: aws4fetch refuses to build the
+    // client, so the signed fallback never reaches S3.
+    const env = envFor(server.url.origin, ["nm000201"]) as unknown as Record<string, unknown>;
+    env.AWS_ACCESS_KEY_ID = undefined;
+    const before = seen.filter((r) => r.id === "nm000201").length;
+    const report = await buildCoverageReport(env as unknown as Bindings);
+    expect(stateOf(report, "nm000201")).toEqual({
+      kind: "error",
+      error_kind: "permission",
+      status: 0,
+      message:
+        "loadSummary signed-fallback failed dataset=nm000201 version=1.0.0: accessKeyId is a required option",
+    });
+    // Only the unsigned read reached the stand-in.
+    expect(seen.filter((r) => r.id === "nm000201").length - before).toBe(1);
     expectKindsSumToError(report);
   });
 
