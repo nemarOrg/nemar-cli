@@ -44,3 +44,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:23-08:00 | B0 done: ranked flake table saved to research/; inputs for G1b cards |
 | 2026-12-03T17:35-08:00 | publish checks cancelled by GitHub after success on 2770, 2774, 2763; asked lead (Q3); card A11 idempotent publish |
 | 2026-12-03T17:38-08:00 | repull-pipeline-run label-track test (2751) failed shard 6 on 2770, 2772, 2774; one rerun each; pulled 2751 into G1a as A12 |
+| 2026-12-03T17:49-08:00 | 2763 and 2772 both edit backend/test/auth-code-echo-fence.test.ts: the second to merge takes the epic in by a merge and reruns its gates |
+| 2026-12-03T17:53-08:00 | merged 2774 (2771 locale) as 4b9b9418 and 2770 (2679 MD5 shim) as f0816747; publish cancelled after success, npm read-back 200, per lead ruling |

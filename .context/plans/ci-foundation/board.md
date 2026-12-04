@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 35 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 37 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 1 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -65,19 +65,19 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | PS-B | Pre-screen sweep batch B (17) | W0 | worker | none | claude-worker | done | - | - | - | 2026-12-03T15:58 | 3h | 17 verdicts; closures in A7 |
 | R2709 | Review outside PR 2709 for 2622 | - | reviewer | none | - | blocked | - | 2709 | r1 contract+verification: 4 Important, changes requested | 2026-12-03T15:59 | 1h | author deadline 2026-12-05T17:00; then maintainer pushes consolidation |
 | A1 | Migration number guard 2128 | - | worker | none | - | done | - | 2760 | r1 panel 4 Important 2 Moderate fixed; r2 delta clean | 2026-12-03T16:01 | 4h | merged c057373e |
-| A2 | Loopback-only unit tier 2724 | - | worker-hard | none | - | review | - | 2763 | r1 panel 2 Important 4 Moderate fixed; r2 delta 1 Important fixed (manager revert check: 25 pass 1 fail) | 2026-12-03T16:06 | 1d | CI on 38a4ff87: egress grep self-triggered on its own test titles and found 3 more Resend tests; fixes running |
+| A2 | Loopback-only unit tier 2724 | - | worker-hard | none | - | review | - | 2763 | r1 panel 2 Important 4 Moderate fixed; r2 delta 1 Important fixed (manager revert check: 25 pass 1 fail) | 2026-12-03T16:06 | 1d | fixes at 47c6d44e (self-trigger filtered; 4 more Resend tests on loopback, 7 files total, accepted); CI running; collides with 2772 on auth-code-echo-fence.test.ts |
 | A3 | Home-directory guard 1349 | - | worker | none | claude-worker | todo | A2 | - | - | - | 4h | card ready; dispatch when 2763 merges |
 | A4 | Seeded GitHub logins 1057 | - | worker | none | - | done | - | 2765 | r1 panel 2 Important 4 Moderate fixed; r2 delta clean | 2026-12-03T16:15 | 4h | merged 2567f0c9; lead seeds dev after the epic merges |
 | A5 | Fixture ids from a counter 2424 | - | worker | none | - | done | - | 2762 | r1 contract+verification: 2 Important, 3 Moderate, all fixed (record on PR); not substantial | 2026-12-03T16:08 | 3h | merged e7fe723b into the epic |
-| A6 | One workerd MD5 shim 2679 | - | worker-light | none | - | review | - | 2770 | r1 contract clean; verification 2 Moderate + 2 small fixed (not substantial) | 2026-12-03T16:16 | 2h | merge on green CI at 68f4c4e5 |
+| A6 | One workerd MD5 shim 2679 | - | worker-light | none | - | done | - | 2770 | r1 contract clean; verification 2 Moderate + 2 small fixed (not substantial) | 2026-12-03T16:16 | 2h | merged f0816747 (publish gate per lead ruling) |
 | A7 | Sweep closures and CODE items | - | reviewer | none | - | active | PS-A,PS-B | - | - | 2026-12-03T16:07 | 3h | 18 closed; 7 moved out; 7 prod reads with lead; A8, A9 for CODE rows |
 | GATE-A | G1a epic-to-dev PR | - | reviewer | none | - | todo | A1,A2,A3,A4,A5,A6,A7 | - | - | - | 1d | seam review, full CI green, then report to lead |
 | A8 | Retire hallu QA sync script 1764 | - | worker-light | none | - | done | - | 2767 | r1 single: 3 Moderate comment fixes (not substantial) | 2026-12-03T16:31 | 2h | merged 8b7ad7e2; owner step on the processing host |
 | A9 | Dev allow-list refuses domains 1280 | - | worker | none | - | review | - | 2772 | r1 panel 1 Medium 4 Low 4 tests fixed; r2 delta clean | 2026-12-03T16:50 | 3h | CI at 951e4ccf; merge waits on Q1 default 2026-12-05T17:00 |
 | B0 | Rank unrelated CI failures (G1b input) | - | worker | none | claude-worker | done | - | - | - | 2026-12-03T16:50 | 4h | research/flakes-2026-12-03.md: nightly 2 green, 5 fail, 24 cancelled at 50 min (needs ~100 min serial); top flake zarr-source-check |
-| A10 | German locale survives a slow runner 2771 | - | worker | none | - | review | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merge on green CI at 93f55754 |
-| A11 | Idempotent npm preview publish | - | worker | none | - | review | - | 2782 | - | 2026-12-03T17:40 | 3h | r1 single reviewer (all lenses, budget) on 37f9f6df |
-| A12 | Pipeline-run test budget 2751 | - | worker | none | claude-worker | active | - | - | - | 2026-12-03T17:45 | 3h | impl-a12 running |
+| A10 | German locale survives a slow runner 2771 | - | worker | none | - | done | - | 2774 | r1 single 1 Important 3 Moderate fixed (verified 8 pass) | 2026-12-03T17:00 | 3h | merged 4b9b9418 (publish gate per lead ruling) |
+| A11 | Idempotent npm preview publish | - | worker | none | - | review | - | 2782 | r1 single 1 Important 1 Moderate 2 Low fixed; r2 delta clean | 2026-12-03T17:40 | 3h | merge on green CI at f61511f3 |
+| A12 | Pipeline-run test budget 2751 | - | worker | none | - | review | - | 2784 | r1 single: 3 Moderate fixed (verified order fix); not substantial | 2026-12-03T17:45 | 3h | merge on green CI at d806b019 |
 
 ## Questions
 
@@ -103,10 +103,10 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2709-verify | reviewer | - | Opus medium | R2709 | 2026-12-03T16:12 | done |
 | adv-1057 | advisor | claude-opus | Opus xhigh | A4 | 2026-12-03T16:03 | done |
 | impl-a5 | implementer | claude-worker | Opus medium | A5 | 2026-12-03T16:08 | done |
-| impl-a2 | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:06 | running |
+| impl-a2 | implementer | claude-worker | Opus high | A2 | 2026-12-03T16:06 | idle |
 | rev-2760-contract | reviewer | - | Opus medium | A1 | 2026-12-03T16:15 | done |
 | rev-2760-verify | reviewer | - | Opus medium | A1 | 2026-12-03T16:15 | done |
-| impl-a6 | implementer | claude-worker | Haiku max | A6 | 2026-12-03T16:16 | idle |
+| impl-a6 | implementer | claude-worker | Haiku max | A6 | 2026-12-03T16:16 | done |
 | impl-a4 | implementer | claude-worker | Opus medium | A4 | 2026-12-03T16:25 | done |
 | rev-2762-contract | reviewer | - | Opus medium | A5 | 2026-12-03T16:22 | done |
 | rev-2762-verify | reviewer | - | Opus medium | A5 | 2026-12-03T16:22 | done |
@@ -120,7 +120,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2767 | reviewer | - | Opus medium | A8 | 2026-12-03T16:48 | done |
 | impl-a9 | implementer | claude-worker | Opus medium | A9 | 2026-12-03T16:50 | idle |
 | b0 | research | claude-worker | Opus medium | B0 | 2026-12-03T16:50 | done |
-| impl-a10 | implementer | claude-worker | Opus medium | A10 | 2026-12-03T17:00 | idle |
+| impl-a10 | implementer | claude-worker | Opus medium | A10 | 2026-12-03T17:00 | done |
 | rev-2770-contract | reviewer | - | Opus medium | A6 | 2026-12-03T16:58 | done |
 | rev-2770-verify | reviewer | - | Opus medium | A6 | 2026-12-03T16:58 | done |
 | rev-2772-contract | reviewer | - | Opus medium | A9 | 2026-12-03T16:55 | done |
@@ -129,5 +129,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2774 | reviewer | - | Opus medium | A10 | 2026-12-03T17:05 | done |
 | rev-2772-delta | reviewer | - | Opus medium | A9 | 2026-12-03T17:15 | done |
 | impl-a11 | implementer | claude-worker | Opus medium | A11 | 2026-12-03T17:40 | idle |
-| impl-a12 | implementer | claude-worker | Opus medium | A12 | 2026-12-03T17:45 | running |
-| rev-2782 | reviewer | - | Opus medium | A11 | 2026-12-03T17:55 | running |
+| impl-a12 | implementer | claude-worker | Opus medium | A12 | 2026-12-03T17:45 | idle |
+| rev-2782 | reviewer | - | Opus medium | A11 | 2026-12-03T17:55 | done |
+| rev-2782-delta | reviewer | - | Opus medium | A11 | 2026-12-03T18:15 | done |
+| rev-2784 | reviewer | - | Opus medium | A12 | 2026-12-03T18:00 | done |
