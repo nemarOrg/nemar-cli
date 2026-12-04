@@ -10,8 +10,8 @@
  *   - DEDUP via the backend's own D1: `datasets.source_id` (already imported) and
  *     `import_jobs` (in-flight / terminally-failed) — not GitHub.
  *
- * Phase 1 only exposes these primitives + the pure set-diff. The paced cron that
- * calls them, the 90-min gate, the pick-one ordering, and the dispatch are Phase 2.
+ * This module exposes these primitives and the pure set-diff. The 30-minute tick that calls them,
+ * its rate-signal back-off and its dispatches live in auto-import.ts (ADR 0154: no pace cap).
  */
 
 import { SYSTEM_USER_ID } from "../lib/constants";
@@ -159,6 +159,10 @@ export async function discoverOpenNeuroDatasets(opts?: {
   db?: D1Database;
   /** The instant written as `first_seen_at`; defaults to now. */
   now?: Date;
+  /** Filled in when the scan completes: `exact` is true only when the scan saw exactly as many
+   *  datasets as OpenNeuro counted and no page lost a dataset's fields to an error. Only such a
+   *  scan may say a dataset is absent (ADR 0154's `not_found_dataset` re-check). */
+  scan?: { exact: boolean };
 }): Promise<DiscoveredDataset[]> {
   const doFetch = opts?.fetchImpl ?? fetch;
   const maxPages = opts?.maxPages ?? DEFAULT_MAX_PAGES;
@@ -247,15 +251,16 @@ export async function discoverOpenNeuroDatasets(opts?: {
   console.log(
     `[openneuro-discovery] scan complete: ${page + 1} page(s), scanned ${scannedTotal}/${expectedTotal ?? "?"} datasets, ${out.length} in-scope`,
   );
+  // Only an EXACT scan may say what was not in scope: every dataset OpenNeuro counted was seen, and
+  // no page lost a dataset's fields to an error.
+  const exact = expectedTotal !== null && scannedTotal === expectedTotal && !partialErrors;
+  if (opts?.scan) opts.scan.exact = exact;
   if (opts?.db) {
     // The time to publish is measured from these rows, but the scan is the importer's: a failed
     // write is logged loudly and the scan's answer still stands. A failed write records no scan
     // row, so the metrics see a gap with no recorded scan and start such a snapshot's clock at its
     // `created`, not at the late `first_seen_at` a later scan writes.
     try {
-      // Only an EXACT scan may say what was not in scope: every dataset OpenNeuro counted was
-      // seen, and no page lost a dataset's fields to an error.
-      const exact = expectedTotal !== null && scannedTotal === expectedTotal && !partialErrors;
       await recordSnapshotTimes(opts.db, out, (opts.now ?? new Date()).toISOString(), { exact });
     } catch (err) {
       console.error("[openneuro-discovery] recording snapshot times failed:", err);

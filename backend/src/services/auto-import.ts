@@ -3,17 +3,18 @@
  *
  * A prod-only cron (every 30 min) calls autoImportTick, which dispatches EVERY eligible new
  * in-scope OpenNeuro dataset, one id per `repository_dispatch` of onboard-openneuro, plus the
- * fast first retry of failed imports: gate on GitHub's and OpenNeuro's rate signals -> discover +
- * dedup (zero GitHub calls) -> recover quarantined imports by cause -> dispatch. Each dispatch
- * leases its dataset so a run still queued is never re-sent. Owner-locked: import AND publish (no
- * review gate). Behind AUTO_IMPORT_ENABLED so it ships dark.
+ * fast first retry of failed imports: the dispatch budget (GitHub's and OpenNeuro's rate signals,
+ * queued runs plus in-flight imports, one dispatch until the org copy of the workflow is live) ->
+ * discover + dedup -> recover quarantined imports by cause -> dispatch. Each dispatch leases its
+ * dataset so a run still queued is never re-sent. The daily retry sweep spends the same budget.
+ * Owner-locked: import AND publish (no review gate). Behind AUTO_IMPORT_ENABLED so it ships dark.
  */
 
 import type { Bindings } from "../types/bindings";
 import { triggerOpenNeuroOnboard } from "./github";
 import { getDatasetsToken } from "./github-auth";
 import { CENTRAL_WORKFLOW_REPO } from "./github/dispatch";
-import { GITHUB_API } from "./github/shared";
+import { GITHUB_API, GITHUB_RAW_ORIGIN, ghHeaders, rawContentUrl } from "./github/shared";
 import { ATTEMPT_START_SET_SQL } from "./import-recovery";
 import {
   AUTO_IMPORT_DISPATCH_ACTION,
@@ -202,44 +203,161 @@ export function nextBackoffMinutes(lastMinutes: number | null): number {
 }
 
 /**
- * The rate signal an error carries, or null (ADR 0154): GitHub 403 or 429, OpenNeuro 429 or any
- * 5xx. Read from the status the throwing call puts in its message, which `triggerOpenNeuroOnboard`
- * ("HTTP 429 - ...") and `discoverOpenNeuroDatasets` ("returned HTTP 503 on page 0") both do;
- * a test drives each real call against a stand-in, so a reworded message fails it.
+ * The OpenNeuro rate signal an error carries, or null (ADR 0154): a 429 or any 5xx, read from the
+ * status `discoverOpenNeuroDatasets` puts in its message ("returned HTTP 503 on page 0"); a test
+ * drives the real scan against a stand-in, so a reworded message fails it.
  */
-export function rateSignalOf(err: unknown, source: "github" | "openneuro"): string | null {
+export function openNeuroRateSignal(err: unknown): string | null {
   const message = err instanceof Error ? err.message : String(err);
   const m = /\bHTTP (\d{3})\b/.exec(message);
   if (!m) return null;
   const status = Number(m[1]);
-  if (source === "github") return status === 403 || status === 429 ? `github ${status}` : null;
   return status === 429 || status >= 500 ? `openneuro ${status}` : null;
 }
 
 /**
- * The number of queued workflow runs in nemarDatasets/.github: one GET per tick (`per_page=1`,
- * `total_count`). Throws on any non-2xx with its status ("HTTP 429") for {@link rateSignalOf}.
+ * GitHub's rate signal on an answered request, or null (ADR 0154). A 429 always is one. A 403 is
+ * one only with rate evidence: a `retry-after` header, `x-ratelimit-remaining: 0`, or GitHub's
+ * "secondary rate limit" wording. Any other 403 (a token that may not dispatch, say) is no reason
+ * to back off; it is logged as an error and the tick stops.
  */
-export async function countQueuedRuns(
+export function githubRateSignal(status: number, headers: Headers, body: string): string | null {
+  if (status === 429) return "github 429";
+  if (status !== 403) return null;
+  if (headers.get("retry-after") !== null) return "github 403 (retry-after)";
+  if (headers.get("x-ratelimit-remaining") === "0") return "github 403 (x-ratelimit-remaining: 0)";
+  if (/secondary rate limit/i.test(body)) return "github 403 (secondary rate limit)";
+  return null;
+}
+
+/** A GitHub request that was answered with an error status. */
+export class GitHubRefusal extends Error {
+  constructor(
+    readonly what: string,
+    readonly status: number,
+    readonly rateSignal: string | null,
+    detail: string,
+  ) {
+    super(`${what} refused: HTTP ${status}${detail ? ` - ${detail.slice(0, 300)}` : ""}`);
+    this.name = "GitHubRefusal";
+  }
+}
+
+/** True for an answered 4xx: GitHub refused the request, so it queued nothing. */
+export function isClientRefusal(err: unknown): boolean {
+  return err instanceof GitHubRefusal && err.status >= 400 && err.status < 500;
+}
+
+/**
+ * One `onboard-openneuro` dispatch of one id, as {@link triggerOpenNeuroOnboard} sends it, with the
+ * answer kept: a refusal throws {@link GitHubRefusal} carrying its status and its rate evidence. A
+ * failure with no answer (the network) rethrows as it came: GitHub may have queued the run.
+ */
+export async function dispatchOnboard(
+  sourceId: string,
   token: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<number> {
-  const res = await fetchImpl(
+  tag?: string | null,
+): Promise<void> {
+  const seen: { status?: number; headers?: Headers; body?: string } = {};
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await fetch(input, init);
+    if (!res.ok) {
+      seen.status = res.status;
+      seen.headers = res.headers;
+      seen.body = await res.clone().text();
+    }
+    return res;
+  }) as typeof fetch;
+  try {
+    await triggerOpenNeuroOnboard(sourceId, token, { tag, fetchImpl });
+  } catch (err) {
+    if (seen.status !== undefined && seen.headers !== undefined) {
+      throw new GitHubRefusal(
+        `dispatch of ${sourceId}`,
+        seen.status,
+        githubRateSignal(seen.status, seen.headers, seen.body ?? ""),
+        seen.body ?? "",
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * The number of queued workflow runs in nemarDatasets/.github: one GET per tick (`per_page=1`,
+ * `total_count`). A non-2xx throws {@link GitHubRefusal}.
+ */
+export async function countQueuedRuns(token: string): Promise<number> {
+  const res = await fetch(
     `${GITHUB_API()}/repos/${CENTRAL_WORKFLOW_REPO}/actions/runs?status=queued&per_page=1`,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "NEMAR-API",
-      },
-    },
+    { headers: ghHeaders(token) },
   );
-  if (!res.ok) throw new Error(`queued-runs read failed: HTTP ${res.status}`);
+  if (!res.ok) {
+    const body = await res.text();
+    throw new GitHubRefusal(
+      "queued-runs read",
+      res.status,
+      githubRateSignal(res.status, res.headers, body),
+      body,
+    );
+  }
   const body = (await res.json()) as { total_count?: unknown };
   if (typeof body.total_count !== "number" || !Number.isFinite(body.total_count)) {
     throw new Error("queued-runs read failed: no total_count in the answer");
   }
   return body.total_count;
+}
+
+/** Import jobs a run is working on now; each holds a runner the queue does not show. */
+export const IN_FLIGHT_IMPORTS_QUERY =
+  "SELECT COUNT(*) AS n FROM import_jobs WHERE status IN ('preparing', 'copying', 'finalizing')";
+
+/**
+ * The concurrency group the org copy of `onboard-openneuro.yml` must carry before a tick may send
+ * more than one dispatch (ADR 0154, release order): one group per id list. With the old group, one
+ * for every run, GitHub keeps one pending run and cancels the rest before they start.
+ */
+export const PER_DATASET_CONCURRENCY_GROUP =
+  "onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}";
+
+/** Where the org copy of the workflow lives: nemarDatasets/.github, branch `main`. */
+export const ORG_WORKFLOW_PATH = ".github/workflows/onboard-openneuro.yml";
+
+/**
+ * Read the org copy of `onboard-openneuro.yml` (an authenticated raw read of nemarDatasets/.github
+ * `main`, which spends no REST quota) and say whether it carries
+ * {@link PER_DATASET_CONCURRENCY_GROUP} as its `group:`. Read once per tick. Any failure to read
+ * answers false, so the tick stays at one dispatch: the safe side.
+ */
+export async function orgWorkflowHasPerDatasetGroup(
+  env: Pick<Bindings, "GITHUB_RAW_BASE">,
+  token: string,
+): Promise<boolean> {
+  const url = rawContentUrl(
+    env.GITHUB_RAW_BASE ?? GITHUB_RAW_ORIGIN,
+    ".github",
+    "main",
+    ORG_WORKFLOW_PATH,
+  );
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}`, "User-Agent": "NEMAR-API" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.warn(`[auto-import] org workflow read answered HTTP ${res.status}; one dispatch`);
+      return false;
+    }
+    const text = await res.text();
+    return text
+      .split("\n")
+      .some((line) => line.trim() === `group: ${PER_DATASET_CONCURRENCY_GROUP}`);
+  } catch (err) {
+    console.warn(
+      `[auto-import] org workflow read failed; one dispatch: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
 }
 
 /** What one tick did, for its log line and the tests. */
@@ -269,7 +387,8 @@ function sqliteUtc(ms: number): string {
     .replace(/\.\d+Z$/, "");
 }
 
-async function recordBackoff(
+/** Record a back-off for `signal`: 15 minutes, or double the last uncleared one. */
+export async function recordBackoff(
   db: D1Database,
   now: number,
   state: BackoffState,
@@ -285,19 +404,92 @@ async function recordBackoff(
   return { signal, minutes };
 }
 
+/** How many dispatches may go now, shared by the tick and the daily retry sweep (ADR 0154). */
+export type DispatchBudget =
+  | { ok: false; skipped: string; backoff?: { signal: string; minutes: number } }
+  | {
+      ok: true;
+      /** 40 minus (queued runs plus in-flight jobs), and at most 1 until the org copy is live. */
+      budget: number;
+      queued: number;
+      inFlight: number;
+      orgGroupLive: boolean;
+      backoffState: BackoffState;
+    };
+
+/**
+ * The dispatch budget (ADR 0154): a running back-off -> none; the queue read: more than
+ * {@link QUEUED_RUNS_LIMIT} queued runs or a GitHub rate signal records a back-off, any other
+ * failed read sends nothing; then the headroom, 40 minus (queued runs plus import jobs in flight),
+ * and at most one dispatch until the org copy of the workflow carries the per-dataset group.
+ */
+export async function readDispatchBudget(
+  env: Bindings,
+  token: string,
+  now: number,
+): Promise<DispatchBudget> {
+  const backoffState = readBackoffState(
+    await env.DB.prepare(AUTO_IMPORT_BACKOFF_STATE_QUERY).first<{
+      action: string;
+      details: string | null;
+    }>(),
+  );
+  if (backoffState.untilMs !== null && backoffState.untilMs > now) {
+    console.log(`[auto-import] backing off until ${new Date(backoffState.untilMs).toISOString()}`);
+    return { ok: false, skipped: "backoff" };
+  }
+  let queued: number;
+  try {
+    queued = await countQueuedRuns(token);
+  } catch (err) {
+    const signal = err instanceof GitHubRefusal ? err.rateSignal : null;
+    if (signal) {
+      return {
+        ok: false,
+        skipped: "backoff",
+        backoff: await recordBackoff(env.DB, now, backoffState, signal),
+      };
+    }
+    // Not a rate signal, and the queue's depth is unknown: dispatching blind could queue more runs
+    // than start within the stuck sweep's six hours. Nothing is sent; the next tick reads again.
+    console.error(
+      `[auto-import] could not read the queue; dispatching nothing: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { ok: false, skipped: "queue unread" };
+  }
+  if (queued > QUEUED_RUNS_LIMIT) {
+    return {
+      ok: false,
+      skipped: "backoff",
+      backoff: await recordBackoff(
+        env.DB,
+        now,
+        backoffState,
+        `${queued} queued runs (> ${QUEUED_RUNS_LIMIT})`,
+      ),
+    };
+  }
+  const row = await env.DB.prepare(IN_FLIGHT_IMPORTS_QUERY).first<{ n: number }>();
+  if (!row) throw new Error("[auto-import] in-flight count: D1 returned no row");
+  const inFlight = row.n;
+  const orgGroupLive = await orgWorkflowHasPerDatasetGroup(env, token);
+  let budget = Math.max(0, QUEUED_RUNS_LIMIT - queued - inFlight);
+  if (!orgGroupLive) budget = Math.min(budget, 1);
+  return { ok: true, budget, queued, inFlight, orgGroupLive, backoffState };
+}
+
 /**
  * One auto-import tick (ADR 0154). A no-op unless AUTO_IMPORT_ENABLED='true'. In order:
  *   1. the emergency brake (AUTO_IMPORT_MIN_INTERVAL_MIN; none by default);
- *   2. a recorded back-off still running -> nothing;
- *   3. the queue: more than {@link QUEUED_RUNS_LIMIT} queued runs, or a GitHub 403/429 on the read,
- *      records a back-off and dispatches nothing; any other failed read skips the tick;
- *   4. discovery (an OpenNeuro 429/5xx records a back-off), then the quarantine-recovery pass with
- *      the discovered ids;
- *   5. every eligible new dataset, leased ones left out, one id per dispatch, at most the queue's
- *      headroom: each reserves its slot and lease first, then dispatches, then stamps the attempt;
- *   6. the fast first retries, in what headroom is left.
- * The tick stops at the first failed dispatch; a GitHub 403/429 there records a back-off. A tick
- * that ran to its end clears an expired back-off, so the next signal starts at 15 minutes again.
+ *   2. the dispatch budget ({@link readDispatchBudget}): back-off, queue, in-flight jobs, org copy;
+ *   3. discovery (an OpenNeuro 429/5xx records a back-off), then the quarantine-recovery pass, with
+ *      the discovered ids only when the scan was exact;
+ *   4. every eligible new dataset, leased ones left out, one id per dispatch, within the budget:
+ *      each reserves its slot and lease first, then dispatches, then stamps the attempt;
+ *   5. the fast first retries, in what budget is left.
+ * The tick stops at the first failed dispatch; a GitHub rate signal there records a back-off. A tick
+ * that had headroom and ran to its end clears an expired back-off, so the next signal starts at 15
+ * minutes again; a tick with no headroom proves nothing and clears nothing.
  */
 export async function autoImportTick(
   env: Bindings,
@@ -324,63 +516,46 @@ export async function autoImportTick(
     }
   }
 
-  const backoff = readBackoffState(
-    await env.DB.prepare(AUTO_IMPORT_BACKOFF_STATE_QUERY).first<{
-      action: string;
-      details: string | null;
-    }>(),
-  );
-  if (backoff.untilMs !== null && backoff.untilMs > now) {
-    console.log(`[auto-import] backing off until ${new Date(backoff.untilMs).toISOString()}`);
-    return { ...result, skipped: "backoff" };
-  }
-
   const token = await getDatasetsToken(env);
-  let queued: number;
-  try {
-    queued = await countQueuedRuns(token);
-  } catch (err) {
-    const signal = rateSignalOf(err, "github");
-    if (signal) {
-      result.backoff = await recordBackoff(env.DB, now, backoff, signal);
-      return { ...result, skipped: "backoff" };
-    }
-    // Not a rate signal, and the queue's depth is unknown: dispatching blind could queue more runs
-    // than start within the stuck sweep's six hours. Nothing is sent; the next tick reads again.
-    console.error(
-      `[auto-import] could not read the queue; dispatching nothing this tick: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return { ...result, skipped: "queue unread" };
+  const budget = await readDispatchBudget(env, token, now);
+  if (!budget.ok) {
+    return budget.backoff
+      ? { ...result, skipped: budget.skipped, backoff: budget.backoff }
+      : { ...result, skipped: budget.skipped };
   }
-  if (queued > QUEUED_RUNS_LIMIT) {
-    result.backoff = await recordBackoff(
-      env.DB,
-      now,
-      backoff,
-      `${queued} queued runs (> ${QUEUED_RUNS_LIMIT})`,
+  const backoff = budget.backoffState;
+  let headroom = budget.budget;
+  if (!budget.orgGroupLive) {
+    console.warn(
+      "[auto-import] the org copy of onboard-openneuro.yml lacks the per-dataset group; one dispatch this tick",
     );
-    return { ...result, skipped: "backoff" };
   }
-  let headroom = QUEUED_RUNS_LIMIT - queued;
 
   // `db`: the scan also records each in-scope snapshot's time, from which the time to publish is
   // measured (epic #2713). It writes only `openneuro_snapshot_times`; the set-diff stays id-only.
+  // `scan`: whether OpenNeuro's count was met exactly, the only scan that may say a dataset is gone.
+  const scan = { exact: false };
   let discovered: DiscoveredDataset[];
   try {
-    discovered = await discoverOpenNeuroDatasets({ db: env.DB, fetchImpl: opts.openNeuroFetch });
+    discovered = await discoverOpenNeuroDatasets({
+      db: env.DB,
+      fetchImpl: opts.openNeuroFetch,
+      scan,
+    });
   } catch (err) {
-    const signal = rateSignalOf(err, "openneuro");
+    const signal = openNeuroRateSignal(err);
     if (!signal) throw err;
     result.backoff = await recordBackoff(env.DB, now, backoff, signal);
     return { ...result, skipped: "backoff" };
   }
 
   // Quarantined imports by cause (ADR 0154), before the candidates are read: a `not_found_dataset`
-  // discovery lists again becomes `failed`, a candidate of this very tick.
+  // discovery lists again becomes `failed`, a candidate of this very tick. Only an exact scan may
+  // decide `not_found_dataset` either way; any other scan passes no ids.
   try {
     const recovered = await recoverQuarantinedImports(env.DB, {
       now,
-      discovered: new Set(discovered.map((d) => d.id)),
+      discovered: scan.exact ? new Set(discovered.map((d) => d.id)) : null,
     });
     if (Object.values(recovered).some((n) => n > 0)) {
       console.log(`[auto-import] quarantine recovery: ${JSON.stringify(recovered)}`);
@@ -418,7 +593,7 @@ export async function autoImportTick(
     // RESERVE THE SLOT AND THE LEASE BEFORE DISPATCHING (#780 review, ADR 0154). The row is the
     // lease: until `dispatched_until`, or the run's first callback, the dataset is no candidate of
     // either engine, so a run still queued is never re-sent. If this write throws, nothing is sent
-    // and the tick aborts loudly. A dispatch GitHub refuses ends the lease again (below).
+    // and the tick aborts loudly. A dispatch GitHub refuses with a 4xx ends the lease (below).
     await env.DB.prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)")
       .bind(
         AUTO_IMPORT_DISPATCH_ACTION,
@@ -437,26 +612,10 @@ export async function autoImportTick(
 
     try {
       // Pinned to the tag discovery found, never the mirror's default HEAD (ADR 0111 decision 10).
-      await triggerOpenNeuroOnboard(picked.id, token, { tag: picked.latestTag });
+      await dispatchOnboard(picked.id, token, picked.latestTag);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const signal = rateSignalOf(err, "github");
-      console.error(`[auto-import] dispatch of ${picked.id} failed; stopping the tick: ${message}`);
-      // GitHub answered with a refusal, so no run was queued: the lease ends here. Without an
-      // answer (a network error) GitHub may have queued it, and the lease runs out instead.
-      if (/\bHTTP \d{3}\b/.test(message)) {
-        await env.DB.prepare(
-          "INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)",
-        )
-          .bind(
-            AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
-            picked.id,
-            JSON.stringify({ error: message.slice(0, 300) }),
-          )
-          .run();
-      }
-      if (signal) result.backoff = await recordBackoff(env.DB, now, backoff, signal);
       stopped = true;
+      result.backoff = await afterFailedDispatch(env.DB, now, backoff, picked.id, err);
       break;
     }
     headroom--;
@@ -496,12 +655,13 @@ export async function autoImportTick(
     result.retried = retries.dispatched;
     if (retries.dispatchError !== undefined) {
       stopped = true;
-      const signal = rateSignalOf(retries.dispatchError, "github");
+      const signal =
+        retries.dispatchError instanceof GitHubRefusal ? retries.dispatchError.rateSignal : null;
       if (signal) result.backoff = await recordBackoff(env.DB, now, backoff, signal);
     }
   }
 
-  if (!stopped && !result.backoff && backoff.lastMinutes !== null) {
+  if (!stopped && !result.backoff && budget.budget > 0 && backoff.lastMinutes !== null) {
     await env.DB.prepare(
       "INSERT INTO audit_log (action, resource_id, details) VALUES (?, 'auto-import', ?)",
     )
@@ -509,9 +669,37 @@ export async function autoImportTick(
       .run();
   }
   console.log(
-    `[auto-import] dispatched ${result.dispatched.length} new and ${result.retried} first retries (${candidates.length} candidates, ${queued} queued before)`,
+    `[auto-import] dispatched ${result.dispatched.length} new and ${result.retried} first retries (${candidates.length} candidates, ${budget.queued} queued and ${budget.inFlight} in flight before)`,
   );
   return result;
+}
+
+/**
+ * After a dispatch the tick sent failed: an answered 4xx queued no run, so its lease ends
+ * (`auto_import_dispatch_refused`); a GitHub rate signal records a back-off, which is returned; any
+ * other failure is an error in the log, and the tick stops either way.
+ */
+async function afterFailedDispatch(
+  db: D1Database,
+  now: number,
+  backoff: BackoffState,
+  sourceId: string,
+  err: unknown,
+): Promise<{ signal: string; minutes: number } | undefined> {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[auto-import] dispatch of ${sourceId} failed; stopping the tick: ${message}`);
+  if (isClientRefusal(err)) {
+    await db
+      .prepare("INSERT INTO audit_log (action, resource_id, details) VALUES (?, ?, ?)")
+      .bind(
+        AUTO_IMPORT_DISPATCH_REFUSED_ACTION,
+        sourceId,
+        JSON.stringify({ error: message.slice(0, 300) }),
+      )
+      .run();
+  }
+  const signal = err instanceof GitHubRefusal ? err.rateSignal : null;
+  return signal ? recordBackoff(db, now, backoff, signal) : undefined;
 }
 
 /** The source ids leased at `now` (`LEASED_SOURCE_IDS_QUERY`). A null result throws, as the

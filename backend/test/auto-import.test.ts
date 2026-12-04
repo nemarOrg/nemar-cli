@@ -19,6 +19,8 @@ import {
   AUTO_IMPORT_BACKOFF_STATE_QUERY,
   AUTO_IMPORT_GATE_QUERY,
   type FailedJobInfo,
+  ORG_WORKFLOW_PATH,
+  PER_DATASET_CONCURRENCY_GROUP,
   autoImportTick,
   decideAutoImportGate,
   mapToNemarId,
@@ -40,6 +42,7 @@ const ds = (id: string): DiscoveredDataset => ({
   latestCreated: null,
   modalities: ["eeg"],
 });
+/** An emergency brake of 25 minutes, as an owner might set one (ADR 0154: none by default). */
 const GATE_MS = 25 * 60 * 1000;
 
 describe("mapToNemarId", () => {
@@ -77,20 +80,20 @@ describe("resolveMinIntervalMs (the emergency brake, ADR 0154)", () => {
   });
 });
 
-describe("decideAutoImportGate", () => {
+describe("decideAutoImportGate (the emergency brake, when one is set)", () => {
   const now = Date.parse("2026-06-17T12:00:00Z");
   test("never dispatched -> proceed", () => {
     expect(
       decideAutoImportGate({ lastDispatchAt: null, now, minIntervalMs: GATE_MS }).proceed,
     ).toBe(true);
   });
-  test("< 25 min since last -> gated", () => {
+  test("a 25-minute brake: under 25 min since the last dispatch -> braked", () => {
     const last = "2026-06-17 11:50:00"; // 10 min ago
     expect(
       decideAutoImportGate({ lastDispatchAt: last, now, minIntervalMs: GATE_MS }).proceed,
     ).toBe(false);
   });
-  test(">= 25 min since last -> proceed", () => {
+  test("a 25-minute brake: 25 min or more since the last dispatch -> proceed", () => {
     const last = "2026-06-17 11:30:00"; // 30 min ago (one cron tick)
     expect(
       decideAutoImportGate({ lastDispatchAt: last, now, minIntervalMs: GATE_MS }).proceed,
@@ -152,7 +155,7 @@ describe("pickEligibleDatasets", () => {
   });
 });
 
-describe("triggerOpenNeuroOnboard (injected fetch, real Response)", () => {
+describe("triggerOpenNeuroOnboard, which dispatchOnboard wraps (injected fetch, real Response)", () => {
   function capturing(): { fetchImpl: typeof fetch; body: () => Record<string, unknown> } {
     let captured: { url: string; init: RequestInit } | null = null;
     const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -225,7 +228,7 @@ describe("AUTO_IMPORT_GATE_QUERY against a real audit_log", () => {
   // Regression guard: the column is `timestamp` (migration 0001), not
   // `created_at` -- the wrong name made the gate query throw and the tick never
   // fire. Run the real query against the real audit_log shape.
-  test("reads the latest auto_import_dispatch timestamp and feeds the gate", () => {
+  test("reads the latest auto_import_dispatch timestamp and feeds the brake", () => {
     const db = new Database(":memory:");
     db.run(
       "CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL DEFAULT (datetime('now')), user_id INTEGER, action TEXT NOT NULL, resource_type TEXT, resource_id TEXT, details TEXT, ip_address TEXT)",
@@ -282,9 +285,17 @@ describe("migration 0047: import_jobs.auto_attempts", () => {
 const standIn = {
   queued: 0,
   queuedStatus: 200,
-  /** Statuses for the next dispatches, in order; 204 once empty. */
-  dispatchStatuses: [] as number[],
+  /** Answers for the next dispatches, in order; 204 once empty. */
+  dispatchStatuses: [] as Array<
+    number | { status: number; headers?: Record<string, string>; body?: string }
+  >,
+  queuedAnswer: null as null | { status: number; headers?: Record<string, string>; body?: string },
   openNeuroStatus: 200,
+  /** What OpenNeuro counts beyond what it lists: above 0, the scan is not exact. */
+  uncounted: 0,
+  /** The org copy of the workflow: the per-dataset group, the old one, or no file. */
+  orgWorkflow: "per-dataset" as "per-dataset" | "old" | "missing",
+  orgReads: 0,
   /** The OpenNeuro ids discovery lists. */
   listed: [] as string[],
   /** OpenNeuro ids of every dispatch GitHub accepted, in order. */
@@ -300,6 +311,10 @@ function resetStandIn(listed: string[]): void {
   standIn.queuedStatus = 200;
   standIn.dispatchStatuses = [];
   standIn.openNeuroStatus = 200;
+  standIn.uncounted = 0;
+  standIn.orgWorkflow = "per-dataset";
+  standIn.orgReads = 0;
+  standIn.queuedAnswer = null;
   standIn.listed = listed;
   standIn.sent = [];
   standIn.dispatchAttempts = 0;
@@ -314,15 +329,23 @@ beforeAll(() => {
       if (req.method === "GET" && url.pathname === "/repos/nemarDatasets/.github/actions/runs") {
         standIn.queueReads++;
         expect(url.searchParams.get("status")).toBe("queued");
+        const a = standIn.queuedAnswer;
+        if (a) return new Response(a.body ?? "no", { status: a.status, headers: a.headers });
         if (standIn.queuedStatus !== 200)
           return new Response("no", { status: standIn.queuedStatus });
         return Response.json({ total_count: standIn.queued, workflow_runs: [] });
       }
       if (req.method === "POST" && url.pathname === "/repos/nemarDatasets/.github/dispatches") {
         standIn.dispatchAttempts++;
-        const status = standIn.dispatchStatuses.shift() ?? 204;
+        const next = standIn.dispatchStatuses.shift() ?? 204;
+        const answer = typeof next === "number" ? { status: next } : next;
         const body = (await req.json()) as { client_payload: { openneuro_ids: string } };
-        if (status !== 204) return new Response("refused", { status });
+        if (answer.status !== 204) {
+          return new Response(answer.body ?? "refused", {
+            status: answer.status,
+            headers: answer.headers,
+          });
+        }
         standIn.sent.push(body.client_payload.openneuro_ids);
         return new Response(null, { status: 204 });
       }
@@ -333,7 +356,11 @@ beforeAll(() => {
         return Response.json({
           data: {
             datasets: {
-              pageInfo: { count: standIn.listed.length, hasNextPage: false, endCursor: null },
+              pageInfo: {
+                count: standIn.listed.length + standIn.uncounted,
+                hasNextPage: false,
+                endCursor: null,
+              },
               edges: standIn.listed.map((id) => ({
                 node: {
                   id,
@@ -347,6 +374,24 @@ beforeAll(() => {
             },
           },
         });
+      }
+      if (
+        req.method === "GET" &&
+        url.pathname === `/nemarDatasets/.github/main/${ORG_WORKFLOW_PATH}`
+      ) {
+        standIn.orgReads++;
+        expect(req.headers.get("authorization")).toBe("Bearer test-pat");
+        if (standIn.orgWorkflow === "missing") {
+          return new Response("404: Not Found", { status: 404 });
+        }
+        return new Response(
+          standIn.orgWorkflow === "per-dataset"
+            ? AUTHORING_WORKFLOW
+            : AUTHORING_WORKFLOW.replace(
+                `group: ${PER_DATASET_CONCURRENCY_GROUP}`,
+                "group: onboard-openneuro-${{ github.ref }}",
+              ),
+        );
       }
       return new Response("not found", { status: 404 });
     },
@@ -370,9 +415,16 @@ function tickEnv(db: Database, vars: Record<string, string> = {}): Bindings {
     ENVIRONMENT: "production",
     AUTO_IMPORT_ENABLED: "true",
     GITHUB_ADMIN_PAT: "test-pat",
+    GITHUB_RAW_BASE: base,
     ...vars,
   } as unknown as Bindings;
 }
+
+/** The authoring copy of the workflow, which the org copy must match. */
+const AUTHORING_WORKFLOW = readFileSync(
+  join(import.meta.dir, "..", "..", ".github", "dataset-workflows", "onboard-openneuro.yml"),
+  "utf8",
+);
 
 const FIVE = ["ds000001", "ds000002", "ds000003", "ds000004", "ds000005"];
 const MIN = 60 * 1000;
@@ -411,7 +463,7 @@ describe("autoImportTick dispatches every eligible dataset", () => {
     }
   });
 
-  test("one tick never queues past the limit: 38 queued leaves room for two", async () => {
+  test("the headroom bounds one tick: 38 queued leave room for two", async () => {
     resetStandIn(FIVE);
     standIn.queued = 38;
     const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
@@ -545,7 +597,7 @@ describe("autoImportTick leases what it dispatched", () => {
 });
 
 describe("autoImportTick backs off on rate signals, not on a pace", () => {
-  test("41 queued runs stop dispatch until the back-off ends; the next clean tick clears it", async () => {
+  test("41 queued runs stop dispatch until the back-off ends; the next tick with headroom clears it", async () => {
     resetStandIn(FIVE);
     standIn.queued = 41;
     const db = freshDb();
@@ -566,7 +618,7 @@ describe("autoImportTick backs off on rate signals, not on a pace", () => {
     expect(state).toEqual({ untilMs: null, lastMinutes: null });
   });
 
-  test("a GitHub 429 on a dispatch backs off, doubling while it repeats", async () => {
+  test("a GitHub 429 on a dispatch backs off, doubling while it repeats; a 4xx leaves no lease", async () => {
     resetStandIn(FIVE);
     standIn.dispatchStatuses = [429];
     const db = freshDb();
@@ -650,7 +702,7 @@ describe("autoImportTick retries a failure fast, once, and recovers quarantines 
     expect(rows[1]).toEqual({
       dataset_id: "on000010",
       status: "quarantined",
-      last_error: `quarantined: not_found_dataset (not found upstream on ${new Date(now).toISOString().slice(0, 10)})`,
+      last_error: `quarantined: not_found_dataset (not listed by OpenNeuro's in-scope discovery on ${new Date(now).toISOString().slice(0, 10)})`,
     });
 
     // Once: a second tick neither re-checks nor re-notes.
@@ -659,5 +711,174 @@ describe("autoImportTick retries a failure fast, once, and recovers quarantines 
       .query("SELECT last_error FROM import_jobs WHERE dataset_id = 'on000010'")
       .get() as { last_error: string };
     expect(again.last_error).toBe(rows[1]?.last_error as string);
+  });
+});
+
+describe("autoImportTick sends one dispatch until the org copy carries the per-dataset group", () => {
+  test("the authoring copy carries the group the readback looks for", () => {
+    expect(AUTHORING_WORKFLOW.split("\n").map((l) => l.trim())).toContain(
+      `group: ${PER_DATASET_CONCURRENCY_GROUP}`,
+    );
+  });
+
+  for (const state of ["old", "missing"] as const) {
+    test(`an org copy that is ${state === "old" ? "the old one" : "unreadable"}: one dispatch, read once`, async () => {
+      resetStandIn(FIVE);
+      standIn.orgWorkflow = state;
+      const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
+      expect(r.dispatched).toEqual(["ds000001"]);
+      expect(standIn.orgReads).toBe(1);
+    });
+  }
+
+  test("the per-dataset org copy: every eligible dataset, the org copy read once", async () => {
+    resetStandIn(FIVE);
+    const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
+    expect(r.dispatched).toEqual(FIVE);
+    expect(standIn.orgReads).toBe(1);
+  });
+});
+
+describe("autoImportTick counts in-flight imports against the headroom", () => {
+  function inFlight(db: Database, n: number): void {
+    for (let i = 0; i < n; i++) {
+      db.run(
+        `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status)
+         VALUES (?, 'openneuro', ?, 'copy', 'copying')`,
+        [`on10000${i}`, `ds10000${i}`],
+      );
+    }
+  }
+
+  test("30 queued and 8 importing leave room for two", async () => {
+    resetStandIn(FIVE);
+    standIn.queued = 30;
+    const db = freshDb();
+    inFlight(db, 8);
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+    expect(r.dispatched).toEqual(["ds000001", "ds000002"]);
+  });
+
+  test("a tick with no headroom sends nothing and does not clear an expired back-off", async () => {
+    resetStandIn(FIVE);
+    standIn.queued = 41;
+    const db = freshDb();
+    const now = Date.now();
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    standIn.queued = 32;
+    inFlight(db, 8);
+    const full = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 16 * MIN });
+    expect(full.dispatched).toEqual([]);
+    const state = readBackoffState(db.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get() as never);
+    expect(state.lastMinutes).toBe(15);
+  });
+});
+
+describe("autoImportTick reads a GitHub 403 as a rate signal only with evidence", () => {
+  test("a 403 with x-ratelimit-remaining: 0 backs off; a plain 403 stops the tick and ends the lease", async () => {
+    resetStandIn(FIVE);
+    standIn.dispatchStatuses = [{ status: 403, headers: { "x-ratelimit-remaining": "0" } }];
+    const db = freshDb();
+    const now = Date.now();
+    const limited = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(limited.backoff?.signal).toBe("github 403 (x-ratelimit-remaining: 0)");
+
+    resetStandIn(FIVE);
+    standIn.dispatchStatuses = [{ status: 403, body: "Resource not accessible by integration" }];
+    const db2 = freshDb();
+    const plain = await autoImportTick(tickEnv(db2), { openNeuroFetch, now });
+    expect(plain.dispatched).toEqual([]);
+    expect(plain.backoff).toBeUndefined();
+    expect(db2.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get()).toBeNull();
+    // A 4xx queued no run: the next tick may send ds000001 again.
+    const next = await autoImportTick(tickEnv(db2), { openNeuroFetch, now: now + 30 * MIN });
+    expect(next.dispatched).toEqual(FIVE);
+  });
+
+  test("a 403 with retry-after or the secondary-rate-limit words backs off", async () => {
+    for (const answer of [
+      { status: 403, headers: { "retry-after": "60" } },
+      { status: 403, body: '{"message":"You have exceeded a secondary rate limit."}' },
+    ]) {
+      resetStandIn(FIVE);
+      standIn.dispatchStatuses = [answer];
+      const r = await autoImportTick(tickEnv(freshDb()), { openNeuroFetch, now: Date.now() });
+      expect(r.backoff?.minutes).toBe(15);
+    }
+  });
+
+  test("a plain 403 on the queue read skips the tick without a back-off", async () => {
+    resetStandIn(FIVE);
+    standIn.queuedAnswer = { status: 403, body: "Resource not accessible by integration" };
+    const db = freshDb();
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now: Date.now() });
+    expect(r.skipped).toBe("queue unread");
+    expect(db.query(AUTO_IMPORT_BACKOFF_STATE_QUERY).get()).toBeNull();
+  });
+
+  test("a 5xx on a dispatch keeps the lease: GitHub may have queued the run", async () => {
+    resetStandIn(FIVE);
+    standIn.dispatchStatuses = [502];
+    const db = freshDb();
+    const now = Date.now();
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    const next = await autoImportTick(tickEnv(db), { openNeuroFetch, now: now + 30 * MIN });
+    expect(next.dispatched).toEqual(["ds000002", "ds000003", "ds000004", "ds000005"]);
+  });
+});
+
+describe("autoImportTick decides not_found_dataset only from an exact scan", () => {
+  test("a scan short of OpenNeuro's count neither retries nor notes", async () => {
+    resetStandIn(["ds000009"]);
+    // OpenNeuro counts 21 and the scan sees 20: inside the truncation guard's 90%, so the scan
+    // stands, but it is not exact, so it may not say ds000010 is gone or ds000009 is back.
+    standIn.uncounted = 1;
+    standIn.listed = Array.from({ length: 19 }, (_, i) => `ds2000${String(i).padStart(2, "0")}`);
+    standIn.listed.push("ds000009");
+    const db = freshDb();
+    const now = Date.now();
+    const old = sqliteAt(now - 2 * 24 * 60 * MIN);
+    for (const id of ["000009", "000010"]) {
+      db.run(
+        `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                  updated_at, completed_at)
+         VALUES (?, 'openneuro', ?, 'prepare', 'quarantined', 'quarantined: not_found_dataset', ?, ?)`,
+        [`on${id}`, `ds${id}`, old, old],
+      );
+    }
+    await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    const rows = db
+      .query(
+        "SELECT status, last_error FROM import_jobs WHERE dataset_id IN ('on000009','on000010')",
+      )
+      .all() as { status: string; last_error: string }[];
+    expect(rows).toEqual([
+      { status: "quarantined", last_error: "quarantined: not_found_dataset" },
+      { status: "quarantined", last_error: "quarantined: not_found_dataset" },
+    ]);
+  });
+});
+
+describe("the fast first retry leases what it sends", () => {
+  test("a retried dataset is leased like a new one", async () => {
+    resetStandIn([]);
+    const db = freshDb();
+    const now = Date.now();
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, last_error,
+                                updated_at, completed_at)
+       VALUES ('on000008', 'openneuro', 'ds000008', 'prepare', 'quarantined', ?, ?, ?)`,
+      [
+        `${OPENNEURO_MIRROR_LAG_MARKER} ds000008: not mirrored yet`,
+        sqliteAt(now - 40 * MIN),
+        sqliteAt(now - 40 * MIN),
+      ],
+    );
+    const r = await autoImportTick(tickEnv(db), { openNeuroFetch, now });
+    expect(r.retried).toBe(1);
+    const leasedIds = (
+      db.query(LEASED_SOURCE_IDS_QUERY).all(sqliteAt(now)) as { resource_id: string }[]
+    ).map((x) => x.resource_id);
+    expect(leasedIds).toEqual(["ds000008"]);
   });
 });

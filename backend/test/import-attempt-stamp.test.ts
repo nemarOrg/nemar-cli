@@ -209,6 +209,8 @@ describe("an import attempt is stamped where it starts", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0154) goes to the stand-in, which has no such file: one dispatch.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings);
     expect(dispatches).toEqual(["onboard-openneuro"]);
     expectFreshAttempt("on000777");
@@ -221,6 +223,8 @@ describe("an import attempt is stamped where it starts", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
+      // The org-copy readback (ADR 0154) goes to the stand-in, which has no such file: one dispatch.
+      GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings);
     expect(dispatches).toEqual(["onboard-openneuro"]);
     expectFreshAttempt("on000777");
