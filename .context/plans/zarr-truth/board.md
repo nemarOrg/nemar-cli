@@ -1,0 +1,91 @@
+# G8 wave 1: Zarr conversion truth (0.10.75)
+
+<!--
+manager-loop board: state only, history goes to the -log file beside it, specs to the plan and cards.
+Write through the helper (manager_board.py set, tick, ask, propose, spend) and run `check` after any hand edit.
+The owner owns Parity, Slots, and Budget limits: the manager proposes changes there, never makes them.
+These are the defaults; the owner's approval of the plan accepts them.
+Step states: outline (not dispatchable), todo, active, review, blocked, owner (waits on the owner), done, dropped.
+In Steps and Questions, the first column holds each row's identifier (ID); in Steps, PR holds the pull request (PR) number.
+-->
+
+## Now
+
+| Key | Value |
+|---|---|
+| Plan | .context/plans/zarr-truth/plan.md |
+| Repo | nemarOrg/nemar-cli |
+| Integration branch | feature/issue-2754-epic-zarr-truth |
+| Manager id | g8-zarr-truth |
+| State | running |
+| Cadence | 30m with workers running, 60m waiting on people |
+| Last tick | 2026-12-03T16:00-08:00 |
+| Next tick | 2026-12-03T16:30-08:00 |
+| Stop when | every step done, or all remaining work waits on the owner |
+| Created | 2026-12-03T15:58-08:00 |
+
+## Parity
+
+| Tier | Claude | Codex | Copilot | Notes |
+|---|---|---|---|---|
+| worker-light | Haiku max | gpt-6-luna max | cost-efficient coding model | clear, repeatable cards from a fully specified brief |
+| worker | Opus medium | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
+| worker-hard | Opus high | gpt-6.1-terra xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
+| lead | Opus xhigh | gpt-6.2-sol xhigh | strong reasoning model | default for planning, design, first-level advice |
+| frontier | Fable | gpt-6.2-astra xhigh | strongest model | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
+| reviewer | Opus medium | gpt-6-luna max | balanced coding model | a different model family from the implementer when possible |
+
+## Slots
+
+| Slot | Platform | Tiers | Max | Can | Notes |
+|---|---|---|---|---|---|
+| claude-worker | Claude | worker-light, worker, worker-hard | 2 | gui, browser | graphical user interface (GUI) or computer use only with the owner's announced consent |
+| claude-opus | Claude | lead | 1 | | advisor consults only |
+| codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
+
+## Budget
+
+| Item | Limit | Used | Resets | Notes |
+|---|---|---|---|---|
+| Agents today | 40 | 0 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
+| Advisor consults | 3 | 0 | never | lead tier; frontier only when the owner or the plan says |
+
+## Waves
+
+| Wave | Goal | Agents | State | Exit gate |
+|---|---|---|---|---|
+
+## Steps
+
+| ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | - | todo | - | - | - | - | 8h | dispatch; ADR number and index token from lead |
+| C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | - | todo | - | - | - | - | 6h | dispatch |
+| C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | outline | C1 | - | - | - | 8h | card after C1 merges |
+| C4 | #1666 carried failures survive a retry | - | worker | - | - | outline | C3 | - | - | - | 6h | card after C3 merges |
+| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | outline | A1 | - | - | - | 8h | card; shares hallu-zarr.sh with A1 |
+| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | outline | - | - | - | - | 4h | card |
+| B2 | #1805 failure codes per dataset in API | - | worker | token | - | outline | C4 | - | - | - | 6h | openapi token from lead |
+| B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 from lead |
+| O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 from lead |
+| O2 | #1545 #1122 host follow-ons | - | - | owner | - | owner | - | - | - | - | - | R4 R5 in owner queue |
+
+## Questions
+
+| ID | Step | Question | Options | Default | Needed by | State | Answer |
+|---|---|---|---|---|---|---|---|
+| Q1 | - | A1 adds one owner step per release: sign deploy/vX.Y.Z with an owner-held SSH key after auto-tag (advisor ruling on #1379). Accept this as the deploy model for the processing host? | accept (Recommended) / keep branch-following, close #1379 as accepted risk | accept (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+| Q2 | - | Staging (--test) clone follows dev as the same unix user that can read the production AWS profile. Gate it with owner-signed deploy-dev/* tags, or a separate unix user? | deploy-dev signed tags (Recommended) / separate unix user | deploy-dev signed tags (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+| Q3 | - | Deploy signing key type and a second signer? | ed25519-sk, no second signer (Recommended) / passphrase file key / add a second signer | ed25519-sk, no second signer (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+| Q4 | - | Hash-lock scripts/zarr/requirements.txt to close the PyPI path? | separate issue (Recommended) / inside A1 | separate issue (Recommended) | 2026-12-05T16:00-08:00 | open |  |
+
+## Proposals
+
+| ID | Time | Proposal | Why | State |
+|---|---|---|---|---|
+
+## Agents
+
+| Agent | Role | Slot | Model | Step | Started | State |
+|---|---|---|---|---|---|---|
