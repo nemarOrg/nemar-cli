@@ -10251,6 +10251,23 @@ class TestIndexSchemaSelfCheck(unittest.TestCase):
         self.assertNotIn("events_row_count", index)
         validate_document(index, INDEX_SCHEMA_PATH, "index")
 
+    def test_empty_reason_is_optional_and_closed(self):
+        """`empty_reason` (#1802) is additive within v3: absent from an index that
+        discovered anything (every document published before it existed
+        included), present only as `no_raw_recordings`, and nothing else."""
+        self.assertNotIn("empty_reason", self.index())
+        empty = merge_index(
+            None, "on007763", self.HEAD, [], [], "2026-09-02T00:00:00Z", [], [],
+            discovered=[],
+        )
+        self.assertEqual(empty["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
+        validate_document(empty, INDEX_SCHEMA_PATH, "index")
+        import jsonschema
+
+        for bad in ("", "no_recordings", None, 0):
+            with self.subTest(bad=bad), self.assertRaises(jsonschema.ValidationError):
+                validate_document({**empty, "empty_reason": bad}, INDEX_SCHEMA_PATH, "index")
+
     def test_the_events_file_is_in_the_layout_recipe(self):
         # Same reason as the rest of the layout block: an MCP recipe (ADR 0025)
         # is computable from index.json alone. Whether the file EXISTS is said by
@@ -11095,6 +11112,12 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     The stub `aws` is a real executable backed by local files, so `s3_read_json`,
     `aws_cp` and the ETag read all execute.
+
+    The fixture tree has no raw recording, so every run here ends in the typed
+    `no_raw_recordings` state (#1802): it still publishes through the same path,
+    and reports `failed` with exit 1, never `ready`. The fields only a `ready`
+    callback carries (`index_etag`, `non_raw_dropped`, `manifest_upload_failed`)
+    are pinned by `TestMainKeepsTheServingCopy`'s run that has nothing to convert.
     """
 
     def setUp(self):
@@ -11166,7 +11189,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         doc.update(overrides)
         return doc
 
-    def run_main(self):
+    def run_main(self, *extra):
         argv = [
             "generate_zarr.py",
             "--dataset-id", "on008083",
@@ -11174,6 +11197,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
             "--bucket", "nemar-test",
             "--callback-out", self.callback,
             "--clean",
+            *extra,
         ]
         saved, sys.argv = sys.argv, argv
         try:
@@ -11188,6 +11212,14 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         with open(self.callback) as fh:
             return json.load(fh)
 
+    def assert_no_raw_recordings(self, rc):
+        """The run published, and still ended `failed` with the typed state."""
+        self.assertEqual(rc, 1, self.log)
+        body = self.callback_body()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertIs(body["deterministic"], True)
+
     def test_a_clean_run_over_a_v1_prior_index(self):
         # The realistic first re-conversion: what is on S3 today is v1.
         self.put("index.json", {
@@ -11198,10 +11230,13 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                         "source_key": "SHA256E-s1--a"}],
             "failure_count": 0, "failures": [],
         })
-        self.assertEqual(self.run_main(), 0)
+        # It serves a raw store and the tree has no raw recording, so without the
+        # acknowledgment the run refuses outright (#1802; TestMainKeepsTheServingCopy).
+        self.assert_no_raw_recordings(self.run_main("--ack-remove-all-stores"))
         index = self.published("index.json")
         self.assertEqual(index["format_version"], 3)
         self.assertEqual(index["source_commit"], self.head)
+        self.assertEqual(index["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
         # The v1 entry's recording is not at HEAD, so it does not carry -- and
         # its `source_key` is nowhere in the v3 document.
         self.assertEqual(index["store_count"], 0)
@@ -11212,7 +11247,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_a_clean_run_over_a_v3_prior_index(self):
         self.put("index.json", self.prior_v3())
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         index = self.published("index.json")
         self.assertEqual(index["format_version"], 3)
         self.assertEqual(index["engine_version"], ZARR_ENGINE_VERSION)
@@ -11228,7 +11263,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
             "stores": [{"zarr": "sub-01/eeg/a_eeg.zarr",
                         "source_key": "SHA256E-s1--a", "size_bytes": 1}],
         })
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         manifest = self.published("manifest.json")
         # Restricted to the rels the index publishes, so the two documents can
         # never disagree about which stores exist. Nothing is served here, so
@@ -11253,7 +11288,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                       "last_error": "RuntimeError: boom",
                       "last_attempt_utc": "2026-09-01T00:00:00Z"}],
         ))
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         # The recording is not at HEAD any more, so the entry drops rather than
         # aging -- what is asserted here is that `main` READ it: the attempt
         # history reached the merge, which is the wiring `--clean` breaks.
@@ -11284,9 +11319,10 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                  "source_tree": "raw", "derived": False},
             ],
         ))
-        self.assertEqual(self.run_main(), 0)
-        body = self.callback_body()
-        self.assertEqual(body["non_raw_dropped"], 2)
+        # Non-raw stores are not served raw stores, so the zero-discovery guard
+        # does not hold the run; the callback's `non_raw_dropped` count is pinned
+        # on a `ready` run (TestMainKeepsTheServingCopy).
+        self.assert_no_raw_recordings(self.run_main())
         # Named in the log, with the tree, so the count has a cause attached.
         self.assertIn("derivatives/prep/a_eeg.set", self.log)
         self.assertIn("sourcedata", self.log)
@@ -11296,24 +11332,23 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_the_callback_reports_every_new_field(self):
         self.put("index.json", self.prior_v3())
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         body = self.callback_body()
         for key in (
             "pending_count", "discovered_count", "not_attempted_count",
-            "non_raw_dropped", "provenance_fetch_failed", "manifest_upload_failed",
+            "provenance_fetch_failed",
         ):
             self.assertIn(key, body, key)
-        self.assertEqual(body["status"], "ready")
-        self.assertIs(body["manifest_upload_failed"], False)
+        self.assertEqual((body["discovered_count"], body["store_count"]), (0, 0))
         # Nothing to convert, so the catalog was never read: not a failure.
         self.assertIs(body["provenance_fetch_failed"], False)
 
     def test_a_missing_prior_index_is_the_first_run_path(self):
         # No document at all: the stub reports NoSuchKey, which must read as
         # "first run" rather than raising.
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         self.assertEqual(self.published("index.json")["store_count"], 0)
-        self.assertEqual(self.callback_body()["non_raw_dropped"], 0)
+        self.assertEqual(self.callback_body()["discovered_count"], 0)
 
     # --- The index publish is a conditional write ------------------------
     #
@@ -11376,35 +11411,36 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_the_index_publish_is_conditional_on_the_etag_it_read(self):
         self.put("index.json", self.prior_v3())
+        read_etag = self.object_etag()
         calls = self.log_aws_calls()
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         puts = [c for c in calls() if c.startswith("s3api put-object") and "index.json" in c]
         self.assertEqual(len(puts), 1)
         # The read's ETag, sent back verbatim: an unconditional PUT is what this
         # replaces, and `--if-none-match "*"` here would 412 on every run over an
         # existing document.
-        self.assertIn("--if-match", puts[0])
+        words = puts[0].split()
+        self.assertEqual(words[words.index("--if-match") + 1].strip('"'), read_etag)
         self.assertNotIn("--if-none-match", puts[0])
-        # The callback reports the ETag the PUT itself returned, so it names the
-        # version this run wrote rather than whatever a follow-up read would see.
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
+        # And what it wrote is this run's document.
+        self.assertEqual(self.published("index.json")["source_commit"], self.head)
 
     def test_a_first_publish_is_conditional_on_there_being_no_document(self):
         calls = self.log_aws_calls()
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         puts = [c for c in calls() if c.startswith("s3api put-object") and "index.json" in c]
         self.assertEqual(len(puts), 1)
         # `if_match=None` is not "skip the check": it means the object was absent
         # at read time, so a first index published in the meantime is not
         # clobbered either.
         self.assertIn("--if-none-match", puts[0])
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
+        self.assertEqual(self.published("index.json")["source_commit"], self.head)
 
     def test_a_lost_race_is_re_read_re_merged_and_published(self):
         self.put("index.json", self.prior_v3())
         calls = self.log_aws_calls()
         seen = self.publish_competitor_before(reads=1)
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         # Two reads and two writes: the first write 412'd, and the retry read the
         # NEWER document before recomputing. One read would mean it resent the
         # same body against a fresh ETag, which is the silent clobber wearing a
@@ -11415,12 +11451,12 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         self.assertEqual(len(gets), 2)
         self.assertEqual(len(puts), 2)
         self.assertIn("re-reading and re-merging once", self.log)
-        # This run's document is what ends up published, and the callback names
-        # the ETag of the retry's write.
+        # This run's document is what ends up published: the competitor served
+        # no raw store, so the re-merge is not abandoned (contrast
+        # TestMainKeepsTheServingCopy's competitor that serves one).
         published = self.published("index.json")
         self.assertEqual(published["source_commit"], self.head)
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
-        self.assertEqual(self.callback_body()["status"], "ready")
+        self.assertNotIn("competitor_round", published)
         check_index_invariant(published)
         validate_document(published, INDEX_SCHEMA_PATH, "index")
         # The manifest rides the same publish, so it is not left describing the
@@ -16202,7 +16238,17 @@ class TestMainAnnexMissingVerdict(unittest.TestCase):
         self.assertEqual(cb["annex_missing_first_path"], self.RECS[0])
         self.assertEqual(cb["annex_missing_first_key"], keys[self.RECS[0]])
         self.assertIn("storage lacks the annex object(s) of 2 recording(s)", log)
-        self.assertIsNone(self.published_index(), "a total failure publishes nothing")
+        # No index served a raw store, so the total failure publishes its reasons
+        # (#1802), and the callback still says `failed`.
+        index = self.published_index()
+        if index is None:
+            self.fail("a total failure over a dataset that served nothing publishes its index")
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(rec, "annex_object_missing") for rec in self.RECS],
+        )
+        check_index_invariant(index)
 
     def test_a_genuine_data_failure_alongside_a_missing_object_is_deterministic(self):
         self.build({self.RECS[0]: "missing", self.RECS[1]: "truncated"})
@@ -16249,7 +16295,15 @@ class TestMainAnnexMissingVerdict(unittest.TestCase):
         self.assertEqual((entry["path"], entry["code"]), (self.BDF, "corrupt_or_truncated"))
         self.assertTrue(cb["deterministic"], log)
         self.assertEqual(cb["pending_count"], 0, "typed, so not pending")
-        self.assertIsNone(self.published_index(), "a total failure publishes nothing")
+        # Published with its reason (#1802): nothing was served to take away.
+        index = self.published_index()
+        if index is None:
+            self.fail("a total failure over a dataset that served nothing publishes its index")
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(self.BDF, "corrupt_or_truncated")],
+        )
+        self.assertEqual((index["store_count"], index["pending"]), (0, []))
 
     def test_a_streamed_refusal_beside_a_converting_recording_is_listed_as_a_failure(self):
         self.build({self.RECS[0]: "chunked", self.BDF: "refused_bdf"})
@@ -20525,6 +20579,47 @@ sys.exit(0)
 """
 
 
+def write_biosigio_standin(
+    root: str, *, version: str = "1.2.14", dist_version: str | None = None,
+    lacking: str | None = None, exporter_imports: bool = True, mode: str = "read_nothing",
+) -> str:
+    """Write a stand-in biosigIO package under `root` (emptied first) and return
+    `root`, for a `main` run in a subprocess with `PYTHONPATH=root`, so that
+    `import biosigio` really resolves to it. The boundary only: it passes or fails
+    the converter's subject-information floor as configured, and reads nothing
+    (`mode="read_nothing"`) or writes an unmarked root (`mode="unmarked"`).
+    `lacking` names the one writer that does not take the option, as biosigIO's
+    writers did before 1.2.11."""
+    shutil.rmtree(root, ignore_errors=True)
+    pkg = os.path.join(root, "biosigio")
+    os.makedirs(os.path.join(pkg, "exporters"))
+
+    def option(name):
+        return "" if name == lacking else "exclude_subject_info=False, "
+
+    with open(os.path.join(pkg, "__init__.py"), "w") as fh:
+        fh.write(
+            _STANDIN_INIT.replace("__VERSION__", repr(version))
+            .replace("__MODE__", repr(mode))
+            .replace("__TO_ZARR__", option("Recording.to_zarr"))
+            .replace("__STREAM__", option("stream_to_zarr"))
+        )
+    with open(os.path.join(pkg, "bids.py"), "w") as fh:
+        fh.write(_STANDIN_BIDS)
+    with open(os.path.join(pkg, "exporters", "__init__.py"), "w") as fh:
+        fh.write("")
+    with open(os.path.join(pkg, "exporters", "zarr.py"), "w") as fh:
+        fh.write(
+            _STANDIN_EXPORTER.replace("__EXPORT__", option("ZarrExporter.export"))
+            if exporter_imports else _STANDIN_BROKEN_EXPORTER
+        )
+    dist = os.path.join(root, f"biosigio-{dist_version or version}.dist-info")
+    os.makedirs(dist)
+    with open(os.path.join(dist, "METADATA"), "w") as fh:
+        fh.write(f"Metadata-Version: 2.1\nName: biosigio\nVersion: {dist_version or version}\n")
+    return root
+
+
 class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
     """`main` against a stand-in biosigIO, as a separate process so that
     `import biosigio` really resolves to it (PYTHONPATH, ahead of any installed
@@ -20582,37 +20677,11 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
     def standin(self, version: str = "1.2.14", dist_version: str | None = None,
                 lacking: str | None = None, exporter_imports: bool = True,
                 mode: str = "read_nothing") -> str:
-        """Write the stand-in package; `lacking` names the one writer that does
-        not take the option, as biosigIO's writers did before 1.2.11."""
-        root = os.path.join(self.dir, "standin")
-        shutil.rmtree(root, ignore_errors=True)
-        pkg = os.path.join(root, "biosigio")
-        os.makedirs(os.path.join(pkg, "exporters"))
-
-        def option(name):
-            return "" if name == lacking else "exclude_subject_info=False, "
-
-        with open(os.path.join(pkg, "__init__.py"), "w") as fh:
-            fh.write(
-                _STANDIN_INIT.replace("__VERSION__", repr(version))
-                .replace("__MODE__", repr(mode))
-                .replace("__TO_ZARR__", option("Recording.to_zarr"))
-                .replace("__STREAM__", option("stream_to_zarr"))
-            )
-        with open(os.path.join(pkg, "bids.py"), "w") as fh:
-            fh.write(_STANDIN_BIDS)
-        with open(os.path.join(pkg, "exporters", "__init__.py"), "w") as fh:
-            fh.write("")
-        with open(os.path.join(pkg, "exporters", "zarr.py"), "w") as fh:
-            fh.write(
-                _STANDIN_EXPORTER.replace("__EXPORT__", option("ZarrExporter.export"))
-                if exporter_imports else _STANDIN_BROKEN_EXPORTER
-            )
-        dist = os.path.join(root, f"biosigio-{dist_version or version}.dist-info")
-        os.makedirs(dist)
-        with open(os.path.join(dist, "METADATA"), "w") as fh:
-            fh.write(f"Metadata-Version: 2.1\nName: biosigio\nVersion: {dist_version or version}\n")
-        return root
+        """Write the stand-in package (`write_biosigio_standin`)."""
+        return write_biosigio_standin(
+            os.path.join(self.dir, "standin"), version=version, dist_version=dist_version,
+            lacking=lacking, exporter_imports=exporter_imports, mode=mode,
+        )
 
     def run_main(self, standin: str, *extra: str) -> tuple[int, str]:
         if os.path.exists(self.aws_log):
@@ -20757,7 +20826,10 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         rc, log = self.run_main(self.standin(), "--wipe")
         self.assertEqual(rc, 1, log)  # the stand-in cannot convert; the wipe came first
         self.assertIn("--wipe: erasing s3://nemar-test/on008083/zarr/", log)
-        self.assertEqual(self._remaining(), sorted(keep))
+        # The total failure then publishes its own index and manifest, since no
+        # index served a raw store (#1802); everything else the wipe erased.
+        published = {"on008083/zarr/index.json", "on008083/zarr/manifest.json"}
+        self.assertEqual([k for k in self._remaining() if k not in published], sorted(keep))
         for key, data in keep.items():
             with open(os.path.join(self.s3, key), "rb") as fh:
                 self.assertEqual(fh.read(), data)
@@ -20812,11 +20884,14 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertEqual(body["pending_count"], 2)
 
     def test_a_run_with_nothing_to_convert_is_not_held_up(self):
-        # Nothing is written, so a node's biosigIO is no reason to refuse.
+        # Nothing is written, so a node's biosigIO is no reason to refuse. The
+        # tree has no raw recording, so the run ends in that typed state (#1802),
+        # not in the refusal.
         self.commit(with_recording=False)
         rc, log = self.run_main(self.standin(lacking="stream_to_zarr"))
-        self.assertEqual(rc, 0, log)
+        self.assertEqual(rc, 1, log)
         self.assertNotIn("does not meet the converter's floor", log)
+        self.assertEqual(self.callback_body()["error"], generate_zarr.NO_RAW_RECORDINGS)
 
 
 class TestFailedCallbackBody(unittest.TestCase):
@@ -20847,6 +20922,7 @@ class TestFailedCallbackBody(unittest.TestCase):
             "provenance_fetch_failed": True, "events_row_count": 11,
             "events_upload_failed": True, "events_stores_without_rows": 2,
             "error": "index refused: test",
+            "deterministic": None,
         }
         fields.update(overrides)
         return generate_zarr.failed_callback_body(**fields)
@@ -20881,6 +20957,17 @@ class TestFailedCallbackBody(unittest.TestCase):
     def test_no_error_means_no_error_key(self):
         self.assertNotIn("error", self.body(error=None))
 
+    def test_deterministic_is_derived_unless_forced(self):
+        # Derived True above (a genuine data failure beside a missing object);
+        # forcing False is what the refusals to unpublish every store need.
+        self.assertIs(self.body()["deterministic"], True)
+        self.assertIs(self.body(deterministic=False)["deterministic"], False)
+        # Derived False with no failure at all; forcing True is the
+        # no-raw-recordings verdict.
+        nothing = {"failures": [], "failure_entries": [], "annex_missing": []}
+        self.assertIs(self.body(**nothing)["deterministic"], False)
+        self.assertIs(self.body(**nothing, deterministic=True)["deterministic"], True)
+
     def test_a_clean_run_has_no_prior_store_count(self):
         self.assertEqual(self.body(prior=None)["store_count"], 0)
 
@@ -20893,7 +20980,7 @@ class TestFailedCallbackBody(unittest.TestCase):
             "failure_entries": [], "annex_missing": [], "pool_breaks": 0,
             "pending_entries": [], "deferred": {}, "provenance_fetch_failed": False,
             "events_row_count": None, "events_upload_failed": False,
-            "events_stores_without_rows": 0, "error": None,
+            "events_stores_without_rows": 0, "error": None, "deterministic": None,
         }
         generate_zarr.failed_callback_body(**complete)
         for name in complete:
@@ -20913,6 +21000,407 @@ class TestSubjectInfoRefusedRun(unittest.TestCase):
         self.assertTrue(verdict(["a", "b"], ["b", "a"]))
         self.assertFalse(verdict(["a", "b"], ["a"]), "one failure is something else")
         self.assertFalse(verdict(["a"], []))
+
+
+# --- No run unpublishes a serving copy by accident (#1802) ----------------------
+
+
+class TestMainKeepsTheServingCopy(unittest.TestCase):
+    """`main` against a serving prefix that already holds stores, through the
+    guards that stop a run from unpublishing them by accident, and the two runs
+    that publish an index and still end `failed` (#1802).
+
+    The bucket is `BucketStandIn`'s file-backed one, whose `aws` really removes
+    on `s3 rm` and really refuses a conditional `put-object`, so "nothing was
+    removed" and "the index is byte-identical" are read off real files. A run
+    that has to attempt a recording goes through `main` in a subprocess against
+    the stand-in biosigIO (`write_biosigio_standin`), which passes the
+    subject-information floor and then reads nothing; `--local` reads the
+    working tree. Two failures come from the converter's own code before any
+    reader runs: a BrainVision header naming a data file the tree lacks
+    (`companion_missing`, typed and not a storage state, so the derived verdict
+    is deterministic) and an EDF the stand-in cannot read (uncoded, so pending).
+    The subprocess gets an environment built from nothing: the stand-in `aws`
+    first on PATH, no credentials, and a bucket name no real bucket has.
+    """
+
+    DATASET = "on008083"
+    BUCKET = "nemar-test"
+    A = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+    B = "sub-02/eeg/sub-02_task-rest_eeg.edf"
+    VHDR = "sub-03/eeg/sub-03_task-rest_eeg.vhdr"
+    DERIVED = "derivatives/prep/sub-01/eeg/sub-01_task-rest_eeg.edf"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.stand_in = BucketStandIn(self, self.dir)
+        self.zarr = os.path.join(self.stand_in.root, self.BUCKET, self.DATASET, "zarr")
+        os.makedirs(self.zarr)
+        self.repo = os.path.join(self.dir, "repo")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.org")
+        self.git("config", "user.name", "t")
+        self.callback = os.path.join(self.dir, "cb.json")
+        self.biosigio = write_biosigio_standin(os.path.join(self.dir, "standin"))
+
+    # --- fixtures ---------------------------------------------------------
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self, *paths: str) -> str:
+        """Make the tree hold exactly `paths` (plus dataset_description.json),
+        commit it, and return the commit."""
+        for name in self.git("ls-files").splitlines():
+            if name != "dataset_description.json":
+                os.remove(os.path.join(self.repo, name))
+        with open(os.path.join(self.repo, "dataset_description.json"), "w") as fh:
+            json.dump({"Name": "serving-copy fixture", "BIDSVersion": "1.8.0"}, fh)
+        for path in paths:
+            target = os.path.join(self.repo, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as fh:
+                if path.endswith(".vhdr"):
+                    # Names a data file the tree does not hold: `companion_missing`.
+                    fh.write(b"Brain Vision Data Exchange Header File Version 1.0\n"
+                             b"[Common Infos]\nDataFile=absent.eeg\n")
+                else:
+                    fh.write(b"0" * 256)  # never read: the stand-in reads nothing
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", f"tree of {len(paths)}")
+        return self.git("rev-parse", "HEAD")
+
+    def serve(self, *paths: str, source_commit: str = "a" * 40,
+              failures: tuple[str, ...] = ()) -> bytes:
+        """Publish stores for `paths` (objects and all) and an index serving them,
+        listing `failures` as typed failures; return the index's bytes."""
+        for path in paths:
+            store = os.path.join(self.zarr, store_rel_for(path))
+            os.makedirs(os.path.join(store, "c"), exist_ok=True)
+            with open(os.path.join(store, "zarr.json"), "w") as fh:
+                json.dump({"zarr_format": 3, "node_type": "group"}, fh)
+            with open(os.path.join(store, "c", "0"), "wb") as fh:
+                fh.write(path.encode())
+        index = {
+            "format": "nemar-zarr-index", "format_version": 3, "dataset_id": self.DATASET,
+            "source_commit": source_commit,
+            "store_count": len(paths),
+            "stores": [{"path": p, "zarr": store_rel_for(p)} for p in paths],
+            "failure_count": len(failures),
+            "failures": [
+                generate_zarr._failure_entry(p, "companion_missing", "named file absent")
+                for p in failures
+            ],
+            "pending_count": 0, "pending": [],
+        }
+        data = json.dumps(index).encode()
+        with open(os.path.join(self.zarr, "index.json"), "wb") as fh:
+            fh.write(data)
+        return data
+
+    def index_bytes(self) -> bytes | None:
+        path = os.path.join(self.zarr, "index.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def published_index(self) -> dict:
+        data = self.index_bytes()
+        if data is None:
+            self.fail("no index.json was published")
+        return json.loads(data)
+
+    def store_objects(self) -> list[str]:
+        """Every object under the serving prefix except the run's two documents."""
+        return sorted(
+            os.path.relpath(os.path.join(base, name), self.zarr)
+            for base, _dirs, files in os.walk(self.zarr)
+            for name in files
+            if os.path.relpath(os.path.join(base, name), self.zarr)
+            not in ("index.json", "manifest.json")
+        )
+
+    def removals(self) -> list[str]:
+        return self.stand_in.calls("s3 rm")
+
+    def run_main(self, *extra: str, clean: bool = True) -> tuple[int, str, dict]:
+        """`main` in a subprocess, `import biosigio` resolving to the stand-in."""
+        if os.path.exists(self.stand_in.log):
+            os.unlink(self.stand_in.log)
+        bindir = os.path.join(self.dir, "bin")
+        git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
+        env = {
+            "PATH": os.pathsep.join(
+                [bindir, os.path.dirname(sys.executable), git_dir, "/usr/bin", "/bin"]
+            ),
+            "HOME": self.dir,
+            "TMPDIR": self.dir,
+            "PYTHONPATH": self.biosigio,
+            "ZARR_TEST_BUCKET_ROOT": self.stand_in.root,
+            "ZARR_TEST_BUCKET_LOG": self.stand_in.log,
+        }
+        proc = subprocess.run(
+            [sys.executable, generate_zarr.__file__,
+             "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+             "--bucket", self.BUCKET, "--callback-out", self.callback,
+             "--local", "--jobs", "1", "--api-base", "http://127.0.0.1:9",
+             *(["--clean"] if clean else []), *extra],
+            env=env, capture_output=True, text=True, timeout=300, check=False,
+        )
+        log = proc.stdout + proc.stderr
+        self.assertTrue(os.path.exists(self.callback), log)
+        with open(self.callback) as fh:
+            return proc.returncode, log, json.load(fh)
+
+    def assert_refused(self, rc: int, log: str, body: dict, error: str,
+                       index_before: bytes, objects_before: list[str],
+                       exit_code: int = 1) -> None:
+        """Removed nothing, published nothing, and said why, retryably."""
+        self.assertEqual(rc, exit_code, log)
+        self.assertEqual(self.index_bytes(), index_before, "the live index changed")
+        self.assertEqual(self.store_objects(), objects_before, "a store object changed")
+        self.assertEqual(self.removals(), [], "an `s3 rm` ran")
+        self.assertEqual(
+            [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c], []
+        )
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], error)
+        self.assertIs(body["deterministic"], False)
+        self.assertEqual(body["removed"], [])
+        self.assertIn("::error::", log)
+
+    # --- zero discovery -----------------------------------------------------
+
+    def test_zero_discovery_under_clean_removes_and_publishes_nothing(self):
+        # The #1802 reproduction. Revert check: on the epic branch this run
+        # removes both stores and publishes a zero-store index as `ready`, exit 0.
+        self.commit()
+        before = self.serve(self.A, self.B)
+        objects = self.store_objects()
+        self.assertEqual(len(objects), 4)
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                            before, objects)
+        self.assertEqual((body["discovered_count"], body["store_count"]), (0, 2))
+
+    def test_zero_discovery_on_the_incremental_path_removes_and_publishes_nothing(self):
+        # Without --clean the diff deletes both recordings. Revert check: on the
+        # epic branch both stores are removed and the index drops them.
+        first = self.commit(self.A, self.B)
+        self.commit()
+        before = self.serve(self.A, self.B, source_commit=first)
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False)
+        self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                            before, objects)
+
+    def test_acknowledged_zero_discovery_takes_the_no_prior_branch(self):
+        self.commit()
+        self.serve(self.A, self.B)
+        rc, log, body = self.run_main("--ack-remove-all-stores")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(self.store_objects(), [], "the acknowledged orphans are removed")
+        index = self.published_index()
+        self.assertEqual(index["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertIs(body["deterministic"], True)
+
+    def test_zero_discovery_with_no_prior_store_publishes_the_typed_empty_state(self):
+        # A live index serving only a non-raw store serves nothing raw, so it is
+        # "no prior store" as much as no index at all.
+        for live in ("none", "non-raw only"):
+            with self.subTest(live):
+                shutil.rmtree(self.zarr)
+                os.makedirs(self.zarr)
+                self.commit()
+                if live != "none":
+                    self.serve(self.DERIVED)
+                rc, log, body = self.run_main()
+                self.assertEqual(rc, 1, log)
+                index = self.published_index()
+                self.assertEqual(
+                    (index["store_count"], index["discovered_count"], index["empty_reason"]),
+                    (0, 0, generate_zarr.NO_RAW_RECORDINGS),
+                )
+                check_index_invariant(index)
+                validate_document(index, INDEX_SCHEMA_PATH, "index")
+                self.assertEqual(body["status"], "failed")
+                self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+                self.assertIs(body["deterministic"], True, "forced: nothing failed")
+
+    # --- remove every store -------------------------------------------------
+
+    def test_a_clean_run_that_would_remove_every_store_refuses(self):
+        # HEAD dropped the served recording and holds one new one, which fails
+        # with a typed data code. Revert check: on the epic branch the run
+        # removes A and publishes a zero-store index as `ready`, exit 0.
+        self.commit(self.VHDR)
+        before = self.serve(self.A)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        # The one attempted recording failed typed and not as a storage state, so
+        # the derived verdict would be deterministic; the refusal forces False.
+        self.assertEqual([e["code"] for e in body["data_failures"]], ["companion_missing"])
+        self.assertTrue(generate_zarr.dataset_failure_is_deterministic(body["failed"], body["data_failures"]))
+        self.assertEqual(body["store_count"], 1, "what the live index still serves")
+
+        # The same run, acknowledged, proceeds as before this guard existed.
+        rc, log, body = self.run_main("--ack-remove-all-stores")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["removed"], [store_rel_for(self.A)])
+        self.assertEqual(self.store_objects(), [])
+        index = self.published_index()
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual([e["path"] for e in index["failures"]], [self.VHDR])
+
+    def test_half_the_recordings_gone_and_the_rest_failing_refuses(self):
+        # Revert check: on the epic branch A is removed as an orphan, B's store
+        # leaves the index, and a zero-store index is published `ready`, exit 0.
+        self.commit(self.B)
+        before = self.serve(self.A, self.B)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        self.assertEqual(body["failed"], [self.B])
+
+    def test_an_incremental_run_that_would_remove_every_store_refuses(self):
+        # Nothing attempted at all: the diff deletes A, and the only other
+        # recording is a typed failure already on record.
+        first = self.commit(self.A, self.VHDR)
+        self.commit(self.VHDR)
+        before = self.serve(self.A, source_commit=first, failures=(self.VHDR,))
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+
+    def test_a_node_refusal_keeps_its_exit_and_still_removes_nothing(self):
+        # The stand-in in `unmarked` mode reads A and writes a root without the
+        # subject-information mark, so `write_store` refuses it: the node's fault.
+        self.biosigio = write_biosigio_standin(
+            os.path.join(self.dir, "standin"), mode="unmarked"
+        )
+        self.commit(self.A)
+        old = "sub-05/eeg/sub-05_task-rest_eeg.edf"
+        before = self.serve(old)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects, exit_code=generate_zarr.EXIT_SUBJECT_INFO_UNAVAILABLE)
+        self.assertIn("refused at write or upload", log)
+
+    # --- total failure ------------------------------------------------------
+
+    def test_a_total_failure_with_no_prior_index_publishes_its_failures(self):
+        # Revert check: on the epic branch no index is published.
+        head = self.commit(self.A, self.VHDR)
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(body["status"], "failed")
+        self.assertNotIn("error", body)
+        self.assertIs(body["deterministic"], False, "A is an infra failure")
+        index = self.published_index()
+        self.assertEqual(index["store_count"], 0)
+        self.assertNotIn("empty_reason", index)
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(self.VHDR, "companion_missing")],
+        )
+        self.assertEqual(
+            [(e["path"], e["reason"]) for e in index["pending"]], [(self.A, "infra_failure")]
+        )
+        self.assertEqual(index["discovered_count"], 2)
+        check_index_invariant(index)
+        validate_document(index, INDEX_SCHEMA_PATH, "index")
+        # The partial-run rule: an infra failure holds the commit back, and with
+        # no prior commit to hold it at, HEAD is what the stores (none) came from.
+        self.assertEqual(index["source_commit"], head)
+
+    def test_a_total_failure_over_a_serving_index_leaves_it_untouched(self):
+        self.commit(self.VHDR)
+        before = self.serve(self.VHDR)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(self.index_bytes(), before, "the serving index was rewritten")
+        self.assertEqual(self.store_objects(), objects)
+        self.assertEqual(body["status"], "failed")
+        self.assertIn("index left untouched", log)
+
+    # --- a run with nothing to convert --------------------------------------
+
+    def test_a_run_with_nothing_to_convert_publishes_ready_with_what_it_wrote(self):
+        """The fields only a `ready` callback carries, on a run that reaches it
+        without converting: an incremental run over an unchanged tree, whose
+        index serves no raw store and lists its one recording as a failure."""
+        head = self.commit(self.VHDR)
+        self.serve(self.DERIVED, "sourcedata/sub-01/eeg/sub-01_task-rest_eeg.edf",
+                   source_commit=head, failures=(self.VHDR,))
+        rc, log, body = self.run_main(clean=False)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        # The ETag the PUT itself reported, unquoted: the version this run wrote.
+        self.assertEqual(body["index_etag"], hashlib.md5(self.index_bytes() or b"").hexdigest())
+        self.assertEqual(body["non_raw_dropped"], 2)
+        self.assertIs(body["manifest_upload_failed"], False)
+        index = self.published_index()
+        self.assertEqual((index["store_count"], index["failure_count"]), (0, 1))
+        self.assertNotIn("empty_reason", index)
+
+    # --- the publish retry --------------------------------------------------
+
+    def test_a_retry_against_a_newer_serving_index_is_abandoned(self):
+        """A newer index that serves a raw store appears between the read and the
+        conditional write of a run whose document serves none: the re-merge is
+        abandoned and the newer index survives byte for byte. In process, so the
+        window can be opened deterministically by wrapping the real read (the
+        precedent `publish_competitor_before` uses). Revert check: on the epic
+        branch the re-merged zero-store index replaces the newer one, exit 0."""
+        self.commit()
+        newer: dict[str, bytes] = {}
+        original = generate_zarr.read_index_with_etag
+
+        def read_then_publish(bucket, dataset_id):
+            index, etag = original(bucket, dataset_id)
+            if not newer:
+                newer["bytes"] = self.serve(self.A, source_commit="c" * 40)
+            return index, etag
+
+        generate_zarr.read_index_with_etag = read_then_publish
+        self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback, "--clean",
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        log = out.getvalue()
+        self.assertEqual(rc, 1, log)
+        self.assertIn("re-reading and re-merging once", log)
+        self.assertEqual(self.index_bytes(), newer["bytes"], "the newer index changed")
+        with open(self.callback) as fh:
+            body = json.load(fh)
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], generate_zarr.WOULD_REMOVE_EVERY_STORE)
+        self.assertIs(body["deterministic"], False)
+        puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
+        self.assertEqual(len(puts), 1, "the first write 412'd and no second was made")
+
 
 if __name__ == "__main__":
     unittest.main()

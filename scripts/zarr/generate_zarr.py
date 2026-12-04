@@ -178,6 +178,12 @@ INDEX_FORMAT = "nemar-zarr-index"
 # website read it and it was 18 percent of nm000281's 12.8 MB index. v2 was never
 # published; the number is skipped so "v3" means one thing everywhere.
 INDEX_FORMAT_VERSION = 3
+# The run outcomes that stop a dataset from losing its serving copy by accident,
+# or that say why an index serves nothing (#1802). Each is the callback's `error`;
+# `NO_RAW_RECORDINGS` is also the index's optional `empty_reason`.
+NO_RAW_RECORDINGS = "no_raw_recordings"
+ZERO_DISCOVERY_WITH_PRIOR_STORES = "zero_discovery_with_prior_stores"
+WOULD_REMOVE_EVERY_STORE = "would_remove_every_store"
 MANIFEST_FORMAT = "nemar-zarr-manifest"
 MANIFEST_FORMAT_VERSION = 1
 
@@ -1222,8 +1228,9 @@ def failed_callback_body(
     events_upload_failed: bool,
     events_stores_without_rows: int,
     error: str | None,
+    deterministic: bool | None,
 ) -> dict:
-    """The `status: "failed"` callback body for a run that publishes nothing.
+    """The `status: "failed"` callback body for a run that ends `failed`.
 
     One builder for every such exit once the dataset has been measured, so they
     cannot drift apart: `main`'s `write_failed_callback`, and the refusal to
@@ -1239,6 +1246,19 @@ def failed_callback_body(
     `last_error` the index carries for it. Those recordings are pending and
     were never attempted, and they are not in `pending_entries` (`merge_index`
     derives their entries from `deferred`), so both counts add them.
+
+    Most such runs publish nothing; two publish an index and still end
+    `failed` (#1802): a total failure over a dataset that serves no raw store,
+    and a run that discovers no raw recording. `prior` is whichever index the
+    caller says is served after the run (its `store_count` is reported).
+
+    `deterministic` is None for the verdict `dataset_failure_is_deterministic`
+    derives from the failures. A run refused for a reason that is not a
+    per-recording failure forces it: True for `no_raw_recordings` (a tree with
+    no raw recording is a property of the dataset, and the derived value is
+    False when nothing failed), False for the refusals to unpublish every store
+    (an empty or shrunken tree is more often the host's checkout than the
+    dataset, so the queue must retry rather than bury it as `data_failed`).
     """
     return {
         "dataset_id": dataset_id,
@@ -1251,7 +1271,11 @@ def failed_callback_body(
         "failed": failures,
         "failure_count": len(failure_entries),
         "data_failures": failure_entries,
-        "deterministic": dataset_failure_is_deterministic(failures, failure_entries),
+        "deterministic": (
+            dataset_failure_is_deterministic(failures, failure_entries)
+            if deterministic is None
+            else deterministic
+        ),
         **annex_missing_summary(annex_missing),
         "pool_breaks": pool_breaks,
         # Coverage (#1197). Reported even here, where the index was NOT
@@ -4851,14 +4875,28 @@ def compute_clean_orphans(prior_index: dict | None, convert: list[str]) -> set[s
     is separate, explicitly-authorized follow-up work
     (nemarOrg/nemar-cli#1095 / nemarOrg/nemar-cli#1097).
     """
-    prior_rels = {
-        e["zarr"]
-        for e in (prior_index or {}).get("stores", [])
-        if isinstance(e, dict) and isinstance(e.get("zarr"), str)
-    }
-    convert_rels = {store_rel_for(p) for p in convert}
+    return live_raw_store_rels(prior_index) - {store_rel_for(p) for p in convert}
+
+
+def live_raw_store_rels(index: dict | None) -> set[str]:
+    """The raw stores a published index serves: every `stores[].zarr` rel that
+    `is_excluded_from_discovery` does not exclude.
+
+    The one answer to "does this dataset serve anything a run could take away",
+    shared by every guard that must not unpublish a serving copy by accident
+    (#1802): the `--clean` orphan set above, the refusal of a run that
+    discovers no raw recording while stores are served, the refusal of a run
+    that would remove every store, the total-failure branch (which publishes
+    its failures only over an index that serves none), and the publish retry's
+    re-merge against a newer document. A non-raw store does not count: it is
+    being purged (`purge_non_raw_stores.py`), not served.
+    """
     return {
-        rel for rel in prior_rels - convert_rels if not is_excluded_from_discovery(rel)
+        e["zarr"]
+        for e in (index or {}).get("stores", [])
+        if isinstance(e, dict)
+        and isinstance(e.get("zarr"), str)
+        and not is_excluded_from_discovery(e["zarr"])
     }
 
 
@@ -5500,6 +5538,15 @@ def merge_index(
         "stores": ordered,
         "failures": ordered_fails,
         "pending": ordered_pending,
+        # Why an index serves nothing when the reason is the tree, not a failure
+        # (#1802): no raw recording at `source_commit`, so `discovered_count` is 0
+        # and there is no failure to list. Absent otherwise, which is what lets a
+        # zero-store index that does list failures read differently.
+        **(
+            {"empty_reason": NO_RAW_RECORDINGS}
+            if discovered is not None and not discovered
+            else {}
+        ),
     }
 
 
@@ -6845,6 +6892,15 @@ class IndexPreconditionFailed(Exception):
     and the write. The write is REFUSED rather than forced: the other writer
     published a whole document, and replaying a merge computed from the old one
     would silently roll it back.
+    """
+
+
+class RemergeWouldServeNothing(Exception):
+    """The publish retry's re-merge against a NEWER live `index.json` produced a
+    document that serves no store while the newer one serves raw stores. The
+    write is abandoned: this run judged its removals against the document it
+    read, and publishing over one it never judged could unpublish a serving copy
+    another writer had just put up (#1802).
     """
 
 
@@ -10595,7 +10651,19 @@ def main() -> int:
         "prefix (subject surfaces, not a Zarr store). Recovery only (a "
         "corrupt prefix, or an index that no longer describes what is on S3): it "
         "destroys the serving copy before the replacement exists, so the dataset "
-        "has no viewer for the length of the run. Use with --clean.",
+        "has no viewer for the length of the run. Use with --clean. It also "
+        "bypasses the refusal to remove every store the dataset serves (see "
+        "--ack-remove-all-stores): erasing them is what it is for.",
+    )
+    ap.add_argument(
+        "--ack-remove-all-stores",
+        action="store_true",
+        help="acknowledge that this run may leave the dataset serving no store. "
+        "Without it a run refuses, removing and publishing nothing, when it "
+        "discovers no raw recording while the published index serves raw stores, "
+        "or when it would remove stores and publish an index that serves none "
+        "(#1802). hallu-zarr.sh never passes it: an empty or shrunken tree is more "
+        "often the host's checkout than the dataset.",
     )
     ap.add_argument(
         "--local",
@@ -10788,6 +10856,47 @@ def main() -> int:
         # Stays a sorted LIST: `remove` is JSON-serialized into the callback and
         # the index, and a set would blow up json.dump.
         remove = sorted(set(remove) | orphans)
+    # What the published index serves now, read once for every guard below.
+    live_raw = live_raw_store_rels(live_index)
+    # No raw recording at HEAD while the published index serves raw stores (#1802).
+    # Under `--clean` every one of those stores is an orphan of an empty `convert`,
+    # and before this guard the run removed them all and published a zero-store
+    # index as `ready`: the shape of the zero-store datasets converted 2026-09-06 to
+    # 09-08. An incremental run would drop them from the index the same way. An
+    # empty tree is more often the host's checkout than the dataset, so the run
+    # removes and publishes nothing, and the failure is retryable. Checked before
+    # `--wipe` can erase anything. `--ack-remove-all-stores` lifts it, and the run
+    # then publishes the typed empty state below like a dataset that never served.
+    if not discovered and live_raw and not args.ack_remove_all_stores:
+        print(
+            f"::error::no raw recording discovered at {head[:8]} while "
+            f"{dataset_id}/zarr/index.json serves {len(live_raw)} raw store(s); "
+            "removing and publishing nothing (--ack-remove-all-stores to proceed)",
+            flush=True,
+        )
+        with open(args.callback_out, "w") as fh:
+            json.dump(
+                failed_callback_body(
+                    dataset_id=dataset_id,
+                    head=head,
+                    prior=live_index,
+                    discovered=discovered,
+                    failures=[],
+                    failure_entries=[],
+                    annex_missing=[],
+                    pool_breaks=0,
+                    pending_entries=[],
+                    deferred={},
+                    provenance_fetch_failed=bool(early_row and early_row[1]),
+                    events_row_count=None,
+                    events_upload_failed=False,
+                    events_stores_without_rows=0,
+                    error=ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                    deterministic=False,
+                ),
+                fh,
+            )
+        return 1
     # Fail closed before anything is converted, and before `--wipe` erases the
     # serving prefix: a biosigIO that cannot leave subject information out of a
     # store must not write one (#1626), and there is no fallback to writing it
@@ -10830,6 +10939,7 @@ def main() -> int:
                         events_upload_failed=False,
                         events_stores_without_rows=0,
                         error=reason,
+                        deterministic=None,
                     ),
                     fh,
                 )
@@ -11152,10 +11262,6 @@ def main() -> int:
             flush=True,
         )
 
-    for rel_store in remove:
-        _rm_recursive(safe_store_prefix(bucket, dataset_id, rel_store))
-        print(f"[zarr] removed store {rel_store}", flush=True)
-
     # `deterministic` = every failure is a typed DATA failure (biosigIO carries a
     # `.code`); none are infra (crashed worker / transient S3), and not all of
     # them are a storage-state code like `annex_object_missing`. The driver uses
@@ -11193,9 +11299,17 @@ def main() -> int:
     if node_refusal_reason:
         print(f"::error::{node_refusal_reason}", flush=True)
 
-    def write_failed_callback(error: str | None = None) -> None:
-        """Write the `status: "failed"` callback body for a run that publishes
-        nothing.
+    def write_failed_callback(
+        error: str | None = None,
+        *,
+        deterministic: bool | None = None,
+        served: dict | None = None,
+    ) -> None:
+        """Write the `status: "failed"` callback body for a run that ends
+        `failed`: one that publishes nothing, or one of the two that publish an
+        index and still fail (see `failed_callback_body`). `served` is the index
+        the dataset serves afterwards when that is not `prior`; `deterministic`
+        overrides the derived verdict.
 
         Every exit that returns 1 goes through here, and that is the point (the
         one exception, an invalid scratch setting, is refused before the
@@ -11216,7 +11330,7 @@ def main() -> int:
                 failed_callback_body(
                     dataset_id=dataset_id,
                     head=head,
-                    prior=prior,
+                    prior=prior if served is None else served,
                     discovered=discovered,
                     failures=failures,
                     failure_entries=failure_entries,
@@ -11229,23 +11343,11 @@ def main() -> int:
                     events_upload_failed=events_upload_failed,
                     events_stores_without_rows=events_stores_without_rows,
                     error=error,
+                    deterministic=deterministic,
                 ),
                 fh,
             )
 
-    # Hard fail: every attempted conversion errored and nothing was removed. Do
-    # NOT advance the checkpoint or rewrite the index (that would strand the
-    # failed recordings); return non-zero. Still write the callback (status
-    # "failed") so the driver can classify data-vs-infra and the backend records
-    # WHAT failed even on a total failure (#774 — previously no callback was
-    # written here, so total failures were invisible).
-    #
-    # Not for a retry round (#1483). Its worklist is only the recordings already
-    # pending, so "none converted" is the ordinary outcome of a round that did
-    # not help, not a failed dataset: the index still serves everything else, and
-    # it has to be rewritten so the pending attempt counts advance, or those
-    # recordings could never reach `retry_exhausted` and the queue row would go
-    # `failed` instead of backing off.
     deferred_set = set(deferred)
     attempted = [p for p in convert if p not in deferred_set]
 
@@ -11257,6 +11359,77 @@ def main() -> int:
             doc, head, dataset_row, provenance_fetch_failed, biosigio_version,
             provenance_unknown_ok=True,
         ) is None
+
+    def merged_document(
+        commit: str, merge_prior: dict | None, merge_pending: list | None,
+        seed_doc: dict | None,
+    ) -> dict:
+        """This run's results merged onto ``merge_prior``, as ``commit``. Pure, like
+        `merge_index`, so the remove-all guard below can ask what the publish would
+        serve before anything is removed."""
+        return merge_index(
+            merge_prior,
+            dataset_id,
+            commit,
+            converted_entries,
+            remove,
+            updated,
+            failure_entries,
+            pending_entries,
+            discovered=discovered,
+            errors=len(failures),
+            contract_base=args.contract_base,
+            bucket=bucket,
+            region=args.region,
+            biosigio_version=biosigio_version,
+            prior_pending=merge_pending,
+            dataset_row=dataset_row,
+            deferred=deferred,
+            seed=seed_doc,
+            seed_current=store_is_keepable(seed_doc),
+        )
+
+    # Refuse to remove every store the dataset serves (#1802). The removal below
+    # runs before the index is published, so a run whose new index would serve
+    # nothing used to delete the whole serving copy first: under `--clean` a HEAD
+    # that lost half its recordings while the rest failed removed the orphans, and
+    # with them every store, and published a zero-store index as `ready`. The
+    # count comes from a dry merge with the arguments the publish uses (HEAD
+    # stands in for the index commit, which moves no store), so the guard judges
+    # the document the run would actually publish. Nothing is removed or
+    # published; the failure is retryable, because a shrunken tree is more often
+    # the host's checkout than the dataset. `--wipe` has already erased the prefix,
+    # so there is nothing left for this to protect.
+    if remove and live_raw and not args.wipe and not args.ack_remove_all_stores:
+        try:
+            # The dry merge logs the non-raw stores it drops; the publish logs them.
+            with contextlib.redirect_stdout(io.StringIO()):
+                would_serve = merged_document(
+                    head, prior, prior_pending, None if args.wipe else prior_index_doc
+                )["store_count"]
+        except Exception as exc:  # noqa: BLE001 - the publish would refuse it too
+            print(
+                f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
+                flush=True,
+            )
+            write_failed_callback(f"index refused: {exc}")
+            return 1
+        if would_serve == 0:
+            print(
+                f"::error::this run would remove {len(remove)} store(s) and publish an "
+                f"index serving none, while {dataset_id}/zarr/index.json serves "
+                f"{len(live_raw)} raw store(s); removing and publishing nothing "
+                "(--ack-remove-all-stores to proceed)",
+                flush=True,
+            )
+            write_failed_callback(
+                WOULD_REMOVE_EVERY_STORE, deterministic=False, served=live_index
+            )
+            return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+
+    for rel_store in remove:
+        _rm_recursive(safe_store_prefix(bucket, dataset_id, rel_store))
+        print(f"[zarr] removed store {rel_store}", flush=True)
 
     # Every recording was deferred and the published index already says so: there is
     # nothing to publish, and republishing is the one way a --clean run could drop
@@ -11282,9 +11455,52 @@ def main() -> int:
                 fh,
             )
         return 0
-    if attempted and not converted_entries and not remove and retry_paths is None:
+
+    # A run that publishes its index and still ends `failed`: (callback error,
+    # forced `deterministic`, exit code), written after the publish below.
+    publish_then_fail: tuple[str | None, bool | None, int] | None = None
+    if not discovered:
+        # No raw recording at HEAD, and nothing served that this could take away
+        # (the guard above refused that case unless acknowledged). Publish the
+        # typed empty state, `empty_reason: no_raw_recordings` with zero stores,
+        # but never `ready`: a dataset with nothing to serve is a property of the
+        # dataset, so the verdict is deterministic, which the derived value (no
+        # failures, so False) would not say.
         print(
-            f"::error::all {len(attempted)} conversion(s) failed; index left untouched",
+            f"::error::no raw recording discovered at {head[:8]}; publishing an index "
+            f"that serves nothing, with empty_reason {NO_RAW_RECORDINGS}",
+            flush=True,
+        )
+        publish_then_fail = (NO_RAW_RECORDINGS, True, 1)
+    # Total failure: every attempted conversion errored and nothing was removed.
+    # Still write the callback (status "failed") so the driver can classify
+    # data-vs-infra and the backend records WHAT failed (#774 -- previously no
+    # callback was written here, so total failures were invisible).
+    #
+    # Over an index that serves raw stores, do NOT advance the checkpoint or
+    # rewrite the index (that would strand the failed recordings and take the
+    # served stores out of it); the reasons travel in the callback. Over one that
+    # serves none (a first run, or a dataset that never converted), there is
+    # nothing to take away and every reason to publish: the index lists every
+    # typed failure and every pending recording, so the reasons are public rather
+    # than only in a callback (#1802). A node refusal is the node's fault, not the
+    # dataset's, and keeps the index as it is either way.
+    #
+    # Not for a retry round (#1483). Its worklist is only the recordings already
+    # pending, so "none converted" is the ordinary outcome of a round that did
+    # not help, not a failed dataset: the index still serves everything else, and
+    # it has to be rewritten so the pending attempt counts advance, or those
+    # recordings could never reach `retry_exhausted` and the queue row would go
+    # `failed` instead of backing off.
+    elif attempted and not converted_entries and not remove and retry_paths is None:
+        keep_index = node_refused or bool(live_raw)
+        print(
+            f"::error::all {len(attempted)} conversion(s) failed; "
+            + (
+                "index left untouched"
+                if keep_index
+                else "publishing the index with their failures (it serves no raw store)"
+            ),
             flush=True,
         )
         if annex_missing and not deterministic:
@@ -11296,8 +11512,10 @@ def main() -> int:
                 "is retryable, not data_failed, in case an upload is still landing",
                 flush=True,
             )
-        write_failed_callback(node_refusal_reason)
-        return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+        if keep_index:
+            write_failed_callback(node_refusal_reason)
+            return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+        publish_then_fail = (None, None, 1)
 
     # Advance source_commit to HEAD unless there are INFRA failures to retry. A
     # typed data failure (a derivative, a corrupt file) is permanent -- retrying it
@@ -11339,27 +11557,7 @@ def main() -> int:
         below re-runs it against a NEWER live document when the conditional write
         loses a race -- re-merging is the only way to keep both writers' work.
         """
-        merged = merge_index(
-            merge_prior,
-            dataset_id,
-            index_commit,
-            converted_entries,
-            remove,
-            updated,
-            failure_entries,
-            pending_entries,
-            discovered=discovered,
-            errors=len(failures),
-            contract_base=args.contract_base,
-            bucket=bucket,
-            region=args.region,
-            biosigio_version=biosigio_version,
-            prior_pending=merge_pending,
-            dataset_row=dataset_row,
-            deferred=deferred,
-            seed=seed_doc,
-            seed_current=store_is_keepable(seed_doc),
-        )
+        merged = merged_document(index_commit, merge_prior, merge_pending, seed_doc)
         check_index_invariant(merged)
         return merged
 
@@ -11490,6 +11688,15 @@ def main() -> int:
             None if clean else newer, (newer or {}).get("pending"),
             None if args.wipe else newer,
         )
+        # The remove-all guard judged the document this run read; a newer one
+        # that serves raw stores was never judged, so a re-merge that would serve
+        # none of them is abandoned rather than published (#1802).
+        newer_raw = live_raw_store_rels(newer)
+        if remerged["store_count"] == 0 and newer_raw and not args.ack_remove_all_stores:
+            raise RemergeWouldServeNothing(
+                f"the newer {dataset_id}/zarr/index.json serves {len(newer_raw)} raw "
+                "store(s) and this run's re-merged index would serve none"
+            )
         if events_file:
             remerged["events_parquet"] = f"{remerged['data_base']}{EVENTS_PARQUET_NAME}"
             remerged["events_row_count"] = events_file["row_count"]
@@ -11516,6 +11723,14 @@ def main() -> int:
             flush=True,
         )
         write_failed_callback(f"index publish conflict: {exc}")
+        return 1
+    except RemergeWouldServeNothing as exc:
+        print(
+            f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}; "
+            "the newer index is left as it is (--ack-remove-all-stores to proceed)",
+            flush=True,
+        )
+        write_failed_callback(WOULD_REMOVE_EVERY_STORE, deterministic=False)
         return 1
     except Exception as exc:  # noqa: BLE001 - the run has nothing to serve without this
         # Includes an `aws` too old to know `--if-match` on put-object (S3 gained
@@ -11555,6 +11770,15 @@ def main() -> int:
     finally:
         with contextlib.suppress(OSError):
             os.unlink(manifest_local)
+
+    # Published, and still `failed` (#1802): a total failure over a dataset that
+    # served nothing, or a tree with no raw recording. The callback's `status` and
+    # the exit code are what they would be had nothing been published; only the
+    # index is new, and `served` makes the callback's `store_count` describe it.
+    if publish_then_fail is not None:
+        error, forced, code = publish_then_fail
+        write_failed_callback(error, deterministic=forced, served=index)
+        return code
 
     # status stays "ready": the stores that converted + the index are on S3, so
     # the latest-only state is real and worth recording even on a partial run.
