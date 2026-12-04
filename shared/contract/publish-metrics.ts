@@ -36,7 +36,8 @@ export type MissCause = (typeof MISS_CAUSES)[number];
  * - `direct-identifier`: a direct identifier; never acknowledged.
  * - `photo-or-face`: a photo, face or questionnaire file or a BIDS photograph, or an image or
  *   document file in the history the server cannot name; held for a person.
- * - `no-rule`: a finding no rule covers, or a screen that left more than recordings unread.
+ * - `no-rule`: a finding no rule covers, a screen that left more than recordings unread, or
+ *   recordings a second screen could not read.
  * - `release-gate`: the screen allows it, and a release gate only a person clears holds it (data not
  *   verified or moved, the review, the account, a refused dispatch, no GitHub credential); the
  *   queue's `held_detail` names which.
