@@ -260,7 +260,7 @@ const header = (kind: number, type: number, size: number, next: number) => {
 /**
  * Two hostile subject blocks, each a last name whose `next` points into its own data, where a
  * second tag's header sits. The subject tags start at byte 96 of {@link fifFile}'s layout.
- * `overlap`: the second tag is another last name whose data lies inside the first's.
+ * `overlap`: the second tag is a first name whose data lies inside the first's (not a second last name, which the reader would read as a duplicated person tag).
  * `coversHeader`: the second is a sex tag, so the first name's data covers its header.
  */
 const HOSTILE = (() => {
@@ -268,7 +268,7 @@ const HOSTILE = (() => {
   const join = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
   const overlap = join(
     header(403, 10, 32, P + 16),
-    header(403, 10, 8, P + 48),
+    header(401, 10, 8, P + 48),
     latin1("Marlowxx"),
     latin1("zzzzzzzz"),
   );
@@ -309,6 +309,7 @@ describe("built files", () => {
 
   test("overlapping identifier tags (a hostile next chain) are refused", async () => {
     const plan = await planFifPatch(bufferSource(HOSTILE.overlap), "sub-07/meg/x.fif");
+    expect(plan.incomplete).toBeUndefined();
     expect(plan.tags.length).toBe(2);
     expect(plan.refused).toBe("fif-tag-overlap");
     expect(plan.ranges).toEqual([]);

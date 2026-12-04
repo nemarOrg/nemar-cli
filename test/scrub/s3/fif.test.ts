@@ -376,9 +376,9 @@ describe("every FIF stop of the plan, on built files", () => {
       try {
         const P = SUBJECT_AT;
         const name = tagOf(403, 10, str("Marlow"));
-        // A last name whose `next` points into its own data, where another last name lies.
+        // A last name whose `next` points into its own data, where a first name lies.
         const overlap = fifWith(
-          tagOf(403, 10, join(int32(403, 10, 8, P + 48), str("Marlowxx"), str("zzzzzzzz")), P + 16),
+          tagOf(403, 10, join(int32(401, 10, 8, P + 48), str("Marlowxx"), str("zzzzzzzz")), P + 16),
         );
         // The same, with a sex tag there: the name's data covers that tag's header.
         const covers = fifWith(
