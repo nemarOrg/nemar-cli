@@ -801,6 +801,29 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # wrangler applies D1 migrations by file name in string order, so a migration numbered at or
+      # below one the base already has runs out of order, and an applied one renamed, deleted or
+      # edited diverges from every deployed database (#2128; `.rules/ci_cd.md`, "Migration
+      # numbers"). The checkout is shallow, so the base is fetched here: on a pull request the
+      # base branch's tip at run time (a base that moved after the PR opened still counts), on a
+      # push the previous tip. Both values come in through `env:`, never `${{ }}` in the script.
+      - name: Migration numbers above the base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/migration-base"
+          elif [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "::notice::new branch: no previous tip to compare"
+            exit 0
+          else
+            git fetch --no-tags --depth=1 origin "+${BEFORE_SHA}:refs/remotes/origin/migration-base"
+          fi
+          bun run scripts/ci/migration-number-check.ts --base refs/remotes/origin/migration-base
+
   # Unit tests - runs on CLI or test changes
   # Tier 1 (REQUIRED on dev + main): pure, deterministic tests with no network.
   # Auto-classified as every non-e2e file that does NOT hit the live backend
