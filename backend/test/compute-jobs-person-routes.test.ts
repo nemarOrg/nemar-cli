@@ -31,6 +31,7 @@ import {
 import { logKey } from "../src/services/compute-records";
 import { buildContentDisposition } from "../src/services/data-router";
 import { hashApiKey } from "../src/services/token";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   MINUTE,
   type MadeJob,
@@ -61,7 +62,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetWorld(w);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await w?.fx.dispose();

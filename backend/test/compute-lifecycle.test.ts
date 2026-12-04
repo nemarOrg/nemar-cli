@@ -105,8 +105,13 @@ let fx: LifecycleFixture;
 let miniflareOwner = 0;
 
 beforeAll(async () => {
-  fx = await startLifecycleFixture({ withD1: true });
-  miniflareOwner = await seedUser(fx.harness.d1 as D1Database, { role: "owner" });
+  fx = await startLifecycleFixture({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      miniflareOwner = await seedUser(d1, { role: "owner" });
+    },
+  });
 }, 120_000);
 
 beforeEach(async () => {

@@ -50,6 +50,7 @@ import { computeReleaseStatements } from "../src/services/compute-release";
 import { hashApiKey } from "../src/services/token";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -70,13 +71,17 @@ let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 let d1Owner = 0;
 
 beforeAll(async () => {
-  fx = await startLifecycleFixture({ withD1: true });
-  const d1 = fx.harness.d1 as D1Database;
-  d1Owner = await seedUser(d1, { role: "owner", username: "releaseowner-d1" });
-  await d1
-    .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
-    .bind(d1Owner, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8))
-    .run();
+  fx = await startLifecycleFixture({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      d1Owner = await seedUser(d1, { role: "owner", username: "releaseowner-d1" });
+      await d1
+        .prepare("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
+        .bind(d1Owner, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8))
+        .run();
+    },
+  });
 }, 120_000);
 
 beforeEach(async () => {
@@ -87,7 +92,7 @@ beforeEach(async () => {
     .query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)")
     .run(fx.ownerId, await hashApiKey(OWNER_KEY), OWNER_KEY.slice(0, 8));
   await setPolicy(fx.env().DB, fx.ownerId, { maxLiveJobsPerPerson: 10 });
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

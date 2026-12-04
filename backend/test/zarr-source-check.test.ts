@@ -54,6 +54,7 @@ import {
 } from "../src/services/zarr-source-check";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   fundPipelines,
@@ -64,7 +65,6 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "./helpers/github-compare-standin";
-import { MINIFLARE_RECOVERY_BUDGET_MS } from "./helpers/miniflare-lifecycle";
 
 // --- The fixture -------------------------------------------------------------------------------------
 
@@ -88,7 +88,7 @@ beforeEach(async () => {
   __resetInstallationTokenCacheForTests();
   await fx.reset();
   await seedComputeUsers(fx.harness.db);
-}, MINIFLARE_RECOVERY_BUDGET_MS);
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

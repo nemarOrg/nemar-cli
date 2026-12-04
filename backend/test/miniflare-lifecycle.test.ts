@@ -30,21 +30,19 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import childProcess, { type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Miniflare } from "miniflare";
 import { type ComputeS3Env, computeS3, presignGet } from "../src/services/compute-s3";
-import {
-  type ComputeHarness,
-  HARNESS_BUCKETS,
-  startComputeHarness,
-} from "./helpers/compute-harness";
+import { enginesForFile } from "./helpers/compute-engines";
+import { COMPUTE_RESET_BUDGET_MS, HARNESS_BUCKETS } from "./helpers/compute-harness";
 import { miniflareD1ForFile } from "./helpers/compute-ledger";
+import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
 import {
   MINIFLARE_DISPOSE_BUDGET_MS,
   MINIFLARE_HOOK_MARGIN_MS,
-  MINIFLARE_RECOVERY_BUDGET_MS,
   MINIFLARE_START_BUDGET_MS,
   keepMiniflareForFile,
   selectOne,
@@ -59,21 +57,32 @@ const NEXT_KEEPER = "the next test writes D1 and reads a record through the repo
 const LOST_REPLY = "loses a synchronous R2 proxy reply";
 const NEXT_R2 = "the next test reads the R2 object seeded on the replacement";
 
-/** The workerd processes this process started: Miniflare spawns workerd as its direct child. */
-function workerdPids(): number[] {
-  const listed = Bun.spawnSync(["pgrep", "-P", String(process.pid), "workerd"]);
-  return listed.stdout.toString().split("\n").filter(Boolean).map(Number);
+// Observe the real child handles in this guard's subprocess. This avoids a machine-wide process
+// listing and only ever signals a workerd that this scenario started.
+const workerdChildren: ChildProcess[] = [];
+if (SCENARIO && SCENARIO !== "r2-sync-proxy") {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    if (/^workerd(?:\.exe)?$/.test(basename(args[0]))) workerdChildren.push(child);
+    return child;
+  }) as typeof spawn;
+  afterAll(() => {
+    childProcess.spawn = spawn;
+  });
 }
 
 /** The workerd the abandoned test killed; the next test checks that it is gone. */
 let killed = 0;
 
-/** Kill this file's one workerd with SIGKILL, the way bun's dangling-process kill usually does. */
 function killWorkerd(): void {
-  const pids = workerdPids();
-  if (pids.length !== 1)
-    throw new Error(`expected one workerd child, found ${pids.join(", ") || "none"}`);
-  [killed] = pids;
+  const live = workerdChildren.filter(
+    (child) => child.exitCode === null && child.signalCode === null,
+  );
+  const pid = live[0]?.pid;
+  if (live.length !== 1 || !pid)
+    throw new Error(`expected one workerd child, found ${live.length}`);
+  killed = pid;
   process.kill(killed, "SIGKILL");
 }
 
@@ -81,7 +90,7 @@ function killWorkerd(): void {
 function expectKilledWorkerdGone(): void {
   expect(killed).toBeGreaterThan(0);
   expect(() => process.kill(killed, 0)).toThrow();
-  expect(workerdPids()).not.toContain(killed);
+  expect(workerdChildren.find((child) => child.pid === killed)?.signalCode).toBe("SIGKILL");
 }
 
 /** The first test of every scenario: kill workerd, then wait past the 300 ms timeout. */
@@ -96,7 +105,8 @@ async function killThenOutwait(inFlight?: Promise<unknown>): Promise<void> {
 }
 
 if (SCENARIO === "in-flight" || SCENARIO === "idle") {
-  const ledger = miniflareD1ForFile();
+  const ledger = SCENARIO === "idle" ? enginesForFile()[1] : miniflareD1ForFile();
+  if (!ledger) throw new Error("the idle scenario needs its workerd D1 engine");
 
   test(ABANDONED, async () => {
     await ledger.d1.prepare("SELECT 1").first();
@@ -133,11 +143,14 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
   });
 } else if (SCENARIO === "harness") {
   // The compute harness replaces its instance in `reset()`, which its suites call in `beforeEach`.
-  let harness: ComputeHarness;
+  let fixture: LifecycleFixture;
+  let recover = false;
   beforeAll(async () => {
-    harness = await startComputeHarness({
+    fixture = await startLifecycleFixture({
       withD1: true,
       setup: async ({ d1 }) => {
+        // On replacement, force setup across Bun's default hook budget without relying on host load.
+        if (recover) await Bun.sleep(5_250);
         await d1
           ?.prepare(
             `INSERT INTO users (username, email, password_hash, status, role, signup_source, email_verified, service_access, account_kind)
@@ -147,16 +160,18 @@ if (SCENARIO === "in-flight" || SCENARIO === "idle") {
       },
     });
   }, MINIFLARE_START_BUDGET_MS + MINIFLARE_HOOK_MARGIN_MS);
-  beforeEach(() => harness.reset(), MINIFLARE_RECOVERY_BUDGET_MS);
-  afterAll(() => harness?.dispose(), MINIFLARE_DISPOSE_BUDGET_MS + MINIFLARE_HOOK_MARGIN_MS);
+  beforeEach(() => fixture.reset(), COMPUTE_RESET_BUDGET_MS);
+  afterAll(() => fixture?.dispose(), MINIFLARE_DISPOSE_BUDGET_MS + MINIFLARE_HOOK_MARGIN_MS);
 
   test(ABANDONED, async () => {
-    await harness.records.list({ limit: 1 });
+    await fixture.harness.records.list({ limit: 1 });
+    recover = true;
     await killThenOutwait();
   }, 300);
 
   test(NEXT_HARNESS, async () => {
     expectKilledWorkerdGone();
+    const { harness } = fixture;
     const d1 = harness.d1;
     if (!d1) throw new Error("the harness was started with a D1 and has none");
     const pools = await d1

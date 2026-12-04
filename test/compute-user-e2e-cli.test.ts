@@ -41,6 +41,7 @@ import { logKey } from "../backend/src/services/compute-records";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { makeComputeApp } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   MINUTE,
   playLauncher,
@@ -57,7 +58,6 @@ import {
   resetWorld,
   startWorld,
 } from "../backend/test/helpers/compute-submit-world";
-import { MINIFLARE_RECOVERY_BUDGET_MS } from "../backend/test/helpers/miniflare-lifecycle";
 import { resultsOutputKey } from "../shared/contract/compute-launch";
 import { COMPUTE_TERMS_VERSION } from "../shared/contract/compute-terms";
 
@@ -132,7 +132,7 @@ beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-work-"));
   w.fx.harness.standin.log.length = 0;
   testScope = new AbortController();
-}, MINIFLARE_RECOVERY_BUDGET_MS);
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(async () => {
   testScope.abort(new Error("the test ended"));

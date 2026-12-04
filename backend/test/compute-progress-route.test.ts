@@ -19,6 +19,7 @@ import { submitComputeJob } from "../src/services/compute-lifecycle";
 import { dispatchPipelineJob } from "../src/services/compute-pipeline";
 import { readPipelineExtensions } from "../src/services/compute-pipeline-progress";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   jobTokenSeenByTapis,
@@ -50,7 +51,7 @@ beforeEach(async () => {
   env = fx.env({ API_BASE_URL: `http://127.0.0.1:${server.port}` });
   await seedPipelinesAccount(env);
   await fundPipelines(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   server.stop(true);

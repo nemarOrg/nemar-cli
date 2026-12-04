@@ -45,6 +45,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -108,7 +109,7 @@ beforeEach(async () => {
     ACCESS_RESOURCE_NAME: "example-resource-name",
   });
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   server.stop(true);

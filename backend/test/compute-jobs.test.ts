@@ -48,7 +48,11 @@ import {
 } from "../src/services/compute-jobs";
 import { placeHold } from "../src/services/compute-ledger";
 import type { Bindings } from "../src/types/bindings";
-import { type ComputeHarness, startComputeHarness } from "./helpers/compute-harness";
+import {
+  COMPUTE_RESET_BUDGET_MS,
+  type ComputeHarness,
+  startComputeHarness,
+} from "./helpers/compute-harness";
 import {
   FOUR_SU,
   fundAccount,
@@ -83,14 +87,19 @@ const setPolicy = (d1: D1Database, ownerId: number, over: Record<string, unknown
 let miniflareOwner = 0;
 
 beforeAll(async () => {
-  h = await startComputeHarness({ withD1: true });
-  miniflareOwner = await seedUser(h.d1 as D1Database, { role: "owner" });
+  h = await startComputeHarness({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      miniflareOwner = await seedUser(d1, { role: "owner" });
+    },
+  });
 }, 90_000);
 
 beforeEach(async () => {
   await h.reset();
   await setPolicy(h.d1 as D1Database, miniflareOwner, {});
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await h?.dispose();

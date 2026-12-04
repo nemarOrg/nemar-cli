@@ -31,6 +31,7 @@ import {
   runComputePipelineDispatchCron,
 } from "../src/services/compute-pipeline-dispatch";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
@@ -54,7 +55,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 const ON = { COMPUTE_ENABLED: "1", COMPUTE_PIPELINES_DISPATCH_ENABLED: "1" } as const;
 const floor = findRecipe("nemar-floor");

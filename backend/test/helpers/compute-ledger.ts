@@ -15,11 +15,6 @@ export function jobId(n: number): string {
   return `job_${n.toString(16).padStart(24, "0")}`;
 }
 
-export interface MiniflareD1 {
-  d1: D1Database;
-  dispose(): Promise<void>;
-}
-
 /** Start a Miniflare with one D1 (`DB`) and apply every migration; dispose it if a migration fails. */
 async function startMigratedD1(): Promise<{ mf: Miniflare; d1: D1Database }> {
   const mf = new Miniflare({
@@ -36,12 +31,6 @@ async function startMigratedD1(): Promise<{ mf: Miniflare; d1: D1Database }> {
     await mf.dispose().catch(() => {});
     throw err;
   }
-}
-
-/** A Miniflare D1 with every migration applied, as the race and engine-parity suites need. */
-export async function miniflareD1(): Promise<MiniflareD1> {
-  const { mf, d1 } = await startMigratedD1();
-  return { d1, dispose: () => mf.dispose() };
 }
 
 /**

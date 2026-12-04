@@ -42,6 +42,7 @@ import { recordKey, sha256Hex } from "../src/services/compute-records";
 import { readRecordedSpec } from "../src/services/compute-verify";
 import { deleteDatasetCascade } from "../src/services/deletion";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE,
@@ -87,7 +88,7 @@ async function world(over: { dataset?: Parameters<typeof seedEegDataset>[2] } = 
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 const floor = findRecipe("nemar-floor");
 

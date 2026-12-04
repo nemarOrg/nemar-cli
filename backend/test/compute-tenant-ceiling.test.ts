@@ -76,7 +76,11 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
-import { type ComputeHarness, startComputeHarness } from "./helpers/compute-harness";
+import {
+  COMPUTE_RESET_BUDGET_MS,
+  type ComputeHarness,
+  startComputeHarness,
+} from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   makeJob,
@@ -113,7 +117,7 @@ beforeEach(async () => {
   // (nothing references a job row) and every case reads absolute numbers. The ledger's holds stay, and the
   // pools they are taken from are funded generously.
   await (h.d1 as D1Database).prepare("DELETE FROM compute_jobs").run();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await h?.dispose();
@@ -705,7 +709,7 @@ describe("the routes", () => {
   beforeEach(async () => {
     await fx.reset();
     await seedComputeUsers(fx.harness.db);
-  });
+  }, COMPUTE_RESET_BUDGET_MS);
 
   afterAll(async () => {
     await fx?.dispose();

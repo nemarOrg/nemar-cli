@@ -24,6 +24,7 @@ import { submitMemoryForQueue } from "../src/services/compute-queues";
 import { recordKey } from "../src/services/compute-records";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   fundPipelines,
@@ -55,7 +56,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   // The service account a pipeline job is made under; a runner job needs no funding.
   await seedPipelinesAccount(envOf());
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

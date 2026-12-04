@@ -17,7 +17,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -33,7 +33,7 @@ import {
   SUCCEED_STAMP_SQL,
   TUPLE_HELD_SQL,
 } from "../src/services/compute-pipeline";
-import { type Engine, startEngines } from "./helpers/compute-engines";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
 import {
   MIGRATIONS_DIR,
   applyMigrations,
@@ -54,18 +54,7 @@ let seq = 100;
 const next = () => ++seq;
 const jobId = () => `job_${next().toString(16).padStart(24, "0")}`;
 
-const ENGINES: Engine[] = [];
-let dispose: () => Promise<void>;
-
-beforeAll(async () => {
-  const started = await startEngines();
-  ENGINES.push(...started.engines);
-  dispose = started.dispose;
-}, 60_000);
-
-afterAll(async () => {
-  await dispose?.();
-}, 30_000);
+const ENGINES = enginesForFile();
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   test(name, async () => {
@@ -646,7 +635,13 @@ async function preMigrationEngines(
       },
     },
   ];
-  return { engines, dispose: () => mf.dispose() };
+  return {
+    engines,
+    async dispose() {
+      db.close();
+      await mf.dispose();
+    },
+  };
 }
 
 describe("migration 0141 over rows that exist", () => {
@@ -690,10 +685,10 @@ describe("migration 0141 over rows that exist", () => {
   ];
 
   let started: Awaited<ReturnType<typeof preMigrationEngines>>;
-  beforeAll(async () => {
+  beforeEach(async () => {
     started = await preMigrationEngines();
   }, 60_000);
-  afterAll(async () => {
+  afterEach(async () => {
     await started?.dispose();
   }, 30_000);
 
@@ -705,11 +700,15 @@ describe("migration 0141 over rows that exist", () => {
     );
   };
 
+  async function seed(e: Engine) {
+    for (const row of before) expect(await insert(e, row)).toBeNull();
+  }
+
   test("a pre-migration nemar-floor-zarr row keeps its name and gets input zarr, every other column untouched (MUTATION: drop the UPDATE, or rename the rows)", async () => {
     expect(started.engines).toHaveLength(2);
     for (const e of started.engines) {
       try {
-        for (const row of before) expect(await insert(e, row)).toBeNull();
+        await seed(e);
         const readAll = () => e.all<Row>("SELECT * FROM compute_pipeline_stamps ORDER BY id");
         const was = await readAll();
         expect(was).toHaveLength(before.length);
@@ -761,6 +760,8 @@ describe("migration 0141 over rows that exist", () => {
 
   test("an old nemar-floor-zarr stamp, live or succeeded, does not block a nemar-floor zarr claim (MUTATION: rename the rows)", async () => {
     for (const e of started.engines) {
+      await seed(e);
+      expect(await e.migrate()).toBeNull();
       // nm000104 holds a LIVE old-name stamp and a succeeded BIDS stamp; nm000108 a succeeded old-name one.
       for (const [dataset, attempt] of [
         [D, 1],
@@ -776,6 +777,8 @@ describe("migration 0141 over rows that exist", () => {
 
   test("a hold under the old name holds the old name only: nemar-floor is not held on either input, through the Worker's own statements", async () => {
     for (const e of started.engines) {
+      await seed(e);
+      expect(await e.migrate()).toBeNull();
       const asked = async (recipe: string, input: string) =>
         (await e.all(TUPLE_HELD_SQL, recipe, "1.0.0", "eegprep@0.5.0", input)).length;
       // The row is still there, under the name it was written with, and the registry cannot ask for that name.
