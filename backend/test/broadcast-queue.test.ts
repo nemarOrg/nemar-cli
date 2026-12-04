@@ -178,7 +178,11 @@ describe("sendBroadcast with an outbox bound", () => {
     const quiet = console.warn;
     console.warn = () => {};
     try {
-      await handleOutboxBatch(batch.messages as never, { ...e, DB: realD1(db) } as OutboxEnv);
+      await handleOutboxBatch(
+        batch.messages as never,
+        { ...e, DB: realD1(db) } as OutboxEnv,
+        batch.queue,
+      );
     } finally {
       console.warn = quiet;
     }
@@ -202,7 +206,11 @@ describe("sendBroadcast with an outbox bound", () => {
     expect(readRow(db)).toMatchObject({ queued_count: 2 });
 
     const { batch } = recordingBatch(q.bodies);
-    await handleOutboxBatch(batch.messages as never, { ...e, DB: realD1(db) } as OutboxEnv);
+    await handleOutboxBatch(
+      batch.messages as never,
+      { ...e, DB: realD1(db) } as OutboxEnv,
+      batch.queue,
+    );
     expect(readRow(db)).toMatchObject({ status: "done", queued_count: 2, delivered_count: 2 });
   });
 });
