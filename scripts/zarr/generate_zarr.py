@@ -988,6 +988,34 @@ def is_memory_exhaustion(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and exc.errno == errno.ENOMEM
 
 
+def is_host_condition(exc: BaseException) -> bool:
+    """Whether `exc`, or a cause it was raised `from`, is the HOST saying no
+    rather than the recording: a condition that is never wrapped in an exception
+    that carries a `code` (a recording verdict). It propagates, and `convert_one`
+    gives it the outcome it gives that condition anywhere else (uncoded, or
+    `recording_memory_exceeded` for a memory exhaustion), so it keeps its retry
+    (#1833).
+
+    True when any link of `_exception_chain(exc)` is a memory exhaustion
+    (`is_memory_exhaustion`), an `ImportError` (a reader or library missing on
+    the node), a `PermissionError`, or an `OSError` that carries an errno (EIO,
+    ENOSPC, EROFS, EDQUOT, EMFILE, ENFILE, an OS-raised `FileNotFoundError`).
+    `PermissionError` counts without an errno because MNE raises its own
+    ("fname does not have read permissions") with none when the file is not
+    readable. A bare `OSError` with no errno is not a host condition: biosigIO
+    types its own refusals, and a reader's bare one is about the file.
+
+    Every broad `except` in this module that re-raises as a coded exception
+    calls this first; `TestHostConditionClassGuard` fails on the next one that
+    does not."""
+    for link in _exception_chain(exc):
+        if is_memory_exhaustion(link) or isinstance(link, (ImportError, PermissionError)):
+            return True
+        if isinstance(link, OSError) and link.errno is not None:
+            return True
+    return False
+
+
 class RecordingMemoryExceeded(Exception):
     """A recording hit its RLIMIT_DATA backstop (or the allocator failed) WHILE
     converting. Deliberately distinct from `RecordingTooLarge`, which is a static
@@ -2311,6 +2339,14 @@ def is_maxshield_fif(path: str) -> bool:
     MaxShield probe itself could not read this FIF" from any other read
     failure. `convert_one` classifies the raised exception the same way it
     classifies every other typed failure, via `.code` and `failure_detail`.
+
+    A host condition raised by the read (`is_host_condition`: no space, an I/O
+    error, a permission refused, memory exhausted, MNE not installed) is NOT a
+    property of the file and is not wrapped in a recording verdict. It
+    propagates, and `convert_one` gives it the outcome it gives that condition
+    anywhere else (uncoded, or `recording_memory_exceeded` for a memory
+    exhaustion), so it keeps its retry (#1833). Only a header the reader
+    refuses becomes the verdict.
     """
     if lower_ext(path) != ".fif":
         return False
@@ -2322,6 +2358,8 @@ def is_maxshield_fif(path: str) -> bool:
         ).info
         return bool(info.get("maxshield"))
     except Exception as exc:  # reclassified as MaxShieldProbeFailed below
+        if is_host_condition(exc):
+            raise
         raise MaxShieldProbeFailed(
             f"could not read the FIF header to test for Internal Active "
             f"Shielding: {type(exc).__name__}: {exc}"
@@ -2355,6 +2393,14 @@ def apply_sss(raw_path: str, calibration: str, cross_talk: str, out_path: str) -
         # the retryable `recording_memory_exceeded` verdict.
         raise
     except Exception as exc:  # noqa: BLE001 - see below
+        if is_host_condition(exc):
+            raise
+        # A host condition (the calibration pair is read from disk here, so an
+        # EIO or EACCES can surface, and a thread refused at the memory limit) is
+        # not a property of the pair and is not wrapped in a recording verdict.
+        # It propagates, and convert_one gives it the outcome it gives that
+        # condition anywhere else (uncoded, or `recording_memory_exceeded` for a
+        # memory exhaustion), so it keeps its retry.
         # A calibration pair that is PRESENT but does not fit this recording (wrong
         # sensor set, wrong site, malformed file) is just as permanent a property of
         # what the dataset ships as a missing pair, so it gets the same terminal
@@ -3263,7 +3309,15 @@ def power_line_frequency_for(
         if not isinstance(data, dict):
             continue
         v = data.get("PowerLineFrequency")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        # Finite only: Python's JSON parser accepts `Infinity`, `-Infinity`, `NaN`
+        # and an overflowing `1e999`, and a non-finite value in the store root is
+        # not JSON a strict reader can parse (#2192).
+        if (
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+            and v > 0
+        ):
             plf = float(v)
     return plf
 
@@ -7696,12 +7750,17 @@ def eeglab_fdt_layout(set_local: str) -> tuple[int, int, int] | None:
     # The `.set` was fetched successfully by this same attempt, so a header scipy
     # cannot parse is a property of the file, not of the node: refuse it typed
     # rather than let it escape uncoded and retry forever. MemoryError is not in
-    # this tuple on purpose; convert_one types that one itself.
+    # this tuple on purpose; convert_one types that one itself. An OSError that is
+    # the host saying no (EIO, EACCES, ENOMEM: `is_host_condition`) is not a
+    # property of the file either, so it is not wrapped in a refusal and keeps
+    # its retry.
     try:
         mat = loadmat(set_local, squeeze_me=True, struct_as_record=False)
     except (
         MatReadError, ValueError, OSError, TypeError, EOFError, struct.error, zlib.error,
     ) as exc:
+        if is_host_condition(exc):
+            raise
         raise FdtDeclarationRefused(
             f"the .set header could not be read to verify the declaration ({exc})"
         ) from exc
@@ -8085,7 +8144,16 @@ def embed_attr(meta_path: str, key: str, value: object) -> None:
 
     Reads `meta_path`, sets `attributes[key] = value`, and writes back in place.
     Preserves all other fields. Use `embed_root_attr` for the store-root shorthand.
+
+    Refuses, with a `ValueError` naming `key` and before the file is touched, a
+    `value` that is not strict JSON (a NaN or an infinity anywhere in it): a
+    strict reader could not parse the document it would produce (#2192). Only
+    the embedded value is checked, never what biosigIO already wrote.
     """
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError as exc:
+        raise ValueError(f"attribute {key!r} is not strict JSON: {exc}") from exc
     with open(meta_path, encoding="utf-8") as fh:
         doc = json.load(fh)
     doc.setdefault("attributes", {})[key] = value
