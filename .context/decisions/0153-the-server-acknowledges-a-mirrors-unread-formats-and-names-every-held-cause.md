@@ -53,8 +53,10 @@ The per-screen admin mail says a mirror may be published automatically when it i
 
 - A mirror held only for unread formats or image and document files on a CC0 or other compatible OpenNeuro snapshot is published minutes after its screen reports, with no person in the path.
 - **Dates only, never names** (lead ruling of 2026-12-03): a reader joins `ACK_DATE_READERS` only if no credited incomplete reason (`ACK_CREDITED_INCOMPLETE`) can hide a person field it did not read.
+  The rule is `screenEligibility`'s, so it binds both acknowledgments: this one of a mirror and an administrator's batch acknowledgment of any request (ADR 0086, amendment of 2026-11-28).
+  A report that carries `person-field-unread` is refused as `person_field_unread`, with its own copy and held detail: a re-run reads the same bytes, so it is never `screen_incomplete`'s "run the screen again".
   Each date reader reports such a read as `person-field-unread`, which is never credited:
-  - The EDF/BDF reader reads its fixed 256-byte header whole or fails the file, so it leaves no person field unread.
+  - The EDF/BDF reader reads the fixed 256-byte header (the patient and recording fields whole, 80 bytes each) or fails the file, so it leaves no field of what it reads unread; EDF+ annotations and the signal header's labels are not read at all and are out of this rule's scope (#2827).
   - The SNIRF reader reports every partial read as `person-field-unread` except `corrupt` and `time`, which no acknowledgment credits (#2820 removes `time` from the credited reasons), since a value it listed but did not read (a string, an identifier-key value, text past the rules' bound) may be a `metaDataTags` entry, and a cut or skipped walk (a limit, an unsupported version, filter or data type, an external link) can leave a `metaDataTags` group unread; the generic HDF5 and MATLAB readers keep the walker's reasons.
   - The NIRx reader reports a file past 1 MiB, a subject-block value cut at the free-text bound, or a cut line of a file without its own section, as `person-field-unread`; a cut date or file name stays `limit`.
   - The BrainVision reader reports a file past its byte limit, a cut `[Comment]` line or marker description, or a cut line of a file it cannot place, as `person-field-unread`; a cut `DataFile` or `MarkerFile` stays `limit`.
