@@ -39,6 +39,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:21-08:00 | Lead granted B4 BEAT_SKIPPED behavior, heartbeat/ADR scope and watcher freshness acceptance. Approved daily 04:40 UTC db-backup cadence with entry unwired pending QB2. | lead |  |
 | 2026-12-04T01:34-08:00 | Lead assigned heartbeat migration 0184 at the dev-merge gate. Verified current dev contains OpenNeuro d06dd98f, migrations 0181-0183, and the 15,45 production trigger. Integrate trigger wiring at the same gate. | lead |  |
 | 2026-12-04T01:59-08:00 | Lead granted B4 counts 18/46/49 and exactly one named daily job exception protected by mutation, B9 counted crons 15, and one measured append-only timing row per new pure test under B4/B6/B7/B9. | lead |  |
+| 2026-12-04T02:11-08:00 | At the epic gate, remove ADR 0161 from TOLERATED_GAPS after merging dev if #2852 introduced the temporary gap. Keep all unrelated entries. | lead |  |
 
 ## Log
 

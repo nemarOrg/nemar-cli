@@ -19,12 +19,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T02:07-08:00 |
-| Next tick | 2026-12-04T02:12-08:00 |
+| Last tick | 2026-12-04T02:11-08:00 |
+| Next tick | 2026-12-04T02:16-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
-| Epic gate | Merge dev (never rebase), move 0181_job_heartbeats to 0184 if free, update references, and wire OpenNeuro 15,45 trigger before seam review. |
+| Epic gate | Merge dev, renumber heartbeat migration to 0184 if free, update references, wire OpenNeuro 15,45 trigger, remove stale ADR 0161 TOLERATED_GAPS entry if present, then seam review. |
 | Merge hold | Cleared at 624d0695. Epic push Tests 47310804127 completed/success after the parity sync. |
 
 ## Parity
