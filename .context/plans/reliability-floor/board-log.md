@@ -196,3 +196,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:21-08:00 | Squash merged B4 #2854 as 646a6a64. All four review dispositions met, all applicable checks pass, Tests 47372934792 completed/success. Confirmed MERGED, updated epic, removed clean B4 worktree. |
 | 2026-12-04T08:21-08:00 | Queued B6 credential expiry at epic head 646a6a64 using the sole Codex slot after disk check; B7 ready when that slot frees. |
 | 2026-12-04T08:22-08:00 | Verified B6 worker thread 01a241dc-cb42-7d81-9fa6-2a50004ea7e4 in its rollout as Sol xhigh in the named worktree. |
+| 2026-12-04T08:26-08:00 | B6 live scope preflight: asked lead to clear evidence-driven daily-check result/budget and existing test fixture adjustments, and to rule on credential labels and expiry dates in its public issue before claiming scope. |
