@@ -195,3 +195,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T10:15-08:00 | Old epic push Tests 47392302316 completed/success on its single failed-jobs rerun. Gate 28ed795f remains pinned to current dev and awaits lead seam review and final PR. |
 | 2026-12-04T10:20-08:00 | Dev advanced to 4b274c21 while seam review was pending. Dry merge with 28ed795f succeeded. The resulting four-file patch is byte-identical to the new dev delta. Sent lead the current base for final comparison. |
 | 2026-12-04T10:33-08:00 | Paused after the 20-minute lead-review wait. No open epic-to-dev PR or further manager-authorized change. Candidate 28ed795f and receipts preserved, inbox through line 32. |
+| 2026-12-04T13:02-08:00 | Lead (program-lead) took over the paused G1 board; G1 manager session gone. Gate refreshed with dev cccc2b7c at 4e62a33e, PR #2871 opened, seam review (Opus medium) dispatched. |

@@ -17,11 +17,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Handoff | See the December 4 10:33 PT Codex handoff below. Read the lead mailbox from line 33 on resume. |
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2813-epic-g1b-test-isolation |
-| Manager id | g1-ci-foundation |
-| State | paused |
+| Manager id | program-lead |
+| State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T10:33-08:00 |
-| Next tick | - |
+| Last tick | 2026-12-04T13:02-08:00 |
+| Next tick | 2026-12-04T13:32-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -94,7 +94,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
 | B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | done | B2c | 2862 | r1 lead: timer and URL fixes verified at c6f41fd8; digest cast fallback verified per review. No delta round. Comment 7419233047. | 2026-12-04T09:21-08:00 | 4h | Merged as bc5a248c. Tests 47390482342 completed/success at c6f41fd8; publish passed. Final dev sync and seam review next. |
-| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | blocked | B2d | - | - | 2026-12-04T09:56-08:00 | 4h | Lead-only seam review and final PR. Gate branch at 28ed795f passed local gates. Review wait elapsed; resume from inbox line 33 and verify final CI. |
+| GATE-B | G1b seam and epic-to-dev PR | - | worker-hard | none | codex | review | B2d | 2871 | - | 2026-12-04T09:56-08:00 | 4h | Gate 4e62a33e (dev cccc2b7c merged, clean; typecheck, lint pass). Seam review running; then fixes, green Tests on final head, lead merges. |
 
 ## Questions
 
