@@ -1125,7 +1125,7 @@ class TestPowerLineFrequencyFor(unittest.TestCase):
         sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
         for literal in NON_FINITE_JSON_LITERALS:
             with self.subTest(literal), tempfile.TemporaryDirectory() as d:
-                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
                 self.assertIsNone(power_line_frequency_for(d, rec, {sidecar}, "HEAD"))
 
     def test_a_non_finite_value_does_not_override_a_finite_ancestor(self):
@@ -1135,7 +1135,7 @@ class TestPowerLineFrequencyFor(unittest.TestCase):
         sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
         for literal in NON_FINITE_JSON_LITERALS:
             with self.subTest(literal), tempfile.TemporaryDirectory() as d:
-                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
                 self._write(d, "task-rest_eeg.json", {"PowerLineFrequency": 50})
                 head = {sidecar, "task-rest_eeg.json"}
                 self.assertEqual(power_line_frequency_for(d, rec, head, "HEAD"), 50.0)
@@ -1150,7 +1150,7 @@ class TestPowerLineFrequencyFor(unittest.TestCase):
                 "attributes": {"format": "biosigio-zarr", "channel_groups": ["eeg_250hz"]}}
         for literal, value in (("50", 50.0), ("60.0", 60.0)):
             with self.subTest(literal), tempfile.TemporaryDirectory() as d:
-                self._write_raw(d, sidecar, '{"PowerLineFrequency": %s}' % literal)
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
                 plf = power_line_frequency_for(d, rec, {sidecar}, "HEAD")
                 self.assertEqual(plf, value)
                 store = os.path.join(d, "rec.zarr")
@@ -5547,14 +5547,13 @@ class TestHostConditionsAreNotVerdicts(unittest.TestCase):
         self.repo = os.path.join(self._tmp.name, "repo")
         self._write(self.REC)
         # convert_one narrows RLIMIT_DATA for real; put it back (as
-        # TestMaxShieldWiringInConvertOne does).
-        try:
+        # TestMaxShieldWiringInConvertOne does). No usable RLIMIT_DATA on some
+        # platforms (Windows), where there is nothing to restore.
+        with contextlib.suppress(ImportError, ValueError, OSError):
             import resource
 
             saved = resource.getrlimit(resource.RLIMIT_DATA)
             self.addCleanup(resource.setrlimit, resource.RLIMIT_DATA, saved)
-        except Exception:  # noqa: BLE001 - no usable RLIMIT_DATA (macOS/Windows)
-            pass
         self.addCleanup(setattr, gz, "_CTX", gz._CTX)
 
     def _write(self, rel: str, body: bytes = b"\0") -> None:
@@ -5658,7 +5657,7 @@ class TestIsHostCondition(unittest.TestCase):
             try:
                 raise OSError(errno.EIO, "Input/output error")
             except OSError:
-                raise ValueError("bad header")  # noqa: B904 - the point of the test
+                raise ValueError("bad header")  # implicit context: the point of the test
         except ValueError as outer:
             self.assertFalse(generate_zarr.is_host_condition(outer))
 
@@ -10612,7 +10611,7 @@ class TestRealRecordingV3Fields(unittest.TestCase):
                 repo = os.path.join(d, "repo")
                 os.makedirs(os.path.join(repo, "sub-01", "eeg"))
                 with open(os.path.join(repo, sidecar), "w", encoding="utf-8") as fh:
-                    fh.write('{"PowerLineFrequency": %s}' % literal)
+                    fh.write(f'{{"PowerLineFrequency": {literal}}}')
                 plf = power_line_frequency_for(repo, rec, {sidecar}, "HEAD")
                 store = os.path.join(d, "sub-01_task-rest_eeg.zarr")
                 convert_recording(self.recording, None, store, power_line_frequency=plf)

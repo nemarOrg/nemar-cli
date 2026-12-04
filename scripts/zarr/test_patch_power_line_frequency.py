@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from generate_zarr import power_line_frequency_for  # type: ignore[import-not-found]
 from patch_power_line_frequency import (  # type: ignore[import-not-found]  # noqa: E402
     current_electrode_positions,
     current_plf,
@@ -23,7 +24,6 @@ from patch_power_line_frequency import (  # type: ignore[import-not-found]  # no
     set_value_descriptions,
     store_meta_key,
 )
-from generate_zarr import power_line_frequency_for  # type: ignore[import-not-found]  # noqa: E402
 
 
 class TestStoreMetaKey(unittest.TestCase):
@@ -90,7 +90,7 @@ class TestPlanPatchesRefusesNonFinite(unittest.TestCase):
                 sidecar = rec.replace(".set", ".json")
                 os.makedirs(os.path.join(repo, os.path.dirname(rec)))
                 with open(os.path.join(repo, sidecar), "w", encoding="utf-8") as fh:
-                    fh.write('{"PowerLineFrequency": %s}' % literal)
+                    fh.write(f'{{"PowerLineFrequency": {literal}}}')
                 head.add(sidecar)
                 stores.append({"path": rec, "zarr": rec.replace(".set", ".zarr")})
 
