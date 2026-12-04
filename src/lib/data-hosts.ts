@@ -19,9 +19,12 @@
  * `https://private-test.nemar.org`, and any other API (a loopback stand-in, a self-hosted
  * backend, an unreadable URL or config) gives no default at all. The API host is what
  * `getApiUrl()` resolves (`TEST_API_URL`, then a dev build's own API, then the stored account),
- * so a key meant for a non-production API is never offered to the production data host, from a
- * source run, a dev build or CI (the ADR "The default data host derives from the API host",
- * which supersedes ADR 0114's build default).
+ * so a run whose effective API (the override, a dev build's own, or the stored account's) is not
+ * production never offers its key to the production data host (the ADR "The default data host
+ * derives from the API host", which supersedes ADR 0114's build default). A known limit: a login
+ * made from source under the override stores the default API URL (`upsertAccount`), so a later
+ * run of that config without the override is a production run and derives the production host;
+ * the API client already sends that key to `api.nemar.org` there, so it is not a new path.
  *
  * `NEMAR_DATA_HOSTS` adds origins (comma-separated), for staging and for the tests that run a
  * data host on this machine. It cannot add a production host ({@link isProductionHostname})

@@ -37,7 +37,8 @@ The production copies of the seeded keys were revoked; the path that sent them w
 
 ## Consequences
 
-- A key meant for staging is never offered to the production data host, from CI, a source run or a dev build; a production user's behavior is unchanged.
+- A run whose effective API (the override, a dev build's own, or the stored account's) is not production never offers its key to the production data host; a production user's behavior is unchanged.
+- A known limit: a login made from source under the override stores the default API URL (`upsertAccount` writes it by design), so a later run of that configuration without the override is a production run and derives `https://private.nemar.org`. The API client already sends that key to `api.nemar.org` in that run, so the data host adds no new path.
 - A self-hosted or loopback API has no default data host; such a setup lists its host in `NEMAR_DATA_HOSTS`, as tests already do.
 - The Zarr engine maps the staging Worker's own name to the staging Zarr host, so a run aimed at it reads staging and works under the CI deny.
 - A new production host has to be added to the list and to the deny script's copy, in one change; the list test makes the second step impossible to forget.
