@@ -173,6 +173,11 @@ async function loadChunk(
   } catch (err) {
     return fail(`network error reading ${release.sourceUrl}: ${describeError(err)}`);
   }
+  if (res.status === 404 || res.status === 410) {
+    // The file the release was opened for is gone; a later check finds what NLM serves now.
+    await res.body?.cancel().catch(() => {});
+    return abandon("source_gone", `HTTP ${res.status} reading ${release.sourceUrl}`);
+  }
   if (res.status !== 200 || !res.body) {
     await res.body?.cancel().catch(() => {});
     return fail(`HTTP ${res.status} reading ${release.sourceUrl}`);

@@ -385,6 +385,20 @@ describe("a refused file", () => {
   });
 });
 
+describe("the file is gone", () => {
+  test("a GET answering 410 abandons the release as source_gone, and the mirror checks again", async () => {
+    expect((await step()).step).toBe("load_started");
+    nlm.getOverride = { status: 410 };
+    const r = await step();
+    expect(r.step).toBe("abandoned");
+    expect(r.detail).toContain("source_gone");
+    expect(r.state.unpurged[0]).toMatchObject({ state: "abandoned", lastError: "source_gone" });
+    expect(r.state.sync.refused).toBeNull();
+    nlm.getOverride = null;
+    expect((await stepUntil(["load_started"])).steps).toEqual(["purged", "load_started"]);
+  });
+});
+
 describe("January, before NLM publishes the new year", () => {
   test("the served year is probed too: the check finds it unchanged, and loads the new year once it appears", async () => {
     await stepUntil(["activated"]);
