@@ -3127,7 +3127,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   // half way is a run that started: it is continued, not gated.
   const startedPublishing = resume && standing === "publishing";
   if (!startedPublishing) {
-    // The data gate (ADR 0156): an OpenNeuro mirror whose import attempt began after migration 0177
+    // The data gate (ADR 0156): an OpenNeuro mirror whose import attempt began after migration 0181
     // is approved only with finalize's size-checked tree check on record, because no publication
     // step checks that the data is in the bucket. Refused before the screen gate records anything.
     // Shaped `{ error: <sentence>, code: <word> }`, so every client prints the sentence.

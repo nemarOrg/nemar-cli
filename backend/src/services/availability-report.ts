@@ -10,6 +10,7 @@
  * (verifyDatasetVersionS3) instead of recomputing it.
  */
 
+import { D1_QUERIES_PER_INVOCATION } from "../lib/invocation-budget.js";
 import type { Bindings } from "../types/bindings.js";
 import { datasetHasVersionSql } from "./archive-retry.js";
 import { isNonProductionEnv } from "./environment.js";
@@ -345,7 +346,7 @@ export async function writeAvailabilityReportDetailed(
 }
 
 /**
- * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0179), read
+ * The fleet's copy of a committed report's summary (`dataset_availability`, migration 0183), read
  * by `services/publish-metrics.ts`. One row per dataset, replaced on every commit.
  */
 export const DATASET_AVAILABILITY_UPSERT_SQL = `INSERT INTO dataset_availability
@@ -771,6 +772,81 @@ export async function backfillAvailabilitySummaries(
       console.error(`[availability-report] summary for ${dataset_id} not stored:`, err);
       await markTried(dataset_id);
     }
+  }
+  return result;
+}
+
+/**
+ * D1 queries one summary pass can make, at most: its candidate select, and for each of its
+ * {@link AVAILABILITY_SUMMARY_BACKFILL_MAX} rows an upsert and, when that fails, the attempt's mark
+ * (a read that fails marks without an upsert). Each statement is also one subrequest, beside the
+ * row's one raw read and the pass's token.
+ */
+export const AVAILABILITY_SUMMARY_PASS_D1_MAX = 1 + 2 * AVAILABILITY_SUMMARY_BACKFILL_MAX;
+
+/** What one invocation keeps for everything but the passes: auth, the remaining count, the token. */
+const AVAILABILITY_SUMMARY_SWEEP_RESERVE_D1 = 100;
+
+/**
+ * Summary passes one admin call may run (`?summary-passes=N` on the sweep route): as many as fit in
+ * one invocation's D1 allowance ({@link D1_QUERIES_PER_INVOCATION}, 1,000) after the reserve, at
+ * {@link AVAILABILITY_SUMMARY_PASS_D1_MAX} (101) each: 8 passes, 400 summaries. Their subrequests
+ * (about 155 a pass, 1,240 in all) are far inside the subrequest allowance. About 650 mirrors (and
+ * the rest of the stamped fleet) are covered in 2 to 3 calls, where the daily cron's one pass a
+ * day would take two weeks.
+ */
+export const AVAILABILITY_SUMMARY_PASSES_MAX = Math.floor(
+  (D1_QUERIES_PER_INVOCATION - AVAILABILITY_SUMMARY_SWEEP_RESERVE_D1) /
+    AVAILABILITY_SUMMARY_PASS_D1_MAX,
+);
+
+/** Stamped datasets still without a summary row: what the summary passes have left. */
+export const AVAILABILITY_SUMMARY_REMAINING_SQL = `SELECT COUNT(*) AS n
+  FROM datasets d
+ WHERE d.github_repo IS NOT NULL
+   AND json_extract(d.sweep_stamps, '${AVAILABILITY_REPORT_AT_PATH}') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM dataset_availability a WHERE a.dataset_id = d.dataset_id)`;
+
+export interface AvailabilitySummaryPassesResult extends AvailabilitySummaryBackfillResult {
+  /** Passes run, at most the ones asked for. */
+  passes: number;
+  /** Stamped datasets still without a summary, failures included; null when the count failed. */
+  remaining: number | null;
+}
+
+/**
+ * The summary backfill run up to `passes` times in one invocation (clamped to
+ * [1, {@link AVAILABILITY_SUMMARY_PASSES_MAX}]), for the availability sweep over every mirror after
+ * a deploy. It stops early when a pass finds fewer candidates than it may take (nothing is left)
+ * or writes none (every read failed: the next call, later, tries them again). A pass's failures go
+ * to the back (`$.availability_summary_tried_at`), so a later pass reads other datasets. Never
+ * throws.
+ */
+export async function runAvailabilitySummaryPasses(
+  env: Bindings,
+  opts: { passes?: number; now?: Date } = {},
+): Promise<AvailabilitySummaryPassesResult> {
+  const passes = Math.min(Math.max(opts.passes ?? 1, 1), AVAILABILITY_SUMMARY_PASSES_MAX);
+  const result: AvailabilitySummaryPassesResult = {
+    passes: 0,
+    examined: 0,
+    written: 0,
+    failed: 0,
+    remaining: null,
+  };
+  while (result.passes < passes) {
+    const pass = await backfillAvailabilitySummaries(env, { now: opts.now });
+    result.passes++;
+    result.examined += pass.examined;
+    result.written += pass.written;
+    result.failed += pass.failed;
+    if (pass.examined < AVAILABILITY_SUMMARY_BACKFILL_MAX || pass.written === 0) break;
+  }
+  try {
+    const row = await env.DB.prepare(AVAILABILITY_SUMMARY_REMAINING_SQL).first<{ n: number }>();
+    result.remaining = row?.n ?? null;
+  } catch (err) {
+    console.error("[availability-report] summary remaining count failed:", err);
   }
   return result;
 }

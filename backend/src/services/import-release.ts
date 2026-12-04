@@ -27,7 +27,7 @@
  * A screen that needs an acknowledgment nobody gave is offered to the server's own acknowledgment
  * first (ADR 0157, `import-auto-ack.ts`): a mirror held only for unread formats or image and
  * document files on a public upstream is acknowledged under `requested_by` and released at once.
- * Every outcome that holds a request stamps its cause (`held_cause`, migration 0178).
+ * Every outcome that holds a request stamps its cause (`held_cause`, migration 0182).
  *
  * Every trigger is PRODUCTION ONLY: the dev Worker shares the `nemarDatasets` organization, and its
  * dispatch id pattern accepts `on` ids (`APPROVAL_DISPATCH_ID_RE.dev`).
@@ -159,7 +159,7 @@ export const DATA_UNVERIFIED_MESSAGE =
 
 /**
  * Does the approval refuse this dataset as `data_unverified`? Only an `on` dataset whose import
- * job's current attempt began after migration 0177 (it carries `attempt_started_at`, which no row
+ * job's current attempt began after migration 0181 (it carries `attempt_started_at`, which no row
  * had before) and has no recorded tree check. A job older than that keeps the manual approval it
  * has today; a dataset with no import job is not an import.
  */
@@ -452,6 +452,7 @@ const OUTCOME_CAUSES: Partial<Record<ReleaseOutcome, HeldCause>> = {
   "rescreen-spent": "screen-missing",
   "rescreen-failed": "screen-missing",
   "head-unverified": "screen-missing",
+  "job-not-complete": "release-gate",
   "data-unverified": "release-gate",
   "data-moved": "release-gate",
   "clicker-not-admin": "release-gate",
@@ -758,6 +759,13 @@ const AS_READ_SQL =
  * request to `requested` and starts its screen; red re-blocks it with the block reason
  * `bids_validation_failed` ("BIDS validation failed"), which holds it for a person; anything else
  * waits.
+ *
+ * Rotated as the release half is, by `auto_release_tried_at` (the sweep's last try of the request,
+ * migration 0181), stamped on every request it reads whatever the outcome: a request still pending
+ * goes to the back, so {@link CI_RECHECK_LIMIT} requests that stay pending never starve the ones
+ * behind them. Never tried comes first. `updated_at` is not touched by a request that waits: the
+ * writes below are guarded by it. A request released to `requested` has the stamp cleared, so the
+ * release half takes it first.
  */
 export async function recheckCiPendingMirrors(
   env: Bindings,
@@ -774,7 +782,9 @@ export async function recheckCiPendingMirrors(
            FROM publication_requests pr JOIN datasets d ON d.dataset_id = pr.dataset_id
           WHERE pr.status = 'blocked' AND pr.block_reason IN (${reasons})
             AND pr.dataset_id LIKE 'on%'
-          ORDER BY pr.updated_at ASC LIMIT ?`,
+          ORDER BY pr.auto_release_tried_at IS NOT NULL, pr.auto_release_tried_at ASC,
+                   pr.updated_at ASC
+          LIMIT ?`,
       )
       .bind(CI_RECHECK_LIMIT)
       .all<CiCandidate>()
@@ -790,6 +800,20 @@ export async function recheckCiPendingMirrors(
   }
   for (const row of rows) {
     tally.checked++;
+    // Its own fault: a failed stamp costs this request its place in the rotation, never the rest.
+    try {
+      await db
+        .prepare(
+          "UPDATE publication_requests SET auto_release_tried_at = datetime('now') WHERE id = ?",
+        )
+        .bind(row.id)
+        .run();
+    } catch (err) {
+      tally.errors++;
+      console.error(
+        `[import-release] could not stamp the CI re-check of ${row.dataset_id}: ${errorMessage(err)}`,
+      );
+    }
     const repoName = row.github_repo?.split("/")[1];
     if (!repoName) continue;
     try {
@@ -835,6 +859,7 @@ export async function recheckCiPendingMirrors(
                   prescreen_status = NULL, prescreen_nonce = NULL,
                   prescreen_issue_url = NULL, prescreen_reasons = NULL,
                   ${RESET_SCREEN_COLUMNS_SQL},
+                  auto_release_tried_at = NULL,
                   updated_at = datetime('now')
             WHERE ${AS_READ_SQL}`,
         )
@@ -895,7 +920,7 @@ export async function sweepHeldImports(env: Bindings): Promise<HeldImportSweepRe
     console.error(`[import-release] CI re-check failed: ${errorMessage(err)}`);
   }
   try {
-    // Rotated by the last attempt (`auto_release_tried_at`, migration 0177): a request whose
+    // Rotated by the last attempt (`auto_release_tried_at`, migration 0181): a request whose
     // outcome cannot change soon (an acknowledgment nobody gave, a check of another commit) goes to
     // the back once tried, so it never holds the window against the requests behind it. Never tried
     // comes first. `updated_at` is not touched: it is the approval's heartbeat.

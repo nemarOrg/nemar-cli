@@ -21,7 +21,7 @@ export type MissCause = (typeof MISS_CAUSES)[number];
 
 /**
  * Why a held OpenNeuro mirror's publication request is held: one named cause per request (ADR
- * 0157). A closed list, stored on the request (`publication_requests.held_cause`, migration 0178)
+ * 0157). A closed list, stored on the request (`publication_requests.held_cause`, migration 0182)
  * by the server's release and its automatic acknowledgment, and named for a request the release
  * never decides (a blocked or importer-held one) by `GET /admin/imports/held`.
  *

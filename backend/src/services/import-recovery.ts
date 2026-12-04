@@ -67,16 +67,29 @@ export interface ImportGuardState {
     stage: string | null;
     /** The job's `last_error`. */
     lastError: string | null;
-    /** When this attempt's `preparing` callback stamped the row (migration 0177). */
+    /** When this attempt's `preparing` callback stamped the row (migration 0181). */
     attemptStartedAt: string | null;
     /** When the dataset's newest open publication request was filed, if it has one. */
     openRequestAt: string | null;
+    /**
+     * The commit finalize's data check read (`data_verified_commit`), or null when this attempt
+     * recorded none: every statement that starts an attempt clears it ({@link ATTEMPT_START_SET_SQL}).
+     */
+    dataVerifiedCommit: string | null;
+    /**
+     * When recovery last left this job `failed` for want of a data check (the newest
+     * {@link FINALIZE_UNVERIFIED_AUDIT_ACTION} row), or null. Its retry re-runs the whole import
+     * and its finalize reuses the open request, which then predates the attempt.
+     */
+    finalizeUnverifiedAt: string | null;
   };
 }
 
 export type ImportRecoveryDecision =
   | { action: "rollback"; reason: "unambiguous_orphan" }
   | { action: "awaiting_publication"; reason: "awaiting_publication" }
+  /** Died after requesting publication but before recording its data check (ADR 0156). */
+  | { action: "retry_finalize"; reason: "data_unverified" }
   | {
       action: "quarantine";
       reason:
@@ -116,6 +129,7 @@ export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecisio
   if (isAwaitingPublication(s)) {
     return { action: "awaiting_publication", reason: "awaiting_publication" };
   }
+  if (isFinalizeWithoutDataCheck(s)) return { action: "retry_finalize", reason: "data_unverified" };
   if (s.ownerUserId === SYSTEM_USER_ID) return { action: "quarantine", reason: "system_owned" };
   if (s.importReachedComplete) return { action: "quarantine", reason: "reached_complete" };
   if (s.conceptDoi !== null || s.latestVersionDoi !== null) {
@@ -148,22 +162,59 @@ export const ATTEMPT_START_SET_SQL =
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 
 /**
+ * What recovery appends to a job it leaves `failed` because finalize requested publication but
+ * recorded no data check (ADR 0156): the retry lane re-runs the import, and its finalize reports
+ * the check.
+ */
+export const DATA_UNVERIFIED_NOTE =
+  "publication requested but no data check recorded; the retry re-runs the import; its finalize reuses the open request";
+
+/** The audit action recovery writes when it leaves a job `failed` for want of a data check. */
+export const FINALIZE_UNVERIFIED_AUDIT_ACTION = "import_finalize_unverified";
+
+/**
  * A job that failed only AFTER it requested publication (ADR 0156): the stage is `finalize`, the
  * error says nothing specific (a generic orphan: the report job's roll-up, the stuck sweep's
  * words, none; or the reporter's "no failure line"), and the dataset's open request was filed
- * in THIS attempt, at or after its `attempt_started_at`. Such a job's data was copied and its
- * request is the server's to release; quarantining it is what stranded four mirrors. A failure in
- * prepare or copy, a specific error, or an open request older than the attempt is not this.
+ * in THIS attempt, at or after its `attempt_started_at`. A failure in prepare or copy, a specific
+ * error, or an open request older than the attempt is not this.
+ *
+ * With one exception, the retry of such a job (lead ruling, 2026-12-04): recovery left it `failed`
+ * without a data check ({@link FINALIZE_UNVERIFIED_AUDIT_ACTION}, written after the open request),
+ * and the retry re-runs the whole import, whose finalize reuses that request. The request then
+ * predates the attempt, and the retry may fail anywhere, so whatever the stage or the error, the
+ * request is still the server's: never rolled back or quarantined.
  */
-export function isAwaitingPublication(s: ImportGuardState): boolean {
+function failedAfterRequest(s: ImportGuardState): boolean {
   const a = s.awaiting;
   if (!a) return false;
-  if (a.stage !== "finalize") return false;
   if (a.attemptStartedAt === null || a.openRequestAt === null) return false;
-  if (a.openRequestAt < a.attemptStartedAt) return false;
+  if (a.openRequestAt < a.attemptStartedAt) {
+    return a.finalizeUnverifiedAt !== null && a.finalizeUnverifiedAt >= a.openRequestAt;
+  }
+  if (a.stage !== "finalize") return false;
   return (
     isGenericImportError(a.lastError) || (a.lastError ?? "").includes(FINALIZE_NO_FAILURE_LINE)
   );
+}
+
+/**
+ * A job that failed after it requested publication AND recorded its data check for this attempt
+ * (ADR 0156): its data was copied and proven, and its request is the server's to release;
+ * quarantining it is what stranded four mirrors. Without the check the release can never take it
+ * ({@link isFinalizeWithoutDataCheck}).
+ */
+export function isAwaitingPublication(s: ImportGuardState): boolean {
+  return failedAfterRequest(s) && s.awaiting?.dataVerifiedCommit != null;
+}
+
+/**
+ * A job that failed after it requested publication but before it recorded its data check (ADR
+ * 0156): finalize died between the two. Left `complete`, the release would wait forever for a check
+ * nobody sends; so it stays `failed`, its cause recorded, and the retry lane re-runs finalize.
+ */
+export function isFinalizeWithoutDataCheck(s: ImportGuardState): boolean {
+  return failedAfterRequest(s) && s.awaiting?.dataVerifiedCommit == null;
 }
 
 /**
@@ -425,14 +476,17 @@ export async function runImportRecovery(
   db: D1Database,
   env: Bindings,
   datasetId: string,
-): Promise<"rolled_back" | "quarantined" | "awaiting_publication"> {
+): Promise<"rolled_back" | "quarantined" | "awaiting_publication" | "failed"> {
   const job = await db
     .prepare(
-      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at,
+      `SELECT source_id, stage, workflow_run_url, last_error, attempt_started_at, data_verified_commit,
               (SELECT json_extract(a.details, '$.prior_upstream') FROM audit_log a
                 WHERE a.action = 'import_retry_dispatch' AND a.resource_id = import_jobs.source_id
                   AND json_valid(a.details)
                 ORDER BY a.id DESC LIMIT 1) AS retry_prior_upstream,
+              (SELECT MAX(f.timestamp) FROM audit_log f
+                WHERE f.action = '${FINALIZE_UNVERIFIED_AUDIT_ACTION}'
+                  AND f.resource_id = import_jobs.dataset_id) AS finalize_unverified_at,
               (SELECT MAX(pr.requested_at) FROM publication_requests pr
                 WHERE pr.dataset_id = import_jobs.dataset_id
                   AND pr.status IN ('requested', 'approving', 'blocked')) AS open_request_at
@@ -445,6 +499,8 @@ export async function runImportRecovery(
       workflow_run_url: string | null;
       last_error: string | null;
       attempt_started_at: string | null;
+      data_verified_commit: string | null;
+      finalize_unverified_at: string | null;
       retry_prior_upstream: number | null;
       open_request_at: string | null;
     }>();
@@ -495,9 +551,35 @@ export async function runImportRecovery(
       lastError: job.last_error,
       attemptStartedAt: job.attempt_started_at,
       openRequestAt: job.open_request_at,
+      dataVerifiedCommit: job.data_verified_commit,
+      finalizeUnverifiedAt: job.finalize_unverified_at,
     };
   }
   let decision = classifyRecovery(job?.last_error ?? null, state);
+
+  if (decision.action === "retry_finalize") {
+    // Left `failed`, in the retry lane (ADR 0158's fast first retry reads `completed_at`), with the
+    // cause appended to `last_error` (ADR 0051: a generic error is kept, never replaced). Never
+    // quarantined, never rolled back: the request is this attempt's. A failed write leaves the job
+    // `failed` all the same, so the retry still comes; only the note is missing.
+    try {
+      await db
+        .prepare(
+          `UPDATE import_jobs
+              SET last_error = CASE WHEN last_error IS NULL OR TRIM(last_error) = '' THEN ?
+                                    ELSE last_error || '; ' || ? END,
+                  completed_at = datetime('now'), updated_at = datetime('now')
+            WHERE dataset_id = ? AND status = 'failed'`,
+        )
+        .bind(DATA_UNVERIFIED_NOTE, DATA_UNVERIFIED_NOTE, datasetId)
+        .run();
+    } catch (err) {
+      console.error(`[import-recovery] could not record ${datasetId}'s missing data check:`, err);
+    }
+    await writeAudit(db, FINALIZE_UNVERIFIED_AUDIT_ACTION, datasetId, { decision });
+    console.warn(`[import-recovery] ${datasetId}: no data check recorded; left failed for a retry`);
+    return "failed";
+  }
 
   if (decision.action === "awaiting_publication") {
     // Left `complete` at `finalize` for the server's release (ADR 0156). `last_error` is KEPT, with

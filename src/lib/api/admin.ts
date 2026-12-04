@@ -1045,6 +1045,8 @@ export interface ReindexBulkResponse {
 export async function reindexDataset(
   datasetId: string,
   options?: ReindexOptions,
+  /** Abandon the request after this long, as a network failure (`ApiError` status 0). */
+  limits?: { timeoutMs?: number },
 ): Promise<ReindexResponse> {
   return request<ReindexResponse>(
     `/admin/datasets/${datasetId}/reindex`,
@@ -1054,6 +1056,9 @@ export async function reindexDataset(
       body: JSON.stringify(options ?? {}),
     },
     true,
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
 }
 
@@ -1345,6 +1350,35 @@ export async function availabilityReportSweep(options?: {
   if (options?.missingOnly) params.set("missing-only", "1");
   return request<AvailabilityReportSweepBatchResponse>(
     `/admin/datasets/availability-report-sweep?${params.toString()}`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+    true,
+  );
+}
+
+/** The summary passes of `?summary-passes=N` (epic #2713): one call's totals. */
+export interface AvailabilitySummarySweepResponse {
+  summaries: {
+    passes: number;
+    examined: number;
+    written: number;
+    failed: number;
+    /** Stamped datasets still without a summary, failures included; null when not counted. */
+    remaining: number | null;
+  };
+}
+
+/** The most summary passes one call asks for; the server clamps to what one invocation allows. */
+const AVAILABILITY_SUMMARY_PASSES_PER_CALL = 8;
+
+/**
+ * Run the summary backfill several passes in one call (`?summary-passes=N`): reads each stamped
+ * dataset's committed report and stores its summary, 50 a pass, bounded by the server.
+ */
+export async function availabilitySummarySweep(
+  passes = AVAILABILITY_SUMMARY_PASSES_PER_CALL,
+): Promise<AvailabilitySummarySweepResponse> {
+  return request<AvailabilitySummarySweepResponse>(
+    `/admin/datasets/availability-report-sweep?summary-passes=${passes}`,
     { method: "POST", headers: { "Content-Type": "application/json" } },
     true,
   );

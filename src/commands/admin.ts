@@ -136,6 +136,7 @@ import {
   availabilityReport,
   availabilityReportSweep,
   availabilityReportSweepReset,
+  availabilitySummarySweep,
   backfillUsernames,
   bulkDeleteDatasets,
   changeUserRole,
@@ -7180,6 +7181,10 @@ const availabilityReportCommand = addApplyOption(
   )
   .option("--limit <n>", "With --all, datasets per batch (server clamps to [1,30])", "10")
   .option("--reset", "With --all, clear every stamped sweep row so it re-sweeps from scratch")
+  .option(
+    "--summaries",
+    "With --all, store the summary of every committed report that has none (the availability sweep over every mirror after a deploy): 8 passes of 50 a call, until none is left; writes D1 only",
+  )
   .option("--verbose", "With --all, print per-batch progress")
   .option("--json", "Output raw JSON")
   .action(
@@ -7191,6 +7196,7 @@ const availabilityReportCommand = addApplyOption(
         missingOnly?: boolean;
         limit?: string;
         reset?: boolean;
+        summaries?: boolean;
         verbose?: boolean;
         json?: boolean;
       },
@@ -7201,10 +7207,16 @@ const availabilityReportCommand = addApplyOption(
         console.error(chalk.red("Provide a dataset-id or --all"));
         process.exit(1);
       }
-      if (datasetId && (options.all || options.reset || options.missingOnly)) {
+      if (datasetId && (options.all || options.reset || options.missingOnly || options.summaries)) {
         console.error(
-          chalk.red("--all/--reset/--missing-only cannot be combined with a dataset id"),
+          chalk.red(
+            "--all/--reset/--missing-only/--summaries cannot be combined with a dataset id",
+          ),
         );
+        process.exit(1);
+      }
+      if (options.summaries && (options.reset || options.missingOnly)) {
+        console.error(chalk.red("--summaries cannot be combined with --reset or --missing-only"));
         process.exit(1);
       }
 
@@ -7267,6 +7279,54 @@ const availabilityReportCommand = addApplyOption(
             console.log(chalk.dim(`    - ${m.path} [${m.reason}]`));
           }
         }
+        return;
+      }
+
+      // The summary sweep (epic #2713): calls of several passes each, each bounded by the server's
+      // invocation budget, until no stamped dataset lacks a summary. Stops when a call stores none
+      // (the rest failed to read; a later run tries them again) or the count does not fall.
+      if (options.summaries) {
+        const spinner = ora("Storing availability summaries...").start();
+        const totals = { calls: 0, passes: 0, examined: 0, written: 0, failed: 0 };
+        let remaining: number | null = null;
+        try {
+          for (;;) {
+            const { summaries: s } = await availabilitySummarySweep();
+            totals.calls++;
+            totals.passes += s.passes;
+            totals.examined += s.examined;
+            totals.written += s.written;
+            totals.failed += s.failed;
+            const before = remaining;
+            remaining = s.remaining;
+            if (options.verbose) {
+              spinner.stop();
+              console.log(
+                `  [call ${totals.calls}] passes=${s.passes} written=${s.written} failed=${s.failed} remaining=${remaining ?? "?"}`,
+              );
+              spinner.start("Storing availability summaries...");
+            } else {
+              spinner.text = `Storing availability summaries... ${totals.written} stored, ${remaining ?? "?"} remaining`;
+            }
+            if (remaining === null || remaining === 0 || s.written === 0) break;
+            if (before !== null && remaining >= before) break;
+          }
+          spinner.stop();
+        } catch (err) {
+          spinner.fail("Availability summary sweep failed");
+          console.error(chalk.red(errorDetail(err)));
+          process.exit(1);
+        }
+        if (options.json) {
+          console.log(JSON.stringify({ ...totals, remaining }, null, 2));
+        } else {
+          console.log(
+            chalk.cyan(
+              `Done in ${totals.calls} call(s), ${totals.passes} pass(es): stored=${totals.written} failed=${totals.failed} remaining=${remaining ?? "unknown"}`,
+            ),
+          );
+        }
+        if (remaining !== 0) process.exit(1);
         return;
       }
 

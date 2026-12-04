@@ -17,8 +17,12 @@ import type {
   HeldImportsResponse,
 } from "../../../../shared/contract/publish-metrics.js";
 import { parseSqliteUtc } from "../../services/auto-import";
-import { type HeldRow, MIRROR_ID_RE, heldCauseOf } from "../../services/import-auto-ack";
-import { IMPORTER_HOLD_PREFIX } from "../../services/import-release";
+import {
+  type HeldRow,
+  IMPORTER_HELD_IN_ATTEMPT_SQL,
+  MIRROR_ID_RE,
+  heldCauseDetailOf,
+} from "../../services/import-auto-ack";
 import type { AdminRouter } from "./shared";
 
 const HOUR_MS = 3_600_000;
@@ -31,7 +35,7 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
        pr.held_cause, pr.held_detail, pr.held_at, pr.held_since, pr.requested_at,
        pr.identifier_screen_status, pr.identifier_screen_report, pr.identifier_screen_at,
        pr.identifier_screen_ack_at, pr.identifier_screen_ack_automated,
-       d.source_id, j.status AS job_status, j.data_verified_commit,
+       d.source_id, j.status AS job_status, j.data_verified_commit, j.attempt_started_at,
        (SELECT MIN(st.created_at) FROM openneuro_snapshot_times st
          WHERE st.source_id = d.source_id AND st.created_at IS NOT NULL) AS snapshot_created_at
   FROM publication_requests pr
@@ -39,21 +43,15 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
   LEFT JOIN import_jobs j ON j.dataset_id = pr.dataset_id
  WHERE pr.dataset_id LIKE 'on%' AND d.source = 'openneuro'
    AND pr.id = (SELECT MAX(p2.id) FROM publication_requests p2 WHERE p2.dataset_id = pr.dataset_id)
-   AND (pr.status IN ('requested', 'blocked')
-        OR (pr.status = 'denied'
-            AND substr(pr.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = '${IMPORTER_HOLD_PREFIX}'
-            AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at))`;
+   AND (pr.status IN ('requested', 'blocked') OR (${IMPORTER_HELD_IN_ATTEMPT_SQL}))`;
 
 interface Row extends HeldRow {
   status: HeldImport["status"];
   request_id: number;
-  held_detail: string | null;
   held_since: string | null;
   requested_at: string;
   identifier_screen_ack_automated: number;
   source_id: string | null;
-  job_status: string | null;
-  data_verified_commit: string | null;
   snapshot_created_at: string | null;
 }
 
@@ -66,13 +64,14 @@ export function heldImportOf(r: Row, nowMs: number): HeldImport {
   const since = r.held_since ?? r.requested_at;
   const sinceMs = parseSqliteUtc(since);
   const snapshotMs = parseSqliteUtc(r.snapshot_created_at);
+  const { cause, detail } = heldCauseDetailOf(r);
   return {
     dataset_id: r.dataset_id,
     request_id: r.request_id,
     source_id: r.source_id,
     status: r.status,
-    cause: heldCauseOf(r),
-    held_detail: r.held_detail,
+    cause,
+    held_detail: detail,
     held_since: sinceMs === null ? since : new Date(sinceMs).toISOString(),
     hours_held: hoursSince(nowMs, sinceMs) ?? 0,
     snapshot_created_at: snapshotMs === null ? null : new Date(snapshotMs).toISOString(),

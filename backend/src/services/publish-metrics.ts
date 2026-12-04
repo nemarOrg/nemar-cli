@@ -11,7 +11,7 @@
  * For a mirror's FIRST import: `approved_at` of its first published publication request, minus the
  * moment its snapshot's clock started ({@link clockStartMs}). The clock starts at the snapshot's
  * OpenNeuro `created`, unless the dataset came into scope late: then at the first discovery scan
- * that saw it (`openneuro_snapshot_times`, migration 0179). "Came into scope late" is proven by a
+ * that saw it (`openneuro_snapshot_times`, migration 0183). "Came into scope late" is proven by a
  * recorded scan (`openneuro_discovery_scans`) between `created` and `first_seen_at` that did not
  * return it; without one, the scans in between failed or did not run, and a late `first_seen_at`
  * would only shorten the measured time. The snapshot is the tag the mirror's first version records
@@ -69,7 +69,12 @@ import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
 import { SYSTEM_USER_ID } from "../lib/constants";
 import type { Bindings } from "../types/bindings.js";
 import { parseSqliteUtc } from "./auto-import.js";
-import { type HeldCause, heldCauseOf } from "./import-auto-ack.js";
+import {
+  type HeldCause,
+  type HeldRow,
+  IMPORTER_HELD_IN_ATTEMPT_SQL,
+  heldCauseOf,
+} from "./import-auto-ack.js";
 import { OPENNEURO_UPSTREAM_MARKER } from "./import-recovery.js";
 import { readUpstreamSnapshots } from "./openneuro-snapshots.js";
 
@@ -137,14 +142,23 @@ export const PUBLISH_METRICS_SOURCE_ROWS_SQL = `SELECT d.dataset_id, d.source_id
  WHERE d.source = 'openneuro' AND d.source_id IS NOT NULL
    AND d.owner_user_id != ${SYSTEM_USER_ID}`;
 
-/** Open publication requests of mirrors, newest first. */
+/**
+ * Open publication requests of mirrors, newest first, with the import job the release reads; and a
+ * mirror's newest request when the importer held it in the current attempt (a denied request the
+ * held list names `scrub-needed`), so its miss carries the same cause the held list gives.
+ */
 export const PUBLISH_METRICS_OPEN_REQUESTS_SQL = `SELECT pr.dataset_id, pr.status, pr.identifier_screen_status,
        pr.identifier_screen_report, pr.identifier_screen_at, pr.identifier_screen_ack_at,
-       pr.block_reason, pr.held_cause, pr.held_at
+       pr.block_reason, pr.held_cause, pr.held_detail, pr.held_at,
+       j.status AS job_status, j.data_verified_commit, j.attempt_started_at
   FROM publication_requests pr
   JOIN datasets d ON d.dataset_id = pr.dataset_id
+  LEFT JOIN import_jobs j ON j.dataset_id = pr.dataset_id
  WHERE ${MIRROR_WHERE}
-   AND pr.status IN (${OPEN_REQUEST_STATUSES.map((s) => `'${s}'`).join(", ")})
+   AND (pr.status IN (${OPEN_REQUEST_STATUSES.map((s) => `'${s}'`).join(", ")})
+        OR (${IMPORTER_HELD_IN_ATTEMPT_SQL}
+            AND pr.id = (SELECT MAX(p2.id) FROM publication_requests p2
+                          WHERE p2.dataset_id = pr.dataset_id)))
  ORDER BY pr.id DESC`;
 
 /** Versions of mirrors created in the window that are not the mirror's first: the re-pulls. */
@@ -396,17 +410,7 @@ export async function computePublishMetrics(
   if (!publicOnly) {
     const [jobRes, reqRes, rowRes] = await Promise.all([
       db.prepare(PUBLISH_METRICS_JOBS_SQL).all<JobRow>(),
-      db.prepare(PUBLISH_METRICS_OPEN_REQUESTS_SQL).all<{
-        dataset_id: string;
-        status: string;
-        identifier_screen_status: string | null;
-        identifier_screen_report: string | null;
-        identifier_screen_at: string | null;
-        identifier_screen_ack_at: string | null;
-        block_reason: string | null;
-        held_cause: string | null;
-        held_at: string | null;
-      }>(),
+      db.prepare(PUBLISH_METRICS_OPEN_REQUESTS_SQL).all<HeldRow>(),
       db.prepare(PUBLISH_METRICS_SOURCE_ROWS_SQL).all<SourceRow>(),
     ]);
     if (!jobRes.results || !reqRes.results || !rowRes.results) {
