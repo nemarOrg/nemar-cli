@@ -9,9 +9,15 @@
  * Queues deliver at least once, so a write is INSERT OR IGNORE on `eventId`. A message is
  * retried only when the D1 write throws; a body that cannot be understood would fail the same
  * way again, so it is acked and logged without an address.
+ *
+ * A retried store writes one point to the error record (`middleware/server-errors.ts`,
+ * `recordQueueMessageFailure`, reason `queue-retry`), after the retry; a malformed or ignored event
+ * acked by design writes none.
  */
 
 import { clampUtf8Bytes } from "../lib/utf8";
+import { recordQueueMessageFailure } from "../middleware/server-errors";
+import type { Bindings } from "../types/bindings";
 import { redactRecipient } from "./email";
 
 /** Message bodies whose `type` starts with this are Email Sending events. */
@@ -96,10 +102,14 @@ export function parseEmailEvent(body: unknown): ParsedEvent {
   };
 }
 
-/** Handle a batch of Email Sending events. Retries a message only when its D1 write throws. */
+/**
+ * Handle a batch of Email Sending events. Retries a message only when its D1 write throws.
+ * `queue` is the batch's queue name (`batch.queue`), which the error record carries.
+ */
 export async function handleEmailEventBatch(
   messages: readonly Message<unknown>[],
-  env: { DB: D1Database },
+  env: { DB: D1Database } & Pick<Bindings, "ANALYTICS_ERRORS">,
+  queue: string,
 ): Promise<void> {
   for (const message of messages) {
     const parsed = parseEmailEvent(message.body);
@@ -140,6 +150,7 @@ export async function handleEmailEventBatch(
         err instanceof Error ? err.message : "unknown error",
       );
       message.retry({ delaySeconds: eventRetryDelaySeconds(message.attempts) });
+      recordQueueMessageFailure(env, queue, "queue-retry");
     }
   }
 }

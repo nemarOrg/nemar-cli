@@ -112,7 +112,7 @@ describe("announcements through the outbox", () => {
     const quiet = console.error;
     console.error = () => {};
     try {
-      await handleOutboxBatch(batch.messages as never, e as unknown as OutboxEnv);
+      await handleOutboxBatch(batch.messages as never, e as unknown as OutboxEnv, batch.queue);
     } finally {
       console.error = quiet;
     }
