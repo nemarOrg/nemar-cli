@@ -13,6 +13,7 @@ Plan: [plan.md](plan.md) (advisor plan with the owner's answers in section 7.0);
 - Managers may apply a stated default past a posted deadline, except for switches, DOIs, visibility and production writes.
 - Managers review (pr-review-toolkit, at most two rounds, every finding fixed or rejected with a reason) and squash-merge phase PRs into their own epic branch on that PR's green Tests run; the epic-to-dev merge and every dev-to-main release belong to the lead.
 - Workers and reviewers on Opus medium (hard cards Opus high, mechanical cards Haiku max); never Sonnet.
+- 2026-12-04 routing amendment (owner): implementers also run on Codex, about half and half: Opus medium -> gpt-6.2-sol medium; Opus high/xhigh -> gpt-6.2-sol xhigh; all of it on Codex if Claude dispatches are refused for usage. PR review stays Claude Opus medium. Codex dispatch per the manager-loop skill's platforms.md recipe.
 
 ## Streams
 
