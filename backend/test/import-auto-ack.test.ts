@@ -39,6 +39,7 @@ import {
 import { mirrorMayAutoPublish, recordMirrorAcknowledgment } from "../src/services/import-auto-ack";
 import {
   IMPORTER_HOLD_PREFIX,
+  RESCREEN_FAILED_AUDIT_ACTION,
   RESCREEN_MAX_FAILED_STARTS,
   recheckCiPendingMirrors,
   releaseHeldImport,
@@ -856,6 +857,25 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(approvals()).toEqual([]);
     expect(screens()).toEqual([]);
     expect(row(id).identifier_screen_ack_at).toBeNull();
+  });
+
+  test("a transient gap whose re-screen starts already failed too often: held with the spent detail", async () => {
+    // Failed starts counted by earlier triggers (a dispatch outage), then a stored screen short on
+    // time: the re-screen is spent all the same, and the hold says so.
+    const id = seed({ screen: shortOn("time") });
+    for (let i = 0; i < RESCREEN_MAX_FAILED_STARTS; i++) {
+      db.run(
+        `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+         VALUES (NULL, ?, 'dataset', ?, ?)`,
+        [RESCREEN_FAILED_AUDIT_ACTION, MIRROR, JSON.stringify({ request_id: id })],
+      );
+    }
+    expect(await releaseHeldImport(env(), MIRROR, "sweep")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete: time, re-screened",
+    });
+    expect(screens()).toEqual([]);
   });
 
   test("a paced batch's screen short on time is held at once through the callback: no re-screen", async () => {
