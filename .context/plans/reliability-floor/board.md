@@ -17,20 +17,21 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Repo | nemarOrg/nemar-cli |
 | Integration branch | feature/issue-2757-epic-reliability-floor |
 | Manager id | g2-reliability-floor |
-| State | running |
+| State | paused |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:05-08:00 |
-| Next tick | 2026-12-04T00:35-08:00 |
+| Last tick | 2026-12-04T00:26-08:00 |
+| Next tick | - |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
+| Handoff | handoff-g2b.md (Claude to Codex manager, 2026-12-04T00:26-08:00) |
 
 ## Parity
 
 | Tier | Claude | Codex | Copilot | Notes |
 |---|---|---|---|---|
 | worker-light | Haiku max | gpt-6-luna max | cost-efficient coding model | clear, repeatable cards from a fully specified brief |
-| worker | Opus medium | gpt-6-luna max | balanced coding model | routine cards from a detailed plan |
-| worker-hard | Opus high | gpt-6.1-terra xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
+| worker | Opus medium | gpt-6.2-sol medium | balanced coding model | routine cards from a detailed plan |
+| worker-hard | Opus high | gpt-6.2-sol xhigh | balanced reasoning model | protocol, concurrency, security, contract work |
 | lead | Opus high | gpt-6.2-sol xhigh | strong reasoning model | default for planning, design, first-level advice |
 | frontier | Fable | gpt-6.2-astra xhigh | strongest model | only when the owner asks, for long-horizon planning, or a frontier trigger the plan lists |
 | reviewer | Opus medium | gpt-6-luna max | balanced coding model | a different model family from the implementer when possible |
@@ -39,9 +40,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Slot | Platform | Tiers | Max | Can | Notes |
 |---|---|---|---|---|---|
-| claude-worker | Claude | worker-light, worker, worker-hard | 2 | | G2 has 2 implementer slots (program brief); no GUI or computer use |
+| claude-worker | Claude | worker-light, worker, worker-hard | 1 |  | owner amendment 2026-12-04: 1 of the 2 implementer slots (B2 and B5 were dispatched here before it); no GUI or computer use |
 | claude-opus | Claude | lead | 1 | | advisor consults (Opus high, or Fable when the owner asks) |
-| codex | Codex | worker-light, worker, worker-hard, lead | 0 | | owner opens this slot; never computer use or visible runs |
+| codex | Codex | worker-light, worker, worker-hard, lead | 1 |  | owner amendment 2026-12-04: implementers split with claude-worker (2 total); recipe: platforms.md Codex worker |
 
 ## Budget
 
@@ -73,14 +74,14 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
-| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | claude-worker | active | B1 |  |  | 2026-12-04T00:15 | 1d | dispatched on 92b4a82f with the MeSH registration (decision logged) |
+| B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | claude-worker | blocked | B1 | 2843 |  | 2026-12-04T00:15 | 1d | DRAFT #2843 f9e6b492: stopped on its stop condition (5 existing tests fail on the beat wrap); lead's leave + timings token needed; no review yet; see handoff-g2b.md |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | claude-worker | active | B1 |  |  | 2026-12-04T00:15 | 1d | dispatched on 92b4a82f; QB3 (a); merges after B2 (registry guard red on base) |
-| B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | after B2 merges; B4's index.ts token not yet asked of the lead; QB1 (a); QB2 open: backup stays unwired |
+| B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | claude-worker | review | B1 | 2842 |  | 2026-12-04T00:15 | 1d | #2842 head 2fdc664b, scope verified; NO review yet (Claude r1 panel via the lead); CI red expected: B2's 2 registry tests + ci-tier-routing (timings line, hot file); see handoff-g2b.md |
+| B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | after B4 and B5 merge (card B6) |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | G2b epic #2804; after B4 and B8 |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B5 |  |  |  | 1d | after B5 merges (card B9: depends on B5; board said B4) |
+| B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
 
@@ -131,5 +132,5 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a500650e | reviewer |  | Opus medium | B3 r2 delta | 2026-12-04T05:05 | done |
 | a1a14a60 | implementer | claude-worker | Opus medium | B8 | 2026-12-04T04:40 | done |
 | a2c35ef1 | implementer | claude-worker | Opus medium | B3 | 2026-12-04T04:40 | done |
-| abf749d9 | implementer | claude-worker | Opus high | B2 | 2026-12-04T00:15 | running |
-| a80d972c | implementer | claude-worker | Opus high | B5 | 2026-12-04T00:15 | running |
+| abf749d9 | implementer | claude-worker | Opus high | B2 | 2026-12-04T00:15 | done |
+| a80d972c | implementer | claude-worker | Opus high | B5 | 2026-12-04T00:15 | done |
