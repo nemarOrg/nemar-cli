@@ -178,3 +178,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:22-08:00 | Dispatched and verified B2d thread 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf, Sol medium, correct cwd, 39 GiB free. Removed the clean B2c worktree and retained branch and receipts. |
 | 2026-12-04T09:24-08:00 | B2d exposed seven new type diagnostics across four files reached through the new lifecycle fixture import. Verified registration probe, restoration, zero baseline diagnostics and clean worktree. Sent QB2D-IMPORTS to lead. |
 | 2026-12-04T09:26-08:00 | Inbox through line 29; resumed B2d with the lead-approved type-only scope. Verified thread 01a24218-13c3-73e2-9b2b-ba159eca5690, Sol medium, correct cwd; 39 GiB available. |
+| 2026-12-04T09:31-08:00 | B2d remains active on the approved scope. Scoped local GitHub, manifest, Zarr and lifecycle tests passed. Both compiler gates still require final confirmation. |
