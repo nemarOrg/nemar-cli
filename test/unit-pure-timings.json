@@ -934,6 +934,7 @@
     "test/never-data-paper.test.ts": 13,
     "test/no-verify-annex.unit.test.ts": 8395,
     "test/normalize-dataset.test.ts": 13127,
+    "test/npm-publish-idempotent.unit.test.ts": 710,
     "test/object-lock-batch-size.unit.test.ts": 32,
     "test/oidc-conformance-config.test.ts": 114,
     "test/oidc-conformance-dev.test.ts": 165,
