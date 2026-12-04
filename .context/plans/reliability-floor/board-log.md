@@ -41,6 +41,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T01:59-08:00 | Lead granted B4 counts 18/46/49 and exactly one named daily job exception protected by mutation, B9 counted crons 15, and one measured append-only timing row per new pure test under B4/B6/B7/B9. | lead |  |
 | 2026-12-04T02:11-08:00 | At the epic gate, remove ADR 0161 from TOLERATED_GAPS after merging dev if #2852 introduced the temporary gap. Keep all unrelated entries. | lead |  |
 | 2026-12-04T07:57-08:00 | B9 #2853 r1: lead ruled 26-hour freshness; yesterday 12:00 UTC is stale at 15:00 UTC and 13:00 UTC is the healthy boundary. All four findings accepted. | lead |  |
+| 2026-12-04T08:03-08:00 | B6/B7 preflight: lead confirmed existing registered CI source and labels, unknown reads preserve rows, auth values never appear outside authorization headers, existing admin middleware protects label detail, QB7 stays open. | lead |  |
 
 ## Log
 
@@ -187,3 +188,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:00-08:00 | Observed B4 Claude r1 on #2854 at 083a4c9e. Retitled the PR; prepared three scoped fixes for the next free Codex slot. The lead waived a delta review for the small fixes. |
 | 2026-12-04T08:00-08:00 | Recorded the approved 26-hour watcher boundary in B9 and the plan on the board branch. |
 | 2026-12-04T08:00-08:00 | Reconstructed gitignored epic.local.md from the board, cards and observed PR branches. Asked for the lead credential-boundary check before implementing B6. |
+| 2026-12-04T08:03-08:00 | Observed B9 #2853 at 09ab0f90 with scoped two-file delta, clean worktree, 8 watcher tests, quick gates and mutating regressions passing as specified. Requested Claude delta and queued B4 fixes. |

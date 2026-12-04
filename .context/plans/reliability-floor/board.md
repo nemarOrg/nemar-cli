@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | Headless ticks, at most 10 minutes between checks |
-| Last tick | 2026-12-04T08:00-08:00 |
-| Next tick | 2026-12-04T08:05-08:00 |
+| Last tick | 2026-12-04T08:03-08:00 |
+| Next tick | 2026-12-04T08:08-08:00 |
 | Stop when | Epic-to-dev PR reviewed and green, remaining work waits on owner or lead, or 2026-12-05 11:30 PST |
 | Created | 2026-12-03T15:59-08:00 |
 | Handoff | Codex resumed. B9 round-1 fixes are queued; B4 awaits the existing Claude review. See board log and lead mailbox. |
@@ -51,7 +51,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 14 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 50 | 15 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 0 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -64,9 +64,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | R5 done (Time Travel on nemar-db: bookmark returned). R1-R4 with the owner via lead; R3 deadline 2026-12-04 12:00 UTC, else pre-0.10.68 bursts unconfirmed |
+| A0 | [P1 correlation: production reads](reads/A0-production-reads.md) |  | lead |  |  | blocked |  |  |  |  | 1d | Owner via lead: R5 Time Travel confirmed; R1/R2/R4 pending. R3 log window expired at 12:00 UTC, leaving pre-0.10.68 bursts unconfirmed. |
 | AC | Advisor consult on A2 design and write retries |  | lead |  | claude-opus | done |  |  |  | 2026-12-03T16:05 | 2h | ruling applied to card A2 |
-| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | done |  | 2761 | r1 code+docs+tests 4 important 5 sugg fixed (Status-form sub-point rejected: test); r2 delta 1 sugg fixed | 2026-12-03T16:06 | 1d | merged 06e4912f into epic; nemar-db-backup#6 with the owner (open, not merged); Q1, Q2 open |
+| A1 | [ADR 0004 amendment and daily backup with retries](cards/A1.md) |  | worker |  | claude-worker | done |  | 2761 | r1 code+docs+tests 4 important 5 sugg fixed (Status-form sub-point rejected: test); r2 delta 1 sugg fixed | 2026-12-03T16:06 | 1d | Merged 06e4912f into G2a. nemar-db-backup#6 merged f98e68fd by lead. Backup retention Q1 and side-by-side restore Q2 remain open. |
 | A2 | [D1 guard at the binding, 503 + Retry-After](cards/A2.md) |  | worker-hard |  | claude-worker | done | AC | 2769 | r1 panel: 3 important test gaps + 14 sugg fixed, 2 rejected with reason; r2 delta ready, 2 sugg fixed (0cccf10d) | 2026-12-03T16:41 | 1.5d | merged b243cbce into epic (rerun after German-locale infra failure: 21 pass, 5 skipped) |
 | A5 | [CLI waits out 503 Retry-After on idempotent GET](cards/A5.md) |  | worker |  | claude-worker | done |  | 2778 | r1 panel: 3 important 6 sugg fixed; r2 delta ready, 2 sugg fixed (307ab0b2) | 2026-12-03T16:16 | 1d | merged 5265c97b into epic (21 pass, 5 skipped) |
 | A3 | [Per-message queue failures in the error record (#2672)](cards/A3.md) |  | worker |  | claude-worker | done | A2 | 2789 | r1 panel: 1 important type error + 5 untested paths + 2 medium ADR + 7 low fixed, 1 rejected (shared index row); r2 delta ready | 2026-12-03T20:41 | 1d | merged 43f18744 |
@@ -75,15 +75,15 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A6 | [A 5xx never leaves cacheable (#2698 tail)](cards/A6.md) |  | worker |  | claude-worker | done | A2 | 2788 | r1 code+errors+tests: 2 minor fixed (no-store on every 5xx; comment); no r2 (fixes not substantial, diff verified by manager) | 2026-12-03T20:41 | 0.5d | merged 50650291 |
 | A1b | [Daily export skips MeSH derived tables](cards/A1b.md) |  | worker |  | claude-worker | done | A1 | 2785 | r1 code+tests+errors+comments: 2 medium 7 low fixed; r2 delta ready, 1 wording + 1 check fixing | 2026-12-03T18:50 | 0.5d | #2785 merged 9dfda7c1; backup#6 head 1e3268d in the owner window |
 | A4b | Seam fix: budget scan flags '1,000 ms' in d1-guard |  | worker |  | claude-worker | done | A4 | 2793 | r1 tests: 1 sugg + 1 nit fixed (plus a positive case that kills the boundary mutant) | 2026-12-03T22:10 | 2h | merged 902755ae |
-| A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
+| A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7. nemarOrg/docs#161 merged e87c5b01 by lead during the 0.10.70 release window. |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | done |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merged f464366e into the G2b epic (rerun after a Miniflare wedge in migration-0099 tests) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  | codex | done | B1 | 2843 | r1 Claude: all five fixed, including accepted four-trigger floor. r2 Claude: clean at 9f9d2746, ready on green CI. | 2026-12-04T00:15 | 1d | #2843 squash merged as 473c098d. Reviewed head 9f9d2746, all checks pass, Tests 47303564372 completed/success. |
 | B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | done |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merged 9b7f4430 into the G2b epic |
-| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | claude-opus | review | B2,B5 | 2854 | r1 Claude on 083a4c9e: 4 small suggestions accepted, no r2. Title fixed; implementation pending. | 2026-12-04T01:40-08:00 | 1.5d | #2854 fixes queued behind live B9 on the Codex slot. Recheck all dispositions and exact-head Tests after push. |
+| B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  | codex | active | B2,B5 | 2854 | r1 Claude on 083a4c9e: 4 small suggestions accepted, no r2. Title fixed; implementation pending. | 2026-12-04T01:40-08:00 | 1.5d | Sol xhigh review fixes queued via lead sandbox launch. Retitle already verified. No second review round; verify each change and exact-head Tests. |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  | codex | done | B1 | 2842 | r1 Claude: 3 fixed. r2 Claude clean at 35009f7e; same-second skip explicitly accepted. | 2026-12-04T00:15 | 1d | #2842 squash merged as 32045f88. Reviewed head 35009f7e, all checks pass, Tests 47306928326 completed/success. |
-| B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | After B4/B5. Lead credential invariant check requested under program rule 19. QB3 resolved; owner sets the CI secret at release. |
+| B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4,B5 |  |  |  | 1d | Lead confirmed credential boundaries under rule 19. Dispatch after B4/B5, using the settled QB3 option. |
 | B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | done |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merged 236f679c into the G2b epic |
-| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | codex | active | B5 | 2853 | r1 Claude at 780bff29: 1 Important and 3 suggestions accepted. Delta required. | 2026-12-04T01:44-08:00 | 0.5d | Sol medium fix worker started; rollout and worktree verified. Evidence B9/round-1-fixes. Request Claude delta on pushed head. |
+| B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  | claude-opus | review | B5 | 2853 | r1 Claude at 780bff29: 1 Important and 3 suggestions accepted. Delta required. | 2026-12-04T01:44-08:00 | 0.5d | #2853 fixes pushed at 09ab0f90. Local gates and mutation output verified. Claude delta requested; Tests 47371313529 in progress. |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | after B4 and B8; QB7 (owner queue, no default) must be answered before merge |
 
 ## Questions
@@ -148,4 +148,4 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a2407d-c0f2-71c0-841c-9cd5b67665a0 | implementer | codex | gpt-6.2-sol medium | B9 | 2026-12-04T01:59-08:00 | done |
 | 01a24084-eec6-76c3-ab99-ed6368800f60 | implementer | codex | gpt-6.2-sol xhigh | B4 gates | 2026-12-04T02:06-08:00 | done |
 | 01a24086-ab9f-71b1-867e-107b67942dce | implementer | codex | gpt-6.2-sol xhigh | B4 gates | 2026-12-04T02:08-08:00 | done |
-| 01a241c7-1e82-7f00-96ed-42628b1ce561 | implementer | codex | gpt-6.2-sol medium | B9 r1 fixes | 2026-12-04T07:58-08:00 | active |
+| 01a241c7-1e82-7f00-96ed-42628b1ce561 | implementer | codex | gpt-6.2-sol medium | B9 r1 fixes | 2026-12-04T07:58-08:00 | done |
