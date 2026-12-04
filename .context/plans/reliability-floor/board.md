@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g2-reliability-floor |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T20:32-08:00 |
-| Next tick | 2026-12-03T21:02-08:00 |
+| Last tick | 2026-12-03T21:07-08:00 |
+| Next tick | 2026-12-03T21:37-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:59-08:00 |
 
@@ -74,11 +74,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | A7 | [Seam fixes and docs PR](cards/A7.md) |  | worker |  | claude-worker | done |  | 2802 | seam r2: all 8 fixed; 1 docs nit fixing | 2026-12-04T00:50 | 0.5d | #2802 merged 7219dbc7; docs#161 for the owner window at the 0.10.72 production release |
 | B1 | [Ledger core: tables, registry, beat wrapper, guard tests](cards/B1.md) |  | worker-hard |  | claude-worker | review |  | 2806 | r1 panel: 4 important, 9 smaller fixed; r2 delta ready, 2 sugg fixed (b711e514) | 2026-12-04T02:30 | 1d | merge on green (watcher) |
 | B2 | [All 44 scheduled jobs through beat](cards/B2.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | review |  | 2815 |  | 2026-12-04T04:40 | 1d | r1 fixes in (b2d7f634); r2 delta running |
+| B3 | [#632 coverage error kinds](cards/B3.md) |  | worker |  | claude-worker | review |  | 2815 | r1: 1 important + 3 low fixed; r2 delta ready, 1 low fixed (43140086) | 2026-12-04T04:40 | 1d | merge on green |
 | B4 | [Daily lateness check and tracking issue](cards/B4.md) |  | worker-hard |  |  | todo | B2 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B5 | [Host-cron push endpoint](cards/B5.md) |  | worker-hard |  |  | todo | B1 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B6 | [#2160 credential expiry as a ledger source](cards/B6.md) |  | worker-hard |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
-| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | review |  | 2814 |  | 2026-12-04T04:40 | 1d | r1 fixes in (856fa2e7, admin visibility restored); r2 delta running |
+| B8 | [#1967 open-ticket counts section](cards/B8.md) |  | worker |  | claude-worker | review |  | 2814 | r1: 3 medium + 2 low fixed (admin visibility unchanged by ruling); r2 delta ready, 1 low + 1 nit fixed (fb21f803) | 2026-12-04T04:40 | 1d | merge on green |
 | B9 | [Watch the daily check from outside](cards/B9.md) |  | worker |  |  | todo | B4 |  |  |  | 1d | G2b epic #2804; waits on lead tokens and owner QB answers where the card says |
 | B7 | [Weekly-report sections and admin read](cards/B7.md) |  | worker |  |  | todo | B4,B8 |  |  |  | 1d | G2b epic #2804; after B4 and B8 |
 
@@ -127,7 +127,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | a42288da | implementer | claude-worker | Opus high | B1 | 2026-12-04T02:30 | done |
 | ac70a959 | reviewer |  | Opus medium | B1 r1 tests | 2026-12-04T04:35 | done |
 | a9824e06 | reviewer |  | Opus medium | B1 r2 delta | 2026-12-04T04:35 | done |
-| a469784e | reviewer |  | Opus medium | B8 r2 delta | 2026-12-04T05:00 | running |
-| a500650e | reviewer |  | Opus medium | B3 r2 delta | 2026-12-04T05:05 | running |
+| a469784e | reviewer |  | Opus medium | B8 r2 delta | 2026-12-04T05:00 | done |
+| a500650e | reviewer |  | Opus medium | B3 r2 delta | 2026-12-04T05:05 | done |
 | a1a14a60 | implementer | claude-worker | Opus medium | B8 | 2026-12-04T04:40 | done |
 | a2c35ef1 | implementer | claude-worker | Opus medium | B3 | 2026-12-04T04:40 | done |
