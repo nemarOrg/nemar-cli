@@ -908,6 +908,46 @@ describe("the handlers and the service-binding methods", () => {
   });
 });
 
+describe("batch with something that is not an array", () => {
+  test("goes to the binding unchanged: its own refusal, and a transient fault there is tried once", async () => {
+    const { DB } = faultyD1();
+    const refusal = await quiet(async () =>
+      guardD1Rpc({ DB } as Bindings, async (e) => {
+        try {
+          return { answered: await e.DB.batch("not an array" as never) };
+        } catch (error) {
+          return { refused: String(error) };
+        }
+      }),
+    );
+    // The binding's own error, not the answer to an empty batch.
+    expect(refusal).not.toHaveProperty("answered");
+    expect((refusal as { refused: string }).refused).toContain("TypeError");
+
+    let calls = 0;
+    const faulty = new Proxy(DB as object, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (statements: unknown) => {
+            calls += 1;
+            if (!Array.isArray(statements)) throw new Error(EXPORT);
+            return (target as D1Database).batch(statements as D1PreparedStatement[]);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await expect(
+      quiet(async () =>
+        guardD1Rpc({ DB: faulty } as Bindings, async (e) => e.DB.batch("not an array" as never)),
+      ),
+    ).rejects.toThrow(EXPORT);
+    expect(calls).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+});
+
 describe("batch on Miniflare's D1, the binding workerd hands a Worker", () => {
   let mf: Miniflare;
   let d1: D1Database;

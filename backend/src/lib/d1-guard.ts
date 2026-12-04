@@ -624,6 +624,11 @@ export async function guardD1Requests(c: GuardContext, next: Next): Promise<void
     // A throw that escaped every error handler, in a request that ran into a transient D1 refusal. What
     // the request had set so far (the CORS answer among it) is `c.res`, of which the allowlist is kept.
     const replaced = c.res;
+    try {
+      await replaced.body?.cancel();
+    } catch {
+      // A body already read or locked has nothing left to release.
+    }
     c.res = undefined;
     c.res = unavailableResponse(cause, state.nonRead, replaced);
     c.res.headers.set(ERROR_REASON_HEADER, D1_REASON[cause]);
