@@ -33,6 +33,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:09-08:00 | B2 registers the MeSH trigger: WorkerTick 'mesh', trigger entry tick-mesh ('20 5 * * *', daily, production), job mesh-sync as the 45th beat site; B1's trigger-table test updated. OpenNeuro's '15,45 * * * *' is wired at the epic gate after its dev merge | manager | card B2's stop condition delegates it to the manager; lead: wrap every scheduled() site present at the gate |
 | 2026-12-04T00:16-08:00 | Routing amendment: implementers split about half Claude, half Codex from the next dispatch (Opus medium -> gpt-6.2-sol medium; Opus high/xhigh -> gpt-6.2-sol xhigh), fully Codex if Claude refuses for usage; reviews stay Claude Opus medium; advisors may go to Sol xhigh | owner | relayed by the lead 2026-12-04; full text in manager-brief-common.md |
 | 2026-12-04T00:29-08:00 | Lead cleared B2 five test edits with original intent retained, the heartbeat error-preservation fix, and one measured timings row each for B2 and B5. B4 has its narrow index.ts token. B5 round 1 underway with lead. | lead |  |
+| 2026-12-04T00:39-08:00 | Lead granted one extra append-only B2 timing row for heartbeat-entry.test.ts, measured 303.436 ms; routing and quick gates required before normal push and review. | lead |  |
 
 ## Log
 
@@ -140,3 +141,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:30-08:00 | B5 round 1 received from lead and observed on #2842 (comment 7406006229). Three accepted changes recorded; B5 runs after B2 to keep the shared registry and timings consistent and verify all gates. |
 | 2026-12-04T00:35-08:00 | B4 design escalated before dispatch: a fulfilled null from a skipped check is written as ok by beat; B5 GET uses last_ok_at. Backup workflow main now runs daily at 04:40 UTC, registry still six-hourly; requested B4 scope ruling. |
 | 2026-12-04T00:37-08:00 | B2 continuation verified a single remaining ci-tier-routing timing gap: backend/test/heartbeat-entry.test.ts, measured 303.436 ms in local JUnit. Requested leave for exactly one additional measured row. |
+| 2026-12-04T00:40-08:00 | B2 routing-only continuation started on local 19350c91. Verified Sol xhigh and B2 cwd from its rollout. Evidence: g2-reliability-floor/B2/continuation-2. |
