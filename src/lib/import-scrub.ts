@@ -1355,8 +1355,7 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
   });
   // One key at several paths is one object with one new key: every path must give the same patch
   // (the subject label is in the patch, so two subjects' paths of one file may not).
-  const judgedByKey = new Map<string, FifJudgment>();
-  const disagreeing = new Set<string>();
+  const judgedByKey = new Map<string, FifJudgment[]>();
   fifReads.forEach((read, i) => {
     const u = fifUpstream[i] as (typeof upstream)[number];
     if (!read.ok) {
@@ -1367,16 +1366,24 @@ async function scrubTree(input: ImportScrubInput): Promise<ImportScrubResult> {
     counts.headers_read++;
     headerReadKeys.add(u.key);
     const { judged } = read;
-    const earlier = judgedByKey.get(u.key);
-    if (earlier === undefined) judgedByKey.set(u.key, judged);
-    else if (!sameJudgment(earlier, judged)) disagreeing.add(u.key);
-    if (judged.kind === "refused") fifRefusal(judged);
-    else if (judged.kind === "patch") {
+    judgedByKey.set(u.key, [...(judgedByKey.get(u.key) ?? []), judged]);
+    if (judged.kind === "patch") {
       const size = annexKeyDeclaredSize(u.key) ?? 0;
       flaggedUpstream.push({ ...u, size, change: FIF_CHANGE, fif: judged.ranges });
     }
   });
-  for (const _key of disagreeing) fifRefused.push("fif-labels-disagree");
+  // One word per key, not per path. A key one of whose reads ran out of time is judged again on
+  // the retry, so it is not compared; otherwise its paths must agree, or it is one refusal.
+  for (const judgments of judgedByKey.values()) {
+    const refused = judgments.filter(
+      (j): j is Extract<FifJudgment, { kind: "refused" }> => j.kind === "refused",
+    );
+    const retry = refused.find((j) => j.retryable);
+    if (retry) fifRefusal(retry);
+    else if (judgments.some((j) => !sameJudgment(judgments[0] as FifJudgment, j))) {
+      fifRefused.push("fif-labels-disagree");
+    } else if (refused[0]) fifRefusal(refused[0]);
+  }
   // The reader's time bound can clear on a retry: it refuses with the read failures.
   failures.push(...fifRetryable);
 

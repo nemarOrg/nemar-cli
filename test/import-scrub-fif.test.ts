@@ -79,6 +79,8 @@ const served = new Map<string, Uint8Array>();
 const ignoresRange = new Set<string>();
 /** Paths the server holds every ranged read of for this long before it answers (a hung host). */
 const stalls = new Map<string, number>();
+/** Paths whose FIRST request only is held this long: one read of a key times out, the next not. */
+const stallsOnce = new Map<string, number>();
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl: string;
 
@@ -90,7 +92,9 @@ beforeAll(() => {
       const bytes = served.get(path);
       if (!bytes) return new Response("NoSuchKey", { status: 404 });
       if (ignoresRange.has(path)) return new Response(bytes, { status: 200 });
-      const stall = stalls.get(path);
+      const once = stallsOnce.get(path);
+      stallsOnce.delete(path);
+      const stall = stalls.get(path) ?? once;
       if (stall !== undefined) await new Promise((r) => setTimeout(r, stall));
       const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.get("range") ?? "");
       if (m) {
@@ -114,6 +118,7 @@ afterEach(() => {
   served.clear();
   ignoresRange.clear();
   stalls.clear();
+  stallsOnce.clear();
   while (scratch.length > 0) {
     const dir = scratch.pop();
     if (!dir || !existsSync(dir)) continue;
@@ -384,11 +389,12 @@ const DESCRIPTION = {
 async function refusal(
   files: Array<{ path: string; bytes: Uint8Array }>,
   rangeIgnored: string[] = [],
-  options: { stalled?: string[]; fifReadTimeMs?: number } = {},
+  options: { stalled?: string[]; stalledOnce?: string[]; fifReadTimeMs?: number } = {},
 ): Promise<ImportScrubRefused> {
   const upstream = await buildUpstream([DESCRIPTION, ...files]);
   for (const p of rangeIgnored) ignoresRange.add(`${BUCKET_PATH}/${p}`);
   for (const p of options.stalled ?? []) stalls.set(`${BUCKET_PATH}/${p}`, 3_000);
+  for (const p of options.stalledOnce ?? []) stallsOnce.set(`${BUCKET_PATH}/${p}`, 3_000);
   const { clone, store } = await cloneForImport(upstream);
   let err: unknown;
   try {
@@ -478,6 +484,39 @@ describe("the FIF read's time bound", () => {
     );
     expect(err.code).toBe("header-unreadable");
     expect(err.message).toContain("fif-time x1");
+    expect(isDeterministicScrubRefusal(err.message)).toBe(false);
+  }, 120_000);
+});
+
+describe("one key at several paths is judged once", () => {
+  test("its refusal counts once, not once per path", async () => {
+    const corrupt = builtFif([tagOf(403, 10, latin("Marlow"))], false);
+    const err = await refusal([
+      { path: "sub-01/meg/sub-01_task-a_meg.fif", bytes: corrupt },
+      { path: "sub-01/meg/sub-01_task-b_meg.fif", bytes: corrupt },
+    ]);
+    expect(err.code).toBe("scrub-unverified");
+    expect(err.message).toContain("1 FIF recording(s)");
+    expect(err.message).toContain("fif-corrupt x1");
+  }, 120_000);
+
+  test("a path whose read ran out of time is not compared with the others: the run retries", async () => {
+    const split = load("sub-A0523_task-edited_split-01_meg.fif");
+    // One key, so one upstream URL serves both paths: its first request hangs, so the first read
+    // of the key runs out of time and the second, under the other subject's label, finishes.
+    // Paths no other test uses: a read abandoned at its time bound in an earlier test still runs.
+    const paths = [
+      "sub-A0523/meg/sub-A0523_task-once_meg.fif",
+      "sub-B07/meg/sub-B07_task-once_meg.fif",
+    ];
+    const err = await refusal(
+      paths.map((path) => ({ path, bytes: split })),
+      [],
+      { stalledOnce: paths, fifReadTimeMs: 300 },
+    );
+    expect(err.code).toBe("header-unreadable");
+    expect(err.message).toContain("fif-time x1");
+    expect(err.message).not.toContain("fif-labels-disagree");
     expect(isDeterministicScrubRefusal(err.message)).toBe(false);
   }, 120_000);
 });
