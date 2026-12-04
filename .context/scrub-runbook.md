@@ -28,7 +28,7 @@ Step numbers 0 to 17 are fixed, because code comments cite them; a step added la
 - Step 15c: rebuild the archive, before the flip.
 - Step 16: screen from inside (with the census of prefixes nothing else lists), make public (box), verify from outside.
 - Step 17: afterwards.
-- If a stage is killed; Abort points and rollback; Order of datasets; Residuals; Appendix: what a push fires.
+- If a stage is killed; Abort points and rollback; Order of datasets; FIF recordings (ADR 0159, with its canary C12 and the three FIF corrections); Residuals; Appendix: what a push fires.
 
 ## Setup
 
@@ -1416,6 +1416,95 @@ Sizes (Sep 15 snapshot): nm000186 0.5 GB, nm000176 0.8 GB, nm000114 0.9 GB, nm00
 Read-only plans made on 2026-10-04: nm000186 has 3 tags and 176 keys (541 MB to hash); nm000348 has 5 tags and 525 keys (156.4 GB to hash); every key in both needs a scrub.
 Those plan files predate `patchesSha256` and are refused by every later stage, so plan again.
 The Zarr copy of nm000348 holds none of the removed members, and its zarr stage run is a clean proof with nothing to remove.
+
+## FIF recordings (ADR 0159)
+
+Since ADR 0159 the stages read and patch FIF recordings (`.fif`) as well as EDF and BDF, and every step above applies to them unchanged.
+What differs:
+
+- **Plan (step 1).**
+  A FIF key is read by the FIF reader through the screen's page cache and limits (at most 8 MiB and 2,000 ranged reads per object), with the BIDS subject label of every manifest path that names it; a FIF key no manifest names is read with no label, the strict reading.
+  The FIF reasons are finding kinds: `fif-subject-name`, `fif-subject-id`, `fif-birthday`.
+  A FIF key is `unreadable`, and the plan exits 4, for `fif-gzip` (a `.fif.gz` that holds an identifier: it cannot be patched in place, so a person decides), `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-limit` or `fif-corrupt` (the reader did not reach the end of the measurement info), and `fif-labels-disagree` (two manifest paths with different subject labels give different patches).
+  A clean `.fif.gz` is read and planned clean.
+- **`patches.json` is version 2**: per old key, its format, for FIF the subject label, and the byte ranges the new content replaces (offset, length, the new bytes in hex, their sha256); an EDF patch is one range, offset 0, 256 bytes.
+  A version 1 file (the 256-byte header per key) is still read, so a plan made before still loads; every stage after the plan reads either.
+  No original byte is in it; the replacement bytes of a FIF name are the file's own subject label (or NUL bytes), and of a birthday 1 January of its year.
+- **Hash (step 3)** applies the ranges wherever they are in the stream; the host needs the `hash_stage.py` of this checkout.
+- **Assemble (step 4)** uploads the window that holds the patch and copies the rest server side: part 1 from byte 0 (at least 8 MiB, the whole object under 13 MiB) when the patch starts in the first 64 MiB, which is every FIF file whose measurement info comes first; a measurement info written after the data is uploaded in a window of its own after copied parts.
+  A FIF object of at most 5 MiB is one put, and its patch is proven with the FIF reader before it is written.
+- **Verify (step 5)** re-reads each FIF range from the new object (`range-not-patch`), proves the patch with the FIF reader on the old and new objects (`fif:ranges-not-the-tags`, `fif:after-identifier`, `fif:after-incomplete`, `fif:tag-layout-changed`, `fif:range-bytes-differ`), and compares sampled windows and a window around every range, each new byte the old byte with the patch applied (`range-mismatch`).
+- **Raw copies**: a raw object named like a FIF file is a recording, matched by an annex key (step 5b).
+- **Git verify (steps 7 and 14)** counts FIF keys with the EDF and BDF keys (`edf-key-unaccounted` names all of them).
+- **Zarr (step 10)**: a store converted from FIF holds no subject member (the read of 2026-12-03 found none on the three datasets below, and their roots carry `subject_info_excluded`), so the stage proves the stores clean with nothing to remove.
+
+### C12. The FIF canary on `nm099999` (real bucket, before the first FIF `--execute`)
+
+C1 proves the S3 calls; this proves the FIF path of plan, hash, assemble and verify on the real bucket, with one FIF object of made-up values (R1's split fixture) as a single put and a padded copy as a multipart.
+It needs a dataset prefix with a manifest, so it runs on `nm099999` only, and only while no other test uses it: it reads every manifest under `nm099999/version/` and puts one of its own, `v9.9.9`.
+Every object it writes is deleted at the end; record the outcome on the epic.
+
+```bash
+aws login
+D=nm099999; W=$HOME/scrub-work/$D-fif; T=scripts/scrub; mkdir -p -m 700 "$W"
+F=test/fixtures/fif/sub-A0523_task-edited_split-01_meg.fif                 # made-up values (test/fixtures/fif/README.md)
+python3 -c "import sys; d=open(sys.argv[1],'rb').read(); open(sys.argv[2],'wb').write(d + bytes(14*1024*1024 - len(d)))" $F $W/big.fif
+key() { printf 'SHA256E-s%s--%s.fif' "$(stat -f%z "$1")" "$(shasum -a 256 "$1" | cut -d' ' -f1)"; }
+K1=$(key $F); K2=$(key $W/big.fif)
+U=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ)                                     # a one-day lock: the canary deletes with the bypass
+aws s3api put-object --bucket nemar --key $D/objects/$K1 --body $F --object-lock-mode GOVERNANCE --object-lock-retain-until-date $U --checksum-algorithm SHA256
+aws s3api put-object --bucket nemar --key $D/objects/$K2 --body $W/big.fif --object-lock-mode GOVERNANCE --object-lock-retain-until-date $U --checksum-algorithm SHA256
+jq -n --arg k1 $K1 --arg k2 $K2 --argjson s1 $(stat -f%z $F) --argjson s2 $(stat -f%z $W/big.fif) \
+  '{dataset_id:"nm099999",version:"9.9.9",files:{"sub-A0523/meg/sub-A0523_task-canary_split-01_meg.fif":{key:$k1,size:$s1,checksum:"canary"},"sub-A0523/meg/sub-A0523_task-canary_split-02_meg.fif":{key:$k2,size:$s2,checksum:"canary"}}}' > $W/v9.9.9.json
+aws s3api put-object --bucket nemar --key $D/version/v9.9.9.json --body $W/v9.9.9.json --checksum-algorithm SHA256
+bun run $T/s3/s3-scrub.ts plan --dataset $D --out $W                        # expect exit 0, both FIF keys needing a scrub
+(eval "$(aws configure export-credentials --format env)" && python3 $T/hash/hash_stage.py compute --plan $W/plan.json --patches $W/patches.json --out $W/hashes.json --workers 2)
+bun run $T/s3/s3-scrub.ts assemble --dir $W                                 # dry run
+bun run $T/s3/s3-scrub.ts assemble --dir $W --execute                       # expect multipart=1
+bun run $T/s3/s3-scrub.ts verify --dir $W                                   # expect verify: ok
+(eval "$(aws configure export-credentials --format env)" && python3 $T/hash/hash_stage.py verify-new --assembled $W/assembled.json --out $W/new-hash-verified.json --workers 2)
+```
+
+Expected: the plan names both FIF keys with the reasons `fif-birthday`, `fif-subject-id`, `fif-subject-name`; `patches.json` is version 2 with five ranges per FIF key and the label `A0523`; assemble makes one put and one multipart whose first part is 8 MiB; both verifications pass.
+If the plan has other keys from earlier `nm099999` tests, they are planned too; a plan that is not exit 0 for a reason the FIF keys did not cause is cleaned up as below, and the canary is run again after `POST /admin/datasets/nm099999/reset`.
+Then delete every version of everything the canary made, with the bypass, and confirm nothing is left:
+
+```bash
+NEW=$(jq -r '.entries[].newKey' $W/assembled.json)
+for k in $K1 $K2 $NEW; do
+  aws s3api list-object-versions --bucket nemar --prefix $D/objects/$k --output json \
+    | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | [.Key, .VersionId] | @tsv' \
+    | while IFS="$(printf '\t')" read -r obj v; do aws s3api delete-object --bucket nemar --key "$obj" --version-id "$v" --bypass-governance-retention; done
+done
+aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --output json \
+  | jq -r '(.Versions // []) + (.DeleteMarkers // []) | .[] | .VersionId' \
+  | while read -r v; do aws s3api delete-object --bucket nemar --key $D/version/v9.9.9.json --version-id "$v"; done
+for p in $K1 $K2 $NEW; do aws s3api list-object-versions --bucket nemar --prefix $D/objects/$p --query 'length(Versions || `[]`)'; done   # expect 0 each
+aws s3api list-object-versions --bucket nemar --prefix $D/version/v9.9.9.json --query 'length(Versions || `[]`)'                         # expect 0
+```
+
+Then remove the working directory `$W`.
+
+### The three FIF corrections (owner's decision of 2026-12-03)
+
+on007523, on004078 and on007353 are corrected in every version, in the open, one at a time, smallest first: on007523 (579 FIF files), then on004078 (1,440), then on007353 (1,235, of which 240 carry a birthday).
+Each gets a public issue on `nemarOrg/nemar-cli` before its run, saying that a privacy correction of subject fields in its FIF headers is under way, with no value.
+They stay public until their run begins; the run itself follows this runbook from "Before each dataset" (item 3 makes the dataset private for the run, because `delete-old` deletes only behind an anonymous refusal) to step 16, which makes it public again.
+For each, with `D` set to the dataset and every go given in the words of "Boxes and the go":
+
+```bash
+D=on007523; W=$HOME/scrub-work/$D; T=scripts/scrub; mkdir -p -m 700 "$W"   # then on004078, then on007353
+# Before each dataset, items 1 to 8 (item 3: nemar admin dataset unpublish $D, then C6)
+git clone https://github.com/nemarDatasets/$D $W/clone && (cd $W/clone && git annex init)     # step 0, with the bundle and blob list as written there
+bun run $T/s3/s3-scrub.ts plan --dataset $D --out $W                                         # step 1: expect exit 0 and needScrub above 0
+bun run $T/plan/build-git-plan.ts --repo $W/clone --dataset $D --out $W/git-plan.json --s3-plan $W/plan.json > $W/git-plan.report.json   # step 2
+# steps 3 to 17 exactly as written above
+```
+
+What step 1 should show, from the read-only check of 2026-12-03 (`v1.0.0` only, counts only): on007523, a scrub for every file with a surname (503) or a birthday (233), their union; on004078, all 1,440; on007353, the 240 files MNE-Python did not anonymize, and none of its 995 anonymized ones (their shifted birthdays carry the marks).
+A count far from these is a stop: read why before planning again, and never go on with a plan whose `needScrub` is 0 on these datasets.
+Their git histories need no blanking (`dropPaths=0 jsonFilesBlanked=0`, no provenance file), but are rewritten because the FIF keys change.
+An `on` mirror's re-pull reads upstream's unscrubbed files again: until a release whose importer scrubs FIF (ADR 0159) runs the re-pull, hold the re-pull of these three (step 8c), because an older importer would copy the originals back.
 
 ## Residuals: what this procedure does not remove
 

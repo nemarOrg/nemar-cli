@@ -1,0 +1,78 @@
+# ADR 0159: A FIF recording's identifying subject values are replaced in place, size for size, by the import and by every correction
+
+**Status:** accepted
+**Date:** 2026-12-03
+**Owner:** Seyed Yahya Shirazi
+
+Epic #2713 (the OpenNeuro 24-hour plan), card F1.
+Extends ADR 0085 (a privacy correction scrubs every version in place) and ADR 0089 (an import scrubs before it copies) from EDF and BDF to FIF, and builds on the FIF reader of card R1 (`shared/readers/fif.ts`, PR #2725).
+
+## Context
+
+The FIF reader made the identifier screen read Neuromag, Elekta, MEGIN and MNE-Python recordings (`.fif`, `.fif.gz`), and a read-only check of the public FIF mirrors on 2026-12-03 found subject names and birth dates in three of them, byte for byte the same as upstream's copies: on004078 (names and birthdays in all 1,440 files), on007523 (a surname in 503 files, birthdays in 233) and on007353 (birthdays in 240 files MNE-Python had not anonymized).
+The owner decided the same day that the three are corrected in every version, in the open (a public issue per dataset), and stay public meanwhile, because making a dataset private is not a fix.
+ADR 0085's tools could not do it: they planned EDF and BDF keys only (`isEdfOrBdf`), so their plan of these datasets said `needScrub=0`, a false clean; their patch was "the 256-byte header", and the hash, assembly and verify stages replaced and checked exactly that.
+ADR 0089's import scrub read EDF and BDF headers only, so a re-pull or a new import of these datasets would bring the values back.
+
+A FIF file is a list of tags, each a 16-byte header (kind, type, size, next) and its data, and a subject's names, `his_id` and birthday are tags of the subject block inside the measurement info.
+A name tag's data has the length of the name; the birthday is a 32-bit Julian day.
+
+## Decision
+
+**What is replaced.**
+Exactly what the FIF reader calls an identifier, found by the reader's own rule functions (`locateFifIdentifiers`, which `scanFifHeader` shares, so the rules are not restated): a first, middle or last name that reads as a name, a `his_id` that reads as a name, and a birthday finer than the year in a file without MNE-Python's two anonymize marks.
+Each occurrence of a tag is judged on its own value, so a duplicated tag whose earlier copy holds a name is found although the header keeps the last.
+Review findings (an experimenter's own name, a `his_id` that is a code, free text, measurement dates) are not identifiers and are left.
+Sex, hand, weight, height, the numeric id and the comment are never touched, and a file whose subject block fires nothing is left whole, which is every MNE-anonymized file.
+
+**How, in place and size for size** (`shared/scrub/fif-patch.ts`).
+A name or `his_id` tag's data is overwritten with the file's BIDS subject label, cut to the tag's size or padded with NUL bytes to it; when the label so cut would itself read as a name (an all-letter label cut to two letters), or the path has no label, or the label is not ISO 8859-1, the data is NUL bytes only.
+A birthday is set to 1 January of its own year, as ADR 0091 sets a date, so the age in years is kept.
+No tag changes size and no `next` pointer or tag directory entry moves, so every byte outside the replaced tag data is the original byte.
+The label is the file's own path, so the replacement adds nothing the path does not say.
+
+**The proof.**
+`proveFifPatch` reads the original and the patched file with the reader and requires that the original's identifier tags are exactly the patched ranges, that the patched file reads to the end of its measurement info with every subject tag at the same place, type and size, that each range holds the replacement, and that the rules find no identifier in it.
+The complement is compared by the caller: whole in the tests (`complementEqual`), in sampled windows and around every range by the S3 verify stage, and by construction in the importer, which writes only the ranges into the downloaded file and reads them back.
+MNE-Python reads the patched fixtures with their data unchanged (`scripts/dev/fif-oracle.py --data-checksum`, committed under `test/fixtures/fif/scrub/`).
+
+**What is refused, never skipped.**
+A `.fif.gz` that holds an identifier (a compressed stream has no byte that is the tag), a birthday tag that is not a Julian day, tags whose data overlap, and a file the reader could not read to its end: the S3 plan records each as unreadable with a fixed word (`fif-gzip`, `fif-birthday-not-julian`, `fif-tag-overlap`, `fif-<reason>`), which stops the plan for a person, and the importer refuses with `scrub-unverified`.
+An importer's FIF read that stops short with nothing found is counted (`fif_headers_partial`) and left for the identifier screen, which reads it the same way and holds it as not screened (ADR 0086).
+
+**ADR 0085's correction tools.**
+`patches.json` becomes version 2: per old key, its format (`edf` or `fif`), for FIF the subject label the rules read it with, and a list of byte ranges, each with its offset, length, new bytes and their sha256; an EDF patch is one range, the 256-byte header.
+No original byte is recorded: the old key is the sha256 of the whole original, which the hash stage checks, and a hash of a short value such as a name would give it away.
+A version 1 file (the 256-byte header per key) still loads, bound as before.
+The plan reads FIF keys through the screen's page cache and limits (a FIF key no manifest names is read with no label, the strict reading), the hash stage applies ranges anywhere in the stream, assembly uploads the window that holds the patch as one part (part 1 from byte 0 when the patch is within 64 MiB of the start, so a multipart's first part is at least 8 MiB and over S3's 5 MiB minimum, otherwise a window after copied parts with no runt) and copies the rest server side, and verify proves each object with the reader.
+A raw copy named like a FIF file is a recording (`rawKindOf`), and the git verify counts FIF keys with EDF's.
+
+**ADR 0089's import scrub.**
+FIF recordings are judged by ranged reads of the object the copy would copy (`UpstreamReader.range`), each of which must state the key's size; one that needs a scrub is downloaded, hashed against its key, judged again from the download (it must give the same patch), patched in place and proven, and goes through the same key replacement, upload and retirement as an EDF recording.
+`RECORDING_PATH` includes FIF, so the upstream re-pull (ADR 0111) scrubs its FIF delta paths the same way, and the same upstream bytes at the same path give the same patch and the same key as the correction made, so a re-pull keeps the corrected values without a declaration.
+FIF measurement dates are not changed on import: ADR 0091's rule is EDF's and BDF's, and a correction of published data never changes a date.
+
+## Consequences
+
+- The three public mirrors can be corrected with ADR 0085's procedure as written, one dataset at a time, after the canary on `nm099999` with one FIF object (runbook, FIF section); their Zarr stores hold no subject member and need no change, and their histories need rewriting only because the keys change.
+- A held MEG mirror can be fixed by its import and published.
+- The corrected files differ from upstream in their subject tags only; MNE-Python reads names that hold the subject label and trailing NUL bytes, and a birthday on 1 January.
+- Not closed: a subject block the reader does not reach (past its 8 MiB, 20,000-tag bounds, or after the measurement info closes, such as a second measurement block) is not read, and a plan or import that hits the bounds refuses or leaves the file for the screen, never vouches it clean; a `.fif.gz` with identifiers needs a person (re-compression changes every byte and the size).
+- FIF measurement dates on a first import are not set to 1 January; whether ADR 0091 should cover FIF (`meas_date`, the file and measurement ids, and every block id's timestamp, all or nothing) is the owner's decision.
+- The CI path filter for the scrub suites does not yet name `shared/scrub/**` or `shared/readers/**`, which the scrub tools now import.
+
+## Alternatives considered
+
+- **Rewrite the file with MNE-Python (`anonymize_info`, then save).** Changes sizes, offsets and the tag directory, shifts every date and the birthday, re-encodes the data on save, and needs Python on every importer; the bytes outside the subject block would no longer be provably the original.
+- **Remove the tags.** Changes sizes and every later offset; the tag directory would have to be rewritten.
+- **A fixed placeholder (`X` repeated, or MNE-Python's `mne_anonymize`) instead of the label.** `mne_anonymize` does not fit most tags, and a run of `X` reads as nothing but says nothing; the label says which subject the file is, as its path does, and is NUL bytes whenever it could read as a name.
+- **Record a sha256 of each original range in `patches.json`.** It adds nothing the old key does not bind, and a short name's digest gives the name away.
+- **Make the three datasets private until the tools exist.** The owner ruled that making a dataset private is not a fix.
+
+## Receipts
+
+- `shared/readers/fif.ts` (`locateFifIdentifiers`, `FifRead.located`), `shared/scrub/fif-patch.ts`, `test/fif-patch.test.ts`, `test/fixtures/fif/README.md` and `test/fixtures/fif/scrub/`.
+- `scripts/scrub/contract.ts` (`parsePatches`, `PatchesFileV2`, `recordingFormat`, `rawKindOf`), `scripts/scrub/s3/s3-stages.ts`, `scripts/scrub/s3/s3-lib.ts` (`planAssembly`), `scripts/scrub/hash/hash_stage.py`, `scripts/scrub/git/git-lib.ts`, `test/scrub/s3/fif.test.ts`.
+- `src/lib/import-scrub.ts`, `test/import-scrub-fif.test.ts`.
+- `.context/scrub-runbook.md`, the FIF section.
+- The read-only exposure check of 2026-12-03 (counts only, outside the repository).

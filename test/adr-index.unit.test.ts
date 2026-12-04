@@ -35,7 +35,9 @@ function indexedFiles(readme: string): string[] {
  * branch, and delete it in the first change that brings the file.
  */
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([146]);
+// 0153 to 0158: reserved by the program lead for the OpenNeuro 24-hour epic's other cards (#2713),
+// which F1's ADR 0159 overtook; each card deletes its own number in the change that brings its ADR
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 153, 154, 155, 156, 157, 158]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {
