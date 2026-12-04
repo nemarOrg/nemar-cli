@@ -406,8 +406,6 @@ describe("bounds", () => {
     // A name cut short is a person field unread, which no acknowledgment credits (ADR 0153).
     expect(cut.incomplete).toBe("person-field-unread");
     expect([...cut.cut]).toContain("fif.subject.first_name");
-    // An unscanned field longer than the bound (the experimenter) cuts nothing.
-    expect([...cut.cut].some((f) => f.includes("experimenter"))).toBe(false);
   });
 
   test("a file cut inside its measurement info, or not FIF at all, is corrupt", async () => {
@@ -472,6 +470,32 @@ describe("the walk's error paths, on built files", () => {
     const whole = await scanBuilt(bytes);
     expect(whole.coverage).toBe("complete");
     expect(kinds(whole.findings)).toContain("fif-subject-name/identifier/fif.subject.last_name");
+  });
+
+  test("the experimenter, an operator's name: not a string, or past the string bound, is person-field-unread", async () => {
+    const unread = { coverage: "partial", incomplete: "person-field-unread" };
+    expect(await scanBuilt(fifFile(...meas(tag(212, T.INT, int32(5)))))).toMatchObject(unread);
+    expect(await scanBuilt(fifFile(...meas(name(212, "Q".repeat(70_000)))))).toMatchObject(unread);
+    // Twin: an experimenter read whole is complete; no rule scans it.
+    const whole = await scanBuilt(fifFile(...meas(name(212, "Quintavius Hollberry"))));
+    expect(whole).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("a person tag given twice in its block is person-field-unread: the earlier value is never read", async () => {
+    const unread = { coverage: "partial", incomplete: "person-field-unread" };
+    // MNE-Python keeps the last of each tag, so the first name below would never be screened.
+    const twice = subjectBlock(name(403, "Marlow"), name(403, "Smith"));
+    expect(await scanBuilt(fifFile(...meas(...twice)))).toMatchObject(unread);
+    const hisTwice = subjectBlock(name(410, "07"), name(410, "Quintavius"));
+    expect(await scanBuilt(fifFile(...meas(...hisTwice)))).toMatchObject(unread);
+    const described = meas(name(206, "a recording"), name(206, "of someone"));
+    expect(await scanBuilt(fifFile(...described))).toMatchObject(unread);
+    const operators = meas(name(212, "an operator"), name(212, "another"));
+    expect(await scanBuilt(fifFile(...operators))).toMatchObject(unread);
+    // Twin: the same name in two subject blocks is two subjects, each read whole.
+    const two = [...subjectBlock(name(403, "Marlow")), ...subjectBlock(name(403, "Smith"))];
+    const read = await scanBuilt(fifFile(...meas(...two)));
+    expect(read.coverage).toBe("complete");
   });
 
   test("a name past the text rules' 4,096 characters, within the string bound, is person-field-unread", async () => {

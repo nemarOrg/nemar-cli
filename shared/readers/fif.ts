@@ -23,18 +23,18 @@
  *
  * - Subject block (`FIFFB_SUBJECT`): a first, middle or last name that is not a placeholder
  *   ({@link readFifName}) is `fif-subject-name` (identifier; review when it is the file's own
- *   experimenter). `his_id` that is neither a
- *   placeholder, the BIDS subject label nor a short code (`readSubjectId`, SNIRF's `SubjectID`
- *   rule) is `fif-subject-id`: identifier when it reads as a name, review otherwise. A birthday that is present is `fif-birthday`
- *   (identifier) unless it is year-only (1 January), before 1850, or in a file that carries
- *   MNE-Python's anonymize marks ({@link hasMneAnonymizeMarks}; the owner's ruling of
- *   2026-12-03: `anonymize` shifts the birthday with the measurement date rather than removing
- *   it). The comment gets the free-text rules. Sex,
- *   hand, weight, height and the numeric id are not scanned.
+ *   experimenter). `his_id` that is neither a placeholder, the BIDS subject label nor a short
+ *   code (`readSubjectId`, SNIRF's `SubjectID` rule) is `fif-subject-id`: identifier when it
+ *   reads as a name, review otherwise. A birthday that is present is `fif-birthday` (identifier)
+ *   unless it is year-only (1 January), before 1850, or in a file that carries MNE-Python's
+ *   anonymize marks ({@link hasMneAnonymizeMarks}; the owner's ruling of 2026-12-03: `anonymize`
+ *   shifts the birthday with the measurement date rather than removing it). The comment gets the
+ *   free-text rules. Sex, hand, weight, height and the numeric id are not scanned.
  * - Measurement info: `meas_date`, and the timestamps of the file id and the measurement id, at
  *   day precision (not 1 January) are `fif-meas-date`, a date kind (the same class as
  *   `edf-startdate`). The description gets the free-text rules. The experimenter, project name
- *   and project id name no participant and are not scanned (as EEGLAB's `filepath`).
+ *   and project id name no participant and are not scanned (as EEGLAB's `filepath`); the
+ *   experimenter, an operator's name, must still be read whole (see the coverage below).
  * - The gzip header's `FNAME` and `FCOMMENT`: the free-text rules.
  * - Digitized head points are coordinates, not identity, and are not read.
  *
@@ -46,16 +46,17 @@
  * inflation cap (256 MiB per file); past any of them the read is `partial` with what it found,
  * and since the walk ends when the measurement info closes, a bound can only stop it before then,
  * with the subject block, the description or a name possibly unread: `person-field-unread`
- * (ADR 0153), never `limit`. A file that does not start with a FIF file id, a tag that runs past the end of the file
- * or has a negative size, a block that closes with none open, an integer tag of the wrong size
- * (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8), a jump backward
- * in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial` (`corrupt`). A
- * name, id, comment or description tag that is not a string, or a string of one of these (or of
- * the gzip header's name or comment) cut at the string bound or past the text rules' 4,096
- * characters, is `partial`
- * (`person-field-unread`), whatever else stopped the walk: a field that can hold a person and was
- * not read is never one the acknowledgment's credited partial reads cover (ADR 0153, lead ruling
- * 2026-12-03).
+ * (ADR 0153), never `limit`. A file that does not start with a FIF file id, a tag that runs past
+ * the end of the file or has a negative size, a block that closes with none open, an integer tag
+ * of the wrong size (`FIFF_BLOCK_START` and the project id 4 bytes, the measurement date 4 or 8),
+ * a jump backward in a `.fif.gz` stream, or a gzip stream that does not inflate is `partial`
+ * (`corrupt`). A name, id, comment, description or experimenter tag that is not a string, a
+ * string of one of these (or of the gzip header's name or comment) cut at the string bound or
+ * past the text rules' 4,096 characters, or one of these tags given twice in its block (MNE-Python
+ * keeps the last, so the earlier is never screened), is `partial` (`person-field-unread`),
+ * whatever else stopped the walk: a field that can hold a person and was not read is never one the
+ * acknowledgment's credited partial reads cover (ADR 0153, lead ruling 2026-12-03). Blocks after
+ * the measurement info are not read (#2829).
  */
 
 import type {
@@ -140,7 +141,10 @@ export const FIF_MAX_DEPTH = 32;
  * `FREE_TEXT_MAX_CHARS` of any value (`capText`), and a longer one is `person-field-unread` too.
  */
 export const FIF_STRING_MAX_BYTES = 64 * 1024;
-/** The longest gzip `FNAME` or `FCOMMENT` read; past it the read is `partial` (`person-field-unread`). */
+/**
+ * The longest gzip `FNAME` or `FCOMMENT` read; past it the read is `partial`
+ * (`person-field-unread`).
+ */
 export const GZIP_TEXT_MAX_BYTES = 64 * 1024;
 
 /** The walk's own bounds; the registry's limits bound the bytes fetched and inflated. */
@@ -227,11 +231,17 @@ export interface FifRead {
    * that put the measurement info after the data and pointed to it (Neuromag acquisition files).
    */
   jumped: boolean;
-  /** Fields the rules read whose text was longer than the walk reads (each makes `limit`). */
+  /**
+   * Person fields read only in part: text longer than the walk or the rules read, a tag set twice
+   * (the later value replaces the earlier), each `person-field-unread`.
+   */
   cut: Set<string>;
 }
 
-/** Why the walk stopped short; `limit` and `corrupt` are reader incomplete reasons. */
+/**
+ * Why the walk stopped short. `corrupt` and `person-field-unread` reach the result as they are;
+ * `limit` becomes `person-field-unread` (see `readFif`'s `finish`).
+ */
 class FifProblem extends Error {
   constructor(readonly reason: "limit" | "corrupt" | "person-field-unread") {
     super(reason);
@@ -533,8 +543,9 @@ const SUBJECT_FIELD: Readonly<Partial<Record<keyof FifSubject, string>>> = {
 /**
  * Walk a FIF file's tags up to the end of its measurement info, under the reader contract: the
  * registry's refusal past its limits ends the walk with what it found, and so do the walk's own
- * bounds, as `person-field-unread` while the measurement info is open (`limit` otherwise); a
- * malformed file ends it as `corrupt`; any other source failure is rethrown, a failed read.
+ * bounds, as `person-field-unread` (the walk ends when the measurement info closes, so a bound
+ * always stops it with that block open); a malformed file ends it as `corrupt`; any other source
+ * failure is rethrown, a failed read.
  */
 export async function readFif(
   src: RangeSource & { readonly limited?: boolean },
@@ -553,7 +564,10 @@ export async function readFif(
   const finish = (incomplete?: ReaderIncompleteReason): FifRead => {
     // A person field cut short outranks every other reason: it is the one no credit may cover.
     // So does a bound (tags, depth, bytes, inflation) that stopped the walk before the
-    // measurement info closed: its subject block, description and the rest may be unread.
+    // measurement info closed: its subject block, description and the rest may be unread. The
+    // walk returns as soon as the measurement info closes, so every bound stops it before then
+    // and `limit` never reaches the result; `measInfoClosed` is checked only as a defense should
+    // the walk ever read on.
     const stoppedEarly = incomplete === "limit" && !state.measInfoClosed;
     const reason = cut.size > 0 || stoppedEarly ? "person-field-unread" : incomplete;
     const base = { header, cut, ...state };
@@ -690,9 +704,11 @@ async function walkTags(
         // The measurement info's own tags are read from the one inside the measurement block,
         // as MNE-Python reads them: a copy elsewhere neither sets them nor carries the marks.
         if (top === FIFFB.MEAS_INFO) {
-          if (stack[stack.length - 2] === FIFFB.MEAS) await measInfoTag(tag, header, ints, text);
+          if (stack[stack.length - 2] === FIFFB.MEAS) {
+            await measInfoTag(tag, header, cut, ints, text);
+          }
         } else if (top === FIFFB.SUBJECT && subject !== null) {
-          await subjectTag(tag, subject, ints, text, () => dataAt(pos as number, tag.size));
+          await subjectTag(tag, subject, cut, ints, text, () => dataAt(pos as number, tag.size));
         } else if (FIFF_DATA_KINDS.has(tag.kind) && !stack.includes(FIFFB.MEAS_INFO)) {
           // Recorded data outside the measurement info (not an HPI epoch inside it) before the
           // measurement info has closed: the walk reads past signal to reach it.
@@ -729,6 +745,7 @@ function chooseMeasId(
 async function measInfoTag(
   tag: TagHeader,
   header: FifHeader,
+  cut: Set<string>,
   ints: () => Promise<number[]>,
   text: (field: string | null) => Promise<string | undefined>,
 ): Promise<void> {
@@ -741,13 +758,16 @@ async function measInfoTag(
       return;
     }
     case FIFF.DESCRIPTION: {
+      // A second description replaces the first, which no rule then reads.
+      if (header.description !== null) cut.add("fif.description");
       const t = await text("fif.description");
       if (t !== undefined) header.description = t;
       return;
     }
     case FIFF.EXPERIMENTER: {
-      // Read for the oracle comparison only: the rules do not scan it.
-      const t = await text(null);
+      // No rule scans it, but it is an operator's name: a person field, read whole or reported.
+      if (header.experimenter !== null) cut.add("fif.experimenter");
+      const t = await text("fif.experimenter");
       if (t !== undefined) header.experimenter = t;
       return;
     }
@@ -769,13 +789,17 @@ async function measInfoTag(
 async function subjectTag(
   tag: TagHeader,
   subject: FifSubject,
+  cut: Set<string>,
   ints: () => Promise<number[]>,
   text: (field: string | null) => Promise<string | undefined>,
   raw: () => Promise<Uint8Array>,
 ): Promise<void> {
   const key = SUBJECT_STRINGS[tag.kind];
   if (key !== undefined) {
-    const t = await text(SUBJECT_FIELD[key] ?? null);
+    const field = SUBJECT_FIELD[key] ?? null;
+    // A string given twice in one block: the later replaces the earlier, which no rule reads.
+    if (field !== null && subject[key] !== undefined) cut.add(field);
+    const t = await text(field);
     if (t !== undefined) (subject as Record<string, unknown>)[key] = t;
     return;
   }
