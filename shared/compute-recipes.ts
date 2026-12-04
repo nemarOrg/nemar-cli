@@ -116,6 +116,12 @@ export function recipeRunsInput(
   return recipe.inputs.includes(input) && RECIPE_INPUT_EXECUTOR[input].includes(executor);
 }
 
+/** A recipe version the registry has moved past, and the checkpoint map it declared. */
+export interface RetiredRecipeVersion {
+  version: string;
+  checkpoints: readonly RecipeCheckpoint[];
+}
+
 export interface ComputeRecipe {
   /** The recipe's name, as `nemar-recipe run <name>` takes it. */
   name: string;
@@ -155,6 +161,14 @@ export interface ComputeRecipe {
    * the same map, and a recipe version that changes it changes this entry.
    */
   checkpoints: readonly RecipeCheckpoint[];
+  /**
+   * Earlier versions of this recipe whose runs may still be stamped, keyed or read after the registry moved
+   * on, each with the checkpoint map it declared: a stamp of a retired version is read with its own map (and
+   * its quality plugins, which come from the map), never with the current one and never with none. Only the
+   * map is kept: a retired version is never dispatched, and its record's tuple is checked against its stamp.
+   * The move that retires a version adds it here, with the map it had (nemar-cli #2864).
+   */
+  retired?: readonly RetiredRecipeVersion[];
   /**
    * The result limits of this recipe's pipeline jobs (owner decision of 2026-11-23): a NEMAR pipeline job,
    * the one a pipeline stamp names, is held to these instead of the owner's policy `resultLimits`; a
@@ -472,16 +486,27 @@ export function checkpointOfStep(
 }
 
 /**
- * The checkpoint map of a recipe at a version, or null when the recipe is unknown or the version is not
- * the registry entry's (the map belongs to the version the registry names).
+ * The checkpoint map of a recipe entry at a version: the entry's own for its current version, a retired
+ * version's for that version ({@link ComputeRecipe.retired}), or null for any other version.
+ */
+export function checkpointMapAt(
+  recipe: Pick<ComputeRecipe, "version" | "checkpoints" | "retired">,
+  version: unknown,
+): readonly RecipeCheckpoint[] | null {
+  if (recipe.version === version) return recipe.checkpoints;
+  return recipe.retired?.find((r) => r.version === version)?.checkpoints ?? null;
+}
+
+/**
+ * The checkpoint map of a recipe at a version, or null when the recipe is unknown or the registry holds no
+ * map for that version (the current version's, or a retired one's: {@link checkpointMapAt}).
  */
 export function recipeCheckpointMap(
   name: unknown,
   version: unknown,
 ): readonly RecipeCheckpoint[] | null {
   const recipe = findRecipe(name);
-  if (!recipe || recipe.version !== version) return null;
-  return recipe.checkpoints;
+  return recipe ? checkpointMapAt(recipe, version) : null;
 }
 
 /** The label a recipe puts in its product file names: its name without hyphens (`nemarfloor`). */

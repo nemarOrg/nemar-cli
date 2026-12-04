@@ -33,6 +33,7 @@ import {
   STAMP_REFUSAL_REASONS,
   STANDARD_CHECKPOINTS,
   STORED_CHECKPOINT,
+  checkpointMapAt,
   checkpointOfStep,
   declaredCheckpoints,
   defaultInput,
@@ -1067,5 +1068,35 @@ describe("nemar-ica's data-gate exit is terminal (nemar-process#150, #2584)", ()
   test("the floor has no data gate: 17 is not terminal for it", () => {
     expect([...floor.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7]);
     expect(ended(floor, 17)).toBe(false);
+  });
+});
+
+describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", () => {
+  const floor = COMPUTE_RECIPES.find(
+    (r) => r.name === "nemar-floor",
+  ) as (typeof COMPUTE_RECIPES)[number];
+  const OLD_MAP = [{ checkpoint: "import" as const, steps: ["load"] }];
+
+  test("the current version reads the entry's map, a retired version its own, any other none (MUTATION: drop the retired lookup)", () => {
+    const moved = {
+      ...floor,
+      version: "9.9.9",
+      retired: [{ version: floor.version, checkpoints: OLD_MAP }],
+    };
+    expect(checkpointMapAt(moved, "9.9.9")).toBe(floor.checkpoints);
+    expect(checkpointMapAt(moved, floor.version)).toBe(OLD_MAP);
+    expect(checkpointMapAt(moved, "0.0.1")).toBeNull();
+    expect(checkpointMapAt(floor, "0.0.1")).toBeNull();
+  });
+
+  test("the registry resolves its current versions, and every retired version it lists is not the current one", () => {
+    for (const recipe of COMPUTE_RECIPES) {
+      expect(recipeCheckpointMap(recipe.name, recipe.version)).toBe(recipe.checkpoints);
+      for (const old of recipe.retired ?? []) {
+        expect(old.version).not.toBe(recipe.version);
+        expect(recipeCheckpointMap(recipe.name, old.version)).toBe(old.checkpoints);
+      }
+    }
+    expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
   });
 });
