@@ -35,8 +35,9 @@ function indexedFiles(readme: string): string[] {
  * branch, and delete it in the first change that brings the file.
  */
 // 0146: reserved for the quality-axes epic (#2524); delete this entry in its merge into dev, which brings that ADR
-// 0153 is G2's ADR (reliability floor), on its own branch; remove this entry when dev with 0153 is merged into the G8 epic branch
-// 0155 to 0159: held by another stream; remove when dev with it is merged into the G8 epic
+// Delete each entry below in the change that brings that ADR file to this branch.
+// 0153: G2's ADR (reliability floor).
+// 0155 to 0159: held by other streams on the program board's ADR counter.
 const TOLERATED_GAPS: ReadonlySet<number> = new Set([146, 153, 155, 156, 157, 158, 159]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */

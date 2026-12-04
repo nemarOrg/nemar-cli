@@ -2,8 +2,11 @@
 
 **Status:** accepted
 **Date:** 2026-12-03
+**Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
 **Supersedes in part:** ADR 0033's sentence "The stamp governs `done` rows only. `failed` and `data_failed` stay terminal for this version (#774)."
+
+Accepted by the lead on 2026-12-03 under the program plan's P6 rule; the owner is informed.
 
 ## Context
 
@@ -19,7 +22,8 @@ A terminal failure records the engine (`ZARR_ENGINE_VERSION`) and the biosigIO r
 
 - A row is stale when its engine stamp is NULL or differs from the current engine, or when the current biosigIO release is known and differs from `failed_biosigio` (a NULL stamp included). An unknown current release never makes a row stale on its own.
 - A retry writes no stamp, so it happens once per change; the next failure stamps the versions it failed under. A rescheduled infra failure writes neither stamp.
-- Stale failed rows are held, all of them, when they and the stamp-only `done` requeues of the same run together exceed `engine_requeue_limit` (25 by default) without the ack; the `done` requeues are still judged on their own count, so what an engine bump requeues is unchanged. At the default, one run retries at most 25 failed rows without an ack, fewer by the stamp-only `done` rows it requeues.
+- Stale failed rows are held, all of them, when they and the stamp-only `done` requeues of the same run together exceed `engine_requeue_limit` (25 by default) without the ack; the `done` requeues are still judged on their own count, so what an engine bump requeues is unchanged. At the default, one run retries at most 25 failed rows without an ack for a changed engine or biosigIO, fewer by the stamp-only `done` rows it requeues.
+  The bound covers these engine and biosigIO re-arms only: a per-dataset requeue request and a new dataset version requeue a failed row outside the guard by design, as they did before this decision.
 - `hallu-zarr.sh` passes the biosigIO release its setup probe read to `reconcile`, to every `fail`, and to `--preview-engine-bump`, which counts the failed rows an ack would release; `stats` groups failed rows by the stamps.
 
 ## Consequences

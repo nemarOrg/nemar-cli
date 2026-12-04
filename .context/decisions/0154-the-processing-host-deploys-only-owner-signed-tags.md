@@ -1,8 +1,11 @@
 # ADR 0154: The processing host deploys only owner-signed tags
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-03
+**Accepted:** 2026-12-03
 **Owner:** Seyed Yahya Shirazi
+
+Accepted by the owner on 2026-12-03.
 
 ## Context
 
