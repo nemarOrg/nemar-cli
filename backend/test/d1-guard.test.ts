@@ -46,6 +46,7 @@ import { cors } from "hono/cors";
 import { Miniflare } from "miniflare";
 import worker from "../src/index";
 import {
+  type D1Counts,
   HANDLER_RETRY_POLICY,
   REQUEST_RETRY_POLICY,
   __setD1GuardTimingForTests,
@@ -62,6 +63,7 @@ import {
 import {
   ERROR_POINTS_PER_MINUTE,
   ERROR_REASON_HEADER,
+  type NonFetchHandlers,
   __resetServerErrorCapForTests,
   capKindOf,
   recordHandlerFailures,
@@ -986,12 +988,11 @@ describe("D1 counts per invocation and per scope", () => {
   test("each statement call is one call and one statement, a batch one call and its length; nested scopes all count; results are unchanged", async () => {
     let inner: { value: unknown; calls: number; statements: number } | undefined;
     let seen: unknown[] = [];
-    let totals: ReturnType<typeof currentD1Counts> = null;
-    const handlers = guardD1Handlers({
-      fetch: () => new Response(null),
+    let totals = null as D1Counts | null;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
       queue: async () => {},
       email: async () => {},
-      scheduled: async (_event: ScheduledEvent, e: Bindings) => {
+      scheduled: async (_event, e) => {
         const outer = await countD1(async () => {
           const first = await e.DB.prepare("SELECT username FROM users WHERE id = ?")
             .bind(memberId)
@@ -1029,12 +1030,11 @@ describe("D1 counts per invocation and per scope", () => {
   test("a retried read counts every attempt D1 was handed, in the scope and the invocation", async () => {
     const { DB, faults } = faultyD1({ text: EXPORT, times: 2 });
     let counted: { calls: number; statements: number } | undefined;
-    let totals: ReturnType<typeof currentD1Counts> = null;
-    const handlers = guardD1Handlers({
-      fetch: () => new Response(null),
+    let totals = null as D1Counts | null;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
       queue: async () => {},
       email: async () => {},
-      scheduled: async (_event: ScheduledEvent, e: Bindings) => {
+      scheduled: async (_event, e) => {
         const { calls, statements } = await countD1(() =>
           e.DB.prepare("SELECT COUNT(*) AS n FROM users").first(),
         );
@@ -1047,6 +1047,23 @@ describe("D1 counts per invocation and per scope", () => {
     expect(faults.attempts).toHaveLength(3);
     expect(counted).toEqual({ calls: 3, statements: 3 });
     expect(totals).toEqual({ calls: 3, statements: 3 });
+  });
+
+  test("a read-only batch of two refused once and retried is two calls and four statements", async () => {
+    const { DB, faults } = faultyD1({ batchText: EXPORT, batchTimes: 1 });
+    let counted: { value: number; calls: number; statements: number } | undefined;
+    const handlers = guardD1Handlers<NonFetchHandlers>({
+      queue: async () => {},
+      email: async () => {},
+      scheduled: async (_event, e) => {
+        const q = e.DB.prepare("SELECT 1 AS one");
+        counted = await countD1(async () => (await e.DB.batch([q, q])).length);
+      },
+    });
+    const event = { cron: "0 3 * * *", scheduledTime: 0 } as unknown as ScheduledEvent;
+    await quiet(async () => handlers.scheduled(event, env(DB), ctx));
+    expect(faults.batches).toHaveLength(2);
+    expect(counted).toEqual({ value: 2, calls: 2, statements: 4 });
   });
 
   test("outside any invocation a scope still counts, and a scope's rejection is the work's own", async () => {
@@ -1068,11 +1085,13 @@ describe("D1 counts per invocation and per scope", () => {
 describe("batch with something that is not an array", () => {
   test("goes to the binding unchanged: its own refusal, and a transient fault there is tried once", async () => {
     const { DB } = faultyD1();
+    let counted = null as D1Counts | null;
     const refusal = await quiet(async () =>
       guardD1Rpc({ DB } as Bindings, async (e) => {
         try {
           return { answered: await e.DB.batch("not an array" as never) };
         } catch (error) {
+          counted = currentD1Counts();
           return { refused: String(error) };
         }
       }),
@@ -1080,6 +1099,8 @@ describe("batch with something that is not an array", () => {
     // The binding's own error, not the answer to an empty batch.
     expect(refusal).not.toHaveProperty("answered");
     expect((refusal as { refused: string }).refused).toContain("TypeError");
+    // One call handed to the binding, carrying no statement it could count.
+    expect(counted).toEqual({ calls: 1, statements: 0 });
 
     let calls = 0;
     const faulty = new Proxy(DB as object, {
