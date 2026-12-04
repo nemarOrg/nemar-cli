@@ -154,3 +154,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T08:16-08:00 | B6 #2846 merged into #2813 at 2c974bb3. Lead delta and two focused fixes verified; Tests 47371613938 completed/success at acfe584a. |
 | 2026-12-04T08:16-08:00 | Removed clean merged g1b-b6 worktree; retained local branch and scratch evidence. |
 | 2026-12-04T08:17-08:00 | Asked the lead whether A9 should hold final PR opening if Q1 is still open. |
+| 2026-12-04T08:24-08:00 | B2b #2848 merged at 5ff5f7c0. Lead delta and final comment verified; exact-head Tests 47373530758 and publish passed. e2e-sandbox was excluded by the backend-only paths as designed. |
+| 2026-12-04T08:25-08:00 | Dispatched B2c from 5ff5f7c0 after B2b merged. Verified rollout model, effort, and cwd. 40 GiB free. |
+| 2026-12-04T08:25-08:00 | Removed clean merged g1b-b2b worktree; retained local branch and scratch evidence. |
