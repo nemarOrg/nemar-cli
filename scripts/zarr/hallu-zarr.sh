@@ -809,6 +809,28 @@ fi
 # signature's own header, so an OpenPGP or X.509 signature would otherwise be handed
 # to gpg and pass on any key in this account's keyring; their programs are pinned to
 # `false`.
+
+# The clone must be the repo we think it is before anything is fetched into it. The
+# driver moved from nemarDatasets/.github to nemarOrg/nemar-cli (#1109), and a
+# leftover clone of the OLD repo still has scripts/zarr/generate_zarr.py. Sets
+# ORIGIN_PROBLEM to why the clone's origin is not nemarOrg/nemar-cli, empty when it
+# is; with no clone it judges DRIVER_URL, which a new node clones from. One check for
+# a run (check_clone_origin) and for --verify-deploy, so the report cannot pass a
+# clone a run refuses.
+ORIGIN_PROBLEM=""
+deploy_origin_problem() {
+  local actual_url
+  ORIGIN_PROBLEM=""
+  if [[ -d "$DRIVER_REPO/.git" ]]; then
+    actual_url="$(git -C "$DRIVER_REPO" remote get-url origin 2>/dev/null || echo "<unreadable>")"
+    if [[ "$actual_url" != *"nemarOrg/nemar-cli"* ]]; then
+      ORIGIN_PROBLEM="$DRIVER_REPO points at '$actual_url', expected nemarOrg/nemar-cli"
+    fi
+  elif [[ "$DRIVER_URL" != *"nemarOrg/nemar-cli"* ]]; then
+    ORIGIN_PROBLEM="ZARR_DRIVER_URL=$DRIVER_URL does not name nemarOrg/nemar-cli"
+  fi
+}
+
 deploy_git() {
   local repo="$1"
   shift
@@ -1062,7 +1084,9 @@ deploy_scan() {
 # throwaway repository that borrows the clone's objects through alternates, origin's
 # tags are fetched into its quarantine, and the same scan a run makes is made there.
 # The clone's refs, HEAD and index, the queue and DEPLOYED_FILE are untouched. Exit 0
-# when a run would deploy, 77 when it would refuse.
+# when a run would deploy, 77 when it would refuse. A clone whose origin is not
+# nemarOrg/nemar-cli is refused the way a run refuses it, and nothing is fetched
+# from that origin.
 if [[ -n "$VERIFY_DEPLOY" ]]; then
   vd_rc=0
   deploy_check_anchor
@@ -1081,6 +1105,12 @@ if [[ -n "$VERIFY_DEPLOY" ]]; then
     echo "deployed: $RECORDED_TAG $RECORDED_SHA (tag object $RECORDED_OBJ)"
   else
     echo "deployed: none"
+  fi
+  deploy_origin_problem
+  if [[ -n "$ORIGIN_PROBLEM" ]]; then
+    echo "origin problem: $ORIGIN_PROBLEM"
+    echo "verdict: the next run refuses to deploy (exit $EXIT_DEPLOY_UNVERIFIED)"
+    exit "$EXIT_DEPLOY_UNVERIFIED"
   fi
   vd_tmp="$(mktemp -d "${TMPDIR:-/tmp}/zarr-verify-deploy.XXXXXX")" || {
     echo "cannot make a temporary directory" >&2
@@ -1200,14 +1230,11 @@ warn() {
   echo "${prefix}[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] WARN: $*" | tee -a "$LOG_FILE" >&2
 }
 
-# The clone must be the repo we think it is before anything is fetched into it. The
-# driver moved from nemarDatasets/.github to nemarOrg/nemar-cli (#1109), and a
-# leftover clone of the OLD repo still has scripts/zarr/generate_zarr.py.
+# A run's form of deploy_origin_problem: called only with a clone in place.
 check_clone_origin() {
-  local actual_url
-  actual_url="$(git -C "$DRIVER_REPO" remote get-url origin 2>/dev/null || echo "<unreadable>")"
-  if [[ "$actual_url" != *"nemarOrg/nemar-cli"* ]]; then
-    err "FATAL: $DRIVER_REPO points at '$actual_url', expected nemarOrg/nemar-cli."
+  deploy_origin_problem
+  if [[ -n "$ORIGIN_PROBLEM" ]]; then
+    err "FATAL: $ORIGIN_PROBLEM."
     err "Refusing to run. Remove that directory, or fix ZARR_DRIVER_REPO."
     exit 1
   fi
