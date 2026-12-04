@@ -92,6 +92,8 @@ Managers append `issue | PR | commit` here through the lead; the release review 
 
 ## Patch notes for later groups
 
+- Release notes for G8 (0.10.75): the Zarr index may now carry the optional `empty_reason: "no_raw_recordings"`; readers (website, EEGDash, biosigio clients) must tolerate it. A run that would leave a serving dataset with zero stores refuses without `--ack-remove-all-stores`.
+
 - G3: `s3Cfg` in backend/src/services/dataset-reindex.ts duplicates `s3OptionsFromEnv` but drops `S3_ENDPOINT_URL` (hand-kept copy, P8).
 - 2026-12-04 01:50 UTC: 0.10.69 merged to main (b6412aa2); owner repins COMPUTE_RUNTIME_IMAGE after deploy.
 - 2026-12-04: MeSH epic placed in 0.10.71; D1 export must skip the mirror's derived and FTS5 tables (told G2).
