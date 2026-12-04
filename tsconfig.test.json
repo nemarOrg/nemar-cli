@@ -182,6 +182,7 @@
     "test/import-openneuro.test.ts",
     "test/import-publish-gate.test.ts",
     "test/import-released-version.integration.test.ts",
+    "test/import-scrub-fif.test.ts",
     "test/import-scrub-paths.unit.test.ts",
     "test/import-scrub.test.ts",
     "test/import-tag-pin.integration.test.ts",

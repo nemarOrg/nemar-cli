@@ -1,0 +1,336 @@
+/**
+ * The importer's identifier scrub on FIF recordings (ADR 0159, extending ADR 0089), driven through
+ * `prepareImportedTreeForCopy`, the call `prepareImport` makes for its step 5b.
+ *
+ * As in `test/import-scrub.test.ts`, nothing stands in for business logic: the trees are real
+ * git-annex repositories built the way an OpenNeuro clone arrives (annexed content dropped, each key
+ * carrying upstream's public S3 URL), the upstream bucket is a local HTTP server serving the bytes
+ * by path with ranged reads, `nemar-s3` is a real `type=directory` special remote, and the screen
+ * that judges the result is the local dataset screen (`screenLocalDataset`).
+ *
+ * The FIF files are R1's split fixture and its MNE-anonymized copy (`test/fixtures/fif/README.md`);
+ * every value in them is made up, and none may reach what the scrub writes or returns.
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { isDead, locationLogs } from "../scripts/scrub/git/git-lib";
+import { readLedger } from "../scripts/scrub/ledger";
+import { bufferSource } from "../shared/identifier-readers";
+import { applyPatchRanges, planFifPatch } from "../shared/scrub/fif-patch";
+import { screenLocalDataset } from "../src/lib/dataset-screen";
+import { runCommand } from "../src/lib/git-annex/run-command";
+import { getAnnexWhereisAll, listAnnexedKeys } from "../src/lib/git-annex/transfer";
+import { annexCopyUpload } from "../src/lib/import-normalize";
+import { buildManifestItems } from "../src/lib/import-openneuro";
+import {
+  ImportScrubRefused,
+  httpUpstreamReader,
+  prepareImportedTreeForCopy,
+} from "../src/lib/import-scrub";
+import { Repo, cleanScratch } from "./helpers/dataset-screen-fixture";
+
+afterAll(cleanScratch);
+
+const NEMAR_ID = "on999998";
+const BUCKET_PATH = "openneuro.org/ds999998";
+const FIXTURES = join(import.meta.dir, "fixtures", "fif");
+const load = (name: string) => new Uint8Array(readFileSync(join(FIXTURES, name)));
+/** The made-up values in the fixtures; none may appear in what the scrub writes or returns. */
+const SECRETS = ["Quillfeather", "Marlowee", "Marlow"];
+
+const ANNEXED = "sub-A0523/meg/sub-A0523_task-edited_split-01_meg.fif";
+const HELD = "sub-A0523/meg/sub-A0523_task-held_meg.fif";
+const CLEAN = "sub-A0523/meg/sub-A0523_task-anon_meg.fif";
+
+const ATTRIBUTES = `* annex.backend=SHA256E
+**/.git* annex.largefiles=nothing
+*.json text eol=lf annex.largefiles=nothing
+*.tsv text eol=lf annex.largefiles=nothing
+*.fif annex.largefiles=largerthan=2kb
+*.fif.gz annex.largefiles=largerthan=2kb
+${HELD} annex.largefiles=nothing
+`;
+
+const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+const text = (s: string) => new TextEncoder().encode(s);
+
+// ---------------------------------------------------------------------------------------
+// The upstream bucket: fixture bytes by path, with ranged reads.
+// ---------------------------------------------------------------------------------------
+
+const served = new Map<string, Uint8Array>();
+let server: ReturnType<typeof Bun.serve>;
+let baseUrl: string;
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = decodeURIComponent(new URL(req.url).pathname.slice(1));
+      const bytes = served.get(path);
+      if (!bytes) return new Response("NoSuchKey", { status: 404 });
+      const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.get("range") ?? "");
+      if (m) {
+        const start = Number(m[1]);
+        const end = Math.min(Number(m[2]), bytes.length - 1);
+        return new Response(bytes.slice(start, end + 1), {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${end}/${bytes.length}` },
+        });
+      }
+      return new Response(bytes, { status: 200 });
+    },
+  });
+  baseUrl = `http://localhost:${server.port}`;
+});
+
+afterAll(() => server.stop(true));
+
+const scratch: string[] = [];
+afterEach(() => {
+  served.clear();
+  while (scratch.length > 0) {
+    const dir = scratch.pop();
+    if (!dir || !existsSync(dir)) continue;
+    const writable = (d: string) => {
+      for (const name of readdirSync(d)) {
+        const full = join(d, name);
+        try {
+          const st = statSync(full);
+          chmodSync(full, st.isDirectory() ? 0o755 : 0o644);
+          if (st.isDirectory()) writable(full);
+        } catch {}
+      }
+    };
+    writable(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function scratchDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.push(dir);
+  return dir;
+}
+
+async function run(args: string[], cwd: string): Promise<string> {
+  const { stdout, stderr, exitCode } = await runCommand(args, { cwd });
+  if (exitCode !== 0) throw new Error(`${args.join(" ")} failed: ${stderr.trim() || exitCode}`);
+  return stdout;
+}
+
+async function identity(dir: string, description: string): Promise<void> {
+  await run(["git", "config", "user.email", "test@nemar.test"], dir);
+  await run(["git", "config", "user.name", "NEMAR Test"], dir);
+  await run(["git", "annex", "init", "--quiet", description], dir);
+}
+
+/** Upstream as a fresh OpenNeuro clone sees it: annexed content dropped, each key at its S3 URL. */
+async function buildUpstream(files: Array<{ path: string; bytes: Uint8Array }>): Promise<string> {
+  const dir = scratchDir("nemar-fif-upstream-");
+  await run(["git", "init", "-q", "--initial-branch", "main", "."], dir);
+  await identity(dir, "upstream");
+  writeFileSync(join(dir, ".gitattributes"), ATTRIBUTES);
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+    writeFileSync(join(dir, f.path), f.bytes);
+    served.set(`${BUCKET_PATH}/${f.path}`, f.bytes);
+  }
+  await run(["git", "annex", "add", "--quiet", "."], dir);
+  await run(["git", "commit", "-qm", "upstream snapshot"], dir);
+  for (const [path, key] of await listAnnexedKeys(dir)) {
+    await run(
+      ["git", "annex", "registerurl", key, `https://s3.amazonaws.com/${BUCKET_PATH}/${path}`],
+      dir,
+    );
+  }
+  await run(["git", "annex", "drop", "--force", "--quiet", "."], dir);
+  return dir;
+}
+
+async function cloneForImport(upstream: string): Promise<{ clone: string; store: string }> {
+  const parent = scratchDir("nemar-fif-clone-");
+  const clone = join(parent, NEMAR_ID);
+  await run(["git", "clone", "-q", upstream, clone], parent);
+  await identity(clone, "import clone");
+  const store = scratchDir("nemar-fif-remote-");
+  await run(
+    [
+      "git",
+      "annex",
+      "initremote",
+      "nemar-s3",
+      "type=directory",
+      `directory=${store}`,
+      "encryption=none",
+    ],
+    clone,
+  );
+  return { clone, store };
+}
+
+async function prepare(clone: string) {
+  const { urlMap } = await getAnnexWhereisAll(clone);
+  return prepareImportedTreeForCopy({
+    datasetPath: clone,
+    nemarId: NEMAR_ID,
+    bucket: "nemar",
+    remoteName: "nemar-s3",
+    keyUrlMap: urlMap,
+    upstreamItems: buildManifestItems(urlMap, NEMAR_ID).items,
+    unannexedData: [],
+    reimport: false,
+    skipData: false,
+    reader: httpUpstreamReader({ baseUrl, retryDelayMs: 1 }),
+    upload: annexCopyUpload({ credentials: "inherit" }),
+    now: new Date("2026-12-03T12:00:00.000Z"),
+    actor: "fixture-actor",
+  });
+}
+
+/** The bytes the directory remote holds for a key. */
+function storedBytes(store: string, key: string): Uint8Array {
+  const find = (dir: string): string | null => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) {
+        const hit = find(full);
+        if (hit) return hit;
+      } else if (name === key) {
+        return full;
+      }
+    }
+    return null;
+  };
+  const file = find(store);
+  if (!file) throw new Error("key not at the remote");
+  return new Uint8Array(readFileSync(file));
+}
+
+/** The scrubbed bytes, as the S3 stages would make them for the same path (ADR 0085's keys). */
+async function scrubbed(bytes: Uint8Array, path: string): Promise<Uint8Array> {
+  const plan = await planFifPatch(bufferSource(bytes), path);
+  return applyPatchRanges(bytes, plan.ranges);
+}
+
+const keyOf = (bytes: Uint8Array) => `SHA256E-s${bytes.length}--${sha256(bytes)}.fif`;
+
+describe("a first import of FIF recordings with identifiers", () => {
+  test("patches a FIF with a name before the copy, replaces its key, and the screen is clean", async () => {
+    const split = load("sub-A0523_task-edited_split-01_meg.fif");
+    const held = load("sub-A0523_edited_meg.fif");
+    const anon = load("sub-A0523_edited-anonymized_meg.fif");
+    const upstream = await buildUpstream([
+      {
+        path: "dataset_description.json",
+        bytes: text('{"Name": "fif", "BIDSVersion": "1.9.0"}\n'),
+      },
+      { path: ANNEXED, bytes: split },
+      { path: HELD, bytes: held },
+      { path: CLEAN, bytes: anon },
+    ]);
+    const { clone, store } = await cloneForImport(upstream);
+    const oldKey = (await listAnnexedKeys(clone)).get(ANNEXED) as string;
+    expect(oldKey).toBe(keyOf(split));
+    expect((await listAnnexedKeys(clone)).has(HELD)).toBe(false);
+
+    const result = await prepare(clone);
+    const { counts } = result.scrub;
+    expect(counts).toMatchObject({
+      recordings: 3,
+      fif_recordings: 3,
+      headers_read: 3,
+      headers_scrubbed: 2,
+      git_held_recordings_scrubbed: 1,
+      upstream_keys_replaced: 1,
+      fif_headers_partial: 0,
+      headers_dates_normalized: 0,
+    });
+
+    // The annexed recording has a new key: exactly the bytes the S3 stages make for that path.
+    const want = await scrubbed(split, ANNEXED);
+    const newKey = (await listAnnexedKeys(clone)).get(ANNEXED) as string;
+    expect(newKey).toBe(keyOf(want));
+    expect(sha256(storedBytes(store, newKey))).toBe(sha256(want));
+    expect(result.scrub.replacedKeys.has(oldKey)).toBe(true);
+    // The copy never sees the original: its key is not in the manifest, and it is dead.
+    expect(result.manifest.items.some((it) => it.key === oldKey)).toBe(false);
+    const [log] = await locationLogs(clone, [oldKey]);
+    expect(isDead(log ?? "")).toBe(true);
+    // The clean (MNE-anonymized) recording keeps its upstream key and is copied as before.
+    const cleanKey = (await listAnnexedKeys(clone)).get(CLEAN) as string;
+    expect(cleanKey).toBe(keyOf(anon));
+    expect(result.manifest.items.some((it) => it.key === cleanKey)).toBe(true);
+    // The git-held recording was patched where it lies; its original is in upstream's history,
+    // so the publication is held for a person (ADR 0089's forward-fix hold).
+    expect(result.privacy.historyHoldsOriginals).toBe(true);
+
+    // The screen over what NEMAR now holds finds no direct identifier.
+    const after = new Repo("fif-after");
+    after.file("dataset_description.json", '{"Name": "fif", "BIDSVersion": "1.9.0"}\n');
+    after.file(ANNEXED, storedBytes(store, newKey));
+    after.file(HELD, new Uint8Array(readFileSync(join(clone, HELD))));
+    after.file(CLEAN, anon).commit("scrubbed");
+    const { report } = await screenLocalDataset(after.dir, { committed: true });
+    expect(report.scan?.status).not.toBe("direct-identifiers");
+    expect(report.scan?.read_by_format?.fif).toEqual({ files: 3, read: 3, partial: 0, failed: 0 });
+    for (const kind of ["fif-subject-name", "fif-birthday"] as const) {
+      expect(report.scan?.findings_by_kind?.[kind] ?? 0, kind).toBe(0);
+    }
+    // The held copy's `his_id` (`Marlow87`) is a code, a review finding the scrub leaves.
+    expect(report.scan?.findings_by_kind?.["fif-subject-id"]).toBe(1);
+    // And the same screen over upstream's bytes does find them: the test has teeth.
+    const before = new Repo("fif-before");
+    before.file("dataset_description.json", '{"Name": "fif", "BIDSVersion": "1.9.0"}\n');
+    before.file(ANNEXED, split).commit("upstream");
+    expect((await screenLocalDataset(before.dir, { committed: true })).report.scan?.status).toBe(
+      "direct-identifiers",
+    );
+
+    // Nothing the scrub wrote or returned names anybody.
+    const ledger = readLedger(join(clone, ".nemar/corrections.jsonl"));
+    expect(ledger.at(-1)?.action).toBe("import-scrubbed");
+    const written = `${JSON.stringify(result.scrub.counts)}\n${await run(["git", "log", "-1", "--format=%B"], clone)}\n${readFileSync(join(clone, ".nemar/corrections.jsonl"), "utf8")}`;
+    for (const secret of SECRETS) expect(written).not.toContain(secret);
+  }, 180_000);
+
+  test("a .fif.gz holding identifiers refuses the import before anything moves", async () => {
+    const gz = new Uint8Array(gzipSync(load("sub-A0523_task-edited_split-01_meg.fif")));
+    const upstream = await buildUpstream([
+      {
+        path: "dataset_description.json",
+        bytes: text('{"Name": "fif", "BIDSVersion": "1.9.0"}\n'),
+      },
+      { path: "sub-A0523/meg/sub-A0523_proc-x_meg.fif.gz", bytes: gz },
+    ]);
+    const { clone, store } = await cloneForImport(upstream);
+    let err: unknown;
+    try {
+      await prepare(clone);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ImportScrubRefused);
+    expect((err as ImportScrubRefused).code).toBe("scrub-unverified");
+    expect((err as Error).message).toContain("cannot be replaced in place");
+    for (const secret of SECRETS) expect((err as Error).message).not.toContain(secret);
+    // Nothing was uploaded and nothing was committed.
+    expect(readdirSync(store).filter((n) => !n.startsWith("."))).toEqual([]);
+    expect(existsSync(join(clone, ".nemar/corrections.jsonl"))).toBe(false);
+  }, 120_000);
+});
