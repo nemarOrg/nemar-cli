@@ -14574,6 +14574,21 @@ class TestDeferredRunsAgainstALiveIndex(TestMainRetryPendingRound):
         (entry,) = index["pending"]
         self.assertEqual((entry["path"], entry["reason"]), (self.B, "not_attempted"))
 
+    def test_a_retry_round_with_a_failure_of_its_own_reports_the_whole_index(self):
+        # This run's failure and the carried one: the body lists both, as the
+        # index does, not only the one this run produced.
+        self._first_round_with_a_carried_failure()
+        os.chmod(self.b_object, 0o644)
+        with open(self.b_object, "wb") as fh:
+            fh.write(b"this is not an EDF file either\n" * 40)
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["errors"], 1)
+        index = self.published_index()
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
+        self.assertEqual({f["path"] for f in body["data_failures"]}, {self.B, self.C})
+
     def test_a_full_run_reports_the_failures_its_index_lists(self):
         self._first_round_with_a_carried_failure()
         self.materialize_b()
@@ -20997,6 +21012,7 @@ class TestFailedCallbackBody(unittest.TestCase):
             "events_upload_failed": True, "events_stores_without_rows": 2,
             "error": "index refused: test",
             "deterministic": None,
+            "published_failures": None,
         }
         fields.update(overrides)
         return generate_zarr.failed_callback_body(**fields)
@@ -21042,6 +21058,15 @@ class TestFailedCallbackBody(unittest.TestCase):
         self.assertIs(self.body(**nothing)["deterministic"], False)
         self.assertIs(self.body(**nothing, deterministic=True)["deterministic"], True)
 
+    def test_a_published_index_s_failures_are_the_ones_listed(self):
+        # This run's own failures stay in `errors` and `failed`; the list and its
+        # count describe the index the run published (#1666).
+        carried = [*self.FAILURES, {"path": "sub-02/eeg/c_eeg.edf", "code": "maxshield"}]
+        body = self.body(published_failures=carried)
+        self.assertEqual((body["data_failures"], body["failure_count"]), (carried, 3))
+        self.assertEqual(body["errors"], 2)
+        self.assertIs(body["deterministic"], True)
+
     def test_a_clean_run_has_no_prior_store_count(self):
         self.assertEqual(self.body(prior=None)["store_count"], 0)
 
@@ -21055,6 +21080,7 @@ class TestFailedCallbackBody(unittest.TestCase):
             "pending_entries": [], "deferred": {}, "provenance_fetch_failed": False,
             "events_row_count": None, "events_upload_failed": False,
             "events_stores_without_rows": 0, "error": None, "deterministic": None,
+            "published_failures": None,
         }
         generate_zarr.failed_callback_body(**complete)
         for name in complete:
@@ -21397,6 +21423,25 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.assertIn("refused at write or upload", log)
 
     # --- total failure ------------------------------------------------------
+
+    def test_a_total_failure_that_publishes_lists_the_failures_its_index_carries(self):
+        # #1666: the index serves no raw store and lists VHDR as a typed failure
+        # from an earlier run. The incremental run attempts only B (modified),
+        # which fails, so it publishes and ends `failed`. Its body has to list
+        # what that index lists, VHDR included, not only this run's failures.
+        # Revert check: on the epic branch `data_failures` is [] (B is uncoded).
+        first = self.commit(self.B, self.VHDR)
+        self.serve(source_commit=first, failures=(self.VHDR,))
+        self.commit(self.B, self.VHDR, changed=(self.B,))
+        rc, log, body = self.run_main(clean=False)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("publishing the index with their failures", log)
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual((body["errors"], body["failed"]), (1, [self.B]))
+        index = self.published_index()
+        self.assertEqual([f["path"] for f in index["failures"]], [self.VHDR])
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
 
     def test_a_total_failure_with_no_prior_index_publishes_its_failures(self):
         # Revert check: on the epic branch no index is published.

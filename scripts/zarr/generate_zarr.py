@@ -1229,6 +1229,7 @@ def failed_callback_body(
     events_stores_without_rows: int,
     error: str | None,
     deterministic: bool | None,
+    published_failures: list | None,
 ) -> dict:
     """The `status: "failed"` callback body for a run that ends `failed`.
 
@@ -1259,7 +1260,15 @@ def failed_callback_body(
     False when nothing failed), False for the refusals to unpublish every store
     (an empty or shrunken tree is more often the host's checkout than the
     dataset, so the queue must retry rather than bury it as `data_failed`).
+
+    `published_failures` is the `failures` list of the index this run published,
+    or None when it published none. When given, `data_failures` and
+    `failure_count` restate it, failures carried from earlier runs included, as
+    the `ready` body does (#1666): the backend overwrites the dataset's row from
+    this body, and the row has to describe the index that is served. `errors`,
+    `failed` and the derived `deterministic` stay this run's.
     """
+    listed = failure_entries if published_failures is None else published_failures
     return {
         "dataset_id": dataset_id,
         "status": "failed",
@@ -1269,8 +1278,8 @@ def failed_callback_body(
         "removed": [],
         "errors": len(failures),
         "failed": failures,
-        "failure_count": len(failure_entries),
-        "data_failures": failure_entries,
+        "failure_count": len(listed),
+        "data_failures": listed,
         "deterministic": (
             dataset_failure_is_deterministic(failures, failure_entries)
             if deterministic is None
@@ -10893,6 +10902,7 @@ def main() -> int:
                     events_stores_without_rows=0,
                     error=ZERO_DISCOVERY_WITH_PRIOR_STORES,
                     deterministic=False,
+                    published_failures=None,
                 ),
                 fh,
             )
@@ -10940,6 +10950,7 @@ def main() -> int:
                         events_stores_without_rows=0,
                         error=reason,
                         deterministic=None,
+                        published_failures=None,
                     ),
                     fh,
                 )
@@ -11304,12 +11315,16 @@ def main() -> int:
         *,
         deterministic: bool | None = None,
         served: dict | None = None,
+        published: dict | None = None,
     ) -> None:
         """Write the `status: "failed"` callback body for a run that ends
         `failed`: one that publishes nothing, or one of the two that publish an
         index and still fail (see `failed_callback_body`). `served` is the index
         the dataset serves afterwards when that is not `prior`; `deterministic`
-        overrides the derived verdict.
+        overrides the derived verdict. `published` is the index this run
+        published, given only by a run that published one: the body then lists
+        that index's failures (#1666). A refusal that publishes nothing leaves it
+        None, even when it passes the live index as `served`.
 
         Every exit that returns 1 (or the node-refusal exit) writes a
         `failed_callback_body`, and that is the point. Most go through here; two
@@ -11346,6 +11361,7 @@ def main() -> int:
                     events_stores_without_rows=events_stores_without_rows,
                     error=error,
                     deterministic=deterministic,
+                    published_failures=None if published is None else published["failures"],
                 ),
                 fh,
             )
@@ -11785,7 +11801,7 @@ def main() -> int:
     # index is new, and `served` makes the callback's `store_count` describe it.
     if publish_then_fail is not None:
         error, forced, code = publish_then_fail
-        write_failed_callback(error, deterministic=forced, served=index)
+        write_failed_callback(error, deterministic=forced, served=index, published=index)
         return code
 
     # status stays "ready": the stores that converted + the index are on S3, so
