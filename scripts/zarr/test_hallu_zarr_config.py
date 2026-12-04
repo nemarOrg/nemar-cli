@@ -8,8 +8,7 @@ stdout/stderr/exit code, run against a temp HOME/ZARR_BASE so nothing touches
 a real Hallu deployment or the repo's own working tree. Covers:
 
 - `--test` resolves every documented default (API_BASE, TEST_API_URL,
-  S3_BUCKET, ZARR_AWS_PROFILE, ZARR_STATE_DIR, ZARR_WORK_DIR, ZARR_DRIVER_REF,
-  ZARR_JOBS) only when the variable is otherwise unset. TEST_API_URL steers
+  S3_BUCKET, ZARR_AWS_PROFILE, ZARR_STATE_DIR, ZARR_WORK_DIR, ZARR_JOBS) only when the variable is otherwise unset. TEST_API_URL steers
   the separate `nemar` CLI binary that convert_dataset() shells out to for
   the metadata clone -- it has its own API-base resolution independent of
   API_BASE (src/lib/api/client.ts getApiUrl()), missed by issue #1180's
@@ -216,7 +215,12 @@ def test_test_mode_print_config_defaults(dirs: tuple[Path, Path]) -> None:
     # guard (#1121) must keep sweeping here, not just at the untouched
     # production defaults.
     assert cfg["SWEEP_SCRATCH"] == "1"
-    assert cfg["DRIVER_REF"] == "dev"
+    # No branch default any more: --test deploys signed `deploy-dev/` tags under the
+    # production anchor (ADR "The processing host deploys only owner-signed tags").
+    assert cfg["DRIVER_REF"] == ""
+    assert cfg["DEPLOY_TAG_PREFIX"] == "deploy-dev/"
+    assert cfg["ZARR_TRUST_FILE"] == f"{home}/.config/nemar/zarr-deploy-allowed-signers"
+    assert cfg["DEPLOYED_FILE"] == f"{state_dir}/.zarr-deployed"
     assert cfg["JOBS"] == "4"
     assert cfg["DRIVER_REPO"] == f"{state_dir}/nemar-cli"
     assert cfg["VENV_DIR"] == f"{state_dir}/.zarr-venv"
@@ -282,7 +286,12 @@ def test_print_config_without_test_uses_prod_defaults(dirs: tuple[Path, Path]) -
     # at their ZARR_BASE-relative defaults, so the #1121 sweep guard must
     # leave sweeping on.
     assert cfg["SWEEP_SCRATCH"] == "1"
-    assert cfg["DRIVER_REF"] == "main"
+    # A production run follows no branch: it deploys the newest signed `deploy/` tag.
+    assert cfg["DRIVER_REF"] == ""
+    assert cfg["DEPLOY_UNVERIFIED"] == "0"
+    assert cfg["DEPLOY_TAG_PREFIX"] == "deploy/"
+    assert cfg["ZARR_TRUST_FILE"] == f"{home}/.config/nemar/zarr-deploy-allowed-signers"
+    assert cfg["DRIVER_URL"] == "https://github.com/nemarOrg/nemar-cli"
     # JOBS falls back to `nproc`, which varies by runner; just confirm it
     # resolved to a positive integer rather than being empty/non-numeric.
     assert cfg["JOBS"].isdigit() and int(cfg["JOBS"]) > 0
@@ -573,7 +582,6 @@ def test_test_mode_env_vars_are_exported(dirs: tuple[Path, Path]) -> None:
         "ZARR_AWS_PROFILE",
         "ZARR_STATE_DIR",
         "ZARR_WORK_DIR",
-        "ZARR_DRIVER_REF",
         "ZARR_JOBS",
         "ZARR_CONTRACT_BASE",
     ):
@@ -585,7 +593,8 @@ def test_test_mode_env_vars_are_exported(dirs: tuple[Path, Path]) -> None:
     assert dumped["ZARR_AWS_PROFILE"] == "nemar-zarr-dev"
     assert dumped["ZARR_STATE_DIR"] == f"{zarr_base}/zarr-state-test"
     assert dumped["ZARR_WORK_DIR"] == f"{zarr_base}/zarr-scratch-test"
-    assert dumped["ZARR_DRIVER_REF"] == "dev"
+    # --test no longer defaults a branch to follow (signed deploy-dev/ tags instead).
+    assert "ZARR_DRIVER_REF" not in dumped
     assert dumped["ZARR_JOBS"] == "4"
 
 
@@ -835,7 +844,14 @@ exit 0
 FAKE_UV = """#!/bin/sh
 # hallu-zarr.sh installs biosigIO with `uv pip install ... || true`. The fake
 # python above answers the import guard, so the install has nothing to do --
-# and a real uv here would reach the network on every case.
+# and a real uv here would reach the network on every case. It appends the
+# contents of the requirements file it was handed (`-r FILE`) to $UV_LOG, so a
+# test can see which checkout's pins the install read.
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-r" ] && [ -n "$UV_LOG" ]; then cat "$arg" >> "$UV_LOG"; fi
+  prev="$arg"
+done
 exit 0
 """
 
@@ -874,8 +890,77 @@ def _write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+# ---------------------------------------------------------------------------
+# Signed deploy tags (ADR "The processing host deploys only owner-signed tags",
+# #1379). Real `git` and real `ssh-keygen` keys; nothing about the signature check
+# is stood in for.
+# ---------------------------------------------------------------------------
+
+# The test's own git calls ignore the developer's global and system config: a
+# `tag.gpgSign = true` there would sign the tags these tests need unsigned.
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+OWNER = ["-c", "user.name=owner", "-c", "user.email=owner@example.org"]
+BOT = [
+    "-c", "user.name=github-actions[bot]",
+    "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True, capture_output=True, text=True, env=GIT_ENV,
+    ).stdout.strip()
+
+
+@pytest.fixture(scope="session")
+def deploy_keys(tmp_path_factory) -> dict[str, Path]:
+    """One key the anchor trusts and one it does not, made once per session."""
+    keys = tmp_path_factory.mktemp("deploy-keys")
+    out = {}
+    for name in ("trusted", "unknown"):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(keys / name)],
+            check=True,
+        )
+        out[name] = keys / name
+    return out
+
+
+def sign_tag(repo: Path, name: str, rev: str, key: Path) -> None:
+    """What the owner runs per release, with this test's key."""
+    _git(repo, *OWNER, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+         "tag", "-s", "-f", name, rev, "-m", f"processing host deploy {name}")
+
+
+def unsigned_tag(repo: Path, name: str, rev: str) -> None:
+    """An annotated, unsigned tag shaped like the one auto-tag creates."""
+    _git(repo, *BOT, "tag", "-a", "-f", name, rev, "-m", f"Release {name}")
+
+
+MARKER = "# MARKER-1379: merged without a signed deploy tag"
+
+
+def commit_marker(upstream: Path, marker: str = MARKER) -> str:
+    """A merged commit that touches the driver, this script and the pins."""
+    for rel in ("generate_zarr.py", "hallu-zarr.sh", "requirements.txt"):
+        f = upstream / "scripts" / "zarr" / rel
+        f.write_text(f.read_text() + marker + "\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, *OWNER, "commit", "-q", "-m", marker)
+    return _git(upstream, "rev-parse", "HEAD")
+
+
+def clone_has(clone: Path, text: str) -> bool:
+    return any(
+        text in f.read_text()
+        for f in (clone / "scripts" / "zarr").glob("*")
+        if f.is_file()
+    )
+
+
 @pytest.fixture
-def ack_run(tmp_path: Path):
+def ack_run(tmp_path: Path, deploy_keys):
     """A runnable hallu-zarr.sh whose queue calls are recorded.
 
     Everything the script itself decides runs for real: setup() resets a REAL
@@ -897,6 +982,7 @@ def ack_run(tmp_path: Path):
     (upstream / "scripts" / "zarr").mkdir(parents=True)
     for name in ("generate_zarr.py", "zarr_queue.py"):
         (upstream / "scripts" / "zarr" / name).write_text("# stub\n")
+    (upstream / "scripts" / "zarr" / "requirements.txt").write_text("biosigio-stub==1\n")
     # The clone's copy of THIS script, byte-identical, so the drift guard is the
     # no-op it is in the real deployment rather than noise on stderr.
     (upstream / "scripts" / "zarr" / "hallu-zarr.sh").write_text(SCRIPT.read_text())
@@ -909,6 +995,15 @@ def ack_run(tmp_path: Path):
 
     driver_repo = state / "nemar-cli"
     driver_repo.parent.mkdir(parents=True, exist_ok=True)
+    # The deployed release: its commit signed by the owner, for production and for
+    # --test, and the owner's anchor at the default path, outside the clone.
+    first = _git(upstream, "rev-parse", "HEAD")
+    sign_tag(upstream, "deploy/v1.0.0", first, deploy_keys["trusted"])
+    sign_tag(upstream, "deploy-dev/v1.0.0", first, deploy_keys["trusted"])
+    trust_file = home / ".config" / "nemar" / "zarr-deploy-allowed-signers"
+    trust_file.parent.mkdir(parents=True)
+    pub = deploy_keys["trusted"].with_suffix(".pub").read_text().strip()
+    trust_file.write_text(f"# the owner's deploy signing key\nowner@example.org {pub}\n")
     subprocess.run(
         ["git", "clone", "-q", "--branch", "main", str(upstream), str(driver_repo)],
         check=True,
@@ -957,8 +1052,8 @@ def ack_run(tmp_path: Path):
                 # These cases are about one drain's handling of the queue; the slots
                 # have their own cases below.
                 "ZARR_SLOTS": "1",
-                "ZARR_DRIVER_REF": "main",
                 "ZARR_DRIVER_REPO": str(driver_repo),
+                "UV_LOG": str(tmp_path / "uv.log"),
                 "ZARR_VENV_DIR": str(venv_bin.parent),
                 "QPY_LOG": str(qpy_log),
                 "QPY_RECONCILE_OUT": reconcile_out,
@@ -2609,9 +2704,18 @@ def test_a_stop_after_the_driver_has_finished_loses_nothing(ack_run, tmp_path: P
             proc.wait()
 
 
-def test_a_slot_stops_for_a_new_origin_commit_recorded_when_it_started(ack_run) -> None:
-    """Another slot's setup moves the shared clone; comparing with the clone would tell
-    this drain it is current while it runs the old shell logic against the new driver."""
+@pytest.mark.parametrize(
+    ("change", "stops"),
+    [("signed", True), ("unsigned", False), ("untagged", False)],
+)
+def test_a_slot_stops_for_a_signed_newer_deploy_tag_and_for_nothing_else(
+    ack_run, deploy_keys, change: str, stops: bool
+) -> None:
+    """A drain stops at a dataset boundary only for a deploy tag above the one it
+    started on that VERIFIES. A new commit, or an unsigned tag, would only stop a
+    backfill to have the next run refuse to deploy it. Another slot's setup()
+    moving the shared clone must not hide the signed one: the comparison is with
+    the tag this drain started on."""
     run, qpy_calls, ack_file, qpy_log = ack_run
     state = ack_file.parent
     upstream = state.parent.parent / "nemarOrg" / "nemar-cli"
@@ -2625,15 +2729,19 @@ def test_a_slot_stops_for_a_new_origin_commit_recorded_when_it_started(ack_run) 
     )
     try:
         _wait_until(lambda: _driver_pids(qpy_log), "the first driver to start")
-        (upstream / "NEWS").write_text("a new commit on origin/main\n")
-        for args in (["add", "-A"], ["commit", "-q", "-m", "origin moves on"]):
-            subprocess.run(["git", "-C", str(upstream), *args], check=True)
-        # ...and another slot's setup() brings the shared clone up to it.
-        subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin"], check=True)
-        subprocess.run(["git", "-C", str(clone), "reset", "-q", "--hard", "origin/main"], check=True)
+        new = commit_marker(upstream, "# origin moves on")
+        if change == "signed":
+            sign_tag(upstream, "deploy/v1.1.0", new, deploy_keys["trusted"])
+            # ...and another slot's setup() brings the shared clone up to it.
+            _git(clone, "fetch", "-q", "--no-tags", "origin",
+                 "+refs/tags/deploy/*:refs/deploy-incoming/*")
+            _git(clone, "reset", "-q", "--hard", new)
+        elif change == "unsigned":
+            unsigned_tag(upstream, "deploy/v1.1.0", new)
         _wait_until(lambda: proc.poll() is not None, "the slot to finish", 30)
         assert proc.returncode == 0
-        assert len([c for c in qpy_calls() if c.startswith("DRIVER")]) == 1, qpy_calls()
+        drivers = [c for c in qpy_calls() if c.startswith("DRIVER")]
+        assert len(drivers) == (1 if stops else 2), qpy_calls()
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -2695,3 +2803,483 @@ def test_a_dataset_lock_that_cannot_be_opened_is_reported_as_that(ack_run) -> No
     assert "cannot open its dataset lock" in proc.stderr
     assert "is being converted" not in proc.stderr
     assert [c for c in qpy_calls() if c.startswith("DRIVER")] == []
+
+
+# ---------------------------------------------------------------------------
+# The processing host deploys only owner-signed tags (#1379). setup() runs for
+# real against a real local origin: real git, real ssh-keygen signatures, the
+# anchor at its default path under the test's HOME.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def deploy(ack_run, tmp_path: Path, deploy_keys):
+    run, qpy_calls, ack_file, _ = ack_run
+    state = ack_file.parent
+
+    class Deploy:
+        upstream = tmp_path / "nemarOrg" / "nemar-cli"
+        clone = state / "nemar-cli"
+        state_dir = state
+        deployed = state / ".zarr-deployed"
+        uv_log = tmp_path / "uv.log"
+        trust_file = tmp_path / "home" / ".config" / "nemar" / "zarr-deploy-allowed-signers"
+        keys = deploy_keys
+        first = _git(tmp_path / "nemarOrg" / "nemar-cli", "rev-parse", "deploy/v1.0.0^{commit}")
+
+        def head(self) -> str:
+            return _git(self.clone, "rev-parse", "HEAD")
+
+        def record(self, name: str) -> str:
+            """The `.zarr-deployed` line for origin's current tag `name`."""
+            obj = _git(self.upstream, "rev-parse", f"refs/tags/{name}")
+            return f"{name} {obj} {_git(self.upstream, 'rev-parse', f'{name}^{{commit}}')}\n"
+
+    d = Deploy()
+    d.run, d.qpy_calls = run, qpy_calls
+    return d
+
+
+def _drivers(d) -> list[str]:
+    return [c for c in d.qpy_calls() if c.startswith("DRIVER")]
+
+
+def _error_lines(proc) -> list[str]:
+    return [ln for ln in proc.stderr.splitlines() if "ERROR:" in ln]
+
+
+def test_a_signed_newer_deploy_tag_deploys(deploy) -> None:
+    new = commit_marker(deploy.upstream, "# a reviewed change")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == new
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.1.0")
+    assert deploy.record("deploy/v1.1.0").split()[2] == new
+    # The install ran after the checkout, on the verified commit's pins.
+    assert "# a reviewed change" in deploy.uv_log.read_text()
+
+
+def test_a_merged_commit_without_a_signed_tag_never_reaches_the_host(deploy) -> None:
+    """The attack #1379 names: a commit lands on main (a compromised account, an
+    admin bypass, a review miss) touching the driver, this script and the pins.
+    Before #1379 setup() reset to origin/main and ran it within the hour."""
+    attack = commit_marker(deploy.upstream)
+    assert _git(deploy.upstream, "rev-parse", "main") == attack
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    assert not clone_has(deploy.clone, MARKER)
+    seen = deploy.uv_log.read_text()
+    assert "biosigio-stub" in seen  # the install ran, on the verified pins...
+    assert MARKER not in seen  # ...and never on the merged ones
+    assert len(_drivers(deploy)) == 1
+    assert deploy.deployed.read_text() == deploy.record("deploy/v1.0.0")
+
+
+@pytest.mark.parametrize(
+    ("how", "reason"),
+    [
+        ("unsigned", "unsigned;"),
+        # The reason carries verify-tag's own first line, so a tooling gap and a
+        # stranger's key read differently.
+        ("unknown", "unknown signer (No principal matched"),
+        ("lightweight", "unsigned;"),
+    ],
+)
+def test_a_newer_tag_that_does_not_verify_is_reported_and_the_drain_runs_on(
+    deploy, how: str, reason: str
+) -> None:
+    attack = commit_marker(deploy.upstream)
+    if how == "unsigned":  # shaped like auto-tag's: annotated, by the bot, unsigned
+        unsigned_tag(deploy.upstream, "deploy/v2.0.0", attack)
+    elif how == "unknown":
+        sign_tag(deploy.upstream, "deploy/v2.0.0", attack, deploy.keys["unknown"])
+    else:
+        _git(deploy.upstream, "tag", "deploy/v2.0.0", attack)
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    assert not clone_has(deploy.clone, MARKER)
+    named = [ln for ln in _error_lines(proc) if "deploy/v2.0.0" in ln]
+    assert len(named) == 1, proc.stderr
+    assert f"rejected: {reason}" in named[0] and attack in named[0]
+    assert len(_drivers(deploy)) == 1
+
+
+def test_a_signed_tag_object_pushed_under_another_name_is_refused(deploy, tmp_path) -> None:
+    """verify-tag checks the signature, not the ref name: an old signed
+    deploy/v1.0.0 object pushed as deploy/v9.0.0 verifies, and would deploy
+    whatever commit that old tag named."""
+    attack = commit_marker(deploy.upstream)
+    author = tmp_path / "author"
+    subprocess.run(["git", "clone", "-q", str(deploy.upstream), str(author)],
+                   check=True, env=GIT_ENV)
+    sign_tag(author, "deploy/v1.0.0", attack, deploy.keys["trusted"])
+    obj = _git(author, "rev-parse", "refs/tags/deploy/v1.0.0")
+    _git(author, "push", "-q", "origin", f"{obj}:refs/tags/deploy/v9.0.0")
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    named = [ln for ln in _error_lines(proc) if "deploy/v9.0.0" in ln]
+    assert len(named) == 1 and "rejected: name mismatch;" in named[0], proc.stderr
+
+
+def test_a_tag_below_the_deployed_one_is_refused_as_a_downgrade(deploy) -> None:
+    """With v2 deployed and its tag object gone from the host (the tag deleted on
+    both sides and the object collected), the old signed v1 is still there to fall
+    back to. Nothing verifies at or above v2, so the run refuses; it never rolls the
+    host back to v1."""
+    v2 = commit_marker(deploy.upstream, "# release two")
+    sign_tag(deploy.upstream, "deploy/v2.0.0", v2, deploy.keys["trusted"])
+    assert deploy.run().returncode == 0
+    recorded = deploy.record("deploy/v2.0.0")
+    assert deploy.deployed.read_text() == recorded
+    _git(deploy.upstream, "tag", "-d", "deploy/v2.0.0")
+    _git(deploy.clone, "tag", "-d", "deploy/v2.0.0")
+    _git(deploy.clone, "update-ref", "-d", "refs/deploy-incoming/v2.0.0")
+    _git(deploy.clone, "gc", "-q", "--prune=now")
+    assert subprocess.run(
+        ["git", "-C", str(deploy.clone), "cat-file", "-e", recorded.split()[1]],
+        env=GIT_ENV, check=False,
+    ).returncode != 0, "the recorded tag object is still in the clone"
+    calls_before = len(deploy.qpy_calls())
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert deploy.head() == v2
+    assert deploy.deployed.read_text() == recorded
+    assert any("deploy/v1.0.0" in ln and "downgrade" in ln for ln in _error_lines(proc)), proc.stderr
+    assert len(deploy.qpy_calls()) == calls_before
+
+
+@pytest.mark.parametrize("replacement", ["unsigned", "owner-signed, another commit"])
+def test_a_rewritten_deploy_tag_neither_moves_nor_halts_the_host(
+    deploy, replacement: str
+) -> None:
+    """A writer deletes the deployed tag on origin and pushes another object under
+    the same name. The host holds its tag immutable: the new object is refused as
+    `rewritten` and the run converts on the recorded commit."""
+    v2 = commit_marker(deploy.upstream, "# release two")
+    sign_tag(deploy.upstream, "deploy/v2.0.0", v2, deploy.keys["trusted"])
+    assert deploy.run().returncode == 0
+    recorded = deploy.record("deploy/v2.0.0")
+    other = commit_marker(deploy.upstream, "# another commit")
+    _git(deploy.upstream, "tag", "-d", "deploy/v2.0.0")
+    if replacement == "unsigned":
+        unsigned_tag(deploy.upstream, "deploy/v2.0.0", other)
+    else:
+        sign_tag(deploy.upstream, "deploy/v2.0.0", other, deploy.keys["trusted"])
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == v2
+    assert deploy.deployed.read_text() == recorded
+    named = [ln for ln in _error_lines(proc) if "deploy tag deploy/v2.0.0 " in ln]
+    assert len(named) == 1 and "rejected: rewritten;" in named[0] and other in named[0], proc.stderr
+    # The held tag is still the verified object, not origin's.
+    assert _git(deploy.clone, "rev-parse", "refs/tags/deploy/v2.0.0") == recorded.split()[1]
+    assert len(_drivers(deploy)) == 1
+
+
+def test_a_deleted_deploy_tag_changes_nothing_and_verify_deploy_says_so(deploy) -> None:
+    """Deleting the deployed tag on origin neither rolls the host back nor halts it,
+    and --verify-deploy names exactly what the run then deploys."""
+    v2 = commit_marker(deploy.upstream, "# release two")
+    sign_tag(deploy.upstream, "deploy/v2.0.0", v2, deploy.keys["trusted"])
+    assert deploy.run().returncode == 0
+    _git(deploy.upstream, "tag", "-d", "deploy/v2.0.0")
+    report = deploy.run(args=["--verify-deploy"])
+    assert report.returncode == 0, report.stdout + report.stderr
+    verdict = [ln for ln in report.stdout.splitlines() if ln.startswith("verdict:")]
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == v2
+    assert verdict == [f"verdict: the next run deploys deploy/v2.0.0 {deploy.head()}"], report.stdout
+
+
+def test_an_unreadable_record_stops_the_run_and_verify_deploy_says_so(deploy) -> None:
+    v2 = commit_marker(deploy.upstream, "# release two")
+    sign_tag(deploy.upstream, "deploy/v2.0.0", v2, deploy.keys["trusted"])
+    assert deploy.run().returncode == 0
+    _git(deploy.upstream, "tag", "-d", "deploy/v2.0.0")  # only v1 signed on origin
+    deploy.deployed.write_text("garbage\n")
+    calls_before = len(deploy.qpy_calls())
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert "is not one '<tag> <tag object> <commit>' line" in proc.stderr
+    assert deploy.head() == v2
+    assert len(deploy.qpy_calls()) == calls_before
+    report = deploy.run(args=["--verify-deploy"])
+    assert report.returncode == 77, report.stdout + report.stderr
+    assert f"deployed: unreadable ({deploy.deployed})" in report.stdout
+    assert deploy.deployed.read_text() == "garbage\n"
+
+
+@pytest.mark.parametrize(
+    "anchor", ["missing", "empty", "inside the clone", "relative", "symlink into the clone"]
+)
+def test_no_usable_anchor_stops_before_any_checkout_or_queue_call(deploy, anchor: str) -> None:
+    new = commit_marker(deploy.upstream, "# a signed change")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    env = {"QPY_NEXT": "nm000001\tv1"}
+    if anchor == "missing":
+        deploy.trust_file.unlink()
+    elif anchor == "empty":
+        deploy.trust_file.write_text("# nobody\n")
+    elif anchor == "inside the clone":
+        inside = deploy.clone / "allowed-signers"
+        inside.write_text(deploy.trust_file.read_text())
+        env["ZARR_TRUST_FILE"] = str(inside)
+    elif anchor == "relative":
+        # Checked against the script's cwd, opened by git relative to the clone.
+        env["ZARR_TRUST_FILE"] = os.path.relpath(deploy.trust_file, os.getcwd())
+        assert Path(env["ZARR_TRUST_FILE"]).resolve() == deploy.trust_file.resolve()
+    else:
+        # The default path is a symlink to a file the clone holds.
+        inside = deploy.clone / "allowed-signers"
+        inside.write_text(deploy.trust_file.read_text())
+        deploy.trust_file.unlink()
+        deploy.trust_file.symlink_to(inside)
+    proc = deploy.run(extra_env=env)
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert deploy.head() == deploy.first
+    assert not deploy.deployed.exists()
+    assert deploy.qpy_calls() == []
+
+
+def test_no_verified_tag_on_the_first_run_after_the_release_stops_the_run(deploy) -> None:
+    """The first run of the release that carries #1379: the old script left the
+    clone at origin/main, and the owner has not signed a deploy tag yet."""
+    for repo in (deploy.upstream, deploy.clone):
+        _git(repo, "tag", "-d", "deploy/v1.0.0")
+    head = commit_marker(deploy.upstream, "# main moves on")
+    _git(deploy.clone, "fetch", "-q", "origin")
+    _git(deploy.clone, "reset", "-q", "--hard", "origin/main")
+    proc = deploy.run(extra_env={"QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert "no deploy/vX.Y.Z tag verifies" in proc.stderr
+    assert deploy.head() == head
+    assert deploy.qpy_calls() == []
+    assert not deploy.deployed.exists()
+
+
+WATCH_SSH_KEYGEN = """#!/bin/sh
+# Real ssh-keygen; at its first signature check it records whether the new clone
+# already has a working tree, which only an unverified checkout could have made.
+case " $* " in
+  *" verify "*)
+    if [ ! -e "$WATCH_LOG" ]; then
+      if [ -e "$WATCH_DIR/scripts" ]; then echo present > "$WATCH_LOG"; else echo absent > "$WATCH_LOG"; fi
+    fi
+    ;;
+esac
+exec "$REAL_SSH_KEYGEN" "$@"
+"""
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_new_node_checks_out_only_a_verified_commit(deploy, tmp_path, signed: bool) -> None:
+    fresh = deploy.state_dir / "fresh-clone"
+    # main is past the deployed tag, so a clone that checked out its default branch
+    # would hold the merged commit before anything was verified.
+    commit_marker(deploy.upstream)
+    if not signed:
+        unsigned_tag(deploy.upstream, "deploy/v1.0.0", deploy.first)
+    watch_bin = tmp_path / "watchbin"
+    watch_bin.mkdir()
+    _write_exec(watch_bin / "ssh-keygen", WATCH_SSH_KEYGEN)
+    watch_log = tmp_path / "watch.log"
+    path = os.pathsep.join([str(watch_bin), str(tmp_path / "fakebin"), os.environ.get("PATH", "")])
+    proc = deploy.run(extra_env={
+        "ZARR_DRIVER_REPO": str(fresh), "ZARR_DRIVER_URL": str(deploy.upstream),
+        "PATH": path, "REAL_SSH_KEYGEN": shutil.which("ssh-keygen") or "ssh-keygen",
+        "WATCH_DIR": str(fresh), "WATCH_LOG": str(watch_log),
+    })
+    if signed:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert watch_log.read_text().strip() == "absent"
+        assert _git(fresh, "rev-parse", "HEAD") == deploy.first
+        assert (fresh / "scripts" / "zarr" / "generate_zarr.py").exists()
+        assert not clone_has(fresh, MARKER)
+    else:
+        assert proc.returncode == 77, proc.stdout + proc.stderr
+        assert not (fresh / "scripts").exists()
+        assert not fresh.exists()
+        assert deploy.qpy_calls() == []
+
+
+def test_test_mode_deploys_deploy_dev_tags(deploy) -> None:
+    dev = commit_marker(deploy.upstream, "# on dev")
+    sign_tag(deploy.upstream, "deploy-dev/v2.0.0", dev, deploy.keys["trusted"])
+    prod = commit_marker(deploy.upstream, "# released")
+    sign_tag(deploy.upstream, "deploy/v3.0.0", prod, deploy.keys["trusted"])
+    proc = deploy.run(args=["--test"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == dev
+    test_state = deploy.state_dir.parent / "zarr-state-test"
+    assert (test_state / ".zarr-deployed").read_text() == deploy.record("deploy-dev/v2.0.0")
+    assert deploy.record("deploy-dev/v2.0.0").split()[2] == dev
+    assert not deploy.deployed.exists()
+
+
+def test_a_branch_ref_is_refused_unless_the_owner_opts_out_of_verification(deploy) -> None:
+    attack = commit_marker(deploy.upstream)
+    proc = deploy.run(extra_env={"ZARR_DRIVER_REF": "main", "QPY_NEXT": "nm000001\tv1"})
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert "ZARR_DRIVER_REF=main" in proc.stderr
+    assert deploy.head() == deploy.first
+    assert deploy.qpy_calls() == []
+
+    proc = deploy.run(extra_env={
+        "ZARR_DRIVER_REF": "main", "ZARR_DEPLOY_UNVERIFIED": "1", "QPY_NEXT": "nm000001\tv1",
+    })
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == attack
+    assert any("WARN:" in ln and "ZARR_DEPLOY_UNVERIFIED=1" in ln for ln in proc.stderr.splitlines())
+    assert len(_drivers(deploy)) == 1
+
+
+def test_verify_deploy_reports_and_changes_nothing(deploy, tmp_path) -> None:
+    assert deploy.run().returncode == 0
+    attack = commit_marker(deploy.upstream)
+    unsigned_tag(deploy.upstream, "deploy/v2.0.0", attack)
+    good = commit_marker(deploy.upstream, "# signed")
+    sign_tag(deploy.upstream, "deploy/v1.5.0", good, deploy.keys["trusted"])
+
+    def snapshot() -> tuple:
+        git_dir = deploy.clone / ".git"
+        return (
+            (git_dir / "HEAD").read_bytes(),
+            deploy.head(),
+            _git(deploy.clone, "for-each-ref"),
+            (git_dir / "index").read_bytes(),
+            deploy.deployed.read_bytes(),
+        )
+
+    before, calls = snapshot(), list(deploy.qpy_calls())
+    scratch = tmp_path / "vd-tmp"
+    scratch.mkdir()
+    proc = deploy.run(args=["--verify-deploy"], extra_env={"TMPDIR": str(scratch)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = proc.stdout
+    assert f"anchor: {deploy.trust_file}" in out
+    assert "signers: 1" in out
+    v1_obj = _git(deploy.upstream, "rev-parse", "refs/tags/deploy/v1.0.0")
+    assert f"deployed: deploy/v1.0.0 {deploy.first} (tag object {v1_obj})" in out
+    assert f"newest valid: deploy/v1.5.0 {good}" in out
+    assert f"rejected: deploy/v2.0.0 {attack} unsigned" in out
+    assert f"verdict: the next run deploys deploy/v1.5.0 {good}" in out
+    assert snapshot() == before
+    assert deploy.qpy_calls() == calls
+    assert list(scratch.iterdir()) == []
+
+
+RACE_SSH_KEYGEN = """#!/bin/sh
+# Real ssh-keygen; after the first signature check it moves the tag being checked,
+# as a fetch landing between the check and the checkout would.
+"$REAL_SSH_KEYGEN" "$@"
+rc=$?
+case " $* " in
+  *" verify "*)
+    if [ ! -e "$RACE_ONCE" ]; then
+      : > "$RACE_ONCE"
+      git -C "$RACE_REPO" update-ref "$RACE_REF" "$RACE_TO"
+    fi
+    ;;
+esac
+exit $rc
+"""
+
+
+def test_the_checkout_is_the_verified_commit_even_if_the_tag_moves(deploy, tmp_path) -> None:
+    good = commit_marker(deploy.upstream, "# signed")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", good, deploy.keys["trusted"])
+    attack = commit_marker(deploy.upstream)
+    # The clone already holds the attack commit (main is fetched like any branch),
+    # so the moved tag can name it. --no-tags: the tag must reach the clone only
+    # through the script's quarantine, which is the ref the race moves.
+    _git(deploy.clone, "fetch", "-q", "--no-tags", "origin")
+    assert not _git(deploy.clone, "tag", "-l", "deploy/v1.1.0")
+    race_bin = tmp_path / "racebin"
+    race_bin.mkdir()
+    _write_exec(race_bin / "ssh-keygen", RACE_SSH_KEYGEN)
+    path = os.pathsep.join([str(race_bin), str(tmp_path / "fakebin"), os.environ.get("PATH", "")])
+    proc = deploy.run(extra_env={
+        "PATH": path,
+        "REAL_SSH_KEYGEN": shutil.which("ssh-keygen") or "ssh-keygen",
+        "RACE_ONCE": str(tmp_path / "race-once"),
+        "RACE_REPO": str(deploy.clone),
+        "RACE_REF": "refs/deploy-incoming/v1.1.0",
+        "RACE_TO": attack,
+    })
+    assert (tmp_path / "race-once").exists(), "the race never fired"
+    # The race really moved the tag: its ref now names the attack commit...
+    assert _git(deploy.clone, "rev-parse", "refs/deploy-incoming/v1.1.0") == attack
+    # ...and the checkout is still the commit the verified tag object named.
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert deploy.head() == good
+    assert not clone_has(deploy.clone, MARKER)
+
+
+def test_a_release_without_a_deploy_tag_is_named_on_every_run(deploy) -> None:
+    unsigned_tag(deploy.upstream, "v5.0.0", deploy.first)
+    proc = deploy.run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN: v5.0.0 released, no signed deploy tag; running deploy/v1.0.0" in proc.stderr
+
+
+OLD_SSH_KEYGEN = """#!/bin/sh
+# An ssh-keygen from before OpenSSH 8.2: no -Y. A stand-in for the tool only.
+for arg in "$@"; do
+  if [ "$arg" = "-Y" ]; then
+    echo "ssh-keygen: illegal option -- Y" >&2
+    echo "usage: ssh-keygen [-q] [-b bits] [-C comment] [-f output_keyfile]" >&2
+    exit 1
+  fi
+done
+exec "$REAL_SSH_KEYGEN" "$@"
+"""
+
+OLD_GIT = """#!/bin/sh
+# A git from before 2.34 as far as its version goes. A stand-in for the tool only.
+if [ "$1" = "--version" ]; then echo "git version 2.30.1"; exit 0; fi
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    ("tool", "message"),
+    [
+        ("ssh-keygen", "ssh-keygen does not support -Y find-principals (OpenSSH 8.2 or later"),
+        ("git", "git 2.34 or later is required to verify SSH-signed tags (found: git version 2.30.1)"),
+    ],
+)
+def test_tools_too_old_to_check_a_signature_stop_the_run_with_a_named_reason(
+    deploy, tmp_path, tool: str, message: str
+) -> None:
+    new = commit_marker(deploy.upstream, "# a signed change")
+    sign_tag(deploy.upstream, "deploy/v1.1.0", new, deploy.keys["trusted"])
+    old_bin = tmp_path / "oldbin"
+    old_bin.mkdir()
+    _write_exec(old_bin / tool, OLD_SSH_KEYGEN if tool == "ssh-keygen" else OLD_GIT)
+    path = os.pathsep.join([str(old_bin), str(tmp_path / "fakebin"), os.environ.get("PATH", "")])
+    env = {
+        "PATH": path, "QPY_NEXT": "nm000001\tv1",
+        "REAL_SSH_KEYGEN": shutil.which("ssh-keygen") or "ssh-keygen",
+        "REAL_GIT": shutil.which("git") or "git",
+    }
+    proc = deploy.run(extra_env=env)
+    assert proc.returncode == 77, proc.stdout + proc.stderr
+    assert message in proc.stderr
+    assert deploy.head() == deploy.first
+    assert deploy.qpy_calls() == []
+    report = deploy.run(args=["--verify-deploy"], extra_env=env)
+    assert report.returncode == 77
+    assert message in report.stdout
+
+
+def test_staging_runs_do_not_warn_about_releases(deploy) -> None:
+    """deploy-dev/ numbers are the staging deploy count, not release numbers."""
+    unsigned_tag(deploy.upstream, "v5.0.0", deploy.first)
+    proc = deploy.run(args=["--test"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "released, no signed deploy tag" not in proc.stderr
