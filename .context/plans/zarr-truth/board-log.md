@@ -37,6 +37,8 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:57-08:00 | D25: B2 deviations accepted (catalog.ts projection, code cut 64, caps declared once, three tests updated, detail only per #1805) | manager |  |
 | 2026-12-03T20:29-08:00 | D26: seam r1 of #2808 triage: F1 (Critical, #1806 unmet) fixed by keeping the epic open (PR says Part of #2754) and commenting on #1806; F2 fix in S1; F3 owner step 0 (staging exits 77 at dev merge) and step 1 reworded in the PR body; F4 docs PR D1 in nemarOrg/docs; F5 hash-lock filed #2809, non-finite stores filed #2810 (wave 2, needs reconversion), --verify-deploy origin check fixed in S1 (code this epic touched); F6, F7, F8 in S1. Substantial (a contract key), so a seam delta reviews S1 | manager |  |
 | 2026-12-03T20:33-08:00 | D27: lead: merge dev (G1a, 5a18112f) into the epic so #2808 runs under the new guards; the lead holds the #2808 merge until the owner confirms the staging steps right after it; #1806 to 0.10.76 accepted | lead |  |
+| 2026-12-03T20:55-08:00 | D28: S1 deviations accepted (every failed body that leaves a live index restates it, including the biosigIO-floor, publish-time and abandoned re-merge exits; no error writes no last_error; ADR status lines keep the test's format with the acceptor in a sentence; the 25 bound scoped where it was stated); --verify-deploy mirrors the run's exit 1 for a wrong origin | manager |  |
+| 2026-12-03T21:16-08:00 | D29: lead: the parity failure comes from nemarDatasets/.github#174 (deployed onboard-openneuro.yml changed 04:58 UTC); #2824 syncs dev's copy; after it merges, merge dev into the epic, then rerun #2818 and #2808 | lead |  |
 
 ## Log
 
@@ -110,3 +112,15 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T20:21-08:00 | 20:21 merged origin/dev into the epic (clean, 41cc1b94); opened epic-to-dev PR #2808; seam review started |
 | 2026-12-03T20:29-08:00 | 20:29 seam r1 on #2808: not-ready; triage D26; S1 and D1 dispatched; filed #2809 and #2810 |
 | 2026-12-03T20:33-08:00 | 20:33 merged origin/dev (14 commits, G1a) into the epic cleanly as ceb6f47e; #2808's Tests run restarts on it |
+| 2026-12-03T20:33-08:00 | 20:33 D1 report in: nemarOrg/docs#163 open (head 302a2f7), systems inventory 3.3 and 3.4, zarr-serving, validated-workflows history notes, index-contract detail keys; docs tests, gating check and build pass; one reviewer started |
+| 2026-12-03T20:36-08:00 | 20:36 docs#163 review: release number named instead of PR #2808 (8 places), first-reconcile hold undocumented; fixes sent |
+| 2026-12-03T20:37-08:00 | 20:37 docs#163 fixes at 110df1d (PR #2808 named instead of a release number, first-reconcile hold documented); docs tests, gating and build pass |
+| 2026-12-03T20:55-08:00 | 20:55 S1 report in, PR #2818 head 5b08a3d3 (merged the moved epic tip); 909 converter, 311 driver, backend tests pass; 8+4+1 revert checks and 5 mutations red. Scratch g8/S1/epic left (rm refused) |
+| 2026-12-03T20:58-08:00 | 20:58 #2808 full Tests run on 54ef4f52 (dev with G1a merged in): all checks pass |
+| 2026-12-03T21:02-08:00 | 21:02 S1 at 9b6a52ed (verify-deploy reports exit 1 for a wrong origin); r2 seam delta started |
+| 2026-12-03T21:07-08:00 | 21:07 seam r2 on S1 #2818: ready with one finding; Important (six failed exits send free text, so last_error reads unclassified) and Moderate (docblock) sent to fix; rejected: re-read before failed callback (pre-existing race, lock, purge non-raw only) and non-412 publish failure body (documented). Reviewer scratch scratchpad/r2, gz.py, openapi.orig.json left (rm refused) |
+| 2026-12-03T21:15-08:00 | 21:15 #2818 CI on 9b6a52ed: shard 3 'the two copies are byte-identical > the authoring copy and the deployed copy match exactly' (OpenNeuro onboarding workflow copy, not in this diff); S1's round-2 push will rerun it; if it repeats, report to the lead |
+| 2026-12-03T21:20-08:00 | 21:20 S1 r2 fixes at 403f7711: every failed exit sends a fixed code (10 exits incl. invalid_scratch_setting; FAILED_RUN_ERRORS; source-scanning guard red on an f-string), human text to the log and an unstored error_detail; backend round-trip of seven codes; contract doc names count and codes; 911 converter, 311 driver, 65 catalog tests pass |
+| 2026-12-03T21:28-08:00 | 21:28 merged origin/dev (with #2824 and G2's ADR 0153) into the epic as b999f296: ADR index rows unioned, 0153 dropped from the tolerated gaps, adr-index test 11 pass; merged the epic tip into S1 (#2818) as fc792e34 with the same resolution |
+| 2026-12-03T21:29-08:00 | 21:29 docs#163 at 94143aa documents last_error and the ten FAILED_RUN_ERRORS codes; docs checks pass; waits for the owner window |
+| 2026-12-03T22:00-08:00 | 22:00 S1 #2818 squash-merged into the epic as d8932a7f (Tests completed success on fc792e34) |
