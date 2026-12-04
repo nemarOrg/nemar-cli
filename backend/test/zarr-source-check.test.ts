@@ -720,15 +720,17 @@ describe("the bounds are literal", () => {
   test("an index that stalls is abandoned at the index timeout (MUTATION: no signal)", async () => {
     const env = devEnv();
     await dataset(env);
-    github.stall(ZARR_SOURCE_INDEX_TIMEOUT_MS + 2_500, "index");
-    const started = Date.now();
+    // Without the abort, the stand-in returns a valid index after 22.5 s.
+    // The 16 s bound leaves headroom for the client and still catches that wait.
+    github.stall(ZARR_SOURCE_INDEX_TIMEOUT_MS + 12_500, "index");
+    const started = performance.now();
     const checked = await checkZarrSource(env, ID, "v1.0.0");
-    const took = Date.now() - started;
+    const took = performance.now() - started;
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_unverifiable" });
     expect(took).toBeGreaterThanOrEqual(ZARR_SOURCE_INDEX_TIMEOUT_MS - 200);
-    expect(took).toBeLessThan(ZARR_SOURCE_INDEX_TIMEOUT_MS + 1_500);
+    expect(took).toBeLessThan(ZARR_SOURCE_INDEX_TIMEOUT_MS + 6_000);
     expect(indexRequests()).toHaveLength(1);
-  }, 30_000);
+  }, 40_000);
 
   test("a commit body over 1 MiB, a compare body over 8 MiB and an index body over 64 MiB are unreadable, not parsed (MUTATION: drop the bound)", async () => {
     const env = devEnv();

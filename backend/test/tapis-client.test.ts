@@ -664,32 +664,75 @@ describe.each(STRATEGIES)("the same client under the %s strategy", (_name, makeE
     expect(err.kind).toBe("invalid_response");
   });
 
-  test("a body that never ends is cut off at the bound, not read to its end", async () => {
+  test("a chunked job body is cancelled on the first read that exceeds the bound", async () => {
     const env = makeEnv();
     const submitted = await submitJob(ctx(env), SUBMIT);
-    let sent = 0;
-    let cancelled = false;
-    const chunk = new Uint8Array(64 * 1024).fill(0x20);
-    // No Content-Length (it is chunked): only the streaming bound can stop this.
-    const endless = new ReadableStream<Uint8Array>({
+    const streamEnd = Promise.withResolvers<"closed" | "cancelled">();
+    const padding = new Uint8Array(64 * 1024).fill(0x20);
+    let chunksLeft = (TAPIS_MAX_JSON_BYTES * 16) / padding.byteLength;
+    const job = new TextEncoder().encode(
+      JSON.stringify({
+        status: "success",
+        result: { uuid: submitted.uuid, status: "PENDING" },
+      }),
+    );
+    // No Content-Length. A reader that misses the streaming bound gets a valid job
+    // after the padding, so JSON validation cannot hide a missing cut-off.
+    const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
-        sent += chunk.byteLength;
-        controller.enqueue(chunk);
+        if (chunksLeft > 0) {
+          chunksLeft--;
+          controller.enqueue(padding);
+          return;
+        }
+        controller.enqueue(job);
+        controller.close();
+        streamEnd.resolve("closed");
       },
       cancel() {
-        cancelled = true;
+        streamEnd.resolve("cancelled");
       },
     });
-    standin.respond("GET /v3/jobs/:uuid", 200, endless, 1, { "Content-Type": "application/json" });
-    const err = await failure(() => getJob(ctx(env, { timeoutMs: 5000 }), submitted.uuid));
-    expect(err.kind).toBe("invalid_response");
-    // The client closed the connection; the server notices a moment later.
-    for (let i = 0; i < 100 && !cancelled; i++) await new Promise((r) => setTimeout(r, 10));
-    expect(cancelled).toBe(true);
-    // It stopped near the bound (the server's own buffer reads a little ahead), not after reading
-    // the stream for seconds: an unbounded read would have taken hundreds of megabytes by now.
-    expect(sent).toBeLessThan(TAPIS_MAX_JSON_BYTES * 4);
-  });
+    standin.respond("GET /v3/jobs/:uuid", 200, stream, 1, { "Content-Type": "application/json" });
+
+    // Count reads of the real HTTP response. Bytes enqueued by the server also
+    // include transport read-ahead, which varies with scheduling.
+    let received = 0;
+    let beforeLastRead = 0;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const response = await realFetch(input, init);
+      const body = response.body;
+      if (input === `${standin.url}/v3/jobs/${submitted.uuid}` && body) {
+        const getReader = body.getReader.bind(body);
+        body.getReader = (() => {
+          const reader = getReader();
+          const read = reader.read.bind(reader);
+          reader.read = async () => {
+            const result = await read();
+            if (!result.done) {
+              beforeLastRead = received;
+              received += result.value.byteLength;
+            }
+            return result;
+          };
+          return reader;
+        }) as typeof body.getReader;
+      }
+      return response;
+    }) as typeof fetch;
+    try {
+      const err = await failure(() =>
+        getJob(ctx(env, { timeoutMs: TAPIS_TIMEOUT_MS }), submitted.uuid),
+      );
+      expect(err.kind).toBe("invalid_response");
+      expect(received).toBeGreaterThan(TAPIS_MAX_JSON_BYTES);
+      expect(beforeLastRead).toBeLessThanOrEqual(TAPIS_MAX_JSON_BYTES);
+      expect(await streamEnd.promise).toBe("cancelled");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 30_000);
 
   test("a body that declares a size over the bound is refused before it is read", async () => {
     const env = makeEnv();
