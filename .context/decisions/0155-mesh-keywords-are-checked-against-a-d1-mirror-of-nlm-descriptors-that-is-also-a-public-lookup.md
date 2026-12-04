@@ -53,11 +53,17 @@ The epic's manager decided the rest under the owner's grant, each recorded on th
     a refused file is not reloaded until it changes or an administrator forces it.
 13. **Operations.** `GET /admin/mesh` and `POST /admin/mesh/sync` (one audited step per call) and `nemar admin mesh status|sync [--force]`.
     A daily production-only cron at 05:20 UTC runs the steps in its own invocation
-    (a check every 30 days, or at every run while the mirror is not current, at most four chunk steps per run)
+    (a check every 30 days, or at every run while the mirror is not current;
+    at most four chunk steps, 60 steps or 10 minutes per run)
     and evaluates an alert before and after its steps (so a run the platform stops still alerts),
-    mailing administrators under the `mesh_alerts` category, at most weekly per condition,
-    while the mirror is empty with no load progressing for 48 hours, behind the year from 4 January,
-    has had a newer file unloaded for 3 days, has had no successful check for 35 days, or refused the newest file.
+    mailing administrators under the `mesh_alerts` category, at most once in 7 days per condition.
+    The conditions are:
+    `empty`, no served release after a check was attempted, while no load is in progress
+    (a load is in progress only with no recorded error, an update within 48 hours and a start within 72 hours);
+    `behind_year`, the served year below the UTC year, from 4 January UTC;
+    `newer_release_unloaded`, a file other than the served one seen for 3 days;
+    `check_failing`, no successful check for 35 days, never before a first successful check;
+    and `load_refused`, the refused file being the newest seen.
 14. **The public lookup.** `GET /mesh/lookup/descriptor` answers NLM's bare array from preferred labels only,
     with NLM's substring semantics for `contains` and `startswith`;
     `GET /mesh` describes the mirror.
