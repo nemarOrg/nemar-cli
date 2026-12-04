@@ -173,3 +173,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:53-08:00 | M1 fixes b7ef49fb (own cron, budget rows, citations); entry-point test requested |
 | 2026-12-03T22:59-08:00 | M1 verified at f4f53614; S2 merging it |
 | 2026-12-03T23:01-08:00 | S2 merged M1 (6497dcbd), 943 tests; CI watched |
+| 2026-12-03T23:25-08:00 | S2 merged with M1 (dev in the epic); flake #2837 filed; S3 and P3 merging the epic in |
+| 2026-12-03T23:30-08:00 | S3 merged the epic in; r2 delta started |
+| 2026-12-03T23:30-08:00 | P3 at 7dce48b4; CI watched |
+| 2026-12-03T23:34-08:00 | PR 2825 r2: NIRx quote-parity gap; last round sent; CIFTI mirrors now held (owner to know) |
+| 2026-12-03T23:38-08:00 | S3 verified at 7d9c3025; CI watched |
+| 2026-12-03T23:41-08:00 | P3 merged |
+| 2026-12-03T23:51-08:00 | S3 merged; every Release A step is in the epic; seam review next |
