@@ -17,8 +17,8 @@ const SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f200
 /** Bun's refusal for a digest it does not implement, which is the refusal the shim exists to pass. */
 const BUN_REFUSES_MD5 = "Unrecognized algorithm name";
 
-async function digestHex(algorithm: string): Promise<string> {
-  return Buffer.from(await crypto.subtle.digest(algorithm, INPUT)).toString("hex");
+async function digestHex(algorithm: string, data: BufferSource = INPUT): Promise<string> {
+  return Buffer.from(await crypto.subtle.digest(algorithm, data)).toString("hex");
 }
 
 async function expectMd5Refused(): Promise<void> {
@@ -35,6 +35,10 @@ describe("the workerd MD5 shim", () => {
     try {
       expect(await digestHex("MD5")).toBe(MD5_ABC);
       expect(await digestHex("MD5")).toBe(createHash("md5").update(INPUT).digest("hex"));
+      // A view that starts past byte 0 and a bare ArrayBuffer reach the digest as their own bytes.
+      const offsetView = new TextEncoder().encode("xabcx").subarray(1, 4);
+      expect(await digestHex("MD5", offsetView)).toBe(MD5_ABC);
+      expect(await digestHex("MD5", INPUT.slice().buffer)).toBe(MD5_ABC);
       expect(await digestHex("SHA-256")).toBe(SHA256_ABC);
       expect(await digestHex("SHA-256")).toBe(
         new Bun.CryptoHasher("sha256").update(INPUT).digest("hex"),
