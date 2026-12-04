@@ -174,6 +174,15 @@ export async function isActiveAdmin(db: D1Database, userId: number): Promise<boo
 export const IMPORTER_HOLD_PREFIX = "Held by the importer (ADR 0089):";
 
 /**
+ * SQL: the publication request `pr` is denied by the importer's hold, filed in the current attempt
+ * of the import job `j`. The held list and the publish metrics both read an importer-held mirror
+ * with it, so the two never disagree on which ones there are. The prefix holds no quote.
+ */
+export const IMPORTER_HELD_IN_ATTEMPT_SQL = `pr.status = 'denied'
+            AND substr(pr.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = '${IMPORTER_HOLD_PREFIX}'
+            AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at`;
+
+/**
  * Did the importer hold this dataset's publication in its current attempt? A request denied with
  * one of the importer's hold reasons, filed at or after the job's `attempt_started_at`.
  */

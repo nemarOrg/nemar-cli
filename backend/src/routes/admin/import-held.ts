@@ -17,8 +17,12 @@ import type {
   HeldImportsResponse,
 } from "../../../../shared/contract/publish-metrics.js";
 import { parseSqliteUtc } from "../../services/auto-import";
-import { type HeldRow, MIRROR_ID_RE, heldCauseDetailOf } from "../../services/import-auto-ack";
-import { IMPORTER_HOLD_PREFIX } from "../../services/import-release";
+import {
+  type HeldRow,
+  IMPORTER_HELD_IN_ATTEMPT_SQL,
+  MIRROR_ID_RE,
+  heldCauseDetailOf,
+} from "../../services/import-auto-ack";
 import type { AdminRouter } from "./shared";
 
 const HOUR_MS = 3_600_000;
@@ -39,10 +43,7 @@ export const HELD_IMPORTS_SQL = `SELECT pr.id AS request_id, pr.dataset_id, pr.s
   LEFT JOIN import_jobs j ON j.dataset_id = pr.dataset_id
  WHERE pr.dataset_id LIKE 'on%' AND d.source = 'openneuro'
    AND pr.id = (SELECT MAX(p2.id) FROM publication_requests p2 WHERE p2.dataset_id = pr.dataset_id)
-   AND (pr.status IN ('requested', 'blocked')
-        OR (pr.status = 'denied'
-            AND substr(pr.denied_reason, 1, ${IMPORTER_HOLD_PREFIX.length}) = '${IMPORTER_HOLD_PREFIX}'
-            AND j.attempt_started_at IS NOT NULL AND pr.requested_at >= j.attempt_started_at))`;
+   AND (pr.status IN ('requested', 'blocked') OR (${IMPORTER_HELD_IN_ATTEMPT_SQL}))`;
 
 interface Row extends HeldRow {
   status: HeldImport["status"];
