@@ -381,9 +381,11 @@ async function checkStep(
   const year = now.getUTCFullYear();
   // The served year is probed too: in January, before NLM publishes the new year, the served
   // file is still found (and the mirror reads behind_year) instead of the check failing.
-  const years = [...new Set([...(active ? [active.meshYear] : []), year, year + 1])].sort(
-    (a, b) => a - b,
-  );
+  // A year below the served one is never probed: if the served year's file vanished, an older
+  // file must not become the target and roll the mirror back.
+  const years = [...new Set([...(active ? [active.meshYear] : []), year, year + 1])]
+    .filter((y) => !active || y >= active.meshYear)
+    .sort((a, b) => a - b);
   const probes = await Promise.all(
     years.map((y) => probe(meshDescriptorFileUrl(base, y), opts.timeoutMs)),
   );

@@ -41,7 +41,7 @@ const DAY = 24 * 60 * 60 * 1000;
 let mf: Miniflare;
 let nlm: NlmMeshDownloadStandin;
 let counter = 0;
-const DB_COUNT = 28;
+const DB_COUNT = 30;
 let db: D1Database;
 
 beforeAll(() => {
@@ -541,5 +541,27 @@ describe("January, before NLM publishes the new year", () => {
     const next = await step({ now: january });
     expect(next.step).toBe("load_started");
     expect(next.state.loading?.meshYear).toBe(YEAR + 1);
+  });
+
+  test("a served year above the UTC year is never rolled back to an older file", async () => {
+    nlm.files.set(YEAR + 1, {
+      xml: FIXTURE_XML,
+      lastModified: "Mon, 16 Nov 2026 10:00:00 GMT",
+      etag: '"next-year"',
+    });
+    const loaded = await stepUntil(["activated"]);
+    expect(loaded.last.state.active?.meshYear).toBe(YEAR + 1);
+
+    // The served year's file now redirects, while the UTC year's file is still published.
+    nlm.files.delete(YEAR + 1);
+    const later = new Date(NOW.getTime() + 31 * DAY);
+    nlm.log.length = 0;
+    const r = await step({ now: later });
+    expect(r.step).not.toBe("load_started");
+    expect(r.step).toBe("failed");
+    expect(r.detail).toContain("no_descriptor_file");
+    expect(heads()).not.toContain(`/desc${YEAR}.gz`);
+    expect(r.state.loading).toBeNull();
+    expect(r.state.active?.meshYear).toBe(YEAR + 1);
   });
 });
