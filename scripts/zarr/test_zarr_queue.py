@@ -2705,6 +2705,40 @@ class FailedRowRearmTest(unittest.TestCase):
         self.assertEqual(self.row()["status"], "data_failed")
 
 
+    def test_the_most_a_release_rearms_without_an_ack(self):
+        """The bound the cron runs with, computed from the code: at the default
+        limit of 25, a new engine or biosigIO release retries at most 25 failed
+        rows without an ack, and 25 minus however many stamp-only `done` rows
+        the same run requeues. One more holds every failed row."""
+        self.assertEqual(DEFAULT_ENGINE_REQUEUE_LIMIT, 25)
+        for done_n, failed_n, expect_failed in ((0, 25, 25), (0, 26, 0), (5, 20, 20), (5, 21, 0)):
+            with self.subTest(done=done_n, failed=failed_n):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                self.conn.close()
+                self.db = os.path.join(tmp.name, "q.db")
+                self.conn = connect(self.db)
+                failed_ids = [f"nm{n:06d}" for n in range(1, failed_n + 1)]
+                for dataset_id in failed_ids:
+                    self.fail_one(dataset_id, biosigio_version=self.READER)
+                done_ids = [f"on{n:06d}" for n in range(1, done_n + 1)]
+                for dataset_id in done_ids:
+                    reconcile(self.conn, [(dataset_id, "v1.0.0")], 3600)
+                    claim_next(self.conn)
+                    mark_done(self.conn, dataset_id, "v1.0.0", engine_version=self.OLD_ENGINE)
+                res = reconcile(
+                    self.conn, [(i, "v1.0.0") for i in failed_ids + done_ids], 3600,
+                    engine_requeue_limit=DEFAULT_ENGINE_REQUEUE_LIMIT,
+                    biosigio_version=self.NEW_READER,
+                )
+                self.assertEqual(res["failed_requeued"], expect_failed)
+                self.assertEqual(
+                    res["failed_requeue_blocked"], failed_n if expect_failed == 0 else 0
+                )
+                # The `done` rows are judged on their own count either way.
+                self.assertEqual(res["engine_requeued"], done_n)
+
+
 class FailedRowRearmCliTest(unittest.TestCase):
     """#2292 through the CLI the driver runs: `fail --biosigio-version` records
     the reader, and `reconcile --biosigio-version` compares against it."""
@@ -2790,6 +2824,81 @@ class FailedRowRearmCliTest(unittest.TestCase):
         )
         self.assertNotIn("PENDING ACK", out)
         self.assertEqual(self.statuses(), ["pending"] * 3)
+
+
+class FailedRowPreviewCliTest(unittest.TestCase):
+    """#2292: what an ack would release is readable before it is given.
+    `engine-preview` counts the failed rows a changed engine or biosigIO would
+    retry and the total against the limit; `stats` groups failed rows by the
+    code they failed under. Driven through `main()`, as the operator runs them."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self._tmp.name, "q.db")
+        conn = connect(self.db)
+        # 20 failures under 1.2.14, 3 under 1.2.15, 2 stamp-stale `done` rows.
+        plan = [(f"nm{n:06d}", "1.2.14") for n in range(1, 21)]
+        plan += [(f"nm{n:06d}", "1.2.15") for n in range(21, 24)]
+        for dataset_id, reader in plan:
+            reconcile(conn, [(dataset_id, "v1.0.0")], 3600)
+            claim_next(conn)
+            mark_fail(conn, dataset_id, "unreadable", 5, 1800, deterministic=True,
+                      biosigio_version=reader)
+        for dataset_id in ("on000001", "on000002"):
+            reconcile(conn, [(dataset_id, "v1.0.0")], 3600)
+            claim_next(conn)
+            mark_done(conn, dataset_id, "v1.0.0", engine_version="1")
+        conn.close()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _main(self, *argv):
+        out = io.StringIO()
+        saved, sys.argv = sys.argv, ["zarr_queue.py", "--db", self.db, *argv]
+        try:
+            with contextlib.redirect_stdout(out):
+                code = main()
+        finally:
+            sys.argv = saved
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_preview_counts_failures_a_new_reader_would_retry(self):
+        out = self._main("engine-preview", "--biosigio-version", "1.2.15")
+        self.assertIn("failed-preview: biosigio=1.2.15 failed_rows=23 stale=20", out)
+        self.assertIn("retry at most 20 failed or data_failed dataset(s)", out)
+        self.assertIn("with the stamp, 22 in all", out)
+        self.assertNotIn("need --engine-requeue-ack", out)
+
+    def test_preview_says_when_the_total_needs_the_ack(self):
+        # Under 1.2.16 all 23 failures are stale: with the 2 stamp rows that is
+        # 25, at the limit, so no ack; one more failure makes it 26 and needs one.
+        out = self._main("engine-preview", "--biosigio-version", "1.2.16")
+        self.assertIn("stale=23", out)
+        self.assertIn("25 in all", out)
+        self.assertNotIn("need --engine-requeue-ack", out)
+        conn = connect(self.db)
+        reconcile(conn, [("nm000024", "v1.0.0")], 3600)
+        claim_next(conn)
+        mark_fail(conn, "nm000024", "unreadable", 5, 1800, deterministic=True,
+                  biosigio_version="1.2.14")
+        conn.close()
+        out = self._main("engine-preview", "--biosigio-version", "1.2.16")
+        self.assertIn("26 in all", out)
+        self.assertIn("so the failed ones need --engine-requeue-ack", out)
+
+    def test_preview_without_a_reader_compares_engine_stamps_only(self):
+        out = self._main("engine-preview")
+        self.assertIn("failed-preview: biosigio=(unknown) failed_rows=23 stale=0", out)
+
+    def test_stats_groups_failed_rows_by_the_code_they_failed_under(self):
+        out = self._main("stats")
+        self.assertIn(
+            f"failed rows by engine/biosigio: data_failed {ZARR_ENGINE_VERSION}/1.2.14=20,"
+            f" data_failed {ZARR_ENGINE_VERSION}/1.2.15=3",
+            out,
+        )
 
 
 # Identity and an empty global config for the git the tests (and the tool) run,
