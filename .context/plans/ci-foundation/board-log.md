@@ -28,6 +28,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Production reads (7 sweep + 1057 security) go to the owner; 1057 token-hash check first | lead |  |
 | 2026-12-03T18:39-08:00 | A3 sentinel directory planted at 0700, not the card's 0500: completion cache and update-check swallow write errors, so 0500 hides a leaked write; at 0700 verify's listing catches it and config.json stays 0000 | manager | PR 2790 r1 reviewer 1, reproduced with writeCompletionCache |
 | 2026-12-03T19:05-08:00 | A3 scope extended: the sentinel caught 7 test files reading the real ~/.config/nemar (zarr-engine x5, recover-datasets, repull-automatic.unit); fix by a config-dir preload in bunfig (class fix), not per-file edits | manager | CI run 47254713778 shards 5 and 6, EACCES via getApiUrl |
+| 2026-12-03T20:35-08:00 | G1b epic 2813 on feature/issue-2813-epic-g1b-test-isolation; B2 first, then B1 (1438) and a tracked quarantine list | lead |  |
 
 ## Log
 
@@ -57,3 +58,4 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:38-08:00 | nightly Full suite cancelled at its 50-min limit 2026-12-02/03 (runs 46857084640, 47082032277), test step about 49.5 min, locale not the cause: evidence for G1b B1 (1438) |
 | 2026-12-03T19:55-08:00 | merged 2803 (seam fix, locale budget) as c1176887 |
 | 2026-12-03T20:10-08:00 | epic PR 2801 green at c1176887 (Tests pull_request 47262698209 and push 47262689326 success), seam review converged; handed to the lead for the dev merge; G1 pauses |
+| 2026-12-03T20:35-08:00 | G1a merged to dev (5a18112f) by the lead; G1b epic 2813 created, branch from dev f6b8750d; B2 dispatched first |
