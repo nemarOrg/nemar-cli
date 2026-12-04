@@ -296,8 +296,8 @@ export function scanNirxText(
 
   const notes = unmatched ? { notes: ["companion-name-mismatch" as const] } : {};
   // A subject block's value past the free-text cap, or a file past the byte limit (whose rest can
-  // hold a subject block), leaves a person field unread, which no acknowledgment credits (ADR
-  // 0153). A date or file name past the cap is `limit`.
+  // hold a subject block), leaves a person field unread, which no acknowledgment credits
+  // (ADR 0157). A date or file name past the cap is `limit`.
   if (!whole || personCut) {
     return { findings, coverage: "partial", incomplete: "person-field-unread", ...notes };
   }
