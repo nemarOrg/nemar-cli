@@ -354,7 +354,8 @@ export const datasetDetailSchema = catalogItemObjectSchema
          * ZARR_LAST_ERROR_PATTERN (for example `would_remove_every_store`), or
          * `unclassified` when the converter gave a reason that is not one.
          * Present only after a `failed` run that gave a reason; a `ready` run
-         * clears it. The counts above then describe the index still served.
+         * clears it. After a refusal, `count` and `codes` describe the index
+         * still served, while `pending` and `discovered` are the refused run's.
          */
         last_error: z.string().optional(),
       })

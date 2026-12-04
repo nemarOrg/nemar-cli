@@ -886,6 +886,30 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     });
   });
 
+  // Every code the converter sends as `error` (FAILED_RUN_ERRORS in
+  // scripts/zarr/generate_zarr.py) is stored as itself; its text travels in
+  // `error_detail`, which is not stored at all.
+  for (const code of [
+    "biosigio_below_floor",
+    "subject_info_refused",
+    "index_refused",
+    "manifest_refused",
+    "index_publish_conflict",
+    "index_publish_failed",
+    "invalid_scratch_setting",
+  ]) {
+    test(`a coded refusal ${code} is stored as itself, and its detail is not stored`, async () => {
+      expect(
+        (await post({ ...refusal, error: code, error_detail: "boom /some/path" })).status,
+      ).toBe(200);
+      const stored = db
+        .query("SELECT zarr_data_failures AS s FROM datasets WHERE dataset_id = ?")
+        .get(DATASET) as { s: string };
+      expect(stored.s).not.toContain("/some/path");
+      expect((await detail()).zarr_data_failures?.last_error).toBe(code);
+    });
+  }
+
   test("a free-text error is stored as unclassified, never as the text", async () => {
     await post({ ...refusal, error: "index refused: boom /some/path" });
     const stored = db
