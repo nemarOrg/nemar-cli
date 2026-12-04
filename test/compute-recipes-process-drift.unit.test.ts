@@ -31,12 +31,27 @@
  * and never `EXIT_NONE_SUCCEEDED`, which stays a counted failure. `nemar-ica` adds its data gate's
  * (`EXIT_ICA_DATA_GATED`, cli.py's `GATED_EXITS`), whose word `NEMAR_ICA_GATED_EXITS` copies.
  *
+ * A `nemar-floor` job on the Zarr input is granted memory sized from its dataset by nemar-process's own width rule
+ * (ADR 0163; `backend/src/services/compute-floor-memory.ts`), so its constants and its three formulas are copies of
+ * `recipes/nemar_process/nemar_floor/parallel.py` and `recipes/nemar_process/common/zarr_input.py`, compared here
+ * from the same checkout. eegprep-lean's `PEAK_BYTES_PER_SAMPLE` (24) is not in that checkout; the store bound it
+ * makes is checked against the figure nemar-process's `docs/recipes.md` states.
+ *
  * The parsing helpers are pinned on literal text by the first cases below.
  */
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  FLOOR_BASE_MIB,
+  FLOOR_BYTES_PER_CHANNEL_SAMPLE,
+  FLOOR_LARGEST_CHANNEL_SAMPLES,
+  FLOOR_MARGIN,
+  FLOOR_MAX_WIDTH,
+  FLOOR_PARENT_MIB,
+  FLOOR_ZARR_CPU_PERCENT,
+} from "../backend/src/services/compute-floor-memory";
 import {
   COMPUTE_RECIPES,
   NEMAR_ICA_GATED_EXITS,
@@ -192,6 +207,30 @@ function gatedExitsOf(py: string): [string, string][] | null {
   );
 }
 
+/**
+ * The value of a plain `NAME = <number>` or `NAME = <expression>` assignment at the start of a line of a Python
+ * module, as its text with the whitespace collapsed, or null; an annotation and a trailing comment are allowed.
+ */
+function assignmentOf(py: string, name: string): string | null {
+  const m = new RegExp(`^${name}\\s*(?::[^=\\n]+)?=\\s*([^#\\n]+?)\\s*(?:#.*)?$`, "m").exec(py);
+  return m === null ? null : (m[1] as string).replace(/\s+/g, " ");
+}
+
+/** The body of a top-level `def <name>(...)` of a Python module, up to the next top-level line, or null. */
+function functionBodyOf(py: string, name: string): string | null {
+  const start = new RegExp(`^def ${name}\\(`, "m").exec(py);
+  if (start === null) return null;
+  const rest = py.slice(start.index);
+  // A signature over several lines closes at the start of a line (`) -> Plan:`): that is not the next statement.
+  const end = /\n(?=[^\s)])/.exec(rest.slice(1));
+  const body = end === null ? rest : rest.slice(0, end.index + 1);
+  return body.replace(/\s+/g, " ");
+}
+
+/** The floor's width rule, and the Zarr input whose constants it reads. */
+const FLOOR_PARALLEL = "recipes/nemar_process/nemar_floor/parallel.py";
+const ZARR_INPUT = "recipes/nemar_process/common/zarr_input.py";
+
 /** The recipes' shared entry module, whose exit codes `terminalEntryExits` copies. */
 const RECIPE_CLI = "recipes/nemar_process/cli.py";
 
@@ -288,6 +327,25 @@ describe("the parsing of the nemar-process sources", () => {
       ["c", "EXIT_C"],
     ]);
     expect(gatedExitsOf('# GATED_EXITS = {"a": EXIT_A}\n')).toBeNull();
+  });
+
+  test("an assignment is read as its collapsed text, with an annotation and a trailing comment, never from a comment", () => {
+    expect(assignmentOf("BASE_MIB = 256\n", "BASE_MIB")).toBe("256");
+    expect(assignmentOf("MARGIN: float = 1.25  # margin\n", "MARGIN")).toBe("1.25");
+    expect(assignmentOf('CPU_PERCENT = {"zarr": 31,  "bids": 100}\n', "CPU_PERCENT")).toBe(
+      '{"zarr": 31, "bids": 100}',
+    );
+    expect(assignmentOf("# BASE_MIB = 9\n", "BASE_MIB")).toBeNull();
+    expect(assignmentOf("OTHER_BASE_MIB = 9\n", "BASE_MIB")).toBeNull();
+  });
+
+  test("a function's body is read up to the next top-level line, whitespace collapsed", () => {
+    const py =
+      'def a(x: int) -> int:\n    """Doc."""\n    return max(1,\n        x)\n\n\ndef b():\n    pass\n';
+    expect(functionBodyOf(py, "a")).toBe('def a(x: int) -> int: """Doc.""" return max(1, x) ');
+    expect(functionBodyOf(py, "c")).toBeNull();
+    const signature = "def p(\n    x: int,\n) -> int:\n    return x\n\n\nY = 1\n";
+    expect(functionBodyOf(signature, "p")).toBe("def p( x: int, ) -> int: return x ");
   });
 
   test("withoutSteps leaves the named steps out, and a checkpoint that ends empty", () => {
@@ -497,6 +555,53 @@ describe("the registry matches the nemar-process sources", () => {
         ).toEqual([noRecordings as number, noCompatible as number, ...own].sort((a, b) => a - b));
         expect(recipe.terminalEntryExits, recipe.name).not.toContain(noneSucceeded as number);
       }
+    },
+  );
+});
+
+describe("the floor's memory rule matches nemar-process's width rule (ADR 0163)", () => {
+  const DIR = process.env.NEMAR_PROCESS_DIR;
+  const required = process.env.NEMAR_REQUIRE_PROCESS_RECIPES === "1";
+  const files = DIR ? [FLOOR_PARALLEL, ZARR_INPUT].map((f) => join(DIR, f)) : null;
+  const present = files?.every((f) => existsSync(f)) ?? false;
+
+  test.skipIf(!required && !present)(
+    "the constants and the three formulas of nemar_floor/parallel.py and common/zarr_input.py are the ones the grant mirrors",
+    () => {
+      expect(DIR, "no checkout to compare with").toBeDefined();
+      for (const f of files ?? []) expect(existsSync(f), `${f} is not there`).toBe(true);
+      const parallel = readFileSync(join(DIR as string, FLOOR_PARALLEL), "utf8");
+      const zarr = readFileSync(join(DIR as string, ZARR_INPUT), "utf8");
+      expect(assignmentOf(parallel, "BASE_MIB")).toBe(String(FLOOR_BASE_MIB));
+      expect(assignmentOf(parallel, "BYTES_PER_CHANNEL_SAMPLE")).toBe(
+        String(FLOOR_BYTES_PER_CHANNEL_SAMPLE),
+      );
+      expect(assignmentOf(parallel, "MARGIN")).toBe(String(FLOOR_MARGIN));
+      expect(assignmentOf(parallel, "PARENT_MIB")).toBe("BASE_MIB");
+      expect(FLOOR_PARENT_MIB).toBe(FLOOR_BASE_MIB);
+      expect(assignmentOf(parallel, "CPU_PERCENT")).toContain(`"zarr": ${FLOOR_ZARR_CPU_PERCENT}`);
+      expect(assignmentOf(parallel, "MAX_WIDTH")).toBe("zarr_input.MAX_CONCURRENT_READS");
+      expect(assignmentOf(zarr, "MAX_CONCURRENT_READS")).toBe(String(FLOOR_MAX_WIDTH));
+      // The store bound: DEFAULT_MAX_BYTES over eegprep-lean's 24 bytes a channel-sample.
+      expect(assignmentOf(zarr, "DEFAULT_MAX_BYTES")).toBe("2 * 1024**3");
+      expect(FLOOR_LARGEST_CHANNEL_SAMPLES).toBe(Math.floor((2 * 1024 ** 3) / 24));
+      expect(functionBodyOf(parallel, "largest")).toContain(
+        "return zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE",
+      );
+      // The formulas, as text: one worker's peak, the cores' width and the memory fit.
+      expect(functionBodyOf(parallel, "worker_mib")).toContain(
+        "return math.ceil( MARGIN * (BASE_MIB + BYTES_PER_CHANNEL_SAMPLE * channel_samples / width_rules.MIB) )",
+      );
+      expect(functionBodyOf(parallel, "cpu_width")).toContain(
+        "return max(1, cores * 100 // CPU_PERCENT[input_kind])",
+      );
+      expect(functionBodyOf(parallel, "memory_width")).toContain(
+        "return max(1, (memory_mib - PARENT_MIB) // r_mib)",
+      );
+      // The width is the least of the read budget, the cores' width and the count, then the memory fit.
+      expect(functionBodyOf(parallel, "plan_for")).toContain(
+        "bound = min(MAX_WIDTH, cpu_width(cores, input_kind), most)",
+      );
     },
   );
 });
