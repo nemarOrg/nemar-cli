@@ -31,9 +31,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +48,7 @@ import {
 } from "../src/lib/import-normalize";
 import { copyShard, findUnannexedData } from "../src/lib/import-openneuro";
 import { annexKeyDeclaredSize } from "../src/lib/s3-server-copy";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 /**
  * `nemarDatasets/on007788`'s own `.gitattributes`, trimmed to the lines that
@@ -89,29 +88,6 @@ const FIXTURES: Array<{ path: string; size: number }> = [
 let repoDir: string;
 let remoteDir: string;
 const scratch: string[] = [];
-
-/** git-annex marks object files read-only; rm needs write+execute on dirs. */
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 async function run(args: string[], cwd: string): Promise<string> {
   const { stdout, stderr, exitCode } = await runCommand(args, { cwd });

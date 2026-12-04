@@ -30,15 +30,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "bun";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../src/lib/git-annex/init";
@@ -54,6 +46,7 @@ import {
 import { saveDatasetStep } from "../src/lib/upload/finalize";
 import { type UploadFileEntry, uploadDataToS3 } from "../src/lib/upload/transfer";
 import type { DatasetInfo } from "../src/lib/upload/types";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 // Every test here builds a real git-annex repository and drives the production upload
 // path against it: roughly 25 git and git-annex processes, 0.9 to 1.4 s per test on an idle
@@ -74,29 +67,6 @@ async function runCmd(
   const stderr = await new Response(proc.stderr).text();
   const exitCode = await proc.exited;
   return { stdout, stderr, exitCode };
-}
-
-// git-annex marks object files read-only; rm needs write+execute on dirs.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
 }
 
 async function setRepoIdentity(dir: string): Promise<void> {

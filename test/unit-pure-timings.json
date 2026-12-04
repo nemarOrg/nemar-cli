@@ -765,6 +765,7 @@
     "test/changelog-format.unit.test.ts": 4,
     "test/channel-montage.unit.test.ts": 4,
     "test/check-summary-drift-corrupt.unit.test.ts": 407,
+    "test/chmod-tree-writable.unit.test.ts": 25,
     "test/chunked-key-availability.unit.test.ts": 11,
     "test/ci-home-sentinel.unit.test.ts": 2,
     "test/ci-loopback-only.unit.test.ts": 3,

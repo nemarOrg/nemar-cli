@@ -6,18 +6,10 @@
  */
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 import { LIVE_TARGET_BLOCKED, sleep } from "./setup";
 
 /**
@@ -103,37 +95,6 @@ async function createTempAnnexRepo(): Promise<string> {
 beforeEach(async () => {
   await sleep(100);
 });
-
-// git-annex marks an object file, and the key-named directory holding it,
-// read-only (no owner write) -- both the local `.git/annex/objects/...` tree
-// and a directory special remote's own object tree get this treatment. That
-// makes plain `rmSync(..., { force: true })` throw ENOTEMPTY partway through
-// instead of skipping the entry: `force` ignores a missing path, not a denied
-// one. Restoring write permission bottom-up first is what the other
-// git-annex-fixture suites do (test/git-annex-remote.test.ts,
-// test/no-verify-annex.unit.test.ts); this file needed the same fix once its
-// "get --no-verify" tests started adding a directory remote of their own.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 afterAll(() => {
   if (existsSync(TMP_DIR)) {
