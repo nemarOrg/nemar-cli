@@ -134,13 +134,14 @@ function lineage(outcome: LineageResult["outcome"], sources: LineageSource[]): L
 }
 
 describe("the closed table of recording dates", () => {
-  test("is exactly the acquisition-date kinds the readers parse (FIF's and NIfTI's since ADR 0153)", () => {
+  test("is exactly the acquisition-date kinds the readers parse (FIF's, NIfTI's and MEF3's since ADR 0153)", () => {
     expect([...ACK_CREDITED_KINDS].sort()).toEqual([
       "acq-time-dated",
       "brainvision-segment-date",
       "edf-recording-startdate",
       "edf-startdate",
       "fif-meas-date",
+      "mef3-start-date",
       "nifti-dicom-date",
       "nirx-header-date",
       "snirf-measurement-date",
@@ -349,6 +350,7 @@ describe("partial reads: date readers only (review round 1)", () => {
       "brainvision",
       "edf",
       "fif",
+      "mef3",
       "nifti",
       "nirx",
       "snirf",

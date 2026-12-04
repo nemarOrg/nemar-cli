@@ -14,12 +14,14 @@
 
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "bun";
 import { Hono } from "hono";
 import type { HeldImportsResponse } from "../../shared/contract/publish-metrics";
+import { bufferSource } from "../../shared/identifier-readers";
 import { type ScreenReport, parseScreenReport } from "../../shared/identifier-screen-report";
+import { MEF3_READER } from "../../shared/readers/mef3";
 import {
   type StandIn,
   standInUrlFor,
@@ -632,6 +634,53 @@ describe("what is never acknowledged, and the cause it is held for", () => {
     expect(row(credited).identifier_screen_ack_reason).toContain(
       "acknowledged: fif-meas-date, partial read:limit",
     );
+  });
+
+  test("a MEF3 read left partial by a person field is never acknowledged; a MEF3 date is", async () => {
+    // The real reader over real MEF3 metadata (test/fixtures/mef3): what it says is what the
+    // report carries, so a reader that called a cut subject name a credited reason fails here.
+    const mef3Dir = join(import.meta.dir, "..", "..", "test", "fixtures", "mef3");
+    const session = "sub-c02_ses-Longterm_task-Stimulation_acq-Stim612001_run-72_ieeg.mefd";
+    const subjectTmet = `edited/${session}/subject.timd/subject-000000.segd/subject-000000.tmet`;
+    const realTmet = readdirSync(join(mef3Dir, session), { recursive: true })
+      .map(String)
+      .find((f) => f.endsWith(".tmet")) as string;
+    const scanMef3 = (bytes: Uint8Array, path: string) =>
+      MEF3_READER.scan(bufferSource(bytes), path, MEF3_READER.limits);
+    // Cut inside subject_name_1: the subject's names are not read.
+    const subject = new Uint8Array(readFileSync(join(mef3Dir, subjectTmet)));
+    const cut = await scanMef3(subject.slice(0, 13_350), subjectTmet);
+    expect(cut.coverage).toBe("partial");
+    const id = seed({
+      screen: report(MIRROR, "unchecked", {
+        formats: {},
+        partial: {
+          reasons: [cut.incomplete as string],
+          byFormat: { mef3: { files: 1, read: 0, partial: 1, failed: 0 } },
+        },
+      }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("acknowledgment-needed");
+    expect(row(id)).toMatchObject({
+      identifier_screen_ack_at: null,
+      held_cause: "no-rule",
+      held_detail: "screen_incomplete",
+    });
+    // A real session read in full: its start date alone, credited and acknowledged.
+    db.run("DELETE FROM publication_requests");
+    db.run("DELETE FROM import_jobs");
+    db.run("DELETE FROM datasets");
+    const real = await scanMef3(
+      new Uint8Array(readFileSync(join(mef3Dir, session, realTmet))),
+      `${session}/${realTmet}`,
+    );
+    expect(real.coverage).toBe("complete");
+    expect(real.findings.map((f) => f.kind)).toEqual(["mef3-start-date"]);
+    const credited = seed({
+      screen: report(MIRROR, "review", { kinds: { "mef3-start-date": 1 }, formats: {} }),
+    });
+    expect(await releaseHeldImport(env(), MIRROR, "screen-callback")).toBe("released");
+    expect(row(credited).identifier_screen_ack_reason).toContain("acknowledged: mef3-start-date");
   });
 
   test("a direct identifier is never acknowledged: direct-identifier", async () => {
