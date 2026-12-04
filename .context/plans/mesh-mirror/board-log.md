@@ -37,6 +37,10 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:45-08:00 | Program board rules apply: hot-file tokens from the lead (admin.ts, index.ts, wrangler toml, openapi.json, decisions README); timings append-only; ADR number from the lead; publish-job merge-gate ruling | owner | coordinator relay of the program lead, 2026-12-03 |
 | 2026-12-03T17:45-08:00 | ADR 0155 assigned to the MeSH mirror; additive-only tokens until epic-to-dev: admin.ts (import + addCommand), decisions README (0135 line + 0155 row), index.ts (one /mesh mount, one GET / entry, one early-return cron branch), wrangler toml (prod cron string only), openapi.json (P5 entry only) | owner | program lead grant via coordinator, 2026-12-03 |
 | 2026-12-03T17:45-08:00 | #2730 and #2731 in milestone 0.10.71; epic-to-dev merge belongs to the lead, after G1a's guards reach dev | owner | program lead |
+| 2026-12-03T18:55-08:00 | admin.ts grant extended to the seven mesh_alerts sibling lines of storage_alerts | owner | program lead grant via coordinator; asks that CLI and backend category lists agree and alerts stay production-only |
+| 2026-12-03T19:01-08:00 | Mesh alert evaluated before and after the cron's step loop; empty alerts only with no load updated in 48 h and a check attempted | mesh-mirror-manager | a run killed mid-loop would otherwise never alert; the first production load spans two runs and must not mail empty |
+| 2026-12-03T19:06-08:00 | Merge gate also requires gh run list --commit <head> --workflow Tests to show a completed success run | owner | program lead refinement: gh pr checks can exit 0 while Tests is still queued |
+| 2026-12-03T19:15-08:00 | A loading release counts as in progress for the empty alert only while lastError is null, updatedAt within 48 h and startedAt within 72 h | mesh-mirror-manager | round 2 showed each failed step refreshes updated_at, so a stuck load hid the empty alert for 35 days |
 
 ## Log
 
@@ -63,3 +67,12 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:03-08:00 | P5 r1: contract Imp (ACAO * with credentials breaks NEMAR origins), Sug (D1 error falls to bare 500); verification Imp (year check untested apart from UTC year), Mod (notice on empty), Mod (GET /mesh counts masked); constants move rejected with reason |
 | 2026-12-03T18:11-08:00 | P3 CI: two pins caused by the diff (admin --help group count, api/admin export pin); P5 follow-up 11f5bf37 pushed |
 | 2026-12-03T18:40-08:00 | P3 merged as 7c6e8180; P5 CI red on its own test's 5 s hook timeout, sent back with the epic merge |
+| 2026-12-03T18:55-08:00 | lead check: no test ties the CLI admin alert list to ADMIN_ALERT_CATEGORIES (mail-categories.unit pins backend only); to be added in P6's fix round via the CLI's real help output |
+| 2026-12-03T19:01-08:00 | P6 r1: contract Imp (flaky duration compare), Imp (alert after loop only); verification Imp (alert wiring untested), Imp (log level untested), Sug (boundaries), Sug (guard); all accepted |
+| 2026-12-03T19:02-08:00 | P5 merged as 5f99df66; P6 must merge the epic in (index.ts import block, timings rows) |
+| 2026-12-03T19:06-08:00 | retro-check: Tests completed/success on every merged phase head (ab1d5b29, adc1bfad, f4dbe25e, b7cda217, a298adc3) |
+| 2026-12-03T19:08-08:00 | F1 PR 2795: ADR 0155 with 4 corrections from code; TOLERATED_GAPS 153,154; live NLM test timeoutMs 60 s; implementer notes ADR 0153/0154 duplicates on other branches (lead's) |
+| 2026-12-03T19:32-08:00 | P6 CI bfbc37d8: cron-sweep-wiring pin needs runMeshSyncCron declared (diff); shard 4 locale install fault (infra, reruns with the next push) |
+| 2026-12-03T19:45-08:00 | P6 CI 707da164: only failure is the German locale install on shard 1 (infra); one rerun of failed jobs |
+| 2026-12-03T19:52-08:00 | P6 merged as f9343ea7; F1 unblocked |
+| 2026-12-03T20:07-08:00 | F1 merged as a0e3a9c8 (Tests completed/success on e2908ce7); every phase merged; finalizing: dev merge, epic PR, seam review |
