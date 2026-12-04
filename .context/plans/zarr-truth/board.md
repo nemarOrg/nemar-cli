@@ -19,8 +19,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g8-zarr-truth |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-03T16:07-08:00 |
-| Next tick | 2026-12-03T16:37-08:00 |
+| Last tick | 2026-12-03T16:38-08:00 |
+| Next tick | 2026-12-03T17:08-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:58-08:00 |
 
@@ -47,7 +47,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 40 | 4 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
+| Agents today | 40 | 16 | daily | implementers, reviewers, advisors spawned; the plan approval covers this limit |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 2 | never | lead tier; frontier only when the owner or the plan says |
 
@@ -60,12 +60,12 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | ID | Title | Wave | Tier | Needs | Slot | State | Depends | PR | Review | Started | Timebox | Next |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 8h | awaiting report; ADR 0154 forwarded |
-| C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | active | - | - | - | 2026-12-03T16:06 | 6h | awaiting report |
+| A1 | #1379 owner-signed deploy tags | - | worker-hard | - | claude-worker | review | - | 2768 | r1 code+errors+tests+comments 7 Moderate fixed (8bcf58b6); r2 delta clean | 2026-12-03T16:06 | 8h | CI; adr-index red only on missing 0153 (lead question open) |
+| C1 | #1833 #2192 host conditions, finite PLF | - | worker | - | claude-worker | done | - | 2764 | r1 code+errors+tests+comments 4 Moderate fixed (c61606a9); no r2 (not substantial) | 2026-12-03T16:06 | 6h | merged e7ba5335 |
 | C3 | #1802 total-failure index, zero discovery | - | worker-hard | - | - | todo | C1 | - | - | - | 8h | card written; advisor check (rule 19, data integrity) running; dispatch after C1 merges |
 | C4 | #1666 carried failures survive a retry | - | worker | - | - | todo | C3 | - | - | - | 6h | card ready; dispatch after C3 merges |
-| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | - | todo | - | - | - | - | 8h | card ready; backend webhook + read-only drift tool, no hallu-zarr.sh |
-| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | - | todo | - | - | - | - | 4h | dispatch when a slot frees |
+| Q1 | #1803 requeue on source-commit drift | - | worker-hard | - | claude-worker | review | - | 2773 | r1 code+errors+comments+tests 1 Important 2 Moderate fixed (ad072060); no r2 (not substantial) | 2026-12-03T17:05 | 8h | CI on ad072060, then merge |
+| B1 | #1567 sweep logic version re-arms stamps | - | worker | - | claude-worker | review | - | 2766 | r1 code+errors+comments+tests 1 Moderate fixed (f79a3bc5); no r2 (not substantial) | 2026-12-03T16:30 | 4h | CI on 14089535, then merge |
 | B2 | #1805 failure codes per dataset in API | - | worker | token | - | todo | C4 | - | - | - | 6h | card ready; after C4 merges, ask lead for openapi token |
 | B3 | #1806 every served store has a verdict | - | worker | R1 | - | outline | B1 | - | - | - | 6h | R1 queued to owner by lead |
 | O1 | #2292 nm000411 diagnosis and requeue | - | - | R3 | - | blocked | - | - | - | - | - | R3 queued to owner by lead |
@@ -91,7 +91,19 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Agent | Role | Slot | Model | Step | Started | State |
 |---|---|---|---|---|---|---|
-| a1-impl | implementer | claude-worker | Opus high | A1 | 2026-12-03T16:06 | running |
-| c1-impl | implementer | claude-worker | Opus medium | C1 | 2026-12-03T16:06 | running |
+| a1-impl | implementer | claude-worker | Opus high | A1 | 2026-12-03T16:06 | done |
+| c1-impl | implementer | claude-worker | Opus medium | C1 | 2026-12-03T16:06 | done |
 | c3-advisor | advisor | claude-opus | Opus high | C3 | 2026-12-03T16:07 | done |
 | a1-advisor | advisor | claude-opus | Opus high | A1 | 2026-12-03T15:58 | done |
+| c1-rev-contract | reviewer | claude-opus | Opus medium | C1 | 2026-12-03T16:28 | done |
+| c1-rev-verify | reviewer | claude-opus | Opus medium | C1 | 2026-12-03T16:28 | done |
+| b1-impl | implementer | claude-worker | Opus medium | B1 | 2026-12-03T16:30 | done |
+| b1-rev-contract | reviewer | claude-opus | Opus medium | B1 | 2026-12-03T17:03 | done |
+| b1-rev-verify | reviewer | claude-opus | Opus medium | B1 | 2026-12-03T17:03 | done |
+| q1-impl | implementer | claude-worker | Opus high | Q1 | 2026-12-03T17:05 | done |
+| a1-rev-contract | reviewer | claude-opus | Opus medium | A1 | 2026-12-03T16:39 | done |
+| a1-rev-verify | reviewer | claude-opus | Opus medium | A1 | 2026-12-03T16:39 | done |
+| a1-rev-maint | reviewer | claude-opus | Opus medium | A1 | 2026-12-03T16:39 | done |
+| q1-rev-contract | reviewer | claude-opus | Opus medium | Q1 | 2026-12-03T16:52 | done |
+| q1-rev-verify | reviewer | claude-opus | Opus medium | Q1 | 2026-12-03T16:52 | done |
+| a1-rev-delta | reviewer | claude-opus | Opus medium | A1 | 2026-12-03T17:11 | done |
