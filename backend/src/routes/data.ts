@@ -1995,9 +1995,9 @@ dataRoutes.get("/:datasetId/page-bundle.json", (c) => {
 // ===========================================================================
 // QA artifact route: /<id>/qa/*  (see #511)
 //
-// Mirrors `/data/qumulo/openneuro/processed/<id>/` from SDSC Hallu into
-// `s3://nemar/<id>/qa/` via `scripts/hallu-qa-sync.sh` (hourly cron). This
-// route exposes that tree at `data.nemar.org/<id>/qa/...`:
+// Serves the QA tree that a retired Hallu cron mirrored into `s3://nemar/<id>/qa/`.
+// That sync was retired on 2026-10-13; nothing in this repository writes that tree now.
+// The route serves the uploads already there, at `data.nemar.org/<id>/qa/...`:
 //
 //   GET /<id>/qa/                                 -> directory listing (root)
 //   GET /<id>/qa/dataqual.json                    -> 302 to presigned S3 GET
