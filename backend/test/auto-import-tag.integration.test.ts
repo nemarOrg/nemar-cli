@@ -1,93 +1,87 @@
 /**
- * The auto-import pins its dispatch to the tag discovery found (epic #1046 Phase 3, ADR 0111
- * decision 10), end to end: the real `autoImportTick`, the real OpenNeuro GraphQL scan, the
- * production schema in SQLite, and a local stand-in for GitHub's dispatch endpoint (the
- * `NEMAR_GITHUB_API_URL` override the other GitHub-facing suites use). Only the destination of the
- * dispatch moves; nothing reaches GitHub.
- *
- * Integration tier (`*.integration.test.ts`): it reads openneuro.org, which is outside this
- * repository's control, so it runs where a transient outage retries instead of gating.
+ * The real auto-import tick dispatches exactly one dataset and pins the import
+ * and audit row to the tag discovery saw. OpenNeuro and GitHub are loopback
+ * HTTP stand-ins, and SQLite uses the production schema.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { isOpenNeuroTag } from "../../shared/openneuro-tag";
+import { describe, expect, test } from "bun:test";
 import { autoImportTick } from "../src/services/auto-import";
+import { OPENNEURO_GRAPHQL_URL } from "../src/services/openneuro-discovery";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 
-const OPENNEURO_GRAPHQL = "https://openneuro.org/crn/graphql";
-
-let server: ReturnType<typeof Bun.serve>;
-const dispatches: Array<{ path: string; body: Record<string, unknown> }> = [];
-
-beforeAll(() => {
-  server = Bun.serve({
-    port: 0,
-    fetch: async (req) => {
-      const url = new URL(req.url);
-      if (req.method === "POST" && url.pathname.endsWith("/dispatches")) {
-        dispatches.push({
-          path: url.pathname,
-          body: (await req.json()) as Record<string, unknown>,
-        });
-        return new Response(null, { status: 204 });
-      }
-      return new Response("not found", { status: 404 });
-    },
-  });
-  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
-    `http://127.0.0.1:${server.port}`;
-});
-
-afterAll(() => {
-  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
-  server.stop(true);
-});
-
-async function latestTagOf(id: string): Promise<string | null> {
-  const res = await fetch(OPENNEURO_GRAPHQL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      query: "query($id: ID!){ dataset(id: $id){ latestSnapshot { tag } } }",
-      variables: { id },
-    }),
-  });
-  const json = (await res.json()) as {
-    data?: { dataset?: { latestSnapshot?: { tag?: string } } };
-  };
-  return json.data?.dataset?.latestSnapshot?.tag ?? null;
-}
+const UPSTREAM_ID = "ds000248";
+const UPSTREAM_TAG = "1.2.4";
 
 describe("autoImportTick dispatches at the discovered tag", () => {
   test("the dispatch payload and the audit row carry the tag OpenNeuro reports as latest", async () => {
     const db = freshDb();
-    const env = {
-      DB: realD1(db),
-      ENVIRONMENT: "production",
-      AUTO_IMPORT_ENABLED: "true",
-      GITHUB_ADMIN_PAT: "test-pat",
-    } as unknown as Bindings;
+    const dispatches: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const edges = [
+      { id: UPSTREAM_ID, tag: UPSTREAM_TAG },
+      { id: "ds000249", tag: "2.0.0" },
+    ].map(({ id, tag }) => ({
+      node: { id, latestSnapshot: { tag, summary: { modalities: ["eeg"] } } },
+    }));
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (req.method !== "POST") return new Response(null, { status: 405 });
+        if (path === "/crn/graphql") {
+          return Response.json({
+            data: { datasets: { edges, pageInfo: { count: edges.length, hasNextPage: false } } },
+          });
+        }
+        if (path.endsWith("/dispatches")) {
+          dispatches.push({ path, body: (await req.json()) as Record<string, unknown> });
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    const seams = globalThis as { NEMAR_GITHUB_API_URL?: string };
+    const priorGithub = seams.NEMAR_GITHUB_API_URL;
+    const priorFetch = globalThis.fetch;
+    seams.NEMAR_GITHUB_API_URL = server.url.origin;
+    // Discovery has no endpoint binding. Redirect just its request at the HTTP boundary.
+    globalThis.fetch = ((input, init) =>
+      priorFetch(
+        input === OPENNEURO_GRAPHQL_URL ? new URL("/crn/graphql", server.url) : input,
+        init,
+      )) as typeof fetch;
 
-    await autoImportTick(env);
+    try {
+      const env = {
+        DB: realD1(db),
+        ENVIRONMENT: "production",
+        AUTO_IMPORT_ENABLED: "true",
+        GITHUB_ADMIN_PAT: "test-pat",
+      } as unknown as Bindings;
 
-    expect(dispatches).toHaveLength(1);
-    const payload = dispatches[0]?.body.client_payload as Record<string, string>;
-    expect(dispatches[0]?.body.event_type).toBe("onboard-openneuro");
-    const id = payload.openneuro_ids;
-    expect(id).toMatch(/^ds\d{6}$/);
-    // Discovery keeps only datasets with a snapshot summary, so the pick has a tag.
-    expect(isOpenNeuroTag(payload.openneuro_tag)).toBe(true);
+      await autoImportTick(env);
 
-    const audit = db
-      .query(
-        "SELECT details FROM audit_log WHERE action = 'auto_import_dispatch' ORDER BY id DESC LIMIT 1",
-      )
-      .get() as { details: string };
-    expect(JSON.parse(audit.details).tag).toBe(payload.openneuro_tag);
+      // Both datasets are eligible. The tick may dispatch just the first one.
+      expect(dispatches).toHaveLength(1);
+      expect(dispatches[0]).toMatchObject({
+        path: "/repos/nemarDatasets/.github/dispatches",
+        body: {
+          event_type: "onboard-openneuro",
+          client_payload: { openneuro_ids: UPSTREAM_ID, openneuro_tag: UPSTREAM_TAG },
+        },
+      });
 
-    // The same tag OpenNeuro names now, read independently of the scan. A snapshot published
-    // between the two reads would differ; that is a minutes-wide race, retried by the tier.
-    expect(await latestTagOf(id)).toBe(payload.openneuro_tag);
-  }, 180_000);
+      const audit = db
+        .query("SELECT resource_id, details FROM audit_log WHERE action = 'auto_import_dispatch'")
+        .get() as { resource_id: string; details: string };
+      expect(audit.resource_id).toBe(UPSTREAM_ID);
+      expect(JSON.parse(audit.details)).toMatchObject({ tag: UPSTREAM_TAG, candidates: 2 });
+    } finally {
+      globalThis.fetch = priorFetch;
+      seams.NEMAR_GITHUB_API_URL = priorGithub;
+      server.stop(true);
+      db.close();
+    }
+  });
 });
