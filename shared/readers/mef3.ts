@@ -24,10 +24,14 @@
  *   SNIRF's `SubjectID`). Nothing for a placeholder, the BIDS subject label or a short code; a
  *   name (a word of letters the name test flags, `Marlow`) is `mef3-subject-name` (identifier);
  *   any other text is `mef3-subject-id` (review).
- * - `session_name`: the name reading of that rule only (lead ruling on review round 1). A value
- *   that reads as a person's name is `mef3-subject-name` (identifier); a code, a pre-BIDS lab code,
- *   a BIDS-shaped name (`sub-<code>_ses-..._ieeg`) or the session directory's own name fires
- *   nothing: writers name sessions after codes, which a person need not review.
+ * - `session_name` ({@link sessionNameHit}; lead ruling on review round 2): split on `_`, `,`, `;`
+ *   and whitespace. A `sub-<value>` part is read as a subject identifier: a value that reads as
+ *   a name (`readSubjectId`) and is not the path's own BIDS subject label fires. A part keyed by
+ *   any other BIDS entity (`ses-Longterm`, `task-...`, `run-12`) is skipped: those are study
+ *   words. Any other part fires when it is a capitalized word (`Marlow`), or a word of a script
+ *   without letter case (`王`), that the name test flags; a lowercase word (`ieeg`, `original`)
+ *   does not, because the name test flags almost every word and sessions are named with them.
+ *   A hit is `mef3-subject-name` (identifier); nothing else in a session name is a finding.
  * - `recording_location`, `session_description` and `channel_description`: the free-text rules
  *   (`freeTextFindings`: a home-directory path, an email address or a phone number), as
  *   `mef3-freetext` (review).
@@ -49,7 +53,7 @@
 
 // Types only: the registry imports the readers, so a runtime import back would be a cycle.
 import type { FormatReader, ReaderLimits, ReaderResult } from "../identifier-readers";
-import { type Finding, shapeOf } from "../identifier-scan";
+import { type Finding, isNameLike, shapeOf } from "../identifier-scan";
 import { EMPTY_VALUES } from "./hdf5-generic";
 import { bidsSubjectLabel, readSubjectId } from "./snirf";
 import { freeTextFindings, pairByName, stem } from "./text-header";
@@ -270,10 +274,68 @@ export function mef3StartDate(metadata: Mef3Metadata): string | null {
   return date.toISOString().slice(0, 10);
 }
 
-/** The session directory's own name in a path (`a.mefd/...` gives `a`), or null. */
-function sessionDirName(path: string): string | null {
-  const dir = path.split("/").find((s) => s.toLowerCase().endsWith(".mefd"));
-  return dir === undefined ? null : dir.slice(0, -".mefd".length);
+/** The BIDS entity keys (BIDS 1.10, Appendix "Entities"): a `key-value` part with one is no name. */
+const BIDS_ENTITY_KEYS: ReadonlySet<string> = new Set([
+  "sub",
+  "ses",
+  "sample",
+  "task",
+  "tracksys",
+  "acq",
+  "nuc",
+  "voi",
+  "ce",
+  "trc",
+  "stain",
+  "rec",
+  "dir",
+  "run",
+  "mod",
+  "echo",
+  "flip",
+  "inv",
+  "mt",
+  "part",
+  "proc",
+  "hemi",
+  "space",
+  "split",
+  "recording",
+  "chunk",
+  "seg",
+  "res",
+  "den",
+  "label",
+  "desc",
+]);
+
+/** A capitalized word of letters (and `'`), as a given or family name is written. */
+const CAPITALIZED_WORD = /^\p{Lu}[\p{Ll}']*\p{Ll}$/u;
+/** A word of a script without letter case (Han, Kana, Hangul, Arabic, ...). */
+const CASELESS_WORD = /^\p{Lo}+$/u;
+
+/**
+ * The part of a session name that reads as a person's name (see the module's rules), or null.
+ * Returns the part itself, for its shape only.
+ */
+export function sessionNameHit(value: string, path: string): string | null {
+  for (const part of value.split(/[_,;\s]+/u)) {
+    if (part === "" || isMef3Placeholder(part, path)) continue;
+    const keyed = /^([A-Za-z]+)-(.+)$/.exec(part);
+    if (keyed && BIDS_ENTITY_KEYS.has((keyed[1] as string).toLowerCase())) {
+      if ((keyed[1] as string).toLowerCase() !== "sub") continue;
+      // `readSubjectId` reads the path's own BIDS subject label, and a code, as nothing.
+      const subject = keyed[2] as string;
+      if (readSubjectId(subject, path) === "name") return subject;
+      continue;
+    }
+    // Not a BIDS entity: each hyphenated piece (`Marie-Claire`, `Marlow-sub`) on its own.
+    const hit = part
+      .split("-")
+      .find((w) => (CAPITALIZED_WORD.test(w) || CASELESS_WORD.test(w)) && isNameLike(w, true));
+    if (hit !== undefined) return hit;
+  }
+  return null;
 }
 
 /**
@@ -315,14 +377,14 @@ export function scanMef3Metadata(metadata: Mef3Metadata, path: string): Finding[
     }
     out.push(...subjectIdFindings(s3.subjectId, "mef3.subject_ID", path));
   }
-  const session = metadata.sessionName.trim();
-  if (session !== "" && session.toLowerCase() !== sessionDirName(path)?.toLowerCase()) {
-    // The name reading only: other text in a session name is a code, not a person's call.
-    out.push(
-      ...subjectIdFindings(session, "mef3.session_name", path).filter(
-        (f) => f.kind === "mef3-subject-name",
-      ),
-    );
+  const sessionHit = sessionNameHit(metadata.sessionName, path);
+  if (sessionHit !== null) {
+    out.push({
+      kind: "mef3-subject-name",
+      severity: "identifier",
+      field: "mef3.session_name",
+      shape: shapeOf(sessionHit),
+    });
   }
   const text: [string, string][] = [];
   if (s3) text.push(["mef3.recording_location", s3.recordingLocation]);

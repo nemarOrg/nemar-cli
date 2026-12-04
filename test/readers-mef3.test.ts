@@ -367,12 +367,24 @@ describe("the rules", () => {
     }
   });
 
-  test("session name: a person's name is an identifier; a code, a BIDS-shaped name or the directory's fires nothing", () => {
+  test("session name: a name in any part is an identifier; codes, BIDS entities and lowercase words are not", () => {
     const found = (value: string) =>
       scanMef3Metadata(metadataOf(withText(base, SESSION_NAME, 256, value)), PATH);
     const fires = (value: string) => found(value).map((f) => `${f.kind}/${f.severity}/${f.field}`);
     expect(fires("Marlow")).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
     expect(fires("Avery Marlow")).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
+    // Names joined by punctuation, or in the subject entity, are names all the same.
+    for (const named of [
+      "sub-Marlow_ses-01",
+      "sub-marlow_ses-01",
+      "Avery_Marlow",
+      "Marlow,Avery",
+      "Marlow;ses-01",
+      "run-01_Marie-Claire",
+      "王_ses-01",
+    ]) {
+      expect(fires(named), named).toEqual(["mef3-subject-name/identifier/mef3.session_name"]);
+    }
     // Shaped as ds004977's: a pre-BIDS lab code in a BIDS-like name. Under subject_ID this text is
     // for review; as a session name it fires nothing.
     expect(fires("sub-RESP0123_ses-ieeg01_task-ccep_run-12_ieeg_original")).toEqual([]);
@@ -383,15 +395,39 @@ describe("the rules", () => {
       "",
       "RESP0123",
       "SUB-2_ses-ieeg01_task-ccep_run-12_IEEG",
+      // ds004624's shape: the subject entity is the path's label; the others are study words.
+      "sub-2_ses-Longterm_task-Stimulation_acq-Stim612001_run-72_ieeg",
+      "sub-2_ses-ieeg01_task-ccep_run-12_ieeg",
       "sub-2",
       "not_entered",
       "S0012",
     ]) {
       expect(fires(nothing), nothing).toEqual([]);
     }
-    // The real ds004624 file's session name is its directory's.
+    // Both real files' session names fire nothing (ds004624: the directory's own BIDS name;
+    // ds004977: a pre-BIDS lab code in a BIDS-like name).
     expect(scanMef3Metadata(metadataOf(load(REAL_C02)), REAL_C02).map((f) => f.field)).toEqual([
       "mef3.start_time",
+    ]);
+    expect(scanMef3Metadata(metadataOf(load(REAL_2)), REAL_2)).toEqual([]);
+  });
+
+  test("session name: the subject entity that is the path's own label is not a finding", () => {
+    const path =
+      "sub-Marlow/ieeg/sub-Marlow_task-rest_ieeg.mefd/c.timd/c-000000.segd/c-000000.tmet";
+    const bytes = withText(base, SESSION_NAME, 256, "sub-Marlow_ses-01_task-rest");
+    expect(scanMef3Metadata(metadataOf(bytes), path)).toEqual([]);
+    const other = "sub-Avery/ieeg/a.mefd/c.timd/c-000000.segd/c-000000.tmet";
+    expect(scanMef3Metadata(metadataOf(bytes), other).map((f) => f.field)).toEqual([
+      "mef3.session_name",
+    ]);
+  });
+
+  test("session name: a name is a name even when the session directory carries it", () => {
+    const path = "sub-2/ieeg/Marlow.mefd/c.timd/c-000000.segd/c-000000.tmet";
+    const found = scanMef3Metadata(metadataOf(withText(base, SESSION_NAME, 256, "Marlow")), path);
+    expect(found.map((f) => `${f.kind}/${f.severity}/${f.field}`)).toEqual([
+      "mef3-subject-name/identifier/mef3.session_name",
     ]);
   });
 
