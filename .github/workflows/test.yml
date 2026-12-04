@@ -1245,13 +1245,16 @@ jobs:
           # already exists): config.json unreadable, so a read by code that does not swallow the error
           # fails on the spot, and the directory writable, so a swallowed write lands where verify
           # sees it. verify runs once, after the last half or on any earlier exit (the trap below), as
-          # soon as setup has written the state file; a changed sentinel fails the shard.
+          # soon as setup has succeeded; a changed sentinel fails the shard.
           # loopback-only.sh keeps HOME, so the tests see this one.
           # home-sentinel:begin
           sentinel_state="$RUNNER_TEMP/home-sentinel.state"
+          # Set on the line after setup, so a state file lost after it reaches the script's own
+          # "state file ... is missing" error instead of skipping verify.
+          sentinel_planted=0
           sentinel_checked=0
           verify_sentinel() {
-            if [ "$sentinel_checked" != 0 ] || [ ! -f "$sentinel_state" ]; then return 0; fi
+            if [ "$sentinel_checked" != 0 ] || [ "$sentinel_planted" = 0 ]; then return 0; fi
             sentinel_checked=1
             scripts/ci/home-sentinel.sh verify "$sentinel_state"
           }
@@ -1281,6 +1284,7 @@ jobs:
           ran=0; tests=0; passed=0; failed=0
           # The home sentinel (#1349, see the trap above).
           scripts/ci/home-sentinel.sh setup "$sentinel_state"
+          sentinel_planted=1
           for half in $(seq 1 "$halves"); do
             part=$(( (shard - 1) * halves + half ))
             parts=$(( SHARD_TOTAL * halves ))

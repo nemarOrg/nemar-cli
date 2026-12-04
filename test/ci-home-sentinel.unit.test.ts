@@ -208,6 +208,9 @@ describe("the unit-pure shard step wraps its halves in the sentinel", () => {
     const end = all.findIndex((l) => l.trim() === "# home-sentinel:end");
     return begin >= 0 && end > begin ? all.slice(begin + 1, end).join("\n") : "";
   })();
+  const setupAt = lines.findIndex((l) => /^\s*scripts\/ci\/home-sentinel\.sh setup /.test(l));
+  /** The step's setup call and the line after it that arms verify, as the step has them. */
+  const setupLines = setupAt >= 0 ? lines.slice(setupAt, setupAt + 2).join("\n") : "false";
   const trapLine = lines.find((l) => /^\s*trap .*verify_sentinel.* EXIT$/.test(l))?.trim() ?? "";
 
   test("the step runs in bash", () => {
@@ -218,6 +221,8 @@ describe("the unit-pure shard step wraps its halves in the sentinel", () => {
   test("setup runs, unguarded, before the first loopback-only half", () => {
     const setup = at(/^\s*scripts\/ci\/home-sentinel\.sh setup /);
     expect(lines[setup]?.trim()).toBe('scripts/ci/home-sentinel.sh setup "$sentinel_state"');
+    // verify is armed by this flag, not by the state file existing (a lost file must fail).
+    expect(lines[setup + 1]?.trim()).toBe("sentinel_planted=1");
     const loopStart = at(/^\s*for half in /);
     const firstHalf = at(/^\s*scripts\/ci\/loopback-only\.sh /);
     expect(setup).toBeGreaterThanOrEqual(0);
@@ -252,7 +257,7 @@ describe("the unit-pure shard step wraps its halves in the sentinel", () => {
       "sleep 30 & sampler=$!",
       block,
       trapLine,
-      'scripts/ci/home-sentinel.sh setup "$sentinel_state"',
+      setupLines,
       tamper ? `echo leaked > "$HOME/.config/nemar/stray.json"` : ":",
       body,
     ].join("\n");
@@ -281,6 +286,16 @@ describe("the unit-pure shard step wraps its halves in the sentinel", () => {
     const r = stepTail("exit 3");
     expect(r.code).toBe(3);
     expect(r.out).toContain("is unchanged");
+  });
+
+  test("a state file lost after setup fails verify instead of skipping it", () => {
+    const r = stepTail(
+      'rm "$sentinel_state"\nfailed=0\nverify_sentinel || failed=1\necho "failed=$failed"\nexit 0',
+      true,
+    );
+    expect(r.out).toContain("::error::home-sentinel: state file");
+    expect(r.out).toContain("is missing");
+    expect(r.out).toContain("failed=1");
   });
 
   test("verify runs once: the loop's call and the trap do not repeat it", () => {
