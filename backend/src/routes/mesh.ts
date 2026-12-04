@@ -30,6 +30,7 @@ import {
   type MeshLookupMatch,
   type MeshServiceWire,
 } from "../../../shared/contract/mesh";
+import { type ErrorReason, exceptionReason, withErrorReason } from "../middleware/server-errors";
 import {
   MESH_ACKNOWLEDGMENT,
   MESH_ATTRIBUTION_HEADER_NAMES,
@@ -83,12 +84,13 @@ function setAttribution(c: MeshContext, state: MeshMirrorState, freshness: MeshF
 
 /**
  * Open CORS for these routes and read the mirror's state once, judging its freshness at this
- * request's wall-clock time, with the attribution headers set from it. Answers null, with the
- * headers of an empty mirror, when the state cannot be read.
+ * request's wall-clock time, with the attribution headers set from it. When the state cannot be
+ * read, answers the failure's reason for the server-error record instead, with the headers of an
+ * empty mirror set.
  */
 async function openMeshAnswer(
   c: MeshContext,
-): Promise<{ state: MeshMirrorState; freshness: MeshFreshness } | null> {
+): Promise<{ state: MeshMirrorState; freshness: MeshFreshness } | { failed: ErrorReason }> {
   // Anyone may read MeSH from any page. An origin the global middleware already reflected keeps
   // its reflection, since it also sends `Access-Control-Allow-Credentials: true`, which a browser
   // refuses beside `*` for a request made with credentials.
@@ -107,7 +109,7 @@ async function openMeshAnswer(
   } catch (err) {
     console.error("[mesh] reading the mirror state failed:", err);
     setAttribution(c, UNREADABLE_STATE, meshMirrorFreshness(UNREADABLE_STATE, new Date()));
-    return null;
+    return { failed: exceptionReason(err) };
   }
   const freshness = meshMirrorFreshness(state, new Date());
   setAttribution(c, state, freshness);
@@ -136,7 +138,9 @@ const unavailable = (c: MeshContext, message = "The MeSH mirror holds no served 
     { "Retry-After": String(MESH_RETRY_AFTER_SECONDS) },
   );
 
-const UNREADABLE_MESSAGE = "The MeSH mirror cannot be read right now.";
+/** A database error, recorded in the server-error dataset by its exception class. */
+const unreadable = (c: MeshContext, reason: ErrorReason) =>
+  withErrorReason(unavailable(c, "The MeSH mirror cannot be read right now."), reason);
 
 /** Characters, not UTF-16 units. */
 const charLength = (s: string) => Array.from(s).length;
@@ -182,7 +186,7 @@ meshRoutes.get("/lookup/descriptor", async (c) => {
   const opened = await openMeshAnswer(c);
   const parsed = parseLookupQuery(c);
   if (!parsed.ok) return invalid(c, parsed.message);
-  if (!opened) return unavailable(c, UNREADABLE_MESSAGE);
+  if ("failed" in opened) return unreadable(c, opened.failed);
 
   const active = opened.state.active;
   if (!active) return unavailable(c);
@@ -208,7 +212,7 @@ meshRoutes.get("/lookup/descriptor", async (c) => {
     // A database error says nothing about MeSH, so it is an unavailable mirror, never a miss.
     console.error("[mesh] the descriptor lookup failed:", err);
     setAttribution(c, UNREADABLE_STATE, meshMirrorFreshness(UNREADABLE_STATE, new Date()));
-    return unavailable(c, UNREADABLE_MESSAGE);
+    return unreadable(c, exceptionReason(err));
   }
   if (result.status === "refused") {
     return invalid(
@@ -227,7 +231,7 @@ meshRoutes.get("/lookup/descriptor", async (c) => {
 
 meshRoutes.get("/", async (c) => {
   const opened = await openMeshAnswer(c);
-  if (!opened) return unavailable(c, UNREADABLE_MESSAGE);
+  if ("failed" in opened) return unreadable(c, opened.failed);
   const { state, freshness } = opened;
   const active = state.active;
   const body: MeshServiceWire = {

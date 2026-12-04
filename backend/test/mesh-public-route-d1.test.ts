@@ -22,6 +22,10 @@ import {
 } from "../../shared/contract/mesh";
 import worker from "../src/index";
 import {
+  ERROR_REASON_HEADER,
+  __resetServerErrorCapForTests,
+} from "../src/middleware/server-errors";
+import {
   MESH_ACKNOWLEDGMENT,
   MESH_STALE_NOTICE,
   MESH_TERMS_URL,
@@ -132,13 +136,19 @@ function call(
   db: D1Database = currentDb,
   mount = "",
   origin = FOREIGN_ORIGIN,
+  extraEnv: Partial<Bindings> = {},
 ): Promise<Response> {
   return worker.fetch(
     new Request(`https://api.nemar.org${mount}${path}`, {
       headers: { Origin: origin, "CF-Connecting-IP": "203.0.113.41" },
     }),
     // Not `development`: that environment skips the rate limiter.
-    { DB: db, ENVIRONMENT: "test", API_BASE_URL: "https://api.nemar.org" } as unknown as Bindings,
+    {
+      DB: db,
+      ENVIRONMENT: "test",
+      API_BASE_URL: "https://api.nemar.org",
+      ...extraEnv,
+    } as unknown as Bindings,
     ctx,
   );
 }
@@ -280,11 +290,25 @@ describe("GET /mesh/lookup/descriptor", () => {
   });
 
   test("an unreadable mirror state answers 503 unavailable, attributed as empty", async () => {
+    __resetServerErrorCapForTests();
+    const points: AnalyticsEngineDataPoint[] = [];
+    const recorder = {
+      writeDataPoint: (point?: AnalyticsEngineDataPoint) => {
+        if (point) points.push(point);
+      },
+    } as AnalyticsEngineDataset;
     const { res, logged } = await loggingErrors(() =>
-      lookup("label=electroencephalography", stateBrokenDb),
+      call(`${LOOKUP}?label=electroencephalography`, stateBrokenDb, "", FOREIGN_ORIGIN, {
+        ANALYTICS_ERRORS: recorder,
+      }),
     );
     await expectUnreadable(res);
     expect(logged).toEqual(["[mesh] reading the mirror state failed:"]);
+    // The failure is recorded by its exception class (D1's error is a plain `Error`), not as
+    // `unclassified`, and the internal reason header never leaves.
+    expect(res.headers.get(ERROR_REASON_HEADER)).toBeNull();
+    expect(points).toHaveLength(1);
+    expect(points[0]?.blobs?.[6]).toBe("exception:Error");
   });
 
   test("a failing lookup answers 503 unavailable, attributed as empty, never a miss", async () => {
