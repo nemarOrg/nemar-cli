@@ -321,6 +321,7 @@
     "backend/test/imports-verify-route.test.ts": 297,
     "backend/test/imports-withdrawn-count.test.ts": 475,
     "backend/test/inbound-mail.test.ts": 2550,
+    "backend/test/invocation-budget.test.ts": 1456,
     "backend/test/landing-mirror-flag.test.ts": 309,
     "backend/test/landing-payload-archive.test.ts": 19,
     "backend/test/launch-secret-forms.test.ts": 16,
