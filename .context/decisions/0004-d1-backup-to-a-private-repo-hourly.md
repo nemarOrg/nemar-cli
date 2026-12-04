@@ -80,9 +80,11 @@ the dump spans the window, table by table, and bookmarks advance even without wr
 The bookmarks say where on the timeline to look; the dump is the copy.
 
 **5. Derived tables are kept as schema and skipped as rows.**
-The MeSH mirror (migration `0180_mesh_mirror.sql`: the `mesh_*` tables and the trigram fts5 table `mesh_label_fts`) is derived from NLM's yearly descriptor file, and `nemar admin mesh sync` or its daily cron rebuilds it from NLM after a restore, which the Worker reads as an empty mirror until then.
+The MeSH mirror (migration `0180_mesh_mirror.sql`: the `mesh_*` tables and the trigram fts5 table `mesh_label_fts`) is derived from NLM's yearly descriptor file.
+It is rebuilt from NLM by the MeSH mirror's sync (`nemar admin mesh sync`, and in production its daily cron, being built in the MeSH mirror epic) after a restore; until then the Worker reads the mirror as empty.
+The mirror's own ADR is written when that epic is finalized, so this paragraph cites the migration file instead of an ADR title.
 So the export captures the schema of every `mesh_*` table, `mesh_label_fts` included, and skips their rows and the fts5 shadow tables, and `manifest.json` names the skipped tables in `skipped_derived_tables`.
-This shortens nothing that cannot be rebuilt;
+This shortens nothing that cannot be rebuilt (the sync state, including a refused-file fingerprint, is recomputed by the next check);
 it keeps the virtual table out of `wrangler d1 export --table`, which refuses one, and keeps roughly 35 to 70 MB of rows out of `data.sql` (43.5 MB on 2026-12-03, against GitHub's 100 MB file limit).
 
 ### What can be recovered, before and after
