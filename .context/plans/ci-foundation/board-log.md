@@ -173,3 +173,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T09:08-08:00 | Verified #2858 final review delta at 557693ce. Seven in-scope files change comments and consolidate identical imports. Fresh Tests required before phase merge. |
 | 2026-12-04T09:13-08:00 | B2c fixes worker exited 0 on 557693ce; 480 targeted tests and quick gates passed. Tests 47383613662 still running. No new lead mail. |
 | 2026-12-04T09:18-08:00 | B2c exact-head CI has one integration shard still running. The other applicable checks, including publish, have passed. B2d remains queued behind the merge. |
+| 2026-12-04T09:21-08:00 | Squash-merged #2858 into #2813 at d213dca0 after round 1 converged and all applicable exact-head Tests and publish passed. |
+| 2026-12-04T09:22-08:00 | Dispatched and verified B2d thread 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf, Sol medium, correct cwd, 39 GiB free. Removed the clean B2c worktree and retained branch and receipts. |

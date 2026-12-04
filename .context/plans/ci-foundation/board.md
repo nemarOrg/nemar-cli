@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | Bounded waits up to 10m; act earlier when new evidence arrives |
-| Last tick | 2026-12-04T09:18-08:00 |
-| Next tick | 2026-12-04T09:23-08:00 |
+| Last tick | 2026-12-04T09:22-08:00 |
+| Next tick | 2026-12-04T09:27-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 30 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 31 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -89,11 +89,11 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
 | B3 | Timing tests independent of load 2377 | - | worker-hard | none | - | done | B2 | 2847 | Lead r2 all r1 items fixed. Both stale timing rows addressed at a7c98976 and verified; no third review. | 2026-12-04T00:49-08:00 | 8h | Merged 4ba8f4aa (Tests 47371507650 success at a7c98976); #2849 included. Preserve Release A assertions at dev sync. |
 | B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | - | done | B2 | 2848 | Lead r2 cleared all r1 fixes. Header-only nit fixed and independently verified at ba03ac55; no third review. | 2026-12-04T00:56-08:00 | 8h | Merged 5ff5f7c0 (Tests 47373530758 success at ba03ac55 and publish passed). B2c now unblocked. |
-| B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | codex | review | B2b | 2858 | r1 lead: both findings fixed and verified at 557693ce. No delta round. PR comment 7418316746. | 2026-12-04T08:25-08:00 | 4h | Verified the comments and equivalent import consolidation. Wait for exact-head Tests and publish at 557693ce before merging. |
+| B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | codex | done | B2b | 2858 | r1 lead: both findings fixed and verified at 557693ce. No delta round. PR comment 7418316746. | 2026-12-04T08:25-08:00 | 4h | Merged as d213dca0. Tests 47383613662 completed/success at 557693ce; publish passed. B2d unblocked. |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
 | B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | - | done | S1,B2 | 2845 | Lead r1: 1 Important, 2 suggestions fixed. Lead r2 clean at b60c4b8f (all resolved). | 2026-12-04T00:32-08:00 | 6h | Merged by lead as f498099b after round 2 and green phase Tests. First release exercise belongs to the lead. |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | done | S1,B4 | 2846 | Lead r2 all r1 items fixed. Cache fallback and positive group PID guard fixed and verified at acfe584a; no third review. | 2026-12-04T00:45-08:00 | 6h | Merged 2c974bb3 (Tests 47371613938 success at acfe584a, publish passed). |
-| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | - | todo | B2c | - | - | - | 4h | Run after B2c merges. Keep runtime coverage and test compiler settings intact. |
+| B2d | [Type-check lifecycle guard](cards/B2d.md) | - | worker | none | codex | active | B2c | - | - | 2026-12-04T09:21-08:00 | 4h | Implement on merged B2c parent d213dca0. Type boundary only, zero diagnostics in both compiler projects, guard remains in runtime tier. |
 
 ## Questions
 
@@ -203,6 +203,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | 01a241e5-7272-7602-a193-7fadf87eac59 | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:32-08:00 | reported |
 | 01a241ed-66b2-7103-8f10-0eb0df26ca2d | implementer r1 continuation | codex | gpt-6.2-sol medium | B2c | 2026-12-04T08:40-08:00 | reported |
 | 01a24202-a6fb-7910-a209-c8fac55dd5dd | implementer r1 fixes | codex | gpt-6.2-sol medium | B2c | 2026-12-04T09:03-08:00 | reported |
+| 01a24213-c8e5-7aa2-9a6d-76d6e22b3acf | implementer r1 | codex | gpt-6.2-sol medium | B2d | 2026-12-04T09:21-08:00 | running |
 
 ## Previous Codex handoff, 2026-12-04
 
