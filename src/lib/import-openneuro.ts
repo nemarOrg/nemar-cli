@@ -157,7 +157,18 @@ interface ImportOptions {
    * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
    */
   s3TestEndpoint?: string;
+  /**
+   * How long finalize waits for the enrichment (the reindex) before it goes on without it.
+   * Defaults to {@link FINALIZE_ENRICHMENT_TIMEOUT_MS}; tests shorten it.
+   */
+  enrichmentTimeoutMs?: number;
 }
+
+/**
+ * Finalize's bound on the enrichment request (the reindex): it runs before the publication request
+ * (ADR 0156), so a stalled one must not hold the import; past this it is abandoned, non-fatally.
+ */
+export const FINALIZE_ENRICHMENT_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Outcome of `waitForBidsValidationRun`. Distinguishes three states an
@@ -2491,7 +2502,9 @@ export async function finalizeImport(
   // Operators can re-run with `nemar admin dataset reindex <id>` afterward.
   const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
   try {
-    const result = await reindexDataset(nemarId);
+    const result = await reindexDataset(nemarId, undefined, {
+      timeoutMs: options.enrichmentTimeoutMs ?? FINALIZE_ENRICHMENT_TIMEOUT_MS,
+    });
     const enrichmentOk = result.enrichment?.status === "ok";
     const colsOk = result.sync?.metadata_columns_written === true;
     if (enrichmentOk && colsOk) {

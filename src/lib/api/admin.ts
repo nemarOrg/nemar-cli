@@ -1045,6 +1045,8 @@ export interface ReindexBulkResponse {
 export async function reindexDataset(
   datasetId: string,
   options?: ReindexOptions,
+  /** Abandon the request after this long, as a network failure (`ApiError` status 0). */
+  limits?: { timeoutMs?: number },
 ): Promise<ReindexResponse> {
   return request<ReindexResponse>(
     `/admin/datasets/${datasetId}/reindex`,
@@ -1054,6 +1056,9 @@ export async function reindexDataset(
       body: JSON.stringify(options ?? {}),
     },
     true,
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
 }
 

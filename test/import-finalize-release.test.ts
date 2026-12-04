@@ -48,6 +48,8 @@ describe("finalize reports its data check last", () => {
   let denyStatus = 200;
   let importStateStatus = 200;
   let reindexStatus = 200;
+  /** How long the reindex stand-in holds its answer, in ms. */
+  let reindexStallMs = 0;
   let childEnv: Record<string, string>;
   let head: string;
 
@@ -79,6 +81,7 @@ describe("finalize reports its data check last", () => {
           case `POST /admin/publish/${ID}/deny`:
             return Response.json({ ok: denyStatus === 200 }, { status: denyStatus });
           case `POST /admin/datasets/${ID}/reindex`:
+            if (reindexStallMs > 0) await Bun.sleep(reindexStallMs);
             if (reindexStatus !== 200) {
               return Response.json({ error: "enrichment failed" }, { status: reindexStatus });
             }
@@ -149,9 +152,13 @@ describe("finalize reports its data check last", () => {
     denyStatus = 200;
     importStateStatus = 200;
     reindexStatus = 200;
+    reindexStallMs = 0;
   });
 
-  async function finalize(privacy: ImportManifest["privacy"] | undefined) {
+  async function finalize(
+    privacy: ImportManifest["privacy"] | undefined,
+    opts: { enrichmentTimeoutMs?: number } = {},
+  ) {
     const manifest: ImportManifest = {
       openneuroId: SOURCE,
       nemarId: ID,
@@ -164,7 +171,7 @@ describe("finalize reports its data check last", () => {
       script,
       [
         `import { finalizeImport } from ${JSON.stringify(join(import.meta.dir, "../src/lib/import-openneuro.ts"))};`,
-        `const d = await finalizeImport(${JSON.stringify(SOURCE)}, { workDir: process.env.FINALIZE_WORKDIR, trustUpstream: true }, JSON.parse(process.env.FINALIZE_MANIFEST));`,
+        `const d = await finalizeImport(${JSON.stringify(SOURCE)}, { workDir: process.env.FINALIZE_WORKDIR, trustUpstream: true, ...JSON.parse(process.env.FINALIZE_OPTIONS) }, JSON.parse(process.env.FINALIZE_MANIFEST));`,
         "console.log(`FINALIZE-RETURNED ${JSON.stringify(d)}`);",
         "",
       ].join("\n"),
@@ -175,6 +182,7 @@ describe("finalize reports its data check last", () => {
         ...childEnv,
         FINALIZE_WORKDIR: mkdtempSync(join(root.root, "finalize-work-")),
         FINALIZE_MANIFEST: JSON.stringify(manifest),
+        FINALIZE_OPTIONS: JSON.stringify(opts),
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -229,6 +237,22 @@ describe("finalize reports its data check last", () => {
       routes().indexOf(`POST /datasets/${ID}/publish/request`),
     );
     expect(reports()).toHaveLength(1);
+  }, 180_000);
+
+  test("a stalled enrichment is abandoned at its bound, and the request still goes out", async () => {
+    reindexStallMs = 8_000;
+    const started = Date.now();
+    const { code, all } = await finalize(
+      { version: 1, historyHoldsOriginals: false },
+      { enrichmentTimeoutMs: 300 },
+    );
+    expect(code, all).toBe(0);
+    expect(all).toContain("Reindex failed (non-fatal)");
+    expect(all).toContain('FINALIZE-RETURNED {"outcome":"requested","requestStatus":"requested"}');
+    expect(routes()).toContain(`POST /datasets/${ID}/publish/request`);
+    expect(reports()).toHaveLength(1);
+    // Not held for the stand-in's eight seconds.
+    expect(Date.now() - started).toBeLessThan(reindexStallMs);
   }, 180_000);
 
   test("a held import reports its check after the hold, so a person can approve it", async () => {
