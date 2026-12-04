@@ -2,7 +2,7 @@
 
 A flaky check gets one rerun, then an entry here.
 An entry is a known flake with its evidence and the issue that fixes its class; it is not a skip.
-A manager adds its row in its own pull request.
+The pull request that reports a flake adds its row.
 `test/flake-quarantine.unit.test.ts` parses the table and fails, naming the row, when a row breaks the rules below.
 
 Rules for a row:
