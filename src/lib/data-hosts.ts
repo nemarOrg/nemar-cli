@@ -9,22 +9,30 @@
  *   - `nemar auth git-credential` answers a git request only for a host on the list;
  *   - `nemar dataset clone` / `dataset get` ask only listed hosts about a dataset.
  *
- * The list is built from the CLI build and the process environment and from nothing else. A
+ * The list is built from the API URL in use and the process environment and from nothing else. A
  * repository's remote configuration, its `.git/config` and its `git-annex` branch are
  * writable by anyone who can push, so none of them can add a host: a configuration that names
  * a host not on this list is refused before any request is made.
  *
- * Defaults: `https://private.nemar.org` in a production build and
- * `https://private-test.nemar.org` in a dev build (`IS_DEV_BUILD`).
+ * The default data host derives from the API host this CLI sends its key to ({@link
+ * dataHostForApi}): the production API gives `https://private.nemar.org`, the staging API gives
+ * `https://private-test.nemar.org`, and any other API (a loopback stand-in, a self-hosted
+ * backend, an unreadable URL or config) gives no default at all. The API host is what
+ * `getApiUrl()` resolves (`TEST_API_URL`, then a dev build's own API, then the stored account),
+ * so a key meant for a non-production API is never offered to the production data host, from a
+ * source run, a dev build or CI (the ADR "The default data host derives from the API host",
+ * which supersedes ADR 0114's build default).
  *
  * `NEMAR_DATA_HOSTS` adds origins (comma-separated), for staging and for the tests that run a
- * data host on this machine. Each entry must be a bare origin (scheme, host and optional port;
- * no path, query, fragment or credentials) and an `https` one, with one exception: `http` is
+ * data host on this machine. It cannot add a production host ({@link isProductionHostname})
+ * unless the API is production too: such an entry is refused and reported like a malformed one.
+ * Each entry must be a bare origin (scheme, host and optional port; no path, query, fragment or
+ * credentials) and an `https` one, with one exception: `http` is
  * accepted for a loopback address only (`127.0.0.1`, `localhost`, `[::1]`), so a test can run
  * a plain-HTTP data host on its own machine. A non-loopback `http` origin is refused, so the
  * key can never travel in clear text over a network.
  *
- * `NEMAR_DATA_HOSTS_ONLY=1` drops the build default, so the list is exactly the origins in
+ * `NEMAR_DATA_HOSTS_ONLY=1` drops the default, so the list is exactly the origins in
  * `NEMAR_DATA_HOSTS`. It can only narrow the list; the tests use it to keep a lookup from
  * reaching the real hosts.
  *
@@ -32,7 +40,8 @@
  * port when it is not the scheme's default.
  */
 
-import { IS_DEV_BUILD } from "./api/client.js";
+import { getApiUrl } from "./api/client.js";
+import { isProductionHostname, normalizeHostname } from "./production-hosts.js";
 
 export const DATA_HOSTS_ENV = "NEMAR_DATA_HOSTS";
 export const DATA_HOSTS_ONLY_ENV = "NEMAR_DATA_HOSTS_ONLY";
@@ -63,8 +72,49 @@ function vetted(origin: string): VettedOrigin {
 export interface DataHostOptions {
   /** The environment to read `NEMAR_DATA_HOSTS` from; the process environment by default. */
   env?: Record<string, string | undefined>;
-  /** Which build's defaults apply; this build's by default. */
-  isDevBuild?: boolean;
+  /**
+   * The API URL the key is sent to, which decides the default data host
+   * ({@link dataHostForApi}); `getApiUrl()` by default.
+   */
+  apiUrl?: string;
+}
+
+/** The API hosts that have a data host, and that host. Every other API host has none. */
+const DATA_HOST_BY_API_HOST: Readonly<Record<string, string>> = {
+  "api.nemar.org": PRODUCTION_DATA_HOST,
+  "nemar-api.sccn-org.workers.dev": PRODUCTION_DATA_HOST,
+  "api-test.nemar.org": DEV_DATA_HOST,
+  "nemar-api-dev.sccn-org.workers.dev": DEV_DATA_HOST,
+};
+
+/**
+ * The data host that goes with the API at `apiUrl`, or null when it has none.
+ *
+ * Only the host decides: the path (the `/nemar` mount, a trailing slash) is ignored. A URL that
+ * does not parse, is not `https`, carries credentials or names a port other than 443 has none,
+ * and so does every host but the four known API names.
+ */
+export function dataHostForApi(apiUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(apiUrl.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "" || url.port !== "") return null;
+  const host = normalizeHostname(url.hostname);
+  return Object.hasOwn(DATA_HOST_BY_API_HOST, host) ? DATA_HOST_BY_API_HOST[host] : null;
+}
+
+/** The default data host for these options: the API's, or null (an unreadable config too). */
+function defaultDataHost(options: DataHostOptions): string | null {
+  if (options.apiUrl !== undefined) return dataHostForApi(options.apiUrl);
+  try {
+    return dataHostForApi(getApiUrl());
+  } catch {
+    return null;
+  }
 }
 
 /** True for the loopback names a local test data host is reached at. */
@@ -115,19 +165,45 @@ function envOf(options: DataHostOptions): Record<string, string | undefined> {
   return options.env ?? process.env;
 }
 
-/** The origins this CLI may send its key to, defaults first, without duplicates. */
+/**
+ * The `NEMAR_DATA_HOSTS` entries split by whether they may be used with this API: a production
+ * host is usable only when the API's own data host is the production one.
+ */
+function environmentDataHosts(options: DataHostOptions): {
+  derived: string | null;
+  origins: string[];
+  rejected: string[];
+} {
+  const derived = defaultDataHost(options);
+  const productionApi = derived === PRODUCTION_DATA_HOST;
+  const origins: string[] = [];
+  const rejected: string[] = [];
+  for (const entry of (envOf(options)[DATA_HOSTS_ENV] ?? "").split(",")) {
+    const text = entry.trim();
+    if (text === "") continue;
+    const origin = parseDataHostOrigin(text);
+    if (origin === null || (!productionApi && isProductionHostname(new URL(origin).hostname))) {
+      rejected.push(text);
+    } else if (!origins.includes(origin)) {
+      origins.push(origin);
+    }
+  }
+  return { derived, origins, rejected };
+}
+
+/** The origins this CLI may send its key to, the default first, without duplicates. */
 export function allowedDataHosts(options: DataHostOptions = {}): VettedOrigin[] {
-  const env = envOf(options);
-  const isDev = options.isDevBuild ?? IS_DEV_BUILD;
-  const defaults =
-    env[DATA_HOSTS_ONLY_ENV] === "1" ? [] : [isDev ? DEV_DATA_HOST : PRODUCTION_DATA_HOST];
-  const { origins } = parseDataHostList(env[DATA_HOSTS_ENV]);
+  const { derived, origins } = environmentDataHosts(options);
+  const defaults = envOf(options)[DATA_HOSTS_ONLY_ENV] === "1" || derived === null ? [] : [derived];
   return [...defaults, ...origins.filter((origin) => !defaults.includes(origin))].map(vetted);
 }
 
-/** `NEMAR_DATA_HOSTS` entries that were ignored, for a command to tell the user about. */
+/**
+ * `NEMAR_DATA_HOSTS` entries that were ignored, for a command to tell the user about: those
+ * that are not a usable origin, and a production host named under a non-production API.
+ */
 export function rejectedDataHostEntries(options: DataHostOptions = {}): string[] {
-  return parseDataHostList(envOf(options)[DATA_HOSTS_ENV]).rejected;
+  return environmentDataHosts(options).rejected;
 }
 
 /**

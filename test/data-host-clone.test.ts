@@ -43,7 +43,7 @@ describe("findDatasetOnDataHosts", () => {
   function listing(origins: string[], extraEnv: Record<string, string> = {}) {
     const options = {
       env: { NEMAR_DATA_HOSTS: origins.join(","), NEMAR_DATA_HOSTS_ONLY: "1", ...extraEnv },
-      isDevBuild: false,
+      apiUrl: "https://api.nemar.org",
     };
     return { origins: allowedDataHosts(options), options };
   }
@@ -162,7 +162,7 @@ describe("findDatasetOnDataHosts", () => {
     // Typed as a vetted origin by a caller that skipped the vetting.
     const forged = [a.origin as VettedOrigin];
     await expect(
-      findDatasetOnDataHosts(DATASET, API_KEY, forged, { env: {}, isDevBuild: false }),
+      findDatasetOnDataHosts(DATASET, API_KEY, forged, { env: {}, apiUrl: "https://api.nemar.org" }),
     ).rejects.toThrow("not on the data host list");
     expect(a.dataSeen).toEqual([]);
   });
@@ -299,7 +299,7 @@ describe("repositories", () => {
     return dir;
   }
 
-  const production = { env: {}, isDevBuild: false };
+  const production = { env: {}, apiUrl: "https://api.nemar.org" };
 
   test("a clone of an allowed data host's repository is recognized, with its dataset id", async () => {
     const dir = repo("allowed", dataHostCloneUrl("https://private.nemar.org", DATASET));
@@ -312,7 +312,7 @@ describe("repositories", () => {
   test("a trailing slash and a loopback test host are recognized", async () => {
     const env = { NEMAR_DATA_HOSTS: "http://127.0.0.1:4455" };
     const dir = repo("local", "http://127.0.0.1:4455/git/np000001.git/");
-    expect(await detectDataHostClone(dir, { env, isDevBuild: false })).toEqual({
+    expect(await detectDataHostClone(dir, { env, apiUrl: "https://api.nemar.org" })).toEqual({
       origin: "http://127.0.0.1:4455",
       datasetId: "np000001",
     });

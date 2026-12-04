@@ -2,7 +2,7 @@
  * The allow-list of authenticated NEMAR data hosts (src/lib/data-hosts.ts, ADR 0114): the one
  * place that says where this CLI may send its API key besides the API itself.
  *
- * Pure functions over explicit environments, so each build default and each way
+ * Pure functions over explicit environments and API URLs, so each API host's default and each way
  * `NEMAR_DATA_HOSTS` can be written or misspelled is a row in a table.
  */
 
@@ -11,6 +11,7 @@ import {
   DEV_DATA_HOST,
   PRODUCTION_DATA_HOST,
   allowedDataHosts,
+  dataHostForApi,
   dataHostOriginOfUrl,
   dataHostTimeoutMs,
   describeError,
@@ -23,42 +24,130 @@ import {
   vetDataHostOrigin,
 } from "../src/lib/data-hosts";
 
-describe("build defaults", () => {
-  test("a production build allows the production data host and nothing else", () => {
-    expect(allowedDataHosts({ env: {}, isDevBuild: false })).toEqual([PRODUCTION_DATA_HOST]);
+const PRODUCTION_API = "https://api.nemar.org";
+const STAGING_WORKER = "https://nemar-api-dev.sccn-org.workers.dev";
+
+describe("the default data host derives from the API host", () => {
+  test("the production API allows the production data host and nothing else", () => {
+    expect(allowedDataHosts({ env: {}, apiUrl: PRODUCTION_API })).toEqual([PRODUCTION_DATA_HOST]);
     expect(PRODUCTION_DATA_HOST).toBe("https://private.nemar.org");
   });
 
-  test("a dev build allows the staging data host and not the production one", () => {
-    expect(allowedDataHosts({ env: {}, isDevBuild: true })).toEqual([DEV_DATA_HOST]);
+  test("the staging API allows the staging data host and not the production one", () => {
+    expect(allowedDataHosts({ env: {}, apiUrl: STAGING_WORKER })).toEqual([DEV_DATA_HOST]);
     expect(DEV_DATA_HOST).toBe("https://private-test.nemar.org");
-    expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env: {}, isDevBuild: true })).toBe(false);
-    expect(isAllowedDataHost(DEV_DATA_HOST, { env: {}, isDevBuild: false })).toBe(false);
+    expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env: {}, apiUrl: STAGING_WORKER })).toBe(
+      false,
+    );
+    expect(isAllowedDataHost(DEV_DATA_HOST, { env: {}, apiUrl: PRODUCTION_API })).toBe(false);
   });
 
-  test("this build's own flag decides when none is given", () => {
-    // Tests run from source, which is a production build (the dev rewrite is a CI step).
-    expect(allowedDataHosts({ env: {} })).toEqual([PRODUCTION_DATA_HOST]);
+  // Each API host spelling and the data host it gives; null is no default at all.
+  const table: [string, string | null][] = [
+    ["https://api.nemar.org", PRODUCTION_DATA_HOST],
+    ["https://api.nemar.org/", PRODUCTION_DATA_HOST],
+    ["https://API.Nemar.ORG.", PRODUCTION_DATA_HOST],
+    ["https://api.nemar.org:443/nemar", PRODUCTION_DATA_HOST],
+    ["https://nemar-api.sccn-org.workers.dev", PRODUCTION_DATA_HOST],
+    ["https://api-test.nemar.org", DEV_DATA_HOST],
+    ["https://nemar-api-dev.sccn-org.workers.dev/", DEV_DATA_HOST],
+    ["https://nemar-api-dev.sccn-org.workers.dev/nemar", DEV_DATA_HOST],
+    ["http://api.nemar.org", null],
+    ["https://api.nemar.org:8443", null],
+    ["https://user:pw@api.nemar.org", null],
+    ["https://api.nemar.org.evil.example", null],
+    ["https://api.osc.earth/nemar", null],
+    ["https://private.nemar.org", null],
+    ["http://127.0.0.1:8787", null],
+    ["http://localhost:8787", null],
+    ["https://api.example.org", null],
+    ["api.nemar.org", null],
+    ["not a url", null],
+    ["", null],
+  ];
+  for (const [apiUrl, expected] of table) {
+    test(`${JSON.stringify(apiUrl)} gives ${expected ?? "no data host"}`, () => {
+      expect(dataHostForApi(apiUrl)).toBe(expected);
+      expect(allowedDataHosts({ env: {}, apiUrl })).toEqual(expected === null ? [] : [expected]);
+    });
+  }
+
+  test("with no apiUrl given, the API URL the CLI is using decides, not the build", () => {
+    // Tests run from source, a production build: the old build default would allow
+    // private.nemar.org here whatever API the key was meant for (#2822).
+    const saved = process.env.TEST_API_URL;
+    try {
+      process.env.TEST_API_URL = STAGING_WORKER;
+      expect(allowedDataHosts({ env: {} })).toEqual([DEV_DATA_HOST]);
+      expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env: {} })).toBe(false);
+      process.env.TEST_API_URL = "http://127.0.0.1:9";
+      expect(allowedDataHosts({ env: {} })).toEqual([]);
+      process.env.TEST_API_URL = PRODUCTION_API;
+      expect(allowedDataHosts({ env: {} })).toEqual([PRODUCTION_DATA_HOST]);
+    } finally {
+      if (saved === undefined) Reflect.deleteProperty(process.env, "TEST_API_URL");
+      else process.env.TEST_API_URL = saved;
+    }
+  });
+});
+
+describe("NEMAR_DATA_HOSTS cannot add a production host under a non-production API", () => {
+  for (const entry of [
+    "https://private.nemar.org",
+    "https://PRIVATE.nemar.org.",
+    "https://private.nemar.org:8443",
+    "https://api.nemar.org",
+    "https://nemar-api.sccn-org.workers.dev",
+  ]) {
+    test(`${JSON.stringify(entry)} is refused and reported with the staging API`, () => {
+      const env = { NEMAR_DATA_HOSTS: `${entry},https://staging.example.org` };
+      const options = { env, apiUrl: STAGING_WORKER };
+      expect(allowedDataHosts(options)).toEqual([DEV_DATA_HOST, "https://staging.example.org"]);
+      expect(rejectedDataHostEntries(options)).toEqual([entry]);
+    });
+  }
+
+  test("it is refused with no API data host and with NEMAR_DATA_HOSTS_ONLY too", () => {
+    for (const env of [
+      { NEMAR_DATA_HOSTS: "https://private.nemar.org" },
+      { NEMAR_DATA_HOSTS: "https://private.nemar.org", NEMAR_DATA_HOSTS_ONLY: "1" },
+    ]) {
+      const options = { env, apiUrl: "http://127.0.0.1:8787" };
+      expect(allowedDataHosts(options)).toEqual([]);
+      expect(isAllowedDataHost(PRODUCTION_DATA_HOST, options)).toBe(false);
+      expect(rejectedDataHostEntries(options)).toEqual(["https://private.nemar.org"]);
+    }
+  });
+
+  test("under the production API it is accepted, so production behaves as before", () => {
+    const env = { NEMAR_DATA_HOSTS: "https://private.nemar.org", NEMAR_DATA_HOSTS_ONLY: "1" };
+    const options = { env, apiUrl: PRODUCTION_API };
+    expect(allowedDataHosts(options)).toEqual([PRODUCTION_DATA_HOST]);
+    expect(rejectedDataHostEntries(options)).toEqual([]);
   });
 });
 
 describe("NEMAR_DATA_HOSTS_ONLY", () => {
   test("1 drops the build default, leaving exactly the environment's origins", () => {
     const env = { NEMAR_DATA_HOSTS_ONLY: "1", NEMAR_DATA_HOSTS: "https://staging.example.org" };
-    expect(allowedDataHosts({ env, isDevBuild: false })).toEqual(["https://staging.example.org"]);
-    expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env, isDevBuild: false })).toBe(false);
+    expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toEqual([
+      "https://staging.example.org",
+    ]);
+    expect(isAllowedDataHost(PRODUCTION_DATA_HOST, { env, apiUrl: "https://api.nemar.org" })).toBe(
+      false,
+    );
   });
 
   test("with no origins it leaves an empty list: nothing is allowed", () => {
-    expect(allowedDataHosts({ env: { NEMAR_DATA_HOSTS_ONLY: "1" }, isDevBuild: false })).toEqual(
-      [],
-    );
+    expect(
+      allowedDataHosts({ env: { NEMAR_DATA_HOSTS_ONLY: "1" }, apiUrl: "https://api.nemar.org" }),
+    ).toEqual([]);
   });
 
   test("only the exact value 1 narrows the list", () => {
     for (const value of ["", "0", "true", "yes", "TRUE", " 1"]) {
       const env = { NEMAR_DATA_HOSTS_ONLY: value };
-      expect([value, allowedDataHosts({ env, isDevBuild: false })]).toEqual([
+      expect([value, allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })]).toEqual([
         value,
         [PRODUCTION_DATA_HOST],
       ]);
@@ -72,7 +161,7 @@ describe("NEMAR_DATA_HOSTS", () => {
       NEMAR_DATA_HOSTS:
         "https://staging.example.org, https://other.example.org:8443,https://staging.example.org",
     };
-    expect(allowedDataHosts({ env, isDevBuild: false })).toEqual([
+    expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toEqual([
       PRODUCTION_DATA_HOST,
       "https://staging.example.org",
       "https://other.example.org:8443",
@@ -81,20 +170,26 @@ describe("NEMAR_DATA_HOSTS", () => {
 
   test("an entry that repeats a default adds nothing", () => {
     const env = { NEMAR_DATA_HOSTS: "https://private.nemar.org/" };
-    expect(allowedDataHosts({ env, isDevBuild: false })).toEqual([PRODUCTION_DATA_HOST]);
+    expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toEqual([
+      PRODUCTION_DATA_HOST,
+    ]);
   });
 
   test("normalizes case and a default port, so equivalent spellings compare equal", () => {
     const env = { NEMAR_DATA_HOSTS: "HTTPS://Staging.Example.ORG:443" };
-    expect(allowedDataHosts({ env, isDevBuild: false })).toContain("https://staging.example.org");
-    expect(isAllowedDataHost("https://STAGING.example.org", { env, isDevBuild: false })).toBe(true);
+    expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toContain(
+      "https://staging.example.org",
+    );
+    expect(
+      isAllowedDataHost("https://STAGING.example.org", { env, apiUrl: "https://api.nemar.org" }),
+    ).toBe(true);
   });
 
   test("loopback http is accepted, and only loopback", () => {
     const env = {
       NEMAR_DATA_HOSTS: "http://127.0.0.1:8787,http://localhost:9000,http://[::1]:9100",
     };
-    expect(allowedDataHosts({ env, isDevBuild: false })).toEqual([
+    expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toEqual([
       PRODUCTION_DATA_HOST,
       "http://127.0.0.1:8787",
       "http://localhost:9000",
@@ -122,8 +217,10 @@ describe("NEMAR_DATA_HOSTS", () => {
   for (const entry of refused) {
     test(`refuses ${JSON.stringify(entry)} and reports it`, () => {
       const env = { NEMAR_DATA_HOSTS: entry };
-      expect(allowedDataHosts({ env, isDevBuild: false })).toEqual([PRODUCTION_DATA_HOST]);
-      expect(rejectedDataHostEntries({ env })).toEqual([entry]);
+      expect(allowedDataHosts({ env, apiUrl: "https://api.nemar.org" })).toEqual([
+        PRODUCTION_DATA_HOST,
+      ]);
+      expect(rejectedDataHostEntries({ env, apiUrl: PRODUCTION_API })).toEqual([entry]);
     });
   }
 
@@ -165,7 +262,7 @@ describe("parseDataHostOrigin", () => {
 });
 
 describe("isAllowedDataHost compares origins exactly", () => {
-  const options = { env: {}, isDevBuild: false };
+  const options = { env: {}, apiUrl: "https://api.nemar.org" };
 
   test("the listed origin", () => {
     expect(isAllowedDataHost("https://private.nemar.org", options)).toBe(true);
@@ -187,15 +284,21 @@ describe("isAllowedDataHost compares origins exactly", () => {
 
   test("a loopback http host is allowed only on the port the environment names", () => {
     const env = { NEMAR_DATA_HOSTS: "http://127.0.0.1:8787" };
-    expect(isAllowedDataHost("http://127.0.0.1:8787", { env, isDevBuild: false })).toBe(true);
-    expect(isAllowedDataHost("http://127.0.0.1:8788", { env, isDevBuild: false })).toBe(false);
-    expect(isAllowedDataHost("http://localhost:8787", { env, isDevBuild: false })).toBe(false);
+    expect(
+      isAllowedDataHost("http://127.0.0.1:8787", { env, apiUrl: "https://api.nemar.org" }),
+    ).toBe(true);
+    expect(
+      isAllowedDataHost("http://127.0.0.1:8788", { env, apiUrl: "https://api.nemar.org" }),
+    ).toBe(false);
+    expect(
+      isAllowedDataHost("http://localhost:8787", { env, apiUrl: "https://api.nemar.org" }),
+    ).toBe(false);
     expect(isAllowedDataHost("http://127.0.0.1:8787", options)).toBe(false);
   });
 });
 
 describe("dataHostOriginOfUrl", () => {
-  const options = { env: {}, isDevBuild: false };
+  const options = { env: {}, apiUrl: "https://api.nemar.org" };
 
   test("a repository URL on an allowed origin gives that origin", () => {
     expect(dataHostOriginOfUrl("https://private.nemar.org/git/np099999.git", options)).toBe(
@@ -279,7 +382,10 @@ describe("dataset ids", () => {
 });
 
 describe("vetDataHostOrigin", () => {
-  const options = { env: { NEMAR_DATA_HOSTS: "https://staging.example.org" }, isDevBuild: false };
+  const options = {
+    env: { NEMAR_DATA_HOSTS: "https://staging.example.org" },
+    apiUrl: "https://api.nemar.org",
+  };
 
   test("gives the origin the list holds, normalized, and nothing for any other", () => {
     expect(vetDataHostOrigin("https://private.nemar.org/", options)).toBe(

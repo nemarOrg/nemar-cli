@@ -2,7 +2,8 @@
  * The second executable, `git-annex-remote-nemar`, as it ships (ADR 0114): declared in
  * package.json, built by the same `bun build` as `nemar`, and carrying the one URL literal that
  * the dev-build step of .github/workflows/npm-publish.yml rewrites, so a dev build of the
- * special remote defaults to the staging data host exactly as `nemar` does.
+ * special remote uses the staging API, and so the staging data host, exactly as `nemar` does.
+ * A production bundle takes its data host from the stored account's API instead.
  *
  * The bundle is built into a temporary directory (not dist/, which another suite builds into)
  * and run as a child process through the protocol.
@@ -24,10 +25,15 @@ const API_KEY = fakeApiKey();
 
 let outdir: string;
 let configDir: string;
+/** Accounts whose stored API is production and the staging Worker. INITREMOTE asks neither. */
+let productionApiDir: string;
+let stagingApiDir: string;
 
 beforeAll(async () => {
   outdir = mkdtempSync(join(tmpdir(), "nemar-bundle-"));
   configDir = makeConfigDir(API_KEY);
+  productionApiDir = makeConfigDir(API_KEY, "https://api.nemar.org");
+  stagingApiDir = makeConfigDir(API_KEY, "https://nemar-api-dev.sccn-org.workers.dev");
   const build = Bun.spawn(
     [
       "bun",
@@ -49,6 +55,8 @@ beforeAll(async () => {
 afterAll(() => {
   rmSync(outdir, { recursive: true, force: true });
   rmSync(configDir, { recursive: true, force: true });
+  rmSync(productionApiDir, { recursive: true, force: true });
+  rmSync(stagingApiDir, { recursive: true, force: true });
 });
 
 describe("packaging", () => {
@@ -95,18 +103,34 @@ describe("packaging", () => {
 const open = useSessions();
 
 /** git-annex's side of INITREMOTE for a bundle, returning the reply. */
-async function initremote(bundle: string, host: string): Promise<string> {
-  const session = open({ entry: bundle, hosts: "", config: configDir });
+async function initremote(bundle: string, host: string, config: string): Promise<string> {
+  const session = open({ entry: bundle, hosts: "", config });
   expect(await session.next()).toBe("VERSION 1");
   return await session.configure("INITREMOTE", host, "np099999");
 }
 
 describe("the built remote", () => {
-  test("a production bundle defaults to the production data host", async () => {
+  test("a production bundle signed in to the production API defaults to the production data host", async () => {
     const bundle = join(outdir, "git-annex-remote-nemar.js");
-    expect(await initremote(bundle, "https://private.nemar.org")).toBe("INITREMOTE-SUCCESS");
+    expect(await initremote(bundle, "https://private.nemar.org", productionApiDir)).toBe(
+      "INITREMOTE-SUCCESS",
+    );
     expect(
-      (await initremote(bundle, "https://private-test.nemar.org")).startsWith("INITREMOTE-FAILURE"),
+      (await initremote(bundle, "https://private-test.nemar.org", productionApiDir)).startsWith(
+        "INITREMOTE-FAILURE",
+      ),
+    ).toBe(true);
+  });
+
+  test("a production bundle signed in to the staging API never offers the production data host", async () => {
+    const bundle = join(outdir, "git-annex-remote-nemar.js");
+    expect(await initremote(bundle, "https://private-test.nemar.org", stagingApiDir)).toBe(
+      "INITREMOTE-SUCCESS",
+    );
+    expect(
+      (await initremote(bundle, "https://private.nemar.org", stagingApiDir)).startsWith(
+        "INITREMOTE-FAILURE",
+      ),
     ).toBe(true);
   });
 
@@ -118,9 +142,15 @@ describe("the built remote", () => {
       dev,
       source.replaceAll("https://api.nemar.org", "https://nemar-api-dev.sccn-org.workers.dev"),
     );
-    expect(await initremote(dev, "https://private-test.nemar.org")).toBe("INITREMOTE-SUCCESS");
+    // A dev build uses its own API whatever the stored account says, so a production account
+    // changes nothing.
+    expect(await initremote(dev, "https://private-test.nemar.org", productionApiDir)).toBe(
+      "INITREMOTE-SUCCESS",
+    );
     expect(
-      (await initremote(dev, "https://private.nemar.org")).startsWith("INITREMOTE-FAILURE"),
+      (await initremote(dev, "https://private.nemar.org", productionApiDir)).startsWith(
+        "INITREMOTE-FAILURE",
+      ),
     ).toBe(true);
   });
 
