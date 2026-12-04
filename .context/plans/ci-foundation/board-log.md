@@ -89,3 +89,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T22:11-08:00 | 2830 r2 delta clean (mutants of the three fence changes each fail; check-summary-drift stays a non-holder) |
 | 2026-12-03T22:23-08:00 | merged 2830 (S1, #2822 no CI key reaches production, ADR 0162) into the epic as fbf34e85; worktree g1b-s1 removed; security budget 5 of 6 used |
 | 2026-12-03T22:30-08:00 | waiting for the 00:00 budget reset: then 2821 verification reviewer, B4 and B5 implementers, B5c advisor; epic push run 47280932093 at fbf34e85 in progress (aa842f89 and ab65aa9f push runs green) |
+| 2026-12-04T00:00-08:00 | budget reset (daily): Agents today was 50 |
+| 2026-12-04T00:01-08:00 | budget reset: dispatched rev-2821-verify, impl-b4, impl-b5, adv-b5c (Opus xhigh); epic push run at fbf34e85 green; disk 96 percent (20 GiB free) |
