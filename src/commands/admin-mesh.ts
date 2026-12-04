@@ -32,7 +32,7 @@ import { plain } from "../lib/terminal-text.js";
 export const MAX_SYNC_STEPS = 200;
 
 /** Steps after which another step would do nothing new, so `sync` stops. */
-const ENDING_STEPS = new Set([
+export const ENDING_STEPS: ReadonlySet<string> = new Set([
   "idle",
   "checked_unchanged",
   "activated",
@@ -44,7 +44,20 @@ const ENDING_STEPS = new Set([
   "skipped_refused",
 ]);
 /** Ending steps that leave the mirror as it should be: exit 0. */
-const SUCCESS_STEPS = new Set(["idle", "checked_unchanged", "activated"]);
+export const SUCCESS_STEPS: ReadonlySet<string> = new Set([
+  "idle",
+  "checked_unchanged",
+  "activated",
+]);
+/**
+ * Steps that leave more work for the next one (a load or a purge goes on), so `sync` steps again.
+ * Every step the Worker can answer is in exactly one of this set and {@link ENDING_STEPS}.
+ */
+export const CONTINUING_STEPS: ReadonlySet<string> = new Set([
+  "loaded_chunk",
+  "purged",
+  "load_started",
+]);
 
 /**
  * Whether a step was a check: only a check answers these, or fails without naming a release. Up

@@ -57,17 +57,24 @@ export const MESH_SYNC_PROBE_TIMEOUT_MS = 30_000;
  */
 export const MESH_SYNC_DOWNLOAD_TIMEOUT_MS = 120_000;
 
-export type MeshSyncStep =
-  | "loaded_chunk"
-  | "activated"
-  | "activation_refused"
-  | "abandoned"
-  | "purged"
-  | "checked_unchanged"
-  | "skipped_refused"
-  | "load_started"
-  | "idle"
-  | "failed";
+/**
+ * Every step a sync can answer, declared once: the type is derived from it, and the CLI's test
+ * reads it to prove `nemar admin mesh sync` knows how to treat each one.
+ */
+export const MESH_SYNC_STEPS = [
+  "loaded_chunk",
+  "activated",
+  "activation_refused",
+  "abandoned",
+  "purged",
+  "checked_unchanged",
+  "skipped_refused",
+  "load_started",
+  "idle",
+  "failed",
+] as const;
+
+export type MeshSyncStep = (typeof MESH_SYNC_STEPS)[number];
 
 export interface MeshSyncStepResult {
   step: MeshSyncStep;
