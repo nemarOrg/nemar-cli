@@ -128,6 +128,7 @@ import {
   startLifecycleFixture,
 } from "./helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   fundPipelines,
   seedEegDataset,
   seedPipelinesAccount,
@@ -376,8 +377,8 @@ describe("the recipe registry", () => {
     const r = findRecipe("nemar-floor");
     expect(r).toMatchObject({
       name: "nemar-floor",
-      version: "1.0.0-b2",
-      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+      version: "1.0.0-b3",
+      engine: "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
       partition: "shared",
       nodes: 1,
       cores: 4,
@@ -880,7 +881,7 @@ describe("a runner job through the admin route", () => {
       state: "dispatched",
       job_id: job.id,
       recipe: "nemar-floor",
-      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+      engine: FLOOR_TUPLE.engine,
       input: "zarr",
     });
     expect(fx.tapis.log).toEqual([]);

@@ -228,7 +228,7 @@ export function registerImportRoutes(admin: AdminRouter): void {
           try {
             await db
               .prepare(
-                // The attempt starts here (ADR 0152): stamped, and any earlier data check cleared.
+                // The attempt starts here (ADR 0156): stamped, and any earlier data check cleared.
                 `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, created_at, updated_at,
                                          attempt_started_at)
                VALUES (?, ?, ?, 'prepare', 'preparing', datetime('now'), datetime('now'), datetime('now'))
@@ -617,7 +617,7 @@ export function registerImportRoutes(admin: AdminRouter): void {
 
   /**
    * POST /admin/imports/dispatch-lease - lease OpenNeuro ids an operator's CLI is about to dispatch
-   * (`nemar admin import openneuro`, `rework recover --apply`; ADR 0154). One reservation row per
+   * (`nemar admin import openneuro`, `rework recover --apply`; ADR 0158). One reservation row per
    * id (`manual_import_dispatch`, keyed by source id, `dispatched_until` 3 hours on), the lease the
    * tick writes for its own dispatches, so neither the tick nor a retry lane sends one of these ids
    * while the operator's run waits in GitHub's queue. The job's run URL is cleared, as the tick

@@ -668,7 +668,7 @@ describe("the transition comments", () => {
 describe("the dispatch-lost reason is actionable", () => {
   /** The commonest cause is one wedged dataset, which the PAT and workflow advice
    *  cannot explain -- and the reader cannot act without knowing which id. */
-  test("it names the dataset and the three causes, a refused dispatch first (ADR 0154)", () => {
+  test("it names the dataset and the three causes, a refused dispatch first (ADR 0158)", () => {
     const v = decideCoverageVerdict({
       enabled: true,
       lastDispatchSourceId: "ds008123",

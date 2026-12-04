@@ -1,6 +1,6 @@
 /**
  * `dispatchOpenNeuroImportWorkflow` (src/commands/admin.ts), the CLI's dispatch of
- * onboard-openneuro runs (ADR 0154). It reads the org copy of the workflow first:
+ * onboard-openneuro runs (ADR 0158). It reads the org copy of the workflow first:
  *   - per-dataset group live: one run per id, at most the queue's headroom (40 minus the queued
  *     runs), more than 40 refused without `force`;
  *   - old group, or unreadable: the old comma-joined runs in chunks of 30.

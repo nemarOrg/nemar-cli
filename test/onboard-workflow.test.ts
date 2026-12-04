@@ -52,7 +52,7 @@ describe("onboard-openneuro workflow", () => {
     expect(copy.if).toContain("cancelled");
   });
 
-  test("finalize can report its tree check: its step carries the webhook token (ADR 0152)", () => {
+  test("finalize can report its tree check: its step carries the webhook token (ADR 0156)", () => {
     // Finalize posts the size-checked tree check to the import-state callback, which takes the
     // webhook token. Without it in the step's env the check is never recorded, and the server
     // never publishes the import by itself.
@@ -86,7 +86,7 @@ describe("onboard-openneuro workflow", () => {
  * is run up to the line that would start the import, against the real CLI of this checkout, so it
  * agrees with whatever that CLI's help says.
  */
-describe("onboard-openneuro runs datasets in parallel, never one dataset twice (ADR 0154)", () => {
+describe("onboard-openneuro runs datasets in parallel, never one dataset twice (ADR 0158)", () => {
   const doc = parse(
     readFileSync(
       join(import.meta.dir, "..", ".github/dataset-workflows/onboard-openneuro.yml"),

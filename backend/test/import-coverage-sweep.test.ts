@@ -506,7 +506,7 @@ describe("a fresh dispatch row is not proof the hand-off landed", () => {
   /**
    * THE case, and the one the first version could not see. A dataset whose
    * hand-off keeps failing is re-picked every tick (a 4xx refusal ends its lease)
-   * or every time its 3-hour lease runs out (ADR 0154) -- `pickEligibleDatasets`
+   * or every time its 3-hour lease runs out (ADR 0158) -- `pickEligibleDatasets`
    * treats an id with no `import_jobs` row as "fresh", and the audit row is written
    * BEFORE the GitHub hand-off -- so the LATEST row for it is younger than six
    * hours. Aging the latest row therefore made `dispatch-lost` unreachable: the two

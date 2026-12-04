@@ -247,7 +247,7 @@ describe("planRetryTick", () => {
     };
   }
 
-  test("the per-tick bound is a rate safeguard of 25, a full candidate batch (ADR 0154)", () => {
+  test("the per-tick bound is a rate safeguard of 25, a full candidate batch (ADR 0158)", () => {
     expect(MAX_RECOVERY_DISPATCHES_PER_TICK).toBe(25);
     expect(MAX_RECOVERY_DISPATCHES_PER_TICK).toBe(IMPORT_RETRY_BATCH);
   });
@@ -726,7 +726,7 @@ describe("recoverRow (real D1)", () => {
     expect(audit?.resource_id).toBe("on000003");
   });
 
-  test("leaves no stale stage, and the old error reads as recovered, once (ADR 0154)", async () => {
+  test("leaves no stale stage, and the old error reads as recovered, once (ADR 0158)", async () => {
     const db = freshDb();
     insertJob(db, {
       dataset_id: "on000004",
@@ -756,7 +756,7 @@ describe("recoverRow (real D1)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// ADR 0154: the lease, the fast first retry, and quarantine recovery by cause
+// ADR 0158: the lease, the fast first retry, and quarantine recovery by cause
 // ---------------------------------------------------------------------------
 
 function leaseRow(db: Database, sourceId: string, until: string): number {
@@ -800,7 +800,7 @@ describe("the dispatch lease keeps the retry lane off a queued run", () => {
   });
 });
 
-describe("FAST_FIRST_RETRY_QUERY (ADR 0154)", () => {
+describe("FAST_FIRST_RETRY_QUERY (ADR 0158)", () => {
   const due = (db: Database) =>
     (
       db.prepare(FAST_FIRST_RETRY_QUERY).all(NOW_SQL, 25, "2026-07-19 23:30:00") as {
@@ -888,7 +888,7 @@ describe("recoverQuarantinedImports: every quarantine retried, reclassified as r
     ).toEqual(["on000001"]);
   });
 
-  test("a prepare or copy failure with no failure line enters the retry lane; a finalize one is left to ADR 0152", async () => {
+  test("a prepare or copy failure with no failure line enters the retry lane; a finalize one is left to ADR 0156", async () => {
     const db = freshDb();
     quarantined(
       db,
@@ -1107,7 +1107,7 @@ describe("sendMaintainerReportIfDue dry-run (real D1, no email network)", () => 
 });
 
 // ---------------------------------------------------------------------------
-// ADR 0154 round 2: the claim, the attempt in progress, the daily budget, #2161
+// ADR 0158 round 2: the claim, the attempt in progress, the daily budget, #2161
 // ---------------------------------------------------------------------------
 
 /** GitHub stand-in: the queue's depth, the org copy of the workflow, and dispatches. */

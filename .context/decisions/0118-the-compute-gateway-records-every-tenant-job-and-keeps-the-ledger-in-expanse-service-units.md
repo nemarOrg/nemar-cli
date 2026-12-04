@@ -1311,6 +1311,18 @@ The queue treats such a stamp like a succeeded one for its dataset version, reci
 The trust basis is that the entry of a pipeline job is NEMAR's own digest-pinned recipe image, the same trust NEMAR already places in the recipe record that rewrites a succeeded stamp; tenant jobs have no stamp, so for them the number is stored and nothing else changes.
 The charge of the attempt that ran is unchanged (it ran, and no failure is refunded); only the retries go.
 
+## Amendment, 2026-12-02 (#2584): nemar-ica's data-gate exit is terminal too
+
+`nemar-ica` adds one terminal entry exit to the 3 and 7 it shares with `nemar-floor`: 17 (`ica_data_gated`), nemar-process `cli.py`'s `GATED_EXITS`.
+The entry exits with it when no recording succeeded and its data gate ruled out every recording it could try, each for too few frames for the decomposition's rank (K = frames / rank^2 under 20, `insufficient_data`) or too low a rank (`rank_too_low`).
+Running the dataset again gives the same answer, so the stamp ends `nothing_to_process` as above; a dataset that mixes gated and genuinely failed recordings still exits 4 and stays a counted failure.
+A dataset that exited 17 may be the input of a later concatenation step (nemarOrg/nemar-process#145): only `insufficient_data` recordings can be helped by more frames.
+`NEMAR_ICA_GATED_EXITS` in `shared/compute-recipes.ts` names the exit, and the job keeps it (`compute_jobs.entry_exit_code`), so that step will select the `nothing_to_process` stamps whose job exited 17; nothing dispatches on it yet.
+What that step reads must last. The launcher uploads the entry's outputs after a non-zero exit as after a zero one, so the job's results hold nemar-ica's gate document (`desc-nemarica_datagate.json`, with each recording's numbers and the dataset's `concatenation_candidate`), but only for the results retention (`retention.resultsDays`, 30 days by default): the derivative store takes succeeded stamps only, so a failed stamp's outputs are never copied there.
+The lasting source is the stored `nemar-floor` derivative's decisions file, `desc-nemarfloor_decisions.json`, the file nemar-ica's own gate reads: per recording its channel table gives the good channels (the rank is `min(N_good - 1, 64)`) and `mask_grid.n_samples` the frames (every sample; nemar-ica cuts nothing), and its plan the floor's skips.
+The step recomputes the gate from it with nemar-ica's constants (2 and 20); the gate document is a convenience for as long as the job's results last.
+`test/compute-recipes-process-drift.unit.test.ts` holds the number and word to nemar-process's `cli.py`.
+
 ## Amendment, 2026-12-02 (#2078): usage is also grouped by pool
 
 The D2 amendment's point 5 stands, with one addition.

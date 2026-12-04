@@ -263,6 +263,7 @@ import { computeCommand } from "./admin-compute.js";
 import { importHeldCommand } from "./admin-import-held.js";
 import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
+import { meshCommand } from "./admin-mesh.js";
 import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
 import { publishCommand } from "./admin-publish.js";
@@ -3994,13 +3995,13 @@ export function importTagOptionError(
 
 /**
  * The concurrency group the org copy of onboard-openneuro.yml carries once it runs each dataset in
- * its own group (ADR 0154). The Worker reads the same line (`PER_DATASET_CONCURRENCY_GROUP` in
+ * its own group (ADR 0158). The Worker reads the same line (`PER_DATASET_CONCURRENCY_GROUP` in
  * backend/src/services/auto-import.ts); both are pinned to the authoring copy by tests.
  */
 export const PER_DATASET_CONCURRENCY_GROUP =
   "onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}";
 
-/** The org's onboard workflow, read on `main` (ADR 0154). */
+/** The org's onboard workflow, read on `main` (ADR 0158). */
 const ORG_WORKFLOW_CONTENTS =
   "repos/nemarDatasets/.github/contents/.github/workflows/onboard-openneuro.yml?ref=main";
 
@@ -4031,7 +4032,7 @@ export type OpenNeuroDispatchResult =
 
 /**
  * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for OpenNeuro `ds######`
- * ids (ADR 0154). Shared by `import openneuro`'s default (non---local) branch and
+ * ids (ADR 0158). Shared by `import openneuro`'s default (non---local) branch and
  * `rework recover --apply`. It first reads the org copy of the workflow on `main` (`gh api`):
  *   - the per-dataset group is live: ONE RUN PER ID, so each run waits only for runs of its own
  *     dataset, the server's included. At most the queue's headroom goes (40 minus the queued runs,
@@ -4357,7 +4358,7 @@ const importOpenneuroCommand = new Command("openneuro")
   )
   .option(
     "--force",
-    "Dispatch more than 40 datasets at once, and skip the queue's headroom: every dataset is sent, however many runs nemarDatasets/.github already has queued. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0154).",
+    "Dispatch more than 40 datasets at once, and skip the queue's headroom: every dataset is sent, however many runs nemarDatasets/.github already has queued. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0158).",
   )
   .action(
     async (
@@ -5034,7 +5035,7 @@ Description:
       // verifyImport already reclassified every one of verifiedTargets to
       // 'incomplete' with next_retry_at=now before we got here, so if a LATER
       // id fails after an EARLIER one already ran `gh workflow run` (one run
-      // per id, ADR 0154), the already-dispatched datasets still need cooling
+      // per id, ADR 0158), the already-dispatched datasets still need cooling
       // down -- otherwise the cron re-dispatches exactly the datasets this whole
       // mechanism exists to protect (the #981 bug, in the partial-failure case).
       // Cooling down the ids whose dispatch never fired is harmless: the operator
@@ -8533,6 +8534,7 @@ const ADMIN_ALERT_ROWS: Array<{ key: keyof AdminAlertPreferences; label: string 
   { key: "support_tickets", label: "Support tickets assigned to you" },
   { key: "compute_requests", label: "Compute access requests" },
   { key: "storage_alerts", label: "Storage policy alerts" },
+  { key: "mesh_alerts", label: "MeSH mirror alerts" },
 ];
 
 emailPrefsCommand
@@ -8601,6 +8603,7 @@ emailPrefsCommand
   .option("--support-tickets <bool>", "Enable/disable support ticket notifications")
   .option("--compute-requests <bool>", "Enable/disable compute access request notifications")
   .option("--storage-alerts <bool>", "Enable/disable storage policy alerts")
+  .option("--mesh-alerts <bool>", "Enable/disable MeSH mirror alerts")
   .option("--all <bool>", "Enable/disable all notifications (recalls are always on)")
   .option(
     "--user <username>",
@@ -8619,6 +8622,7 @@ emailPrefsCommand
       supportTickets?: string;
       computeRequests?: string;
       storageAlerts?: string;
+      meshAlerts?: string;
       all?: string;
       user?: string;
     }) => {
@@ -8658,6 +8662,7 @@ emailPrefsCommand
         updates.support_tickets = val;
         updates.compute_requests = val;
         updates.storage_alerts = val;
+        updates.mesh_alerts = val;
         for (const category of COMMUNITY_MAIL_CATEGORIES) updates[category] = val;
       } else {
         const chosen: Partial<EmailPreferences> = {
@@ -8671,6 +8676,7 @@ emailPrefsCommand
           support_tickets: parseBool(options.supportTickets),
           compute_requests: parseBool(options.computeRequests),
           storage_alerts: parseBool(options.storageAlerts),
+          mesh_alerts: parseBool(options.meshAlerts),
         };
 
         if (Object.values(chosen).every((value) => value === undefined)) {
@@ -8685,6 +8691,7 @@ emailPrefsCommand
           console.log("  --support-tickets <bool>       Support ticket notifications");
           console.log("  --compute-requests <bool>      Compute access request notifications");
           console.log("  --storage-alerts <bool>        Storage policy alerts");
+          console.log("  --mesh-alerts <bool>           MeSH mirror alerts");
           console.log("  --all <bool>                   All notifications");
           process.exit(1);
         }
@@ -8710,6 +8717,7 @@ emailPrefsCommand
           support_tickets: "Support tickets:      ",
           compute_requests: "Compute requests:     ",
           storage_alerts: "Storage alerts:       ",
+          mesh_alerts: "MeSH alerts:          ",
         };
         for (const row of ADMIN_ALERT_ROWS) {
           const enabled = result[row.key];
@@ -10262,7 +10270,7 @@ importWeeklyCommand
 importCommand.addCommand(importWeeklyCommand.name("weekly"));
 // Time to publish and availability (epic #2713, #2717): src/commands/admin-import-metrics.ts.
 importCommand.addCommand(importMetricsCommand);
-// The held mirror imports and their causes (epic #2713, #2715, ADR 0153): admin-import-held.ts.
+// The held mirror imports and their causes (epic #2713, #2715, ADR 0157): admin-import-held.ts.
 importCommand.addCommand(importHeldCommand);
 
 // ============================================================================
@@ -10917,6 +10925,7 @@ adminCommand.addCommand(prReviewsCommand);
 adminCommand.addCommand(repullCommand);
 adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
+adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked

@@ -25,7 +25,7 @@ beforeAll(() => {
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
-      // The queue's depth (ADR 0154): 39 queued leaves room for one dispatch, so the tick sends
+      // The queue's depth (ADR 0158): 39 queued leaves room for one dispatch, so the tick sends
       // exactly one of the hundreds of datasets a fresh database has never imported.
       // The org copy of the workflow carries the per-dataset group, so the budget is the headroom.
       if (url.pathname === "/nemarDatasets/.github/main/.github/workflows/onboard-openneuro.yml") {
@@ -76,7 +76,7 @@ describe("autoImportTick dispatches at the discovered tag", () => {
       ENVIRONMENT: "production",
       AUTO_IMPORT_ENABLED: "true",
       GITHUB_ADMIN_PAT: "test-pat",
-      // The org-copy readback (ADR 0154) goes to the stand-in, never to raw.githubusercontent.com.
+      // The org-copy readback (ADR 0158) goes to the stand-in, never to raw.githubusercontent.com.
       GITHUB_RAW_BASE: `http://127.0.0.1:${server.port}`,
     } as unknown as Bindings;
 

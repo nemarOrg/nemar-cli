@@ -24,7 +24,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T14:28-08:00 | R3: start-date offset rule accepted; session_name scanned with the subject-id rule at review severity (to send with R3's fix round) | lead |  |
 | 2026-12-03T14:28-08:00 | R2: comment-extension cap raised so large PAR comments get the free-text rules; no PAR-specific rule (to send with R2's fix round) | lead |  |
 | 2026-12-03T14:28-08:00 | OpenNeuro: one combined unsent draft at /Volumes/S1/nemar-work/openneuro-communique/; owner sends | owner |  |
-| 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0153 | owner |  |
+| 2026-12-03T14:44-08:00 | P2 adds fif-meas-date, nifti-dicom-date, mef3-start-date to ACK_CREDITED_KINDS and fif, nifti, mef3 to ACK_DATE_READERS under ADR 0157 | owner |  |
 | 2026-12-03T15:12-08:00 | FIF scrub joins the epic (card F1); on004078, on007523, on007353 corrected in every version in the open, public meanwhile | owner |  |
 | 2026-12-03T15:12-08:00 | OpenNeuro message waits for the FIF scrub outcome; one combined message, owner sends | owner |  |
 | 2026-12-03T15:13-08:00 | dev took ADR 0152 (line noise); the epic's ADRs (P1, P2, P3, F1) are renumbered in one commit at the epic-to-dev PR to the next free numbers; migrations 0177-0179 still free | lead |  |
@@ -38,7 +38,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T17:43-08:00 | Owner raised today's agent budget to 60 (2026-12-03) | owner |  |
 | 2026-12-03T17:43-08:00 | R3: unkeyed session_name parts fire only when capitalized or caseless (accepted; both real fixtures and 640 public sessions silent) | lead |  |
 | 2026-12-03T17:47-08:00 | Program (triage session) now owns epic-to-dev and dev-to-main merges, ADR/migration numbers and patch milestones; release plan sent: A = epic (P1-P4, S1, R1-R3, #2724 seam), P5b via website flow, B = F1 follow-on | lead |  |
-| 2026-12-03T17:48-08:00 | P2: mirrors are credited by the import's own SourceDatasets entry, so recording dates qualify (owner decision Q4); ADR 0153 states it; no-rule split into release-gate plus held_detail | lead |  |
+| 2026-12-03T17:48-08:00 | P2: mirrors are credited by the import's own SourceDatasets entry, so recording dates qualify (owner decision Q4); ADR 0157 states it; no-rule split into release-gate plus held_detail | lead |  |
 | 2026-12-03T17:48-08:00 | Program: ADR numbers P1 0156, P2 0157, P3 0158, F1 0159 (renumber at epic-to-dev); Release A in 0.10.72 after G1a and MeSH; Release B (F1) in 0.10.74; epic-to-dev PR goes to the program lead | lead |  |
 | 2026-12-03T17:48-08:00 | P3 acceptance adds #2161, #1320 (orphan annex-uuid marker) and #1993 (tag-read denial); #1370, #1904, #2693 reconciled by cause in the first-24h watch after Release A | lead |  |
 | 2026-12-03T17:49-08:00 | P3: release order is a code gate (one dispatch until the org workflow readback shows the per-dataset group); headroom counts in-flight jobs; manual multi-id imports fan out per id; retry dispatches claim their row | lead |  |
@@ -46,6 +46,30 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T18:15-08:00 | A reader joins ACK_DATE_READERS only if no credited incomplete reason can hide a person field: FIF gets person-field-unread; MEF3 encrypted and NIfTI DICOM patient elements never credited | lead |  |
 | 2026-12-03T18:24-08:00 | P3: --force past headroom accepted (operator act, help text says so); CLI lease-write tests must use an HTTP stand-in, not an injected function; docs for the new endpoint and --force at release | lead |  |
 | 2026-12-03T18:41-08:00 | P2 scope additions accepted: shared/readers/nifti.ts reports a cut header or deflated DICOM as person-field-unread; local dataset screen gains bids_photo_files | lead |  |
+| 2026-12-03T20:31-08:00 | Owner: a private window only for each dataset's correction run is accepted; FIF dates under ADR 0091 filed as #2811 | owner |  |
+| 2026-12-03T20:31-08:00 | F1 is held out of the epic and retargets to dev after the epic merges (Release B, ADR 0159) | lead |  |
+| 2026-12-03T20:38-08:00 | F1: a FIF read that ends partial is refused at import and re-pull (ADR 0089, nothing unscrubbed is copied); structural bounds deterministic, the time bound retryable; implementer reports the partial rate on R1's corpus, stop above 2% | lead |  |
+| 2026-12-03T20:38-08:00 | F1: the three corrections run only after a release with this importer is deployed, replacing the runbook's re-pull hold | lead |  |
+| 2026-12-03T20:44-08:00 | P5b: a failed stats read hides the decorative card for one landing cache period (accepted); share definitions accepted if they match the dashboard's | lead |  |
+| 2026-12-03T20:48-08:00 | Availability share is complete / (mirrors - unknown) with coverage shown, on the website and the dashboard alike (ADR 0054); same rounding on both | lead |  |
+| 2026-12-03T20:58-08:00 | Owner: merge nemarDatasets/.github#174 now (per-dataset concurrency group; released Worker unaffected, more imports run in parallel) | owner |  |
+| 2026-12-03T21:03-08:00 | A time shortfall is never credited by the mirror acknowledgment (it can hide a person field of any reader); re-screen once, then held with its cause | lead |  |
+| 2026-12-03T21:06-08:00 | recordings-unread is not credited either (a readable-format file not read); a mirror short only on time or recordings-unread gets P2's single re-screen, then is held (no-rule, screen_incomplete) | lead |  |
+| 2026-12-03T21:15-08:00 | Five credited paths that hide a person field (SNIRF, NIRx, BrainVision, FIF before meas info, NIfTI-2) are fixed in the epic before Release A (card S3), not deferred: the epic makes the acknowledgment automatic | lead |  |
+| 2026-12-03T21:17-08:00 | Program rule: a change to a deployed dataset workflow (nemarDatasets/.github) lands with its nemar-cli authoring-copy PR to dev, merged by the program lead in one window; tell the program lead before any .github merge | program-lead |  |
+| 2026-12-03T21:19-08:00 | A paced batch screen spends the request's single re-screen; a mirror still held after it is batched again later, then goes to the held-imports agent | lead |  |
+| 2026-12-03T21:36-08:00 | S3 deviations accepted (ANALYZE patient_id unread, four more audit fixes, SNIRF time left to #2820); unread NIfTI unknown extensions and EDF+ annotations filed as issues (all datasets, outside the epic) | lead |  |
+| 2026-12-03T21:37-08:00 | docs#165 (acknowledgment paragraph) merges when Release A deploys, not before: it describes behavior production does not have yet | lead |  |
+| 2026-12-03T21:39-08:00 | Merge order: S2 (#2820) before S3 (#2825); S3 merges the epic in after S2, which closes S3's time finding. F1 resolves the fif.ts finish() conflict at its dev retarget (fif-person-field-unread in its two tests and runbook) | lead |  |
+| 2026-12-03T21:41-08:00 | S3 fixes credited-path and person-field gaps in touched readers (unplaced files, NIfTI text extensions closing #2826, NIRx continuation lines, FIF duplicates and experimenter); unread unknown keys (#2828) and FIF blocks after meas info (#2829) are coverage issues for all datasets, filed | lead |  |
+| 2026-12-03T21:43-08:00 | anonymized_name takes the subject-ID rule (a code is allowed, a name is not); already_in_flight is in-flight (code fix, test unchanged) | lead |  |
+| 2026-12-03T21:56-08:00 | Docs: one regenerated identifier-screening block from the final epic head (S2 mef3-subject-name, S3 person-field-unread copy) plus docs#165, merged when Release A deploys | lead |  |
+| 2026-12-03T22:08-08:00 | website#643's contract drift test is strict in CI per the website convention; it merges after Release A reaches dev | lead |  |
+| 2026-12-03T22:15-08:00 | Owner: merge and deploy nemar-observability#129 now | owner |  |
+| 2026-12-03T22:30-08:00 | Program lead: the dev test-user re-seed is deliberate (#1057); the epic merges origin/dev; never re-seed test-user-gh. The epic's ADRs take the program numbers now (P1 0156, P2 0157, P3 0158, F1 0159) | program-lead |  |
+| 2026-12-03T22:39-08:00 | M1/S2 cycle: S2 merges M1's branch and lands in the epic with a merge commit, never a squash (a squash would drop dev's parentage); the mesh-mirror log entry keeps its dated number | lead |  |
+| 2026-12-03T22:46-08:00 | The held-import release sweep runs in its own production-only cron offset from the import tick (budget tables list it); the org workflow's ADR 0154 comment changes to 0158 in the program lead's release window | lead |  |
+| 2026-12-03T22:46-08:00 | Program lead: release sweep trigger "15,45 * * * *" (production-only), recorded on #2832; ADR 0154->0158 workflow comment in both repos at the release window | program-lead |  |
 
 ## Log
 
@@ -111,3 +135,41 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:04-08:00 | P2 CI: only docs-anchors (incomplete-person-field-unread); docs#160 opened from a 3-way merge against the epic's page |
 | 2026-12-03T19:15-08:00 | docs#160 review clean; merge when checks green (owner authority); T1 finalize test green on runner, compute-derivatives flake filed #2797 and rerun; docs ahead of production until Release A (noted for release) |
 | 2026-12-03T19:20-08:00 | docs#160 merged (8d83c598, Pages retry built); anchor live; P2 CI rerun |
+| 2026-12-03T20:31-08:00 | P2 and T1 merged; #2724 closed; P3 merging the epic in; F1 reviews next; P5b ready |
+| 2026-12-03T20:32-08:00 | P5b dispatched; F1 r1 panel started; F1 renaming its ADR to 0159 and held for dev |
+| 2026-12-03T20:33-08:00 | F1 ADR back to 0159, private-window rule in runbook and ADR (874fe657); held for dev |
+| 2026-12-03T20:34-08:00 | P3 merged the epic in (f185afc4); CI watched |
+| 2026-12-03T20:37-08:00 | PR 2799 r1 code+integrity: 0 Critical, 2 Important (one key two new keys at import; untested stops), 7 Suggestion; awaiting runbook lens |
+| 2026-12-03T20:38-08:00 | PR 2799 r1 runbook+seams: 0 Critical, 5 Important, 6 Suggestion; merged with lens A into one fix round |
+| 2026-12-03T20:44-08:00 | P5b website#643 reported (gates green); r1 review started |
+| 2026-12-03T20:48-08:00 | website#643 r1: 0 Critical, 2 Important, 7 Suggestion; all sent; dashboard alignment PR requested |
+| 2026-12-03T20:52-08:00 | P3 CI: 2 own failures (fix sent), parity needs nemarDatasets/.github PR, MEF3 date test red on the epic itself (S2 dispatched); api-test live flake |
+| 2026-12-03T20:58-08:00 | org PR nemarDatasets/.github#174 merged with owner authority |
+| 2026-12-03T21:03-08:00 | S2 PR 2820 green; time-credit gap found (registry time outcome) and ruled |
+| 2026-12-03T21:06-08:00 | S2 7c1d95d7: time uncredited; recordings-unread gap and no re-screen found; ruled |
+| 2026-12-03T21:11-08:00 | S2 ead18adb: recordings-unread uncredited, transient re-screen once; r1 panel started |
+| 2026-12-03T21:15-08:00 | PR 2820 r1 lens A: 0 Critical; 5 pre-existing credited person-field paths -> S3 dispatched; 6 suggestions + 3 test gaps to S2 with lens B |
+| 2026-12-03T21:17-08:00 | org #174 broke parity on every dev-based PR; program lead synced dev via #2824; my miss acknowledged |
+| 2026-12-03T21:19-08:00 | PR 2820 r1 lens B: 0 Critical, 2 Important, 2 Moderate, 3 Suggestion; combined fix round sent |
+| 2026-12-03T21:33-08:00 | F1 r1 fixes at f01e0c70; FIF partial rate 1/471 (0.21%); r2 delta started |
+| 2026-12-03T21:36-08:00 | S3 PR 2825 reported; r1 panel started |
+| 2026-12-03T21:36-08:00 | PR 2799 r2 delta: dead FIF time bound (Important) + 4 suggestions sent; no third round |
+| 2026-12-03T21:37-08:00 | S2 r1 fixes 854c8fc4; MEF3 FP gate unchanged (210 files, 640 sessions); r2 delta started |
+| 2026-12-03T21:39-08:00 | PR 2825 r1 lens B: 0 Critical, 4 Important (time via S2; person_field_unread copy; ADR 0086 note; F1 conflict at retarget), 3 Suggestion; awaiting lens A |
+| 2026-12-03T21:41-08:00 | PR 2825 r1 lens A: 0 Critical, 3 Important, 4 Suggestion; combined fix round sent; issues 2828 2829 filed |
+| 2026-12-03T21:43-08:00 | PR 2820 r2: non-date-reader time gaps lost their re-screen; in-flight two names; fixes sent, last round |
+| 2026-12-03T21:49-08:00 | S2 verified at 711ce99c; CI watched |
+| 2026-12-03T21:56-08:00 | S3 r1 fixes ready (349d4997), pushing; generated docs change deferred to the release docs PR |
+| 2026-12-03T22:03-08:00 | S2 CI: parity (needs P3's workflow; synced in S2) + live check-github flake (issue 2831) |
+| 2026-12-03T22:04-08:00 | P5b r1 fixes 18b8993; observability#129 opened; review started |
+| 2026-12-03T22:07-08:00 | F1 verified at 1f8ce25c; held for dev |
+| 2026-12-03T22:08-08:00 | P5b reviews in; last fix round sent |
+| 2026-12-03T22:15-08:00 | nemar-observability#129 merged with owner authority; website#643 verified-ready, red by design until dev |
+| 2026-12-03T22:28-08:00 | S2 CI: only live api-test red; dev D1 lost test-user-gh's link (probe), #2831 updated; program lead asked |
+| 2026-12-03T22:30-08:00 | M1 dispatched: merge dev into the epic, 3 conflicts, ADR renumber |
+| 2026-12-03T22:39-08:00 | M1 PR 2832: 3 conflicts resolved, ADRs 0156/0157, 125 citations; review started |
+| 2026-12-03T22:46-08:00 | PR 2832 review: invocation-budget test fails (1,000 subrequests); release sweep missing from budget tables; fixes sent; program lead told |
+| 2026-12-03T22:46-08:00 | budget evidence posted on #2776; cron string sent to M1 |
+| 2026-12-03T22:53-08:00 | M1 fixes b7ef49fb (own cron, budget rows, citations); entry-point test requested |
+| 2026-12-03T22:59-08:00 | M1 verified at f4f53614; S2 merging it |
+| 2026-12-03T23:01-08:00 | S2 merged M1 (6497dcbd), 943 tests; CI watched |

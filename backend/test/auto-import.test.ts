@@ -1,5 +1,5 @@
 /**
- * Epic #775 Phase 2 — the auto-import engine; no pace cap since ADR 0154.
+ * Epic #775 Phase 2 — the auto-import engine; no pace cap since ADR 0158.
  *
  * No mocks: the pure decisions (brake, pick, id-map, timestamp parse) are tested
  * directly; the tick itself runs for real over the production schema in SQLite, with
@@ -47,7 +47,7 @@ const ds = (id: string): DiscoveredDataset => ({
   latestCreated: null,
   modalities: ["eeg"],
 });
-/** An emergency brake of 25 minutes, as an owner might set one (ADR 0154: none by default). */
+/** An emergency brake of 25 minutes, as an owner might set one (ADR 0158: none by default). */
 const GATE_MS = 25 * 60 * 1000;
 
 describe("mapToNemarId", () => {
@@ -70,7 +70,7 @@ describe("parseSqliteUtc", () => {
   });
 });
 
-describe("resolveMinIntervalMs (the emergency brake, ADR 0154)", () => {
+describe("resolveMinIntervalMs (the emergency brake, ADR 0158)", () => {
   test("a positive AUTO_IMPORT_MIN_INTERVAL_MIN is a brake, in ms", () => {
     expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "45" })).toBe(45 * 60 * 1000);
     expect(resolveMinIntervalMs({ AUTO_IMPORT_MIN_INTERVAL_MIN: "90" })).toBe(90 * 60 * 1000);
@@ -283,7 +283,7 @@ describe("migration 0047: import_jobs.auto_attempts", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The tick (ADR 0154): no pace cap, a lease per dispatch, back-off on rate signals
+// The tick (ADR 0158): no pace cap, a lease per dispatch, back-off on rate signals
 // ---------------------------------------------------------------------------
 
 /** What the stand-in answers, set per test, and what it saw. */

@@ -165,7 +165,7 @@ export function registerIdentifierScreenRoutes(webhooks: WebhookRouter): void {
       }
       await startPublicationReviewForScreen(c.env, { requestId, datasetId });
       await notifyAdminsOfScreen(c.env, requestId);
-      // ADR 0152: a held OpenNeuro mirror import is published when its verdict allows it, through
+      // ADR 0156: a held OpenNeuro mirror import is published when its verdict allows it, through
       // the approve-dispatch path. Last, after the mail; production only, `on` ids only, and it
       // never throws, so it cannot fail the callback.
       await releaseHeldImport(c.env, datasetId, "screen-callback");

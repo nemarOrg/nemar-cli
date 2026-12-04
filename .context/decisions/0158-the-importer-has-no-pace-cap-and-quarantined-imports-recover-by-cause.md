@@ -1,4 +1,4 @@
-# ADR 0154: The importer has no pace cap, and quarantined imports recover by cause
+# ADR 0158: The importer has no pace cap, and quarantined imports recover by cause
 
 **Status:** proposed
 **Date:** 2026-12-03
@@ -13,7 +13,7 @@ The owner's decision of 2026-12-03: no pace cap; back off only on upstream or Gi
 The auto-import tick dispatched one dataset per tick behind a 25-minute gate (`AUTO_IMPORT_MIN_INTERVAL_MIN`), and `onboard-openneuro.yml` ran every import in one concurrency group, `onboard-openneuro-${{ github.ref }}`.
 GitHub keeps one pending run per group, so with more than one dispatch waiting, each new one cancelled the pending one before it started.
 On 2026-12-03, 77 import jobs were quarantined and nothing retried most of them: the retry engine admits a quarantine only with the upstream or mirror-lag marker.
-By cause: 15 `not_found_dataset`, 12 `reached_complete`, 23 `unambiguous_orphan` (13 at finalize, which ADR 0152 resolves), about 12 copies refused with S3 403 at HeadObject, 4 upstream inaccessible or mirror lag, 7 with no failure line.
+By cause: 15 `not_found_dataset`, 12 `reached_complete`, 23 `unambiguous_orphan` (13 at finalize, which ADR 0156 resolves), about 12 copies refused with S3 403 at HeadObject, 4 upstream inaccessible or mirror lag, 7 with no failure line.
 
 ## Decision
 

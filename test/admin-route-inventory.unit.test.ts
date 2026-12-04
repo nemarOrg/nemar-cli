@@ -48,6 +48,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /mail/reprocess": 1,
   "PUT /mail/tickets/:id/summary": 1,
 
+  // Epic #2731: the MeSH mirror's state and one sync step per request. One handler each.
+  "GET /mesh": 1,
+  "POST /mesh/sync": 1,
+
   // Epic #2005 phase A2 (ADR 0118): the compute policy and the allocation pools. The owner-only
   // ones are two handlers (the owner check, then the handler); an admin's are one.
   "GET /compute/policy": 2,
@@ -261,7 +265,7 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /imports": 1,
   // Epic #2713 (#2717): time to publish and availability of the OpenNeuro mirrors.
   "GET /imports/publish-metrics": 1,
-  // Epic #2713 (#2715, ADR 0153): the held mirror imports and their causes.
+  // Epic #2713 (#2715, ADR 0157): the held mirror imports and their causes.
   "GET /imports/held": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,

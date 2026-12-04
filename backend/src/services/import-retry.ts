@@ -9,7 +9,7 @@
  *   2. Retries every `incomplete` / `failed` / `quarantined`-but-not-human-
  *      review row on a backed-off ~2-week window by re-dispatching
  *      onboard-openneuro.yml (sweepImportRetries), within the dispatch budget
- *      the auto-import tick also obeys (ADR 0154); the tick sends the first
+ *      the auto-import tick also obeys (ADR 0158); the tick sends the first
  *      retry of a failure itself (runFastFirstRetries).
  *   3. Blocklists a row whose OpenNeuro source stays inaccessible past the
  *      window, and re-checks blocklisted rows on a slow cadence so access
@@ -65,7 +65,7 @@ export const RETRY_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
  *  2-week window rather than falling silent. */
 const RETRY_BACKOFF_BASE_MS = 6 * 60 * 60 * 1000;
 const RETRY_BACKOFF_CAP_MS = 48 * 60 * 60 * 1000;
-/** A rate safeguard on GitHub dispatches per sweep tick, not a pace (ADR 0154). GitHub's
+/** A rate safeguard on GitHub dispatches per sweep tick, not a pace (ADR 0158). GitHub's
  *  secondary rate limit (403) fires on a burst of API calls in a short window regardless of the
  *  primary quota headroom; a large retry backlog dispatching all at once would trip it, so this
  *  bounds how many onboard-openneuro dispatches one daily sweep can fire, leaving the rest for the
@@ -268,12 +268,12 @@ export const AUTO_IMPORT_DISPATCH_REFUSED_ACTION = "auto_import_dispatch_refused
  *  or `_`, so LIKE reads them literally. */
 export const UPSTREAM_REFUSAL_PHRASE = "OpenNeuro refuses these objects";
 
-/** How long an auto-import dispatch leases its dataset (ADR 0154): the longest a run is expected
+/** How long an auto-import dispatch leases its dataset (ADR 0158): the longest a run is expected
  *  to wait in GitHub's queue before its first callback. */
 export const DISPATCH_LEASE_MS = 3 * 60 * 60 * 1000;
 
 /**
- * The source ids under a dispatch lease at `now` (ADR 0154), as a subquery. `now` is an SQL
+ * The source ids under a dispatch lease at `now` (ADR 0158), as a subquery. `now` is an SQL
  * expression (a parameter, never input), compared with the `dispatched_until` the dispatch wrote
  * into its reservation row (`audit_log`, keyed by source id): the tick's
  * {@link AUTO_IMPORT_DISPATCH_ACTION}, a retry's {@link IMPORT_RETRY_DISPATCH_ACTION}, or an
@@ -304,7 +304,7 @@ export function leasedSourceIdsSql(now: string): string {
                                 AND r.id > a.id)`;
 }
 
-/** The source ids under a dispatch lease at `?1` (now, SQLite text). ADR 0154. */
+/** The source ids under a dispatch lease at `?1` (now, SQLite text). ADR 0158. */
 export const LEASED_SOURCE_IDS_QUERY = leasedSourceIdsSql("?1");
 
 /** How long an attempt that started after its job's failure keeps the job out of the retry
@@ -313,7 +313,7 @@ export const ATTEMPT_IN_PROGRESS_MS = 6 * 60 * 60 * 1000;
 
 /**
  * The retry lane (see {@link IMPORT_RETRY_CANDIDATES_QUERY}), at `now` (an SQL expression). Left
- * out (ADR 0154): a leased dataset, whose run is still queued; and a job whose attempt started
+ * out (ADR 0158): a leased dataset, whose run is still queued; and a job whose attempt started
  * after its failure (`attempt_started_at > COALESCE(completed_at, updated_at)`), within
  * {@link ATTEMPT_IN_PROGRESS_MS}: another dispatch already went for it.
  */
@@ -355,11 +355,11 @@ export const IMPORT_RETRY_CANDIDATES_QUERY = `
    LIMIT ?2`;
 
 /** How long a failed import waits before its first retry, which the 30-minute tick dispatches
- *  (ADR 0154): with the tick's cadence, 30 to 60 minutes after the failure. */
+ *  (ADR 0158): with the tick's cadence, 30 to 60 minutes after the failure. */
 export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
 
 /**
- * The fast first retry (ADR 0154): retry-lane jobs the engine has never retried
+ * The fast first retry (ADR 0158): retry-lane jobs the engine has never retried
  * (`recovery_attempts = 0`) whose failure landed at least {@link FAST_FIRST_RETRY_DELAY_MS} ago
  * (`?3`, as SQLite text; `completed_at` is the failure's own time, which the quarantine-recovery
  * pass leaves alone). `incomplete` is left to the daily engine, which reads the bucket before it
@@ -600,7 +600,7 @@ export async function reclassifyCompleteRows(
   return { checked: rows.length, reclassified };
 }
 
-/** What {@link recoverRow} appends to a job's `last_error` (ADR 0154). */
+/** What {@link recoverRow} appends to a job's `last_error` (ADR 0158). */
 export const RECOVERED_NOTE = "recovered";
 
 /**
@@ -615,7 +615,7 @@ export const RECOVERED_NOTE = "recovered";
  * The bucket holds the whole version, so the stage that completed is the last one: `stage`
  * becomes `finalize` rather than keeping the stage an old failure stopped at. The old error is
  * kept, as ADR 0051 asks, with {@link RECOVERED_NOTE} appended once, so it no longer reads as the
- * job's current state (ADR 0154).
+ * job's current state (ADR 0158).
  */
 export async function recoverRow(db: D1Database, datasetId: string): Promise<void> {
   const upd = await db
@@ -672,7 +672,7 @@ export interface RetryPlanDeps {
   issueDeps?: ImportFailureIssueDeps;
   /** Stop at the first dispatch that fails and return its error, instead of logging it and going
    *  on: the rule of the 30-minute tick and of the daily sweep, which back off on a rate signal
-   *  (ADR 0154). */
+   *  (ADR 0158). */
   stopOnDispatchFailure?: boolean;
 }
 
@@ -742,7 +742,7 @@ export async function applyRetryPlan(
     }
     // dispatch
     if (!item.sourceId) continue; // planRetryTick never emits dispatch without a source_id
-    // CLAIM BEFORE SENDING (ADR 0154): one conditional UPDATE that only the lane which read this
+    // CLAIM BEFORE SENDING (ADR 0158): one conditional UPDATE that only the lane which read this
     // `recovery_attempts` and finds the dataset unleased can win. The daily sweep and the tick's
     // fast first retry may read the same job; whichever claims second changes no row and sends
     // nothing. The claim advances the retry bookkeeping, clears the run URL (the run's first
@@ -818,7 +818,7 @@ export async function applyRetryPlan(
       }
       continue;
     }
-    // The dispatch starts an attempt (ADR 0152).
+    // The dispatch starts an attempt (ADR 0156).
     const upd = await env.DB.prepare(
       `UPDATE import_jobs SET updated_at = datetime('now'), ${ATTEMPT_START_SET_SQL} WHERE dataset_id = ?`,
     )
@@ -867,7 +867,7 @@ export async function applyRetryPlan(
 }
 
 /**
- * The first retry of a failed import is not read from the bucket first (ADR 0154): it comes 30 to
+ * The first retry of a failed import is not read from the bucket first (ADR 0158): it comes 30 to
  * 60 minutes after a failure that copied, at most, part of the data, so it is dispatched, and the
  * daily engine reads the bucket before every later retry. This is that decision's input, not a
  * measurement; nothing stamps it.
@@ -875,7 +875,7 @@ export async function applyRetryPlan(
 const FIRST_RETRY_NOT_READ = { complete: false } as const;
 
 /**
- * The fast first retry (ADR 0154), run by the 30-minute auto-import tick: up to `budget` retry-lane
+ * The fast first retry (ADR 0158), run by the 30-minute auto-import tick: up to `budget` retry-lane
  * jobs from {@link FAST_FIRST_RETRY_QUERY}, decided and dispatched as the daily engine does
  * ({@link runRetryTick}: one id per dispatch, `recovery_attempts` and `next_retry_at` advanced, the
  * attempt stamped), but stopping at the first dispatch that fails, whose error is returned for the
@@ -908,7 +908,7 @@ export const QUARANTINE_RECOVERED_ACTION = "import_quarantine_recovered";
 export const QUARANTINE_RECOVERY_BATCH = 25;
 
 /**
- * Quarantined jobs the recovery pass has not acted on yet (ADR 0154). A blocklisted job is the
+ * Quarantined jobs the recovery pass has not acted on yet (ADR 0158). A blocklisted job is the
  * engine's; a job with a recorded decision is never decided again, so a recovered job that fails
  * the same way is listed for a person rather than retried in a loop. The read keeps only the texts
  * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
@@ -934,7 +934,7 @@ export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `
    LIMIT 500`;
 
 /**
- * What a copy OpenNeuro refused gets appended (ADR 0154). It carries the upstream marker, so the job
+ * What a copy OpenNeuro refused gets appended (ADR 0158). It carries the upstream marker, so the job
  * is listed as `upstream_inaccessible` and kept in that marker's lane: retried within the window,
  * then parked with the maintainer report.
  */
@@ -954,7 +954,7 @@ export interface QuarantineRecoveryResult {
 }
 
 /**
- * The quarantine-recovery pass (ADR 0154): every quarantined job is retried, reclassified as
+ * The quarantine-recovery pass (ADR 0158): every quarantined job is retried, reclassified as
  * reached, or listed with an upstream cause, by {@link classifyQuarantineCause}:
  *   - `reached_complete` -> `incomplete` with `integrity_checked_at` cleared and `next_retry_at`
  *     now, so the daily engine reads the bucket (the import verify path) and recovers it or
@@ -1081,7 +1081,7 @@ function appendNote(
 
 /**
  * The daily sweep's plan over its verified candidates, within the dispatch budget the tick obeys
- * (ADR 0154): a running back-off, an unread or full queue, or no headroom sends nothing (recover
+ * (ADR 0158): a running back-off, an unread or full queue, or no headroom sends nothing (recover
  * and blocklist decisions still apply); at most {@link MAX_RECOVERY_DISPATCHES_PER_TICK} and the
  * budget go; the first failed dispatch stops the sweep, and a GitHub rate signal there records a
  * back-off. Split out of {@link sweepImportRetries}, whose S3 reads cannot be pointed at a

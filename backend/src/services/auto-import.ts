@@ -1,5 +1,5 @@
 /**
- * Automatic OpenNeuro import (epic #775; no pace cap since epic #2713, ADR 0154).
+ * Automatic OpenNeuro import (epic #775; no pace cap since epic #2713, ADR 0158).
  *
  * A prod-only cron (every 30 min) calls autoImportTick, which dispatches EVERY eligible new
  * in-scope OpenNeuro dataset, one id per `repository_dispatch` of onboard-openneuro, plus the
@@ -36,7 +36,7 @@ import {
 export const AUTO_IMPORT_CRON = "*/30 * * * *";
 
 /**
- * The emergency brake (ADR 0154): AUTO_IMPORT_MIN_INTERVAL_MIN, in minutes, is the least time
+ * The emergency brake (ADR 0158): AUTO_IMPORT_MIN_INTERVAL_MIN, in minutes, is the least time
  * between two ticks that dispatch. Unset, `0`, or anything that is not a positive number means no
  * brake: the pace is set by the rate signals alone. Production sets none; an owner who needs to
  * slow the importer sets it in the toml and deploys (a dashboard value is dropped by the next
@@ -97,7 +97,7 @@ export type FailedJobInfo = Map<string, { autoAttempts: number; updatedAt: strin
  * imported / in-flight / quarantined / rolled_back / leased); some carry a prior `failed`
  * import_jobs row in `jobInfo`. Resilience (#775): exclude a failed candidate that has exhausted
  * retries or is still in backoff; order fresh-first then oldest-failed, so failures go to the back.
- * Every eligible dataset is returned: the tick dispatches all of them (ADR 0154), bounded only by
+ * Every eligible dataset is returned: the tick dispatches all of them (ADR 0158), bounded only by
  * the queue's headroom. Pure -> exhaustively unit-tested.
  */
 export function pickEligibleDatasets(
@@ -154,7 +154,7 @@ async function loadFailedJobInfo(db: D1Database): Promise<FailedJobInfo> {
 export const AUTO_IMPORT_GATE_QUERY =
   "SELECT timestamp FROM audit_log WHERE action = 'auto_import_dispatch' ORDER BY id DESC LIMIT 1";
 
-/** More queued runs than this in nemarDatasets/.github is a rate signal (ADR 0154); below it, a
+/** More queued runs than this in nemarDatasets/.github is a rate signal (ADR 0158); below it, a
  *  tick dispatches at most the difference, so one tick never queues past it. */
 export const QUEUED_RUNS_LIMIT = 40;
 
@@ -203,7 +203,7 @@ export function nextBackoffMinutes(lastMinutes: number | null): number {
 }
 
 /**
- * The OpenNeuro rate signal an error carries, or null (ADR 0154): a 429 or any 5xx, read from the
+ * The OpenNeuro rate signal an error carries, or null (ADR 0158): a 429 or any 5xx, read from the
  * status `discoverOpenNeuroDatasets` puts in its message ("returned HTTP 503 on page 0"); a test
  * drives the real scan against a stand-in, so a reworded message fails it.
  */
@@ -216,7 +216,7 @@ export function openNeuroRateSignal(err: unknown): string | null {
 }
 
 /**
- * GitHub's rate signal on an answered request, or null (ADR 0154). A 429 always is one. A 403 is
+ * GitHub's rate signal on an answered request, or null (ADR 0158). A 429 always is one. A 403 is
  * one only with rate evidence: a `retry-after` header, `x-ratelimit-remaining: 0`, or GitHub's
  * "secondary rate limit" wording. Any other 403 (a token that may not dispatch, say) is no reason
  * to back off; it is logged as an error and the tick stops.
@@ -314,7 +314,7 @@ export const IN_FLIGHT_IMPORTS_QUERY =
 
 /**
  * The concurrency group the org copy of `onboard-openneuro.yml` must carry before a tick may send
- * more than one dispatch (ADR 0154, release order): one group per id list. With the old group, one
+ * more than one dispatch (ADR 0158, release order): one group per id list. With the old group, one
  * for every run, GitHub keeps one pending run and cancels the rest before they start.
  */
 export const PER_DATASET_CONCURRENCY_GROUP =
@@ -404,7 +404,7 @@ export async function recordBackoff(
   return { signal, minutes };
 }
 
-/** How many dispatches may go now, shared by the tick and the daily retry sweep (ADR 0154). */
+/** How many dispatches may go now, shared by the tick and the daily retry sweep (ADR 0158). */
 export type DispatchBudget =
   | { ok: false; skipped: string; backoff?: { signal: string; minutes: number } }
   | {
@@ -419,7 +419,7 @@ export type DispatchBudget =
     };
 
 /**
- * The dispatch budget (ADR 0154): a running back-off -> none; the queue read: more than
+ * The dispatch budget (ADR 0158): a running back-off -> none; the queue read: more than
  * {@link QUEUED_RUNS_LIMIT} queued runs or a GitHub rate signal records a back-off, any other
  * failed read sends nothing; then the headroom, 40 minus (queued runs plus import jobs in flight).
  * Until the org copy of the workflow carries the per-dataset group, the budget is one dispatch
@@ -486,7 +486,7 @@ export async function readDispatchBudget(
   return { ok: true, budget, queued, inFlight, orgGroupLive, backoffState };
 }
 
-/** The audit action of the one dispatch slot the old org copy allows (ADR 0154). */
+/** The audit action of the one dispatch slot the old org copy allows (ADR 0158). */
 export const SINGLE_DISPATCH_SLOT_ACTION = "auto_import_single_dispatch_slot";
 
 /** How long a claimed slot stands: under the 30-minute tick, so each tick may claim one. */
@@ -510,7 +510,7 @@ export async function claimSingleDispatchSlot(db: D1Database, now: number): Prom
 }
 
 /**
- * One auto-import tick (ADR 0154). A no-op unless AUTO_IMPORT_ENABLED='true'. In order:
+ * One auto-import tick (ADR 0158). A no-op unless AUTO_IMPORT_ENABLED='true'. In order:
  *   1. the emergency brake (AUTO_IMPORT_MIN_INTERVAL_MIN; none by default);
  *   2. the dispatch budget ({@link readDispatchBudget}): back-off, queue, in-flight jobs, org copy;
  *   3. discovery (an OpenNeuro 429/5xx records a back-off), then the quarantine-recovery pass, with
@@ -580,7 +580,7 @@ export async function autoImportTick(
     return { ...result, skipped: "backoff" };
   }
 
-  // Quarantined imports by cause (ADR 0154), before the candidates are read: a `not_found_dataset`
+  // Quarantined imports by cause (ADR 0158), before the candidates are read: a `not_found_dataset`
   // discovery lists again becomes `failed`, a candidate of this very tick. Only an exact scan may
   // decide `not_found_dataset` either way; any other scan passes no ids.
   try {
@@ -621,7 +621,7 @@ export async function autoImportTick(
     const retry = jobInfo.has(picked.id);
     const priorAttempts = jobInfo.get(picked.id)?.autoAttempts ?? 0;
 
-    // RESERVE THE SLOT AND THE LEASE BEFORE DISPATCHING (#780 review, ADR 0154). The row is the
+    // RESERVE THE SLOT AND THE LEASE BEFORE DISPATCHING (#780 review, ADR 0158). The row is the
     // lease: until `dispatched_until`, or the run's first callback, the dataset is no candidate of
     // either engine, so a run still queued is never re-sent. If this write throws, nothing is sent
     // and the tick aborts loudly. A dispatch GitHub refuses with a 4xx ends the lease (below).
@@ -652,7 +652,7 @@ export async function autoImportTick(
     headroom--;
     result.dispatched.push(picked.id);
 
-    // The dispatch starts an attempt (ADR 0152), the first one included: the job row is upserted
+    // The dispatch starts an attempt (ADR 0156), the first one included: the job row is upserted
     // with the attempt stamped, any earlier attempt's data check cleared, and the run URL cleared
     // (the run's first callback sets it, which is what ends the lease early). After the dispatch,
     // so a dispatch GitHub refused leaves no row behind for the stuck sweep to quarantine; a new

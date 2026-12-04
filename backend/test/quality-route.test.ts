@@ -27,6 +27,7 @@ import { Hono } from "hono";
 import { Miniflare } from "miniflare";
 import {
   QUALITY_RECORD_FORMAT,
+  QUALITY_RECORD_MAX_BYTES,
   qualityAdminRecordPath,
   qualityFilePath,
   qualityRecordPath,
@@ -488,12 +489,13 @@ describe("the record is checked whole before anything of it is served", () => {
     await refused(key);
   });
 
-  test("a record over 512 KiB is refused unread", async () => {
+  test("a record over QUALITY_RECORD_MAX_BYTES (4 MiB) is refused unread", async () => {
+    expect(QUALITY_RECORD_MAX_BYTES).toBe(4 * 1024 * 1024);
     const key = await derivative();
     await putRecord(
       key,
       edited((r) => {
-        r.extensions.nemar.padding = "x".repeat(600 * 1024);
+        r.extensions.nemar.padding = "x".repeat(QUALITY_RECORD_MAX_BYTES);
       }),
     );
     await refused(key);

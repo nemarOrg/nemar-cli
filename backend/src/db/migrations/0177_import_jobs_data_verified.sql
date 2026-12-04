@@ -1,4 +1,4 @@
--- The server releases a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+-- The server releases a held OpenNeuro mirror import when its verdict arrives (ADR 0156, #2714).
 --
 -- Approval does not check data in S3: no publication step gates on it, and `s3_public_read` only
 -- probes. What proves a mirror's data is finalize's size-checked tree check (every annexed key of
@@ -26,7 +26,7 @@ ALTER TABLE import_jobs ADD COLUMN data_verified_commit TEXT;
 ALTER TABLE import_jobs ADD COLUMN data_verified_keys INTEGER;
 ALTER TABLE import_jobs ADD COLUMN attempt_started_at TEXT;
 
--- The release tick's rotation (ADR 0152): when the tick last tried to release this request. A
+-- The release tick's rotation (ADR 0156): when the tick last tried to release this request. A
 -- request whose outcome cannot change soon goes to the back of the tick's window once tried, so it
 -- never holds the window against the requests behind it. Not `updated_at`, which is the approval
 -- lease's heartbeat. NULL is never tried, first in line.

@@ -59,7 +59,7 @@ export interface ImportGuardState {
   /** Did the import ever reach `complete`? Belt-and-suspenders; see runner. */
   importReachedComplete: boolean;
   /**
-   * What the awaiting-publication rule reads (ADR 0152). Left out, the rule cannot hold, and the
+   * What the awaiting-publication rule reads (ADR 0156). Left out, the rule cannot hold, and the
    * decision is the leftover-state one alone.
    */
   awaiting?: {
@@ -88,7 +88,7 @@ export type ImportRecoveryDecision =
         | "has_version"
         | "upstream_inaccessible"
         | "mirror_lag"
-        /** Awaiting publication, but the job could not be left `complete` (ADR 0152). */
+        /** Awaiting publication, but the job could not be left `complete` (ADR 0156). */
         | "awaiting_publication_unrecorded";
     };
 
@@ -134,7 +134,7 @@ export function decideImportRecovery(s: ImportGuardState): ImportRecoveryDecisio
 export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure line captured";
 
 /**
- * The SET fragment every statement that STARTS an import attempt carries (ADR 0152): the attempt is
+ * The SET fragment every statement that STARTS an import attempt carries (ADR 0156): the attempt is
  * stamped, and the previous attempt's data check is cleared, because it proved another run's copy.
  * The import route's seed, the retry route, the auto-import's re-dispatch, the retry engine's
  * dispatch and the import-state `preparing` callback all start one. Recovery reads the stamp to
@@ -148,7 +148,7 @@ export const ATTEMPT_START_SET_SQL =
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 
 /**
- * A job that failed only AFTER it requested publication (ADR 0152): the stage is `finalize`, the
+ * A job that failed only AFTER it requested publication (ADR 0156): the stage is `finalize`, the
  * error says nothing specific (a generic orphan: the report job's roll-up, the stuck sweep's
  * words, none; or the reporter's "no failure line"), and the dataset's open request was filed
  * in THIS attempt, at or after its `attempt_started_at`. Such a job's data was copied and its
@@ -203,7 +203,7 @@ export function classifyRecovery(
 /**
  * The bookkeeping text recovery writes for a quarantine whose job carried nothing more specific
  * (`markImportStatus` below keeps a specific error instead, ADR 0051). The quarantine-recovery pass
- * (ADR 0154) reads a quarantine's reason from it, so the two are declared here together.
+ * (ADR 0158) reads a quarantine's reason from it, so the two are declared here together.
  */
 export function quarantineNote(reason: string): string {
   return `quarantined: ${reason}`;
@@ -211,7 +211,7 @@ export function quarantineNote(reason: string): string {
 
 /**
  * What the quarantine-recovery pass appends to a `not_found_dataset` row that an EXACT discovery
- * scan does not list (ADR 0154): " (not listed by OpenNeuro's in-scope discovery on YYYY-MM-DD)",
+ * scan does not list (ADR 0158): " (not listed by OpenNeuro's in-scope discovery on YYYY-MM-DD)",
  * the UTC date of the scan. It says what was measured: the dataset may exist upstream outside
  * NEMAR's modalities, which the in-scope scan cannot tell apart from a deletion (ADR 0053: silence
  * is evidence only where there was work to do).
@@ -227,7 +227,7 @@ export function notFoundUpstreamNote(at: Date): string {
 }
 
 /**
- * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0154): the signed
+ * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0158): the signed
  * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
  * versioned whereis URL fails too (`curl -sf` exits 22 on an HTTP error). The text is what
  * `batchServerSideCopy` (src/lib/s3-server-copy.ts) throws for such an object.
@@ -236,7 +236,7 @@ export const UPSTREAM_OBJECT_REFUSAL =
   "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22)";
 
 /**
- * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0154): the
+ * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0158): the
  * message is a copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it
  * carries {@link UPSTREAM_OBJECT_REFUSAL}, and at least one does. The reporter cuts the message at
  * 600 characters, so a last object whose text is a prefix of the refusal counts as one; any other
@@ -260,7 +260,7 @@ export function isUpstreamObjectRefusal(lastError: string | null | undefined): b
 }
 
 /**
- * What the quarantine-recovery pass does with a quarantined job (ADR 0154), by its cause:
+ * What the quarantine-recovery pass does with a quarantined job (ADR 0158), by its cause:
  *   - `reached_complete`: back through the import verify path (status `incomplete`), never
  *     straight to `complete`;
  *   - `not_found_dataset`: re-checked once against discovery;
@@ -269,7 +269,7 @@ export function isUpstreamObjectRefusal(lastError: string | null | undefined): b
  *     line", or recovery's generic `unambiguous_orphan`); into the retry lane;
  *   - `stays`: an upstream or mirror-lag quarantine, already in its own lane;
  *   - `listed`: everything else, left for a person (a specific error, a finalize-stage job, which
- *     ADR 0152's recovery owns, or a reason that protects real state).
+ *     ADR 0156's recovery owns, or a reason that protects real state).
  * Pure; `stage` is the job's last observed stage.
  */
 export type QuarantineCause =
@@ -315,7 +315,7 @@ export const QUARANTINE_REASONS_WITHOUT_MAIL: ReadonlySet<string> = new Set(["mi
  * Whether a quarantine mails the admins. Never for {@link QUARANTINE_REASONS_WITHOUT_MAIL}; and not
  * for a retry that fails upstream again when the error before it already carried the upstream
  * marker (`priorUpstream`, recorded on the retry's lease row): the retry claim moves a quarantined
- * job to `failed` so its run's failure is recorded (ADR 0154), and that earlier upstream quarantine
+ * job to `failed` so its run's failure is recorded (ADR 0158), and that earlier upstream quarantine
  * already mailed. Any other cause a retry meets (an annex-uuid conflict, #2161) mails.
  */
 export function shouldMailQuarantine(reason: string, priorUpstream: boolean): boolean {
@@ -500,7 +500,7 @@ export async function runImportRecovery(
   let decision = classifyRecovery(job?.last_error ?? null, state);
 
   if (decision.action === "awaiting_publication") {
-    // Left `complete` at `finalize` for the server's release (ADR 0152). `last_error` is KEPT, with
+    // Left `complete` at `finalize` for the server's release (ADR 0156). `last_error` is KEPT, with
     // the note appended, so what happened to the run stays readable; `integrity_checked_at` is
     // cleared so the integrity check reads the bucket again for this attempt.
     try {

@@ -162,7 +162,7 @@ describe("POST /admin/imports/dispatch-cooldown (#981)", () => {
   });
 });
 
-describe("POST /admin/imports/dispatch-lease (ADR 0154)", () => {
+describe("POST /admin/imports/dispatch-lease (ADR 0158)", () => {
   function postLease(sourceIds: unknown, apiKey = ADMIN_KEY): Promise<Response> {
     return app.request(
       "/admin/imports/dispatch-lease",

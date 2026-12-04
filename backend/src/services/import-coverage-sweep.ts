@@ -94,7 +94,7 @@ export const BACKLOG_JOBS_QUERY = "SELECT source_id, status, blocklisted FROM im
  * The last dispatch row, with the id it named.
  *
  * Predicate-identical to {@link AUTO_IMPORT_GATE_QUERY} and widened by one column:
- * the emergency brake reads only the clock (ADR 0154; no brake is set by default),
+ * the emergency brake reads only the clock (ADR 0158; no brake is set by default),
  * this also needs to know WHICH dataset was picked, so the hand-off can be
  * cross-checked. A test asserts both queries select the same row, because a drift
  * between them would make the sweep and the importer disagree about when the
@@ -111,11 +111,11 @@ export const COVERAGE_LAST_DISPATCH_QUERY =
  * `dispatch-lost` unreachable in the deployed configuration, which is the opposite
  * of what ADR 0053 claims for it.
  *
- * The chain (ADR 0053's mechanism, changed by ADR 0154): a dataset with no
+ * The chain (ADR 0053's mechanism, changed by ADR 0158): a dataset with no
  * `import_jobs` row is always eligible (`pickEligibleDatasets`'s `if (!j) return
  * true; // fresh`) unless leased; the audit row, which is the lease, is written
  * BEFORE the GitHub hand-off (deliberately, so a crash cannot double-dispatch); an
- * accepted dispatch writes the job row at once (ADR 0152); and a dispatch GitHub
+ * accepted dispatch writes the job row at once (ADR 0156); and a dispatch GitHub
  * refuses with a 4xx ends its lease. So a dataset whose hand-off keeps being refused
  * is re-picked and re-stamped every 30-minute tick, and one whose job write keeps
  * failing every time its 3-hour lease runs out: the age of the LATEST row stays

@@ -1,5 +1,5 @@
 /**
- * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0152, #2714).
+ * The server publishes a held OpenNeuro mirror import when its verdict arrives (ADR 0156, #2714).
  *
  * Real engine only: bun:sqlite behind realD1 with every migration applied, the real services
  * (`releaseHeldImport`, `sweepHeldImports`, `claimAndDispatchApproval`), the real identifier-screen
@@ -362,6 +362,12 @@ describe("exactly once", () => {
     ]);
     expect(outcomes.filter((o) => o === "released")).toHaveLength(1);
     expect(approvals()).toHaveLength(1);
+    // The loser found the run claimed: in flight, never a refused dispatch or a release gate.
+    expect(outcomes.sort()).toEqual(["in-flight", "released"]);
+    const held = db.query("SELECT held_cause FROM publication_requests").get() as {
+      held_cause: string | null;
+    };
+    expect(held.held_cause).not.toBe("release-gate");
   });
 
   test("the callback, the sweep and an administrator's own /approve give one dispatch and one approval", async () => {

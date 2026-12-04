@@ -11,7 +11,7 @@
  *     `import_jobs` (in-flight / terminally-failed) — not GitHub.
  *
  * This module exposes these primitives and the pure set-diff. The 30-minute tick that calls them,
- * its rate-signal back-off and its dispatches live in auto-import.ts (ADR 0154: no pace cap).
+ * its rate-signal back-off and its dispatches live in auto-import.ts (ADR 0158: no pace cap).
  */
 
 import { SYSTEM_USER_ID } from "../lib/constants";
@@ -161,7 +161,7 @@ export async function discoverOpenNeuroDatasets(opts?: {
   now?: Date;
   /** Filled in when the scan completes: `exact` is true only when the scan saw exactly as many
    *  datasets as OpenNeuro counted and no page lost a dataset's fields to an error. Only such a
-   *  scan may say a dataset is absent (ADR 0154's `not_found_dataset` re-check). */
+   *  scan may say a dataset is absent (ADR 0158's `not_found_dataset` re-check). */
   scan?: { exact: boolean };
 }): Promise<DiscoveredDataset[]> {
   const doFetch = opts?.fetchImpl ?? fetch;

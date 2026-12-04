@@ -110,7 +110,7 @@ describe("classifyRecovery (#808 upstream-inaccessible override)", () => {
   });
 });
 
-// ADR 0152: a job that failed only after this attempt requested publication is the server's to
+// ADR 0156: a job that failed only after this attempt requested publication is the server's to
 // release, never quarantined (and never, with auto-rollback on, deleted).
 const ATTEMPT = "2026-12-03 03:00:00";
 const awaiting = (
@@ -126,7 +126,7 @@ const awaiting = (
   },
 });
 
-describe("awaiting_publication (ADR 0152)", () => {
+describe("awaiting_publication (ADR 0156)", () => {
   test("a finalize-stage generic orphan whose request was filed in this attempt awaits publication", () => {
     for (const lastError of [
       "stuck > 6h (scheduled sweep)",
@@ -285,7 +285,7 @@ describe("runImportRecovery leaves an awaiting import complete", () => {
 });
 
 // ---------------------------------------------------------------------------
-// ADR 0154: what the quarantine-recovery pass reads a quarantine's cause from
+// ADR 0158: what the quarantine-recovery pass reads a quarantine's cause from
 // ---------------------------------------------------------------------------
 
 /** The copy failure line of nemarDatasets/.github run 45103382851 (ds009133), as posted: 600
@@ -379,7 +379,7 @@ describe("classifyQuarantineCause", () => {
   });
 });
 
-describe("shouldMailQuarantine (ADR 0154)", () => {
+describe("shouldMailQuarantine (ADR 0158)", () => {
   test("an upstream retry of an upstream failure is quiet; a first one, or any other cause, mails", () => {
     expect(shouldMailQuarantine("upstream_inaccessible", false)).toBe(true);
     expect(shouldMailQuarantine("upstream_inaccessible", true)).toBe(false);

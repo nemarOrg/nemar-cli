@@ -359,6 +359,16 @@ export interface Bindings {
   // (pub.orcid.org / pub.sandbox.orcid.org); set explicitly only to point the
   // reads at a mirror, or at a local server in tests (#1255).
   ORCID_PUB_API_BASE?: string;
+  // Base host for NLM's MeSH lookup API used by enrichment Stage 2b, no trailing slash needed.
+  // Defaults to https://id.nlm.nih.gov; set only to point lookups at a local server in tests.
+  MESH_NLM_BASE_URL?: string;
+  // Base host for EBI OLS4, asked for MeSH terms when NLM cannot answer. Defaults to
+  // https://www.ebi.ac.uk/ols4; set only to point lookups at a local server in tests.
+  MESH_OLS_BASE_URL?: string;
+  // Directory NLM's yearly MeSH descriptor files (`desc<year>.gz`) are read from by the mirror's
+  // sync. Defaults to NLM's download directory; set only to point the sync at a local server in
+  // tests, never in wrangler-sccn.toml.
+  MESH_DOWNLOAD_BASE_URL?: string;
 
   // GitHub App credentials. Optional during the migration (#432); the
   // Worker falls back to GITHUB_ADMIN_PAT when any of these are unset.
@@ -381,10 +391,10 @@ export interface Bindings {
 
   // Automatic OpenNeuro import (#775). When "true" the cron tick discovers new
   // OpenNeuro datasets and imports+publishes every eligible one, backing off only on
-  // rate signals (ADR 0154); OFF/unset = the tick no-ops. Prod-only (dev has no
+  // rate signals (ADR 0158); OFF/unset = the tick no-ops. Prod-only (dev has no
   // cron trigger that matches the tick).
   AUTO_IMPORT_ENABLED?: string;
-  // The emergency brake (ADR 0154): the least minutes between two ticks that
+  // The emergency brake (ADR 0158): the least minutes between two ticks that
   // dispatch. Unset, "0" or not a positive number means none, which is production's
   // setting; set it in the toml and deploy to slow the importer.
   AUTO_IMPORT_MIN_INTERVAL_MIN?: string;

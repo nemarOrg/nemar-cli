@@ -1,5 +1,5 @@
 /**
- * Finalize requests publication and never approves it (ADR 0152, superseding ADR 0089's wait),
+ * Finalize requests publication and never approves it (ADR 0156, superseding ADR 0089's wait),
  * driven through the real `finalizeImport`.
  *
  * `--skip-data` with an in-memory manifest keeps the run to the API alone, so the only thing
@@ -337,7 +337,7 @@ describe("a dataset that was already public", () => {
   }, 30_000);
 });
 
-describe("the data check finalize reports (ADR 0152)", () => {
+describe("the data check finalize reports (ADR 0156)", () => {
   const VERIFIED = { commit: "0123456789abcdef0123456789abcdef01234567", keys: 184 };
   const withToken = async <T>(token: string | undefined, fn: () => Promise<T>): Promise<T> => {
     const saved = process.env.NEMAR_WEBHOOK_TOKEN;

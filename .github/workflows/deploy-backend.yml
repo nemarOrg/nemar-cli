@@ -327,8 +327,10 @@ jobs:
       - name: Install backend dependencies
         run: cd backend && bun install
 
+      # The same whole type check as test.yml's lint job: root, backend/src, the two test
+      # ratchet lists and the test import check (#1444).
       - name: Type check
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       - name: Lint
         run: bun run lint
