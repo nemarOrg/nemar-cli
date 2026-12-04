@@ -948,16 +948,21 @@ export const STAMP_GIT_DIGEST_RE = /^git:[0-9a-f]{40}$/;
 
 /**
  * Why a value the record states was not stored, a fixed word for the log: `bad_shape` (it is not in the shape of
- * its column), and, for a Zarr input digest that is well formed, the three ways the record does not show that
- * the digest covers everything the run was given: `stores_unread` (the record's `stores_unread` is not an empty
- * list), `no_stores_content` (`stores_content` is not a non-empty list of rows with a path) and `stores_differ`
- * (the paths of its rows are not exactly `input.stores`).
+ * its column), and, for a Zarr input digest that is well formed, the ways the record does not show that the
+ * digest covers everything the run was given: `stores_unread` (a version 2 record's `stores_unread` is not an
+ * empty list), `no_stores_content` (`stores_content` is not a non-empty list of rows with a path),
+ * `stores_differ` (the paths of its rows, with a version 3 record's unread rows, are not exactly
+ * `input.stores`), and for a record that states a scheme (ADR 0123, amendment 2026-12-04)
+ * `digest_scheme_unknown` (the scheme is not {@link INPUT_DIGEST_SCHEME_V3}) and `unread_rows_differ`
+ * (`stores_unread_rows` is not a list of rows with a path, or its paths are not exactly `stores_unread`).
  */
 export const STAMP_REFUSAL_REASONS = [
   "bad_shape",
   "stores_unread",
   "no_stores_content",
   "stores_differ",
+  "digest_scheme_unknown",
+  "unread_rows_differ",
 ] as const;
 
 export type StampRefusalReason = (typeof STAMP_REFUSAL_REASONS)[number];
@@ -976,8 +981,79 @@ export interface StampInputFields {
 }
 
 /**
+ * The `input_digest_scheme` a Zarr record states when its `input_digest` is version 3 (ADR 0123, amendment
+ * 2026-12-04): `INPUT_DIGEST_V3_FORMAT` of `./contract/derivatives.ts`, written again here because this file
+ * imports nothing (a test holds the two equal). A record that states no scheme is version 2.
+ */
+export const INPUT_DIGEST_SCHEME_V3 = "nemar.input-digest.v3";
+
+/** The words {@link zarrInputV3Refusal} answers, each in both the stamp's and the store's fixed lists. */
+export type ZarrInputV3Refusal =
+  | "digest_scheme_unknown"
+  | "no_stores_content"
+  | "unread_rows_differ"
+  | "stores_differ";
+
+/** The `path` of each entry when every entry is an object with a text path, or null. */
+function rowPaths(rows: unknown): string[] | null {
+  if (!Array.isArray(rows)) return null;
+  const paths: string[] = [];
+  for (const row of rows) {
+    const path = object(row)?.path;
+    if (typeof path !== "string") return null;
+    paths.push(path);
+  }
+  return paths;
+}
+
+/** Whether two lists of paths hold the same paths, each as often, in any order. */
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const x = [...a].sort();
+  const y = [...b].sort();
+  return x.every((p, i) => p === y[i]);
+}
+
+/**
+ * The coverage of a Zarr record that states an `input_digest_scheme` (ADR 0123, amendment 2026-12-04), or null
+ * when it holds. The scheme is {@link INPUT_DIGEST_SCHEME_V3} (`digest_scheme_unknown` otherwise);
+ * `stores_content` is a non-empty list of rows with a text path (`no_stores_content`: a run with no read store
+ * has nothing to key); `stores_unread_rows` is a list of rows with a text path and their paths are exactly
+ * `stores_unread`, a list of text (`unread_rows_differ`); and the read paths and the unread paths together are
+ * exactly `input.stores`, each once, so no store is both (`stores_differ`). The order of either list is not
+ * read: the digest sorts its rows. What this does NOT check is a row's other fields, its code, or that the
+ * stated digest is `inputDigestV3` of the rows: the derivative store recomputes it (`keyStamp`), and a
+ * transient code is its `transient_failure`. A record without a scheme is version 2, which this never reads.
+ */
+export function zarrInputV3Refusal(
+  block: Record<string, unknown> | null,
+): ZarrInputV3Refusal | null {
+  if (block?.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) return "digest_scheme_unknown";
+  const read = rowPaths(block.stores_content);
+  if (read === null || read.length === 0) return "no_stores_content";
+  const unread = rowPaths(block.stores_unread_rows);
+  const listed = block.stores_unread;
+  if (
+    unread === null ||
+    !Array.isArray(listed) ||
+    listed.some((p) => typeof p !== "string") ||
+    !samePaths(listed as string[], unread)
+  ) {
+    return "unread_rows_differ";
+  }
+  const stores = block.stores;
+  if (!Array.isArray(stores) || stores.some((p) => typeof p !== "string")) return "stores_differ";
+  const covered = [...read, ...unread];
+  if (!samePaths(stores as string[], covered) || new Set(covered).size !== covered.length) {
+    return "stores_differ";
+  }
+  return null;
+}
+
+/**
  * Whether a Zarr dataset record shows that its input digest covers every store the run was given, or the word
- * of what it does not show. The digest names only the stores whose content was read in full
+ * of what it does not show. A record that states `input_digest_scheme` is read by {@link zarrInputV3Refusal};
+ * one that does not is version 2, and the rule below is version 2's, unchanged. The digest names only the stores whose content was read in full
  * (`stores_content`); it is the key of a derivative (plan D14), so it is stored only when nothing the run was
  * given is missing from it: `stores_unread` is an empty list (a run that left stores unread, or that does not
  * say, has a digest of less than its input), `stores_content` is a non-empty list, and the paths of its rows
@@ -988,6 +1064,8 @@ export interface StampInputFields {
  * (`nemar.store-content.v1`); this file does not carry a second copy of it.
  */
 function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusalReason | null {
+  if (block !== null && Object.hasOwn(block, "input_digest_scheme"))
+    return zarrInputV3Refusal(block);
   const unread = block?.stores_unread;
   if (!Array.isArray(unread) || unread.length !== 0) return "stores_unread";
   const rows = block?.stores_content;
