@@ -20,8 +20,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | Manager id | g1-ci-foundation |
 | State | running |
 | Cadence | 30m with workers running, 60m waiting on people |
-| Last tick | 2026-12-04T00:33-08:00 |
-| Next tick | 2026-12-04T00:43-08:00 |
+| Last tick | 2026-12-04T00:39-08:00 |
+| Next tick | 2026-12-04T00:49-08:00 |
 | Stop when | every step done, or all remaining work waits on the owner |
 | Created | 2026-12-03T15:55-08:00 |
 
@@ -48,7 +48,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 50 | 12 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
+| Agents today | 50 | 15 | daily | board reset at local midnight (08:00 UTC), lead ruling 2026-12-04 |
 | Security agents S1 | 6 | 5 | never | outside the daily count, lead 2026-12-04, for the production-key card only |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 3 | 3 | never | lead tier; frontier only when the owner or the plan says |
@@ -85,13 +85,13 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | B2 | Miniflare isolation 2434 | - | worker-hard | none | - | done | - | 2821 | r1 panel: contract 1 I 1 M 1 Minor; verification 1 I 1 M; all fixed at a8cb3c48; not substantial; manager ran guard 3x (4 pass each) | 2026-12-03T20:40 | 6h | merged 0760aa3d (Tests 47296168902 green at a8cb3c48); unblocks B3, B2b, B5c, B2c |
 | B1 | Sharded nightly alerts on cancel 1438 | - | worker | none | - | done | - | 2816 | r1 single: 2 Moderate fixed (8a84d0c3) plus limit 33 (90e95681), manager verified | 2026-12-03T20:50 | 4h | merged aa842f89 (Tests 47273888343 green at c4903025) |
 | B7 | Tracked quarantine list | - | mechanical | none | - | done | - | 2817 | r1 single: 2 Important 2 Moderate fixed (3bd1dd7e), manager verified | 2026-12-03T20:55 | 2h | merged ab65aa9f (Tests green at 78fd24c9) |
-| S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | merged fbf34e85 (Tests 47278744801 green at 0a28fcfc; deny proven on the runner: 7 hosts loopback, curl 7, git refused, Bun ECONNREFUSED, Python refused); #2822 closes at epic-to-dev |
+| S1 | No CI key reaches production 2822 | - | worker-hard | none | - | done | B1 | 2830 | r1 panel 3 Moderate 2 Minor fixed (0a28fcfc, revert checks logged); r2 delta clean | 2026-12-03T21:24 | 8h | Merged fbf34e85; proof in api-test and e2e-sandbox; #2822 closure waits on first nightly, release e2e-upload and post-release passwordless-auth |
 | B4 | No test signals the shared process 2823 | - | worker | none | - | done | - | 2840 | r1 panel: 1 Moderate 4 Minor fixed (e10ef044); not substantial; manager verified (32 pass; kill(0) revert check fails then restored) | 2026-12-04T00:02 | 3h | merged 098899ac (Tests 47295878779 green at e10ef044) |
-| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
-| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 running from 098899ac; model and effort verified from rollout |
+| B3 | Timing tests independent of load 2377 | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 continued after launcher exited without report; same worktree |
+| B2b | Sync proxy loses step (diagnose, fix class) | - | worker-hard | none | codex | active | B2 | - | - | 2026-12-04T00:32-08:00 | 8h | Implementation r1 continued after launcher exited without report; same worktree |
 | B2c | [Remaining Miniflare callers](cards/B2c.md) | - | worker | none | - | todo | B2b | - | - | - | 4h | Card validated; wait for B2b disposition and any merge |
 | B5 | Annex gate leg and live jobs after deploy 2688 1798 | - | worker | none | - | done | S1 | 2841 | r1 six findings fixed at e3a8a27a; lead r2 delta clean at same head (PR comment 7406036460) | 2026-12-04T00:02 | 5h | Merged 41b9da55; Tests 47297048092 success at e3a8a27a; annex 100/100 across 6 files, none skipped |
-| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | codex | active | S1,B2 | - | - | 2026-12-04T00:32-08:00 | 6h | Implementation r1 running from 098899ac; model and effort verified from rollout |
+| B5c | No duplicate production deploy gate 2420 | - | worker-hard | none | codex | active | S1,B2 | - | - | 2026-12-04T00:32-08:00 | 6h | Implementation r1 continued after launcher exited without report; same worktree |
 | B6 | [Abandoned attempt isolation](cards/B6.md) | - | worker-hard | none | - | todo | S1,B4 | - | - | - | 6h | Card validated; dispatch when one of the three Codex implementer slots opens |
 
 ## Questions
@@ -176,6 +176,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | rev-2840-verify | reviewer | - | Opus medium | B4 | 2026-12-04T00:08 | done |
 | rev-2841-contract | reviewer | - | Opus medium | B5 | 2026-12-04T00:14 | done |
 | rev-2841-verify | reviewer | - | Opus medium | B5 | 2026-12-04T00:14 | done |
-| 01a2402e-c2f4-7ca2-9511-4cb42de27669 | implementer r1 | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T00:33-08:00 | running |
-| 01a2402e-c778-7842-ab54-f73e6e395613 | implementer r1 | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T00:33-08:00 | running |
-| 01a2402e-cbfe-79e1-965f-6b44de3c7680 | implementer r1 | codex | gpt-6.2-sol xhigh | B5c | 2026-12-04T00:33-08:00 | running |
+| 01a2402e-c2f4-7ca2-9511-4cb42de27669 | implementer r1 | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T00:33-08:00 | lost |
+| 01a2402e-c778-7842-ab54-f73e6e395613 | implementer r1 | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T00:33-08:00 | lost |
+| 01a2402e-cbfe-79e1-965f-6b44de3c7680 | implementer r1 | codex | gpt-6.2-sol xhigh | B5c | 2026-12-04T00:33-08:00 | lost |
+| 01a24034-ef7c-72a3-8a22-92bbde815c50 | implementer r1 continuation | codex | gpt-6.2-sol xhigh | B3 | 2026-12-04T00:39-08:00 | running |
+| 01a24034-f10e-7b31-be6c-d5ffc1549ec0 | implementer r1 continuation | codex | gpt-6.2-sol xhigh | B2b | 2026-12-04T00:39-08:00 | running |
+| 01a24034-f2ef-7b33-80f2-df1ce8b7a99b | implementer r1 continuation | codex | gpt-6.2-sol xhigh | B5c | 2026-12-04T00:39-08:00 | running |

@@ -115,3 +115,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-04T00:33-08:00 | Verified all three Codex threads against the worktree, model and xhigh effort in their own rollouts. Lead confirmed B5 r2 clean and asked for B2c and B6 cards in this epic. |
 | 2026-12-04T00:35-08:00 | Merged #2841 (B5) as 41b9da55 after lead r2 and exact-head Tests 47297048092 success. Runner git-annex 10.20261113: 100/100 across six files, none skipped (job 144919325469). |
 | 2026-12-04T00:37-08:00 | Removed clean, merged g1b-b5 worktree. GitHub auto-deleted its remote branch; local branch retains the reviewed pre-squash head. |
+| 2026-12-04T00:39-08:00 | B3 original launcher 71059 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
+| 2026-12-04T00:39-08:00 | B2b original launcher 71579 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
+| 2026-12-04T00:39-08:00 | B5c original launcher 72239 exited without a report or commit. Continued implementation r1 in the same worktree, with a detached session and separate launch evidence. |
