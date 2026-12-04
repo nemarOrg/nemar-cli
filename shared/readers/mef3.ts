@@ -53,10 +53,11 @@
  * Every other read that leaves a field that can name a person unread (a subject name or ID, the
  * session name or description, the recording location or the channel description) is `partial`
  * (`person-field-unread`), never a reason an acknowledgment credits (ADR 0153, lead ruling
- * 2026-12-03): a file shorter than the metadata layout, with the findings of the parts it holds;
- * another MEF version or byte order, read not at all; and a read refused past the byte limit. A
- * file too short to hold its type string and version is `partial` (`corrupt`); a `.tmet` whose
- * type string is not `tmet` is another format (`not-applicable`).
+ * 2026-12-03): a file that stops inside one of those fields, with the findings of the fields it
+ * holds (each field decides on its own); another MEF version or byte order, read not at all; and a
+ * read refused past the byte limit. A file short only of what follows those fields, or too short to
+ * hold its type string and version, is `partial` (`corrupt`); a `.tmet` whose type string is not
+ * `tmet` is another format (`not-applicable`).
  */
 
 // Types only: the registry imports the readers, so a runtime import back would be a cycle.
@@ -98,6 +99,23 @@ const AT = {
   recordingLocation: [13_724, 512],
 } as const;
 
+/**
+ * The fields that can name a person, each decided on its own: one the file stops inside is unread
+ * (`person-field-unread`), whatever else the file holds.
+ */
+const PERSON_FIELDS: ReadonlyArray<readonly [number, number]> = [
+  AT.sessionName,
+  AT.anonymizedName,
+  AT.channelDescription,
+  AT.sessionDescription,
+  AT.subjectName1,
+  AT.subjectName2,
+  AT.subjectId,
+  AT.recordingLocation,
+];
+/** Where section 3's own fields start being read: the recording time offset and the GMT offset. */
+const SECTION3_HEAD_BYTES = AT.gmtOffset + 4;
+
 /** meflib's "no entry" for a time: the smallest 64-bit integer. */
 const UUTC_NO_ENTRY = -(2n ** 63n);
 /** The only byte order meflib writes and reads: little-endian. */
@@ -120,6 +138,7 @@ export const MEF3_PLACEHOLDERS: ReadonlySet<string> = new Set([
   "anonymized",
 ]);
 
+/** A section's fields as far as the file holds them: a field it stops inside reads as "". */
 export interface Mef3Section2 {
   channelDescription: string;
   sessionDescription: string;
@@ -166,10 +185,10 @@ export interface Mef3Metadata {
   section2: Mef3Section2 | null;
   section3: Mef3Section3 | null;
   /**
-   * Why a part was not read: encrypted, or past the end of the file (a field that can name a
-   * person unread, see the module's doc).
+   * Why a part was not read: encrypted; a field that can name a person past the end of the file;
+   * or only what follows those fields past it (`corrupt`).
    */
-  unread?: "encrypted" | "person-field-unread";
+  unread?: "encrypted" | "person-field-unread" | "corrupt";
 }
 
 export type Mef3Reading =
@@ -237,27 +256,31 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
   const encrypted2 = (section2Encryption ?? 0) > 0;
   const encrypted3 = (section3Encryption ?? 0) > 0;
   if (encrypted2 || encrypted3) unread = "encrypted";
-  // A file cut short: the header, section 2 or section 3 is gone, and each holds a person field.
-  if (!has(AT.section2) || !has(AT.section3)) unread ??= "person-field-unread";
+  // A file cut short: each field that can name a person decides on its own. One the file stops
+  // inside is unread; a file short only of what follows them is `corrupt`, its fields all read.
+  if (PERSON_FIELDS.some((range) => !has(range))) unread ??= "person-field-unread";
+  if (!has(AT.section2) || !has(AT.section3)) unread ??= "corrupt";
+  /** A field's text, or "" when the file stops inside it (counted above). */
+  const text = (range: readonly [number, number]) => (has(range) ? textAt(bytes, range) : "");
 
   const section2: Mef3Section2 | null =
-    encrypted2 || !has(AT.section2)
+    encrypted2 || bytes.length <= AT.section2[0]
       ? null
       : {
-          channelDescription: textAt(bytes, AT.channelDescription),
-          sessionDescription: textAt(bytes, AT.sessionDescription),
-          referenceDescription: textAt(bytes, AT.referenceDescription),
+          channelDescription: text(AT.channelDescription),
+          sessionDescription: text(AT.sessionDescription),
+          referenceDescription: text(AT.referenceDescription),
         };
   const section3: Mef3Section3 | null =
-    encrypted3 || !has(AT.section3)
+    encrypted3 || bytes.length < SECTION3_HEAD_BYTES
       ? null
       : {
           recordingTimeOffset: timeAt(view, AT.recordingTimeOffset),
           gmtOffset: view.getInt32(AT.gmtOffset, true),
-          subjectName1: textAt(bytes, AT.subjectName1),
-          subjectName2: textAt(bytes, AT.subjectName2),
-          subjectId: textAt(bytes, AT.subjectId),
-          recordingLocation: textAt(bytes, AT.recordingLocation),
+          subjectName1: text(AT.subjectName1),
+          subjectName2: text(AT.subjectName2),
+          subjectId: text(AT.subjectId),
+          recordingLocation: text(AT.recordingLocation),
           hiddenAfterNul: (
             [
               ["subject_name_1", AT.subjectName1],
@@ -265,7 +288,7 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
               ["subject_ID", AT.subjectId],
             ] as const
           ).flatMap(([field, range]): Array<[string, string]> => {
-            const hidden = textAfterNul(bytes, range);
+            const hidden = has(range) ? textAfterNul(bytes, range) : null;
             return hidden === null ? [] : [[field, hidden]];
           }),
         };
@@ -280,15 +303,15 @@ export function readMef3Metadata(bytes: Uint8Array): Mef3Reading {
     storedEndTime,
     startTime: shownTime(storedStartTime, section3),
     endTime: shownTime(storedEndTime, section3),
-    channelName: header ? textAt(bytes, AT.channelName) : "",
-    sessionName: header ? textAt(bytes, AT.sessionName) : "",
-    anonymizedName: header ? textAt(bytes, AT.anonymizedName) : "",
+    channelName: text(AT.channelName),
+    sessionName: text(AT.sessionName),
+    anonymizedName: text(AT.anonymizedName),
     section2Encryption,
     section3Encryption,
     section2,
     section3,
   };
-  if (!header) unread ??= "person-field-unread";
+  if (!header) unread ??= "corrupt";
   if (unread !== undefined) metadata.unread = unread;
   return { kind: "metadata", metadata };
 }

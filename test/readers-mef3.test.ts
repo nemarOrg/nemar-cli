@@ -544,12 +544,14 @@ describe("shape and bounds", () => {
     const cut = await scan(subject.slice(0, 13_400), EDITED("subject"));
     expect(cut.result.coverage).toBe("partial");
     expect(cut.result.incomplete).toBe("person-field-unread");
-    expect(cut.result.findings).toEqual([]);
+    // The recording time offset is in the file, so the start date is the one a reader shows.
+    expect(kinds(cut.result.findings)).toEqual(["mef3-start-date/review"]);
     const freetext = await scan(load(EDITED("freetext")).slice(0, 13_400), EDITED("freetext"));
     expect(freetext.result.incomplete).toBe("person-field-unread");
     expect(kinds(freetext.result.findings)).toEqual([
       "mef3-freetext/review",
       "mef3-freetext/review",
+      "mef3-start-date/review",
     ]);
     const tiny = await scan(subject.slice(0, 10), EDITED("subject"));
     expect(tiny.result.coverage).toBe("partial");
@@ -618,30 +620,46 @@ describe("shape and bounds", () => {
     });
   });
 
-  test("a person field the file cuts off is person-field-unread, one field class at a time", async () => {
+  test("each person field decides its own cut: unread inside it, read before it, corrupt past them all", async () => {
     // Lead ruling of 2026-12-03 (ADR 0153): a field that can name a person and was not read is
-    // never a reason an acknowledgment credits. Each cut ends inside one field class; the twin cut
-    // at the end of the layout is complete.
-    const subject = load(EDITED("subject"));
-    const cuts: [field: string, end: number][] = [
-      ["session_name", SESSION_NAME + 10],
-      ["channel_description", 2560 + 10],
-      ["session_description", 4608 + 10],
-      ["subject_name_1", SUBJECT_NAME_1 + 10],
-      ["subject_name_2", SUBJECT_NAME_2 + 10],
-      ["subject_ID", SUBJECT_ID + 10],
-      ["recording_location", RECORDING_LOCATION + 10],
+    // never a reason an acknowledgment credits. A name in every person field; each cut ends inside
+    // one field, so the fields before it are read and fire, and that one is unread.
+    const fields: [field: string, offset: number, size: number, value: string][] = [
+      ["mef3.session_name", SESSION_NAME, 256, "Marlow"],
+      ["mef3.anonymized_name", 564, 256, "Avery"],
+      ["mef3.channel_description", 2560, 2048, "copied from /Users/amarlow/mef"],
+      ["mef3.session_description", 4608, 2048, "ask a.marlow@example.org"],
+      ["mef3.subject_name_1", SUBJECT_NAME_1, 128, "Avery"],
+      ["mef3.subject_name_2", SUBJECT_NAME_2, 128, "Marlow"],
+      ["mef3.subject_ID", SUBJECT_ID, 128, "Marlow"],
+      ["mef3.recording_location", RECORDING_LOCATION, 512, "/home/amarlow/ward"],
     ];
-    for (const [field, end] of cuts) {
-      const { result } = await scan(subject.slice(0, end), EDITED("subject"));
-      expect({ field, coverage: result.coverage, incomplete: result.incomplete }).toEqual({
+    let named: Uint8Array = load(EDITED("subject"));
+    for (const [, offset, size, value] of fields) named = withText(named, offset, size, value);
+    expect(named.length).toBe(MEF3_METADATA_BYTES);
+    const fired = (findings: Finding[]) =>
+      findings
+        .filter((f) => f.kind !== "mef3-start-date")
+        .map((f) => f.field)
+        .sort();
+    for (const [i, [field, offset]] of fields.entries()) {
+      const { result } = await scan(named.slice(0, offset + 10), EDITED("subject"));
+      expect({ field, incomplete: result.incomplete, fired: fired(result.findings) }).toEqual({
         field,
-        coverage: "partial",
         incomplete: "person-field-unread",
+        fired: fields
+          .slice(0, i)
+          .map(([f]) => f)
+          .sort(),
       });
     }
-    const whole = await scan(subject.slice(0, MEF3_METADATA_BYTES), EDITED("subject"));
+    // Past the last person field and short of the layout's end: every field read, `corrupt`.
+    const past = await scan(named.slice(0, RECORDING_LOCATION + 512), EDITED("subject"));
+    expect(past.result.incomplete).toBe("corrupt");
+    expect(fired(past.result.findings)).toEqual(fields.map(([f]) => f).sort());
+    const whole = await scan(named, EDITED("subject"));
     expect(whole.result.coverage).toBe("complete");
+    expect(fired(whole.result.findings)).toEqual(fields.map(([f]) => f).sort());
   });
 
   test("an encrypted section stays encrypted, even when the file is also cut short", async () => {
