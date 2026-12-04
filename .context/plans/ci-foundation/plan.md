@@ -34,6 +34,7 @@ State lives on `board.md`; history in `board-log.md`; cards in `cards/` (preambl
 ## 2. G1b (0.10.71): outline, cards written after G1a merges
 
 Input: `research/flakes-2026-12-03.md` (B0, measured 2026-12-03).
+- G1b state 2026-12-03 21:10: epic #2813 (branch feature/issue-2813-epic-g1b-test-isolation); B2 PR #2821 (needs its r1 panel), B1 PR #2816 and B7 PR #2817 reviewed, merge on green; proposals B2b (sync proxy cascade) and B2c (move the other miniflareD1 users) on the board.
 - B2 FIRST (lead priority, 2026-12-03): the Miniflare isolation fix below; evidence adds the 0.10.69 production deploy gate failure (deploy-backend run 47245995667, test-gate shard 1/6: the compute ledger suite "two holds for the last SU > exactly one is written ..." timed out at 5000 ms on its first test, then every later test in the file failed) and #2729 unit-pure shard 1. Acceptance: a first failure does not cascade, and the suite has a first-connection budget.
 - B1 #1438 sharded nightly that alerts on cancel: the serial nightly needs about 100 minutes and is cut at 50 (24 of 31 nights cancelled); shard it like unit-pure, and make a cancel a failure that alerts.
 - B2 #2434, #2332, #1885: one mechanism, a test passes its 5-second budget, Bun abandons it mid-request, and the shared Miniflare proxy then resets every later call in the file (top flake `backend/test/zarr-source-check.test.ts`, 13 failures); a Miniflare instance per file or a reset on timeout.

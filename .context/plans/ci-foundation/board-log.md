@@ -59,3 +59,5 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T19:55-08:00 | merged 2803 (seam fix, locale budget) as c1176887 |
 | 2026-12-03T20:10-08:00 | epic PR 2801 green at c1176887 (Tests pull_request 47262698209 and push 47262689326 success), seam review converged; handed to the lead for the dev merge; G1 pauses |
 | 2026-12-03T20:35-08:00 | G1a merged to dev (5a18112f) by the lead; G1b epic 2813 created, branch from dev f6b8750d; B2 dispatched first |
+| 2026-12-03T21:09-08:00 | proposal P1 opened: B2b: compute-derivatives' second cascade, Miniflare's synchronous proxy channel loses step (AssertionError message?.id === id) and every later sync read fails; seen on the unchanged base file (41 of 137 failed in 1 of 2 runs) |
+| 2026-12-03T21:09-08:00 | B2 PR 2821 opened (cdadd10b); daily agent budget 50 of 50 on local 2026-12-03, so its review waits for the reset; manager hands off (context), board paused for a fresh G1b manager |
