@@ -120,3 +120,6 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-03T21:23-08:00 | #2806 CI: 2 failures in shard 1 (B1's, sent back) and 1 in shard 3 (workflow parity vs the org repo, external) |
 | 2026-12-03T21:23-08:00 | Org-repo workflow drift breaks dataset-workflow-parity for all PRs; reported to lead. Budget 50/50 today |
 | 2026-12-03T21:24-08:00 | B1 guard fix pushed (b241c1cc) |
+| 2026-12-03T21:26-08:00 | #2824 on dev (a81ee200); dev merged into the G2b epic (e967c827); #2806 #2814 #2815 updated by merge; CI running |
+| 2026-12-03T21:57-08:00 | B3 #2815 merged 9b7f4430; B8 #2814 merged 236f679c; #2806 shard 2 Miniflare wedge (job 144845409706), rerun once |
+| 2026-12-03T22:04-08:00 | B1 #2806 merged f464366e; G2b next: B2 and B5 (both depend on B1) after the 08:00 UTC budget reset |
