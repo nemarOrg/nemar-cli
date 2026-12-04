@@ -731,6 +731,7 @@
     "test/channel-montage.unit.test.ts": 4,
     "test/check-summary-drift-corrupt.unit.test.ts": 407,
     "test/chunked-key-availability.unit.test.ts": 11,
+    "test/ci-loopback-only.unit.test.ts": 3,
     "test/ci-tier-routing.unit.test.ts": 127,
     "test/citation-counts-manifest-bounds.unit.test.ts": 33,
     "test/citation-counts-sync.unit.test.ts": 5,

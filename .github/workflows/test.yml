@@ -1100,8 +1100,25 @@ jobs:
           ref: main
           token: ${{ secrets.DOCS_READ_TOKEN || github.token }}
 
+      # The pure tests run where nothing beyond loopback can be reached (scripts/ci/loopback-only.sh,
+      # #2724), so what they fetch is fetched here, with the network: the environments their `uv run`
+      # calls build. test/identifier-scrub.test.ts and test/identifier-dates.test.ts read EDF files
+      # with edfio and numpy, test/identifier-scrub.test.ts runs scripts/scrub/git under
+      # git-filter-repo 2.47.0, and test/repull-pipeline-run.test.ts runs scripts/ieeg_geometry from
+      # its lock. The test step reads them with UV_OFFLINE=1, so a cache entry gone stale meanwhile is
+      # read, not revalidated over a network the namespace does not have.
+      - name: Warm the uv environments the pure tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --quiet --with edfio --with numpy python -c "import edfio, numpy"
+          uv run --quiet --with git-filter-repo==2.47.0 python -c "import git_filter_repo"
+          uv sync --quiet --frozen --no-dev --project scripts/ieeg_geometry
+
       - name: Run pure unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }}, no live backend)
         env:
+          # Only what the warm-up step above cached; the namespace below has no network.
+          UV_OFFLINE: "1"
           # Names the checkout above. The parity test treats this as the
           # contract: a path that is not there FAILS rather than skipping, so a
           # broken checkout step cannot silently disable the check.
@@ -1203,7 +1220,10 @@ jobs:
             parts=$(( SHARD_TOTAL * halves ))
             cp test/unit-pure-timings.json "$out/timings-$half.json"
             # pipefail keeps bun's own exit status, so a failing test marks the step failed.
-            bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
+            # scripts/ci/loopback-only.sh runs bun, and everything it spawns, in a network namespace
+            # with only lo, proven before bun starts (#2724): a test that reaches beyond loopback
+            # fails here. A namespace it cannot set up or prove fails the half, never runs it open.
+            scripts/ci/loopback-only.sh bun test --timings "$out/timings-$half.json" --update-timings --shard="$part/$parts" --parallel=2 \
               --reporter=junit --reporter-outfile="$out/junit-$half.xml" "${files[@]}" 2>&1 | tee "$log-$half" \
               || failed=1
 
