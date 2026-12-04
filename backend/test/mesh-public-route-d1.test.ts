@@ -1,0 +1,337 @@
+/**
+ * The public MeSH routes, `GET /mesh/lookup/descriptor` and `GET /mesh`, driven through the
+ * Worker's own entry point (`worker.fetch`) with the global middleware in place (CORS, the rate
+ * limiter, which runs here since the environment is not `development`), over Miniflare D1 (the
+ * implementation `wrangler --local` runs) with every migration applied. The served releases are
+ * the committed desc2026 excerpt, written and activated by the production store functions with
+ * only the activation floors lowered; no row is inserted by hand.
+ *
+ * The current release is begun with this UTC year as its MeSH year, so it reads `current` in any
+ * year; the stale one a year earlier. The rate limiter's `caches.default` is the in-memory Cache
+ * double the limiter's own tests use, since Bun has no Cache API.
+ *
+ * CI TIER: unit-pure. Offline: no network at all.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Miniflare } from "miniflare";
+import {
+  meshErrorSchema,
+  meshLookupResponseSchema,
+  meshServiceSchema,
+} from "../../shared/contract/mesh";
+import worker from "../src/index";
+import {
+  MESH_ACKNOWLEDGMENT,
+  MESH_STALE_NOTICE,
+  MESH_TERMS_URL,
+} from "../src/services/mesh/attribution";
+import {
+  type MeshSource,
+  activateMeshGeneration,
+  beginMeshGeneration,
+  writeMeshDescriptorBatch,
+} from "../src/services/mesh/store";
+import type { Bindings } from "../src/types/bindings";
+import { InMemoryCache } from "./helpers/cache";
+import { MESH_TEST_FLOORS, meshFixtureRecords } from "./helpers/mesh-mirror";
+import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+
+const CURRENT_YEAR = new Date().getUTCFullYear();
+const STALE_YEAR = CURRENT_YEAR - 1;
+const LAST_MODIFIED = "Wed, 12 Aug 2026 18:33:47 GMT";
+const FOREIGN_ORIGIN = "https://example.org";
+const LOOKUP = "/mesh/lookup/descriptor";
+
+/** NLM's own body for `label=electroencephalography&match=exact&limit=1`, recorded 2026-12-03. */
+const NLM_EEG_BODY =
+  '[{"resource":"http://id.nlm.nih.gov/mesh/D004569","label":"Electroencephalography"}]';
+
+const ctx = {
+  waitUntil: (p: Promise<unknown>) => {
+    p.catch(() => {});
+  },
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+let mf: Miniflare;
+let currentDb: D1Database;
+let staleDb: D1Database;
+let emptyDb: D1Database;
+let originalCaches: unknown;
+
+function sourceFor(year: number): MeshSource {
+  return {
+    meshYear: year,
+    url: `https://nlmpubs.nlm.nih.gov/projects/mesh/MESH_FILES/xmlmesh/desc${year}.gz`,
+    lastModified: LAST_MODIFIED,
+    etag: `"etag-${year}"`,
+  };
+}
+
+/** Serve the excerpt as `year`'s release, through the production store path. */
+async function loadAs(db: D1Database, year: number): Promise<void> {
+  const now = new Date();
+  const begun = await beginMeshGeneration(db, sourceFor(year), now);
+  if (!("generation" in begun)) throw new Error(`no new generation: ${JSON.stringify(begun)}`);
+  const records = await meshFixtureRecords();
+  const written = await writeMeshDescriptorBatch(
+    db,
+    begun.generation,
+    records,
+    records.length,
+    now,
+  );
+  if (!written.written) throw new Error("the fixture batch was not written");
+  const activated = await activateMeshGeneration(db, begun.generation, now, MESH_TEST_FLOORS);
+  if (!activated.activated) throw new Error(`not activated: ${JSON.stringify(activated)}`);
+}
+
+beforeAll(async () => {
+  originalCaches = (globalThis as { caches?: unknown }).caches;
+  (globalThis as { caches?: unknown }).caches = { default: new InMemoryCache() };
+  mf = new Miniflare({
+    modules: true,
+    script: "export default { fetch() { return new Response('ok'); } }",
+    d1Databases: {
+      CURRENT: "mesh-public-current",
+      STALE: "mesh-public-stale",
+      EMPTY: "mesh-public-empty",
+    },
+  });
+  currentDb = (await mf.getD1Database("CURRENT")) as unknown as D1Database;
+  staleDb = (await mf.getD1Database("STALE")) as unknown as D1Database;
+  emptyDb = (await mf.getD1Database("EMPTY")) as unknown as D1Database;
+  for (const db of [currentDb, staleDb, emptyDb]) await applyMigrations(db, migrationFiles());
+  await loadAs(currentDb, CURRENT_YEAR);
+  await loadAs(staleDb, STALE_YEAR);
+});
+
+afterAll(async () => {
+  (globalThis as { caches?: unknown }).caches = originalCaches;
+  await mf.dispose();
+});
+
+function call(path: string, db: D1Database = currentDb, mount = ""): Promise<Response> {
+  return worker.fetch(
+    new Request(`https://api.nemar.org${mount}${path}`, {
+      headers: { Origin: FOREIGN_ORIGIN, "CF-Connecting-IP": "203.0.113.41" },
+    }),
+    // Not `development`: that environment skips the rate limiter.
+    { DB: db, ENVIRONMENT: "test", API_BASE_URL: "https://api.nemar.org" } as unknown as Bindings,
+    ctx,
+  );
+}
+
+const lookup = (query: string, db?: D1Database, mount?: string) =>
+  call(`${LOOKUP}?${query}`, db, mount);
+
+/** What every answer of the two routes carries, whatever its status. */
+function expectAttribution(res: Response, version: string): void {
+  expect(res.headers.get("X-MeSH-Attribution")).toBe(MESH_ACKNOWLEDGMENT);
+  expect(res.headers.get("X-MeSH-Version")).toBe(version);
+  expect(res.headers.get("Link")).toBe(`<${MESH_TERMS_URL}>; rel="license"`);
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  const exposed = (res.headers.get("Access-Control-Expose-Headers") ?? "").split(",");
+  for (const name of ["X-MeSH-Attribution", "X-MeSH-Version", "X-MeSH-Freshness", "Link"]) {
+    expect(exposed).toContain(name);
+  }
+  // The global middleware's own exposed headers stay.
+  expect(exposed).toContain("X-RateLimit-Limit");
+  expect(res.headers.get("Set-Cookie")).toBeNull();
+}
+
+async function expectInvalid(query: string): Promise<string> {
+  const res = await lookup(query);
+  expect(res.status).toBe(400);
+  expectAttribution(res, String(CURRENT_YEAR));
+  expect(res.headers.get("Cache-Control")).toBe("no-store");
+  const body = (await res.json()) as { error: string; message: string };
+  expect(body.error).toBe("invalid_request");
+  return body.message;
+}
+
+const uis = async (res: Response) =>
+  ((await res.json()) as { resource: string }[]).map((d) => d.resource.split("/").pop());
+
+describe("GET /mesh/lookup/descriptor", () => {
+  test("an exact label answers exactly NLM's recorded body, attributed and current", async () => {
+    const res = await lookup("label=electroencephalography&match=exact&limit=1");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(NLM_EEG_BODY);
+    expectAttribution(res, String(CURRENT_YEAR));
+    expect(res.headers.get("X-MeSH-Freshness")).toBe("current");
+    expect(res.headers.get("X-MeSH-Source-Last-Modified")).toBe(LAST_MODIFIED);
+    expect(res.headers.get("X-MeSH-Notice")).toBeNull();
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=3600");
+    // The global limiter counted it in the anonymous bucket.
+    expect(res.headers.get("X-RateLimit-Limit")).not.toBeNull();
+    expect(res.headers.get("X-RateLimit-Bucket")).toBe("ip");
+  });
+
+  test("match defaults to exact", async () => {
+    const res = await lookup("label=Electroencephalography");
+    expect(await res.text()).toBe(NLM_EEG_BODY);
+  });
+
+  test("an entry term is not a label: EEG answers [] as NLM does", async () => {
+    const res = await lookup("label=EEG");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+    expectAttribution(res, String(CURRENT_YEAR));
+  });
+
+  test("contains lists labels holding the term, shortest first", async () => {
+    expect(await uis(await lookup("match=contains&label=encephalog"))).toEqual([
+      "D004569",
+      "D015225",
+    ]);
+  });
+
+  test("startswith lists labels by prefix", async () => {
+    expect(await uis(await lookup("match=startswith&label=evoked"))).toEqual(["D005074"]);
+  });
+
+  test("limit cuts the list", async () => {
+    expect(await uis(await lookup("match=contains&label=encephalog&limit=1"))).toEqual(["D004569"]);
+  });
+
+  test("year=current and the served year answer", async () => {
+    for (const year of ["current", String(CURRENT_YEAR)]) {
+      const res = await lookup(`label=electroencephalography&year=${year}`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(NLM_EEG_BODY);
+    }
+  });
+
+  test("each invalid parameter is refused with the attribution and the reason", async () => {
+    expect(await expectInvalid("match=contains&label=ab")).toContain("at least 3");
+    expect(await expectInvalid("match=startswith&label=ab")).toContain("at least 3");
+    expect(await expectInvalid("label=eeg&limit=0")).toContain("limit");
+    expect(await expectInvalid("label=eeg&limit=51")).toContain("limit");
+    expect(await expectInvalid("label=eeg&limit=2.5")).toContain("limit");
+    expect(await expectInvalid("label=eeg&match=fuzzy")).toContain("match");
+    expect(await expectInvalid("match=exact")).toContain("label");
+    expect(await expectInvalid("label=%20%20")).toContain("label");
+    expect(await expectInvalid(`label=${"a".repeat(501)}`)).toContain("500");
+    expect(await expectInvalid("label=eeg&year=2019")).toContain("year");
+  });
+
+  test("a label of exactly 500 characters after trimming is accepted", async () => {
+    const res = await lookup(`label=%20${"a".repeat(500)}%20`);
+    expect(res.status).toBe(200);
+  });
+
+  test("an empty mirror answers 503 with Retry-After and version none", async () => {
+    const res = await lookup("label=electroencephalography", emptyDb);
+    expect(res.status).toBe(503);
+    expectAttribution(res, "none");
+    expect(res.headers.get("X-MeSH-Freshness")).toBe("empty");
+    expect(res.headers.get("Retry-After")).toBe("3600");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(((await res.json()) as { error: string }).error).toBe("mirror_unavailable");
+  });
+
+  test("a stale release still answers, with the notice", async () => {
+    const res = await lookup("label=electroencephalography", staleDb);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(NLM_EEG_BODY);
+    expectAttribution(res, String(STALE_YEAR));
+    expect(res.headers.get("X-MeSH-Freshness")).toBe("stale");
+    expect(res.headers.get("X-MeSH-Notice")).toBe(MESH_STALE_NOTICE);
+  });
+
+  test("the /nemar mount answers the same", async () => {
+    const res = await lookup(
+      "label=electroencephalography&match=exact&limit=1",
+      currentDb,
+      "/nemar",
+    );
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(NLM_EEG_BODY);
+    expectAttribution(res, String(CURRENT_YEAR));
+  });
+});
+
+describe("GET /mesh", () => {
+  test("a served release is described with its attribution", async () => {
+    const res = await call("/mesh");
+    expect(res.status).toBe(200);
+    expectAttribution(res, String(CURRENT_YEAR));
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(typeof body.loaded_at).toBe("string");
+    expect(body.descriptor_count).toBeGreaterThan(0);
+    expect(body.term_count).toBeGreaterThan(0);
+    expect({ ...body, loaded_at: null, descriptor_count: null, term_count: null }).toEqual({
+      service: "NEMAR MeSH mirror",
+      acknowledgment: MESH_ACKNOWLEDGMENT,
+      terms_url: MESH_TERMS_URL,
+      mesh_version: CURRENT_YEAR,
+      source_url: sourceFor(CURRENT_YEAR).url,
+      source_last_modified: LAST_MODIFIED,
+      loaded_at: null,
+      descriptor_count: null,
+      term_count: null,
+      freshness: "current",
+      endpoints: { lookup_descriptor: LOOKUP },
+    });
+  });
+
+  test("a stale release carries the notice in the body and the headers", async () => {
+    const res = await call("/mesh", staleDb);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.freshness).toBe("stale");
+    expect(body.notice).toBe(MESH_STALE_NOTICE);
+    expect(res.headers.get("X-MeSH-Notice")).toBe(MESH_STALE_NOTICE);
+  });
+
+  test("an empty mirror still answers 200, with null version fields", async () => {
+    const res = await call("/mesh", emptyDb);
+    expect(res.status).toBe(200);
+    expectAttribution(res, "none");
+    expect(await res.json()).toEqual({
+      service: "NEMAR MeSH mirror",
+      acknowledgment: MESH_ACKNOWLEDGMENT,
+      terms_url: MESH_TERMS_URL,
+      mesh_version: null,
+      source_url: null,
+      source_last_modified: null,
+      loaded_at: null,
+      descriptor_count: null,
+      term_count: null,
+      freshness: "empty",
+      endpoints: { lookup_descriptor: LOOKUP },
+    });
+  });
+});
+
+describe("the answers match the documented schemas", () => {
+  test("a lookup, an error, and the service description parse strictly", async () => {
+    const strictHits = meshLookupResponseSchema.element.strict().array();
+    expect(
+      strictHits.safeParse(await (await lookup("match=contains&label=encephalog")).json()).success,
+    ).toBe(true);
+    for (const res of [await lookup("label=eeg&limit=0"), await lookup("label=eeg", emptyDb)]) {
+      expect(meshErrorSchema.strict().safeParse(await res.json()).success).toBe(true);
+    }
+    for (const db of [currentDb, staleDb, emptyDb]) {
+      const body = await (await call("/mesh", db)).json();
+      expect(meshServiceSchema.strict().safeParse(body).success).toBe(true);
+    }
+  });
+});
+
+describe("discovery", () => {
+  test("the served OpenAPI document holds both routes", async () => {
+    const res = await call("/openapi.json");
+    const doc = (await res.json()) as { paths: Record<string, unknown> };
+    expect(Object.keys(doc.paths)).toEqual(
+      expect.arrayContaining(["/mesh", "/mesh/lookup/descriptor"]),
+    );
+  });
+
+  test("GET / names the mesh endpoints", async () => {
+    const body = (await (await call("/")).json()) as { endpoints: Record<string, string> };
+    expect(body.endpoints.mesh).toBe("/mesh/*");
+  });
+});
