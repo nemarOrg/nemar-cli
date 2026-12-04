@@ -94,8 +94,41 @@ import {
   ZARR_VERIFIED_AT_PATH,
   ZARR_VERIFIED_COMMIT_PATH,
   ZARR_VERIFY_ATTEMPTED_AT_PATH,
+  ZARR_VERIFY_LOGIC_PATH,
   ZARR_VERIFY_STATUS_PATH,
 } from "./sweep-stamps.js";
+
+/**
+ * The version of the rules that turn a store into a verdict, stamped beside
+ * every verdict at `ZARR_VERIFY_LOGIC_PATH` (#1567).
+ *
+ * THE RULE: any change to what a verdict is -- a mismatch rule, a tolerance,
+ * the sample size or selection, what counts as checked, an accepted
+ * disclosure -- bumps this number in the same commit. The candidate predicate
+ * re-selects every dataset whose verdict carries another version, so the bump
+ * is what re-checks datasets stamped under the old rules; without it they
+ * keep the old verdict until their `zarr_source_commit` moves, which for a
+ * stable dataset is never. The verdict-vector test in
+ * `test/zarr-fidelity-sweep-logic-version.test.ts` pins the outcomes of a
+ * fixed set of stores together with this number and fails when one changes
+ * alone.
+ *
+ * A verdict with no logic key reads as version 1: whatever rules were live
+ * when it was written, which for some is the rule set before 0.10.10 began
+ * accepting a short store that discloses a parseable channels.tsv overcount
+ * (`zarrFidelityDisclosedSidecarOvercount`). Version 2, the first number
+ * stamped, changes no rule; it exists so every unversioned verdict, those
+ * `failed` stamps included, is re-checked once.
+ *
+ * Production effect of a bump: every dataset with a verdict becomes a
+ * candidate once and is re-swept at the sweep's normal rate.
+ */
+export const ZARR_FIDELITY_SWEEP_LOGIC_VERSION = 2;
+
+/** The predicate clause that re-arms a verdict written by another logic
+ *  version; a missing key counts as version 1. Shared by the candidate and
+ *  remaining-count queries so the two cannot disagree. */
+const LOGIC_VERSION_STALE_CLAUSE = `COALESCE(json_extract(sweep_stamps, '${ZARR_VERIFY_LOGIC_PATH}'), 1) != ${ZARR_FIDELITY_SWEEP_LOGIC_VERSION}`;
 
 /** Per-modality serving-rate cap the converter applies (generate_zarr.py's
  *  `MODALITY_RATES`, mirrored here -- kept in sync deliberately rather than
@@ -178,6 +211,13 @@ export interface ZarrFidelityMismatchExample {
  * stamp is indistinguishable from a dataset whose sidecars are genuinely
  * missing, so it would quietly convert a private repository into a data
  * quality report.
+ *
+ * The last clause re-arms a verdict written by another version of the verdict
+ * logic (`ZARR_FIDELITY_SWEEP_LOGIC_VERSION`, #1567). Before it, a verdict
+ * was re-checked only when the source commit moved, so a rule change (the
+ * 0.10.10 acceptance of a disclosed channels.tsv overcount) never reached a
+ * dataset already stamped `failed` under the old rule.
+ *
  * `github_repo IS NOT NULL` is a defensive narrowing beyond the brief's
  * literal predicate (not a change to it): a row with no repo has nothing
  * this sweep could ever fetch a sidecar from.
@@ -193,6 +233,7 @@ export const ZARR_FIDELITY_SWEEP_CANDIDATE_SQL = `SELECT dataset_id, github_repo
        json_extract(sweep_stamps, '${ZARR_VERIFIED_AT_PATH}') IS NULL
        OR json_extract(sweep_stamps, '${ZARR_VERIFIED_COMMIT_PATH}') IS NULL
        OR json_extract(sweep_stamps, '${ZARR_VERIFIED_COMMIT_PATH}') != zarr_source_commit
+       OR ${LOGIC_VERSION_STALE_CLAUSE}
      )
    ORDER BY json_extract(sweep_stamps, '${ZARR_VERIFY_ATTEMPTED_AT_PATH}') IS NOT NULL,
             json_extract(sweep_stamps, '${ZARR_VERIFY_ATTEMPTED_AT_PATH}') ASC,
@@ -210,6 +251,7 @@ export const ZARR_FIDELITY_SWEEP_REMAINING_SQL = `SELECT COUNT(*) AS n FROM data
        json_extract(sweep_stamps, '${ZARR_VERIFIED_AT_PATH}') IS NULL
        OR json_extract(sweep_stamps, '${ZARR_VERIFIED_COMMIT_PATH}') IS NULL
        OR json_extract(sweep_stamps, '${ZARR_VERIFIED_COMMIT_PATH}') != zarr_source_commit
+       OR ${LOGIC_VERSION_STALE_CLAUSE}
      )`;
 
 /**
@@ -221,7 +263,9 @@ export const ZARR_FIDELITY_SWEEP_REMAINING_SQL = `SELECT COUNT(*) AS n FROM data
  * `''` when the index has no usable commit, PR #1203 review item 5),
  * status, examples-json, sampled, checked, checked_channels,
  * checked_duration, checked_rate, unchecked, mismatch_count,
- * examples_truncated (0/1), dataset_id.
+ * examples_truncated (0/1), dataset_id. The logic version
+ * (`ZARR_FIDELITY_SWEEP_LOGIC_VERSION`) is interpolated as a numeric constant,
+ * not bound, so this order is unchanged by it.
  */
 export const ZARR_FIDELITY_SWEEP_STAMP_SQL = `UPDATE datasets
    SET sweep_stamps = json_set(
@@ -237,13 +281,17 @@ export const ZARR_FIDELITY_SWEEP_STAMP_SQL = `UPDATE datasets
      '$.zarr_verify_checked_rate', ?,
      '$.zarr_verify_unchecked', ?,
      '$.zarr_verify_mismatch_count', ?,
-     '$.zarr_verify_examples_truncated', ?
+     '$.zarr_verify_examples_truncated', ?,
+     '${ZARR_VERIFY_LOGIC_PATH}', ${ZARR_FIDELITY_SWEEP_LOGIC_VERSION}
    )
    WHERE dataset_id = ?`;
 
 /**
  * Stamp that this run ATTEMPTED a dataset, whatever came of it -- exported so
  * a test drives the exact SQL text.
+ *
+ * It writes no logic version: it carries no verdict, so it must not make a
+ * verdict written by older rules look current.
  *
  * Written on every outcome, including the ones that produce no verdict, and it
  * is the ONLY thing written on those: no `zarr_verify_status`, no

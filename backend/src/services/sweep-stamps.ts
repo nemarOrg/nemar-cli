@@ -27,6 +27,16 @@ export const ZARR_VERIFIED_AT_PATH = "$.zarr_verified_at";
 export const ZARR_VERIFIED_COMMIT_PATH = "$.zarr_verified_commit";
 
 /**
+ * The version of the fidelity sweep's verdict logic that wrote the verdict
+ * (`ZARR_FIDELITY_SWEEP_LOGIC_VERSION` in `zarr-fidelity-sweep.ts`). Written
+ * with every verdict and never by the attempt-only stamp. A verdict with no
+ * such key was written before the key existed and reads as version 1. The
+ * candidate predicate re-selects any verdict from another version, so a rule
+ * change re-checks datasets whose source commit did not move (#1567).
+ */
+export const ZARR_VERIFY_LOGIC_PATH = "$.zarr_verify_logic";
+
+/**
  * When the sweep last ATTEMPTED this dataset, whatever came of it.
  *
  * Distinct from `zarr_verified_at`, and the distinction is the point: a dataset
