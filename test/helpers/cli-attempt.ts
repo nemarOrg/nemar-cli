@@ -1,10 +1,11 @@
 import { afterEach, test as bunTest } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ABANDONED = Symbol("Bun already ended this attempt");
+const CLEANUP_TIMEOUT_MS = 2_000;
 
 // This shell starts in its own session (detached: true). Keep it alive while the command
 // runs so SIGTERM, including Bun's dangling-process cleanup, ends the whole owned group.
@@ -47,8 +48,8 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
   const scope = new AsyncLocalStorage<Attempt>();
   let active: Attempt | undefined;
 
-  // Bun can end an async test without stopping its continuation. After the timeout
-  // it runs this hook before the retry, even if Bun already signaled the command.
+  // Bun can end an async test without stopping its continuation. The closed guard
+  // depends on Bun running this hook before run() observes the killed command's exit.
   afterEach(async () => {
     const attempt = active;
     if (!attempt) return;
@@ -56,11 +57,30 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
     active = undefined;
     attempt.closed = true;
     const commands = [...attempt.commands];
-    for (const [proc] of commands) proc.kill("SIGTERM");
-    await Promise.allSettled([attempt.body, ...commands.map(([, result]) => result)]);
-
-    prepareCleanup?.(attempt.dir);
-    rmSync(attempt.dir, { recursive: true, force: true });
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      for (const [proc] of commands) {
+        proc.kill("SIGTERM");
+        // The detached supervisor's PID names our group even if the supervisor died.
+        try {
+          process.kill(-proc.pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+      await Promise.race([
+        Promise.allSettled([attempt.body, ...commands.map(([, result]) => result)]),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => {
+            reject(new Error(`CLI test attempt did not settle within ${CLEANUP_TIMEOUT_MS} ms`));
+          }, CLEANUP_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+      prepareCleanup?.(attempt.dir);
+      rmSync(attempt.dir, { recursive: true, force: true });
+    }
   });
 
   function register(
@@ -78,6 +98,10 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
           commands: new Map(),
         };
         active = attempt;
+        writeFileSync(
+          join(attempt.dir, "gitconfig"),
+          "[user]\n\tname = NEMAR Test\n\temail = test@nemar.test\n",
+        );
         attempt.body = scope.run(attempt, body);
         // A returned promise can settle after Bun has started the retry, and
         // Bun can count that fulfillment or rejection against the new attempt.
@@ -118,7 +142,9 @@ export function createCliAttemptHarness(prepareCleanup?: (dir: string) => void) 
       detached: true,
       env: {
         PATH: process.env.PATH,
-        HOME: process.env.HOME,
+        HOME: attempt.dir,
+        GIT_CONFIG_GLOBAL: join(attempt.dir, "gitconfig"),
+        GIT_CONFIG_NOSYSTEM: "1",
         TMPDIR: process.env.TMPDIR,
         DENO_DIR: process.env.DENO_DIR,
         TEST_API_URL: process.env.TEST_API_URL,

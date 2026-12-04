@@ -12,13 +12,16 @@ const ROOT = join(import.meta.dir, "..");
 const SCENARIO = process.env.CLI_ATTEMPT_SCENARIO;
 const CASE_NAME = "catalog subprocess belongs to this attempt";
 const ASSERTION_EXIT = 23;
+const GIT_IDENTITY = ["user.name=NEMAR Test", "user.email=test@nemar.test"];
 
 if (SCENARIO) {
   const harness = createCliAttemptHarness();
+  const stallsOnFirstAttempt = SCENARIO === "timeout" || SCENARIO === "supervisor-death";
   let runs = 0;
   let firstDir: string;
   let firstPid: string;
   const disconnected = Promise.withResolvers<void>();
+  const releaseBody = Promise.withResolvers<void>();
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -29,9 +32,17 @@ if (SCENARIO) {
       if (url.pathname === "/notices") return Response.json({ notices: [] });
       if (url.pathname !== "/datasets") return new Response(null, { status: 404 });
 
-      if (SCENARIO === "timeout" && url.searchParams.get("offset") === "1") {
-        firstPid = readFileSync(join(firstDir, "cli.pid"), "utf8");
+      if (stallsOnFirstAttempt && url.searchParams.get("offset") === "1") {
+        const [cliPid, parentPid] = readFileSync(join(firstDir, "cli.pid"), "utf8").split(" ");
+        firstPid = cliPid;
         console.log("attempt 1 reached the loopback server");
+        if (SCENARIO === "supervisor-death") {
+          const supervisorPid = Number(parentPid);
+          expect(supervisorPid).toBeGreaterThan(1);
+          expect(supervisorPid).not.toBe(process.pid);
+          process.kill(supervisorPid, "SIGKILL");
+          console.log("killed attempt 1's detached supervisor");
+        }
         // Only cancellation can end this request. A slow but healthy retry
         // still gets a response because it uses a distinct offset.
         const finished = AbortSignal.any([request.signal, AbortSignal.timeout(6_500)]);
@@ -87,12 +98,12 @@ if (SCENARIO) {
         }),
       );
 
-      // Record the PID of the real CLI without changing its executable or API path.
+      // The CLI records its own PID and its direct parent's PID before exec.
       const { exitCode, stdout } = await harness.run(
         [
           "/bin/sh",
           "-c",
-          'printf "%s" "$$" > "$1"; shift; exec "$@"',
+          'printf "%s %s" "$$" "$PPID" > "$1"; shift; exec "$@"',
           "record-cli-pid",
           join(dir, "cli.pid"),
           process.execPath,
@@ -110,13 +121,58 @@ if (SCENARIO) {
       console.log(`asserting on attempt ${run}, exit ${exitCode}`);
       expect(exitCode).toBe(SCENARIO === "assertion" ? ASSERTION_EXIT : 0);
       expect(JSON.parse(stdout).offset).toBe(run);
+      if (SCENARIO === "deadline") {
+        const fallback = setTimeout(() => {
+          console.log("fixture fallback released the stalled body");
+          releaseBody.resolve();
+        }, 8_000);
+        await releaseBody.promise;
+        clearTimeout(fallback);
+      }
     },
     4_000,
   );
+
+  if (SCENARIO === "deadline") {
+    test("following test finds the timed-out directory removed", () => {
+      try {
+        expect(existsSync(firstDir)).toBe(false);
+      } finally {
+        releaseBody.resolve();
+      }
+    });
+  }
+
+  if (SCENARIO === "environment") {
+    harness.test(
+      "commands use isolated HOME and Git config with the explicit Deno cache",
+      async () => {
+        const dir = harness.directory();
+        const { stdout, stderr, exitCode } = await harness.run(
+          [
+            "/bin/sh",
+            "-c",
+            'printf "%s\\n" "$HOME" "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$DENO_DIR"; exec git config --global --list',
+          ],
+          { cwd: dir },
+        );
+        expect(stderr).toBe("");
+        expect(exitCode).toBe(0);
+        expect(stdout.trimEnd().split("\n")).toEqual([
+          dir,
+          join(dir, "gitconfig"),
+          "1",
+          process.env.DENO_DIR,
+          ...GIT_IDENTITY,
+        ]);
+      },
+    );
+  }
 } else {
   async function scenario(name: string, retries: number) {
     const home = mkdtempSync(join(tmpdir(), "nemar-attempt-guard-"));
     try {
+      writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Parent Fixture\n");
       const cmd = [
         process.execPath,
         "--no-env-file",
@@ -130,6 +186,7 @@ if (SCENARIO) {
           PATH: process.env.PATH,
           HOME: home,
           TMPDIR: home,
+          DENO_DIR: join(home, "deno-cache"),
           NEMAR_CONFIG_DIR: join(home, "config"),
           CLI_ATTEMPT_SCENARIO: name,
         },
@@ -149,16 +206,42 @@ if (SCENARIO) {
     }
   }
 
-  test("Bun retries once after reaping the abandoned CLI without a late assertion", async () => {
-    const { log, exit } = await scenario("timeout", 2);
+  function expectCleanRetry(log: string, exit: number) {
     expect(log).toContain("attempt 1 reached the loopback server");
-    expect(log).toContain("killed 1 dangling process");
     expect(log).not.toContain("server deadline released attempt 1");
     expect(log).toContain("retry found the old CLI stopped and its directory removed");
     expect(log).not.toContain("asserting on attempt 1");
     expect(log).toContain("asserting on attempt 2, exit 0");
     expect(log).toContain(`(pass) ${CASE_NAME} (attempt 2)`);
     expect(log).not.toContain("Unhandled error");
+    expect(exit).toBe(0);
+  }
+
+  test("Bun retries once after reaping the abandoned CLI without a late assertion", async () => {
+    const { log, exit } = await scenario("timeout", 2);
+    expect(log).toContain("killed 1 dangling process");
+    expectCleanRetry(log, exit);
+  }, 25_000);
+
+  test("Bun retries once when the detached supervisor dies before cleanup", async () => {
+    const { log, exit } = await scenario("supervisor-death", 2);
+    expect(log).toContain("killed attempt 1's detached supervisor");
+    expectCleanRetry(log, exit);
+  }, 25_000);
+
+  test("teardown fails at its deadline and removes the attempt directory", async () => {
+    const { log, exit } = await scenario("deadline", 0);
+    expect(log).toContain("asserting on attempt 1, exit 0");
+    expect(log).toContain("CLI test attempt did not settle within 2000 ms");
+    expect(log).toContain("(pass) following test finds the timed-out directory removed");
+    expect(log).not.toContain("fixture fallback released the stalled body");
+    expect(log).not.toContain("Unhandled error");
+    expect(exit).toBe(1);
+  }, 25_000);
+
+  test("subprocesses use only the fixture HOME, Git config, and explicit Deno cache", async () => {
+    const { log, exit } = await scenario("environment", 0);
+    expect(log).toContain("(pass) commands use isolated HOME and Git config");
     expect(exit).toBe(0);
   }, 25_000);
 
