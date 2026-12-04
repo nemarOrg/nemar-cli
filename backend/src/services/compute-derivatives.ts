@@ -52,6 +52,7 @@
 
 import {
   COMPUTE_RECIPES,
+  INPUT_DIGEST_SCHEME_V3,
   RECIPE_PRODUCT_OUTPUT_PREFIX,
   RECIPE_SERVING_INDEX_COMMIT_FLAG,
   RECIPE_SERVING_INDEX_DELTA_PATH_FLAG,
@@ -59,11 +60,13 @@ import {
   RECIPE_SOURCE_COMMIT_FLAG,
   type RecipeInput,
   findRecipe,
+  inputBlockWithStores,
   recipeCheckpointMap,
   recipeImageDigestArg,
   recipeKeysServingIndex,
   recipeQualityPlugins,
   recipeRequiredOutputs,
+  statesDigestScheme,
   zarrInputV3Refusal,
 } from "../../../shared/compute-recipes.js";
 import {
@@ -96,6 +99,7 @@ import {
   RECORD_READ_MAX_BYTES,
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
+import { readInputStores } from "./compute-input-stores.js";
 import {
   PIPELINE_ELIGIBLE_SQL,
   type PipelineEnv,
@@ -289,6 +293,8 @@ export const UNKEYABLE_WORDS = [
   "serving_index_unattested",
   "digest_scheme_unknown",
   "unread_rows_differ",
+  "stores_file_unreadable",
+  "stores_file_mismatch",
 ] as const;
 
 export type UnkeyableWord = (typeof UNKEYABLE_WORDS)[number];
@@ -665,11 +671,18 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
     // whose rule is unchanged: any unread store leaves it unkeyed.
     let unreadStores: number | null = null;
     const zarrBlock = stamp.input === "zarr" ? asObject(nemar?.input) : null;
-    if (zarrBlock !== null && Object.hasOwn(zarrBlock, "input_digest_scheme")) {
-      const refusal = zarrInputV3Refusal(zarrBlock);
+    if (zarrBlock !== null && statesDigestScheme(zarrBlock)) {
+      if (zarrBlock.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) {
+        return unkeyable("digest_scheme_unknown");
+      }
+      // The per-store lists live in their own file, checked against the record before use.
+      const storesFile = await readInputStores(stores.results, recipe, stamp.job_id, zarrBlock);
+      if (storesFile.kind === "refused") return unkeyable(storesFile.word);
+      const v3Block = inputBlockWithStores(zarrBlock, storesFile.lists);
+      const refusal = zarrInputV3Refusal(v3Block);
       if (refusal !== null) return unkeyable(refusal);
       // A store a rerun could read is not a fact of the input: a transient code is never keyed.
-      const unreadRows = zarrBlock.stores_unread_rows as Record<string, unknown>[];
+      const unreadRows = v3Block.stores_unread_rows as Record<string, unknown>[];
       if (
         unreadRows.some(
           (row) => typeof row.code === "string" && TRANSIENT_RECORDING_CODES.includes(row.code),
@@ -680,7 +693,7 @@ export async function keyStamp(stores: Stores, stamp: CandidateStamp): Promise<K
       let digest: string;
       try {
         digest = await inputDigestV3(
-          zarrBlock.stores_content as StoreRowV2[],
+          v3Block.stores_content as StoreRowV2[],
           unreadRows as unknown as StoreUnreadRow[],
         );
       } catch (err) {

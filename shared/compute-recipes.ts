@@ -531,6 +531,69 @@ export function recipeRequiredOutputs(recipe: Pick<ComputeRecipe, "name">): {
 }
 
 /**
+ * Where a finished Zarr run of the recipe writes its per-store lists when its record states the version 3 input
+ * digest (ADR 0123, amendment 2026-12-04), relative to the job's outputs directory: beside its dataset record,
+ * the one name the backend derives from the recipe and never from data. One JSON object holding `stores`,
+ * `stores_content`, `stores_unread`, `stores_unread_rows` and `reader_locations`; the record keeps only scalars
+ * and names this file's size and SHA-256 in `extensions.nemar.input.stores_file`. Lists of 700 stores overflow
+ * a dataset record's cap, which is why they live here. Required for a version 3 record: without it the run is
+ * not keyed.
+ */
+export function recipeInputStoresPath(recipe: Pick<ComputeRecipe, "name">): string {
+  return `${RECIPE_PRODUCT_OUTPUT_PREFIX}desc-${recipeLabel(recipe)}_inputstores.json`;
+}
+
+/**
+ * The largest per-store lists file the backend reads: 16 MiB. A store costs about 700 bytes of lists (its path
+ * in `stores`, a read row with two 64-digit digests, its locations), so 16 MiB holds about 23,000 stores, far
+ * above any dataset NEMAR serves (700 stores wrote about 495 KB), while one parse of it stays a small share of a
+ * Worker's 128 MB of memory. A file above it is `stores_file_unreadable`, never read in part.
+ */
+export const INPUT_STORES_READ_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The lists the per-store file carries, by name; nothing else of it is read. */
+export const INPUT_STORES_FILE_LISTS = [
+  "stores",
+  "stores_content",
+  "stores_unread",
+  "stores_unread_rows",
+] as const;
+
+/**
+ * The per-store lists of a version 3 record as the backend read them, or why they could not be used:
+ * `stores_file_mismatch` (the record names no `stores_file` of the shape `{sha256, bytes}`, or the file's size or
+ * SHA-256 differs from what it names) and `stores_file_unreadable` (the file is absent, larger than
+ * {@link INPUT_STORES_READ_MAX_BYTES}, not JSON, or not one object). The size and digest are checked before any
+ * of its content is used.
+ */
+export type InputStoresRead =
+  | { kind: "ok"; lists: Record<string, unknown> }
+  | { kind: "refused"; word: "stores_file_unreadable" | "stores_file_mismatch" };
+
+/**
+ * Whether a Zarr record's input block states a scheme: a record that does is version 3 (or refused), one that
+ * does not is version 2. The KEY decides, so `"input_digest_scheme": null` is a stated scheme.
+ */
+export function statesDigestScheme(block: Record<string, unknown> | null): boolean {
+  return block !== null && Object.hasOwn(block, "input_digest_scheme");
+}
+
+/**
+ * A version 3 input block as the coverage and the digest read it: the record's scalars, and the four lists from
+ * the per-store file only (any list the record itself still carries is ignored).
+ */
+export function inputBlockWithStores(
+  block: Record<string, unknown>,
+  lists: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...block };
+  for (const name of INPUT_STORES_FILE_LISTS) {
+    merged[name] = Object.hasOwn(lists, name) ? lists[name] : undefined;
+  }
+  return merged;
+}
+
+/**
  * Where a finished run of the recipe writes its dataset `dataQuality` summary, relative to the job's
  * outputs directory: beside its dataset record, at most 65,536 bytes (ADR 0137 decision 8, nemar-process
  * `common/dataquality.py`). Not a required output: a run of a recipe that predates it has none.
@@ -978,8 +1041,9 @@ export const STAMP_GIT_DIGEST_RE = /^git:[0-9a-f]{40}$/;
  * empty list), `no_stores_content` (`stores_content` is not a non-empty list of rows with a path),
  * `stores_differ` (the paths of its rows, with a version 3 record's unread rows, are not exactly
  * `input.stores`), and for a record that states a scheme (ADR 0123, amendment 2026-12-04)
- * `digest_scheme_unknown` (the scheme is not {@link INPUT_DIGEST_SCHEME_V3}) and `unread_rows_differ`
- * (`stores_unread_rows` is not a list of rows with a path, or its paths are not exactly `stores_unread`).
+ * `digest_scheme_unknown` (the scheme is not {@link INPUT_DIGEST_SCHEME_V3}), `unread_rows_differ`
+ * (`stores_unread_rows` is not a list of rows with a path, or its paths are not exactly `stores_unread`), and
+ * the per-store file's `stores_file_unreadable` and `stores_file_mismatch` ({@link InputStoresRead}).
  */
 export const STAMP_REFUSAL_REASONS = [
   "bad_shape",
@@ -988,6 +1052,8 @@ export const STAMP_REFUSAL_REASONS = [
   "stores_differ",
   "digest_scheme_unknown",
   "unread_rows_differ",
+  "stores_file_unreadable",
+  "stores_file_mismatch",
 ] as const;
 
 export type StampRefusalReason = (typeof STAMP_REFUSAL_REASONS)[number];
@@ -1015,6 +1081,8 @@ export const INPUT_DIGEST_SCHEME_V3 = "nemar.input-digest.v3";
 /** The words {@link zarrInputV3Refusal} answers, each in both the stamp's and the store's fixed lists. */
 export type ZarrInputV3Refusal =
   | "digest_scheme_unknown"
+  | "stores_file_unreadable"
+  | "stores_file_mismatch"
   | "no_stores_content"
   | "unread_rows_differ"
   | "stores_differ";
@@ -1088,9 +1156,16 @@ export function zarrInputV3Refusal(
  * to the derivative store (card V1b), which holds the one shared definition of the input digest
  * (`nemar.store-content.v1`); this file does not carry a second copy of it.
  */
-function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusalReason | null {
-  if (block !== null && Object.hasOwn(block, "input_digest_scheme"))
-    return zarrInputV3Refusal(block);
+function zarrCoverageRefusal(
+  block: Record<string, unknown> | null,
+  storesFile: InputStoresRead | undefined,
+): StampRefusalReason | null {
+  if (block !== null && statesDigestScheme(block)) {
+    if (block.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) return "digest_scheme_unknown";
+    if (storesFile === undefined) return "stores_file_unreadable";
+    if (storesFile.kind === "refused") return storesFile.word;
+    return zarrInputV3Refusal(inputBlockWithStores(block, storesFile.lists));
+  }
   const unread = block?.stores_unread;
   if (!Array.isArray(unread) || unread.length !== 0) return "stores_unread";
   const rows = block?.stores_content;
@@ -1116,7 +1191,8 @@ function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusa
  *  - `zarr`: the reader (`extensions.nemar.reader`, `eegprep-lean@<version>+<commit>`), the Zarr engine
  *    (`extensions.nemar.input.zarr_engine_version`) and the input digest (`extensions.nemar.input.input_digest`,
  *    `sha256:` and 64 hexadecimal digits), the digest only when the record shows it covers every store of the
- *    run ({@link zarrCoverageRefusal});
+ *    run ({@link zarrCoverageRefusal}); for a version 3 record the per-store lists are `stores`, the file the
+ *    caller read at {@link recipeInputStoresPath} and checked against the record's `stores_file`;
  *  - `bids`: the input digest `git:` and `extensions.nemar.dataset.source_commit`, when that is a full commit
  *    (40 lowercase hexadecimal digits); no reader and no Zarr engine. The record states the commit the run was
  *    handed (`--source-commit`), and every Worker-dispatched BIDS run is handed the commit of its version's tag,
@@ -1127,7 +1203,11 @@ function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusa
  * not state is null and named in `absent`. Nothing the record says is stored as it came: the record is the
  * job's own statement and the columns hold fixed shapes only.
  */
-export function stampInputFields(value: unknown, input: RecipeInput): StampInputFields {
+export function stampInputFields(
+  value: unknown,
+  input: RecipeInput,
+  stores?: InputStoresRead,
+): StampInputFields {
   const nemar = object(object(object(value)?.extensions)?.nemar);
   const out: StampInputFields = {
     reader: null,
@@ -1162,7 +1242,7 @@ export function stampInputFields(value: unknown, input: RecipeInput): StampInput
     take("input_engine", block?.zarr_engine_version, (t) => STAMP_WORD_RE.test(t));
     take("input_digest", block?.input_digest, (t) => STAMP_ZARR_DIGEST_RE.test(t));
     if (out.input_digest !== null) {
-      const reason = zarrCoverageRefusal(block);
+      const reason = zarrCoverageRefusal(block, stores);
       if (reason !== null) {
         out.input_digest = null;
         refuse("input_digest", reason);

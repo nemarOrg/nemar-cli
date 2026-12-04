@@ -22,6 +22,7 @@ import {
   RECIPE_SOURCE_COMMIT_FLAG,
   findRecipe,
   recipeArguments,
+  recipeInputStoresPath,
   recipeRequiredOutputs,
 } from "../../shared/compute-recipes";
 import {
@@ -342,6 +343,12 @@ interface ZarrJobOptions {
   unreadRows?: unknown;
   /** The `input_digest_scheme` a version 3 record states; default `nemar.input-digest.v3`. */
   scheme?: unknown;
+  /**
+   * The per-store file of a version 3 record: written and named by default; `omit` writes none (the record still
+   * names one), `tamper` writes other bytes than the record names, and `unnamed` writes it but the record names
+   * no `stores_file`.
+   */
+  storesFile?: "omit" | "tamper" | "unnamed";
 }
 
 interface Made {
@@ -362,6 +369,7 @@ async function finishJob(
   table: string,
   extra: number,
   names: string[] = [],
+  more: Array<[string, string]> = [],
 ): Promise<Map<string, string>> {
   const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
   const wanted = recipeRequiredOutputs(floor);
@@ -372,6 +380,7 @@ async function finishJob(
   for (let n = 1; n <= extra; n++)
     files.set(`product/sub-0${n}_qc.json`, JSON.stringify({ n, id }));
   for (const name of names) files.set(`product/${name}`, JSON.stringify({ name, id }));
+  for (const [path, text] of more) files.set(path, text);
   const manifest: Array<{ path: string; size: number; sha256: string }> = [];
   for (const [path, text] of files) {
     const bytes = enc(text);
@@ -412,6 +421,26 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
       digest = `sha256:${"0123456789abcdef".repeat(4)}`;
     }
   }
+  const lists = {
+    stores: o.stores ?? STORES,
+    stores_content: rows,
+    stores_unread: o.unread ?? [],
+  };
+  // A version 3 record keeps scalars only; its lists are the per-store file (ADR 0123, amendment 2026-12-04).
+  const more: Array<[string, string]> = [];
+  let storesFile: { sha256: string; bytes: number } | undefined;
+  if (v3) {
+    const text = JSON.stringify({
+      ...lists,
+      stores_unread_rows: o.unreadRows ?? [],
+      reader_locations: null,
+    });
+    const bytes = enc(text);
+    storesFile = { sha256: await sha256Hex(bytes), bytes: bytes.length };
+    const path = recipeInputStoresPath(findRecipe("nemar-floor") as never);
+    if (o.storesFile === "tamper") more.push([path, text.replace("eeg", "meg")]);
+    else if (o.storesFile !== "omit") more.push([path, text]);
+  }
   const record = recipeRecord({
     dataset: { id, version, source_commit: COMMIT },
     reader: READER,
@@ -421,15 +450,12 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
       kind: "zarr",
       zarr_engine_version: "0.4.2",
       input_digest: digest,
-      stores: o.stores ?? STORES,
-      stores_content: rows,
-      stores_unread: o.unread ?? [],
       ...(v3
         ? {
             input_digest_scheme: o.scheme ?? "nemar.input-digest.v3",
-            stores_unread_rows: o.unreadRows ?? [],
+            ...(o.storesFile === "unnamed" ? {} : { stores_file: storesFile }),
           }
-        : {}),
+        : lists),
     },
   });
   const files = await finishJob(
@@ -440,6 +466,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
     tableOf(o.codes),
     o.extra ?? 3,
     o.names ?? [],
+    more,
   );
   if (o.recording) {
     const key = recordKey(r.jobId, "spec.json");
@@ -1899,6 +1926,74 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
     await syncAll(env);
     const row = await one(env);
     expect((await retention(row.key, "admin", "catalog")).status).toBe(200);
+  });
+
+  test("a version 3 product of 700 stores, one unread, keys: its lists live in the per-store file, not the record", async () => {
+    const env = envOf();
+    const paths = Array.from(
+      { length: 700 },
+      (_, i) =>
+        `sub-${String(i).padStart(3, "0")}/ses-01/eeg/sub-${String(i).padStart(3, "0")}_ses-01_task-restingstate_run-01_eeg.edf`,
+    );
+    const unread = paths[350] as string;
+    const read = paths.filter((p) => p !== unread);
+    const made = await zarrJob({
+      stores: paths,
+      rows: rowsOf(read),
+      unread: [unread],
+      unreadRows: [unreadRow({ path: unread })],
+    });
+    expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
+    const row = await one(env);
+    expect(row.unread_stores).toBe(1);
+    expect(row.input_digest).toBe(
+      await inputDigestV3(rowsOf(read) as never, [unreadRow({ path: unread })] as never),
+    );
+    // The record holds no list; the file holds all of them.
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const record = JSON.parse(
+      made.files.get(recipeRequiredOutputs(floor).record.slice("product/".length)) as string,
+    );
+    expect(record.extensions.nemar.input).not.toHaveProperty("stores_content");
+    expect(record.extensions.nemar.input.stores_file.bytes).toBeGreaterThan(150_000);
+  });
+
+  test("a version 3 record whose per-store file is missing is stores_file_unreadable (MUTATION: fall back to the record's lists)", () =>
+    expectUnkeyable(() => partial({ storesFile: "omit" }), "stores_file_unreadable"));
+
+  test("a per-store file whose bytes are not the ones the record names is stores_file_mismatch (MUTATION: skip the digest check)", () =>
+    expectUnkeyable(() => partial({ storesFile: "tamper" }), "stores_file_mismatch"));
+
+  test("a version 3 record that names no per-store file is stores_file_mismatch", () =>
+    expectUnkeyable(() => partial({ storesFile: "unnamed" }), "stores_file_mismatch"));
+
+  test("the stamp itself reads the per-store file: whole, it keeps the digest; missing or tampered, it refuses it with the file's word", async () => {
+    const env = envOf();
+    const stampDigest = async (stampId: number) =>
+      (
+        await env.DB.prepare("SELECT input_digest FROM compute_pipeline_stamps WHERE id = ?1")
+          .bind(stampId)
+          .first<{ input_digest: string | null }>()
+      )?.input_digest;
+    let good: Made | undefined;
+    const goodLines = await logged(async () => {
+      good = await partial();
+    });
+    expect(goodLines.some((l) => l.includes("stamp_field_refused"))).toBe(false);
+    expect(await stampDigest((good as Made).stampId)).toBe(
+      await inputDigestV3(rowsOf(STORES) as never, [unreadRow()] as never),
+    );
+    for (const [storesFile, word] of [
+      ["omit", "stores_file_unreadable"],
+      ["tamper", "stores_file_mismatch"],
+    ] as const) {
+      const lines = await logged(async () => {
+        await partial({ storesFile });
+      });
+      expect(
+        lines.some((l) => l.includes(`stamp_field_refused field=input_digest reason=${word}`)),
+      ).toBe(true);
+    }
   });
 
   test("the table refuses an unread count below one or that is not an integer (text that reads as an integer is stored as one)", async () => {

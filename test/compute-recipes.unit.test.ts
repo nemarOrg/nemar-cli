@@ -15,6 +15,7 @@ import { join } from "node:path";
 import {
   COMPUTE_RECIPES,
   INPUT_DIGEST_SCHEME_V3,
+  INPUT_STORES_FILE_LISTS,
   NEMAR_ICA_GATED_EXITS,
   PIPELINE_LIVE_STAMP_STATES,
   PIPELINE_STAMP_STATES,
@@ -710,11 +711,48 @@ describe("what a run read, for the stamp", () => {
     }
     return record;
   };
+  /** A version 3 record split as the recipe writes it: scalars in the record, the four lists in the file. */
+  const v3Split = (over: Record<string, unknown> = {}) => {
+    const record = v3Record(over);
+    const input = record.extensions.nemar.input as Record<string, unknown>;
+    const lists: Record<string, unknown> = {};
+    for (const name of INPUT_STORES_FILE_LISTS) {
+      if (Object.hasOwn(input, name)) lists[name] = input[name];
+      delete input[name];
+    }
+    return { record, lists };
+  };
   const v3Refusal = (over: Record<string, unknown> = {}) => {
-    const got = stampInputFields(v3Record(over), "zarr");
+    const { record, lists } = v3Split(over);
+    const got = stampInputFields(record, "zarr", { kind: "ok", lists });
     expect([got.reader, got.input_engine]).toEqual([READER, "0.4.2"]);
     return [got.input_digest, got.refused, got.reasons.input_digest];
   };
+
+  test("a version 3 record reads its lists from the per-store file only, and without the file has no digest (MUTATION: read the record's own lists)", () => {
+    const { record, lists } = v3Split();
+    const reason = (stores?: Parameters<typeof stampInputFields>[2]) =>
+      stampInputFields(record, "zarr", stores).reasons.input_digest;
+    expect(reason({ kind: "ok", lists })).toBeUndefined();
+    expect(reason(undefined)).toBe("stores_file_unreadable");
+    expect(reason({ kind: "refused", word: "stores_file_mismatch" })).toBe("stores_file_mismatch");
+    expect(reason({ kind: "refused", word: "stores_file_unreadable" })).toBe(
+      "stores_file_unreadable",
+    );
+    // Lists the record itself still carries are ignored: the file's are the ones checked.
+    const inline = v3Record().extensions.nemar.input as Record<string, unknown>;
+    const both = v3Split().record;
+    Object.assign(both.extensions.nemar.input, {
+      stores: inline.stores,
+      stores_content: inline.stores_content,
+      stores_unread: inline.stores_unread,
+      stores_unread_rows: inline.stores_unread_rows,
+    });
+    expect(
+      stampInputFields(both, "zarr", { kind: "ok", lists: { ...lists, stores: STORES } }).reasons
+        .input_digest,
+    ).toBe("stores_differ");
+  });
 
   test("the scheme constant is the contract's version 3 format", () => {
     expect(INPUT_DIGEST_SCHEME_V3).toBe(INPUT_DIGEST_V3_FORMAT);
