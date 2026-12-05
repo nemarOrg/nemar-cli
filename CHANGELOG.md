@@ -20,9 +20,9 @@ Five migrations, applied before the Worker deploys: `0181_import_jobs_data_verif
 One new production cron trigger, `"15,45 * * * *"` (the held-import release sweep), and one new Worker secret, `HEARTBEAT_PUSH_SECRET` (set by the owner on 2026-12-04), with the `HEARTBEAT_TOKEN` repository secret; `AUTO_IMPORT_MIN_INTERVAL_MIN` is removed from `[vars]`; no new binding.
 This is the first release deployed once, from auto-tag's strip commit (#2845): expect one production deploy, and `/health` answering 0.10.71.
 Right after auto-tag creates `v0.10.71`, the owner signs and pushes `deploy/v0.10.71` and confirms it with `hallu-zarr.sh --verify-deploy`; `scripts/ops/heartbeat-run.sh` first exists at this tag.
-An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize` releases each.
+An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `release-gate` with the detail `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize --trust-upstream` records the check so the next sweep releases each.
 After the deploy: re-screen the held mirrors with `nemar admin dataset publish screen-batch`, run `nemar admin fleet sweep availability --all --summaries`, and wrap the processing host's Zarr and sync cron lines with `heartbeat-run.sh`.
-The first daily heartbeat check runs at the first tick at or after 12:00 UTC, so the outside watcher at 15:00 UTC may file one issue if the deploy lands after 12:00.
+The daily heartbeat check runs on the first half-hour tick at or after 12:00 UTC once 0.10.71 is deployed, so the outside watcher at 15:00 UTC may file one issue if the release reaches main but the deploy lands after about 14:30 UTC (the watcher then reads the 0.10.70 Worker or a check that has not run yet); it closes the issue itself on the next healthy run.
 The CLI adds `nemar admin import held` and `nemar admin import metrics`, and finalize now records its tree check; updating is required for anyone running OpenNeuro imports and recommended for admins.
 
 ### Changed
@@ -33,14 +33,14 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
   Every held mirror names one cause (`nemar admin import held`); the importer has no pace cap and backs off only on rate signals, and quarantined imports recover by cause.
   Time to publish and availability are measured (`nemar admin import metrics`, `/stats/openneuro-mirror`).
 - **The identifier screen reads FIF, NIfTI and MEF3 headers (#2838; #2725, #2727, #2728).**
-  New date kinds `fif-meas-date`, `nifti-dicom-date` and `mef3-start-date`; `mef3-subject-name` also catches text after a field's NUL and `anonymized_name`; a person field left unread is reported as `person-field-unread` and is never acknowledged.
+  New date kinds `fif-meas-date`, `nifti-dicom-date` and `mef3-start-date`, and a new finding `mef3-subject-name` that also reads text after a field's NUL and `anonymized_name`; a person field left unread is reported as `person-field-unread` and is never acknowledged.
 - **Every scheduled job reports to one heartbeat ledger (#2863; ADR 0161; part of #2804).**
   Each `scheduled()` job, scheduled workflow and host cron line is in a registry with its cadence, and a daily check keeps one tracking issue on nemarDatasets/.github for late or failing jobs.
   `POST /webhooks/heartbeat` takes per-source tokens from hosts and CI; credential expiry is probed daily (counts in public, detail at `GET /admin/heartbeats`); the Monday summary gains job, D1 and ticket counts; a watcher outside the Worker flags a check that has not run in 26 hours.
 - **Floor runner memory is sized from its dataset (#2852, #2855; ADR 0163).**
-  A `nemar-floor` job on the Zarr input is granted `256 + W * R` MiB, clamped between 2,048 and 16,384, instead of a fixed 16,384; the runner dry run prints `memory_mb` and `memory_basis`.
-- **Zarr derivatives record the stores they did not read (#2864).**
-  Input digest `nemar.input-digest.v3`; a partial derivative says so (`partial: N stores in scope not read` in `nemar admin compute derivatives list|show` and `nemar pipeline quality`), and promoting a partial over a whole catalog row needs `--allow-partial`.
+  A `nemar-floor` job on the Zarr input is granted `256 + W * R` MiB, where W is the recordings it runs at once (at most 8) and R one worker's estimated peak for the largest recording, rounded up to 512 MiB and clamped between 2,048 and 16,384 MiB, instead of a fixed 16,384; a dataset with an unknown store size keeps the registry's 16,384, and `nemar admin compute pipeline run --dry-run` prints each job's memory and its basis (`memory_mb`, `memory_basis` in JSON).
+- **Zarr derivatives record the stores they did not read (#2864; ADR 0123 amended).**
+  Input digest `nemar.input-digest.v3`; a partial derivative says so (`partial: N stores in scope not read` in `nemar admin compute derivatives list|show` and `nemar admin compute pipeline quality <stamp-id>`), and promoting a partial over a whole catalog row needs `--allow-partial`.
 - **A blinded Funding entry no longer reads as naming a funder (#2865; #1515).**
 - **The CLI's default data host follows the API host (#2871, #2830; ADR 0162; #2822).**
   `api.nemar.org` gives `private.nemar.org`, staging gives `private-test.nemar.org`, any other API gives none, and `NEMAR_DATA_HOSTS` cannot add a production host under a non-production API.
@@ -51,7 +51,7 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
 
 ### Documentation
 
-- ADR 0064 now says that ADR 0164 (mirrors stay listed) is proposed and does not yet apply: until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
+- ADR 0064 and ADR 0005 now say that ADR 0164 (mirrors stay listed) is proposed and does not yet apply: until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
 
 ## 0.10.70 - 2026-12-04
 
