@@ -368,8 +368,8 @@ export const FAST_FIRST_RETRY_DELAY_MS = 30 * 60 * 1000;
  * re-sends anything: those jobs reached `complete` once. A copy OpenNeuro refused is left to the
  * daily engine too: only OpenNeuro can change that, so it is not retried fast. Such a job carries
  * the refusal phrase either from the quarantine-recovery pass or straight from the CLI's own
- * marker line. Later retries keep
- * the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the delay's cut-off.
+ * marker line. Later retries keep the daily engine. Parameters: `?1` now, `?2` the limit, `?3` the
+ * delay's cut-off.
  */
 export const FAST_FIRST_RETRY_QUERY = `
   SELECT dataset_id, source_id, recovery_attempts, first_incomplete_at, last_error
@@ -918,7 +918,7 @@ export const QUARANTINE_RECOVERY_BATCH = 25;
  * a cause can act on (a marker job stays in its lane, a specific error is a person's), so rows the
  * pass leaves alone never fill its bound; {@link classifyQuarantineCause} decides each row it gets.
  * A refused copy is read by the signed half of its object text (HeadObject 403), which the legacy
- * text (`curl exit 22`, CLI 0.10.71 and earlier) and the texts that name the anonymous status
+ * text (`curl exit 22`, CLIs before nemar-cli #2641) and the texts that name the anonymous status
  * share; `isUpstreamObjectRefusal` then tells a refusal from a 5xx.
  */
 export const QUARANTINE_RECOVERY_CANDIDATES_QUERY = `

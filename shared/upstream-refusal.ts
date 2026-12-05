@@ -33,9 +33,9 @@ const REFUSED_SIGNED_READ = `server-side failed (fatal error: ${SIGNED_READ_REFU
 /**
  * One failed object of a copy shard whose source OpenNeuro refuses, in the LEGACY text: the signed
  * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
- * versioned whereis URL fails with `curl exit 22`. CLI 0.10.71 and earlier ran `curl -sf`, which
- * exits 22 on any HTTP error and says nothing more, so this text does not tell a 403 from a 5xx;
- * rows those versions wrote stay recoverable through it.
+ * versioned whereis URL fails with `curl exit 22`. CLIs before nemar-cli #2641 ran `curl -sf`,
+ * which exits 22 on any HTTP error and says nothing more, so this text does not tell a 403 from a
+ * 5xx; rows those CLIs wrote stay recoverable through it.
  */
 export const UPSTREAM_OBJECT_REFUSAL = `${REFUSED_SIGNED_READ}; fallback failed (curl exit 22)`;
 
@@ -45,12 +45,14 @@ function curlHttpError(status: number): string {
 }
 
 /**
- * Every text of one refused object: the legacy one above, and the two the CLI writes from 0.10.72
- * on, where `curl -sfS` names the status of the anonymous read. A signed 403 followed by an
- * anonymous 403 or 404 is a refusal: the object cannot be had from OpenNeuro either way. Any other
- * answer of the anonymous read (a 5xx, a timeout, a connection error) is not one and takes the
- * ordinary retry path. `isUpstreamRefusal` in `src/lib/s3-server-copy.ts` marks the same objects
- * `upstreamDenied` from the two reads themselves.
+ * Every text of one refused object: the legacy one above, and the two the CLI writes from
+ * nemar-cli #2641 on, where `curl -sfS` names the status of the anonymous read. A signed 403
+ * followed by an anonymous 403 or 404 is a refusal: the object cannot be had from OpenNeuro either
+ * way. Any other answer of the anonymous read (a 5xx, a timeout, a connection error) is not one
+ * and takes the ordinary retry path. `isUpstreamRefusal` in `src/lib/s3-server-copy.ts` marks the
+ * same objects `upstreamDenied` from the two reads themselves. The status texts follow curl's
+ * wording: an older curl that prints "error: 403 Forbidden" is not matched, which fails safe (not
+ * a refusal), and the CLI's marker line does not depend on it.
  */
 export const UPSTREAM_OBJECT_REFUSAL_TEXTS: readonly string[] = [
   UPSTREAM_OBJECT_REFUSAL,

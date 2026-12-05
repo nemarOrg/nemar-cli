@@ -943,7 +943,7 @@ describe("recoverQuarantinedImports: every quarantine retried, reclassified as r
   });
 
   test("the refused-copy read takes the legacy text and the status-naming texts, and marks no 5xx", async () => {
-    // `curl -sfS` (CLI 0.10.72 on) names the anonymous status where `curl -sf` wrote
+    // `curl -sfS` (from nemar-cli #2641 on) names the anonymous status where `curl -sf` wrote
     // "curl exit 22". Rows of either text must reach the pass through the SQL read and be
     // decided by the text rule; a 503 on the anonymous read is not a refusal.
     const signed =

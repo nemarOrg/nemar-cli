@@ -268,8 +268,9 @@ export async function curlStreamCopy(
   error?: string;
   /** The anonymous upstream read answered HTTP 403. */
   upstreamDenied?: boolean;
-  /** The HTTP status of the anonymous upstream read, when it answered with an error status. A
-   *  timeout or a connection error has none. */
+  /** The last HTTP status curl saw on the anonymous upstream read, set whenever curl failed
+   *  after an HTTP answer. It can be 200 when curl fails mid-body; a timeout or a connection
+   *  error before any answer has none. */
   upstreamStatus?: number;
 }> {
   const declaredSize = annexKeyDeclaredSize(destUri);

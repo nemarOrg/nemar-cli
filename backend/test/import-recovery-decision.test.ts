@@ -428,8 +428,8 @@ describe("isUpstreamObjectRefusal", () => {
 });
 
 describe("isUpstreamObjectRefusal reads the legacy text and the texts that name the status", () => {
-  // CLI 0.10.71 and earlier ran `curl -sf` and wrote "curl exit 22" for any HTTP error; from
-  // 0.10.72 `curl -sfS` names the status. test/curl-stream-copy.unit.test.ts pins these texts to
+  // CLIs before nemar-cli #2641 ran `curl -sf` and wrote "curl exit 22" for any HTTP error; from
+  // nemar-cli #2641 on `curl -sfS` names the status. test/curl-stream-copy.unit.test.ts pins these texts to
   // what the real curl prints.
   const SIGNED =
     "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden)";
