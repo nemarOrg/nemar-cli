@@ -53,6 +53,8 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
 - **CI isolation and reliability (#2871, G1b, #2813; #2872).**
   Every CI job that holds a test secret first points the production hosts at loopback; a test process may not leave an API key in the shared config; a timed-out test no longer takes Miniflare down for the rest of its file (the compute harness, the ledger, publication-review and MeSH store suites); the nightly run is sharded and alerts on a cancel; live jobs on a dev push wait for the dev deploy (#1798); a release deploys to production once (#2420); flake fixes for #2207, #2431, #2823, #2837 and #2849.
   CI's nemar-process checkout was pinned to the commit before its 1.0.0-b4 recipes for a day (#2872) and reads `dev` again with #2866.
+- **The test helper that makes an annex tree writable no longer follows symbolic links (#2888, from #2709 by @Slayerp1; closes #2622).**
+  `chmodTreeWritable` could chmod a file outside the tree a test was cleaning, through a link; it now skips links, and one shared copy replaces the fourteen local ones. Test-only.
 - **nemar-floor and nemar-ica 1.0.0-b4 in the registry (#2866; nemarOrg/nemar-process#164).**
   b4 is the recipe side of input digest v3: both recipes write a Zarr record's unread stores as rows of `nemar.input-digest.v3`.
   1.0.0-b3 is retired with its checkpoint map, so a b3 run stamped or keyed after the move stores its own `checkpoint_map` and quality plugins; the recipe version fixture is the v0.1.8 image's `nemar-recipe version`.
