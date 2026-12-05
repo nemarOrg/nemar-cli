@@ -71,9 +71,16 @@ export function isGenericImportError(message: string | null | undefined): boolea
 /**
  * True when `stage === "finalize"` reports `verifyManifestObjects`'s missing-objects
  * line. Under `onboard-openneuro.yml`'s `if: !cancelled()`, finalize still runs after
- * copy fails; if async recovery has not settled yet, this cascading symptom must not
- * overwrite the root-cause diagnosis `copy` already recorded, while still being stored
- * as specific when nothing earlier was recorded (e.g. an OOM-killed copy shard).
+ * copy fails, so within one attempt this line is a symptom of the copy failure already
+ * recorded and must not replace that diagnosis.
+ *
+ * The rule the import-state callback applies to such a line (ADR 0158, amendment of
+ * 2026-12-05): the stored error is kept only when it is specific AND belongs to the
+ * current attempt (the job's failure time is not older than its attempt stamp, the
+ * comparison the retry lanes use). In every other case the line is stored: when the
+ * stored error is null or generic (e.g. an OOM-killed copy shard recorded nothing), and
+ * when it is an earlier attempt's, because a finalize finding of a later attempt is that
+ * attempt's own diagnosis and an earlier marker must not outlive it.
  */
 export function isCascadingFinalizeError(
   stage: string,
@@ -162,15 +169,24 @@ export function storedErrorIsSpecificSql(expr: string): string {
  *
  * `paramExpr` is the SQL expression for the incoming value (`?` in an UPDATE,
  * `excluded.last_error` in an upsert) and appears at most once.
+ *
+ * `storedIsProtectedSql`, when given, is one more SQL condition the stored message must
+ * meet to be kept. The import-state callback passes "the stored error belongs to the
+ * current attempt" for a cascading finalize line ({@link isCascadingFinalizeError}); a
+ * plain generic message passes none and keeps the rule above unchanged.
  */
 export function lastErrorAssignmentSql(
   incomingIsGeneric: boolean,
   storedExpr: string,
   paramExpr: string,
+  storedIsProtectedSql?: string,
 ): string {
   if (!incomingIsGeneric) return paramExpr;
+  const protectedToo = storedIsProtectedSql
+    ? `\n                AND (${storedIsProtectedSql})`
+    : "";
   return `CASE
-              WHEN ${storedErrorIsSpecificSql(storedExpr)}
+              WHEN ${storedErrorIsSpecificSql(storedExpr)}${protectedToo}
               THEN ${storedExpr}
               ELSE ${paramExpr} END`;
 }

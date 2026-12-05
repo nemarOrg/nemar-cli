@@ -52,6 +52,7 @@ import {
   ATTEMPT_START_SET_SQL,
   NOT_FOUND_UPSTREAM_NOTE_SQL,
   OPENNEURO_UPSTREAM_MARKER,
+  attemptStartedAfterFailureSql,
   classifyQuarantineCause,
   notFoundUpstreamNote,
   quarantineNote,
@@ -324,8 +325,7 @@ function retryLaneWhere(now: string): string {
      AND (status != 'quarantined'
           OR last_error LIKE '%${OPENNEURO_UPSTREAM_MARKER}%'
           OR last_error LIKE '%${OPENNEURO_MIRROR_LAG_MARKER}%')
-     AND NOT (attempt_started_at IS NOT NULL
-              AND attempt_started_at > COALESCE(completed_at, updated_at)
+     AND NOT (${attemptStartedAfterFailureSql()}
               AND attempt_started_at > datetime(${now}, '-${ATTEMPT_IN_PROGRESS_MS / 3_600_000} hours'))
      AND source_id NOT IN (${leasedSourceIdsSql(now)})`;
 }

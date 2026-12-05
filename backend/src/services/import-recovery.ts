@@ -158,6 +158,20 @@ export const FINALIZE_NO_FAILURE_LINE = "finalize failed with no CLI failure lin
 export const ATTEMPT_START_SET_SQL =
   "attempt_started_at = datetime('now'), data_verified_at = NULL, data_verified_commit = NULL, data_verified_keys = NULL";
 
+/**
+ * SQL boolean: the job's attempt started after its recorded failure, so what the row holds
+ * (`last_error`, `completed_at`) is an EARLIER attempt's. `completed_at` is the failure's own time
+ * and `updated_at` stands in for a row that has none; a row with no stamp predates stamping and
+ * counts as not started after. The retry lanes read it to leave a job alone while another dispatch
+ * is out for it (`retryLaneWhere` in import-retry.ts, ADR 0158), and the import-state callback
+ * negates it to tell a stored error of the current attempt from a stale one. `prefix` qualifies
+ * the columns (`import_jobs.` inside an upsert); a module constant, never input.
+ */
+export function attemptStartedAfterFailureSql(prefix = ""): string {
+  return `(${prefix}attempt_started_at IS NOT NULL
+              AND ${prefix}attempt_started_at > COALESCE(${prefix}completed_at, ${prefix}updated_at))`;
+}
+
 /** What recovery appends to a job it leaves `complete` for the server's release. */
 export const AWAITING_PUBLICATION_NOTE = "awaiting publication";
 

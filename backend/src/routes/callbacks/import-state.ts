@@ -18,6 +18,7 @@ import {
   ATTEMPT_START_SET_SQL,
   IMPORT_STATUSES,
   type ImportStatus,
+  attemptStartedAfterFailureSql,
   runImportRecovery,
 } from "../../services/import-recovery.js";
 import { scheduleNeurobagelSync } from "../../services/neurobagel-hooks.js";
@@ -139,6 +140,10 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
     const runUrl = body.workflow_run_url ?? null;
     const shardsTotal = body.shards_total ?? null;
     const errorMsg = body.error_message ?? null;
+    const incomingIsGeneric = isGenericImportError(errorMsg);
+    // Finalize's missing-objects line yields to a stored specific error only of the CURRENT
+    // attempt (ADR 0158, amendment of 2026-12-05); a plain generic message keeps ADR 0051's rule.
+    const incomingIsCascade = !incomingIsGeneric && isCascadingFinalizeError(stage, errorMsg);
 
     try {
       if (status === "preparing") {
@@ -194,11 +199,16 @@ export function registerImportStateRoutes(webhooks: WebhookRouter): void {
              -- keeping the specific message also keeps an upstream failure
              -- classified \`upstream_inaccessible\` regardless of POST ordering vs
              -- the async waitUntil recovery. A fresh attempt clears it via the
-             -- 'preparing' branch above.
+             -- 'preparing' branch above; a retry dispatch posts no 'preparing', so
+             -- finalize's cascading line is held back only by an error of the
+             -- attempt that is running (its failure is not older than its stamp).
              last_error = ${lastErrorAssignmentSql(
-               isGenericImportError(errorMsg) || isCascadingFinalizeError(stage, errorMsg),
+               incomingIsGeneric || incomingIsCascade,
                "import_jobs.last_error",
                "excluded.last_error",
+               incomingIsCascade
+                 ? `NOT ${attemptStartedAfterFailureSql("import_jobs.")}`
+                 : undefined,
              )},
              completed_at = CASE WHEN excluded.status IN ('complete','failed','quarantined','rolled_back')
                                  THEN datetime('now') ELSE import_jobs.completed_at END,
