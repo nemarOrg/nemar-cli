@@ -53,6 +53,7 @@ import {
 import { advanceComputeJob, claimStamp, submitComputeJob } from "../src/services/compute-lifecycle";
 import type { Bindings } from "../src/types/bindings";
 import { type AccessStandin, startAccessStandin } from "./helpers/access-standin";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   type MadeJob,
@@ -83,7 +84,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await fx.reset();
   access.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   (globalThis as { NEMAR_ACCESS_ATTRIBUTES_URL?: string }).NEMAR_ACCESS_ATTRIBUTES_URL =

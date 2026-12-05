@@ -1,0 +1,56 @@
+{
+ "data_tags": [
+  [
+   8895,
+   734412
+  ],
+  [
+   745863,
+   734412
+  ],
+  [
+   1482831,
+   734412
+  ],
+  [
+   2219799,
+   734412
+  ],
+  [
+   3023280,
+   451200
+  ]
+ ],
+ "description": "Anonymized using a time shift to preserve age at acquisition",
+ "experimenter": "mne_anonymize",
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "meas_date": [
+  -1526619530,
+  720100
+ ],
+ "meas_id": {
+  "machid": [
+   0,
+   0
+  ],
+  "secs": -1526619530,
+  "usecs": 670518,
+  "version": 65537
+ },
+ "proj_id": 0,
+ "proj_name": "mne_anonymize",
+ "subject_info": null,
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "biosigio.MEGImporter"
+}

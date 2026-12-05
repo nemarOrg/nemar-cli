@@ -31,6 +31,7 @@ import {
 } from "../src/services/compute-tenant-sweep";
 import type { Bindings } from "../src/types/bindings";
 import { endedJob } from "./helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -52,7 +53,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

@@ -421,7 +421,8 @@ export interface ZarrDataDeps {
 
 const defaultDeps: ZarrDataDeps = {
   cache: () => caches.default,
-  fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
+  // Bun adds a preconnect property that the Workers fetch wrapper never uses.
+  fetch: ((...args: Parameters<typeof fetch>) => fetch(...args)) as typeof fetch,
 };
 
 /** Write to the edge cache without letting a rejected (or throwing)

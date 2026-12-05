@@ -41,7 +41,11 @@ import { type ComputeJobRow, createJob, getJob } from "../../src/services/comput
 import { declaredKey, declaredText } from "../../src/services/compute-verify";
 import { __resetTapisTokenCacheForTests } from "../../src/services/tapis/auth";
 import type { Bindings } from "../../src/types/bindings";
-import { type ComputeHarness, startComputeHarness } from "./compute-harness";
+import {
+  type ComputeHarness,
+  type ComputeHarnessOptions,
+  startComputeHarness,
+} from "./compute-harness";
 import { fundAccount, fundPlatform, seedUser, setPolicy, sha256Hex } from "./compute-seed";
 import { GITHUB_TAGS_ENV, type GithubTags, startGithubTags } from "./github-tags";
 import { type TapisStandin, startTapisStandin } from "./tapis-standin";
@@ -143,10 +147,15 @@ export function startMailCapture(): MailCapture {
   });
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const req = input instanceof Request ? input : new Request(input, init);
+    const req =
+      input instanceof Request
+        ? input
+        : new Request(input instanceof URL ? input.href : input, init);
     const url = new URL(req.url);
     if (url.hostname === "api.resend.com") {
-      return realFetch(new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`), req));
+      return realFetch(
+        new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`).href, req),
+      );
     }
     return realFetch(input as RequestInfo, init);
   }) as typeof fetch;
@@ -180,13 +189,12 @@ export interface LifecycleFixture {
 }
 
 export async function startLifecycleFixture(
-  options: {
-    withD1?: boolean;
+  options: ComputeHarnessOptions & {
     /** Answer every dataset version's tag commit (`startGithubTags`), for a suite that dispatches a BIDS run. */
     githubTags?: boolean;
   } = {},
 ): Promise<LifecycleFixture> {
-  const harness = await startComputeHarness({ withD1: options.withD1 });
+  const harness = await startComputeHarness(options);
   const tags = options.githubTags === true ? startGithubTags() : null;
   const tapis = startTapisStandin();
   // The stand-in's `up()` listens unconditionally, so a case that left it down must be brought back

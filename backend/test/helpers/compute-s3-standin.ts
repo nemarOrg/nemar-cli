@@ -34,7 +34,6 @@
 
 import { createHash } from "node:crypto";
 import { AwsV4Signer } from "aws4fetch";
-import type { Server } from "bun";
 
 export const STANDIN_REGION = "auto";
 export const STANDIN_MAX_EXPIRES = 604_800;
@@ -385,7 +384,8 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
         return errorXml("NoSuchKey", "the copy source does not exist", 404);
       }
       const bytes = new Uint8Array(await object.arrayBuffer());
-      const put = await bucket.put(key, bytes);
+      // The Workers overload inferred under Bun includes null even for this unconditional put.
+      const put = (await bucket.put(key, bytes)) as R2Object;
       return xml(
         `<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><LastModified>${new Date(clock.now()).toISOString()}</LastModified><ETag>"${put.etag}"</ETag></CopyObjectResult>`,
         200,
@@ -403,7 +403,8 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
         entry.code = "PreconditionFailed";
         return errorXml("PreconditionFailed", "the key exists", 412);
       }
-      const put = await bucket.put(key, body);
+      // The Workers overload inferred under Bun includes null even for this unconditional put.
+      const put = (await bucket.put(key, body)) as R2Object;
       return new Response(null, { status: 200, headers: { ETag: `"${put.etag}"` } });
     }
 
@@ -445,7 +446,7 @@ export function startComputeS3Standin(options: StandinOptions): ComputeS3Standin
     return errorXml("MethodNotAllowed", "not served", 405);
   }
 
-  const server: Server = Bun.serve({
+  const server = Bun.serve({
     port: options.port ?? 0,
     // Loopback only: without it Bun listens on every interface, and the long-running local stack's ssh
     // tunnel (card DM-08) would expose a bucket to the whole network.

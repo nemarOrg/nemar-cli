@@ -1,0 +1,22 @@
+{
+ "endian": "little",
+ "extensions": [
+  {
+   "code": 6,
+   "size": 64
+  }
+ ],
+ "fields": {
+  "aux_file": "",
+  "data_type": "",
+  "db_name": "",
+  "descrip": "/home/qmarlow/scans/run1",
+  "intent_name": ""
+ },
+ "format": "nifti1",
+ "gzip": {
+  "fcomment": "sent by q.marlow@example.org",
+  "fname": "/Users/qmarlow/Desktop/t1.nii"
+ },
+ "vox_offset": 416.0
+}

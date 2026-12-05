@@ -21,9 +21,15 @@ import {
   coverageFields,
   readRecordings,
 } from "../shared/identifier-report-builder";
-import { DATE_KINDS, DIRECT_KINDS, OTHER_RECORDING_EXTENSIONS } from "../shared/identifier-scan";
+import {
+  DATE_KINDS,
+  DIRECT_KINDS,
+  OTHER_RECORDING_EXTENSIONS,
+  shapeOf,
+} from "../shared/identifier-scan";
 import { KIND_COPY, NOTE_COPY } from "../shared/identifier-screen-copy";
 import { BRAINVISION_READER } from "../shared/readers/brainvision";
+import { REDACTION_MARKERS } from "../shared/readers/person-fields";
 import {
   FREE_TEXT_MAX_CHARS,
   MARKER_FILE_MAX_BYTES,
@@ -109,6 +115,32 @@ describe("brainvision-comment-name", () => {
     );
     const r = await scan(encode(edited), "sub-01/eeg/test.vhdr");
     expect(kinds(r)).toEqual([]);
+  });
+});
+
+describe("a redaction marker in [Comment] is no name", () => {
+  /** test.vhdr with one line added at the top of `[Comment]`. */
+  const withLine = (line: string) =>
+    encode(text("test.vhdr").replace("[Comment]\n", `[Comment]\n${line}\n`));
+
+  test("Recorder's MY-Button Workspace = removed gives no finding", async () => {
+    const r = await scan(withLine("MY-Button Workspace = removed"), "sub-01/eeg/test.vhdr");
+    expect(r).toEqual({ findings: [], coverage: "complete" });
+  });
+
+  test("a name beside the marker still fires, on the name", async () => {
+    const r = await scan(withLine("Workspace = removed John Smith"), "sub-01/eeg/test.vhdr");
+    expect(kinds(r)).toEqual(["brainvision-comment-name"]);
+    expect(r.findings[0]?.shape).toBe(shapeOf("John"));
+  });
+
+  test("each marker alone, in any letter case, gives no finding", async () => {
+    for (const marker of REDACTION_MARKERS) {
+      for (const v of [marker, marker.toUpperCase()]) {
+        const r = await scan(withLine(`Workspace = ${v}`), "sub-01/eeg/test.vhdr");
+        expect(kinds(r), v).toEqual([]);
+      }
+    }
   });
 });
 
@@ -261,12 +293,13 @@ describe("what is not a BrainVision file, and what is too long", () => {
     expect(await scan(encode(core), "test.vhdr")).toEqual({ findings: [], coverage: "complete" });
   });
 
-  test("a header past 1 MiB is partial (limit) and keeps what it found", async () => {
+  test("a header past 1 MiB is partial (person-field-unread) and keeps what it found", async () => {
     const edited = text("edited-comment-name.vhdr");
     const pad = `${edited}\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
     const r = await scan(encode(pad), "test.vhdr");
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("limit");
+    // The unread rest can hold a [Comment] line (ADR 0157): never `limit`, never credited.
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-comment-name"]);
   });
 
@@ -283,7 +316,8 @@ describe("what is not a BrainVision file, and what is too long", () => {
     const over = `${head}\n${"; padding\n".repeat(Math.ceil(MARKER_FILE_MAX_BYTES / 10))}`;
     const r = await scan(encode(over), "test.vmrk");
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("limit");
+    // The unread rest can hold a marker description (ADR 0157).
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-segment-date"]);
   });
 
@@ -491,7 +525,7 @@ describe("review round 1: no not-applicable evasion, encodings", () => {
   test("text with neither the first line nor [Common Infos] is screened as free text, partial", async () => {
     const r = await scan(encode("exported notes\nwrite to q.hollberry@example.org\n"), "x.vhdr");
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("unsupported-version");
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["brainvision-marker-text"]);
   });
 
@@ -537,7 +571,8 @@ describe("review round 1: every free-text value is bounded", () => {
       expect(bytes.length).toBeLessThanOrEqual(MARKER_FILE_MAX_BYTES);
       const { r, ms } = await timed(bytes, "test.vmrk");
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("limit");
+      // A marker description cut short is a person field unread (ADR 0157).
+      expect(r.incomplete).toBe("person-field-unread");
       expect(ms).toBeLessThan(1000);
     }
   });
@@ -559,7 +594,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
     for (const prefix of [ctrl, nul]) {
       const r = await scan(glue(prefix, body), "x.vmrk");
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("unsupported-version");
+      expect(r.incomplete).toBe("person-field-unread");
       expect(kinds(r)).toEqual(["brainvision-marker-text"]);
     }
   });
@@ -585,11 +620,60 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
 
   test("a binary start that names a section in another case is scanned", async () => {
     const r = await scan(glue(nul, "binary channel user infos\n"), "x.vhdr");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "unsupported-version" });
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 
   test("decoding drops every C0 control but tab, line feed and carriage return", () => {
     const bytes = new Uint8Array([1, 2, 7, 0x0b, 0x0c, 0x1b, 0x1f, 0, ...encode("a\tb\r\nc")]);
     expect(decodeHeader(bytes)).toBe("a\tb\r\nc");
+  });
+});
+
+describe("a field that can name a person left unread is person-field-unread (ADR 0157)", () => {
+  const long = "Quintavius Hollberry ".repeat(250);
+
+  test("a [Comment] line past 4 KiB; the same comment within the bound reads whole", async () => {
+    const withLine = (line: string) =>
+      encode(text("test.vhdr").replace("[Comment]\n", `[Comment]\n${line}\n`));
+    const cut = await scan(withLine(long), "test.vhdr");
+    expect(cut).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    expect(kinds(cut)).toEqual(["brainvision-comment-name"]);
+    const whole = await scan(withLine("Quintavius Hollberry"), "test.vhdr");
+    expect(whole.coverage).toBe("complete");
+  });
+
+  test("a marker description past 4 KiB", async () => {
+    const bytes = encode(text("test.vmrk").replace(/Mk2=[^\n]*/, `Mk2=Comment,${long},100,1,0`));
+    const r = await scan(bytes, "test.vmrk");
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    expect(kinds(r)).toEqual(["brainvision-segment-date"]);
+  });
+
+  test("a DataFile past 4 KiB names no person: partial (limit)", async () => {
+    const edited = text("test.vhdr").replace(
+      "DataFile=test.eeg",
+      `DataFile=${"a".repeat(5000)}.eeg`,
+    );
+    expect(await scan(encode(edited), "test.vhdr")).toMatchObject({
+      coverage: "partial",
+      incomplete: "limit",
+    });
+  });
+
+  test("a file the reader cannot place is always person-field-unread: no name rule reads its lines", async () => {
+    // A [Patient] name in an unplaced header, and a comment marker in an unplaced marker file:
+    // neither fires a finding, and the read says a person field went unread.
+    const patient = "[Patient]\nName=Quintavius Hollberry\n[Channel Infos]\nCh1=Fp1,,0.1,uV\n";
+    expect(await scan(encode(patient), "x.vhdr")).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+    const marker = "[Marker Infos]\nMk1=Comment,Quintavius Hollberry fell asleep,1,1,0\n";
+    expect(await scan(encode(marker), "x.vmrk")).toEqual({
+      findings: [],
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
   });
 });

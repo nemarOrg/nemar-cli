@@ -1,0 +1,35 @@
+name: Scheduled Watch
+
+# The schedule activates when this workflow reaches the default branch (main).
+on:
+  schedule:
+    - cron: "0 15 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: scheduled-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Check daily heartbeat
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun run scripts/ci/check-scheduled-watch.ts

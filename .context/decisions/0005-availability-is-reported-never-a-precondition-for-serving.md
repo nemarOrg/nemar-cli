@@ -11,6 +11,8 @@ be served. Everything below still governs a dataset that IS listed, which is mos
 it delivers through every contract point, omits what is missing, and never fakes it. What
 no longer holds is the unqualified "never a precondition" in the title.
 
+For OpenNeuro mirrors, [ADR 0164](0164-an-openneuro-mirror-stays-listed-and-shows-what-is-missing.md) (proposed) is to set ADR 0064's ceiling aside once #2868 and nemarOrg/website#646 land: a mirror will stay listed and show its availability up front. Until then ADR 0064 governs mirrors too.
+
 **The ~90%-absent build floor below is NOT superseded and still governs archive builds.**
 It answers a different question -- whether a build that read essentially nothing is a
 failed read path -- and 0064 adds a separate, stricter rule about whether a dataset is

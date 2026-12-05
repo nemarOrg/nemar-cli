@@ -254,7 +254,7 @@ describe("FileName, companions and coverage", () => {
     expect(await scan(encode(driver), "x.inf")).toEqual({
       findings: [],
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
     });
     const hidden = "[Info]\nContact=q.hollberry@example.org\n";
     const r = await scan(encode(hidden), "x.hdr");
@@ -262,11 +262,12 @@ describe("FileName, companions and coverage", () => {
     expect(kinds(r)).toEqual(["nirx-freetext"]);
   });
 
-  test("past 1 MiB the read is partial (limit) and keeps what it found", async () => {
+  test("past 1 MiB the read is partial (person-field-unread) and keeps what it found", async () => {
     const big = `${text(HDR)}\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
     const r = await scan(encode(big), `sourcedata/sub-01/${HDR}`);
     expect(r.coverage).toBe("partial");
-    expect(r.incomplete).toBe("limit");
+    // The unread rest can hold a subject block (ADR 0157): never `limit`, never credited.
+    expect(r.incomplete).toBe("person-field-unread");
     expect(kinds(r)).toEqual(["nirx-header-date"]);
   });
 
@@ -401,7 +402,7 @@ describe("review round 1: no not-applicable evasion, encodings, bounds", () => {
     }
   });
 
-  test("a 1 MiB single-word contact value finishes within 1 s, partial (limit)", async () => {
+  test("a 1 MiB single-word contact value finishes within 1 s, partial (person-field-unread)", async () => {
     for (const word of ["a", "x@", "+1 ", "tel 1 ", "C:\\Users\\"]) {
       const value = word.repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / word.length));
       const bytes = encode(
@@ -411,18 +412,19 @@ describe("review round 1: no not-applicable evasion, encodings, bounds", () => {
       const r = await scan(bytes, "x.inf");
       expect(performance.now() - started).toBeLessThan(1000);
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("limit");
+      expect(r.incomplete).toBe("person-field-unread");
     }
   });
 
-  test("a value past 4 KiB in a small file is cut, and the read says partial (limit)", async () => {
+  test("a value past 4 KiB in a small file is cut, and the read says partial (person-field-unread)", async () => {
     const value = "a".repeat(5000);
     const bytes = encode(
       text(CLEAN_INF).replace('Contact Information=""', `Contact Information="${value}"`),
     );
     expect(bytes.length).toBeLessThan(TEXT_HEADER_MAX_BYTES);
     const r = await scan(bytes, "x.inf");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "limit" });
+    // A contact field of the subject block cut short is a person field unread (ADR 0157).
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 });
 
@@ -461,7 +463,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
     for (const prefix of [ctrl, nul]) {
       const r = await scan(glue(prefix, "[ExperimentNotes]\nName=Quintavius Hollberry\n"), "x.hdr");
       expect(r.coverage).toBe("partial");
-      expect(r.incomplete).toBe("unsupported-version");
+      expect(r.incomplete).toBe("person-field-unread");
       expect(kinds(r)).toEqual(["nirx-subject-name"]);
     }
   });
@@ -476,7 +478,7 @@ describe("review round 2: not-applicable needs binary bytes, no section name and
 
   test("a binary start naming any NIRx section in another case is scanned", async () => {
     const r = await scan(glue(nul, "imagingparameters\n"), "x.hdr");
-    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "unsupported-version" });
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
   });
 });
 
@@ -513,5 +515,113 @@ describe("one person-field rule for every reader (shared/readers/person-fields.t
   test("a bare Name is the subject's in NIRx demographics and an object's in HDF5", () => {
     expect(isPersonField("Name", { bareName: "person" })).toBe(true);
     expect(isPersonField("Name")).toBe(false);
+  });
+});
+
+describe("a person field left unread is person-field-unread, never a credited reason (ADR 0157)", () => {
+  const CONFIG = "2025-10-29_002_config.hdr";
+  const long = "Quintavius Hollberry ".repeat(250);
+
+  test("NIRSport2: a subject value in the header's experiment notes cut short", async () => {
+    const edited = text(CONFIG).replace(
+      "experiment_subject=NIRxAllTasks-2-1",
+      `experiment_subject=${long}`,
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CONFIG}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: the real file reads whole.
+    const whole = await scan(fixture(CONFIG), `sourcedata/sub-01/${CONFIG}`);
+    expect(whole.coverage).toBe("complete");
+  });
+
+  test("an .inf Name= past 4 KiB", async () => {
+    const edited = text(CLEAN_INF).replace('Name="No_saturation"', `Name="${long}"`);
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  });
+
+  test("a Date= or FileName= past 4 KiB names no person: partial (limit)", async () => {
+    const pad = "9".repeat(5000);
+    for (const [from, to] of [
+      ['Date="Wed, Oct 2, 2019"', `Date="Wed, Oct 2, 2019 ${pad}"`],
+      ['FileName="NIRS-2019-10-02_003"', `FileName="NIRS-2019-10-02_003${pad}"`],
+    ] as const) {
+      const r = await scan(encode(text(HDR).replace(from, to)), `sourcedata/sub-01/${HDR}`);
+      expect(r).toMatchObject({ coverage: "partial", incomplete: "limit" });
+    }
+  });
+
+  test("a file without its own section is always person-field-unread: no name rule reads its lines", async () => {
+    // A name in a section the reader does not place, in a file without its own section, fires
+    // nothing; the read says a person field went unread, short or long, never unsupported-version.
+    const r = await scan(
+      encode("[ExperimentNotes]\n[Operator]\nfull=Quintavius Hollberry\n"),
+      "x.hdr",
+    );
+    expect(r).toEqual({ findings: [], coverage: "partial", incomplete: "person-field-unread" });
+    const padded = `[ExperimentNotes]\n${"; padding\n".repeat(Math.ceil(TEXT_HEADER_MAX_BYTES / 10))}`;
+    expect(await scan(encode(padded), "x.hdr")).toMatchObject({
+      coverage: "partial",
+      incomplete: "person-field-unread",
+    });
+  });
+
+  test("Additional Notes running over several lines: its continuation lines are unread", async () => {
+    // NIRStar writes a multi-line note as a quoted value that its first line does not close.
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="Session moved;\nparticipant Quintavius Hollberry, call +1 555 0100\nback next week"',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: the same note on one line is read whole, and its phone number found.
+    const oneLine = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="Session moved; participant Quintavius Hollberry, call +1 555 0100"',
+    );
+    const whole = await scan(encode(oneLine), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(whole.coverage).toBe("complete");
+    expect(kinds(whole)).toEqual(["nirx-freetext"]);
+  });
+
+  test("a multi-line note whose first line ends in a quote is still open: its rest is unread", async () => {
+    // The parser strips a value that starts and ends with a quote, so openness is read from the
+    // raw line's quote count: three quotes, one left open.
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="He said "fine"\nparticipant Quintavius Hollberry\nback next week"',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Continuation lines that look like entries: only the open quote says the value runs on.
+    const entryLike = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes="He said "fine"\nwith=Quintavius Hollberry\nuntil=next week"',
+    );
+    const r2 = await scan(encode(entryLike), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r2).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+  });
+
+  test("a value with doubled quotes that closes on its line reads complete", async () => {
+    // `""` is an escaped quote: these values hold an even number of quotes and end on their line.
+    for (const value of ['"""quoted"" text"', '""""', '"\\"hi\\" there"']) {
+      const edited = text(CLEAN_INF).replace('Additional Notes=""', `Additional Notes=${value}`);
+      const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+      expect(r, value).toEqual({ findings: [], coverage: "complete" });
+    }
+  });
+
+  test("a line in a subject block that is no key=value entry is unread", async () => {
+    const edited = text(CLEAN_INF).replace(
+      'Additional Notes=""',
+      'Additional Notes=""\nQuintavius Hollberry, call +1 555 0100',
+    );
+    const r = await scan(encode(edited), `sourcedata/sub-01/${CLEAN_INF}`);
+    expect(r).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+    // Twin: a comment line is no field.
+    const comment = text(CLEAN_INF).replace('Additional Notes=""', 'Additional Notes=""\n; edited');
+    expect((await scan(encode(comment), `sourcedata/sub-01/${CLEAN_INF}`)).coverage).toBe(
+      "complete",
+    );
   });
 });

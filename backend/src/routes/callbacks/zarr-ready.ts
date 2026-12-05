@@ -8,6 +8,11 @@
  */
 
 import { z } from "zod";
+import {
+  ZARR_FAILURE_CODES_MAX,
+  ZARR_LAST_ERROR_PATTERN,
+  ZARR_LAST_ERROR_UNCLASSIFIED,
+} from "../../../../shared/contract/dataset.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { purgeCacheUrls, zarrPurgeTargets } from "../../services/cloudflare.js";
 import { isValidDatasetId } from "../../services/datasetId.js";
@@ -47,13 +52,15 @@ interface ZarrReadyBody {
   // including a total failure (status='failed') which previously sent none.
   errors?: number; // recordings that failed this run (0 = clean)
   failed?: string[]; // their source paths
-  failure_count?: number; // subset that are TYPED data failures
-  // Entries are `{path, code, reason}` as the converter writes them, but nothing
-  // here reads a field off one: only the LENGTH is used (the per-entry detail
-  // lives in the published index, see `zarrFailureColumns`). Typed as `unknown[]`
-  // to match the validator, which checks the array and not the element shape --
-  // an element interface here would be a compile-time claim about a cron's JSON
-  // that nothing validates and nothing needs.
+  // The TYPED data failures the published index lists, carried ones included,
+  // when the body has `pending_count`; otherwise a subset of `errors`.
+  failure_count?: number;
+  // Entries are `{path, code, reason}` as the converter writes them. The summary
+  // keeps their LENGTH plus per-code counts (`summarizeFailureCodes`); the
+  // per-entry detail lives in the published index, see `zarrFailureColumns`. Typed as `unknown[]` to match the
+  // validator, which checks the array and not the element shape, so the
+  // summarizer checks each field's type itself rather than trusting a
+  // compile-time claim about a cron's JSON.
   data_failures?: unknown[];
   deterministic?: boolean; // all failures are typed data failures (won't retry)
   // Memory-robustness telemetry (epic #1108). Declared here because an
@@ -106,11 +113,58 @@ interface ZarrReadyBody {
   events_stores_without_rows?: number;
 }
 
+// A code is a key of `codes`, so an unbounded one would make the summary
+// unbounded again. Real codes are short snake_case words.
+const FAILURE_CODE_MAX_CHARS = 64;
+const UNCODED = "uncoded";
+
+/** Cut to at most `max` characters (code points), the last one `…` when cut. */
+function cutText(value: string, max: number): string {
+  const chars = Array.from(value);
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/**
+ * Per-code counts of the failures the published index lists (#1805), so the
+ * dataset response can say WHY recordings failed. Counts only, at most
+ * ZARR_FAILURE_CODES_MAX codes: this rides in the same row whose unbounded
+ * per-file list once made the backup unrestorable, and the ADR "Operational
+ * rows carry counts and pointers, not per-file lists" rules that this column
+ * carries counts and a pointer, never entries, truncated or not. Each
+ * recording's path and reason stay in the published index at `detail_ref`.
+ * A non-object entry is skipped; an entry with no string code counts under
+ * "uncoded". Returns null when no entry is countable.
+ */
+export function summarizeFailureCodes(dataFailures: unknown[]): {
+  codes: Record<string, number>;
+  codes_truncated?: true;
+} | null {
+  const counts = new Map<string, number>();
+  for (const entry of dataFailures) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = (entry as Record<string, unknown>).code;
+    const code =
+      typeof raw === "string" && raw !== "" ? cutText(raw, FAILURE_CODE_MAX_CHARS) : UNCODED;
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  if (counts.size === 0) return null;
+  // Highest count first, ties by code, so the same index always yields the
+  // same summary.
+  const ranked = [...counts.entries()].sort(([a, na], [b, nb]) =>
+    nb !== na ? nb - na : a < b ? -1 : a > b ? 1 : 0,
+  );
+  return {
+    codes: Object.fromEntries(ranked.slice(0, ZARR_FAILURE_CODES_MAX)),
+    ...(ranked.length > ZARR_FAILURE_CODES_MAX ? { codes_truncated: true as const } : {}),
+  };
+}
+
 /**
  * Derive the Zarr failure-tracking columns persisted by /webhooks/zarr-ready
  * (#774). A 'ready' run can still be PARTIAL (errors>0 while the index has the
  * stores that converted); a 'failed' run is a total failure. `hadErrors` drives
- * `zarr_failed_at`, so a clean run clears the failure detail and the dashboard
+ * `zarr_failed_at`, so a clean run whose index lists no failures clears the
+ * failure detail and the dashboard
  * can sort/filter recent failures. Defensive against missing/garbage fields so
  * the always-200 callback contract holds.
  *
@@ -125,6 +179,8 @@ interface ZarrReadyBody {
  * it), which is what `detail_ref` names.
  */
 export function zarrFailureColumns(body: {
+  status?: string;
+  error?: string;
   errors?: number;
   failure_count?: number;
   deterministic?: boolean;
@@ -149,12 +205,19 @@ export function zarrFailureColumns(body: {
     typeof body.failure_count === "number" && Number.isFinite(body.failure_count)
       ? Math.max(0, Math.trunc(body.failure_count))
       : dataFailures.length;
-  // Typed data failures are a SUBSET of total errors; clamp so a converter bug
-  // (or a missing failure_count) can never render "3 data failures of 1 error".
-  const failureCount = Math.min(rawFailureCount, errors);
   const nonNegative = (value: unknown): number | null =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
   const pending = nonNegative(body.pending_count);
+  // A body that carries `pending_count` describes the published index's
+  // coverage, and its `failure_count` is the number of failures that index
+  // lists, carried from earlier runs included (#1666). `errors` counts only
+  // THIS run's failures, so a retry round or a published deferral reports 0
+  // errors over an index that still lists a typed failure: clamping to it
+  // would zero the count the index contradicts. Only an older body, with no
+  // coverage counts, still has typed failures as a subset of its own errors,
+  // and keeps the clamp so a converter bug (or a missing failure_count) can
+  // never render "3 data failures of 1 error".
+  const failureCount = pending === null ? Math.min(rawFailureCount, errors) : rawFailureCount;
   const discovered = nonNegative(body.discovered_count);
   // A sibling document the converter could not publish leaves the serving copy
   // internally inconsistent until the next run, and until now the ONLY trace of
@@ -173,15 +236,35 @@ export function zarrFailureColumns(body: {
   // silent. An unpublished sibling is also something to say: a run with no
   // failures and no pending recordings that published index.json without its
   // manifest is not a clean run.
+  // Why a `failed` run failed, as a bounded code (ZARR_LAST_ERROR_PATTERN): the
+  // converter's refusals name one (`would_remove_every_store`), and anything
+  // else, such as `index refused: <exception text>`, is stored as the word
+  // `unclassified`, never as the text, which can carry a path and has no bound.
+  // The text stays in the converter's log. Only a `failed` body that gives a
+  // reason writes it, so a later `ready` run clears it with the rest.
+  const lastError =
+    body.status === "failed" && typeof body.error === "string"
+      ? ZARR_LAST_ERROR_PATTERN.test(body.error)
+        ? body.error
+        : ZARR_LAST_ERROR_UNCLASSIFIED
+      : null;
   const hasSummary =
-    dataFailures.length > 0 || (pending ?? 0) > 0 || eventsUploadFailed || manifestUploadFailed;
+    dataFailures.length > 0 ||
+    (pending ?? 0) > 0 ||
+    eventsUploadFailed ||
+    manifestUploadFailed ||
+    lastError !== null;
+  // Written only when the list has a countable entry, so a run whose index
+  // lists no failures writes neither key and a cleared condition stops showing.
+  const failureCodes = summarizeFailureCodes(dataFailures);
   return {
     errors,
     failureCount,
     deterministic: body.deterministic === true ? 1 : 0,
     // `count` is the reported entry count of the index's failures list,
-    // deliberately unclamped -- the clamped display count is the separate
-    // zarr_failure_count column (failureCount above). Row size is now
+    // deliberately unclamped. The display count is the separate
+    // zarr_failure_count column (failureCount above): clamped to `errors` only
+    // for a body without `pending_count`, otherwise the index's count. Row size is now
     // independent of how many recordings failed.
     //
     // `pending`/`discovered` are additive keys on the same bounded object
@@ -197,9 +280,14 @@ export function zarrFailureColumns(body: {
           ...(discovered === null ? {} : { discovered }),
           ...(eventsUploadFailed ? { events_upload_failed: true } : {}),
           ...(manifestUploadFailed ? { manifest_upload_failed: true } : {}),
+          ...(failureCodes ?? {}),
+          ...(lastError === null ? {} : { last_error: lastError }),
         })
       : null,
-    hadErrors: errors > 0,
+    // Whether the dataset has failures to show: this run's, or the ones its
+    // published index still lists. With only `errors > 0`, a run that attempted
+    // nothing that failed cleared `zarr_failed_at` over an index listing failures.
+    hadErrors: errors > 0 || failureCount > 0,
   };
 }
 
@@ -337,7 +425,8 @@ export function registerZarrReadyRoutes(webhooks: WebhookRouter): void {
     // Failure detail for the observability dashboard (#774). Recorded on BOTH
     // terminal branches: a 'ready' run can be partial (some recordings failed) and
     // a 'failed' run is a total failure. `zarr_failed_at` is stamped only when this
-    // run had errors, so a clean run clears the detail.
+    // run had errors or its published index still lists failures, so a clean run
+    // over an index with none clears the detail.
     const f = zarrFailureColumns(body);
     let changed = 0;
     try {

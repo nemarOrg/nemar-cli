@@ -49,6 +49,9 @@
  * repeating literals.
  */
 
+import type { PublishMetrics } from "../../../shared/contract/publish-metrics.js";
+import { publishMetricsSection } from "./publish-metrics-section.js";
+
 /**
  * Hours without a dispatch, WITH work outstanding, before that reads as stalled.
  *
@@ -290,7 +293,7 @@ export function decideCoverageVerdict(args: {
     return {
       status: "alarm",
       kind: "dispatch-lost",
-      reason: `The importer is picking datasets but the work is not landing: the dataset named by the last dispatch${which}, ${clock}, still has no import_jobs row after ${COVERAGE_DISPATCH_LOST_HOURS} hours.${history} The audit row is written to reserve the slot BEFORE the GitHub hand-off, so a fresh row does not prove the hand-off succeeded. Three causes, most likely first: that one dataset is wedging the picker (a never-attempted id is always "fresh" to pickNextDataset, so a run that dies before its first callback is re-picked every tick forever); the datasets PAT can no longer dispatch; or onboard-openneuro.yml was renamed or removed.`,
+      reason: `The importer is picking datasets but the work is not landing: the dataset named by the last dispatch${which}, ${clock}, still has no import_jobs row after ${COVERAGE_DISPATCH_LOST_HOURS} hours.${history} The audit row reserves the slot and its lease BEFORE the GitHub hand-off, and an accepted dispatch writes the job row at once, so a dataset with no row means the hand-off or that write keeps failing. Three causes, most likely first: GitHub refuses the dispatch (403 or 422: the datasets token can no longer dispatch to nemarDatasets/.github), which ends the lease, so the id is re-picked every tick; onboard-openneuro.yml was renamed or removed there; or the job-row write after an accepted dispatch keeps failing, so the id is re-sent each time its 3-hour lease runs out.`,
     };
   }
 
@@ -364,6 +367,12 @@ export interface CoverageReportFacts {
   /** Of `discovered`, excluding the above: quarantined or rolled back. */
   terminal: number;
   backlog: ImportCoverageBacklog;
+  /**
+   * Time to publish and availability (epic #2713, #2717), from `services/publish-metrics.ts`,
+   * printed by the same section the weekly report prints. `null` when it could not be computed:
+   * the section says unknown, never zero.
+   */
+  publishMetrics: PublishMetrics | null;
 }
 
 /**
@@ -451,6 +460,10 @@ export function buildCoverageIssueBody(args: {
     ...(b.untracked.length > 0
       ? ["", "### Has a stale row nothing owns", "", idList(b.untracked)]
       : []),
+    "",
+    "## Time to publish",
+    "",
+    ...publishMetricsSection(f.publishMetrics),
     "",
     "## What to check",
     "",

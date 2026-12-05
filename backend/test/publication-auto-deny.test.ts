@@ -12,7 +12,7 @@
  * CI TIER: unit-pure. Hermetic: an in-process Worker over a local database and local stand-ins.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   AUTO_DENY_CODE_COPY,
   AUTO_DENY_RESUME_BATCH,
@@ -61,6 +61,27 @@ import {
 import { type CapturedEmail, asSend, sendsTo, withFakeResend } from "./helpers/resend";
 
 const h = createHarness();
+
+/**
+ * Every send of this file goes to a local Resend (helpers/resend.ts), the ones a test does not
+ * assert on included; a test that reads mail opens its own `withFakeResend` inside this one, which
+ * takes its sends while it runs. Nothing leaves loopback: without this, those sends went to the
+ * real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
 
 const ADMIN_EMAIL = "autodenyadmin@example.org";
 const OWNER_EMAIL = "autodenyowner@example.org";
