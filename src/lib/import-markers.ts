@@ -33,7 +33,7 @@ export {
   OPENNEURO_UPSTREAM_MOVED_MARKER,
 } from "../../shared/import-markers.js";
 /** The phrase of a copy OpenNeuro refused (ADR 0158), shared with the Worker the same way. */
-export { UPSTREAM_REFUSAL_PHRASE } from "../../shared/upstream-refusal.js";
+export { MIXED_SHARD_PHRASE, UPSTREAM_REFUSAL_PHRASE } from "../../shared/upstream-refusal.js";
 import type { ImportRefusalMarker } from "../../shared/import-markers.js";
 export type { ImportRefusalMarker };
 

@@ -59,15 +59,28 @@ export const UPSTREAM_OBJECT_REFUSAL_TEXTS: readonly string[] = [
 ];
 
 /**
+ * The words the CLI's copy phase puts in the summary of a MIXED shard's failure line: some failed
+ * objects were refused by OpenNeuro and at least one failed another way
+ * (`formatCopyFailureMessage` in `src/lib/import-openneuro.ts`). They sit before the per-object
+ * texts, so the reporter's 600-character cut never removes them. The CLI prints only the first
+ * five failed objects and the reporter cuts the rest, so the object texts that remain visible can
+ * all be refusals while the shard is not; these words are how the Worker knows.
+ */
+export const MIXED_SHARD_PHRASE = "the others failed for another reason";
+
+/**
  * True when a copy shard's failure line names only objects OpenNeuro refuses: the message is a
  * copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it carries one of
  * {@link UPSTREAM_OBJECT_REFUSAL_TEXTS}, and at least one does. The reporter cuts the message at
  * 600 characters, so a last object whose text is a prefix of a refusal counts as one; any other
- * failure (another status, another fallback error, no S3 source) makes it false.
+ * failure (another status, another fallback error, no S3 source) makes it false. A line that
+ * carries {@link MIXED_SHARD_PHRASE} is false whatever its visible objects say: the CLI itself
+ * saw a failure of another kind in that shard.
  */
 export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
   const msg = lastError ?? "";
   if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
+  if (msg.includes(MIXED_SHARD_PHRASE)) return false;
   const opener = "server-side failed (";
   let refused = 0;
   for (let at = msg.indexOf(opener); at !== -1; at = msg.indexOf(opener, at + opener.length)) {

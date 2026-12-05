@@ -25,8 +25,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MIXED_SHARD_PHRASE, isUpstreamObjectRefusal } from "../../shared/upstream-refusal";
 import { classifyImportFailure } from "../src/services/import-failure-cause";
-import { classifyRecovery } from "../src/services/import-recovery";
+import { classifyQuarantineCause, classifyRecovery } from "../src/services/import-recovery";
 import {
   FAST_FIRST_RETRY_QUERY,
   IMPORT_RETRY_CANDIDATES_QUERY,
@@ -456,5 +457,99 @@ describe("the reporters survive a log with no failure marker", () => {
     expect(ids(db.prepare(FAST_FIRST_RETRY_QUERY).all(now, 25, "2026-12-04 23:30:00"))).toEqual([
       "on008799",
     ]);
+  });
+
+  test("a mixed shard whose visible objects are all refusals is not read as a refused copy", async () => {
+    // The real `copyShard` again: two objects OpenNeuro refuses (signed 403, anonymous 403), then
+    // four whose upload our own bucket denies. The CLI prints the first five failed objects and
+    // the reporter cuts at 600 characters, so what reaches the Worker shows refused objects only.
+    // The summary's mixed-shard words are what keep the text rule from calling it a refusal.
+    const repo = join(import.meta.dir, "..", "..");
+    const dir = tempDir("copy-mixed-");
+    const binDir = join(dir, "bin");
+    const { chmodSync, mkdirSync } = await import("node:fs");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "aws"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "  *list-objects-v2*) echo '{\"Contents\":[]}'; exit 0 ;;",
+        '  *deny-dest*) echo "upload failed: An error occurred (AccessDenied) when calling the PutObject operation: Access Denied" >&2; exit 1 ;;',
+        '  *) echo "fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 1 ;;',
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(binDir, "aws"), 0o755);
+
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        return new URL(req.url).pathname.startsWith("/refused/")
+          ? new Response("Access Denied", { status: 403 })
+          : new Response("x".repeat(100));
+      },
+    });
+    // Keys as long as real ones (a SHA-256 in hex), so the cut falls where it does in production.
+    const key = (n: number) => `SHA256E-s100--${String(n).repeat(64)}.snirf`;
+    const item = (n: number, refused: boolean) => ({
+      key: key(n),
+      sourceUrl: `http://127.0.0.1:${server.port}/${refused ? "refused" : "ok"}/${n}.snirf`,
+      source: { bucket: "openneuro.org", key: `ds008798/sub-0${n}/nirs/${n}.snirf` },
+      destUri: `s3://nemar/${refused ? "on008798" : "deny-dest"}/objects/${key(n)}`,
+    });
+    const items = [item(1, true), item(2, true), ...[3, 4, 5, 6].map((n) => item(n, false))];
+    const script = join(dir, "copy-mixed.ts");
+    writeFileSync(
+      script,
+      [
+        `import { copyShard } from ${JSON.stringify(join(repo, "src/lib/import-openneuro.ts"))};`,
+        'await copyShard("ds008798", { index: 0, count: 1 }, {}, {',
+        '  openneuroId: "ds008798",',
+        '  nemarId: "on008798",',
+        '  nemarUuid: "00000000-0000-0000-0000-000000000001",',
+        `  items: ${JSON.stringify(items)},`,
+        "});",
+      ].join("\n"),
+    );
+    let childOut: string;
+    let childErr: string;
+    try {
+      const child = Bun.spawn(["bun", script], {
+        env: { FORCE_COLOR: "1", PATH: `${binDir}:${process.env.PATH ?? ""}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      [childOut, childErr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(await child.exited).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+    // The CLI saw the other failures, though the reporter's window will not show them.
+    expect(childOut + childErr).toContain("AccessDenied");
+
+    const { code, out } = await runReporter("copy", childOut + childErr);
+    expect(code).toBe(0);
+    const msg = out.trim();
+    expect(msg).toStartWith(
+      `[copy 0/1] 6 of 6 files failed (2 of them refused by OpenNeuro with HTTP 403 or 404; ${MIXED_SHARD_PHRASE})`,
+    );
+    // The premise: after the cut, the only object texts left are refusals.
+    expect(msg.length).toBe(600);
+    expect(msg).toContain(
+      "(403) when calling the HeadObject operation: Forbidden); fallback failed (",
+    );
+    expect(msg).not.toContain("AccessDenied");
+    expect(msg).not.toContain("[openneuro-upstream-inaccessible]");
+
+    expect(isUpstreamObjectRefusal(msg)).toBe(false);
+    expect(classifyQuarantineCause({ stage: "copy", lastError: msg })).not.toBe(
+      "upstream_object_refused",
+    );
+    expect(classifyQuarantineCause({ stage: "copy", lastError: msg })).toBe("listed");
   });
 });

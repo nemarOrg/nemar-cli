@@ -68,6 +68,7 @@ import {
 } from "./import-finalize-gate.js";
 import {
   ImportRefused,
+  MIXED_SHARD_PHRASE,
   NEMAR_ANNEX_UUID_CONFLICT_MARKER,
   OPENNEURO_MIRROR_LAG_MARKER,
   OPENNEURO_UPSTREAM_MARKER,
@@ -2105,7 +2106,10 @@ async function prepareImportSteps(
  * reporter forwards it, the Worker classifies `upstream_inaccessible` and quarantines (retryable)
  * instead of rolling back, and the phrase keeps the job out of the fast first retry. One failure
  * of any other kind (a destination `AccessDenied`, a 5xx, a size mismatch) is ours or transient,
- * so the shard gets the plain line, with the count of refused objects as information only.
+ * so the shard gets the plain line, with the count of refused objects as information only and
+ * {@link MIXED_SHARD_PHRASE} in the summary, ahead of the per-object lines: only the first five
+ * failed objects are printed and the reporter cuts at 600 characters, so the Worker's text rule
+ * could otherwise see nothing but refused objects.
  */
 export function formatCopyFailureMessage(
   tag: string,
@@ -2118,7 +2122,7 @@ export function formatCopyFailureMessage(
   if (denied === failed.length) {
     return `${OPENNEURO_UPSTREAM_MARKER} ${plain} (${UPSTREAM_REFUSAL_PHRASE}: an anonymous read of each returned HTTP 403, or 404 after a signed 403)`;
   }
-  return `${plain} (${denied} of them refused by OpenNeuro with HTTP 403 or 404; the others failed for another reason)`;
+  return `${plain} (${denied} of them refused by OpenNeuro with HTTP 403 or 404; ${MIXED_SHARD_PHRASE})`;
 }
 
 /**
