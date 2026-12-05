@@ -366,6 +366,9 @@ const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
  * ceilings apply, nothing is submitted to it and no service unit is estimated. `nemar-ica` reads both inputs
  * the same way, on a GPU partition, and stays out of the daily dispatcher until the 20-dataset pilot has run.
  *
+ * 1.0.0-b4, of both recipes, writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
+ * amendment 2026-12-04; nemarOrg/nemar-process#164).
+ *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
  * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
@@ -414,8 +417,6 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     name: "nemar-ica",
     // 1.0.0-b3 starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    // 1.0.0-b4 (both recipes) writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
-    // amendment 2026-12-04; nemarOrg/nemar-process#164).
     version: "1.0.0-b4",
     appId: "nemar-launch",
     appVersion: "1.0.0",
