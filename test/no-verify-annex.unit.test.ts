@@ -20,48 +20,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "bun";
 import { printNoVerifyMismatches, printNoVerifyNotice } from "../src/lib/cli-output";
 import { initDataset } from "../src/lib/git-annex/init";
 import { MAX_UNAVAILABLE_SAMPLE, getDatasetData } from "../src/lib/git-annex/transfer";
 import { annexKeyDeclaredSize } from "../src/lib/s3-server-copy";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 const TMP_DIR = join(import.meta.dir, ".test-no-verify-annex");
 let annexAvailable = true;
-
-// git-annex marks object files (and their containing hash directory) read-only;
-// removal needs write+execute back on every directory first.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 async function runCmd(
   cmd: string[],

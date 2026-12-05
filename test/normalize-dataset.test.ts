@@ -13,16 +13,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitAnnexAdd } from "../src/lib/git-annex/init";
@@ -34,6 +25,7 @@ import {
   planDatasetNormalization,
   resolveSpecialRemoteUuid,
 } from "../src/lib/normalize-dataset";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 const UPSTREAM_GITATTRIBUTES = `* annex.backend=SHA256E
 **/.git* annex.largefiles=nothing
@@ -49,28 +41,6 @@ let workDir: string;
 let origin: string;
 let clone: string;
 const scratch: string[] = [];
-
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
