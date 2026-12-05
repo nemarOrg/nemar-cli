@@ -1,11 +1,11 @@
 {
-  "provenance": "Printed by the image: `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths <its SIF> nemar-recipe version`, run on 2026-12-03 against the SIF of the CUDA image of nemar-process v0.1.6 (the SIF is ghcr.io/nemarorg/nemar-python-sif@sha256:1c686d77c052b9602749f0db0b9f735d260c7681fc221e9330687cf4bcb6459f, signed by the image workflow and verified with cosign before the run). image is that image's digest-pinned reference and source_commit the commit it was built from (workflow run 47167758844). version is the printed object, unedited.",
-  "image": "ghcr.io/nemarorg/nemar-python@sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88",
-  "source_commit": "d751703d9d635a536b48ba70ec32afa3e0597c6c",
+  "provenance": "Printed by the image: `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths <its SIF> nemar-recipe version`, run on 2026-12-05 against the SIF of the CUDA image of nemar-process v0.1.8 (the SIF is ghcr.io/nemarorg/nemar-python-sif@sha256:d65dde83146d7174923e77e29cbc7a8c29179a08cab0e611ff7119e17d1ba5ea, signed by the image workflow and verified with cosign before the run; its file SHA-256 af0aa0ed0272a76114e61fee11a5782324445f0bac88d29c85c28187f4811215 matches the workflow's). image is that image's digest-pinned reference and source_commit the commit it was built from (workflow run 47462477782). version is the printed object, unedited.",
+  "image": "ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4",
+  "source_commit": "ae998daa1cd46f1103be61eb79f5871d1311e74e",
   "version": {
     "recipes": {
-      "nemar-floor": "1.0.0-b3",
-      "nemar-ica": "1.0.0-b3"
+      "nemar-floor": "1.0.0-b4",
+      "nemar-ica": "1.0.0-b4"
     },
     "inputs": {
       "nemar-floor": [

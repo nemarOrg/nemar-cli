@@ -1,5 +1,5 @@
 /**
- * The image `test/fixtures/nemar-recipe-version.json` describes: the CUDA image of nemar-process v0.1.6, the one
+ * The image `test/fixtures/nemar-recipe-version.json` describes: the CUDA image of nemar-process v0.1.8, the one
  * `COMPUTE_RUNTIME_IMAGE` pins for every recipe. Its digest-pinned reference and its `sha256:` digest.
  */
 
