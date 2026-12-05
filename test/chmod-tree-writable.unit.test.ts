@@ -123,12 +123,12 @@ describe("chmodTreeWritable", () => {
   });
 
   test("test/helpers/annex-repo.ts holds the only copy of chmodTreeWritable", () => {
-    const root = join(import.meta.dir);
+    const root = import.meta.dir;
     const offenders: string[] = [];
     for (const name of readdirSync(root, { recursive: true, encoding: "utf8" })) {
       const rel = String(name);
       if (!rel.endsWith(".ts")) continue;
-      if (rel === join("helpers", "annex-repo.ts") || rel === "helpers/annex-repo.ts") continue;
+      if (rel === join("helpers", "annex-repo.ts")) continue;
       const full = join(root, rel);
       try {
         if (!statSync(full).isFile()) continue;
@@ -136,7 +136,7 @@ describe("chmodTreeWritable", () => {
         continue;
       }
       if (
-        /^\s*(?:export\s+)?(?:async\s+)?function\s+chmodTreeWritable\b/m.test(
+        /^\s*(?:export\s+)?(?:(?:async\s+)?function\s+chmodTreeWritable\b|(?:const|let|var)\s+chmodTreeWritable\s*=)/m.test(
           readFileSync(full, "utf8"),
         )
       ) {
