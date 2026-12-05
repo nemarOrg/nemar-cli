@@ -13,6 +13,52 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## 0.10.71 - 2026-12-05
+
+**Deploy note.**
+Five migrations, applied before the Worker deploys: `0181_import_jobs_data_verified.sql`, `0182_publication_requests_held_cause.sql`, `0183_publish_metrics.sql`, `0184_job_heartbeats.sql` and `0185_compute_derivatives_unread_stores.sql`.
+One new production cron trigger, `"15,45 * * * *"` (the held-import release sweep), and one new Worker secret, `HEARTBEAT_PUSH_SECRET` (set by the owner on 2026-12-04), with the `HEARTBEAT_TOKEN` repository secret; `AUTO_IMPORT_MIN_INTERVAL_MIN` is removed from `[vars]`; no new binding.
+This is the first release deployed once, from auto-tag's strip commit (#2845): expect one production deploy, and `/health` answering 0.10.71.
+Right after auto-tag creates `v0.10.71`, the owner signs and pushes `deploy/v0.10.71` and confirms it with `hallu-zarr.sh --verify-deploy`; `scripts/ops/heartbeat-run.sh` first exists at this tag.
+An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `release-gate` with the detail `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize --trust-upstream` records the check so the next sweep releases each.
+One compute change ships (#2866): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b4`, and a new recipe version makes each eligible dataset a floor candidate again under the existing daily caps, as b3 did in 0.10.69.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.8 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4`) right after the deploy and before the next 03:00 UTC pipeline dispatch, with no admin `queue` run or registered-runner dispatch in between: a job dispatched in that window claims the b4 tuple on the b3 image, and its `tuple_mismatch` hold does not clear by time (repinning before the deploy does the same to b3 jobs).
+Staging has its own Worker and its own secret, and needs the same repin after the `dev` deploy of #2866; a job dispatched before the move is unaffected.
+After the deploy: re-screen the held mirrors with `nemar admin dataset publish screen-batch`, run `nemar admin fleet sweep availability --all --summaries`, and wrap the processing host's Zarr and sync cron lines with `heartbeat-run.sh`.
+The daily heartbeat check runs on the first half-hour tick at or after 12:00 UTC once 0.10.71 is deployed, so the outside watcher at 15:00 UTC may file one issue if the release reaches main but the deploy lands after about 14:30 UTC (the watcher then reads the 0.10.70 Worker or a check that has not run yet); it closes the issue itself on the next healthy run.
+The CLI adds `nemar admin import held` and `nemar admin import metrics`, and finalize now records its tree check; updating is required for anyone running OpenNeuro imports and recommended for admins.
+
+### Changed
+
+- **OpenNeuro mirrors go public within 24 hours, with no person in the default path (#2838; ADRs 0156, 0157, 0158; part of #2713).**
+  The server publishes a held mirror import when its verdict arrives, behind a data gate that needs finalize's recorded tree check (`data-unverified` otherwise), and a production-only sweep at `15,45 * * * *` releases what is still held.
+  It acknowledges a mirror's identifier screen itself only for formats NEMAR cannot read and for recording dates, never for a name, a person field it did not read, a read stopped on time, or an unread recording.
+  Every held mirror names one cause (`nemar admin import held`); the importer has no pace cap and backs off only on rate signals, and quarantined imports recover by cause.
+  Time to publish and availability are measured (`nemar admin import metrics`, `/stats/openneuro-mirror`).
+- **The identifier screen reads FIF, NIfTI and MEF3 headers (#2838; #2725, #2727, #2728).**
+  New date kinds `fif-meas-date`, `nifti-dicom-date` and `mef3-start-date`, and a new finding `mef3-subject-name` that also reads text after a field's NUL and `anonymized_name`; a person field left unread is reported as `person-field-unread` and is never acknowledged.
+- **Every scheduled job reports to one heartbeat ledger (#2863; ADR 0161; part of #2804).**
+  Each `scheduled()` job, scheduled workflow and host cron line is in a registry with its cadence, and a daily check keeps one tracking issue on nemarDatasets/.github for late or failing jobs.
+  `POST /webhooks/heartbeat` takes per-source tokens from hosts and CI; credential expiry is probed daily (counts in public, detail at `GET /admin/heartbeats`); the Monday summary gains job, D1 and ticket counts; a watcher outside the Worker flags a check that has not run in 26 hours.
+- **Floor runner memory is sized from its dataset (#2852, #2855; ADR 0163).**
+  A `nemar-floor` job on the Zarr input is granted `256 + W * R` MiB, where W is the recordings it runs at once (at most 8) and R one worker's estimated peak for the largest recording, rounded up to 512 MiB and clamped between 2,048 and 16,384 MiB, instead of a fixed 16,384; a dataset with an unknown store size keeps the registry's 16,384, and `nemar admin compute pipeline run --dry-run` prints each job's memory and its basis (`memory_mb`, `memory_basis` in JSON).
+- **Zarr derivatives record the stores they did not read (#2864; ADR 0123 amended).**
+  Input digest `nemar.input-digest.v3`; a partial derivative says so (`partial: N stores in scope not read` in `nemar admin compute derivatives list|show` and `nemar admin compute pipeline quality <stamp-id>`), and promoting a partial over a whole catalog row needs `--allow-partial`.
+- **A blinded Funding entry no longer reads as naming a funder (#2865; #1515).**
+- **The CLI's default data host follows the API host (#2871, #2830; ADR 0162; #2822).**
+  `api.nemar.org` gives `private.nemar.org`, staging gives `private-test.nemar.org`, any other API gives none, and `NEMAR_DATA_HOSTS` cannot add a production host under a non-production API.
+  This closes the path by which CI sent a seeded admin key to production on 2026-12-04 (the keys were revoked that day).
+- **CI isolation and reliability (#2871, G1b, #2813; #2872).**
+  Every CI job that holds a test secret first points the production hosts at loopback; a test process may not leave an API key in the shared config; a timed-out test no longer takes Miniflare down for the rest of its file (the compute harness, the ledger, publication-review and MeSH store suites); the nightly run is sharded and alerts on a cancel; live jobs on a dev push wait for the dev deploy (#1798); a release deploys to production once (#2420); flake fixes for #2207, #2431, #2823, #2837 and #2849.
+  CI's nemar-process checkout was pinned to the commit before its 1.0.0-b4 recipes for a day (#2872) and reads `dev` again with #2866.
+- **nemar-floor and nemar-ica 1.0.0-b4 in the registry (#2866; nemarOrg/nemar-process#164).**
+  b4 is the recipe side of input digest v3: both recipes write a Zarr record's unread stores as rows of `nemar.input-digest.v3`.
+  1.0.0-b3 is retired with its checkpoint map, so a b3 run stamped or keyed after the move stores its own `checkpoint_map` and quality plugins; the recipe version fixture is the v0.1.8 image's `nemar-recipe version`.
+
+### Documentation
+
+- ADR 0064 and ADR 0005 now say that ADR 0164 (mirrors stay listed) is proposed and does not yet apply: until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
+
 ## 0.10.70 - 2026-12-04
 
 **Deploy note.**

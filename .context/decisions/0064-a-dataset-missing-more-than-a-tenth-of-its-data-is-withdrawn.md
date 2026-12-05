@@ -4,9 +4,9 @@
 **Date:** 2026-09-15
 **Owner:** Seyed Yahya Shirazi
 
-Partially superseded by [ADR 0164](0164-an-openneuro-mirror-stays-listed-and-shows-what-is-missing.md) for OpenNeuro mirrors:
-a mirror stays listed whatever share of its data keys is available, and the share is shown up front.
-Everything below still governs every dataset that is not an OpenNeuro mirror.
+To be partially superseded by [ADR 0164](0164-an-openneuro-mirror-stays-listed-and-shows-what-is-missing.md) for OpenNeuro mirrors (0164 is proposed; it takes effect with #2868 and nemarOrg/website#646, and #2869 restores withdrawn mirrors):
+a mirror will stay listed whatever share of its data keys is available, with the share shown up front.
+Until then this ADR governs every dataset, mirrors included, and afterwards everything below still governs every dataset that is not an OpenNeuro mirror.
 
 Partially supersedes [ADR 0005](0005-availability-is-reported-never-a-precondition-for-serving.md),
 which decided that availability is reported and never a precondition for serving. That
