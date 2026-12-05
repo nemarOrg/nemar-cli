@@ -291,7 +291,7 @@ describe("POST /webhooks/import-state preserves copy diagnosis across cascading 
       passThroughOnException() {},
     } as unknown as ExecutionContext;
     return app.fetch(
-      new Request("https://api.nemar.org/import-state", {
+      new Request("http://localhost/import-state", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Webhook-Token": TOKEN },
         body: JSON.stringify(body),

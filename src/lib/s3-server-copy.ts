@@ -274,9 +274,7 @@ export async function curlStreamCopy(
 }> {
   const declaredSize = annexKeyDeclaredSize(destUri);
   if (declaredSize !== null && declaredSize > MAX_FALLBACK_BUFFER_BYTES) {
-    // shortcut: oversize objects refuse before curl runs, so they do not probe
-    // upstream HTTP 403; upgrade by issuing a lightweight HEAD here if a
-    // dataset ever consists solely of >5 GiB 403 objects.
+    // Refused before curl runs, so upstream was never asked and `upstreamDenied` stays unset.
     return {
       success: false,
       error: `declared size ${declaredSize} bytes exceeds the ${MAX_FALLBACK_BUFFER_BYTES}-byte runner-buffered-fallback limit; needs large-disk/manual copy`,

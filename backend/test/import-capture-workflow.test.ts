@@ -390,9 +390,11 @@ describe("the reporters survive a log with no failure marker", () => {
     let childOut: string;
     let childErr: string;
     try {
+      // The child's environment is built from nothing: the `aws` stand-in ahead of the real
+      // tools, and color on so the reporter has ANSI to strip. No credential, endpoint or
+      // configuration of the machine running the test reaches the CLI code under test.
       const child = Bun.spawn(["bun", script], {
         env: {
-          ...process.env,
           FORCE_COLOR: "1",
           PATH: `${binDir}:${process.env.PATH ?? ""}`,
         },
