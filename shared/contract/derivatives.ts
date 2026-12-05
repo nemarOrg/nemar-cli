@@ -46,6 +46,14 @@
  * gives the same values as `JSON.parse`, including -0.0 and inf. A plain `json.loads` raises
  * `ValueError` on an integer literal of more than 4300 digits, which `JSON.parse` reads as Infinity,
  * so a store root with one has a locations digest in TypeScript and cannot be read in Python.
+ *
+ * VERSION 3 OF THE INPUT DIGEST (ADR 0123, amendment 2026-12-04). A run that could not read some
+ * stores in scope is keyed by `inputDigestV3`: version 2's rows for the stores read in full and one
+ * row `path TAB group TAB unread TAB code` for each store not read, all in code point order, so a
+ * partial run has a key of its own instead of none. A record states which version it digests by
+ * `input_digest_scheme`; a record that states none is version 2 and keeps version 2's rule, under
+ * which any unread store leaves the run unkeyed. The refusal fields `stores_unread_rows` and `code`
+ * are `inputDigestV3`'s own.
  */
 
 /** The first line of a store content header, and the name of the digest. */
@@ -56,6 +64,9 @@ export const STORE_LOCATIONS_FORMAT = "nemar.store-locations.v1";
 
 /** The first line of a version 2 input digest text, and the name of the digest. */
 export const INPUT_DIGEST_V2_FORMAT = "nemar.input-digest.v2";
+
+/** The first line of a version 3 input digest text, and the name of the digest. */
+export const INPUT_DIGEST_V3_FORMAT = "nemar.input-digest.v3";
 
 /**
  * The `locations` field of a version 2 input digest row when the recipe by design handed eegprep no
@@ -99,6 +110,15 @@ export const SUPERSEDED_GRACE_DAYS = 30;
  */
 export const SERVING_PROFILE_SENTENCE =
   "Computed on NEMAR's Zarr serving copy (EEG capped at 250 Hz, 16-bit), not on the archived recordings.";
+
+/**
+ * What an administrator's command says of a partial derivative (ADR 0123, amendment 2026-12-04): one keyed by
+ * a version 3 input digest with unread rows, whose row counts them in `unread_stores`. Declared once, for
+ * `admin compute derivatives` and `admin compute pipeline quality`.
+ */
+export function partialDerivativeText(unreadStores: number): string {
+  return `partial: ${unreadStores} ${unreadStores === 1 ? "store" : "stores"} in scope not read`;
+}
 
 /** A definition was given something it has no digest for. */
 export class DerivativeContractError extends Error {
@@ -646,6 +666,122 @@ export function inputDigestV2Text(rows: readonly StoreRowV2[]): string {
  */
 export async function inputDigestV2(rows: readonly StoreRowV2[]): Promise<string> {
   return `sha256:${await sha256Hex(encodeText(inputDigestV2Text(rows)))}`;
+}
+
+// --- Input digest, version 3 -----------------------------------------------------------------
+
+/**
+ * The third field of a version 3 row for a store in scope that was not read: this literal word, which
+ * no `content_sha256` (64 hexadecimal digits) can be.
+ */
+export const UNREAD_MARK = "unread";
+
+/** Why a store was not read, as the recipe states it: 1 to 40 of `a-z`, `0-9` and `_`. */
+export const UNREAD_CODE_RE = /^[a-z0-9_]{1,40}$/;
+
+/**
+ * One store in scope that the run did not read, as a row of a record's `stores_unread_rows`: the store's
+ * path, the group it would have read, and the recipe's code for why it was not read (`read_failed`, say).
+ */
+export interface StoreUnreadRow {
+  path: string;
+  group: string;
+  code: string;
+}
+
+/**
+ * The text a version 3 input digest hashes (ADR 0123, amendment 2026-12-04): `nemar.input-digest.v3` and a
+ * line feed, then one line per store in scope, read and unread rows together, sorted by path in code point
+ * order (`compareBytes`). A store read in full is version 2's row, `path TAB group TAB content_sha256 TAB
+ * locations LF`; a store not read is `path TAB group TAB unread TAB code LF`, where `unread` is
+ * {@link UNREAD_MARK} and `code` matches {@link UNREAD_CODE_RE}. A partial run therefore has a key of its
+ * own: a rerun that fails the same way is the same input, a rerun that reads everything is another.
+ *
+ * Two empty lists give the header line alone: the definition does not require a read row, the keying check
+ * does. Refused (`DerivativeContractError`, with the field): `read` not a list or a read row not an object
+ * (`stores_content`); `unread` not a list or an unread row not an object (`stores_unread_rows`); a path or
+ * group that is empty, not text, or holds a tab, carriage return, line feed or lone surrogate (`path`,
+ * `group`); a read row's `content_sha256` or `locations` outside version 2's rule (`content_sha256`,
+ * `locations`); an unread row's code outside its rule (`code`); and one path in two rows, of either kind or
+ * both (`path`). Read rows are checked first, in order, then unread rows, then the paths.
+ */
+export function inputDigestV3Text(
+  read: readonly StoreRowV2[],
+  unread: readonly StoreUnreadRow[],
+): string {
+  if (!Array.isArray(read)) {
+    throw new DerivativeContractError("the read rows must be a list", "stores_content");
+  }
+  if (!Array.isArray(unread)) {
+    throw new DerivativeContractError("the unread rows must be a list", "stores_unread_rows");
+  }
+  const lines = read.map((row, index) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      throw new DerivativeContractError(`read row ${index} is not an object`, "stores_content");
+    }
+    const path = rowText(row.path, `read row ${index} path`, "path");
+    const group = rowText(row.group, `read row ${index} group`, "group");
+    if (typeof row.content_sha256 !== "string" || !CONTENT_SHA256_RE.test(row.content_sha256)) {
+      throw new DerivativeContractError(
+        `read row ${index} content_sha256 must be 64 lowercase hexadecimal digits`,
+        "content_sha256",
+      );
+    }
+    if (
+      typeof row.locations !== "string" ||
+      (row.locations !== LOCATIONS_NONE && !CONTENT_SHA256_RE.test(row.locations))
+    ) {
+      throw new DerivativeContractError(
+        `read row ${index} locations must be none or 64 lowercase hexadecimal digits`,
+        "locations",
+      );
+    }
+    return {
+      path,
+      pathBytes: encoder.encode(path),
+      line: `${path}\t${group}\t${row.content_sha256}\t${row.locations}\n`,
+    };
+  });
+  unread.forEach((row, index) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      throw new DerivativeContractError(
+        `unread row ${index} is not an object`,
+        "stores_unread_rows",
+      );
+    }
+    const path = rowText(row.path, `unread row ${index} path`, "path");
+    const group = rowText(row.group, `unread row ${index} group`, "group");
+    if (typeof row.code !== "string" || !UNREAD_CODE_RE.test(row.code)) {
+      throw new DerivativeContractError(
+        `unread row ${index} code must be 1 to 40 of a-z, 0-9 and _`,
+        "code",
+      );
+    }
+    lines.push({
+      path,
+      pathBytes: encoder.encode(path),
+      line: `${path}\t${group}\t${UNREAD_MARK}\t${row.code}\n`,
+    });
+  });
+  lines.sort((a, b) => compareBytes(a.pathBytes, b.pathBytes));
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].path === lines[i - 1].path) {
+      throw new DerivativeContractError(`the path ${lines[i].path} appears in two rows`, "path");
+    }
+  }
+  return `${INPUT_DIGEST_V3_FORMAT}\n${lines.map((entry) => entry.line).join("")}`;
+}
+
+/**
+ * The input digest of a Zarr input, version 3: `sha256:` and the SHA-256 of `inputDigestV3Text`. A record
+ * that states `input_digest_scheme: "nemar.input-digest.v3"` is keyed by this; a record that states no
+ * scheme is version 2 and keyed by `inputDigestV2`.
+ */
+export async function inputDigestV3(
+  read: readonly StoreRowV2[],
+  unread: readonly StoreUnreadRow[],
+): Promise<string> {
+  return `sha256:${await sha256Hex(encodeText(inputDigestV3Text(read, unread)))}`;
 }
 
 // --- Derivative key --------------------------------------------------------------------------

@@ -52,13 +52,23 @@ const REFUSALS = {
     error:
       "That derivative cannot be raised to that class: a canary goes to catalog and a catalog to published, and only a stored one is raised.",
   },
+  partial_supersedes_whole: {
+    status: 409,
+    error:
+      "That derivative is partial (its run could not read some stores) and raising it would supersede a catalog derivative that read every store; nothing was raised. Pass allow_partial to raise it anyway.",
+  },
+  parent_not_promotable: {
+    status: 409,
+    error:
+      "That derivative was made from a parent derivative that cannot be raised with it (missing, not stored, expired or no longer eligible), so nothing was raised.",
+  },
 } as const;
 
 type DerivativeRefusal = keyof typeof REFUSALS;
 
-function refuseDerivative(c: Ctx, code: DerivativeRefusal) {
+function refuseDerivative(c: Ctx, code: DerivativeRefusal, extra: Record<string, string> = {}) {
   const r = REFUSALS[code];
-  return c.json({ error: r.error, code }, r.status as ContentfulStatusCode);
+  return c.json({ error: r.error, code, ...extra }, r.status as ContentfulStatusCode);
 }
 
 const KEY_RE = /^[0-9a-f]{64}$/;
@@ -69,7 +79,9 @@ const listQuery = z.object({
 });
 
 /** The body of a retention change: one class, nothing else. */
-const retentionBody = z.object({ class: z.enum(["catalog", "published"]) }).strict();
+const retentionBody = z
+  .object({ class: z.enum(["catalog", "published"]), allow_partial: z.boolean().optional() })
+  .strict();
 
 /** The body of a sync: nothing, or how many objects it may copy or delete. */
 const syncBody = z
@@ -150,12 +162,20 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
         to: body.data.class,
         userId: user.id,
         role: user.role,
+        allowPartial: body.data.allow_partial === true,
       });
       if (!result.ok) {
         if (result.code === "owner_only") return refuse(c, "owner_only");
+        if (result.code === "parent_not_promotable") {
+          // The word says why, and the key says which ancestor: an administrator can read that row.
+          return refuseDerivative(c, result.code, {
+            reason: result.reason,
+            parent_key: result.parent_key,
+          });
+        }
         return refuseDerivative(c, result.code);
       }
-      return c.json({ ok: true, derivative: result.row });
+      return c.json({ ok: true, derivative: result.row, parents: result.parents });
     } catch (err) {
       return fail(c, err);
     }

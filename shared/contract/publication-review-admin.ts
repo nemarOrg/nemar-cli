@@ -357,8 +357,9 @@ export type StartStartedReason = (typeof START_STARTED_REASONS)[number];
 /**
  * A request that cannot be started as it stands (HTTP 409, an {@link PublicationReviewErrorBody}):
  * each word is also the body's `code`, one of {@link PUBLICATION_REVIEW_ERROR_CODES}.
- * `depositor_limit` is not here: the depositor's allowance holds a screen result's start, never
- * an administrator's, which only the platform's allowance holds.
+ * `repository_limit` is not here: the dataset's allowance (#2574) holds a screen result's start,
+ * never an administrator's, which only the platform's allowance holds. The retired
+ * `depositor_limit` is not either.
  */
 export const START_REFUSED_REASONS = [
   "review_disabled",

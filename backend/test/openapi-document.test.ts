@@ -171,6 +171,9 @@ describe("shared/openapi.json: public catalog route coverage", () => {
   // one of these two maps fails the test below -- add it to
   // DOCUMENTED_GET_ROUTES (and scripts/generate-openapi.ts) if it belongs in
   // the public catalog contract, or here with a one-line reason if not.
+  // The public MeSH lookup's routes, on their own router (routes/mesh.ts).
+  const DOCUMENTED_MESH_PATHS = ["/mesh", "/mesh/lookup/descriptor"];
+
   const UNDOCUMENTED_GET_ROUTES = new Set<string>([
     "/resolve/:sourceId", // OpenNeuro source-id resolution, not a catalog envelope
     "/:id/access-requests", // auth-gated (owner/admin)
@@ -216,10 +219,14 @@ describe("shared/openapi.json: public catalog route coverage", () => {
     for (const openApiPath of Object.values(DOCUMENTED_GET_ROUTES)) {
       expect(doc.paths?.[openApiPath]?.get, `missing GET ${openApiPath}`).toBeTruthy();
     }
-    // And nothing else: exactly the documented routes, no accidental extras.
+    // And nothing else: exactly the documented catalog routes and the public MeSH lookup's two
+    // (`backend/test/mesh-public-route-d1.test.ts` drives those), no accidental extras.
     expect(Object.keys(doc.paths ?? {}).sort()).toEqual(
-      Object.values(DOCUMENTED_GET_ROUTES).sort(),
+      [...Object.values(DOCUMENTED_GET_ROUTES), ...DOCUMENTED_MESH_PATHS].sort(),
     );
+    for (const meshPath of DOCUMENTED_MESH_PATHS) {
+      expect(doc.paths?.[meshPath]?.get, `missing GET ${meshPath}`).toBeTruthy();
+    }
   });
 });
 

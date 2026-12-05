@@ -48,6 +48,7 @@ import { isQualityRecordingPath } from "../../../shared/contract/quality-route.j
 import type { Bindings } from "../types/bindings.js";
 import {
   DERIVATIVE_OBJECT_PREFIX,
+  DERIVATIVE_STAMP_OF_SQL,
   TABLE_READ_MAX_BYTES,
   derivativesBound,
 } from "./compute-derivatives.js";
@@ -58,18 +59,22 @@ import {
   QUALITY_PATTERNS,
 } from "./quality-documents.js";
 
-/** The stamp, its derivative, its skip word and the two judgments the word needs: `?1` the stamp id. */
+/**
+ * The stamp, its derivative, its skip word and the two judgments the word needs: `?1` the stamp id. The derivative
+ * is the stamp's own, or, for a `duplicate_key` skip, the one that held its key (`DERIVATIVE_STAMP_OF_SQL`), as the
+ * run's quality views read it; the skip word is still the stamp's own.
+ */
 export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input,
        s.state AS stamp_state, k.word AS skip,
        cd.key, cd.state, cd.retention, cd.failure, cd.created_at, cd.stored_at, cd.expires_at,
-       cd.superseded_at, cd.serving_index,
+       cd.superseded_at, cd.serving_index, cd.unread_stores,
        CASE WHEN cd.key IS NOT NULL AND ${CURRENT_PUBLIC_DERIVATIVE_SQL("cd")} THEN 1 ELSE 0 END AS current,
        CASE WHEN cd.key IS NOT NULL AND (cd.state = 'expired'
               OR (cd.expires_at IS NOT NULL AND cd.expires_at <= datetime('now'))) THEN 1 ELSE 0 END AS past,
        CASE WHEN d.dataset_id IS NOT NULL AND ${QUALITY_DATASET_GATE_SQL} THEN 1 ELSE 0 END AS dataset_public
   FROM compute_pipeline_stamps s
   LEFT JOIN datasets d ON d.dataset_id = s.dataset_id
-  LEFT JOIN compute_derivatives cd ON cd.stamp_id = s.id
+  LEFT JOIN compute_derivatives cd ON cd.stamp_id = ${DERIVATIVE_STAMP_OF_SQL("s")}
   LEFT JOIN compute_derivative_skips k ON k.stamp_id = s.id
  WHERE s.id = ?1`;
 
@@ -91,6 +96,7 @@ interface RunQualityRow {
   expires_at: string | null;
   superseded_at: string | null;
   serving_index: string | null;
+  unread_stores: number | null;
   current: number;
   past: number;
   dataset_public: number;
@@ -332,6 +338,7 @@ export async function runQuality(
             expires_at: row.expires_at,
             superseded_at: row.superseded_at,
             serving_index: row.serving_index,
+            unread_stores: row.unread_stores,
           },
     recordings,
   };

@@ -639,7 +639,7 @@ describe("a request whose review passes", () => {
         scanner_id: "identifier-scan@abcdef1",
         prompt_version: "publication-review-prompt/5",
         resolver_version: RESOLVER_VERSION,
-        models: JSON.stringify([{ model: "claude-haiku-5-5", effort: "max" }]),
+        models: JSON.stringify([{ model: "claude-opus-5-5", effort: "medium" }]),
       });
       expect(String(reviews()[0]?.input_digest)).toMatch(/^[0-9a-f]{64}$/);
 
@@ -869,9 +869,9 @@ describe("a request whose review fails, under the automatic denial (ADR 0139)", 
       expect(modelRequests).toHaveLength(1);
       const asked1 = JSON.parse(modelRequests[0] as string);
       expect(asked1).toMatchObject({
-        model: "claude-haiku-5-5",
+        model: "claude-opus-5-5",
         max_tokens: 128_000,
-        output_config: { effort: "max" },
+        output_config: { effort: "medium" },
         stream: true,
       });
 
@@ -902,9 +902,9 @@ describe("a request whose review fails, under the automatic denial (ADR 0139)", 
       expect(modelRequests).toHaveLength(2);
       const asked2 = JSON.parse(modelRequests[1] as string);
       expect(asked2).toMatchObject({
-        model: "claude-sonnet-5-5",
+        model: "claude-opus-5-5",
         max_tokens: 128_000,
-        output_config: { effort: "max" },
+        output_config: { effort: "medium" },
         stream: true,
       });
       // The same prompt but for the run's own fence nonce, which the digest replaces by a fixed
@@ -916,7 +916,7 @@ describe("a request whose review fails, under the automatic denial (ADR 0139)", 
       expect(r2).toMatchObject({
         state: "reported",
         verdict: "fail",
-        models: JSON.stringify([{ model: "claude-sonnet-5-5", effort: "max" }]),
+        models: JSON.stringify([{ model: "claude-opus-5-5", effort: "medium" }]),
       });
       expect(r2.input_digest).toBe(r1.input_digest);
 

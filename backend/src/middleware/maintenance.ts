@@ -17,6 +17,7 @@ import {
   isMaintenanceMode,
 } from "../types/maintenance";
 import { redactSecretPaths } from "./access-log";
+import { ERROR_REASON_HEADER, type ErrorReason } from "./server-errors";
 
 type MaintenanceContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
@@ -109,6 +110,8 @@ function respond503(c: MaintenanceContext, mode: ActiveMaintenanceMode) {
     `[maintenance] blocked ${c.req.method} ${redactSecretPaths(c.req.path)} (mode=${mode})`,
   );
   c.header("Retry-After", "3600");
+  // For the entry point's `recordServerErrors`, which records it and removes the header.
+  c.header(ERROR_REASON_HEADER, "maintenance" satisfies ErrorReason);
   return c.json(
     {
       error: "Service Unavailable",

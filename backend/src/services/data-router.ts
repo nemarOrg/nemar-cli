@@ -464,8 +464,8 @@ export type ResolvedQaPath =
 
 /**
  * Map a per-dataset QA path to either a file (302 target) or a directory
- * listing. The QA tree is not version-locked — it reflects whichever pipeline
- * run last published to `s3://nemar/<id>/qa/*`, which is fine for Phase 3:
+ * listing. The QA tree is not version-locked: it reflects the last pipeline run
+ * uploaded to `s3://nemar/<id>/qa/*` before the sync was retired, which is fine for Phase 3:
  * the website expects `/<id>/qa/...` not `/<id>/<v>/qa/...`.
  *
  * Detection uses a single ListObjectsV2 with `delimiter=/` at the requested

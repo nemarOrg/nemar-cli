@@ -1,0 +1,23 @@
+{
+ "endian": "little",
+ "extensions": [
+  {
+   "code": 6,
+   "size": 32
+  },
+  {
+   "code": 6,
+   "size": 32
+  }
+ ],
+ "fields": {
+  "aux_file": "",
+  "descrip": "FSL3.3\u0000 v2.25 NIfTI-1 Single file format",
+  "intent_name": ""
+ },
+ "format": "nifti2",
+ "gzip": {
+  "fname": "example_nifti2.nii"
+ },
+ "vox_offset": 608.0
+}

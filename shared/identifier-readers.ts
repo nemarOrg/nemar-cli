@@ -25,9 +25,12 @@ import {
 } from "./identifier-scan";
 import { BRAINVISION_READER } from "./readers/brainvision";
 import { EEGLAB_READER } from "./readers/eeglab";
+import { FIF_READER } from "./readers/fif";
 import { HDF5_GENERIC_READER } from "./readers/hdf5-generic";
 import { HOMER_NIRS_READER } from "./readers/homer-nirs";
 import { MAT_GENERIC_READER } from "./readers/mat-generic";
+import { MEF3_READER } from "./readers/mef3";
+import { NIFTI_READER } from "./readers/nifti";
 import { NIRX_READER } from "./readers/nirx";
 import { SNIRF_READER } from "./readers/snirf";
 import { createZipReader } from "./readers/zip";
@@ -50,6 +53,9 @@ export const READER_IDS = [
   "homer-nirs",
   "mat",
   "zip",
+  "fif",
+  "nifti",
+  "mef3",
 ] as const;
 export type ReaderId = (typeof READER_IDS)[number];
 
@@ -65,6 +71,9 @@ export const READER_INCOMPLETE_REASONS = [
   "unsupported-datatype",
   "external-link",
   "content-absent",
+  // A field that can hold a person (a name, an id, a comment, a free-text description) that the
+  // reader could not read or read only in part: never credited by an acknowledgment (ADR 0157).
+  "person-field-unread",
 ] as const;
 export type ReaderIncompleteReason = (typeof READER_INCOMPLETE_REASONS)[number];
 
@@ -377,6 +386,9 @@ export const READERS: readonly FormatReader[] = [
   HOMER_NIRS_READER,
   MAT_GENERIC_READER,
   ZIP_READER,
+  FIF_READER,
+  NIFTI_READER,
+  MEF3_READER,
 ];
 
 /** The limits a reader reads one path under: its extension's own, else the reader's. */

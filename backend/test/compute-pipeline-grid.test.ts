@@ -40,6 +40,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
@@ -50,6 +51,7 @@ import {
   seedEegDataset,
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
+import { seedDerivative } from "./helpers/quality-fixture";
 
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field
 type Loose = Record<string, any>;
@@ -68,7 +70,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   await seedPipelinesAccount(env);
   await fundPipelines(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();
@@ -141,6 +143,18 @@ const liveProgress = (total: number, imported = 1): Progress => ({
   },
   failures: [],
 });
+
+/** An administrator's rerun of a dataset whose run finished (ADR 0118, amendment of 2026-11-30). */
+async function rerunOf(datasetId: string) {
+  const r = await dispatchPipelineJob(env, {
+    recipe: "nemar-floor",
+    datasetId,
+    actor: { kind: "admin", userId: 1 },
+    rerun: true,
+  });
+  if (!r.ok) throw new Error(`could not rerun: ${r.code}`);
+  return { jobId: r.jobId, stampId: r.stampId };
+}
 
 /** A dispatched run whose job runs at Tapis and has sent one accepted report. */
 async function reporting(datasetId: string) {
@@ -320,6 +334,51 @@ describe("what a row and its cells show", () => {
     const row = rowOf((await grid()).body, "nm000104");
     expect(row.run.stamp_id).toBe(d.stampId);
     expect(row.status).toBe("finished");
+  });
+
+  test("after a rerun (ADR 0118, amendment of 2026-11-30): a live rerun is the run; a failed one leaves the success as the run (MUTATION: take the newest stamp whatever it is)", async () => {
+    await seedEegDataset(env, "nm000104");
+    const first = await finished("nm000104");
+    const rerun = await rerunOf("nm000104");
+    const live = rowOf((await grid()).body, "nm000104");
+    expect([live.run.stamp_id, live.status]).toEqual([rerun.stampId, "waiting"]);
+
+    await env.DB.prepare(
+      "UPDATE compute_jobs SET state = 'failed', failure_code = 'runtime_error', ended_at = datetime('now') WHERE id = ?1",
+    )
+      .bind(rerun.jobId)
+      .run();
+    await syncPipelineStamps(env);
+    const after = rowOf((await grid()).body, "nm000104");
+    expect([after.run.stamp_id, after.status]).toEqual([first.stampId, "finished"]);
+    // The drill-down of the failed rerun is still its own.
+    expect((await get(`/compute/pipeline/runs/${rerun.stampId}`)).body.run.stamp_id).toBe(
+      rerun.stampId,
+    );
+  });
+
+  test("after a rerun that succeeded: the newest success is the run, until one holds the derivative (a duplicate_key rerun holds none) (MUTATION: drop the derivative order)", async () => {
+    await seedEegDataset(env, "nm000104");
+    const first = await finished("nm000104");
+    const rerun = await rerunOf("nm000104");
+    await finishAtTapis(fx, env, rerun.jobId, { outputs: floorOutputs(RECORD, TABLE) });
+    await syncPipelineStamps(env);
+    expect(rowOf((await grid()).body, "nm000104").run.stamp_id).toBe(rerun.stampId);
+
+    // The store keyed the first run and skipped the rerun as a duplicate of its key.
+    await seedDerivative(env.DB, {
+      datasetId: "nm000104",
+      stampId: first.stampId,
+      jobId: first.jobId,
+      recipe: "nemar-floor",
+    });
+    await env.DB.prepare(
+      "INSERT INTO compute_derivative_skips (stamp_id, word) VALUES (?1, 'duplicate_key')",
+    )
+      .bind(rerun.stampId)
+      .run();
+    const row = rowOf((await grid()).body, "nm000104");
+    expect([row.run.stamp_id, row.status]).toEqual([first.stampId, "finished"]);
   });
 
   test("the totals cover the whole filtered set and equal the rows", async () => {

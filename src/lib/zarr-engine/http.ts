@@ -35,11 +35,14 @@ import { getApiUrl } from "../api/client.js";
 export type SourceKind = "public";
 
 export const DEFAULT_ZARR_BASE = "https://zarr.nemar.org";
-/** The Zarr host that goes with each NEMAR API host. Any other API host (a self-hosted or
- *  development backend) has no entry and falls back to {@link DEFAULT_ZARR_BASE}. */
+/** The Zarr host that goes with each NEMAR API host. The staging Worker's own name maps like
+ *  `api-test.nemar.org`, so a run aimed at it (CI, a dev build) reads staging Zarr and not
+ *  production. Any other API host (a self-hosted backend) has no entry and falls back to
+ *  {@link DEFAULT_ZARR_BASE}. */
 const ZARR_BASE_BY_API_HOST: Record<string, string> = {
   "api.nemar.org": DEFAULT_ZARR_BASE,
   "api-test.nemar.org": "https://zarr-test.nemar.org",
+  "nemar-api-dev.sccn-org.workers.dev": "https://zarr-test.nemar.org",
 };
 export const ZARR_BASE_ENV = "NEMAR_ZARR_BASE";
 export const ZARR_DATA_PLANE_ENV = "NEMAR_ZARR_DATA_PLANE";

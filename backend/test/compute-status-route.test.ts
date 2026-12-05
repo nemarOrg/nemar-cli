@@ -28,7 +28,11 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
-import { type ComputeHarness, startComputeHarness } from "./helpers/compute-harness";
+import {
+  COMPUTE_RESET_BUDGET_MS,
+  type ComputeHarness,
+  startComputeHarness,
+} from "./helpers/compute-harness";
 import { seedPipelinesAccount } from "./helpers/compute-pipeline-fixture";
 import { fundPlatform, setPolicy } from "./helpers/compute-seed";
 import { type TapisStandin, startTapisStandin } from "./helpers/tapis-standin";
@@ -80,7 +84,7 @@ beforeEach(async () => {
   standin.reset();
   __resetTapisTokenCacheForTests();
   (globalThis as { NEMAR_TAPIS_API_URL?: string }).NEMAR_TAPIS_API_URL = undefined;
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 const ACCESS_KEY_MARK = "access-key-mark-7731";
 const ACCESS_RESOURCE_MARK = "access-resource-mark-7731";

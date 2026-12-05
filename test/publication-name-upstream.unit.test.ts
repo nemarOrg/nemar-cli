@@ -33,6 +33,7 @@ import { nameFollowsUpstream } from "../shared/name-follows-upstream";
 import {
   AUTO_DENY_CODE_COPY,
   CONFIRMING_MODEL,
+  STORED_CONFIRMING_MODELS,
   autoDenyEligibility,
   confirmationOf,
   deniedReasonOf,
@@ -80,7 +81,7 @@ function report(
       ...(body.record as Record<string, unknown>),
       models: [{ model: o.model, effort: "max" }],
     };
-    return parsePublicationReviewReport(body, { models: [CONFIRMING_MODEL] });
+    return parsePublicationReviewReport(body, { models: STORED_CONFIRMING_MODELS });
   }
   return parsePublicationReviewReport(body);
 }

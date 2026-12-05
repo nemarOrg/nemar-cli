@@ -49,7 +49,12 @@ import { computeRunnerRoutes } from "../src/routes/compute-runners";
 import { getJob } from "../src/services/compute-jobs";
 import { UNCOPIED_TERMINAL_SQL } from "../src/services/compute-lifecycle";
 import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycle";
-import { dispatchPipelineJob, poolOfRecipe } from "../src/services/compute-pipeline";
+import {
+  dispatchPipelineJob,
+  pipelineDryRun,
+  poolOfRecipe,
+  syncPipelineStamps,
+} from "../src/services/compute-pipeline";
 import { recordKey, sha256Hex } from "../src/services/compute-records";
 import {
   CLAIM_RUNNER_JOB_SQL,
@@ -66,6 +71,7 @@ import {
 } from "../src/services/compute-runners";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { COMPUTE_KEYS, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -135,7 +141,7 @@ beforeEach(async () => {
   ids = await seedComputeUsers(fx.harness.db);
   env = fx.env({ ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1", API_BASE_URL: base });
   await seedPipelinesAccount(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   server?.stop(true);
@@ -337,6 +343,12 @@ async function uploadAs(
     files?: Array<{ path: string; content: string }>;
     /** Declare and upload, but never call outputs-complete (a runner that went silent first). */
     skipComplete?: boolean;
+    /** The image digest the launcher records (the job's own for a recipe that pins another image). */
+    imageDigest?: string;
+    /** The runner's device decision, which the launcher records only when one was made. */
+    device?: Record<string, unknown>;
+    /** Fields of `result.json` that differ from a clean end (a failure the launcher recorded). */
+    result?: Record<string, unknown>;
   } = {},
 ): Promise<Uploaded> {
   const decoded = decodeLaunchSpecEnv(entry.launch_spec_env);
@@ -351,18 +363,20 @@ async function uploadAs(
       detail: null,
       exit_number: 0,
       entry_exit_code: 0,
+      ...o.result,
     }),
     [LAUNCHER_FILES.provenance]: JSON.stringify({
       job_id: entry.id,
       // What the launcher hashed: the text it decoded, never a number the Worker stored.
       launch_spec_digest: await sha(decoded.text),
       bundle_digest: null,
-      image: { uri: spec.image.uri, digest: RUNTIME_IMAGE_DIGEST },
+      image: { uri: spec.image.uri, digest: o.imageDigest ?? RUNTIME_IMAGE_DIGEST },
       runtime_version: "queue-test 1.0",
       staging: [],
       timings: { run: 1 },
       slurm_job_id: null,
       entry_exit_code: 0,
+      ...(o.device === undefined ? {} : { device: o.device }),
     }),
     [LAUNCHER_FILES.manifest]: JSON.stringify({
       job_id: entry.id,
@@ -811,6 +825,56 @@ describe("one job's whole run through the routes", () => {
       expect(await count("SELECT COUNT(*) AS n FROM compute_ledger WHERE job_id = ?1", jobId)).toBe(
         0,
       );
+    }
+  });
+
+  test("an entry that exited non-zero: a trusted result.json's entry exit code is kept and a declared terminal exit ends the stamp nothing_to_process; an untrusted one keeps none (#2065)", async () => {
+    const failed = {
+      failure_code: "runtime_error",
+      detail: "entry_failed",
+      exit_number: 13,
+    };
+    const end = {
+      exit_number: 13,
+      launcher_failure_code: "runtime_error",
+      launcher_detail: "entry_failed",
+    };
+    const cases: Array<[number, string | undefined, number | null, string]> = [
+      [3, undefined, 3, "nothing_to_process"],
+      [7, undefined, 7, "nothing_to_process"],
+      [4, undefined, 4, "runtime_error"],
+      // another job's result.json: not trusted, so the runner's declared word stands and no number is kept
+      [3, `job_${"9".repeat(24)}`, null, "runtime_error"],
+    ];
+    for (const [entryExit, otherJob, kept, word] of cases) {
+      await sql("DELETE FROM compute_pipeline_stamps");
+      const { r, jobId, entry } = await claimed();
+      const up = await uploadAs(entry, {
+        result: {
+          ...failed,
+          entry_exit_code: entryExit,
+          ...(otherJob ? { job_id: otherJob } : {}),
+        },
+      });
+      expect(up.outputs).toBe(200);
+      const res = await complete(r, jobId, entry.lease_id, end);
+      expect(res.body.state).toBe("failed");
+      await flush();
+      const job = await row(jobId);
+      expect([entryExit, job.failure_code, job.failure_detail, job.entry_exit_code]).toEqual([
+        entryExit,
+        "runtime_error",
+        "entry_failed",
+        kept,
+      ]);
+      await syncPipelineStamps(env);
+      expect(
+        await env.DB.prepare(
+          "SELECT state, refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1",
+        )
+          .bind(jobId)
+          .first(),
+      ).toEqual({ state: "failed", refusal_code: word });
     }
   });
 
@@ -1506,7 +1570,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
     return r.jobId;
   }
 
-  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 16384 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
+  test("a GPU runner of poolOfRecipe(nemar-ica) claims it, with the CUDA image, one GPU, 13312 MB and no ICA option (MUTATION: gpus 0; an --ica-max-iter argument)", async () => {
     const e = { ...env, COMPUTE_RUNTIME_IMAGE: CUDA_REF };
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
     expect(poolOfRecipe(ica)).toBe("gpu");
@@ -1519,7 +1583,7 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
       memory_mb: number;
     })[];
     expect(jobs.map((j) => [j.id, j.memory_mb, j.image.digest])).toEqual([
-      [jobId, 16384, CUDA_DIGEST],
+      [jobId, 13312, CUDA_DIGEST],
     ]);
     const decoded = decodeLaunchSpecEnv((jobs[0] as Claimed).launch_spec_env);
     if (!decoded.ok) throw new Error(`no specification: ${decoded.reason}`);
@@ -1529,6 +1593,34 @@ describe("nemar-ica's Zarr job is claimed by a runner with a GPU in its pool", (
     );
     expect(spec.datasets).toEqual([]);
     expect(spec.args.filter((a) => a.startsWith("--ica-"))).toEqual([]);
+  });
+
+  test("a GPU runner's provenance with its device decision verifies: finished, and the record shows the device (MUTATION: drop device from LauncherProvenanceSchema or PROVENANCE_FIELDS)", async () => {
+    const e = { ...env, COMPUTE_RUNTIME_IMAGE: CUDA_REF };
+    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    const r = await runner(e, { pool: poolOfRecipe(ica), gpus: 1 });
+    const jobId = await dispatchIca(e);
+    const entry = await claimOne(r);
+    expect(entry.id).toBe(jobId);
+    expect((await heartbeat(r, jobId, entry.lease_id, "started")).status).toBe(200);
+    // The device block a staging GPU runner's launcher wrote for a nemar-ica job (nemar-process 240980d).
+    const device = { device: "cuda", reason: "gpu_idle", gpu_index: 0, memory_mb: 11258 };
+    const up = await uploadAs(entry, { imageDigest: CUDA_DIGEST, device });
+    expect([up.outputs, up.complete]).toEqual([200, 200]);
+    expect(up.puts.every((s) => s === 200)).toBe(true);
+    expect((await heartbeat(r, jobId, entry.lease_id, "uploading")).status).toBe(200);
+    const done = await complete(r, jobId, entry.lease_id);
+    expect(done.status).toBe(200);
+    await flush();
+    expect(await row(jobId)).toMatchObject({
+      state: "finished",
+      failure_code: null,
+      failure_detail: null,
+    });
+    expect((await row(jobId)).results_verified_at).not.toBeNull();
+    const record = await admin("GET", `/compute/records/${jobId}`);
+    expect(record.status).toBe(200);
+    expect(record.body.provenance.device).toEqual(device);
   });
 
   test("a runner of that pool registered with no GPU claims nothing, and the job stays waiting (MUTATION: drop the gpus term)", async () => {
@@ -1646,7 +1738,7 @@ describe("at most once acceptance, under a race", () => {
 
   test("a completion that lost its lease between the check and the write (the claim released and taken again) ends nothing, records no usage and is lease_lost (MUTATION: drop the lease from RUNNER_TERMINAL_TRANSITION_SQL, or from RECORD_USAGE_SQL)", async () => {
     const { r, jobId, entry } = await claimed();
-    expect(RUNNER_TERMINAL_TRANSITION_SQL).toContain("AND lease_id IS ?18");
+    expect(RUNNER_TERMINAL_TRANSITION_SQL).toContain("AND lease_id IS ?19");
     const hooked = { ...env, DB: hookD1(env.DB, MARK, () => stealLease(jobId, r)) };
     const res = await completeRunnerJob(
       hooked,
@@ -2403,5 +2495,115 @@ describe("a waiting job that can never be claimed does not hold a slot", () => {
     const res = await admin("GET", "/compute/status");
     expect(res.body.attention).toMatchObject({ runner_waiting_stale: 1 });
     expect(ComputeStatusResponseSchema.safeParse(res.body).success).toBe(true);
+  });
+});
+
+// --- A floor job's memory, sized from its dataset (ADR 0163) ------------------------------------------------------
+
+describe("a floor job's memory is sized from its dataset's serving index (ADR 0163)", () => {
+  /** An index of `n` stores of 64 channels by 75,000 samples: one worker 824 MiB, three at once 3072 granted. */
+  const smallIndex = (n: number, over: Record<string, unknown> = {}) => ({
+    source_commit: COMMIT,
+    store_count: n,
+    stores: Array.from({ length: n }, (_, i) => ({
+      path: `sub-${i}/eeg/sub-${i}_task-rest_eeg.set`,
+      zarr: `sub-${i}/eeg/sub-${i}_task-rest_eeg.zarr`,
+      groups: [
+        {
+          name: "eeg_250hz",
+          modality: "EEG",
+          rate: 250,
+          n_channels: 64,
+          n_samples: 75_000,
+          ...over,
+        },
+      ],
+    })),
+  });
+
+  /** A dataset whose index lists `index`'s stores. */
+  async function sizedDataset(index: Record<string, unknown>): Promise<string> {
+    const id = await dataset();
+    github.index(id, index);
+    return id;
+  }
+
+  test("the job row, the claim's answer and the dry run carry the sized figure (MUTATION: grant the registry's figure)", async () => {
+    const id = await sizedDataset(smallIndex(3));
+    const dry = await pipelineDryRun(env, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      executor: "runner",
+    });
+    expect(dry).toMatchObject({
+      ok: true,
+      would_dispatch: [
+        { dataset_id: id, version: "v1.0.0", memory_mb: 3072, memory_basis: "sized" },
+      ],
+    });
+    const jobId = await dispatch(env, id);
+    expect(await row(jobId)).toMatchObject({ memory_mb: 3072, cores_per_node: 4 });
+    const spec = JSON.parse(
+      await ((await fx.harness.records.get(recordKey(jobId, "spec.json"))) as R2ObjectBody).text(),
+    );
+    expect(spec.memory_mb).toBe(3072);
+    const entry = (await claimOne(await runner())) as Claimed & { memory_mb: number };
+    expect([entry.id, entry.memory_mb]).toEqual([jobId, 3072]);
+  });
+
+  test("the claim holds the sized figure against the registration: 8192 MB admits two jobs of 3072 and not a third, and no job of the registry's 16384 (MUTATION: hold the registry's figure)", async () => {
+    const r = await runner(env, { memory_mb: 8192 });
+    const wanted = [
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+      await dispatch(env, await sizedDataset(smallIndex(3))),
+    ];
+    for (const [i, id] of wanted.entries()) await age(id, "created_at", `-${3 - i} minutes`);
+    const first = RunnerClaimResponseSchema.parse((await claim(r, 3)).body)
+      .jobs as unknown as Claimed[];
+    expect(first.map((j) => j.id)).toEqual(wanted.slice(0, 2));
+    expect(RunnerClaimResponseSchema.parse((await claim(r, 3)).body).jobs).toHaveLength(0);
+    // A dataset whose index lists no stores is granted the registry's figure, which this runner cannot hold at all.
+    const other = await runner(env, { memory_mb: 8192 });
+    const unsized = await dispatch();
+    expect((await row(unsized)).memory_mb).toBe(16384);
+    const answered = RunnerClaimResponseSchema.parse((await claim(other, 3)).body)
+      .jobs as unknown as Claimed[];
+    expect(answered.map((j) => j.id)).toEqual([wanted[2]]);
+  });
+
+  test("an index that does not state a store's size gives the registry's figure, in the row and the dry run (MUTATION: size from the stores that are known)", async () => {
+    const id = await sizedDataset(smallIndex(3, { n_samples: null }));
+    const dry = await pipelineDryRun(env, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      executor: "runner",
+    });
+    expect(dry).toMatchObject({
+      would_dispatch: [{ dataset_id: id, memory_mb: 16384, memory_basis: "registry" }],
+    });
+    expect((await row(await dispatch(env, id))).memory_mb).toBe(16384);
+  });
+
+  test("a sized job whose records never landed is replayed with the same figure, so its digest matches (MUTATION: drop the sizes from the rebuilt specification)", async () => {
+    const bad = fx.env({
+      ENVIRONMENT: "development",
+      COMPUTE_RUNNERS_ENABLED: "1",
+      API_BASE_URL: base,
+      COMPUTE_RECORDS: failing(2),
+    });
+    const id = await sizedDataset(smallIndex(3));
+    const made = await dispatchPipelineJob(bad, {
+      recipe: "nemar-floor",
+      datasetId: id,
+      actor: { kind: "admin", userId: ids.admin },
+      executor: "runner",
+    });
+    expect(made.ok && made.recordsWritten).toBe(false);
+    const jobId = (made as { jobId: string }).jobId;
+    expect((await row(jobId)).memory_mb).toBe(3072);
+    await age(jobId, "created_at", "-6 minutes");
+    expect((await sweepRunnerLeases(env)).replayed).toBe(1);
+    expect((await row(jobId)).records_written_at).not.toBeNull();
   });
 });

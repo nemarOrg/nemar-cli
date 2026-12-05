@@ -30,7 +30,7 @@ import type {
   CommunityMailPreferencesView,
 } from "../../../shared/contract/mail-categories.js";
 import type { OrcidNameLookupStatus } from "../../../shared/contract/publication.js";
-import { request } from "./client.js";
+import { type RequestOptions, request } from "./client.js";
 import { ApiError } from "./errors.js";
 
 // ============================================================================
@@ -153,47 +153,11 @@ export async function requestKeyRegeneration(email: string): Promise<{ message: 
  * (#895 / epic #896 #899). Validated against the shared contract so a future
  * shape drift fails loud here instead of silently.
  */
-export async function getCurrentUser(): Promise<ContractUser> {
-  const res = await request("/users/me", {}, true, userMeResponseSchema);
+export async function getCurrentUser(
+  options: Pick<RequestOptions, "retryTransient"> = {},
+): Promise<ContractUser> {
+  const res = await request("/users/me", { ...options }, true, userMeResponseSchema);
   return res.user;
-}
-
-// ============================================================================
-// SSH Key Management
-// TODO: These functions are prepared for future backend-managed SSH key registration.
-// Currently, setup-ssh guides users to manually add keys to GitHub.
-// ============================================================================
-
-export interface RegisterSSHKeyResponse {
-  message: string;
-  key_id: number;
-  key_title: string;
-}
-
-/**
- * Register an SSH public key with GitHub via the backend
- * The backend uses the user's GitHub credentials to add the deploy key
- *
- * Note: Not yet used; users currently add keys manually via GitHub UI.
- */
-export async function registerSSHKey(publicKey: string): Promise<RegisterSSHKeyResponse> {
-  return request<RegisterSSHKeyResponse>(
-    "/auth/ssh-key",
-    {
-      method: "POST",
-      body: JSON.stringify({ public_key: publicKey }),
-    },
-    true,
-  );
-}
-
-/**
- * Check if user has an SSH key registered
- *
- * Note: Not yet used; users currently add keys manually via GitHub UI.
- */
-export async function checkSSHKeyStatus(): Promise<{ registered: boolean; key_title?: string }> {
-  return request<{ registered: boolean; key_title?: string }>("/auth/ssh-key", {}, true);
 }
 
 // ============================================================================

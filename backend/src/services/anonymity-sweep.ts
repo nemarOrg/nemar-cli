@@ -792,6 +792,8 @@ const BLINDED_CONNECTOR_WORDS = new Set([
   "funder",
   "funding",
   "fund",
+  "source",
+  "sources",
   "grant",
   "grants",
   "award",

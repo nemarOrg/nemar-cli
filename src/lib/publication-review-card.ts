@@ -118,7 +118,7 @@ const GATE_WORDS: Record<ReasonCode, string | null> = {
   review_not_started: "review not started",
   review_running: "review running",
   review_did_not_report: "review did not report",
-  review_limit_reached: "daily review limit reached",
+  review_limit_reached: "review limit reached",
   review_could_not_run: "review could not run",
   text_withheld: "some text withheld from the reviewer",
   question_unknown: null,

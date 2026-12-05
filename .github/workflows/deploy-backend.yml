@@ -42,14 +42,10 @@ on:
         required: false
         default: ""
 
-# Serialize deploys per ref (#897). The release pipeline pushes TWO commits to
-# main that both match backend/** (the dev->main merge commit writes
-# backend/package.json's version, and auto-tag.yml's strip commit rewrites it
-# again seconds later). Without this group both fired `wrangler d1 migrations
-# apply` + `wrangler deploy` to PRODUCTION in parallel. cancel-in-progress:false
-# so a queued deploy WAITS for the in-flight one to finish its migrate+deploy
-# rather than cancelling it mid-migration (a cancelled prod migration is worse
-# than a slightly stale deploy; the queued run then deploys the newer commit).
+# Serialize deploys per ref (#897). Both a release merge and its version strip
+# can trigger this workflow. When detect sees the strip on main, it defers the
+# merge's deploy to the strip. The lock still serializes fallback deploys and
+# other pushes, allowing in-flight migrations to finish.
 # A dispatched dev deploy runs on ref dev and takes the dev group. A call from
 # auto-bump-dev.yml evaluates this group in its caller's context (also dev);
 # whether it then applies to the call is not documented, which is why the
@@ -62,17 +58,17 @@ jobs:
   # Detect which environment to deploy to
   detect-environment:
     runs-on: ubuntu-latest
-    # p95 4 s (50 green runs to 2026-10-13); 10 is the floor.
-    timeout-minutes: 10
+    # The release-merge decision can wait up to eight minutes for auto-tag.
+    timeout-minutes: 15
     permissions:
-      actions: read # the release merge commit's deploy run, below
+      actions: read # auto-tag, previous deploy and release PR test runs
       contents: read
     outputs:
       environment: ${{ steps.detect.outputs.environment }}
       # The commit every job below checks out: the pushed commit on main, the
       # given `sha` (or the head of dev) for the dev worker.
       sha: ${{ steps.detect.outputs.sha }}
-      # 'true' when test-gate is skipped because the commit before passed it.
+      # 'true' when a release strip has proof of a gate for the same code.
       gate_reused: ${{ steps.reuse.outputs.gate_reused }}
     steps:
       # A called run carries its caller's event (a push to dev), hence the ref test.
@@ -85,6 +81,15 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: scripts/ci/classify-push.sh >> "$GITHUB_OUTPUT"
 
+      - name: Defer to an observed release strip
+        id: merge-plan
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.sha == '' && steps.push.outputs.auto_bump == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: bash scripts/ci/release-deploy-plan.sh merge >> "$GITHUB_OUTPUT"
+
       - name: Detect environment
         id: detect
         env:
@@ -93,6 +98,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           INPUT_SHA: ${{ inputs.sha }}
+          DEPLOY: ${{ steps.merge-plan.outputs.deploy }}
         run: |
           # A call from auto-bump-dev.yml always passes `sha`; a dispatch may not.
           if [[ -n "$INPUT_SHA" || "$EVENT" == "workflow_dispatch" ]]; then
@@ -114,43 +120,26 @@ jobs:
             echo "environment=dev" >> "$GITHUB_OUTPUT"
             echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           elif [[ "$EVENT" == "push" && "$REF" == "refs/heads/main" ]]; then
+            if [[ "$DEPLOY" == "false" ]]; then
+              exit 0
+            fi
             echo "environment=production" >> "$GITHUB_OUTPUT"
             echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::$EVENT on $REF deploys nothing: production deploys on a push to main, dev when auto-bump-dev.yml calls this"
           fi
 
-      # THE RELEASE STRIP COMMIT REUSES THE RELEASE MERGE'S GATE. A release pushes
-      # two commits to main: the dev -> main merge, then auto-tag.yml's commit that
-      # only strips -devN from the version. Both deploy (see the note on concurrency
-      # above), and each ran the full 18-minute test-gate over the same code. When
-      # this push is that strip commit (the bot's single version-only commit on top
-      # of the previous head, scripts/ci/classify-push.sh) and the previous head's
-      # own deploy run passed test-gate, this run skips it. The concurrency group
-      # means that run has finished by the time this one starts. In every other
-      # case, including any doubt or API failure, test-gate runs as before.
-      - name: Reuse the previous commit's gate
+      # The bot's single version-only commit can reuse the previous deploy gate
+      # or the release PR's Tests run when the script proves the same code ran.
+      - name: Reuse the gate for a release strip
         id: reuse
-        if: steps.detect.outputs.environment == 'production' && steps.push.outputs.auto_bump == 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.sha == '' && steps.detect.outputs.environment == 'production' && steps.push.outputs.auto_bump == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BEFORE: ${{ github.event.before }}
-        run: |
-          run_id=$(gh api "repos/$GH_REPO/actions/workflows/deploy-backend.yml/runs?head_sha=$BEFORE&event=push&branch=main&status=completed&per_page=1" \
-            --jq '.workflow_runs[0].id // empty') || run_id=""
-          gate=""
-          if [ -n "$run_id" ]; then
-            gate=$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "test-gate")][0].conclusion // empty') || gate=""
-          fi
-          if [ "$gate" = "success" ]; then
-            echo "gate_reused=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::test-gate skipped: $BEFORE passed it in run $run_id, and this push only changes the version"
-          else
-            echo "gate_reused=false" >> "$GITHUB_OUTPUT"
-            echo "test-gate runs: the deploy run of $BEFORE is '${run_id:-not found}', its test-gate '${gate:-unknown}'"
-          fi
+          INPUT_SHA: ${{ inputs.sha }}
+        run: bash scripts/ci/release-deploy-plan.sh strip >> "$GITHUB_OUTPUT"
 
   # Gate (#897): the exact commit being deployed must pass the same required
   # tier test.yml enforces for landing (typecheck + lint + pure unit tests)
@@ -327,8 +316,10 @@ jobs:
       - name: Install backend dependencies
         run: cd backend && bun install
 
+      # The same whole type check as test.yml's lint job: root, backend/src, the two test
+      # ratchet lists and the test import check (#1444).
       - name: Type check
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       - name: Lint
         run: bun run lint
@@ -514,8 +505,7 @@ jobs:
     # implicit needs-success gate, so this is what actually blocks a prod deploy
     # on a red build. `!cancelled()` lets this job run when test-gate was skipped,
     # which it is only when detect-environment found the gate already passed for
-    # this exact code (the release strip commit, see "Reuse the previous commit's
-    # gate"); any other skip, a failure or a cancellation still blocks the deploy.
+    # the release strip's code (see "Reuse the gate for a release strip").
     if: >-
       !cancelled()
       && needs.detect-environment.outputs.environment == 'production'
@@ -571,11 +561,8 @@ jobs:
         run: npx wrangler deploy -c wrangler-sccn.toml
 
       # Post-deploy smoke on PRODUCTION. This is the guard the release most needs:
-      # after the dev->main deploy, require api.nemar.org/health to report the
-      # just-deployed version so a silently-failed prod deploy goes RED instead of
-      # leaving prod on old code. The release deploys twice (pre-strip -devN, then
-      # the stripped tag), and each job checks out its own commit, so EXPECTED is
-      # always that deploy's own package.json version.
+      # require api.nemar.org/health to report the deployed commit's package.json
+      # version so a silently failed deploy leaves a failed smoke check.
       - name: Smoke test production worker (/health version must match the deploy)
         run: |
           EXPECTED="$(jq -r .version package.json)"
@@ -654,16 +641,12 @@ jobs:
           exit 1
 
       - name: Check release-tag drift (informational)
-        # Surfaces git-tag vs running-Worker drift (#897). The release pipeline
-        # deploys the pre-strip merge commit first (untagged) and then the
-        # auto-tag strip commit (tagged) -- serialized by the concurrency group
-        # above -- so an untagged deploy here is EXPECTED as the first of the
-        # pair and only worth attention if no tagged deploy follows. Never fails
-        # the deploy; just annotates the run so tag/worker drift is visible.
+        # Surfaces git-tag vs running-Worker drift (#897). Auto-tag may still
+        # be creating the tag, or we may have deployed a fully gated fallback.
         run: |
           SHA="$(git rev-parse --short HEAD)"
           if TAG="$(git describe --exact-match --tags HEAD 2>/dev/null)"; then
             echo "::notice::Deployed production at tagged release ${TAG} (${SHA})."
           else
-            echo "::warning::Deployed production commit ${SHA} has no matching release tag. Expected for the pre-strip merge commit (the auto-tag strip commit deploys the tagged version next). If no tagged deploy follows, prod is running an untagged build."
+            echo "::warning::Deployed production commit ${SHA} has no matching release tag. Check auto-tag and the deploy plan to confirm which version should be serving."
           fi

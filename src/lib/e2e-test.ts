@@ -26,8 +26,15 @@ import {
 } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "./git-annex/init.js";
+import {
+  type ExpectedRemotes,
+  expectedFromS3Config,
+  verifyExpectedRemotes,
+} from "./git-annex/remote-verify.js";
 import { runCommand } from "./git-annex/run-command.js";
 import {
+  type S3Credentials,
+  awsCredentialEnv,
   clearAnnexCredentials,
   configureS3Remote,
   enableS3Remote,
@@ -94,6 +101,16 @@ function assertOk(result: { success: boolean; error?: string }, msg: string) {
 function getCreds(ctx: E2EContext) {
   if (!ctx.creds) throw new Error("credentials not yet fetched");
   return ctx.creds;
+}
+
+/**
+ * The nemar-s3 this run configures (#2675): the backend's S3 configuration for the test dataset,
+ * which names staging's own bucket on staging. With `credentials`, its bucket marker is read too.
+ * At the pushes it is redundant today (configureS3Remote, or the vouch after the clone, has already
+ * verified the remote), and kept so a push never falls back to the production defaults.
+ */
+function expectedNemarS3(ctx: E2EContext, credentials?: S3Credentials): ExpectedRemotes {
+  return expectedFromS3Config(getCreds(ctx).s3, awsCredentialEnv(credentials));
 }
 
 /**
@@ -225,7 +242,9 @@ export async function runE2ETest(options: {
     {
       name: "Push to GitHub",
       fn: async () => {
-        const pushResult = await pushToGitHub(uploadDir);
+        const pushResult = await pushToGitHub(uploadDir, "origin", undefined, {
+          expectedRemotes: expectedNemarS3(ctx),
+        });
         assertOk(pushResult, "pushToGitHub");
         if (pushResult.warning) {
           log(ctx, `Warning: ${pushResult.warning}`);
@@ -243,6 +262,15 @@ export async function runE2ETest(options: {
         if (!enableResult.success) {
           throw new Error(`enableS3Remote: ${enableResult.error}`);
         }
+        // git-annex 10.20261113 and later leaves the enabled nemar-s3 unverified, and refuses the
+        // raw `git annex get` below and the update's copy and push until it is vouched for
+        // (#2675): vouched for only as the remote the backend's S3 configuration names, its
+        // bucket marker read with the run's credentials. A no-op on an older git-annex.
+        const vouched = await verifyExpectedRemotes(
+          cloneDir,
+          expectedNemarS3(ctx, toS3Credentials(getCreds(ctx).credentials)),
+        );
+        if (!vouched.ok) throw new Error(vouched.error);
         log(ctx, `Clone at ${cloneDir}, S3 remote enabled: ${enableResult.enabled}`);
       },
     },
@@ -323,7 +351,9 @@ export async function runE2ETest(options: {
 
         await clearAnnexCredentials(cloneDir);
 
-        const pushResult = await pushToGitHub(cloneDir, "origin", branchName);
+        const pushResult = await pushToGitHub(cloneDir, "origin", branchName, {
+          expectedRemotes: expectedNemarS3(ctx),
+        });
         assertOk(pushResult, "pushToGitHub (update branch)");
 
         const annexPush = await pushAnnexBranchToGitHub(cloneDir, "origin");

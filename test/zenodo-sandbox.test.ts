@@ -349,7 +349,7 @@ describe("Zenodo Sandbox Integration", () => {
       };
       expect(updated.metadata.title).toBe("Updated Title");
       expect(updated.metadata.description).toBe("Updated description");
-      console.log(`   ✓ Updated deposition metadata`);
+      console.log("   ✓ Updated deposition metadata");
     });
 
     test("can update keywords and license", async () => {
@@ -418,7 +418,7 @@ describe("Zenodo Sandbox Integration", () => {
       };
       expect(updated.metadata.keywords).toEqual(["neuroscience", "BIDS", "EEG"]);
       expect(updated.metadata.license).toBe("cc-by-nc-4.0");
-      console.log(`   ✓ Updated keywords and license`);
+      console.log("   ✓ Updated keywords and license");
     });
 
     test("can add related identifiers", async () => {
@@ -489,7 +489,7 @@ describe("Zenodo Sandbox Integration", () => {
       };
       expect(updated.metadata.related_identifiers).toHaveLength(1);
       expect(updated.metadata.related_identifiers[0].identifier).toContain("nm099999");
-      console.log(`   ✓ Added related identifiers`);
+      console.log("   ✓ Added related identifiers");
     });
   });
 

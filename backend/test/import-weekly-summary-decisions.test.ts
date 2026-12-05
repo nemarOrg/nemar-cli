@@ -18,6 +18,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type NeurobagelWeekly,
   type RfcWeekFacts,
+  type TicketWeekFacts,
   type VerdictDays,
   weeklyAttention,
 } from "../../shared/contract/weekly-attention";
@@ -40,7 +41,48 @@ import {
   weeklyHeadline,
   weeklySummaryLogLine,
 } from "../src/services/import-weekly-summary";
+import { MISS_CAUSES, type PublishMetrics } from "../src/services/publish-metrics";
 import { repullWeekFacts } from "./helpers/repull-week";
+import { weeklySectionOf } from "./helpers/weekly-section";
+
+/** A measured month: some first imports timed, two open misses, availability known. */
+function publishWeek(over: Partial<PublishMetrics> = {}): PublishMetrics {
+  const byCause = Object.fromEntries(MISS_CAUSES.map((c) => [c, 0])) as Record<
+    (typeof MISS_CAUSES)[number],
+    number
+  >;
+  byCause.quarantined = 1;
+  byCause["held-for-screen"] = 1;
+  return {
+    generated_at: "2026-09-09T03:00:00.000Z",
+    window_days: 30,
+    target_hours: 24,
+    measured_since: "2026-08-01T00:00:00.000Z",
+    first_imports: {
+      buckets: { under_6h: 11, "6h_to_24h": 3, over_24h: 2, unknown: 1 },
+      median_hours: 1.5,
+      p90_hours: 30.25,
+      backlog_published: 4,
+    },
+    repull_versions: 5,
+    open: {
+      misses: [],
+      misses_by_cause: byCause,
+      within_target: 2,
+      unknown_start: 0,
+    },
+    availability: {
+      mirrors: 600,
+      complete: 580,
+      under_90_pct: 7,
+      incomplete_90_pct_or_more: 3,
+      unknown: 10,
+      pct_bytes_deciles: [1, 0, 0, 1, 0, 2, 0, 1, 2, 583],
+      generated_at_age_hours: { median: 48, oldest: 400.5 },
+    },
+    ...over,
+  };
+}
 
 /** A Neurobagel week in which all four checks ran and were healthy on all seven days. */
 function neurobagelWeek(over: Partial<NeurobagelWeekly> = {}): NeurobagelWeekly {
@@ -120,6 +162,22 @@ function rfcWeek(over: Partial<RfcWeekFacts> = {}): RfcWeekFacts {
   };
 }
 
+/** A quiet ticket week: work waiting, nothing escalated and idle. */
+function ticketWeek(over: Partial<TicketWeekFacts> = {}): TicketWeekFacts {
+  return {
+    open: 3,
+    pending: 2,
+    escalated: 1,
+    unassigned: 4,
+    arrived: 6,
+    oldestOpenDays: 11,
+    escalatedIdle: 0,
+    filtered: { bulk: 5, auto_reply: 7, bounce: 8, rate_limited: 9 },
+    spam: 10,
+    ...over,
+  };
+}
+
 /** A healthy week with everything known. Overridden per test. */
 function facts(over: Partial<WeeklySummaryFacts> = {}): WeeklySummaryFacts {
   return {
@@ -146,6 +204,11 @@ function facts(over: Partial<WeeklySummaryFacts> = {}): WeeklySummaryFacts {
     upstream: upstreamPass(),
     repulls: repullWeekFacts(),
     rfcs: rfcWeek(),
+    tickets: ticketWeek(),
+    heartbeats: { rows: [], late: 0, failing: 0, notWired: 0 },
+    d1Ticks: [],
+    credentials: { ok: 1, expiring: 0, expired: 0, rejected: 0, noExpiry: 0, stale: 0 },
+    publishMetrics: publishWeek(),
     errors: [],
     ...over,
   };
@@ -212,6 +275,18 @@ describe("isoWeekLabel", () => {
     // A time late on Sunday UTC must not read as Monday because the host is ahead.
     expect(isoWeekLabel(new Date("2026-09-06T23:59:59Z"))).toBe("2026-W36");
     expect(isoWeekLabel(new Date("2026-09-07T00:00:00Z"))).toBe("2026-W37");
+  });
+});
+
+test("the CLI's shared attention rule treats absent ledger fields as unknown", () => {
+  const { heartbeats: _jobs, d1Ticks: _ticks, credentials: _credentials, ...older } = facts();
+  expect(weeklyAttention(older)).toMatchObject({
+    attention: true,
+    problems: [
+      "scheduled job states could not be determined",
+      "D1 statements per tick could not be determined",
+      "credential states could not be determined",
+    ],
   });
 });
 
@@ -1039,5 +1114,156 @@ describe("the upstream freshness section (epic #1046 phase 4b)", () => {
     const unknown = weeklySummaryLogLine(facts({ upstream: null }), 12);
     expect(unknown).toContain("upstream_stale=unknown");
     expect(unknown).toContain("upstream_unchecked=unknown");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The support tickets' section (#1967)
+// ---------------------------------------------------------------------------
+
+const ticketSectionOf = (body: string): string => weeklySectionOf(body, "Support tickets");
+
+describe("the support tickets section", () => {
+  test("every count is printed under its own label, and a quiet week asks for nothing", () => {
+    const f = facts();
+    const section = ticketSectionOf(buildWeeklySummaryBody(f, f.windowEnd));
+    // Each count is distinct, so a line that printed one under another's label would show.
+    for (const line of [
+      "| Open | 3 |",
+      "| Pending | 2 |",
+      "| Escalated | 1 |",
+      "| Of those, unassigned | 4 |",
+      "| Oldest of those | 11 days |",
+      "| Escalated with no staff action for 7 days | 0 |",
+      "| Arrived this week | 6 |",
+      "| Filed quietly as bulk or list mail this week | 5 |",
+      "| Filed quietly as an automatic reply this week | 7 |",
+      "| Filed quietly as a bounce this week | 8 |",
+      "| Filed quietly, sender over the hourly cap this week | 9 |",
+      "| Marked spam, of this week's | 10 |",
+    ]) {
+      expect(section).toContain(line);
+    }
+    expect(weeklyHeadline(f).attention).toBe(false);
+  });
+
+  test("no ticket in a working status is 'none', not zero days and not unknown", () => {
+    const f = facts({
+      tickets: ticketWeek({ open: 0, pending: 0, escalated: 0, oldestOpenDays: null }),
+    });
+    expect(ticketSectionOf(buildWeeklySummaryBody(f, f.windowEnd))).toContain(
+      "| Oldest of those | none |",
+    );
+  });
+
+  test("an escalated ticket idle for a week asks for attention", () => {
+    const h = weeklyHeadline(facts({ tickets: ticketWeek({ escalatedIdle: 2 }) }));
+    expect(h.attention).toBe(true);
+    expect(h.line).toContain("2 escalated ticket(s) with no staff action for 7 days");
+  });
+
+  test("a large backlog alone asks for nothing: it is reported, not attention", () => {
+    const h = weeklyHeadline(
+      facts({ tickets: ticketWeek({ open: 400, unassigned: 400, oldestOpenDays: 90 }) }),
+    );
+    expect(h.attention).toBe(false);
+  });
+
+  test("an unread ticket week is unknown, never zero, and asks for attention", () => {
+    const f = facts({ tickets: null });
+    const section = ticketSectionOf(buildWeeklySummaryBody(f, f.windowEnd));
+    expect(section).toContain("**unknown**, not zero");
+    expect(section).not.toMatch(/\| 0 \|/);
+    expect(weeklyAttention(f).problems).toContain("support ticket counts could not be determined");
+  });
+
+  test("a consumer without the field (an older backend) is unknown too", () => {
+    const { tickets: _omitted, ...older } = facts();
+    expect(weeklyAttention(older).problems).toContain(
+      "support ticket counts could not be determined",
+    );
+  });
+});
+
+describe("the time-to-publish section (epic #2713, #2717)", () => {
+  const NOW = "2026-09-09T03:00:00Z";
+
+  test("states the buckets, the median and p90, the backlog, the re-pulls and availability", () => {
+    const body = buildWeeklySummaryBody(facts(), NOW);
+    expect(body).toContain("## Time to publish");
+    expect(body).toContain("| Under 6 hours | 11 |");
+    expect(body).toContain("| 6 to 24 hours | 3 |");
+    expect(body).toContain("| **Over 24 hours** | **2** |");
+    expect(body).toContain("| Time unknown | 1 |");
+    expect(body).toContain("| Median | 1.5 h |");
+    expect(body).toContain("| 90th percentile | 30.25 h |");
+    expect(body).toContain("| Backlog (snapshot older than the measurement), not timed | 4 |");
+    expect(body).toContain("| Re-pulled versions, not timed | 5 |");
+    expect(body).toContain("| `quarantined` | 1 |");
+    expect(body).toContain("| `held-for-screen` | 1 |");
+    expect(body).toContain("| `not-yet-dispatched` | 0 |");
+    expect(body).toContain("complete 580, under 90 percent of bytes 7");
+    expect(body).toContain("48 h old at the median and 400.5 h at the oldest");
+  });
+
+  test("a section that could not be computed says unknown, not zero", () => {
+    const body = buildWeeklySummaryBody(facts({ publishMetrics: null }), NOW);
+    expect(body).toContain("Time to publish could not be computed for this report.");
+    expect(body).not.toContain("| Under 6 hours |");
+  });
+
+  test("an unknown median, p90 and figure age print unknown, never 0 h", () => {
+    const body = buildWeeklySummaryBody(
+      facts({
+        publishMetrics: publishWeek({
+          first_imports: {
+            buckets: { under_6h: 0, "6h_to_24h": 0, over_24h: 0, unknown: 3 },
+            median_hours: null,
+            p90_hours: null,
+            backlog_published: 0,
+          },
+          measured_since: null,
+        }),
+      }),
+      NOW,
+    );
+    expect(body).toContain("| Median | unknown |");
+    expect(body).toContain("| 90th percentile | unknown |");
+    expect(body).not.toContain("| Median | 0 h |");
+    expect(body).toContain("No discovery scan has recorded a snapshot time yet");
+  });
+
+  test("names no dataset: the report is filed on a public-facing repository", () => {
+    const body = buildWeeklySummaryBody(
+      facts({
+        publishMetrics: publishWeek({
+          open: {
+            misses: [
+              {
+                source_id: "ds004362",
+                dataset_id: "on004362",
+                tag: "1.0.1",
+                snapshot_created_at: "2026-09-01T00:00:00.000Z",
+                clock_started_at: "2026-09-01T00:00:00.000Z",
+                hours_waiting: 195,
+                cause: "quarantined",
+                held_cause: null,
+                backlog: false,
+              },
+            ],
+            misses_by_cause: { ...publishWeek().open?.misses_by_cause } as Record<
+              (typeof MISS_CAUSES)[number],
+              number
+            >,
+            within_target: 0,
+            unknown_start: 0,
+          },
+        }),
+      }),
+      NOW,
+    );
+    expect(body).toContain("Not public 24 hours after the snapshot: **1**");
+    expect(body).not.toContain("ds004362");
+    expect(body).not.toContain("on004362");
   });
 });

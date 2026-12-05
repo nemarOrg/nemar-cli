@@ -48,6 +48,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /mail/reprocess": 1,
   "PUT /mail/tickets/:id/summary": 1,
 
+  // Epic #2731: the MeSH mirror's state and one sync step per request. One handler each.
+  "GET /mesh": 1,
+  "POST /mesh/sync": 1,
+
   // Epic #2005 phase A2 (ADR 0118): the compute policy and the allocation pools. The owner-only
   // ones are two handlers (the owner check, then the handler); an admin's are one.
   "GET /compute/policy": 2,
@@ -114,6 +118,10 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // handler each (the router's admin middleware is the only gate; the decisions are an administrator's,
   // not only an owner's). The by-id twins exist for an account with no username.
   "GET /compute/access": 1,
+  // #2085 and #2088: the count the listing pages through, and one account in its shape. One handler
+  // each: the router's admin middleware is the whole gate.
+  "GET /compute/access/count": 1,
+  "GET /compute/access/by-id/:id": 1,
   "POST /compute/access/grant/:username": 1,
   "POST /compute/access/grant/by-id/:id": 1,
   "POST /compute/access/deny/:username": 1,
@@ -255,10 +263,15 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // OpenNeuro imports
   "POST /datasets/import": 4,
   "GET /imports": 1,
+  // Epic #2713 (#2717): time to publish and availability of the OpenNeuro mirrors.
+  "GET /imports/publish-metrics": 1,
+  // Epic #2713 (#2715, ADR 0157): the held mirror imports and their causes.
+  "GET /imports/held": 1,
   "POST /imports/:id/rollback": 1,
   "POST /imports/:id/retry": 1,
   "POST /imports/:id/verify": 1,
   "POST /imports/dispatch-cooldown": 2,
+  "POST /imports/dispatch-lease": 2,
   "POST /imports/issue-triage": 1,
 
   // Staging exemplars (epic #923, Phase 5)
@@ -329,6 +342,7 @@ const EXPECTED_ENTRIES: Record<string, number> = {
 
   // Weekly import summary (issue #1312, epic #1306 phase 4)
   "POST /imports/weekly-summary": 1,
+  "GET /heartbeats": 1,
 
   // Neurobagel artifact store (epic #1586 phase 4, ADR 0084): the status read, and
   // the dry-run-by-default regeneration (zValidator + handler on the strict body).
@@ -434,7 +448,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(285);
+    expect(adminRoutes.routes.length).toBe(294);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

@@ -72,6 +72,7 @@ const STATUS = `${SVC}/neurobagel-status.ts`;
 const WEEKLY_SVC = `${SVC}/import-weekly-summary.ts`;
 const WEEKLY_GATHER = `${SVC}/import-weekly-summary-sweep.ts`;
 const INDEX = "backend/src/index.ts";
+const CRON_SAFETY = `${SVC}/cron-safety.ts`;
 const CONTRACT = "shared/contract/neurobagel-admin.ts";
 const ATTENTION = "shared/contract/weekly-attention.ts";
 const CLI = "src/commands/admin.ts";
@@ -378,16 +379,16 @@ export const MUTANTS: Mutant[] = [
     id: "H04-raw-sweep-in-the-cron",
     layer: "run",
     file: INDEX,
-    find: "        runNeurobagelVerificationSweepCron(env)\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);",
+    find: '        beat("neurobagel-verification", () => runNeurobagelVerificationSweepCron(env))\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);',
     replace:
-      "        runNeurobagelVerificationSweep(env)\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);",
+      '        beat("neurobagel-verification", () => runNeurobagelVerificationSweep(env))\n          .then((r) => {\n            if (!r) return;\n            const line = verificationLogLine(r);',
     note: "the cron calls the unguarded sweep and skips the production fence",
     tests: [SCAN, WIRING],
   },
   {
     id: "H05-on-the-dev-allowlist",
     layer: "run",
-    file: INDEX,
+    file: CRON_SAFETY,
     find: '  "purgeExpiredTickets",\n] as const;',
     replace: '  "purgeExpiredTickets",\n  "runNeurobagelVerificationSweepCron",\n] as const;',
     note: "the verification cron is declared safe for the dev worker",

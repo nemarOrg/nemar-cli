@@ -51,6 +51,7 @@ import {
   type EligibilityInput,
   INELIGIBLE_WHY,
   RESUME_WHY_OF_INELIGIBLE,
+  STORED_CONFIRMING_MODELS,
   autoDenyCodeLine,
   autoDenyCodesColumn,
   autoDenyCodesOf,
@@ -110,7 +111,7 @@ function report(
     v: 2,
     evidence: { ...evidenceFor(), inputs: ABSENT_INPUTS, lineage: null, ...evidence },
     note_answer: "not_asked",
-    record: record("claude-haiku-5-5", "high"),
+    record: record("claude-opus-5-5", "medium"),
     ...over,
   });
   if (model === "claude-sonnet-5-5") {
@@ -119,7 +120,7 @@ function report(
   }
   return parsePublicationReviewReport(
     body,
-    model === "claude-haiku-5-5" ? {} : { models: [CONFIRMING_MODEL] },
+    model === "claude-haiku-5-5" ? {} : { models: STORED_CONFIRMING_MODELS },
   );
 }
 
@@ -210,9 +211,9 @@ describe("the mode and the cap", () => {
     }
   });
 
-  test("the confirming run is claude-sonnet-5-5 at max", () => {
-    expect(CONFIRMING_MODEL).toBe("claude-sonnet-5-5");
-    expect(CONFIRMING_EFFORT).toBe("max");
+  test("the confirming run is claude-opus-5-5 at medium, the review's own model and effort", () => {
+    expect(CONFIRMING_MODEL).toBe("claude-opus-5-5");
+    expect(CONFIRMING_EFFORT).toBe("medium");
   });
 });
 
@@ -441,7 +442,7 @@ describe("what may deny", () => {
       }
       return parsePublicationReviewReport(
         body,
-        model === "claude-haiku-5-5" ? {} : { models: [CONFIRMING_MODEL] },
+        model === "claude-haiku-5-5" ? {} : { models: STORED_CONFIRMING_MODELS },
       );
     };
 

@@ -60,8 +60,10 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   floorOutputs,
   fundPipelines,
   recipeRecord,
@@ -69,6 +71,7 @@ import {
   seedPipelinesAccount,
 } from "./helpers/compute-pipeline-fixture";
 import { roundTripD1, seedUser } from "./helpers/compute-seed";
+import { nextTestDatasetId } from "./helpers/fixture-ids";
 import {
   type GithubCompareStandin,
   startGithubCompareStandin,
@@ -92,7 +95,7 @@ beforeEach(async () => {
   github?.reset();
   await fx.reset();
   await seedComputeUsers(fx.harness.db);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();
@@ -142,10 +145,8 @@ function onBoth(name: string, body: (w: World) => Promise<void>) {
   }
 }
 
-let seq = 0;
 /** A dataset id of its own: Miniflare's D1 is never reset, so no case reuses one. */
-const freshId = () =>
-  `nm${String(20_000 + Math.floor(Math.random() * 60_000) + ++seq).padStart(6, "0")}`;
+const freshId = () => nextTestDatasetId();
 
 /**
  * A public EEG dataset whose Zarr copy is ready and whose tag and index name `COMMIT` (the happy world of the
@@ -617,7 +618,7 @@ describe("an input the executor does not run is refused before anything is writt
   test("where it runs, nemar-ica is no longer refused as a placeholder: the dry run gives the run's verdict and an administrator's run dispatches it on Tapis, recording that the index it could not use was not staged (MUTATION: set placeholder back to true)", async () => {
     const [w] = worlds() as [World];
     await ready(w);
-    // Its pool is the GPU allocation: a job of 10 cores and a GPU for 12 hours is held against it.
+    // Its pool is the GPU allocation: a job of 6 cores and a GPU for 12 hours is held against it.
     await fundPipelines(w.env(), 100_000_000, true);
     const env = w.env();
     // The world's index names the tag's commit but lists no stores, which the recipe could not use.
@@ -832,10 +833,10 @@ describe("the queue and the dry run read the input", () => {
         .prepare(
           `INSERT INTO compute_pipeline_stamps
              (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, refusal_code, updated_at)
-           VALUES (?1, 'v1.0.0', 'nemar-floor', '1.0.0-b2', 'eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4', 'zarr', ?2, 'failed',
+           VALUES (?1, 'v1.0.0', 'nemar-floor', ?3, ?4, 'zarr', ?2, 'failed',
                    'outputs_missing', datetime('now', '-30 days'))`,
         )
-        .bind(id, attempt)
+        .bind(id, attempt, FLOOR_TUPLE.version, FLOOR_TUPLE.engine)
         .run();
     }
     expect(await candidates(env, "zarr")).not.toContain(id);
@@ -959,8 +960,8 @@ describe("a succeeded stamp records what the run read", () => {
     expect((await stampsOf(w.d1, id))[0]).toMatchObject({
       state: "succeeded",
       input: "zarr",
-      recipe_version: "1.0.0-b2",
-      engine: "eegprep@0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+      recipe_version: FLOOR_TUPLE.version,
+      engine: FLOOR_TUPLE.engine,
       reader: READER,
       input_engine: "0.4.2",
       input_digest: DIGEST,

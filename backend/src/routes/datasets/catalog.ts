@@ -10,6 +10,7 @@
 import type { z } from "zod";
 import { formatFileSize } from "../../../../shared/bytes.js";
 import {
+  ZARR_LAST_ERROR_PATTERN,
   datasetDetailEnvelopeSchema,
   datasetListEnvelopeSchema,
 } from "../../../../shared/contract/dataset.js";
@@ -289,6 +290,9 @@ export function parseZarrDataFailures(
   discovered?: number;
   events_upload_failed?: boolean;
   manifest_upload_failed?: boolean;
+  codes?: Record<string, number>;
+  codes_truncated?: true;
+  last_error?: string;
 } | null {
   const unparseable = (reason: string): null => {
     console.error("[catalog] zarr_data_failures unparseable, treating as none", {
@@ -331,6 +335,24 @@ export function parseZarrDataFailures(
     // reported as failed", which is the same reading as false.
     const events_upload_failed = obj.events_upload_failed === true ? true : undefined;
     const manifest_upload_failed = obj.manifest_upload_failed === true ? true : undefined;
+    // #1805: per-code counts. A malformed entry is dropped, the
+    // same way a garbage `pending` is, rather than serving a shape the
+    // contract does not declare.
+    let codes: Record<string, number> | undefined;
+    if (obj.codes && typeof obj.codes === "object" && !Array.isArray(obj.codes)) {
+      const valid = Object.entries(obj.codes as Record<string, unknown>).filter(
+        (entry): entry is [string, number] =>
+          Number.isInteger(entry[1]) && (entry[1] as number) >= 0,
+      );
+      codes = valid.length > 0 ? Object.fromEntries(valid) : undefined;
+    }
+    const codes_truncated = obj.codes_truncated === true ? true : undefined;
+    // Served only when it is the bounded code the writer stores: a row written
+    // by hand, or by a writer that stored free text, could carry a path.
+    const last_error =
+      typeof obj.last_error === "string" && ZARR_LAST_ERROR_PATTERN.test(obj.last_error)
+        ? obj.last_error
+        : undefined;
     return {
       count,
       detail_ref,
@@ -339,6 +361,9 @@ export function parseZarrDataFailures(
       ...(discovered === undefined ? {} : { discovered }),
       ...(events_upload_failed === undefined ? {} : { events_upload_failed }),
       ...(manifest_upload_failed === undefined ? {} : { manifest_upload_failed }),
+      ...(codes === undefined ? {} : { codes }),
+      ...(codes_truncated === undefined ? {} : { codes_truncated }),
+      ...(last_error === undefined ? {} : { last_error }),
     };
   }
   return unparseable(
@@ -426,6 +451,15 @@ export function parseMinScore(c: FilterQueryContext): number {
   const minScoreParam = c.req.query("min_score");
   const parsed = minScoreParam === undefined ? Number.NaN : Number.parseFloat(minScoreParam);
   return Number.isFinite(parsed) ? Math.max(0, Math.min(parsed, 1)) : DEFAULT_MIN_SCORE;
+}
+
+/**
+ * `correct=0` asks `GET /datasets/search` to search the words as typed: no
+ * misspelling is corrected and the response carries no `corrected_query`.
+ * Absent or any other value keeps the correction (ADR 0116 item 5).
+ */
+export function parseCorrect(c: FilterQueryContext): boolean {
+  return c.req.query("correct") !== "0";
 }
 
 /**
@@ -1311,6 +1345,7 @@ export function registerCatalogRoutes(datasetRoutes: DatasetsRouter): void {
         limit,
         offset,
         minScore,
+        correct: parseCorrect(c),
         // The caller's own visibility (GET /datasets/:id's rule). The default
         // `no-store` above stays on EVERY response, because any of them may now
         // carry a private row.

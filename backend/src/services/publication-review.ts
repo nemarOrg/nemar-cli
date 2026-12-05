@@ -47,15 +47,16 @@ import { screenGate } from "../../../shared/identifier-screen-report.js";
 import { isOneOf } from "../../../shared/pr-review.js";
 import { CONFIRMING_EFFORT, CONFIRMING_MODEL } from "../../../shared/publication-auto-deny.js";
 import {
-  DEPOSITOR_DAILY_CAP,
   NEVER_REACHED_MODEL,
   PLATFORM_DAILY_CAP,
   PUBLICATION_REVIEW_DEADLINE_MINUTES,
   PUBLICATION_REVIEW_MODELS,
   type PublicationCallbackOutcome,
-  type PublicationDeclineDetail,
   type PublicationReviewReport,
   type PublicationReviewState,
+  REPOSITORY_REVIEW_CAP,
+  REPOSITORY_WINDOW_DAYS,
+  type WrittenDeclineDetail,
   reportReasons,
   verdictOf,
 } from "../../../shared/publication-review.js";
@@ -146,14 +147,18 @@ async function tryMailAfterAnswer(
  * failed dispatch, the watchdog giving up) can change what the calls before it cost.
  *
  * An attempt reached a model, or may yet, when it is still `dispatched` (the job may claim it) or
- * has reported, or a claim was taken and it did not end in a word that says no model was reached.
- * The claim precedes any model spend, so a row nobody claimed (the workflow undeployed, Actions
- * down) held no model: it does not count, and five of them do not exhaust a depositor.
- * Derived from `NEVER_REACHED_MODEL`, so the cap and the restart rule cannot disagree about which
- * attempts were free.
+ * has reported, or its claim was taken AND the Worker served it its inputs, and it did not end in a
+ * word that says no model was reached. The job builds the prompt from the inputs the Worker serves
+ * (ADR 0139, decision 6), so no model is called before `inputs_served_at`: a row nobody claimed
+ * (the workflow undeployed, Actions down), or one claimed whose job stopped before its inputs (a
+ * `main` that moved since the dispatch, a checkout that failed), held no model. It does not count,
+ * and five of them do not exhaust a dataset's allowance (#2554: 87 moved branches spent 87 slots on
+ * 2026-11-29). `inputs_served_at` keeps the first serve of a row, so a restart of a row that was
+ * once served counts, which over-counts and never under-counts. Derived from `NEVER_REACHED_MODEL`,
+ * so the cap and the restart rule cannot disagree about which attempts were free.
  */
 const ATTEMPT_REACHED_SQL = `(state IN ('dispatched', 'reported')
-    OR (claimed_at IS NOT NULL AND (state = 'unreported'
+    OR (claimed_at IS NOT NULL AND inputs_served_at IS NOT NULL AND (state = 'unreported'
         OR (state = 'errored' AND detail NOT IN (${NEVER_REACHED_MODEL.map(sqlWord).join(", ")})))))`;
 
 /**
@@ -169,37 +174,47 @@ export const CAP_CALLS_SQL = `COALESCE(SUM(attempts), 0)
  * slots in the same write), so two starts that race each see the other and at most the cap
  * survive; checking before inserting let a burst all pass the same check.
  *
- * The depositor's tally includes calls an administrator started on the depositor's requests, and
- * it is intended: an administrator is not held by the depositor's allowance (it exists to stop a
- * depositor spending the platform's money), but the call still costs the platform, so it bounds
- * the depositor's own next request. See `capDecision`. A confirming run (ADR 0139, `confirm_of`
- * set) is the platform's own check, so it is left out of the depositor's tally; the platform's
- * allowance still counts it.
+ * The repository's tally (#2574) is keyed by `dataset_id`, the dataset's one repository, so every
+ * request, commit, release kind and depositor of the dataset shares it, and a depositor's other
+ * datasets do not. It includes calls an administrator started on the dataset, and it is intended:
+ * an administrator is not held by the repository's allowance (it exists to stop automatic reviews
+ * of one repository spending the platform's money), but the call still costs the platform, so it
+ * bounds the dataset's next automatic review. See `capDecision`. A confirming run (ADR 0139,
+ * `confirm_of` set) is the platform's own check, so it is left out of the repository's tally; the
+ * platform's allowance still counts it.
+ *
+ * The window is read on `created_at`, which D1 stamps to the second, and the bound is inclusive:
+ * a call stamped exactly seven days ago, to the second, still counts. A restart re-stamps its row's
+ * `created_at` and keeps its earlier calls in `attempts`, so a restarted row's earlier calls are
+ * counted from the restart, not from when they were made: the tally can over-count, never
+ * under-count. A superseded row keeps its stamp and its calls.
  */
-export const DEPOSITOR_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
-  WHERE requested_by = ? AND confirm_of IS NULL AND created_at >= datetime('now', '-1 day')
+export const REPOSITORY_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
+  WHERE dataset_id = ? AND confirm_of IS NULL
+    AND created_at >= datetime('now', '-${REPOSITORY_WINDOW_DAYS} days')
     AND id <= ?`;
 export const PLATFORM_RANK_SQL = `SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews
   WHERE created_at >= datetime('now', '-1 day') AND id <= ?`;
 
 /**
  * Which allowance, if any, the row just inserted (or restarted) is over. An administrator who
- * starts a review by name is held by the platform's allowance only: the depositor's exists to
- * stop a depositor spending the platform's money, and an administrator is not one. The call still
- * counts toward the depositor's tally (see {@link DEPOSITOR_RANK_SQL}).
+ * starts a review by name, and a confirming run, are held by the platform's allowance only: the
+ * repository's exists to stop automatic reviews of one repository spending the platform's money.
+ * An administrator's call still counts toward the repository's tally (see
+ * {@link REPOSITORY_RANK_SQL}). The dataset is the request's stored `dataset_id`, never a caller's.
  */
 async function capDecision(
   db: Db,
-  row: { requestedBy: number },
+  row: { datasetId: string },
   rankId: number,
-  skipDepositorCap: boolean,
-): Promise<PublicationDeclineDetail | null> {
-  if (!skipDepositorCap) {
-    const depositor = await db
-      .prepare(DEPOSITOR_RANK_SQL)
-      .bind(row.requestedBy, rankId)
+  skipRepositoryCap: boolean,
+): Promise<WrittenDeclineDetail | null> {
+  if (!skipRepositoryCap) {
+    const repository = await db
+      .prepare(REPOSITORY_RANK_SQL)
+      .bind(row.datasetId, rankId)
       .first<{ n: number }>();
-    if ((depositor?.n ?? 0) > DEPOSITOR_DAILY_CAP) return "depositor_limit";
+    if ((repository?.n ?? 0) > REPOSITORY_REVIEW_CAP) return "repository_limit";
   }
   const platform = await db.prepare(PLATFORM_RANK_SQL).bind(rankId).first<{ n: number }>();
   if ((platform?.n ?? 0) > PLATFORM_DAILY_CAP) return "platform_limit";
@@ -215,12 +230,20 @@ function endedBeforeAModel(row: PublicationReviewRow): boolean {
 
 /**
  * Whether a row's attempt reached a model, as far as a restart can tell. A restart replaces the
- * nonce, so an attempt that is not claimed by then never can be: a `dispatched` row counts here
- * only once a claim was taken. (The allowance counts a `dispatched` row whole, because there the
- * job may still claim it.)
+ * nonce, so an attempt that is not claimed and served by then never can be: a `dispatched` row
+ * counts here only once a claim was taken and its inputs served, as in {@link ATTEMPT_REACHED_SQL}.
+ * (The allowance counts a `dispatched` row whole, because there the job may still claim it.)
  */
 function attemptReachedModel(row: PublicationReviewRow): boolean {
-  return row.claimedAt !== null && row.state !== "declined" && !endedBeforeAModel(row);
+  // A report was made by a model, whatever the row's serve stamp says (rows from before migration
+  // 0152 have none).
+  if (row.state === "reported") return true;
+  return (
+    row.claimedAt !== null &&
+    row.inputsServedAt !== null &&
+    row.state !== "declined" &&
+    !endedBeforeAModel(row)
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -231,8 +254,8 @@ function attemptReachedModel(row: PublicationReviewRow): boolean {
  * Every word a start can answer with: the admin contract's (a run went, a request that cannot be
  * started, a hand-over that failed), plus two that belong to a screen result's start alone.
  * `duplicate`: a screen result found a review of its commit and release kind already on record,
- * which is not an error and buys nothing. `depositor_limit`: the depositor's allowance, which holds
- * a screen result's start and never an administrator's, because an administrator is held by the
+ * which is not an error and buys nothing. `repository_limit`: the dataset's allowance (#2574),
+ * which holds a screen result's start and never an administrator's, because an administrator is held by the
  * platform's allowance only. An administrator's start restarts what can be restarted and names
  * what cannot (`running`, `has_result`), so it answers neither of the two.
  */
@@ -241,7 +264,7 @@ export const START_RESULTS = [
   ...START_REFUSED_REASONS,
   ...START_NOT_HANDED_OVER_REASONS,
   "duplicate",
-  "depositor_limit",
+  "repository_limit",
 ] as const;
 export type StartResult = (typeof START_RESULTS)[number];
 
@@ -320,8 +343,10 @@ function planFor(existing: PublicationReviewRow | null, admin: boolean, again: b
 }
 
 /**
- * What a restart's write is conditioned on: the row is the one that was read (state, word and
- * claim, so the call it is charged for is the call that was made), and a `dispatched` row is past
+ * What a restart's write is conditioned on: the row is the one that was read (state, word, claim
+ * and serve, so the call it is charged for is the call that was made: a serve that lands between
+ * the read and the write would otherwise let the old job call the model uncounted), and a
+ * `dispatched` row is past
  * its deadline. One rule for every restart, whether it hands the review over or records that it
  * cannot be handed over.
  */
@@ -334,8 +359,8 @@ function restartGuard(row: PublicationReviewRow): {
       ? ` AND created_at < datetime('now', '-${PUBLICATION_REVIEW_DEADLINE_MINUTES} minutes')`
       : "";
   return {
-    sql: `id = ? AND state = ? AND detail IS ? AND claimed_at IS ?${overdue}`,
-    binds: [row.id, row.state, row.detail, row.claimedAt],
+    sql: `id = ? AND state = ? AND detail IS ? AND claimed_at IS ? AND inputs_served_at IS ?${overdue}`,
+    binds: [row.id, row.state, row.detail, row.claimedAt, row.inputsServedAt],
   };
 }
 
@@ -362,7 +387,7 @@ export async function startPublicationReviewForScreen(
     // repeat), which would otherwise print a line for every screen result.
     if (
       out.started ||
-      out.reason === "depositor_limit" ||
+      out.reason === "repository_limit" ||
       out.reason === "platform_limit" ||
       out.reason === "dispatch_failed" ||
       out.reason === "dispatch_unconfigured"
@@ -841,8 +866,8 @@ async function markDispatchFailed(db: Db, reviewId: number, nonce: string): Prom
  * (the inputs route tells it which model, so the workflow and its payload are unchanged).
  *
  * At most one per first run (the partial unique index of migration 0153). The platform's allowance
- * holds it and the depositor's does not: the call is the platform's own check, not the depositor's
- * spend, so it is left out of the depositor's tally too (`DEPOSITOR_RANK_SQL`). The
+ * holds it and the repository's does not: the call is the platform's own check, not the dataset's
+ * automatic spend, so it is left out of the repository's tally too (`REPOSITORY_RANK_SQL`). The
  * request's mail is never tried here: the caller tries it next, and the live row holds it until the
  * confirming run decides. Writes and dispatches nothing when the Worker cannot hand a review over.
  */
@@ -933,7 +958,7 @@ interface HandOver {
 /** Everything after the row is written: the allowances, then the dispatch. */
 async function handOver(env: Bindings, h: HandOver): Promise<StartOutcome> {
   const db = env.DB;
-  const over = await capDecision(db, { requestedBy: h.request.requested_by }, h.rankId, h.admin);
+  const over = await capDecision(db, { datasetId: h.request.dataset_id }, h.rankId, h.admin);
   if (over) {
     await db
       .prepare(
@@ -1224,12 +1249,13 @@ export const STORE_RESULT_SQL_MARKER = "SET state = ?, verdict = ?";
 /**
  * The write of a result, keyed on the nonce and on the state the row waits in.
  *
- * `stale_head` is the word for an attempt that was refused its claim, and so never reached a model
- * (it is in `NEVER_REACHED_MODEL`, which gives the attempt's slot back to the caps). A job can post
- * it, because it is not a Worker-only word, but only before it has claimed: once `claimed_at` is
- * set the run may have called the model, and the word would make that call free. The word is read
- * against the row in the same statement (so a claim that lands between the read and the write is
- * seen) and a claimed row records `workflow_failed` instead, which counts.
+ * `stale_head` is the word for an attempt whose `main` moved since the dispatch, and so never
+ * reached a model (it is in `NEVER_REACHED_MODEL`, which gives the attempt's slot back to the caps).
+ * A job can post it, because it is not a Worker-only word, and the job checks the head before it
+ * asks for its inputs, after its claim (#2554). Once the Worker has served the inputs
+ * (`inputs_served_at`) the run may have called the model, and the word would make that call free,
+ * so a served row records `workflow_failed` instead, which counts. The word is read against the
+ * row in the same statement, so a serve that lands between the read and the write is seen.
  *
  * The reproducibility record (ADR 0139, decision 9) is written in the same statement, so a stored
  * report and its record cannot part: the seven columns of migration 0152 and migration 0162's
@@ -1245,7 +1271,7 @@ export const STORE_RESULT_SQL_MARKER = "SET state = ?, verdict = ?";
 function storeSql(from: "unreported" | "dispatched", needsClaim: boolean): string {
   return `UPDATE publication_reviews
       ${STORE_RESULT_SQL_MARKER},
-          detail = CASE WHEN claimed_at IS NOT NULL AND ? = 'stale_head'
+          detail = CASE WHEN inputs_served_at IS NOT NULL AND ? = 'stale_head'
                           THEN 'workflow_failed'
                         WHEN inputs_served_at IS NOT NULL AND ? = 'inputs_unavailable'
                           THEN 'workflow_failed'
@@ -1355,8 +1381,9 @@ export async function storePublicationReviewResult(
     outcomeToStore = { kind: "error", error: "report_invalid" };
   }
   // A first run answers on the review's model and a confirming run on the confirming model at its
-  // effort (ADR 0139, decision 1), and neither may stand in for the other: a report made on the
-  // wrong one is not the review this row is, so it is refused like any report about something else.
+  // effort (ADR 0139, decision 1; since 2026-11-29 the same call): a report on a retired model, or a
+  // confirming report in another shape, is not the review this row is, so it is refused like any
+  // report about something else.
   if (outcomeToStore.kind === "reported" && !reportFitsRow(outcomeToStore.report, row)) {
     console.warn(
       `[publication-review] review ${reviewId} (${datasetId}): report refused (model_mismatch)`,
@@ -1453,17 +1480,12 @@ export type AfterStore = (env: Bindings, reviewId: number) => Promise<void>;
 
 /**
  * Whether a report was made on the model and effort its row asks for: a first run on one of the
- * review's models but never in the confirming run's exact shape ({@link CONFIRMING_MODEL} at
- * {@link CONFIRMING_EFFORT}), so a confirming report cannot pass as a first run; a confirming run
- * in that shape, recorded as its one call.
+ * review's models; a confirming run on {@link CONFIRMING_MODEL} at {@link CONFIRMING_EFFORT},
+ * recorded as its one call. Since 2026-11-29 both runs are Opus 5.5 at medium, so the row, not the
+ * report's shape, says which run a report is: the callback's nonce binds it to its row.
  */
 function reportFitsRow(report: PublicationReviewReport, row: PublicationReviewRow): boolean {
-  if (row.confirmOf === null) {
-    const confirmingShape = (report.record?.models ?? []).some(
-      (c) => c.model === CONFIRMING_MODEL && c.effort === CONFIRMING_EFFORT,
-    );
-    return isOneOf(PUBLICATION_REVIEW_MODELS, report.model) && !confirmingShape;
-  }
+  if (row.confirmOf === null) return isOneOf(PUBLICATION_REVIEW_MODELS, report.model);
   const calls = report.record?.models ?? [];
   return (
     report.model === CONFIRMING_MODEL &&

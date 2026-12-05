@@ -462,7 +462,16 @@ function parseRange(header: string | null, size: number): [number, number] | "ba
   return [start, end];
 }
 
-export function startS3Standin(options: { region?: string } = {}): S3Standin {
+export function startS3Standin(
+  options: {
+    region?: string;
+    /**
+     * Sees each request as it arrives, before anything else: for a test that checks what the
+     * client sent (its signature, say), which the log does not keep. It must not read the body.
+     */
+    onRequest?: (req: Request) => void;
+  } = {},
+): S3Standin {
   const store = new Map<string, StoredVersion[]>(); // oldest -> newest
   const uploads = new Map<string, Upload>();
   const log: StandinLogEntry[] = [];
@@ -564,6 +573,7 @@ export function startS3Standin(options: { region?: string } = {}): S3Standin {
     hostname: "127.0.0.1",
     idleTimeout: 120,
     async fetch(req) {
+      options.onRequest?.(req);
       const stall = stalls.find((x) => x.method === req.method && x.times > 0);
       if (stall) {
         stall.times -= 1;

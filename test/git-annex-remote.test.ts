@@ -641,8 +641,13 @@ describe("idempotent retry: prepare reuses the existing nemar-s3 UUID (#969)", (
     expect(uuidAfterRetry).toBe(uuidAfterFirstPrepare);
 
     // Step 7: with the branches already merged, the push is a plain
-    // fast-forward -- no rejection, no reliance on the safety-net loop.
-    const push2 = await pushToGitHub(p2, "origin");
+    // fast-forward -- no rejection, no reliance on the safety-net loop. The
+    // enabled nemar-s3 is one git-annex 10.20261113 and later leaves unverified
+    // (#2675); the push vouches for it as the remote the import expects, as
+    // prepare's push does for the S3 one.
+    const push2 = await pushToGitHub(p2, "origin", undefined, {
+      expectedRemotes: { "nemar-s3": { fields: { type: "directory", encryption: "none" } } },
+    });
     expect(push2.success).toBe(true);
     expect(push2.warning).toBeUndefined();
 

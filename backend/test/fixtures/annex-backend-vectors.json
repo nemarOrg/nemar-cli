@@ -1,0 +1,143 @@
+{
+  "_comment": "One real `git annex calckey` key per hash backend, for the 23 backends of ANNEX_DIGEST_HEX_LENGTH, same schema as annex-key-vectors.json (git-annex 10.20261113, file content: nemar annex key vector). Not yet mirrored in the central generator's repository (nemarOrg/nemar-cli#2125); to join the shared file, append these entries to both copies in one step (nemarOrg/nemar-cli#2658).",
+  "vectors": [
+    {
+      "key": "MD5E-s23--31b38bf36c6320ce702d27290d924de0.edf",
+      "algorithm": "md5",
+      "digest": "31b38bf36c6320ce702d27290d924de0",
+      "why": "git annex calckey --backend=MD5E: one real key per backend"
+    },
+    {
+      "key": "SHA1E-s23--91adfd62676cf221aa96b101ff2219dd2287d9ba.edf",
+      "algorithm": "sha1",
+      "digest": "91adfd62676cf221aa96b101ff2219dd2287d9ba",
+      "why": "git annex calckey --backend=SHA1E: one real key per backend"
+    },
+    {
+      "key": "SHA224E-s23--62b3689c59eadef89826b474581f1ba48810aa373bd9b1787d540e3e.edf",
+      "algorithm": "sha224",
+      "digest": "62b3689c59eadef89826b474581f1ba48810aa373bd9b1787d540e3e",
+      "why": "git annex calckey --backend=SHA224E: one real key per backend"
+    },
+    {
+      "key": "SHA256E-s23--f687816ba9bce668779b2ba7e5fb8a11b97d8cf089b5febca5ff842fa79e1c98.edf",
+      "algorithm": "sha256",
+      "digest": "f687816ba9bce668779b2ba7e5fb8a11b97d8cf089b5febca5ff842fa79e1c98",
+      "why": "git annex calckey --backend=SHA256E: one real key per backend"
+    },
+    {
+      "key": "SHA384E-s23--dc94625afa9e6b1325db2049e816a8da1fa773c8c4af083443cfa038528b0a2233952cfded7fc2050ffb496803276917.edf",
+      "algorithm": "sha384",
+      "digest": "dc94625afa9e6b1325db2049e816a8da1fa773c8c4af083443cfa038528b0a2233952cfded7fc2050ffb496803276917",
+      "why": "git annex calckey --backend=SHA384E: one real key per backend"
+    },
+    {
+      "key": "SHA512E-s23--7a1dba4dc289f2d13c75955ab85e9ad4cc0665e0e6151c736b3e91508991f7fb184e9bdaa7780a0b7013cf804d2455d260a8ea10b116b641b3910dd06613c83b.edf",
+      "algorithm": "sha512",
+      "digest": "7a1dba4dc289f2d13c75955ab85e9ad4cc0665e0e6151c736b3e91508991f7fb184e9bdaa7780a0b7013cf804d2455d260a8ea10b116b641b3910dd06613c83b",
+      "why": "git annex calckey --backend=SHA512E: one real key per backend"
+    },
+    {
+      "key": "SHA3_224E-s23--0a350c5e01ce63f9cb02a78675074e958eec7072873d8f0cee62f269.edf",
+      "algorithm": "sha3_224",
+      "digest": "0a350c5e01ce63f9cb02a78675074e958eec7072873d8f0cee62f269",
+      "why": "git annex calckey --backend=SHA3_224E: one real key per backend"
+    },
+    {
+      "key": "SHA3_256E-s23--b34deed723628700ee492bdd7a389c2fd6a8c602a8196ec6ee0f167eb45bd3f4.edf",
+      "algorithm": "sha3_256",
+      "digest": "b34deed723628700ee492bdd7a389c2fd6a8c602a8196ec6ee0f167eb45bd3f4",
+      "why": "git annex calckey --backend=SHA3_256E: one real key per backend"
+    },
+    {
+      "key": "SHA3_384E-s23--bdb88bc2d1b981f7e62ba7722d73c1aae783f90f6b6484b7bd1e2344313597378d652dab99105c7ce817140cad6794c4.edf",
+      "algorithm": "sha3_384",
+      "digest": "bdb88bc2d1b981f7e62ba7722d73c1aae783f90f6b6484b7bd1e2344313597378d652dab99105c7ce817140cad6794c4",
+      "why": "git annex calckey --backend=SHA3_384E: one real key per backend"
+    },
+    {
+      "key": "SHA3_512E-s23--88548aaa695856e7c23f4e8309effde0cb20d7c012667342e39903e064fce527f8f5672d591cc4bc0a521e8de341e00efe37fbb78a0ab5db7d761a8af7aa2363.edf",
+      "algorithm": "sha3_512",
+      "digest": "88548aaa695856e7c23f4e8309effde0cb20d7c012667342e39903e064fce527f8f5672d591cc4bc0a521e8de341e00efe37fbb78a0ab5db7d761a8af7aa2363",
+      "why": "git annex calckey --backend=SHA3_512E: one real key per backend"
+    },
+    {
+      "key": "SKEIN256E-s23--ae3238104c62025ea31b37a29c3a2ffd294e97e57b8c1b911374e0728728c4a3.edf",
+      "algorithm": "skein256",
+      "digest": "ae3238104c62025ea31b37a29c3a2ffd294e97e57b8c1b911374e0728728c4a3",
+      "why": "git annex calckey --backend=SKEIN256E: one real key per backend"
+    },
+    {
+      "key": "SKEIN512E-s23--cdfea09de119af05a69f113ea27164afbb92a3ebb416f80678f3933f9fc24327313f147f896e4d78e1ada079f8129946033e1af472e3afa6ad6a9048966f6c8b.edf",
+      "algorithm": "skein512",
+      "digest": "cdfea09de119af05a69f113ea27164afbb92a3ebb416f80678f3933f9fc24327313f147f896e4d78e1ada079f8129946033e1af472e3afa6ad6a9048966f6c8b",
+      "why": "git annex calckey --backend=SKEIN512E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2B160E-s23--c6318fdcf7f29c57e272a6d7aa9665e8a1b41baf.edf",
+      "algorithm": "blake2b160",
+      "digest": "c6318fdcf7f29c57e272a6d7aa9665e8a1b41baf",
+      "why": "git annex calckey --backend=BLAKE2B160E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2B224E-s23--9122d92f0f2c6282b3cdb8b34d1f6f7a237975e38e7e3c963f26e41a.edf",
+      "algorithm": "blake2b224",
+      "digest": "9122d92f0f2c6282b3cdb8b34d1f6f7a237975e38e7e3c963f26e41a",
+      "why": "git annex calckey --backend=BLAKE2B224E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2B256E-s23--d578932fe8b5058c3e8dd22222cdce7390518e7e1639c27b0a8e952fe224e9a5.edf",
+      "algorithm": "blake2b256",
+      "digest": "d578932fe8b5058c3e8dd22222cdce7390518e7e1639c27b0a8e952fe224e9a5",
+      "why": "git annex calckey --backend=BLAKE2B256E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2B384E-s23--b2aa9554d2e554c6467757e3a162e79a0f5989ad13bfaeb48d1ce407174ffaf89880844623c236d12c303bc2166edf1c.edf",
+      "algorithm": "blake2b384",
+      "digest": "b2aa9554d2e554c6467757e3a162e79a0f5989ad13bfaeb48d1ce407174ffaf89880844623c236d12c303bc2166edf1c",
+      "why": "git annex calckey --backend=BLAKE2B384E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2B512E-s23--73a721c2ab3c28a341fea964f94b82e7223b1eb98d943d8f1177d7d278db4b6b2ff3a9a8659ed315ccd3ba613753cf7ef390c4d71b05308c20b448e82631bb14.edf",
+      "algorithm": "blake2b512",
+      "digest": "73a721c2ab3c28a341fea964f94b82e7223b1eb98d943d8f1177d7d278db4b6b2ff3a9a8659ed315ccd3ba613753cf7ef390c4d71b05308c20b448e82631bb14",
+      "why": "git annex calckey --backend=BLAKE2B512E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2BP512E-s23--a361364f3038ef1722180c005617207059a7d8c0e6f12dcbab3c9284526ab2f2124ab805da72ffdb62d9b2fd513d8f4f51625f8a155650ab2d8c4d554431bb49.edf",
+      "algorithm": "blake2bp512",
+      "digest": "a361364f3038ef1722180c005617207059a7d8c0e6f12dcbab3c9284526ab2f2124ab805da72ffdb62d9b2fd513d8f4f51625f8a155650ab2d8c4d554431bb49",
+      "why": "git annex calckey --backend=BLAKE2BP512E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2S160E-s23--36c8009c9663c4eff6e20d454137e5adec3259c4.edf",
+      "algorithm": "blake2s160",
+      "digest": "36c8009c9663c4eff6e20d454137e5adec3259c4",
+      "why": "git annex calckey --backend=BLAKE2S160E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2S224E-s23--440e895d258d7fedb06ccb7647e14594295b3dad641ca35c21876e5f.edf",
+      "algorithm": "blake2s224",
+      "digest": "440e895d258d7fedb06ccb7647e14594295b3dad641ca35c21876e5f",
+      "why": "git annex calckey --backend=BLAKE2S224E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2S256E-s23--8dead7892b3ff278fcec35af996dad0e3a0f1013160b9e719010772b9fcbf2d0.edf",
+      "algorithm": "blake2s256",
+      "digest": "8dead7892b3ff278fcec35af996dad0e3a0f1013160b9e719010772b9fcbf2d0",
+      "why": "git annex calckey --backend=BLAKE2S256E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2SP224E-s23--d509092ae31bc77d9fc9ca4c8f146ba681639a2c8b09194722e70f2c.edf",
+      "algorithm": "blake2sp224",
+      "digest": "d509092ae31bc77d9fc9ca4c8f146ba681639a2c8b09194722e70f2c",
+      "why": "git annex calckey --backend=BLAKE2SP224E: one real key per backend"
+    },
+    {
+      "key": "BLAKE2SP256E-s23--00f24679411ac7c3e8e7308260d5503a9e346b9da29774b1f1a103c7659933ce.edf",
+      "algorithm": "blake2sp256",
+      "digest": "00f24679411ac7c3e8e7308260d5503a9e346b9da29774b1f1a103c7659933ce",
+      "why": "git annex calckey --backend=BLAKE2SP256E: one real key per backend"
+    }
+  ]
+}

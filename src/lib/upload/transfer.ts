@@ -43,10 +43,12 @@ import {
   describeAnnexSizeThreshold,
   isCaseVariantData,
 } from "../git-annex/policy.js";
+import { type ExpectedRemotes, expectedFromS3Config } from "../git-annex/remote-verify.js";
 import { ensureLocalMainBranch, getCurrentBranch } from "../git-annex/repo-state.js";
 import { runCommand } from "../git-annex/run-command.js";
 import {
   type S3Credentials,
+  awsCredentialEnv,
   buildS3RemoteArgs,
   clearAnnexCredentials,
   configureS3Remote,
@@ -80,9 +82,14 @@ import {
   DEFAULT_MAX_REFRESHES,
   DEFAULT_REFRESH_MARGIN_MS,
   MAX_FRUITLESS_REFRESHES,
+  RENEW_ATTEMPTS,
+  type RenewRetryHandler,
   isExpiredCredentialError,
+  isTransientRenewError,
   leaseFromResponse,
   planCopyBatches,
+  renewRetryDelayMs,
+  renewRetryLine,
 } from "./s3-copy-session.js";
 import { type DatasetInfo, FAIL, type Step, ok } from "./types.js";
 
@@ -942,6 +949,8 @@ interface UploadCredentialSession {
   refreshes: number;
   longestBatchMs: number;
   onCredentialsRenewed: ((count: number, reason: string) => void) | undefined;
+  /** Told before each wait between renewal tries, so a long wait is not silent. */
+  onRenewRetry?: RenewRetryHandler;
 }
 
 function currentUploadCredentials(session: UploadCredentialSession): S3Credentials | undefined {
@@ -969,10 +978,19 @@ async function renewUploadCredentials(
   if (session.refreshes >= DEFAULT_MAX_REFRESHES) {
     return `Upload credentials were renewed ${session.refreshes} times and the ${operation} is still not done; re-run the command to continue`;
   }
-  try {
-    session.lease = await session.renewLease();
-  } catch (error) {
-    return `Could not renew upload credentials (${reason}): ${errorDetail(error)}`;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      session.lease = await session.renewLease();
+      break;
+    } catch (error) {
+      if (attempt >= RENEW_ATTEMPTS || !isTransientRenewError(error)) {
+        const tries = attempt > 1 ? ` after ${attempt} tries` : "";
+        return `Could not renew upload credentials (${reason})${tries}: ${errorDetail(error)}`;
+      }
+      const delayMs = renewRetryDelayMs(attempt);
+      session.onRenewRetry?.(attempt, delayMs, error);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
   session.refreshes++;
   session.onCredentialsRenewed?.(session.refreshes, reason);
@@ -1345,6 +1363,7 @@ export async function copyAnnexedToRemote(args: {
   /** Smaller byte cap used by the real-API integration test. */
   batchMaxBytes?: number;
   onCredentialsRenewed?: (count: number, reason: string) => void;
+  onRenewRetry?: RenewRetryHandler;
   /** Effective destination identity; absent for direct callers disables stamp reuse. */
   remoteIdentity?: string;
   /**
@@ -1463,6 +1482,7 @@ export async function copyAnnexedToRemote(args: {
     refreshes: 0,
     longestBatchMs: 0,
     onCredentialsRenewed: args.onCredentialsRenewed,
+    onRenewRetry: args.onRenewRetry,
   };
   const copy = await copyPendingInBatches({
     absolutePath,
@@ -1726,6 +1746,13 @@ export interface S3StepState {
    * (nothing to upload, or already complete). Optional input to the save step.
    */
   annexedPaths: Set<string> | null;
+  /**
+   * What the push after this step vouches for (#2675): the `nemar-s3` this invocation configured,
+   * from the backend's credentials response, or `{}` when step 9 did not open the remote here (the
+   * push then expects only NEMAR's pinned defaults). Never built from `.nemar/config.json`, which
+   * a resumed upload reads and its user can edit.
+   */
+  expectedRemotes: ExpectedRemotes;
 }
 
 /** The special remote the upload copies to. */
@@ -1782,12 +1809,18 @@ export interface OpenedRemote {
   lease?: CredentialLease;
   renewLease?: () => Promise<CredentialLease>;
   remoteIdentity?: string;
+  /** The remote as the backend named it, for the push to vouch for (see {@link S3StepState}). */
+  expectedRemotes?: ExpectedRemotes;
 }
 
 export type OpenRemote = () => Promise<Step<OpenedRemote>>;
 
 /** The production {@link OpenRemote}: STS credentials from the backend, then the S3 remote. */
-function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemote {
+function openS3Remote(
+  absolutePath: string,
+  datasetInfo: DatasetInfo,
+  testEndpoint?: string,
+): OpenRemote {
   return async () => {
     // Get STS credentials for S3 access
     let spinner = ora("Requesting upload credentials...").start();
@@ -1810,6 +1843,7 @@ function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemot
       prefix: `${datasetInfo.dataset_id}/objects`,
       region: creds.s3.region,
       publicUrl: datasetInfo.s3_config.public_url,
+      ...(testEndpoint ? { testEndpoint } : {}),
     };
     const s3Result = await configureS3Remote(
       absolutePath,
@@ -1837,6 +1871,12 @@ function openS3Remote(absolutePath: string, datasetInfo: DatasetInfo): OpenRemot
       // Include every effective annex S3 option so a resume against another environment,
       // bucket, region, prefix, or public URL cannot reuse the previous target's stamp.
       remoteIdentity: JSON.stringify([S3_REMOTE_NAME, buildS3RemoteArgs(config)]),
+      // The backend's bucket, region and prefix, and its marker read with these credentials:
+      // never the local config's `s3_config`, which a resumed upload reads from disk.
+      expectedRemotes: expectedFromS3Config(
+        creds.s3,
+        awsCredentialEnv(toS3Credentials(creds.credentials)),
+      ),
     });
   };
 }
@@ -1920,7 +1960,7 @@ export async function transferAnnexedData(args: {
   openRemote: OpenRemote;
   /** Test-only cap for exercising multiple genuine API leases in a small repo. */
   copyBatchMaxFiles?: number;
-}): Promise<Step<{ annexedPaths: Set<string> }>> {
+}): Promise<Step<{ annexedPaths: Set<string>; expectedRemotes: ExpectedRemotes }>> {
   const { absolutePath, progress, addTargets } = args;
   let spinner: Ora | null = null;
   const fail = (message: string): void => {
@@ -1932,9 +1972,11 @@ export async function transferAnnexedData(args: {
   let outcome: S3CopyOutcome;
   let recovery: BlockedRecovery | null = null;
   let retracked = 0;
+  let expectedRemotes: ExpectedRemotes = {};
   try {
     const opened = await args.openRemote();
     if (opened.status === "fail") return FAIL;
+    expectedRemotes = opened.value.expectedRemotes ?? {};
     const copyArgs = {
       absolutePath,
       remote: S3_REMOTE_NAME,
@@ -1948,6 +1990,15 @@ export async function transferAnnexedData(args: {
       batchMaxFiles: args.copyBatchMaxFiles,
       onCredentialsRenewed: (count: number, reason: string) => {
         const line = `Renewed upload credentials (${reason}; renewal ${count})`;
+        if (spinner) {
+          spinner.info(line);
+          spinner = ora("Uploading data files to S3...").start();
+        } else {
+          console.log(chalk.dim(`  ${line}`));
+        }
+      },
+      onRenewRetry: (attempt: number, delayMs: number, error: unknown) => {
+        const line = renewRetryLine(attempt, delayMs, error);
         if (spinner) {
           spinner.info(line);
           spinner = ora("Uploading data files to S3...").start();
@@ -2135,7 +2186,7 @@ export async function transferAnnexedData(args: {
     if (uncertain) (spinner as Ora).warn(summary);
     else (spinner as Ora).succeed(summary);
   } else console.log(uncertain ? chalk.yellow(summary) : summary);
-  return ok({ annexedPaths: outcome.annexedPaths });
+  return ok({ annexedPaths: outcome.annexedPaths, expectedRemotes });
 }
 
 /**
@@ -2167,6 +2218,11 @@ export async function uploadDataToS3(
   datasetInfo: DatasetInfo,
   deps: {
     openRemote?: OpenRemote;
+    /**
+     * TEST ONLY: the local S3 stand-in the production remote is pointed at
+     * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+     */
+    testEndpoint?: string;
     /** Test hook: lets a small file reach the index priming (ADR 0100). */
     primeMinBytes?: number;
     /** Test hook: runs in each chunk's window while the filter process is out (after the add). */
@@ -2182,6 +2238,8 @@ export async function uploadDataToS3(
   // The annexed paths step 9 listed, handed on so the save step need not walk the
   // tree for them again. Stays null when step 9 did not run its copy.
   let annexedPaths: Set<string> | null = null;
+  // What the push vouches for: set only when this invocation opened the remote (S3StepState).
+  let expectedRemotes: ExpectedRemotes = {};
   // Initialize progress tracking if not already present
   if (!progress) {
     progress = initUploadProgress(absolutePath, datasetInfo.dataset_id, dataFiles);
@@ -2361,10 +2419,11 @@ export async function uploadDataToS3(
         dataFiles,
         jobs: Number.parseInt(options.jobs, 10),
         annexJobs,
-        openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo),
+        openRemote: deps.openRemote ?? openS3Remote(absolutePath, datasetInfo, deps.testEndpoint),
       });
       if (transferred.status === "fail") return FAIL;
       annexedPaths = transferred.value.annexedPaths;
+      expectedRemotes = transferred.value.expectedRemotes;
     } else {
       console.log(chalk.dim("No data files to upload to S3"));
     }
@@ -2375,5 +2434,109 @@ export async function uploadDataToS3(
     console.log(chalk.dim("  S3 upload already completed (skipping)"));
   }
 
-  return ok({ progress, annexedPaths });
+  return ok({ progress, annexedPaths, expectedRemotes });
+}
+
+/** The byte size a git-annex key carries (`<BACKEND>-s<size>-...`), or undefined (e.g. URL keys). */
+export function annexKeySize(key: string): number | undefined {
+  const m = /^[A-Za-z0-9]+-s(\d+)(?:-|$)/.exec(key);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/** What {@link copyAnnexedForPush} did. */
+export type PushCopyResult =
+  | { success: true; total: number; attempted: number; filesCopied: number; renewals: number }
+  | { success: false; error: string; hint?: string };
+
+/**
+ * The data copy of `nemar dataset push` (#2141),
+ * through the upload's renewing path instead of one `git annex copy --to <remote> .` under one
+ * 2 h credential. The location log says what is pending (`listPendingAtRemote`); the pending
+ * paths go out in bounded batches with the upload's lease (renewed through the same
+ * `POST /datasets/:id/upload-credentials`, at most `DEFAULT_MAX_REFRESHES` times), the files
+ * already recorded at the remote are asked about once, and the result is accepted only when
+ * every annexed file is recorded there (`copyAnnexedToRemote`, unchanged).
+ *
+ * Sizes for batching come from the annex keys, so no file is read. Cached credentials are
+ * cleared before and after. Nothing here touches validation, the identifier preflight,
+ * attestation, publication or the CLI version check; the command pushes git only after this
+ * succeeds.
+ */
+export async function copyAnnexedForPush(args: {
+  absolutePath: string;
+  remote: string;
+  jobs: number;
+  lease: CredentialLease;
+  renewLease: () => Promise<CredentialLease>;
+  onCredentialsRenewed?: (count: number, reason: string) => void;
+  onRenewRetry?: RenewRetryHandler;
+  onPlan?: (plan: S3CopyPlan) => void;
+  /** Smaller batch cap, so a test can watch a renewal between two batches. */
+  batchMaxFiles?: number;
+}): Promise<PushCopyResult> {
+  let keys: Map<string, string>;
+  try {
+    keys = await listAnnexedKeys(args.absolutePath);
+  } catch (error) {
+    return { success: false, error: `Could not list annexed files: ${errorDetail(error)}` };
+  }
+  const dataFiles: Array<{ path: string; size: number }> = [];
+  for (const [path, key] of keys) {
+    const size = annexKeySize(key);
+    if (size !== undefined) dataFiles.push({ path, size });
+  }
+  let renewals = 0;
+  await clearAnnexCredentials(args.absolutePath);
+  let outcome: S3CopyOutcome;
+  try {
+    outcome = await copyAnnexedToRemote({
+      absolutePath: args.absolutePath,
+      remote: args.remote,
+      addTargets: [],
+      dataFiles,
+      jobs: args.jobs,
+      credentials: args.lease.credentials,
+      lease: args.lease,
+      renewLease: args.renewLease,
+      batchMaxFiles: args.batchMaxFiles,
+      onCredentialsRenewed: (count, reason) => {
+        renewals = count;
+        args.onCredentialsRenewed?.(count, reason);
+      },
+      onRenewRetry: args.onRenewRetry,
+      onPlan: args.onPlan,
+    });
+  } finally {
+    await clearAnnexCredentials(args.absolutePath);
+  }
+  switch (outcome.status) {
+    case "ok":
+      return {
+        success: true,
+        total: outcome.total,
+        attempted: outcome.attempted,
+        filesCopied: outcome.confirmed,
+        renewals,
+      };
+    case "incomplete": {
+      const shown = previewPaths(outcome.missing).join("\n");
+      const hint =
+        outcome.notLocal.length > 0
+          ? `${outcome.notLocalKnown ? "" : "At least "}${outcome.notLocal.length} of them have no content in this repository; fetch them with \`git annex get --not --in ${args.remote}\`, then re-run.`
+          : "Re-run the same command to resume copying.";
+      return {
+        success: false,
+        error: `${outcome.missing.length} of ${outcome.total} annexed files are not recorded at ${args.remote}:\n${shown}`,
+        hint,
+      };
+    }
+    case "blocked":
+      // Not reachable from here: `blocked` names add targets git-annex declined, and a push
+      // passes none (`addTargets: []`). Kept so the switch covers every outcome.
+      return { success: false, error: "git-annex declined some data files (not annexed)" };
+    default:
+      return { success: false, error: outcome.error, hint: "Re-run the same command to retry." };
+  }
 }

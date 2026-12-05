@@ -1233,7 +1233,7 @@ describe("runPublicationReview: the job around the model call", () => {
     if (res.outcome !== "reported") return;
     const sent = JSON.parse(JSON.stringify(res.report));
     expect(() => parsePublicationReviewReport(sent)).not.toThrow();
-    expect(sent.model).toBe("claude-haiku-5-5");
+    expect(sent.model).toBe("claude-opus-5-5");
     expect(verdictOf(reportReasons(res.report))).toBe("pass");
     // The account is git's: the model cannot have written any of the evidence.
     expect(res.report.evidence).toMatchObject({
@@ -1320,7 +1320,7 @@ describe("runPublicationReview: the job around the model call", () => {
       );
     const report = await reviewOf(ds);
     expect(report.evidence.head).toBe(ds.head);
-    expect(report.model).toBe("claude-haiku-5-5");
+    expect(report.model).toBe("claude-opus-5-5");
     expect(JSON.stringify(report)).not.toContain('"verdict"');
   });
 
@@ -1358,19 +1358,19 @@ describe("runPublicationReview: the job around the model call", () => {
     });
   });
 
-  test("the request is Haiku 5.5, streamed, at max effort with the output schema, and offers the model no tools", async () => {
+  test("the request is Opus 5.5, streamed, at medium effort with the output schema, and offers the model no tools", async () => {
     const ds = newDataset("run-request");
     await reviewOf(ds);
     const [req] = modelRequests as [ModelRequest];
     expect(req.method).toBe("POST");
     expect(req.path).toBe("/v1/messages");
-    expect(req.body.model).toBe("claude-haiku-5-5");
+    expect(req.body.model).toBe("claude-opus-5-5");
     expect(req.body.model).toBe(PUBLICATION_REVIEW_MODEL);
     expect(req.body.max_tokens).toBe(MAX_TOKENS);
     expect(req.body.max_tokens).toBe(128_000);
     expect(req.body.stream).toBe(true);
     const config = req.body.output_config as { effort: string; format: Record<string, unknown> };
-    expect(config.effort).toBe("max");
+    expect(config.effort).toBe("medium");
     expect(config.effort).toBe(PUBLICATION_REVIEW_EFFORT);
     expect(config.format.type).toBe("json_schema");
     expect(config.format.schema).toEqual(PUBLICATION_OUTPUT_SCHEMA);

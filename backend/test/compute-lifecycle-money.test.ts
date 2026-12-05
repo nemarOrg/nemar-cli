@@ -28,6 +28,7 @@ import {
   submitComputeJob,
 } from "../src/services/compute-lifecycle";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -41,16 +42,22 @@ import {
 import { fundPlatform, seedUser, setPolicy } from "./helpers/compute-seed";
 
 let fx: LifecycleFixture;
+/** Ordinary test resets preserve Miniflare D1. Replacement reruns `setup` to seed the owner. */
 let miniflareOwner = 0;
 
 beforeAll(async () => {
-  fx = await startLifecycleFixture({ withD1: true });
-  miniflareOwner = await seedUser(fx.harness.d1 as D1Database, { role: "owner" });
+  fx = await startLifecycleFixture({
+    withD1: true,
+    setup: async ({ d1 }) => {
+      if (!d1) throw new Error("expected the Miniflare D1 binding");
+      miniflareOwner = await seedUser(d1, { role: "owner" });
+    },
+  });
 }, 120_000);
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

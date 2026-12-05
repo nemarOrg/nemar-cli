@@ -74,6 +74,11 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   // Tapis job status hints for the compute gateway (epic #2005 phase A5, #2010, ADR 0118; a
   // domain-tagged per-job token in the address, no session; the body is ignored and the job is read back)
   "POST /tapis/:jobId/:token": 1,
+
+  // The heartbeat ledger's push door (a per-source HMAC token) and the public read of the daily
+  // check's last success (the ADR "Every scheduled job reports to one heartbeat ledger")
+  "POST /heartbeat": 1,
+  "GET /heartbeat": 1,
 };
 
 describe("webhooks route inventory", () => {

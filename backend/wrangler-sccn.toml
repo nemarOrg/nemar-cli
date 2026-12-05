@@ -126,15 +126,21 @@ workers_dev = true
 mode = "smart"
 
 # Scheduled cleanup: daily at 3 AM UTC
-# Two schedules share the scheduled() handler (it branches on event.cron):
+# Four schedules share the scheduled() handler (it branches on event.cron):
 #   "0 3 * * *"    daily cleanup/sweeps
-#   "*/30 * * * *" auto-import tick (#775) -- self-gates to ~90 min, so the
-#                  off-ticks are a single cheap D1 query. Prod only: [env.dev]
+#   "*/30 * * * *" auto-import tick (#775) -- no pace (ADR 0158): it sends what
+#                  is eligible and backs off on rate signals. Prod only: [env.dev]
 #                  now HAS its own [triggers] (epic #923 Phase 7) but carries
 #                  only "0 4 * * *", and auto-import fires solely on the cron
 #                  string matching AUTO_IMPORT_CRON, so it never runs in dev.
+#   "20 5 * * *"   MeSH mirror sync -- production-only, its own invocation; it
+#                  returns before the daily section.
+#   "15,45 * * * *" held OpenNeuro mirror release sweep (ADR 0156,
+#                  HELD_IMPORT_SWEEP_CRON) -- production-only, its own
+#                  invocation off the auto-import tick; it returns before the
+#                  daily section.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]
@@ -174,6 +180,17 @@ dataset = "nemar_llm_metrics"
 [[analytics_engine_datasets]]
 binding = "ANALYTICS_MCP"
 dataset = "nemar_mcp_metrics"
+
+# Unsampled failure records (#2634): one data point per response at or above 500 on every
+# host (api, data, zarr, mcp) and per failed queue, email or scheduled handler, with the ray
+# id and a bounded reason. Written whether or not Workers Logs keeps the request, under caps
+# per isolate and per kind (120 points a minute for responses, 5 for maintenance refusals, 20
+# for each handler) that count what they suppress; the layout and the caps are in ADR 0151 and
+# backend/src/middleware/server-errors.ts. A dataset of its own so nemar_access_metrics' blob
+# layout is untouched. nemar-observability does not read it yet.
+[[analytics_engine_datasets]]
+binding = "ANALYTICS_ERRORS"
+dataset = "nemar_api_errors"
 
 # News post images (#1551): banner and inline images for nemar.org/news,
 # stored content-addressed as `news/<sha256>.<ext>` and served by
@@ -257,13 +274,24 @@ bucket_name = "nemar-mail"
 # Workers Observability (Workers Paid plan).
 # Captures invocation logs (inbound request shape, response status, duration,
 # subrequest count) and console.log output for searchable runtime telemetry.
-# 100% sampling is comfortable at NEMAR's volume (admin-heavy, low QPS) under
-# the 200k events/day Paid-plan cap. Drop head_sampling_rate to 0.1 if usage
-# grows past the cap. Required for #393 diagnostics; without it, runtime
-# subrequest counts are only readable via GraphQL Analytics API.
+# Required for #393 diagnostics; without it, runtime subrequest counts are only
+# readable via GraphQL Analytics API.
+# Volume, measured on 2026-12-02: data.nemar.org serves 1M to 9M requests a day
+# (53.5M on 2026-11-24), November wrote 155.6M log events ($81.60), and since
+# 2026-12-01 logs bill by volume (50 GB a cycle included, then $0.25 per GB, plus
+# storage). The old premise here, low QPS under the 200k events/day cap, no longer holds.
+# Production samples at 0.2, chosen by the owner on 2026-12-02 (#2633, #2634; ADR 0151).
+# Sampling is per invocation: a kept request keeps all its lines, a dropped one keeps none.
+# Sampling keeps only 20% of failure logs, so failures are also recorded unsampled in the
+# Analytics Engine dataset nemar_api_errors (ADR 0151, #2634; the ANALYTICS_ERRORS binding
+# above and backend/src/middleware/server-errors.ts), each with its ray id.
+# `wrangler deploy` overwrites a dashboard setting with this value, so the rate lives
+# here. Staging ([env.dev.observability]) keeps 1, so a deliberate test there is
+# always logged. The rate changes only in a reviewed change that edits
+# backend/test/observability-sampling.test.ts.
 [observability]
 enabled = true
-head_sampling_rate = 1
+head_sampling_rate = 0.2
 
 [observability.logs]
 enabled = true
@@ -279,6 +307,13 @@ ENVIRONMENT = "production"
 COMPUTE_RECORDS_BUCKET_NAME = "nemar-compute-records"
 COMPUTE_RESULTS_BUCKET_NAME = "nemar-compute-results"
 COMPUTE_DERIVATIVES_BUCKET_NAME = "nemar-compute-derivatives"
+# Runner compute in production (ADR 0121; ADR 0118, amendment of 2026-11-14, items 2 and 6): runner
+# jobs only, with no Tapis credential in this Worker, decided by the owner on 2026-11-30 and turned
+# on in release 0.10.67. COMPUTE_PIPELINES_DISPATCH_ENABLED (the daily dispatcher) stays absent:
+# runner jobs are dispatched by hand. backend/test/compute-switches-flag.test.ts pins exactly these
+# two lines.
+COMPUTE_ENABLED = "1"
+COMPUTE_RUNNERS_ENABLED = "1"
 # Dataset pull-request review (ADR 0092). On in production from 2026-10-13. It lives in this
 # file because `wrangler deploy` drops dashboard-only variables (see [env.dev.vars]).
 # Not a casual switch: once any repository carries the review ruleset (ADR 0107), an unset or 0
@@ -313,14 +348,15 @@ VECTORIZE_VISIBILITY_FILTER = "1"
 #   it on; there must be none.
 PUBLICATION_REVIEW_ENABLED = "1"
 # Automatic denial (ADR 0139), on by the owner's decision of 2026-11-28 (shadow from 2026-11-27):
-# an eligible fail gets its confirming run (Sonnet 5.5 at max), and when both agree the request is
-# denied as nemarAdmin and the depositor is mailed the agreed reasons. At most 100 in any 24 hours
+# an eligible fail gets its confirming run (Opus 5.5 at medium, since 2026-11-29), and when both agree
+# the request is denied as nemarAdmin and the depositor is mailed the agreed reasons. At most 400 in
+# any 24 hours (owner, 2026-11-30, for the Opus re-review of the queue; 100 from 2026-11-28)
 # (a rolling window, not a UTC day, whatever the variable's name); a request over it waits, and the
 # publication cron tick denies it when the window has room, unless a person decides first.
 # Only the owner changes these lines, in a reviewed change that edits
 # backend/test/auto-deny-switch-flag.test.ts. To pause it: set the mode to "shadow" and release.
 PUBLICATION_AUTO_DENY_MODE = "on"
-PUBLICATION_AUTO_DENY_DAILY_CAP = "100"
+PUBLICATION_AUTO_DENY_DAILY_CAP = "400"
 # License evidence before the request (ADR 0139 decision 7, amendment of 2026-11-28), on by the
 # owner's decision: a request whose license lineage needs evidence no recorded permission covers is
 # refused, and an open one is closed by its review as license_evidence_needed. Only the exact word
@@ -428,7 +464,7 @@ DEV_WEBHOOK_MIRROR_URL = "https://api-test.nemar.org/webhooks/github"
 ZARR_CACHE_BASE_URL = "https://zarr.nemar.org"
 # CLOUDFLARE_ZONE_ID = "<SCCN zone id for zarr.nemar.org>"  # uncomment + set at CDN provisioning
 # Automatic OpenNeuro import (#775). When "true" the */30 cron tick discovers new
-# OpenNeuro datasets and imports+publishes one every ~90 min; OFF = the tick
+# OpenNeuro datasets and imports+publishes every eligible one (ADR 0158); OFF = the tick
 # no-ops. ACTIVATED on prod (#775 finalize). Pinned per-env so a deploy can't
 # silently flip it (the #773 lesson). Prod-only anyway: dev's [triggers] carry
 # only the daily "0 4 * * *", which never matches AUTO_IMPORT_CRON, and dev
@@ -452,11 +488,10 @@ ZARR_CACHE_BASE_URL = "https://zarr.nemar.org"
 # OpenNeuro datasets accrued while it was off. That silence is the reason the
 # import-coverage sweep exists -- do not treat this flag as fire-and-forget.
 AUTO_IMPORT_ENABLED = "true"
-# Pacing macro: minutes between auto-imports. 25 -> ~one import every 30 min (the
-# gate sits just under the 30-min cron tick). Tunable without a code change: edit this
-# line and deploy (a value set only in the dashboard is dropped by the next deploy) --
-# raise it to throttle back if a run misbehaves.
-AUTO_IMPORT_MIN_INTERVAL_MIN = "25"
+# No pace (ADR 0158): every tick dispatches every eligible dataset and backs off only on GitHub's
+# and OpenNeuro's rate signals. AUTO_IMPORT_MIN_INTERVAL_MIN is the emergency brake, unset here:
+# to slow the importer, add it as a quoted number of minutes between dispatching ticks and deploy
+# (a value set only in the dashboard is dropped by the next deploy); unset or "0" means none.
 # The automatic upstream re-pull (epic #1046, ADR 0111) has two switches and two caps, and this
 # file sets none of them, so it is off. AUTO_REPULL_ENABLED = "1" lets the Worker open and advance
 # re-pulls; AUTO_REPULL_MERGE_ENABLED = "1" lets it merge them and does nothing unless the first
@@ -545,9 +580,10 @@ OPENNEURO_MAINTAINER_EMAIL_ENABLED = "false"
 # - ACCESS_RESOURCE_NAME
 # - COMPUTE_RUNTIME_IMAGE   (epic #2005 phase A5: NEMAR's runtime image for a `python` job, a digest-pinned
 #                           reference; owner-set, and not a line of this file, like the names above)
-# The compute switches COMPUTE_ENABLED and COMPUTE_PIPELINES_DISPATCH_ENABLED are dark: exactly "1" and
-# absent from every table of this file until the owner adds them in a reviewed change that edits
-# backend/test/compute-switches-flag.test.ts. Compute runs only in `production` and `development`.
+# The compute switches read as on only as exactly "1", and only in `production` and `development`.
+# COMPUTE_ENABLED and COMPUTE_RUNNERS_ENABLED are set in the production [vars] table above, by the
+# owner; staging's are dev Worker secrets. COMPUTE_PIPELINES_DISPATCH_ENABLED is absent from every
+# table. Any change to them edits backend/test/compute-switches-flag.test.ts in a reviewed change.
 # GitHub App credentials (epic #432, in soak -- GITHUB_ADMIN_PAT is the active fallback while any of these are unset)
 # - GITHUB_APP_ID                              (GitHub App numeric ID; replaces PAT for API auth once Phase 5 lands)
 # - GITHUB_APP_PRIVATE_KEY                     (PKCS#8 PEM private key for JWT signing)
@@ -642,6 +678,14 @@ dataset = "nemar_llm_metrics_dev"
 [[env.dev.analytics_engine_datasets]]
 binding = "ANALYTICS_MCP"
 dataset = "nemar_mcp_metrics_dev"
+
+# Unsampled failure records for staging (see the top-level ANALYTICS_ERRORS block): every
+# 5xx and every failed queue, email or scheduled handler, under the same caps (ADR 0151).
+# Its own dataset, so staging failures never count as production's.
+# nemar-observability does not read it yet.
+[[env.dev.analytics_engine_datasets]]
+binding = "ANALYTICS_ERRORS"
+dataset = "nemar_api_errors_dev"
 
 # News post images for dev (not inherited from top-level; see the top-level
 # NEWS_MEDIA block). Its own bucket, so staging uploads never reach
@@ -857,7 +901,7 @@ MANIFEST_VIA_CENTRAL_WORKFLOW = "false"
 # Auto-import flag (#775). Dev has no cron triggers, so this never runs in dev;
 # present only for binding consistency.
 AUTO_IMPORT_ENABLED = "false"
-AUTO_IMPORT_MIN_INTERVAL_MIN = "25"
+# The emergency brake (ADR 0158) is unset here as in production: unset means none.
 # AUTO_REPULL_ENABLED, AUTO_REPULL_MERGE_ENABLED, REPULL_DAILY_OPEN_CAP and REPULL_DAILY_MERGE_CAP
 # are deliberately absent:
 # the Worker never acts on them outside ENVIRONMENT = "production", whatever a dev value says,

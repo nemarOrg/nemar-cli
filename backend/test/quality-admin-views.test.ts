@@ -28,6 +28,7 @@ import { Miniflare } from "miniflare";
 import {
   QUALITY_ADMIN_ROUTE_WORDS,
   QUALITY_RECORD_FORMAT,
+  QUALITY_RECORD_MAX_BYTES,
   qualityAdminFilePath,
   qualityAdminRecordPath,
   qualityRecordPath,
@@ -391,6 +392,82 @@ describe("only a stored, in-date derivative of the run is read", () => {
     expect(runViewRefusal({ ...row, state: "archived" })).toBe("derivative_not_keyed");
   });
 
+  test("a stamp the store skipped as duplicate_key reads the derivative recorded as holding its key, even beside another of the same tuple and digest; another word, or no holder, does not (MUTATION: match the holder on the tuple; drop the held_by branch)", async () => {
+    // The fixture's derivative row names v1.0.0 and the `git:5...` digest, so the stamps do too.
+    const version = "v1.0.0";
+    const digest = `git:${"5".repeat(40)}`;
+    const first = await seedIcaStamp(realD1(db), {
+      datasetId: DATASET,
+      jobId: newJobId(),
+      version,
+    });
+    db.run("UPDATE compute_pipeline_stamps SET input_digest = ? WHERE id = ?", [digest, first]);
+    // Every later stamp follows the success before it (the live index's key): written failed, then ended
+    // succeeded with its rerun_of, and skipped with the word and the holder given (none for a holder).
+    let follows = first;
+    let attempt = 2;
+    const later = async (skip: { word: string; heldBy: number | null } | null) => {
+      const id = await seedIcaStamp(realD1(db), {
+        datasetId: DATASET,
+        jobId: newJobId(),
+        version,
+        attempt: attempt++,
+        state: "failed",
+      });
+      db.run(
+        "UPDATE compute_pipeline_stamps SET state = 'succeeded', refusal_code = NULL, input_digest = ?, rerun_of = ? WHERE id = ?",
+        [digest, follows, id],
+      );
+      follows = id;
+      if (skip !== null) {
+        db.run("INSERT INTO compute_derivative_skips (stamp_id, word, held_by) VALUES (?, ?, ?)", [
+          id,
+          skip.word,
+          skip.heldBy,
+        ]);
+      }
+      return id;
+    };
+    const derived = async (stampId: number, servingIndex: string) => {
+      const job = (
+        db.query("SELECT job_id FROM compute_pipeline_stamps WHERE id = ?").get(stampId) as {
+          job_id: string;
+        }
+      ).job_id;
+      const key = await seedDerivative(realD1(db), { datasetId: DATASET, stampId, jobId: job });
+      db.run("UPDATE compute_derivatives SET serving_index = ? WHERE key = ?", [servingIndex, key]);
+      for (const [path, bytes] of PRODUCT) await bucket.put(`d/${key}/${path}`, bytes);
+      return key;
+    };
+    // Two derivatives of one tuple and input digest, differing only in the serving index the run was handed.
+    const withoutIndex = await derived(first, "none");
+    const indexed = await later(null);
+    const withIndex = await derived(indexed, `sha256:${"7".repeat(64)}`);
+
+    const ofFirst = await later({ word: "duplicate_key", heldBy: first });
+    const ofIndexed = await later({ word: "duplicate_key", heldBy: indexed });
+    for (const [stampId, key] of [
+      [ofFirst, withoutIndex],
+      [ofIndexed, withIndex],
+    ] as const) {
+      const answer = await record(stampId);
+      expect([stampId, answer.status, answer.body.derivative?.key]).toEqual([stampId, 200, key]);
+      expect((await file(stampId, SPECTRUM[0])).status).toBe(200);
+    }
+
+    reads = 0;
+    // A skip written before migration 0169 has no holder, and another word never has one.
+    expectWord(
+      await record(await later({ word: "duplicate_key", heldBy: null })),
+      "derivative_not_keyed",
+    );
+    expectWord(
+      await record(await later({ word: "transient_failure", heldBy: null })),
+      "derivative_not_keyed",
+    );
+    expect(reads).toBe(0);
+  });
+
   test("a derivative row of another dataset than its stamp's is never the run's", async () => {
     seedDataset(OTHER);
     const { stampId } = await derivative({ stampDataset: OTHER, rowDataset: DATASET });
@@ -554,7 +631,7 @@ describe("the file checks of the public route", () => {
     const { stampId, key } = await derivative();
     // Valid JSON one byte over the bound, so only the bound refuses it.
     const padded = JSON.stringify({ ...RECORD, pad: "" });
-    const over = 512 * 1024 + 1 - new TextEncoder().encode(padded).byteLength;
+    const over = QUALITY_RECORD_MAX_BYTES + 1 - new TextEncoder().encode(padded).byteLength;
     await bucket.put(
       `d/${key}/${RECORD_PATH}`,
       JSON.stringify({ ...RECORD, pad: "x".repeat(over) }),

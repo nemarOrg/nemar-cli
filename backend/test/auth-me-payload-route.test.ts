@@ -187,7 +187,11 @@ describe("GET /auth/me", () => {
       "/auth/profile",
       {
         method: "PATCH",
-        headers: { Origin: ORIGIN, Cookie: await cookieFor(id), "content-type": "application/json" },
+        headers: {
+          Origin: ORIGIN,
+          Cookie: await cookieFor(id),
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ city: "Boston" }),
       },
       env(),

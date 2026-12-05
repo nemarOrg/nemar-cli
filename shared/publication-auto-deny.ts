@@ -8,7 +8,7 @@
  *
  * **What can deny.** Only a first run's `fail` whose reasons include `steering_attempt`, or
  * `question_failed` with a blocker finding of one of {@link AUTO_DENY_FINDING_CODES} against a
- * failed question; confirmed by a second run on {@link CONFIRMING_MODEL} over the same input
+ * failed question; confirmed by a second, independent run on {@link CONFIRMING_MODEL} over the same input
  * digest; for a named (not anonymous) request still waiting for its decision, whose review is the
  * one in force; on a dataset with fewer than {@link MAX_EARLIER_AUTO_DENIALS} earlier automatic
  * denials. Nothing about the identifier screen, the license lineage or the infrastructure is ever
@@ -19,7 +19,7 @@
  * **The name rule** (the owner's of 2026-11-27, ADR 0139 as amended that day). The platform's
  * `name_differs_from_upstream` is eligible only in a run whose model also failed `name_adequate`:
  * the fact is the same in both runs, so on its own their agreement would check nothing, and
- * decision 1 asks a second model to agree. A `name_not_descriptive` finding is eligible except when
+ * decision 1 asks a second run to agree. A `name_not_descriptive` finding is eligible except when
  * the Name follows the upstream's title (`name_upstream` is `matches`), or the title of any declared
  * source, a publication included ({@link EligibilityInput.nameFollowsASource}): the name then came
  * from a source, not from the depositor, and a person decides.
@@ -102,14 +102,23 @@ export function autoDenyDailyCapOf(raw: unknown): number {
 // The confirming run
 // ---------------------------------------------------------------------------------------------
 
-/** The model of the confirming run (ADR 0139, decision 1). */
-export const CONFIRMING_MODEL = "claude-sonnet-5-5" as const satisfies ReviewerModel;
+/**
+ * The model of the confirming run (ADR 0139, decision 1): since 2026-11-29 (owner) the review's own
+ * model at the review's own effort, a second independent run over the same inputs.
+ */
+export const CONFIRMING_MODEL = "claude-opus-5-5" as const satisfies ReviewerModel;
 
 /** The effort of the confirming run. */
-export const CONFIRMING_EFFORT = "max" as const satisfies RecordedEffort;
+export const CONFIRMING_EFFORT = "medium" as const satisfies RecordedEffort;
 
-/** The models a confirming row's report may name: the confirming model alone. */
+/** The models a new confirming row's report may name: the confirming model alone. */
 export const CONFIRMING_MODELS = [CONFIRMING_MODEL] as const;
+
+/**
+ * The models a STORED confirming report may name when it is read back: the confirming model, and
+ * Sonnet 5.5, the confirming model until 2026-11-29, so an earlier confirmation still reads.
+ */
+export const STORED_CONFIRMING_MODELS = [CONFIRMING_MODEL, "claude-sonnet-5-5"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Eligibility
@@ -830,7 +839,7 @@ export function autoDenyMailOpening(datasetId: string): string {
 export const AUTO_DENY_MAIL_REASONS_HEADING = "Why";
 
 export const AUTO_DENY_MAIL_REASONS_INTRO =
-  "Two automated reviews, on two different models, found the following in the dataset's documents:";
+  "Two independent automated reviews found the following in the dataset's documents:";
 
 export const AUTO_DENY_MAIL_REPRODUCE_HEADING = "Check it yourself";
 
