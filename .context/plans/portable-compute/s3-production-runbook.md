@@ -253,11 +253,12 @@ Run every workstation command under `umask 077`, as the runner's account, on A a
    | Name | Workstation | Pool | Cores | Memory MB | GPUs | Scratch GB | Site |
    |---|---|---|---|---|---|---|---|
    | `prod_a_cpu` | A | cpu | 4 | 16384 | 0 | `$S_A` | `lab_a` |
-   | `prod_a_gpu` | A | gpu | 6 | 13312 | 1 | `$S_A` | `lab_a` |
+   | `prod_a_gpu` | A | gpu | 6 | 16384 | 1 | `$S_A` | `lab_a` |
    | `prod_b_cpu` | B | cpu | 4 | 16384 | 0 | `$S_B` | `lab_b` |
-   | `prod_b_gpu` | B | gpu | 6 | 13312 | 1 | `$S_B` | `lab_b` |
+   | `prod_b_gpu` | B | gpu | 6 | 16384 | 1 | `$S_B` | `lab_b` |
 
    The four were registered on 2026-12-01 with the GPU pair at 10 cores; `prod_a_gpu` and `prod_b_gpu` are registered again at 6 after the release that carries R0's cores (meanwhile a 10-core registration still claims the 6-core job).
+   They are registered again at 16384 MB with the release that raises `nemar-ica`'s `memoryMb` from 13312 (ADR 0147, amendment 2026-12-05): a registration of 13312 MB is never offered the 16384 MB job, so this one is required before the next `nemar-ica` dispatch, not optional.
    `register --json` answers `{ runner_id, secret }`.
    Each secret is shown once, and goes straight from the answer to its file on the workstation over standard input: never echoed, never on a command line, never saved elsewhere.
    The target directory must exist first (item 4 created it).
