@@ -75,3 +75,12 @@ callback finds the account already on that iD and adds the sign-in record; nothi
   gates upload access), ADR 0048 (account kinds), ADR 0096 (the admin edit this amends).
 - `backend/src/routes/auth-orcid.ts` `linkIdentity` and `decideVerifiedFlag` (`backend/src/services/orcid-auth.ts`):
   the link after an attestation takes the same-iD branch and only adds the sign-in record.
+
+## Amendment, 2026-12-02: an attestation is enough for upload access, not for compute access
+
+The owner's decision of 2026-12-02 (#2098): an attestation satisfies upload access, and compute access requires an ORCID sign-in.
+The consequence above that every reader of the flag trusts an attestation no longer holds for compute access.
+The compute access request already read the sign-in record (`oauth_identities`), not the flag, and refused an attested account `orcid_not_proven`, while the profile-gap status read the flag and showed that account no gap.
+The status now shows the difference as its own gap: `orcid_verified` (the flag) blocks upload access only, and `orcid_signed_in` (a sign-in record for ORCID) blocks compute access only, with the same exemption for `service` and `test` accounts (ADR 0048).
+Both rows are computed by `computeProfileGaps` (ADR 0045), the status and the request select the sign-in with one expression (`orcidSignedInSql`), and a refused compute request names `orcid_signed_in` in `missing`.
+The gap's sentence tells the person to sign in with ORCID through the same Settings control and `nemar auth profile orcid link` command that prove an iD; for an attested account, that link takes the same-iD branch and only adds the sign-in record.

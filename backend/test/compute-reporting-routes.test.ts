@@ -39,6 +39,7 @@ import {
   seedComputeUsers,
 } from "./helpers/compute-app";
 import { endedJob } from "./helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   makeJob,
@@ -56,7 +57,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await fx.reset();
   await seedComputeUsers(fx.harness.db);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

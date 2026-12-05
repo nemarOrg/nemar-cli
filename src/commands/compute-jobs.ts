@@ -2,7 +2,7 @@
  * `nemar compute logs|results|cancel`: what a person does with a job they submitted (epic #2021 phase D3b,
  * #2024; ADR 0118, the amendment of phase D3). Registered on `computeCommand` (`./compute.ts`).
  *
- *   nemar compute logs <job> [--tail <n>]               the job's log (at most its first 1 MiB)
+ *   nemar compute logs <job> [--tail <n>]               the job's log (its first 1 MiB, or with --tail its end)
  *   nemar compute results <job> [--download <dir>] [--renew]   the files a finished job made
  *   nemar compute cancel <job> [--yes]                  stop a job
  *
@@ -32,7 +32,10 @@ import chalk from "chalk";
 import { Command } from "commander";
 import inquirer from "inquirer";
 import { formatBytesCli } from "../../shared/bytes.js";
-import type { ComputeResultsResponse } from "../../shared/contract/compute-submit.js";
+import {
+  COMPUTE_LOG_MAX_BYTES,
+  type ComputeResultsResponse,
+} from "../../shared/contract/compute-submit.js";
 import { COMPUTE_JOB_ID_RE, isSafeComputePath } from "../../shared/contract/compute.js";
 import { requireSignedIn } from "../lib/admin-command.js";
 import {
@@ -81,14 +84,51 @@ export function lastLines(text: string, n: number): string {
   return lines.slice(-n).join("\n") + (text.endsWith("\n") && lines.length > 0 ? "\n" : "");
 }
 
+/**
+ * The text of a log's END as the Worker served it: when bytes before it were left out, its first line is
+ * (probably) the tail of a longer one, cut mid-line or mid-character, so it is dropped.
+ */
+export function wholeLinesOfTail(text: string, cutBefore: boolean): string {
+  if (!cutBefore) return text;
+  const newline = text.indexOf("\n");
+  return newline === -1 ? "" : text.slice(newline + 1);
+}
+
+/** The sentences, for standard error, that say what part of the log the person is looking at. */
+export function logNotes(
+  log: { truncated: boolean; window: "head" | "tail"; copyCut: boolean },
+  tailAsked: boolean,
+): string[] {
+  const notes: string[] = [];
+  if (log.window === "head" && log.truncated) {
+    notes.push(
+      tailAsked
+        ? "The end of this log cannot be read yet (the job has not ended, or its log is not stored yet): this is the end of its first 1 MiB, not of the log."
+        : "The log was cut at 1 MiB: this is its beginning. --tail <n> shows its end.",
+    );
+  }
+  // Only an end can be "not the last line": a head that reached a cut copy's bound already says it was cut.
+  if (log.window === "tail" && log.copyCut) {
+    notes.push(
+      "The stored copy of this log was cut at its limit when the job ended: the job wrote more after these lines.",
+    );
+  }
+  return notes;
+}
+
 const LOGS_HELP = `
 Description:
   Prints the log of one of your jobs (what your code wrote to standard output and standard error, not the
-  files it made, which nemar compute results lists): at most the FIRST 1 MiB, with a
+  files it made, which nemar compute results lists): at most its FIRST 1 MiB, with a
   note on standard error when it was cut. A job that has not started has no log yet. A running job's log
-  is read as it is now. --tail <n> keeps only the last n lines of what was returned.
+  is read as it is now. --tail <n> prints the last n lines of the log's END (read from its last 1 MiB)
+  once the job has ended and its log is stored; before that, the end cannot be read, and --tail shows the
+  last n lines of its first 1 MiB with a note saying so. NEMAR stores at most the first 5 MiB of a log,
+  and a note says when the stored copy was cut.
 
-  With --json standard output is { "job_id", "truncated", "text" } and nothing else.
+  With --json standard output is { "job_id", "truncated", "window", "copy_cut", "text" } and nothing else:
+  window is "head" (the log's beginning) or "tail" (its end), and copy_cut is true when the stored copy of
+  the log was cut, so its end is not the job's last line.
 
 Exit codes:
   0  the log was printed.
@@ -118,21 +158,33 @@ export const logsCommand = new Command("logs")
     }
     if (!requireSignedIn(o.json)) return;
     try {
-      const log = await getComputeLogs(job);
-      const text = tail === undefined ? log.text : lastLines(log.text, tail);
+      // Without --tail no tail_bytes is sent: the answer is the beginning, as before #2094.
+      const log = await getComputeLogs(job, tail === undefined ? undefined : COMPUTE_LOG_MAX_BYTES);
+      const text =
+        tail === undefined
+          ? log.text
+          : lastLines(wholeLinesOfTail(log.text, log.window === "tail" && log.truncated), tail);
+      const notes = logNotes(log, tail !== undefined);
       if (o.json) {
-        console.log(JSON.stringify({ job_id: job, truncated: log.truncated, text }, null, 2));
-        return;
-      }
-      process.stdout.write(plainLog(text));
-      if (text !== "" && !text.endsWith("\n")) process.stdout.write("\n");
-      if (log.truncated) {
-        console.error(
-          chalk.dim(
-            `The log was cut at 1 MiB: this is its beginning${tail === undefined ? "" : ", and --tail is of that part"}.`,
+        console.log(
+          JSON.stringify(
+            {
+              job_id: job,
+              truncated: log.truncated,
+              window: log.window,
+              copy_cut: log.copyCut,
+              text,
+            },
+            null,
+            2,
           ),
         );
+      } else {
+        process.stdout.write(plainLog(text));
+        if (text !== "" && !text.endsWith("\n")) process.stdout.write("\n");
       }
+      // Standard error in both modes: under --json standard output stays the one document.
+      for (const note of notes) console.error(chalk.dim(plain(note)));
     } catch (error) {
       failCompute(error, "Could not read the log.");
     }

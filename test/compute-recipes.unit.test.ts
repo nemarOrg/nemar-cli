@@ -14,6 +14,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPUTE_RECIPES,
+  INPUT_DIGEST_SCHEME_V3,
+  INPUT_STORES_FILE_LISTS,
+  NEMAR_ICA_GATED_EXITS,
   PIPELINE_LIVE_STAMP_STATES,
   PIPELINE_STAMP_STATES,
   RECIPE_DATASET_ROOT,
@@ -31,10 +34,12 @@ import {
   STAMP_REFUSAL_REASONS,
   STANDARD_CHECKPOINTS,
   STORED_CHECKPOINT,
+  checkpointMapAt,
   checkpointOfStep,
   declaredCheckpoints,
   defaultInput,
   findRecipe,
+  isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
@@ -57,6 +62,7 @@ import {
 } from "../shared/contract/compute";
 import { launchSpecFits } from "../shared/contract/compute-launch";
 import { PROGRESS_STEP_RE } from "../shared/contract/compute-progress";
+import { INPUT_DIGEST_V3_FORMAT } from "../shared/contract/derivatives";
 import { PLUGIN_CHECKPOINTS, PLUGIN_NAME_RE } from "../shared/contract/plugin-manifest";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -220,11 +226,10 @@ describe("the registry", () => {
 });
 
 /**
- * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.2) reports as
+ * What the image `COMPUTE_RUNTIME_IMAGE` pins (the CUDA image of nemar-process v0.1.8) reports as
  * `nemar-recipe version`, as `test/fixtures/nemar-recipe-version.json` records it: versions, digests, inputs and
- * checkpoints. The file is ASSEMBLED, not printed by the image (its `provenance` says how): the source output at the
- * commit and lock the image's labels name, with the flavor and the amica15 digest read from the image's layers. The
- * registry's tuple is a copy of it, and the inputs the registry lists are the ones the recipe says it reads.
+ * checkpoints. The image printed it (its `provenance` says how). The registry's tuple is a copy of it, and the inputs
+ * the registry lists are the ones the recipe says it reads.
  */
 const IMAGE_VERSION = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version.json"), "utf8"),
@@ -270,10 +275,17 @@ describe("the registry's tuple is the image's (portable compute card Q1z)", () =
     expect(engine).not.toMatch(/\b(cuda|gpu)\b/i);
   });
 
-  test("nemar-ica asks for one GPU as a ceiling and 16384 MB, the floor's memory (MUTATION: gpus 0; memoryMb removed)", () => {
+  test("nemar-ica asks for one GPU as a ceiling and 13312 MB (MUTATION: gpus 0; memoryMb removed)", () => {
     const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
-    expect([ica.gpus, ica.memoryMb]).toEqual([1, 16384]);
-    expect(ica.memoryMb).toBe(findRecipe("nemar-floor")?.memoryMb);
+    expect([ica.gpus, ica.memoryMb]).toEqual([1, 13312]);
+  });
+
+  test("minutes and memoryMb are card SZ's measurement of 2026-11: one job over the canary's 240 recordings with a 1.5 margin (MUTATION: memoryMb one step off)", () => {
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    // The floor: need 124 minutes, under the 360 kept. nemar-ica: need 786 minutes, to 840; P = 8240 MiB, to 13312.
+    expect([floor.minutes, floor.memoryMb]).toEqual([360, 16384]);
+    expect([ica.minutes, ica.memoryMb]).toEqual([840, 13312]);
   });
 });
 
@@ -686,6 +698,138 @@ describe("what a run read, for the stamp", () => {
     for (const reason of STAMP_REFUSAL_REASONS) expect(reason).toMatch(/^[a-z_]+$/);
   });
 
+  /** A version 3 record (ADR 0123, amendment 2026-12-04): STORES read, plus one unread store, unless `over` says. */
+  const UNREAD = "sub-03/eeg/c.edf";
+  const v3Record = (over: Record<string, unknown> = {}) => {
+    const record = zarrRecord({ stores: [...STORES, UNREAD], unread: [UNREAD] });
+    const input = record.extensions.nemar.input as Record<string, unknown>;
+    input.input_digest_scheme = INPUT_DIGEST_SCHEME_V3;
+    input.stores_unread_rows = [{ path: UNREAD, group: "eeg", code: "read_failed" }];
+    for (const [name, value] of Object.entries(over)) {
+      if (value === undefined) delete input[name];
+      else input[name] = value;
+    }
+    return record;
+  };
+  /** A version 3 record split as the recipe writes it: scalars in the record, the four lists in the file. */
+  const v3Split = (over: Record<string, unknown> = {}) => {
+    const record = v3Record(over);
+    const input = record.extensions.nemar.input as Record<string, unknown>;
+    const lists: Record<string, unknown> = {};
+    for (const name of INPUT_STORES_FILE_LISTS) {
+      if (Object.hasOwn(input, name)) lists[name] = input[name];
+      delete input[name];
+    }
+    return { record, lists };
+  };
+  const v3Refusal = (over: Record<string, unknown> = {}) => {
+    const { record, lists } = v3Split(over);
+    const got = stampInputFields(record, "zarr", { kind: "ok", lists });
+    expect([got.reader, got.input_engine]).toEqual([READER, "0.4.2"]);
+    return [got.input_digest, got.refused, got.reasons.input_digest];
+  };
+
+  test("a version 3 record reads its lists from the per-store file only, and without the file has no digest (MUTATION: read the record's own lists)", () => {
+    const { record, lists } = v3Split();
+    const reason = (stores?: Parameters<typeof stampInputFields>[2]) =>
+      stampInputFields(record, "zarr", stores).reasons.input_digest;
+    expect(reason({ kind: "ok", lists })).toBeUndefined();
+    expect(reason(undefined)).toBe("stores_file_unreadable");
+    expect(reason({ kind: "refused", word: "stores_file_mismatch" })).toBe("stores_file_mismatch");
+    expect(reason({ kind: "refused", word: "stores_file_unreadable" })).toBe(
+      "stores_file_unreadable",
+    );
+    // Lists the record itself still carries are ignored: the file's are the ones checked.
+    const inline = v3Record().extensions.nemar.input as Record<string, unknown>;
+    const both = v3Split().record;
+    Object.assign(both.extensions.nemar.input, {
+      stores: inline.stores,
+      stores_content: inline.stores_content,
+      stores_unread: inline.stores_unread,
+      stores_unread_rows: inline.stores_unread_rows,
+    });
+    expect(
+      stampInputFields(both, "zarr", { kind: "ok", lists: { ...lists, stores: STORES } }).reasons
+        .input_digest,
+    ).toBe("stores_differ");
+  });
+
+  test("the scheme constant is the contract's version 3 format", () => {
+    expect(INPUT_DIGEST_SCHEME_V3).toBe(INPUT_DIGEST_V3_FORMAT);
+  });
+
+  test("a version 3 record that left stores unread keeps its digest when read and unread rows cover the stores (MUTATION: keep version 2's unread rule for it)", () => {
+    expect(v3Refusal()).toEqual([SHA, [], undefined]);
+    // Every store read is version 3 too, with no unread rows.
+    expect(v3Refusal({ stores: STORES, stores_unread: [], stores_unread_rows: [] })).toEqual([
+      SHA,
+      [],
+      undefined,
+    ]);
+    // The order of either list is not read.
+    expect(
+      v3Refusal({
+        stores: [UNREAD, ...[...STORES].reverse()],
+        stores_content: rows([...STORES].reverse()),
+      }),
+    ).toEqual([SHA, [], undefined]);
+  });
+
+  test("a version 2 record (no scheme) with an unread store is refused as before (MUTATION: read every record as version 3)", () => {
+    const record = v3Record({ input_digest_scheme: undefined });
+    const got = stampInputFields(record, "zarr");
+    expect([got.input_digest, got.reasons.input_digest]).toEqual([null, "stores_unread"]);
+  });
+
+  test("a version 3 record is refused for each way it does not cover its stores (each condition, MUTATION: skip one)", () => {
+    const refusedWith = (over: Record<string, unknown>, word: string) =>
+      expect([over, v3Refusal(over)]).toEqual([over, [null, ["input_digest"], word]]);
+    for (const scheme of ["nemar.input-digest.v2", "nemar.input-digest.v4", "", null, 3]) {
+      refusedWith({ input_digest_scheme: scheme }, "digest_scheme_unknown");
+    }
+    // At least one read row: a run that read nothing has nothing to key.
+    refusedWith(
+      {
+        stores: [UNREAD],
+        stores_content: [],
+      },
+      "no_stores_content",
+    );
+    for (const content of ["all", null, undefined, [{ group: "eeg" }], [null]]) {
+      refusedWith({ stores_content: content }, "no_stores_content");
+    }
+    // The unread rows and the unread list name the same stores.
+    for (const over of [
+      { stores_unread_rows: undefined },
+      { stores_unread_rows: "x" },
+      { stores_unread_rows: [{ group: "eeg", code: "read_failed" }] },
+      { stores_unread_rows: [UNREAD] },
+      { stores_unread: undefined },
+      { stores_unread: [] },
+      { stores_unread: [7] },
+      { stores_unread: [STORES[0]] },
+      { stores_unread: [UNREAD, UNREAD] },
+      { stores_unread_rows: [], stores: STORES },
+    ]) {
+      refusedWith(over, "unread_rows_differ");
+    }
+    // Read and unread together are the stores, each once: none missing, none extra, none both.
+    for (const over of [
+      { stores: STORES },
+      { stores: [...STORES, UNREAD, "sub-04/eeg/d.edf"] },
+      { stores: undefined },
+      { stores: [1, 2, 3] },
+      { stores_content: rows([...STORES, UNREAD]), stores: [...STORES, UNREAD, UNREAD] },
+      { stores_content: rows([STORES[0], STORES[0]]), stores: [STORES[0], STORES[0], UNREAD] },
+    ]) {
+      refusedWith(over, "stores_differ");
+    }
+    // A transient code is the derivative store's word, not the stamp's: the stamp keeps the digest.
+    expect(
+      v3Refusal({ stores_unread_rows: [{ path: UNREAD, group: "eeg", code: "out_of_memory" }] }),
+    ).toEqual([SHA, [], undefined]);
+  });
+
   test("a field the record does not state is null and named absent, not refused", () => {
     expect(stampInputFields({}, "zarr")).toEqual({
       reader: null,
@@ -768,15 +912,16 @@ describe("checkpoint maps (ADR 0134)", () => {
     "flatline",
     "drift",
     "line_noise_measure",
-    "line_noise_50",
-    "line_noise_60",
+    "line_noise",
     "qc_amplitude",
     "bad_channels",
     "bad_windows",
     "qc",
   ];
   const ICA_STEP_ORDER = [
-    ...FLOOR_STEP_ORDER,
+    ...FLOOR_STEP_ORDER.slice(0, 2),
+    "floor_decisions",
+    ...FLOOR_STEP_ORDER.slice(2),
     "ica_eligibility",
     "iclabel_locations",
     "asr",
@@ -817,8 +962,7 @@ describe("checkpoint maps (ADR 0134)", () => {
           "flatline",
           "drift",
           "line_noise_measure",
-          "line_noise_50",
-          "line_noise_60",
+          "line_noise",
           "qc_amplitude",
           "bad_channels",
           "bad_windows",
@@ -890,6 +1034,7 @@ describe("checkpoint maps (ADR 0134)", () => {
       }
     }
     const ica = findRecipe("nemar-ica");
+    expect(ica && checkpointOfStep(ica, "floor_decisions")).toBe("preprocess");
     expect(ica && checkpointOfStep(ica, "ica_eligibility")).toBe("preprocess");
     expect(ica && checkpointOfStep(ica, "iclabel_locations")).toBe("preprocess");
     const floor = findRecipe("nemar-floor");
@@ -941,5 +1086,68 @@ describe("checkpoint maps (ADR 0134)", () => {
     expect(recipeCheckpointMap("nemar-floor", `${floor?.version}-other`)).toBeNull();
     expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
     expect(recipeCheckpointMap(undefined, undefined)).toBeNull();
+  });
+});
+
+describe("nemar-ica's data-gate exit is terminal (nemar-process#150, #2584)", () => {
+  const ica = findRecipe("nemar-ica");
+  const floor = findRecipe("nemar-floor");
+  if (ica === null || floor === null) throw new Error("the recipes are in the registry");
+  const ended = (recipe: NonNullable<typeof ica>, exit: number) =>
+    isNothingToProcess(recipe, "runtime_error", "entry_failed", exit);
+
+  test("17, the dataset the gate ruled out whole, ends nemar-ica's stamp, and 4 stays a failure", () => {
+    expect(NEMAR_ICA_GATED_EXITS).toEqual({ 17: "ica_data_gated" });
+    expect([...ica.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7, 17]);
+    expect([3, 7, 17].map((exit) => ended(ica, exit))).toEqual([true, true, true]);
+    expect([4, 18].map((exit) => ended(ica, exit))).toEqual([false, false]);
+  });
+
+  test("the floor has no data gate: 17 is not terminal for it", () => {
+    expect([...floor.terminalEntryExits].sort((a, b) => a - b)).toEqual([3, 7]);
+    expect(ended(floor, 17)).toBe(false);
+  });
+});
+
+describe("a retired recipe version keeps its checkpoint map (nemar-cli #2864)", () => {
+  const floor = COMPUTE_RECIPES.find(
+    (r) => r.name === "nemar-floor",
+  ) as (typeof COMPUTE_RECIPES)[number];
+  const OLD_MAP = [{ checkpoint: "import" as const, steps: ["load"] }];
+
+  test("the current version reads the entry's map, a retired version its own, any other none (MUTATION: drop the retired lookup)", () => {
+    const moved = {
+      ...floor,
+      version: "9.9.9",
+      retired: [{ version: floor.version, checkpoints: OLD_MAP }],
+    };
+    expect(checkpointMapAt(moved, "9.9.9")).toBe(floor.checkpoints);
+    expect(checkpointMapAt(moved, floor.version)).toBe(OLD_MAP);
+    expect(checkpointMapAt(moved, "0.0.1")).toBeNull();
+    expect(checkpointMapAt(floor, "0.0.1")).toBeNull();
+  });
+
+  test("the registry resolves its current versions, and every retired version it lists is not the current one", () => {
+    for (const recipe of COMPUTE_RECIPES) {
+      expect(recipeCheckpointMap(recipe.name, recipe.version)).toBe(recipe.checkpoints);
+      for (const old of recipe.retired ?? []) {
+        expect(old.version).not.toBe(recipe.version);
+        expect(recipeCheckpointMap(recipe.name, old.version)).toBe(old.checkpoints);
+      }
+    }
+    expect(recipeCheckpointMap("no-such-recipe", "1.0.0")).toBeNull();
+  });
+
+  test("1.0.0-b3 is retired with its map for nemar-floor and nemar-ica (MUTATION: drop either recipe's retired b3)", () => {
+    for (const name of ["nemar-floor", "nemar-ica"]) {
+      const recipe = COMPUTE_RECIPES.find(
+        (r) => r.name === name,
+      ) as (typeof COMPUTE_RECIPES)[number];
+      expect([name, recipe.version]).not.toEqual([name, "1.0.0-b3"]);
+      const b3 = recipeCheckpointMap(name, "1.0.0-b3");
+      expect([name, b3]).not.toEqual([name, null]);
+      // b3 declared the map the current version declares.
+      expect(b3).toEqual(recipe.checkpoints);
+    }
   });
 });

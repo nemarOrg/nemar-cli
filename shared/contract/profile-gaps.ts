@@ -30,7 +30,16 @@
  * ALSO changes is where the name is set (the `.orcid` set-on variants below),
  * and that is unchanged by any of this.
  *
- * **`service` and `test` accounts are exempt from that one row** (epic #1272
+ * **Compute access asks for an ORCID sign-in, which is its own row**
+ * (`orcid_signed_in`; #2098, ADR 0106 amendment of 2026-12-02). The
+ * `orcid_verified` flag can be set by an owner's attestation (ADR 0106) or a
+ * legacy row (migration 0077) with no sign-in behind it. That is enough for
+ * upload access and not for compute access, whose request refuses such an
+ * account `orcid_not_proven`. Two facts, two rows: the flag blocks upload
+ * access, an `oauth_identities` row for ORCID blocks compute access, and the
+ * status and the request read the same one for each.
+ *
+ * **`service` and `test` accounts are exempt from both ORCID rows** (epic #1272
  * phase 4, #1284; ADR 0048): a service account has no human signing in to it
  * to prove an identity, and a test persona is a human's secondary account,
  * not the identity a DOI would need to cite. This replaced an interim
@@ -76,6 +85,7 @@ export type GapField =
   | "given_name"
   | "family_name"
   | "orcid_verified"
+  | "orcid_signed_in"
   | "github_username"
   | "city"
   | "country"
@@ -191,6 +201,8 @@ export const PROFILE_GAP_MATRIX: Record<GapField, ProfileGapDefinition> = {
     // (ORCID OAuth is the only web creation path, ADR 0008). No `orcidWebKey`
     // -- an iD is not a name, so a verified record does not move where this one
     // is set, and `gapSurfaces` needs no special case to keep it web + cli.
+    // Upload access only: ADR 0106 trusts an owner's attestation here, and
+    // compute access asks for a sign-in, which is the next row.
     blocks: ["upload_access"],
     labelKey: "gap.field.orcid_verified.label",
     webKey: "gap.field.orcid_verified.set_on.web",
@@ -203,6 +215,22 @@ export const PROFILE_GAP_MATRIX: Record<GapField, ProfileGapDefinition> = {
     // regardless; an absent or unrecognized kind is NOT, since it only means
     // the kind could not be read (ADR 0048: fails closed).
     isMissing: (a) => a.orcid_verified !== true && !isExemptKind(a.account_kind),
+  },
+  orcid_signed_in: {
+    // Compute access only (#2098; ADR 0106, amendment of 2026-12-02): the
+    // owner's ruling is that compute access needs an ORCID sign-in, which an
+    // attestation is not. `checkComputeAccessRequest` refuses this gap with its
+    // own code, `orcid_not_proven`, ahead of the profile gaps. The web half
+    // names the act (sign in with ORCID), since an attested account already
+    // sees a verified iD in Settings; the CLI half is the `orcid_verified`
+    // row's link command, because linking is the sign-in that writes the row.
+    blocks: ["compute_access"],
+    labelKey: "gap.field.orcid_signed_in.label",
+    webKey: "gap.field.orcid_signed_in.set_on.web",
+    cliKey: "gap.field.orcid_verified.set_on.cli",
+    // `!== true`, and the same exemption, for the reasons the row above gives:
+    // an absent fact fails closed, and so does an absent kind (ADR 0048).
+    isMissing: (a) => a.orcid_signed_in !== true && !isExemptKind(a.account_kind),
   },
   github_username: {
     blocks: ["upload_access", "publication"],
@@ -294,7 +322,7 @@ function isBlank(value: string | null | undefined): boolean {
   return (value ?? "").trim().length === 0;
 }
 
-/** True for the two kinds the `orcid_verified` gap does not apply to (epic
+/** True for the two kinds the ORCID gaps do not apply to (epic
  *  #1272 phase 4, #1284; ADR 0048). Anything else — a `person`, an
  *  unreadable value, no kind at all — is a regular account, so the
  *  exemption fails CLOSED and a real person is nagged rather than let
@@ -325,7 +353,7 @@ export interface ProfileGapAccount {
    */
   readonly status?: AccountStatus | null;
   /**
-   * What exempts an account from the `orcid_verified` row, and nothing else
+   * What exempts an account from the two ORCID rows, and nothing else
    * (epic #1272 phase 4, #1284; ADR 0048).
    *
    * `undefined`/`null` counts as a regular `person` — a kind this build
@@ -363,6 +391,10 @@ export interface ProfileGapAccount {
    *  not exempt), and moves the name halves' `set_on` to the ORCID record
    *  when it is. */
   readonly orcid_verified?: boolean | null;
+  /** Whether the account has an ORCID sign-in behind it: an `oauth_identities` row for provider
+   *  `orcid`, which only a real ORCID sign-in writes (ADR 0106). Raises the `orcid_signed_in` row,
+   *  which blocks compute access alone, when it is not `true` (and the kind is not exempt). */
+  readonly orcid_signed_in?: boolean | null;
 }
 
 /** One `profile_gaps` entry, exactly as it goes on the wire. */

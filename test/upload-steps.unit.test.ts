@@ -200,11 +200,14 @@ describe("checkUploadPrerequisites", () => {
     const harnessPath = join(scratchDir("nemar-prereq-"), "harness.ts");
     writeFileSync(
       harnessPath,
-      `import { checkUploadPrerequisites } from ${JSON.stringify(
-        join(import.meta.dir, "..", "src", "lib", "upload", "preflight.ts"),
-      )};\n` +
-        `const result = await checkUploadPrerequisites();\n` +
-        `console.log("STATUS:" + result.status);\n`,
+      [
+        `import { checkUploadPrerequisites } from ${JSON.stringify(
+          join(import.meta.dir, "..", "src", "lib", "upload", "preflight.ts"),
+        )};`,
+        "const result = await checkUploadPrerequisites();",
+        'console.log("STATUS:" + result.status);',
+        "",
+      ].join("\n"),
     );
     const proc = Bun.spawnSync([join(binDir, "bun"), harnessPath], {
       env: { ...process.env, PATH: binDir, NO_COLOR: "1" },

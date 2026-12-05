@@ -25,7 +25,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import ts from "typescript";
-import { DEV_CRON_ALLOWLIST } from "../src/index";
+import { DEV_CRON_ALLOWLIST } from "../src/services/cron-safety";
 import {
   BUCKET_MUTATORS,
   HOLE,
@@ -926,7 +926,9 @@ describe("the committed configuration is OFF", () => {
     expect(start).toBeGreaterThan(-1);
     expect(reconcile).toBeGreaterThan(start);
     expect(reconcile).toBeLessThan(nonProdTail);
-    expect(index.slice(reconcile - 40, reconcile)).toMatch(/ctx\.waitUntil\(\s*$/);
+    expect(index.slice(start, reconcile)).toMatch(
+      /ctx\.waitUntil\(\s*(?:beat\("neurobagel-reconcile",\s*\(\)\s*=>\s*)?$/,
+    );
     expect(index.slice(reconcile, reconcile + 1800)).toContain(".catch(");
   });
 
@@ -940,7 +942,9 @@ describe("the committed configuration is OFF", () => {
     expect(start).toBeGreaterThan(-1);
     expect(call).toBeGreaterThan(start);
     expect(call).toBeLessThan(nonProdTail);
-    expect(index.slice(call - 40, call)).toMatch(/ctx\.waitUntil\(\s*$/);
+    expect(index.slice(start, call)).toMatch(
+      /ctx\.waitUntil\(\s*(?:beat\("neurobagel-verification",\s*\(\)\s*=>\s*)?$/,
+    );
     expect(index.slice(call, call + 1200)).toContain(".catch(");
     // Called once, and only the wrapper: the raw sweep has no environment fence of its own.
     expect(index.split("runNeurobagelVerificationSweepCron(env)").length - 1).toBe(1);

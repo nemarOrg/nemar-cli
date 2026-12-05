@@ -7,6 +7,7 @@
  * intentional changes are import paths.
  */
 
+import { readResponseJson } from "../../lib/response-json";
 import {
   classifyElectrodeSystem,
   parseChannelsTsv,
@@ -181,7 +182,7 @@ export async function getBidsTreeStats(
       refResponse.status,
     );
   }
-  const commit = await refResponse.json<{ commit: { tree: { sha: string } } }>();
+  const commit = await readResponseJson<{ commit: { tree: { sha: string } } }>(refResponse);
   const rootSha = commit.commit.tree.sha;
 
   // Root tree, NON-recursive: cheap, never truncated, lists every top-level dir.
@@ -196,7 +197,7 @@ export async function getBidsTreeStats(
       rootResponse.status,
     );
   }
-  const root = await rootResponse.json<{ tree: TreeEntry[] }>();
+  const root = await readResponseJson<{ tree: TreeEntry[] }>(rootResponse);
   // HED probe inputs from the root tree (#869): dataset_description.json
   // (HEDVersion) and the first root-level inherited `*_events.json` -- many HED
   // datasets annotate once at the top level rather than per subject.
@@ -249,7 +250,7 @@ export async function getBidsTreeStats(
         subResponse.status,
       );
     }
-    const sub = await subResponse.json<{ tree: TreeEntry[] }>();
+    const sub = await readResponseJson<{ tree: TreeEntry[] }>(subResponse);
     const paths = sub.tree.map((e) => e.path);
     for (const m of modalitiesFromSubjectSubtree(paths)) mods.add(m);
     for (const t of tasksFromSubjectSubtree(paths)) tasks.add(t);

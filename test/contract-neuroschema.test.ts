@@ -556,7 +556,23 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.8.0", () =>
     }
   });
 
-  test("the eegprep commit the vectors were made with is the recipes' engine commit", () => {
+  // The vectors were made at eegprep 4df5bbe8 and are not regenerated when the engine moves past it
+  // without touching the reference. Checked by hand for each engine commit listed here:
+  // - `src/eegprep/functions/sigprocfunc/topoplot.py` (which holds `griddata_v4`) has blob b90a46f1;
+  // - `src/eegprep/functions/miscfunc/linspace.py`, the eegprep module its interpolation imports, has
+  //   blob 20b7da6c;
+  // - its one other eegprep import, `src/eegprep/functions/popfunc/plot_utils.py`, is used only for
+  //   `show_figures`, which is unchanged (at 172b4d48 that file only gains `dialog_time_range` and one import);
+  // - eegprep's core `dependencies` in pyproject.toml are unchanged.
+  // 172b4d48 is sccn/eegprep#1061 (ZapLine-plus), the engine of nemar-floor and nemar-ica 1.0.0-b3.
+  // A new engine commit joins this list only when all four hold; otherwise the vectors are regenerated.
+  const VECTORS_COMMIT = "4df5bbe8cd4adcdcc9e1235b59d05854338778f4";
+  const ENGINES_WITH_THE_VECTORS_REFERENCE = [
+    VECTORS_COMMIT,
+    "172b4d483ba64782a42a27fcc928162a39708db7",
+  ];
+
+  test("the vectors' eegprep commit has the recipes' engine's topoplot (MUTATION: an engine commit not checked)", () => {
     const commits = new Set<string>();
     const visit = (node: unknown): void => {
       if (Array.isArray(node)) node.forEach(visit);
@@ -570,8 +586,8 @@ describe("views (since 0.6.0) and the vendored view files, stamped 0.8.0", () =>
     for (const f of vectors) visit(JSON.parse(readFileSync(join(VIEWS_DIR, f.path), "utf8")));
     const engines = new Set(COMPUTE_RECIPES.map((r) => r.engine.split("+")[1]));
     expect(engines.size).toBe(1);
-    expect(commits.size).toBe(1);
-    expect([...commits]).toEqual([...engines]);
+    expect([...commits]).toEqual([VECTORS_COMMIT]);
+    expect(ENGINES_WITH_THE_VECTORS_REFERENCE).toContain([...engines][0]);
   });
 
   test("the record example validates with views and is refused with figures", () => {

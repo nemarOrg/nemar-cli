@@ -15,6 +15,7 @@ import { Hono } from "hono";
 import type { Bindings } from "../../types/bindings.js";
 import { registerApprovalReleaseRoutes } from "../callbacks/approval-release.js";
 import { registerArchiveReadyRoutes } from "../callbacks/archive-ready.js";
+import { registerHeartbeatRoutes } from "../callbacks/heartbeat.js";
 import { registerIdentifierScreenRepullCallbackRoutes } from "../callbacks/identifier-screen-repull.js";
 import { registerIdentifierScreenRoutes } from "../callbacks/identifier-screen.js";
 import { registerIdentifierSweepCallbackRoutes } from "../callbacks/identifier-sweep.js";
@@ -56,5 +57,6 @@ registerZarrReadyRoutes(webhooks);
 registerArchiveReadyRoutes(webhooks);
 registerRecordsReadyRoutes(webhooks);
 registerTapisCallbackRoutes(webhooks);
+registerHeartbeatRoutes(webhooks);
 
 export default webhooks;

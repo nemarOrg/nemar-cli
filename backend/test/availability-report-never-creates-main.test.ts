@@ -47,6 +47,7 @@ import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import {
   AvailabilityReportError,
+  SUMMARY_READ_MAX_BYTES,
   writeAvailabilityReport,
 } from "../src/services/availability-report";
 import { hashApiKey } from "../src/services/token";
@@ -88,6 +89,10 @@ let s3: Server;
 /** Every request either stand-in received, in arrival order. */
 let events: Event[];
 const refState = new Map<string, RefState>();
+/** What the raw host serves as each repository's committed `.nemar/availability-report.json`. */
+const rawReports = new Map<string, string>();
+/** Prefix of a raw answer streamed past the summary read's byte cap, with no Content-Length. */
+const OVERSIZED = "\u0000oversized";
 const repoVisible = new Map<string, boolean>();
 let previousGithubUrl: string | undefined;
 
@@ -98,6 +103,7 @@ const ANNEX_KEY = "SHA256E-s5--abc.edf";
 function label(e: Event): string {
   if (e.source === "s3") return e.search.includes("list-type=2") ? "s3 LIST" : "s3 GET manifest";
   if (/\/git\/ref\/heads\//.test(e.path)) return "github GET ref";
+  if (e.path.endsWith("/main/.nemar/availability-report.json")) return "github GET raw report";
   if (/\/contents\//.test(e.path)) return `github ${e.method} contents`;
   return `github ${e.method} repo`;
 }
@@ -124,6 +130,35 @@ beforeAll(() => {
         body,
       });
 
+      // GitHub's raw host, as GITHUB_RAW_BASE points the summary backfill here.
+      const raw = /^\/nemarDatasets\/([^/]+)\/main\/\.nemar\/availability-report\.json$/.exec(
+        url.pathname,
+      );
+      if (raw && req.method === "GET") {
+        const text = rawReports.get(raw[1] ?? "");
+        if (text?.startsWith(OVERSIZED)) {
+          // A VALID report, then whitespace (still valid JSON) to one byte past the cap, streamed
+          // with no Content-Length: only the byte cap can refuse it.
+          const head = new TextEncoder().encode(text.slice(OVERSIZED.length));
+          const pad = new Uint8Array(1024 * 1024).fill(0x20);
+          const total = SUMMARY_READ_MAX_BYTES + 1;
+          let sent = 0;
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                if (sent >= total) return controller.close();
+                const source = sent === 0 ? head : pad;
+                const n = Math.min(source.byteLength, total - sent);
+                controller.enqueue(source.subarray(0, n));
+                sent += n;
+              },
+            }),
+          );
+        }
+        return text === undefined
+          ? new Response("404: Not Found", { status: 404 })
+          : new Response(text);
+      }
       const ref = /^\/repos\/nemarDatasets\/([^/]+)\/git\/ref\/heads\/main$/.exec(url.pathname);
       if (ref && req.method === "GET") {
         return REF_ANSWERS[refState.get(ref[1] ?? "") ?? "absent"]();
@@ -194,6 +229,7 @@ function env(overrides: Partial<Bindings> = {}): Bindings {
     AWS_ACCESS_KEY_ID: "test-access-key",
     AWS_SECRET_ACCESS_KEY: "test-secret-key",
     S3_ENDPOINT_URL: `http://127.0.0.1:${s3.port}`,
+    GITHUB_RAW_BASE: `http://127.0.0.1:${github.port}`,
     ...overrides,
   } as Bindings;
 }
@@ -262,6 +298,7 @@ beforeEach(async () => {
   events = [];
   refState.clear();
   repoVisible.clear();
+  rawReports.clear();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/admin", adminRoutes);
   await seedAdmin();
@@ -310,6 +347,8 @@ async function expectSweepRefusal(id: string, status: number, fragment: string):
   expect(s3Events()).toEqual([]);
   expect(stamp(id)).toBeNull();
   expect(body.remaining).toBe(1);
+  // No report was committed, so there is nothing to summarize.
+  expect(db.query("SELECT COUNT(*) AS n FROM dataset_availability").get()).toEqual({ n: 0 });
 }
 
 // ---------------------------------------------------------------------------
@@ -529,9 +568,45 @@ describe("main present: the report is written exactly once", () => {
 
     const body = await sweep();
 
-    expect(body).toEqual({ processed: 1, written: 1, errors: [], remaining: 0 });
+    expect(body).toEqual({
+      processed: 1,
+      written: 1,
+      errors: [],
+      remaining: 0,
+      summaries: { examined: 0, written: 0, failed: 0 },
+    });
     expect(puts()).toHaveLength(1);
     expect(stamp("nm000360")).not.toBeNull();
+  });
+
+  test("a committed report is summarized in dataset_availability, and the summary is replaced, not added to", async () => {
+    seedDataset("nm000360");
+    refState.set("nm000360", "present");
+
+    await sweep();
+    const summary = () =>
+      db
+        .query(
+          "SELECT dataset_id, version, complete, pct_bytes, files_present, files_declared, generated_at FROM dataset_availability",
+        )
+        .all();
+    const report = JSON.parse(atob(puts()[0]?.body?.content ?? "")) as { generated_at: string };
+    // The summary is the committed report's: the same version, counts and timestamp.
+    expect(summary()).toEqual([
+      {
+        dataset_id: "nm000360",
+        version: "1.0.0",
+        complete: 1,
+        pct_bytes: 1,
+        files_present: 1,
+        files_declared: 1,
+        generated_at: report.generated_at,
+      },
+    ]);
+
+    const res = await post("/admin/datasets/nm000360/availability-report");
+    expect(res.status).toBe(200);
+    expect(summary()).toHaveLength(1);
   });
 });
 
@@ -550,6 +625,8 @@ describe("paths that never need GitHub's branch", () => {
     expect(((await res.json()) as { dataset_id: string }).dataset_id).toBe("nm000358");
     expect(githubEvents()).toEqual([]);
     expect(s3Events().length).toBeGreaterThan(0);
+    // A dry run commits nothing, so it summarizes nothing either.
+    expect(db.query("SELECT COUNT(*) AS n FROM dataset_availability").get()).toEqual({ n: 0 });
   });
 });
 
@@ -677,7 +754,13 @@ describe("sweep candidacy through the route", () => {
 
     const body = await sweep();
 
-    expect(body).toEqual({ processed: 0, written: 0, errors: [], remaining: 0 });
+    expect(body).toEqual({
+      processed: 0,
+      written: 0,
+      errors: [],
+      remaining: 0,
+      summaries: { examined: 0, written: 0, failed: 0 },
+    });
     expect(events).toEqual([]);
   });
 
@@ -771,5 +854,141 @@ describe("S3_ENDPOINT_URL is honored outside production only", () => {
     expect(direct).toEqual([]);
     expect(aws).toHaveLength(3);
     expect(new Set(aws)).toEqual(new Set(["nemar.s3.us-east-2.amazonaws.com"]));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The fleet summary: a failed write does not undo a report, and older reports are read back
+// ---------------------------------------------------------------------------
+
+describe("the dataset_availability summary", () => {
+  const summaries = () =>
+    db
+      .query("SELECT dataset_id, complete, pct_bytes FROM dataset_availability ORDER BY dataset_id")
+      .all();
+  const markStamped = (id: string) =>
+    db.run(
+      `UPDATE datasets SET sweep_stamps = json_object('availability_report_at', '2026-10-01 00:00:00') WHERE dataset_id = '${id}'`,
+    );
+  const committed = (id: string, over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      dataset_id: id,
+      version: "1.0.0",
+      generated_at: "2026-10-01T00:00:00.000Z",
+      source: null,
+      complete: false,
+      completeness: {
+        files_present: 3,
+        files_declared: 4,
+        bytes_present: 75,
+        bytes_declared: 100,
+        pct_bytes: 0.75,
+      },
+      missing: [],
+      ...over,
+    });
+
+  test("a summary that cannot be stored leaves the report committed and stamped, and is listed", async () => {
+    seedDataset("nm000360");
+    refState.set("nm000360", "present");
+    // A real constraint, not a stand-in: the database refuses the summary row.
+    db.run(`CREATE TRIGGER refuse_summary BEFORE INSERT ON dataset_availability
+            BEGIN SELECT RAISE(ABORT, 'summary refused'); END`);
+
+    const body = await sweep();
+
+    expect(body.processed).toBe(1);
+    expect(body.written).toBe(1);
+    expect(puts()).toHaveLength(1);
+    expect(stamp("nm000360")).not.toBeNull();
+    expect(body.errors).toEqual([
+      {
+        dataset_id: "nm000360",
+        error: expect.stringContaining("its summary was not stored: summary refused"),
+        status: 500,
+      },
+    ]);
+    // The single-dataset route still answers with the committed report.
+    const res = await post("/admin/datasets/nm000360/availability-report");
+    expect(res.status).toBe(200);
+  });
+
+  test("a stamped dataset with no summary gets one from its committed report, read with the token", async () => {
+    seedDataset("nm000370");
+    markStamped("nm000370");
+    rawReports.set("nm000370", committed("nm000370"));
+
+    const body = await sweep();
+
+    expect(body.processed).toBe(0);
+    expect((body as SweepBody & { summaries: unknown }).summaries).toEqual({
+      examined: 1,
+      written: 1,
+      failed: 0,
+    });
+    expect(summaries()).toEqual([{ dataset_id: "nm000370", complete: 0, pct_bytes: 0.75 }]);
+    const read = githubEvents().filter((e) => label(e) === "github GET raw report");
+    expect(read).toHaveLength(1);
+    expect(read[0]?.authorization).toBe("Bearer test-pat");
+    // No REST call: the raw host only.
+    expect(githubEvents().filter((e) => e.path.startsWith("/repos/"))).toEqual([]);
+  });
+
+  test("no report, or one about another dataset, writes nothing and goes to the back of the line", async () => {
+    seedDataset("nm000371");
+    seedDataset("nm000372");
+    seedDataset("nm000373");
+    for (const id of ["nm000371", "nm000372", "nm000373"]) markStamped(id);
+    rawReports.set("nm000372", committed("nm000999"));
+    rawReports.set("nm000373", "not json");
+
+    const body = (await sweep()) as SweepBody & { summaries: unknown };
+
+    expect(body.summaries).toEqual({ examined: 3, written: 0, failed: 3 });
+    expect(summaries()).toEqual([]);
+    const tried = db
+      .query(
+        "SELECT json_extract(sweep_stamps, '$.availability_summary_tried_at') AS t FROM datasets WHERE dataset_id = 'nm000371'",
+      )
+      .get() as { t: string | null };
+    expect(tried.t).not.toBeNull();
+    // The report stamp is untouched: the dataset is not swept again.
+    expect(stamp("nm000371")).toBe("2026-10-01 00:00:00");
+  });
+
+  test("a committed report older than the stamp is a stale copy: not stored, tried again later", async () => {
+    seedDataset("nm000374");
+    markStamped("nm000374"); // stamped 2026-10-01 00:00:00
+    rawReports.set("nm000374", committed("nm000374", { generated_at: "2026-09-01T00:00:00.000Z" }));
+
+    const body = (await sweep()) as SweepBody & { summaries: unknown };
+
+    expect(body.summaries).toEqual({ examined: 1, written: 0, failed: 1 });
+    expect(summaries()).toEqual([]);
+  });
+
+  test("an answer past the byte cap with no Content-Length is not read whole and not stored", async () => {
+    seedDataset("nm000375");
+    markStamped("nm000375");
+    rawReports.set("nm000375", OVERSIZED + committed("nm000375"));
+
+    const body = (await sweep()) as SweepBody & { summaries: unknown };
+
+    expect(body.summaries).toEqual({ examined: 1, written: 0, failed: 1 });
+    expect(summaries()).toEqual([]);
+  });
+
+  test("at most 50 per pass, and a dataset already summarized is never read", async () => {
+    for (let i = 0; i < 52; i++) {
+      const id = `nm4${String(i).padStart(5, "0")}`;
+      seedDataset(id);
+      markStamped(id);
+      rawReports.set(id, committed(id));
+    }
+    const first = (await sweep()) as SweepBody & { summaries: { examined: number } };
+    expect(first.summaries.examined).toBe(50);
+    const second = (await sweep()) as SweepBody & { summaries: { examined: number } };
+    expect(second.summaries.examined).toBe(2);
+    expect(db.query("SELECT COUNT(*) AS n FROM dataset_availability").get()).toEqual({ n: 52 });
   });
 });

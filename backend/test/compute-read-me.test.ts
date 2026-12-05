@@ -10,7 +10,8 @@
  *  - the limits and the queue estimates are the owner policy's (read through `getPolicy`), only for the
  *    partitions offered to people, and an unreadable policy is 503 `policy_unavailable`, never a default;
  *  - nothing an administrator alone sees (a purpose, a flag, a pseudonym) is on the wire;
- *  - it works with the compute switch off, and answers the same with it on.
+ *  - it works with the compute switch off, and answers the same with it on but for
+ *    `access.submissions_open` (#2080), which reports the switch in every access state.
  */
 
 import type { Database } from "bun:sqlite";
@@ -27,6 +28,20 @@ import { insertJob, jobIdFor, personWithKey, readApp, sqliteAt } from "./helpers
 import { freshDb, realD1 } from "./helpers/d1";
 
 let db: Database;
+
+/**
+ * Every global condition of a new job met: the switch on, the records bucket bound (presence is what is
+ * read; nothing is written here) and Tapis configured (read as configuration; `/me` makes no request).
+ */
+const OPEN_ENV = {
+  COMPUTE_ENABLED: "1",
+  COMPUTE_RECORDS: {} as R2Bucket,
+  TAPIS_AUTH_STRATEGY: "password",
+  TAPIS_BASE_URL: "https://tapis.invalid",
+  TAPIS_TENANT_ID: "tenant",
+  TAPIS_USERNAME: "nemar",
+  TAPIS_PASSWORD: "unused",
+};
 
 beforeEach(() => {
   db = freshDb();
@@ -156,7 +171,7 @@ describe("the pool figures are exact", () => {
 
 describe("the access object, in every state", () => {
   for (const state of COMPUTE_ACCESS_STATES) {
-    test(`state ${state} is answered, with the terms fields`, async () => {
+    test(`state ${state} is answered, with the terms fields and submissions_open for the switch`, async () => {
       const person = await personWithKey(db, { access: state });
       db.query(
         `UPDATE users SET compute_access_requested_at = '2026-11-01 10:00:00',
@@ -173,7 +188,14 @@ describe("the access object, in every state", () => {
         terms_version: "older-terms",
         current_terms_version: COMPUTE_TERMS_VERSION,
         terms_published: COMPUTE_TERMS_PUBLISHED,
+        submissions_open: false,
       });
+      const on = await readApp(db, OPEN_ENV).call("/me", { key: person.key });
+      expect([on.status, on.body.access.state, on.body.access.submissions_open]).toEqual([
+        200,
+        state,
+        true,
+      ]);
     });
   }
 
@@ -319,13 +341,19 @@ describe("what it does not say, and when it works", () => {
     }
   });
 
-  test("it works with the compute switch off, and answers the same with it on", async () => {
+  test("it works with the compute switch off, and answers the same with it on but for submissions_open", async () => {
     const person = await personWithKey(db);
     await fundAccount(realD1(db), person.id, 4_000);
     const off = await readApp(db).call("/me", { key: person.key });
-    const on = await readApp(db, { COMPUTE_ENABLED: "1" }).call("/me", { key: person.key });
+    const on = await readApp(db, OPEN_ENV).call("/me", { key: person.key });
     expect(off.status).toBe(200);
-    expect(on.body).toEqual(off.body);
+    expect([off.body.access.submissions_open, on.body.access.submissions_open]).toEqual([
+      false,
+      true,
+    ]);
+    expect({ ...on.body, access: { ...on.body.access, submissions_open: false } }).toEqual(
+      off.body,
+    );
   });
 
   test("the answer is private and not cached", async () => {

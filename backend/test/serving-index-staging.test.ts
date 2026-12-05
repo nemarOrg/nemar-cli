@@ -64,6 +64,7 @@ import {
   isNemarOwnedMetadataPath,
 } from "../src/services/zarr-source-check";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   CALLBACK_SECRET,
   type LifecycleFixture,
@@ -101,7 +102,7 @@ beforeEach(async () => {
   github.reset();
   __resetInstallationTokenCacheForTests();
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

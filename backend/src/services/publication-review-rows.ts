@@ -29,13 +29,14 @@ import {
   type ScreenState,
   screenGate,
 } from "../../../shared/identifier-screen-report.js";
-import { CONFIRMING_MODELS } from "../../../shared/publication-auto-deny.js";
+import { STORED_CONFIRMING_MODELS } from "../../../shared/publication-auto-deny.js";
 import {
   PUBLICATION_REVIEW_DEADLINE_MINUTES,
   type PublicationReviewReport,
   PublicationReviewReportError,
   REVIEW_OVERDUE_VIEW_MINUTES,
   type ReviewRowView,
+  STORED_REVIEW_MODELS,
   isPublicationDeclineDetail,
   isPublicationOutcome,
   isPublicationReviewState,
@@ -62,6 +63,8 @@ export interface PublicationReviewRow {
   detail: string | null;
   report: string | null;
   claimedAt: string | null;
+  /** When the Worker first served the job its inputs; no model is called before (ADR 0139, decision 6). */
+  inputsServedAt: string | null;
   attempts: number;
   overrideBy: number | null;
   overrideAt: string | null;
@@ -125,7 +128,7 @@ export const ROW_COLUMNS =
   "created_at, decided_at, scanner_id, reader_versions, resolver_version, models, " +
   "prompt_version, input_digest, enrichment_source, confirm_of, auto_deny_state, auto_deny_at, " +
   "lineage_basis, superseded_at, superseded_by, license_matcher, auto_deny_codes, " +
-  "auto_deny_resume_why, auto_deny_capped_mode";
+  "auto_deny_resume_why, auto_deny_capped_mode, inputs_served_at";
 
 const num = (v: unknown): number => Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -146,6 +149,7 @@ export function toRow(raw: Record<string, unknown>): PublicationReviewRow {
     detail: strOrNull(raw.detail),
     report: strOrNull(raw.report),
     claimedAt: strOrNull(raw.claimed_at),
+    inputsServedAt: strOrNull(raw.inputs_served_at),
     attempts: num(raw.attempts),
     overrideBy: numOrNull(raw.override_by),
     overrideAt: strOrNull(raw.override_at),
@@ -377,11 +381,11 @@ function sqliteTimeMs(text: string): number {
  */
 function storedReport(row: PublicationReviewRow): PublicationReviewReport | null {
   try {
-    // A confirming row's report names the confirming model, which only a confirming row may.
-    const report = parsePublicationReviewReport(
-      JSON.parse(row.report ?? "null"),
-      row.confirmOf === null ? {} : { models: CONFIRMING_MODELS },
-    );
+    // Read back against every model a stored report of its kind may name, retired ones included,
+    // so a record made before a model was retired still reads.
+    const report = parsePublicationReviewReport(JSON.parse(row.report ?? "null"), {
+      models: row.confirmOf === null ? STORED_REVIEW_MODELS : STORED_CONFIRMING_MODELS,
+    });
     if (report.evidence.head !== row.headSha || report.evidence.anonymous !== row.anonymous) {
       console.warn(
         `[publication-review] review ${row.id}: stored report refused (evidence_mismatch)`,

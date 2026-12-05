@@ -26,8 +26,9 @@ import { join } from "node:path";
 import { requestUploadCredentials } from "./api/data.js";
 import { headS3Objects, probeS3PrefixAccess } from "./aws-cli.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
+import { type ExpectedRemotes, expectedFromS3Config } from "./git-annex/remote-verify.js";
 import { runCommand } from "./git-annex/run-command.js";
-import { configureS3Remote, toS3Credentials } from "./git-annex/s3-remote.js";
+import { awsCredentialEnv, configureS3Remote, toS3Credentials } from "./git-annex/s3-remote.js";
 import { batchSetKeysPresent, getRemoteUuid } from "./git-annex/transfer.js";
 import {
   UploadFailed,
@@ -132,6 +133,11 @@ export async function planDatasetNormalization(
       // that. Without this the clone fails with "Author identity unknown" and the
       // whole migration reports a clone failure for a reason unrelated to cloning.
       identity: { name: "NEMAR", email: "nemar-bot@nemar.org" },
+      // A pipeline clone (#2675): nothing the repository marks autoenable is enabled, so
+      // git-annex 10.20261113 and later leaves no remote another repository set up unverified
+      // beside it to stop the push. `normalizeDatasetRepo` enables nemar-s3 itself when it moves
+      // content, and never needs s3-PUBLIC.
+      autoenable: false,
     });
     if (!clone.success) {
       throw new Error(`Failed to clone ${datasetId}: ${clone.error}`);
@@ -325,6 +331,8 @@ export async function normalizeDatasetRepo(
   let verify: RemoteVerifier;
   /** Set when the preflight could not prove reachability, to report rather than swallow. */
   let preflight: string | undefined;
+  /** What the push vouches for (#2675): nemar-s3 as configured below; otherwise the defaults. */
+  let expectedRemotes: ExpectedRemotes = {};
 
   if (options.upload) {
     // Supplied by the caller: neither credential path applies.
@@ -401,6 +409,7 @@ export async function normalizeDatasetRepo(
     if (probe.outcome !== "reachable") {
       preflight = `credential preflight inconclusive (${probe.outcome}${probe.detail ? `: ${probe.detail}` : ""})`;
     }
+    const s3Credentials = toS3Credentials(creds.credentials);
     const configured = await configureS3Remote(
       datasetPath,
       {
@@ -409,11 +418,15 @@ export async function normalizeDatasetRepo(
         prefix: creds.s3.prefix,
         region: creds.s3.region,
       },
-      toS3Credentials(creds.credentials),
+      s3Credentials,
     );
     if (!configured.success) {
       throw new Error(`Failed to enable ${remoteName}: ${configured.error}`);
     }
+    // Redundant today: configureS3Remote has just vouched for this remote, and the pipeline clone
+    // enabled no other, so the push finds nothing unverified. Kept so the push never falls back
+    // to the production defaults if either changes.
+    expectedRemotes = expectedFromS3Config(creds.s3, awsCredentialEnv(s3Credentials), remoteName);
     const uuid = await getRemoteUuid(datasetPath, remoteName);
     if (!uuid) {
       throw new Error(
@@ -488,10 +501,10 @@ export async function normalizeDatasetRepo(
   let pushed = false;
   const unpushed = options.push ? await unpushedBranches(datasetPath) : [];
   if (unpushed.length > 0) {
-    const push = await pushToGitHub(datasetPath, "origin");
+    const push = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
     if (!push.success) {
       throw new Error(
-        `Normalized ${datasetId} (${unpushed.join(", ")} ahead of origin), but the push failed: ${push.error}. Any content is already in S3 and the work is local; re-run the push from ${datasetPath} rather than redoing the upload.`,
+        `Normalized ${datasetId} (${unpushed.join(", ")} ahead of origin), but the push failed: ${(push.error ?? "unknown error").replace(/\.\s*$/, "")}. Any content is already in S3 and the work is local; re-run the push from ${datasetPath} rather than redoing the upload.`,
       );
     }
     if (push.warning) {

@@ -1,6 +1,6 @@
 -- Dev Database Seed
 -- Idempotent: safe to run multiple times (uses INSERT OR IGNORE)
--- Run with: npx wrangler@latest d1 execute nemar-db-dev --remote --env dev -c backend/wrangler.toml --file scripts/seed-dev-db.sql
+-- Run with: bunx cfman wrangler --account sccn d1 execute nemar-db-dev --remote --env dev -c backend/wrangler-sccn.toml --file scripts/seed-dev-db.sql
 
 -- Test users. None has a password: NEMAR has no password sign-in (ADR 0097), so
 -- these rows carry none and sign in by API key or, on the web, by email code.
@@ -24,14 +24,37 @@
 -- 0075 rule (a) is what grants service_access to the approved rows already in
 -- the database. This is for a database seeded fresh AFTER 0075 ran, where
 -- nothing else would.
+-- GitHub logins (#1057). No fixture may name a login a stranger holds or could
+-- register: the collaborator reconcile adds a row's github_username to dataset
+-- repositories, so a registrable placeholder is an invitation waiting for
+-- whoever claims it. Each fixture therefore holds one of three things:
+--   * a login NEMAR controls ('nemarAdmin', on test-user only; see below);
+--   * a login GitHub can never issue: a trailing hyphen ('test-owner-'), which
+--     GitHub refuses for every account, so the collaborator calls for it 404;
+--   * NULL (test-web, whose website settings form refuses a trailing hyphen).
+-- backend/test/seed-github-logins.test.ts runs this whole file and fails on
+-- any other value.
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at, service_access)
-VALUES ('test-owner', 'testOwner@nemar.org', 'test-owner-gh', 'approved', 'owner', 1, datetime('now'), NULL, 1);
+VALUES ('test-owner', 'testOwner@nemar.org', 'test-owner-', 'approved', 'owner', 1, datetime('now'), NULL, 1);
 
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at, service_access)
-VALUES ('test-admin', 'testAdmin@nemar.org', 'test-admin-gh', 'approved', 'admin', 1, datetime('now'), NULL, 1);
+VALUES ('test-admin', 'testAdmin@nemar.org', 'test-admin-', 'approved', 'admin', 1, datetime('now'), NULL, 1);
 
+-- test-user holds 'nemarAdmin', NEMAR's own GitHub account: it is the account
+-- of the PAT the E2E upload uses, so its login is controlled, and it is a
+-- member of the nemarDatasets organization with the all_repo_admin role, so
+-- adding it as a collaborator grants access directly and sends no invitation.
+-- Revoking or deleting test-user on dev may remove direct grants the reconcile
+-- added for it; that is harmless only while nemarAdmin keeps its org role.
+--
+-- test-user MUST stay role 'member' and account_kind 'test'. nemarAdmin holds
+-- repository admin through the org role, and REVIEW_EXEMPT_SQL in
+-- backend/src/services/pr-review-exemption.ts matches github_username for an
+-- approved owner or admin of kind person or service; promoting this row would
+-- make nemarAdmin-authored pull requests eligible for the review override on
+-- dev. The guard test asserts both columns.
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at, service_access)
-VALUES ('test-user', 'test-user@nemar.test', 'test-user-gh', 'approved', 'member', 1, datetime('now'), NULL, 1);
+VALUES ('test-user', 'test-user@nemar.test', 'nemarAdmin', 'approved', 'member', 1, datetime('now'), NULL, 1);
 
 -- Shared web-QA account (#1008): a normal member used to exercise upload and
 -- other researcher flows on test.nemar.org. It is on the non-production
@@ -39,16 +62,45 @@ VALUES ('test-user', 'test-user@nemar.test', 'test-user-gh', 'approved', 'member
 -- sign in without an inbox. Distinct from 'test-user' on purpose:
 -- test/api.test.ts authenticates with test-user@nemar.test and must not change.
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at, service_access)
-VALUES ('test-web', 'test@nemar.org', 'test-web-gh', 'approved', 'member', 1, datetime('now'), NULL, 1);
+VALUES ('test-web', 'test@nemar.org', NULL, 'approved', 'member', 1, datetime('now'), NULL, 1);
 
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at)
-VALUES ('test-pending', 'test-pending@nemar.test', 'test-pending-gh', 'pending', 'member', 0, NULL, NULL);
+VALUES ('test-pending', 'test-pending@nemar.test', 'test-pending-', 'pending', 'member', 0, NULL, NULL);
 
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at)
-VALUES ('test-verified', 'test-verified@nemar.test', 'test-verified-gh', 'verified', 'member', 1, NULL, NULL);
+VALUES ('test-verified', 'test-verified@nemar.test', 'test-verified-', 'verified', 'member', 1, NULL, NULL);
 
 INSERT OR IGNORE INTO users (username, email, github_username, status, role, email_verified, approved_at, revoked_at)
-VALUES ('test-revoked', 'test-revoked@nemar.test', 'test-revoked-gh', 'revoked', 'member', 1, NULL, datetime('now'));
+VALUES ('test-revoked', 'test-revoked@nemar.test', 'test-revoked-', 'revoked', 'member', 1, NULL, datetime('now'));
+
+-- Repair for a database seeded before #1057 (INSERT OR IGNORE never updates an
+-- existing row). Dev D1 holds real users, so each UPDATE is keyed on the exact
+-- old (username, github_username) pair of one fixture and touches nothing else:
+-- no LIKE, no generic predicate. A re-run matches no row, and a fixture whose
+-- handle someone changed is left alone. The test-user UPDATE is skipped, not
+-- failed, when any row already holds nemarAdmin (the handle is unique, COLLATE
+-- NOCASE); the fallback after it then sets test-user's handle to NULL, so the
+-- stranger's 'test-user-gh' never survives a run.
+-- backend/test/seed-github-logins.test.ts runs this block.
+-- GITHUB-HANDLE-SEED:BEGIN
+UPDATE users SET github_username = 'nemarAdmin', updated_at = datetime('now')
+ WHERE username = 'test-user' AND github_username = 'test-user-gh'
+   AND NOT EXISTS (SELECT 1 FROM users WHERE github_username = 'nemarAdmin' COLLATE NOCASE);
+UPDATE users SET github_username = NULL, updated_at = datetime('now')
+ WHERE username = 'test-user' AND github_username = 'test-user-gh';
+UPDATE users SET github_username = 'test-owner-', updated_at = datetime('now')
+ WHERE username = 'test-owner' AND github_username = 'test-owner-gh';
+UPDATE users SET github_username = 'test-admin-', updated_at = datetime('now')
+ WHERE username = 'test-admin' AND github_username = 'test-admin-gh';
+UPDATE users SET github_username = 'test-pending-', updated_at = datetime('now')
+ WHERE username = 'test-pending' AND github_username = 'test-pending-gh';
+UPDATE users SET github_username = 'test-verified-', updated_at = datetime('now')
+ WHERE username = 'test-verified' AND github_username = 'test-verified-gh';
+UPDATE users SET github_username = 'test-revoked-', updated_at = datetime('now')
+ WHERE username = 'test-revoked' AND github_username = 'test-revoked-gh';
+UPDATE users SET github_username = NULL, updated_at = datetime('now')
+ WHERE username = 'test-web' AND github_username = 'test-web-gh';
+-- GITHUB-HANDLE-SEED:END
 
 -- API tokens (SHA-256 hashes of TEST_ADMIN_API_KEY, TEST_OWNER_API_KEY, and
 -- TEST_USER_API_KEY from test/.env.test)
@@ -128,6 +180,8 @@ UPDATE users
 
 -- Verification: confirm seed data exists (check counts manually if unexpected)
 SELECT 'users' AS tbl, COUNT(*) AS n FROM users WHERE username LIKE 'test-%';
+SELECT username, github_username FROM users
+ WHERE username IN ('test-owner', 'test-admin', 'test-user', 'test-web', 'test-pending', 'test-verified', 'test-revoked');
 SELECT 'tokens' AS tbl, COUNT(*) AS n FROM tokens WHERE api_key_prefix LIKE 'nemar_test_%';
 SELECT 'datasets' AS tbl, COUNT(*) AS n FROM datasets WHERE dataset_id = 'nm099999';
 SELECT 'permissions' AS tbl, COUNT(*) AS n FROM user_s3_permissions WHERE s3_prefix = 'nm099999';

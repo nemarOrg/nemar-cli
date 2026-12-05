@@ -92,10 +92,8 @@ beforeAll(async () => {
   await insert(1, "decided");
   await insert(2, null);
   before = await shapeOf();
-  await applyMigrations(
-    d1,
-    migrationFiles().filter((f) => f >= FILE),
-  );
+  // This migration alone: a later one (0169 rebuilds the table and adds an index) is not 0168's.
+  await applyMigrations(d1, [FILE]);
 });
 
 afterAll(async () => {

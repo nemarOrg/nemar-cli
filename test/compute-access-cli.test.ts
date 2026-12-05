@@ -251,12 +251,14 @@ describe("nemar compute request-access", () => {
     expect(row().compute_access).toBe("none");
   });
 
-  test("an unproven ORCID iD is named, with the compute block and the link command", async () => {
+  test("a missing ORCID sign-in is named, with the compute block and the link command", async () => {
+    // The account keeps its `orcid_verified` flag (what an ADR 0106 attestation leaves), so the line
+    // must name the sign-in, not a verified iD it already has (#2098; ADR 0106, amendment of 2026-12-02).
     db.run("DELETE FROM oauth_identities WHERE user_id = ?", [personId]);
     const r = await request("person", GOOD);
     expect(r.exitCode).toBe(1);
     expect(r.stdout + r.stderr).toContain(
-      "Verified ORCID iD is missing: needed to request compute access. Set it in Settings or run `nemar auth profile orcid link`.",
+      "An ORCID sign-in is missing: needed to request compute access. Set it in Settings (sign in with ORCID there) or run `nemar auth profile orcid link`.",
     );
   });
 

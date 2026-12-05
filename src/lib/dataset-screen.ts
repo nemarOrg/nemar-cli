@@ -68,6 +68,7 @@ import {
   LOCAL_READER_CLASS_LIMITS,
   readerForEntry,
 } from "../../shared/identifier-report-builder.js";
+import { bidsPhotoCount } from "../../shared/identifier-scan.js";
 import {
   type Copy,
   LOCAL_COPY,
@@ -559,8 +560,16 @@ export async function screenLocalDataset(
       readers,
     };
     let supersededNotRead = 0;
+    // BIDS photographs over the tree and the history, as the publication screen counts them, only
+    // when the history was read: the two reports stay the same (ADR 0157).
+    let photos: { bids_photo_files: number } | Record<string, never> = {};
     if (head && headTree && blobs) {
       const walk = await walkHistory(root, deadlineAt);
+      if (walk) {
+        photos = {
+          bids_photo_files: bidsPhotoCount(new Set([...entries.map((e) => e.path), ...walk.paths])),
+        };
+      }
       const superseded = walk
         ? await findSuperseded(root, walk, headTree, treeOids, blobs)
         : { entries: [], unreadable: 0, sizes: new Map<string, number | null>() };
@@ -636,7 +645,7 @@ export async function screenLocalDataset(
       extras,
     );
     const report = finalizeScanReport(
-      foldOddFailures(foldOddFormats(record)),
+      { ...foldOddFailures(foldOddFormats(record)), ...photos },
       scanner.id,
       head ?? NULL_OID,
     );

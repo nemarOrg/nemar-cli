@@ -120,6 +120,8 @@ function dispatched(
     mailed?: boolean;
     /** The job took its claim, as every real run does before it reports. */
     claimed?: boolean;
+    /** The Worker served its inputs (default: when claimed); `false` for a job that stopped before. */
+    served?: boolean;
   } = {},
 ) {
   const datasetId = o.dataset ?? PROD_DATASET;
@@ -135,6 +137,7 @@ function dispatched(
     state: o.state ?? "dispatched",
     createdMinutesAgo: o.minutesAgo,
     claimed: o.claimed,
+    served: o.served,
   });
   return { requestId, reviewId, datasetId };
 }
@@ -690,39 +693,71 @@ describe("the result", () => {
     }
   });
 
-  test("stale_head from a run that took its claim is workflow_failed, so it still costs its call", async () => {
-    // `stale_head` is the Worker's word for an attempt that never reached a model, and the claim
-    // is the point a model may be called from. A job that posts it AFTER its claim has spent (or
-    // may have spent) a call, and the word would give the slot back: free calls through the
-    // callback. The claimed row is recorded as `workflow_failed` and counts; an unclaimed row
-    // keeps the word and stays free.
+  test("stale_head after the inputs were served is workflow_failed and costs its call; before, it stays free (#2554)", async () => {
+    // `stale_head` is the word for an attempt that never reached a model. No model is called
+    // before the Worker serves the job its inputs (ADR 0139, decision 6), and the job checks the
+    // head before it asks for them, after its claim. So a claimed row whose inputs were never served
+    // keeps the word and costs nothing (87 moved branches spent 87 slots on 2026-11-29); a row the
+    // Worker served may have called the model, and the word would make that call free, so it is
+    // recorded as `workflow_failed` and counts. An unclaimed row keeps the word and stays free.
     const costOf = (id: number) =>
       (
         h.db
           .query(`SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews WHERE id = ?`)
           .get(id) as { n: number }
       ).n;
-    const claimed = dispatched({ claimed: true, dataset: ds(150) });
-    await h.result(
-      claimed.reviewId,
-      { outcome: "error", error: "stale_head" },
-      undefined,
-      undefined,
-      ds(150),
-    );
-    expect(state(claimed.reviewId)).toMatchObject({ state: "errored", detail: "workflow_failed" });
-    expect(costOf(claimed.reviewId)).toBe(1);
+    const post = (id: number, dataset: string, error: string) =>
+      h.result(id, { outcome: "error", error }, undefined, undefined, dataset);
+
+    const claimedOnly = dispatched({ claimed: true, served: false, dataset: ds(150) });
+    await post(claimedOnly.reviewId, ds(150), "stale_head");
+    expect(state(claimedOnly.reviewId)).toMatchObject({ state: "errored", detail: "stale_head" });
+    expect(costOf(claimedOnly.reviewId)).toBe(0);
+
+    const claimedServed = dispatched({ claimed: true, dataset: ds(152) });
+    await post(claimedServed.reviewId, ds(152), "stale_head");
+    expect(state(claimedServed.reviewId)).toMatchObject({
+      state: "errored",
+      detail: "workflow_failed",
+    });
+    expect(costOf(claimedServed.reviewId)).toBe(1);
 
     const unclaimed = dispatched({ dataset: ds(151) });
-    await h.result(
-      unclaimed.reviewId,
-      { outcome: "error", error: "stale_head" },
-      undefined,
-      undefined,
-      ds(151),
-    );
+    await post(unclaimed.reviewId, ds(151), "stale_head");
     expect(state(unclaimed.reviewId)).toMatchObject({ state: "errored", detail: "stale_head" });
     expect(costOf(unclaimed.reviewId)).toBe(0);
+  });
+
+  test("any claimed failure before the inputs were served costs nothing; after, it counts (#2554)", async () => {
+    const costOf = (id: number) =>
+      (
+        h.db
+          .query(`SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews WHERE id = ?`)
+          .get(id) as { n: number }
+      ).n;
+    const before = dispatched({ claimed: true, served: false, dataset: ds(153) });
+    await h.result(
+      before.reviewId,
+      { outcome: "error", error: "evidence_unavailable" },
+      undefined,
+      undefined,
+      ds(153),
+    );
+    expect(state(before.reviewId)).toMatchObject({
+      state: "errored",
+      detail: "evidence_unavailable",
+    });
+    expect(costOf(before.reviewId)).toBe(0);
+
+    const after = dispatched({ claimed: true, dataset: ds(154) });
+    await h.result(
+      after.reviewId,
+      { outcome: "error", error: "model_unavailable" },
+      undefined,
+      undefined,
+      ds(154),
+    );
+    expect(costOf(after.reviewId)).toBe(1);
   });
 
   test("a report about another commit or another release kind is refused", async () => {
@@ -1723,6 +1758,67 @@ describe("an administrator's start", () => {
       datasetId: PROD_DATASET,
       ...admin,
     });
+    expect(out.reason).toBe("redispatched");
+    expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 2 });
+  });
+
+  // #2554: no model is called before the Worker serves the inputs, so a claimed attempt that
+  // stopped before them (a moved `main`) spent nothing, and its restart costs no second call.
+  test("restarts a claimed row whose inputs were never served without a second call", async () => {
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+    const reviewId = seedPublicationReview(h.db, {
+      requestId,
+      datasetId: PROD_DATASET,
+      state: "unreported",
+      claimed: true,
+      served: false,
+    });
+    expect(
+      (
+        h.db
+          .query(`SELECT ${CAP_CALLS_SQL} AS n FROM publication_reviews WHERE id = ?`)
+          .get(reviewId) as { n: number }
+      ).n,
+    ).toBe(0);
+    const out = await startPublicationReview(h.env(), {
+      requestId,
+      datasetId: PROD_DATASET,
+      ...admin,
+    });
+    expect(out.reason).toBe("redispatched");
+    expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 1 });
+  });
+
+  test("a serve that lands between the restart's read and its write is still charged", async () => {
+    // The restart read the row unserved (no call spent); the old job is then served its inputs
+    // and may call the model. The restart's compare-and-set names the serve stamp, so it misses,
+    // reads the row again and charges that call.
+    const { requestId } = seedScreenedRequest(h.db, { datasetId: PROD_DATASET });
+    const reviewId = seedPublicationReview(h.db, {
+      requestId,
+      datasetId: PROD_DATASET,
+      state: "unreported",
+      claimed: true,
+      served: false,
+    });
+    let served = false;
+    const racing = hookedD1(realD1(h.db), {
+      statement: (sql) => {
+        if (!served && /SET state = 'dispatched', detail = NULL, nonce = \?/.test(sql)) {
+          served = true;
+          h.db.run(
+            "UPDATE publication_reviews SET inputs_served_at = datetime('now') WHERE id = ?",
+            [reviewId],
+          );
+        }
+      },
+    });
+    const out = await startPublicationReview(h.env({ DB: racing }), {
+      requestId,
+      datasetId: PROD_DATASET,
+      ...admin,
+    });
+    expect(served).toBe(true);
     expect(out.reason).toBe("redispatched");
     expect(state(reviewId)).toMatchObject({ state: "dispatched", attempts: 2 });
   });

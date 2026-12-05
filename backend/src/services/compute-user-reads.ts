@@ -2,8 +2,10 @@
  * What a person reads about their own compute, and what the partner reads in aggregate (epic #2021
  * phase D2, #2023; ADR 0118, the addendum of this phase). Everything here is a READ of Epic A's tables:
  * the pools through `accountPools` and `availableMilli`, the owner policy through `getPolicy`, the
- * ledger entries and the job index rows as they are. No statement here moves a total, and nothing reads
- * the compute switch: these reads work when compute is off.
+ * ledger entries and the job index rows as they are. No statement here moves a total, and these reads
+ * work when compute is off. The one reader of the compute switch here is `computeOpenState`, which only
+ * REPORTS it (#2080, #2090): it gates nothing, and `createJob` stays the one place a new job is refused
+ * for it.
  *
  * THE EXPOSURE RULE. A person's views are built from NARROW column lists (`USER_JOB_COLUMNS`, the usage
  * statement's own groups), so a column that is not named cannot reach the wire by a careless spread: no
@@ -34,6 +36,7 @@ import {
   COMPUTE_WINDOW_DEFAULT_DAYS,
   COMPUTE_WINDOW_MAX_DAYS,
   type ComputeMeResponse,
+  type ComputeOpenResponse,
   type ComputeUsageGroup,
   type ComputeUsageRow,
   type ComputeUserJob,
@@ -42,8 +45,11 @@ import { COMPUTE_POOLS, PARTITIONS, type PartitionName } from "../../../shared/c
 import type { Bindings } from "../types/bindings.js";
 import { termsUnpublished } from "./compute-access.js";
 import { accountPools, availableMilli } from "./compute-ledger.js";
+import { tapisSubmitConfigured } from "./compute-lifecycle.js";
 import { getPolicy } from "./compute-policy.js";
 import { computeQueueEstimates } from "./compute-queue-estimates.js";
+import { resultsExpireMs } from "./compute-results.js";
+import { computeEnabled } from "./compute-switches.js";
 
 const DAY_MS = 86_400_000;
 
@@ -105,7 +111,7 @@ export function resolveWindow(
 }
 
 /**
- * The groups a `group` parameter names: a comma list of the four words, each once, in the order given
+ * The groups a `group` parameter names: a comma list of the five words, each once, in the order given
  * (a row lists them in the fixed order of `COMPUTE_USAGE_GROUPS`). `null` for an empty list, an unknown
  * word or a repeat. An absent parameter is the caller's: no grouping, one total.
  */
@@ -121,12 +127,17 @@ export function parseGroups(text: string): ComputeUsageGroup[] | null {
 
 // --- Usage ---------------------------------------------------------------------------------------
 
-/** What each group is in SQL: the entry's UTC day, or the job's own word. A column list is never built from input. */
+/**
+ * What each group is in SQL: the entry's UTC day, the job's own word, or the entry's own pool. A column
+ * list is never built from input. `pool` reads `p`, the pool the entry names (`e.pool_id`), never the
+ * job's: a correction that names no job has `j.*` NULL but its pool all the same.
+ */
 const GROUP_SQL: Readonly<Record<ComputeUsageGroup, string>> = {
   day: "date(e.created_at)",
   app: "j.app_id",
   partition: "j.partition",
   source: "j.source",
+  pool: "p.pool",
 };
 
 /** The entries that move a charge: a charge, an overrun, a final settlement or an administrator's correction. */
@@ -137,16 +148,19 @@ const CHARGE_ENTRY_SQL = `e.kind IN ('charge', 'overrun', 'adjust', 'refund') AN
  * as text, then the window); `platform` is every entry that names a job (the window only). The groups
  * are positional in GROUP BY and ORDER BY, so no alias is parsed. A group whose entries sum to zero has
  * no row. `LEFT JOIN` for a person, so an administrator's correction (no job) is in their total with
- * `null` for app, partition and source; an inner join for the platform, whose rows are all jobs'.
+ * `null` for app, partition and source; an inner join for the platform, whose rows are all jobs'. The
+ * entry's pool is joined only when `pool` is asked for; every entry names a pool that exists (migration
+ * 0114's trigger), so the inner join drops no entry.
  */
 export function usageSql(
   scope: "account" | "platform",
   groups: readonly ComputeUsageGroup[],
 ): string {
-  const from =
+  const jobs =
     scope === "account"
       ? "compute_ledger e LEFT JOIN compute_jobs j ON j.id = e.job_id"
       : "compute_ledger e JOIN compute_jobs j ON j.id = e.job_id";
+  const from = groups.includes("pool") ? `${jobs} JOIN compute_pools p ON p.id = e.pool_id` : jobs;
   const poolFilter =
     scope === "account"
       ? "e.pool_id IN (SELECT id FROM compute_pools WHERE holder_kind = 'account' AND holder_ref = ?1) AND "
@@ -179,8 +193,9 @@ function usageRows(raw: UsageRowRaw[], groups: readonly ComputeUsageGroup[]): Co
   return raw.map((r) => {
     const row: ComputeUsageRow = { charged_milli: r.charged_milli, jobs: r.jobs };
     for (const g of groups) {
-      // A day is always a string (the entry has a time); the others are null for a correction.
-      if (g === "day") row.day = r.day as string;
+      // A day and a pool are always strings (the entry has a time and names its pool); the others are
+      // null for a correction.
+      if (g === "day" || g === "pool") row[g] = r[g] as string;
       else row[g] = r[g] ?? null;
     }
     return row;
@@ -293,14 +308,24 @@ export interface UserJobColumns {
   cancel_requested_at: string | null;
   /** When NEMAR refused a partner's job (migration 0134): it is being cancelled until the job ends. */
   partner_refused_at: string | null;
+  /** When NEMAR verified the job's results: only a verified finished job has results to keep. */
+  results_verified_at: string | null;
 }
 
 export const USER_JOB_COLUMNS = `id, kind, source, state, app_id, app_version, partition, pool, nodes,
   cores_per_node, memory_mb, gpus, minutes, created_at, started_at, ended_at, charged_milli,
-  failure_code, cancel_requested_at, partner_refused_at`;
+  failure_code, cancel_requested_at, partner_refused_at, results_verified_at`;
 
-/** A job as its person sees it (`ComputeUserJobSchema`). */
-export function userJobView(row: UserJobColumns): ComputeUserJob {
+/**
+ * A job as its person sees it (`ComputeUserJobSchema`). `resultsDays` is the policy's results retention,
+ * read once per request (`resultsRetentionDays`), or null when the policy cannot be read.
+ */
+export function userJobView(row: UserJobColumns, resultsDays: number | null): ComputeUserJob {
+  // The condition `mintResultLinks` needs before it makes a link: a finished job with verified results.
+  const expires =
+    row.state === "finished" && row.results_verified_at !== null
+      ? resultsExpireMs(row.ended_at, resultsDays)
+      : null;
   return {
     id: row.id,
     kind: row.kind,
@@ -327,6 +352,7 @@ export function userJobView(row: UserJobColumns): ComputeUserJob {
     cancel_requested:
       row.cancel_requested_at !== null ||
       (row.partner_refused_at !== null && row.ended_at === null),
+    results_expires_at: expires === null ? null : new Date(expires).toISOString(),
   };
 }
 
@@ -386,6 +412,7 @@ export async function listUserJobs(
   db: D1Database,
   accountId: number,
   q: { state?: ComputeState; limit: number; cursor?: { createdAt: string; id: string } },
+  resultsDays: number | null,
 ): Promise<{ jobs: ComputeUserJob[]; next_after: string | null }> {
   const limit = Math.min(Math.max(1, Math.trunc(q.limit)), COMPUTE_JOBS_PAGE_MAX);
   const binds: unknown[] = [accountId];
@@ -401,12 +428,45 @@ export async function listUserJobs(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    jobs: page.map(userJobView),
+    jobs: page.map((row) => userJobView(row, resultsDays)),
     next_after: rows.length > limit && last !== undefined ? cursorOf(last) : null,
   };
 }
 
 export { COMPUTE_JOBS_PAGE_DEFAULT };
+
+// --- Open ----------------------------------------------------------------------------------------
+
+/**
+ * Whether compute is open (#2080, #2090): the ONE answer `GET /compute/me` (inside `access`) and the
+ * public `GET /compute/open` both give, so the two cannot disagree with each other or with a refusal.
+ *
+ *  - `requests_open` is `!termsUnpublished(env)`, the very test that refuses an access request with
+ *    `terms_unpublished`.
+ *  - `submissions_open` is true only when no GLOBAL refusal of a new job applies, each by the very test
+ *    the submission makes: `computeEnabled(env)` and a bound `COMPUTE_RECORDS` (`createJob` refuses
+ *    `compute_disabled` without either), and `tapisSubmitConfigured(env)` (`submitPersonJob` refuses
+ *    `tapis_unconfigured` without it; configuration only, no request). This REPORTS the switch and gates
+ *    nothing; it is named as a non-gating reader in `backend/test/compute-source-scan.test.ts`, and
+ *    `createJob` keeps its own read of the switch.
+ *
+ * Deliberately NOT reported, because each is about one request, one account or one moment, and would
+ * turn a cacheable public answer into a per-caller or per-load one (or need a database read):
+ * `policy_unavailable` (an unreadable owner policy, a fault rather than a state), `platform_busy` (the
+ * platform ceiling at this instant), `over_concurrency` (one person's live jobs), `runtime_unavailable`
+ * (one runtime or image), `pool_not_found` (one account without a pool, answered `compute_disabled` to
+ * that person only), and the read-only maintenance mode (announced by its own notice, and short).
+ *
+ * Nothing else: no account, dataset, capacity or queue, and no database read, so the public route can
+ * answer the same thing to every caller and let a cache keep it.
+ */
+export function computeOpenState(env: Bindings): ComputeOpenResponse {
+  return {
+    requests_open: !termsUnpublished(env),
+    submissions_open:
+      computeEnabled(env) && Boolean(env.COMPUTE_RECORDS) && tapisSubmitConfigured(env),
+  };
+}
 
 // --- Me ------------------------------------------------------------------------------------------
 
@@ -466,7 +526,7 @@ export async function computeMe(env: Bindings, accountId: number): Promise<Compu
       terms_version: access.compute_terms_version,
       current_terms_version: COMPUTE_TERMS_VERSION,
       terms_published: COMPUTE_TERMS_PUBLISHED,
-      requests_open: !termsUnpublished(env),
+      ...computeOpenState(env),
     },
     pools: balances,
     frozen: pools.some((p) => p.frozen === 1),

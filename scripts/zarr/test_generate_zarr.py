@@ -13,6 +13,7 @@ Run with:
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import errno
 import functools
@@ -996,6 +997,12 @@ class TestMaterializeLocal(unittest.TestCase):
                 f"../../.git/annex/objects/aa/bb/{key}/{key}",
                 os.path.join(repo, primary),
             )
+            # The content is present: a link to an object that is not there is an
+            # unfetched pointer, which `materialize_local` refuses (#1812).
+            obj = os.path.join(repo, ".git", "annex", "objects", "aa", "bb", key)
+            os.makedirs(obj)
+            with open(os.path.join(obj, key), "wb") as fh:
+                fh.write(b"\0" * 100)
             with open(os.path.join(repo, events), "w") as fh:
                 fh.write("onset\tduration\n0\t0\n")
             pl, el, k = materialize_local(repo, primary, {primary, events})
@@ -1043,6 +1050,15 @@ class TestBidsSuffixModality(unittest.TestCase):
         self.assertIsNone(bids_suffix_modality("sub-01/beh/sub-01_task-rest_physio.tsv"))
         self.assertIsNone(bids_suffix_modality("sub-01/eeg/sub-01_channels.tsv"))
         self.assertIsNone(bids_suffix_modality("noextnounderscore"))
+
+
+# JSON literals Python's parser accepts that are not finite numbers (#2192).
+NON_FINITE_JSON_LITERALS = ("Infinity", "-Infinity", "NaN", "1e999")
+
+
+def _refuse_constant(name: str) -> object:
+    """`parse_constant` for a strict read: a NaN or an infinity is an error."""
+    raise ValueError(f"non-finite JSON constant {name}")
 
 
 class TestPowerLineFrequencyFor(unittest.TestCase):
@@ -1095,6 +1111,58 @@ class TestPowerLineFrequencyFor(unittest.TestCase):
             self._write(d, "sub-01/eeg/sub-01_task-rest_eeg.json", {"PowerLineFrequency": "n/a"})
             head = {"sub-01/eeg/sub-01_task-rest_eeg.json"}
             self.assertIsNone(power_line_frequency_for(d, rec, head, "HEAD"))
+
+    def _write_raw(self, root: str, rel: str, text: str) -> None:
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_non_finite_value_is_refused(self):
+        # #2192: Python's JSON parser accepts all four, and each used to reach
+        # the store root as a value no strict reader can parse.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        for literal in NON_FINITE_JSON_LITERALS:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
+                self.assertIsNone(power_line_frequency_for(d, rec, {sidecar}, "HEAD"))
+
+    def test_a_non_finite_value_does_not_override_a_finite_ancestor(self):
+        # Refused like any other unusable value: the less specific sidecar's
+        # finite value still applies.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        for literal in NON_FINITE_JSON_LITERALS:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
+                self._write(d, "task-rest_eeg.json", {"PowerLineFrequency": 50})
+                head = {sidecar, "task-rest_eeg.json"}
+                self.assertEqual(power_line_frequency_for(d, rec, head, "HEAD"), 50.0)
+
+    def test_a_finite_value_embeds_exactly_as_before(self):
+        # The fix must not move a byte of a store that converts today: the store
+        # root after embedding 50 or 60.0 is `json.dump(doc)` of the same
+        # document, byte for byte, as it was before #2192.
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.set"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        root = {"zarr_format": 3, "node_type": "group",
+                "attributes": {"format": "biosigio-zarr", "channel_groups": ["eeg_250hz"]}}
+        for literal, value in (("50", 50.0), ("60.0", 60.0)):
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                self._write_raw(d, sidecar, f'{{"PowerLineFrequency": {literal}}}')
+                plf = power_line_frequency_for(d, rec, {sidecar}, "HEAD")
+                self.assertEqual(plf, value)
+                store = os.path.join(d, "rec.zarr")
+                os.makedirs(store)
+                meta = os.path.join(store, "zarr.json")
+                with open(meta, "w", encoding="utf-8") as fh:
+                    json.dump(root, fh)
+                embed_root_attr(store, "power_line_frequency", plf)
+                expected = {**root, "attributes": {**root["attributes"],
+                                                   "power_line_frequency": value}}
+                with open(meta, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), json.dumps(expected))
 
     def test_a_utf8_bom_sidecar_is_honored(self):
         # Behavior change (#1527): the strict UTF-8 read kept the BOM, so
@@ -1187,6 +1255,22 @@ class TestEmbedAttr(unittest.TestCase):
             with open(meta, encoding="utf-8") as fh:
                 doc = json.load(fh)
             self.assertEqual(doc["attributes"]["my_key"], "my_value")
+
+    def test_a_value_that_is_not_strict_json_is_refused_before_writing(self):
+        # #2192: the store root must stay parseable by a strict reader. The
+        # refusal names the key and leaves the file exactly as it was.
+        with tempfile.TemporaryDirectory() as d:
+            meta = os.path.join(d, "zarr.json")
+            self._make_zarr_json(meta, {"format": "biosigio-zarr"})
+            with open(meta, "rb") as fh:
+                before = fh.read()
+            for value in (float("nan"), float("inf"), float("-inf"), {"a": [1.0, float("nan")]}):
+                with self.subTest(repr(value)):
+                    with self.assertRaises(ValueError) as cm:
+                        embed_attr(meta, "k", value)
+                    self.assertIn("'k'", str(cm.exception))
+                    with open(meta, "rb") as fh:
+                        self.assertEqual(fh.read(), before)
 
     def test_embed_root_attr_delegates(self):
         """embed_root_attr must still work (it now delegates to embed_attr)."""
@@ -4611,6 +4695,44 @@ class TestEeglabDeclaredChannelCount(unittest.TestCase):
                 self.assertGreater(loadmat_peak, data_bytes * 0.9)
                 self.assertLess(header_peak, data_bytes / 16)
 
+    def test_a_huge_v73_nbchan_is_never_read(self):
+        """The v7.3 twin of the classic path's `math.prod(dims) != 1` guard
+        (#1566): a 5.8 KB file whose `nbchan` is a gzip-compressed 50M-element
+        dataset made `eeg["nbchan"][()]` allocate 408 MB, scaling with the
+        declared shape. The header read must look at the shape first, answer
+        None with the usual warning, and stay bounded, in both layouts."""
+        import tracemalloc
+
+        import h5py
+        import numpy as np
+
+        declared = 50_000_000
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                p = build_eeglab_set(
+                    self.path(f"bomb{int(wrapped)}"), 4, v73=True, wrapped=wrapped
+                )
+                with h5py.File(p, "r+") as f:
+                    eeg = f["EEG"] if wrapped else f
+                    del eeg["nbchan"]
+                    # Unwritten chunks read back as the fill value, so the file
+                    # stays tiny while a full read costs declared * 8 bytes.
+                    eeg.create_dataset(
+                        "nbchan", shape=(declared,), dtype="f8",
+                        chunks=(1 << 20,), compression="gzip", fillvalue=4.0,
+                    )
+                self.assertLess(os.path.getsize(p), 1 << 20)
+                tracemalloc.start()
+                try:
+                    log = self.quiet_none(p)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertIn("nbchan is None", log)
+                self.assertLess(peak, (declared * 8) // 16)
+        # A (1, 1) dataset, MATLAB's own scalar shape, still counts.
+        self.assert_counts(build_eeglab_set(self.path("scalar"), 4, v73=True), 4)
+
     def test_a_store_short_of_the_set_header_is_still_truncated(self):
         # biosigIO keeps every row, so a short store cannot be produced through
         # the importer; the gate is driven with a real store built from fewer
@@ -5244,6 +5366,31 @@ class TestMaxShieldWiringInConvertOne(unittest.TestCase):
         self.assertEqual(res["code"], self.gz.MaxShieldUncalibrated.code)
         self.assertIn("git annex get", res["error"])
 
+    def test_an_unfetched_calibration_pair_is_annex_object_missing(self):
+        # A pointer whose content was never fetched is not "uncalibrated": it is
+        # the storage-state code every other unfetched file gets in local mode
+        # (#1812). Both shapes, in either file of the pair.
+        key = "SHA256E-s9--" + "cd" * 32
+        for name, rel in (("calibration", self.CAL), ("cross-talk", self.CTC)):
+            other = self.CTC if rel == self.CAL else self.CAL
+            for shape in ("locked", "unlocked"):
+                with self.subTest(name, shape=shape):
+                    for stale in (self.CAL, self.CTC):
+                        with contextlib.suppress(OSError):
+                            os.remove(os.path.join(self.repo, stale))
+                    self._write(other)
+                    target = os.path.join(self.repo, rel)
+                    if shape == "locked":
+                        os.symlink(f"../../.git/annex/objects/Xx/Yy/{key}/{key}", target)
+                        self.assertFalse(os.path.exists(target))
+                    else:
+                        with open(target, "w") as fh:
+                            fh.write(f"/annex/objects/{key}\n")
+                    res = self._run([self.REC, self.CAL, self.CTC])
+                    self.assertEqual(res["code"], self.gz.AnnexObjectMissing.code, res["error"])
+                    self.assertEqual(res["annex_key"], key)
+                    self.assertIn(rel, res["detail"])
+
     def test_a_resolvable_pair_gets_past_the_gate(self):
         # The other direction: with both inputs really present, the decline must
         # NOT fire -- otherwise the 365 recoverable recordings ADR 0028 counted
@@ -5306,17 +5453,405 @@ class TestIsMaxShieldFif(unittest.TestCase):
         # no hint the probe was the thing that broke. It must instead raise a
         # coded exception -- convert_one classifies it exactly like any other
         # typed failure, via `.code` and `failure_detail`.
+        #
+        # Real MNE reads the garbage header where it is installed. Without it the
+        # import itself fails, which is a host condition and propagates (#1833),
+        # so the reader's refusal comes from the stand-in MNE instead: the
+        # ValueError real MNE raises for this file ("does not start with a file
+        # id tag", measured on mne 1.13.2).
         with tempfile.TemporaryDirectory() as tmp:
             bad = os.path.join(tmp, "sub-01_task-x_meg.fif")
             with open(bad, "wb") as fh:
                 fh.write(b"not a fif")
-            with self.assertRaises(MaxShieldProbeFailed) as cm:
+            refusal = ValueError("file does not start with a file id tag")
+            with (
+                contextlib.nullcontext() if _have_mne() else _standin_mne(refusal),
+                self.assertRaises(MaxShieldProbeFailed) as cm,
+            ):
                 is_maxshield_fif(bad)
         self.assertEqual(cm.exception.code, "maxshield_probe_failed")
         self.assertIn("Internal Active Shielding", str(cm.exception))
         # The original read failure is chained, not swallowed -- a traceback
         # still names the real cause.
         self.assertIsNotNone(cm.exception.__cause__)
+
+
+@contextlib.contextmanager
+def _standin_mne(probe_raises: BaseException | None = None, *, shielded: bool = True,
+                 sss_raises: BaseException | None = None):
+    """Put a stand-in `mne` in `sys.modules` for the duration, at the library
+    boundary only: the converter's own code runs unmodified and imports it
+    lazily, as it imports the real one. `io.read_raw_fif` raises `probe_raises`
+    when given, otherwise returns a recording whose `info["maxshield"]` is
+    `shielded`; `preprocessing.maxwell_filter` raises `sss_raises` when given.
+    Whatever `sys.modules["mne"]` held before (the real MNE, or nothing) is put
+    back in the `finally`."""
+    import types
+
+    def read_raw_fif(*_args, **_kwargs):
+        if probe_raises is not None:
+            raise probe_raises
+        return types.SimpleNamespace(info={"maxshield": shielded})
+
+    def maxwell_filter(*_args, **_kwargs):
+        if sss_raises is not None:
+            raise sss_raises
+        return types.SimpleNamespace(info={"maxshield": False})
+
+    standin = types.ModuleType("mne")
+    standin.io = types.SimpleNamespace(read_raw_fif=read_raw_fif)  # type: ignore[attr-defined]
+    standin.preprocessing = types.SimpleNamespace(  # type: ignore[attr-defined]
+        maxwell_filter=maxwell_filter
+    )
+    standin.__version__ = "0+standin"  # type: ignore[attr-defined]
+    missing = object()
+    saved = sys.modules.get("mne", missing)
+    sys.modules["mne"] = standin
+    try:
+        yield standin
+    finally:
+        if saved is missing:
+            sys.modules.pop("mne", None)
+        else:
+            sys.modules["mne"] = saved
+
+
+class TestHostConditionsAreNotVerdicts(unittest.TestCase):
+    """A host condition raised while probing or filtering a FIF is never
+    recorded as a property of the recording (#1833): it propagates, and
+    `convert_one` gives it the outcome it gives that condition anywhere else
+    (uncoded, or `recording_memory_exceeded` for a memory exhaustion), so it
+    keeps its retry.
+
+    Driven through `convert_one`, the entry point, in local mode. The condition
+    is injected at the library boundary only (`_standin_mne`); `is_maxshield_fif`,
+    `apply_sss`, `failure_verdict` and `convert_one`'s handlers all run for real.
+    """
+
+    REC = "sub-01/meg/sub-01_task-rest_meg.fif"
+    CAL = "sub-01/meg/sub-01_acq-calibration_meg.dat"
+    CTC = "sub-01/meg/sub-01_acq-crosstalk_meg.fif"
+
+    HOST_CONDITIONS: ClassVar[tuple[tuple[str, Callable[[], BaseException]], ...]] = (
+        ("ENOSPC", lambda: OSError(errno.ENOSPC, "No space left on device")),
+        ("EIO", lambda: OSError(errno.EIO, "Input/output error")),
+        ("EACCES", lambda: PermissionError(errno.EACCES, "Permission denied")),
+        ("MemoryError", lambda: MemoryError()),
+        ("ModuleNotFoundError", lambda: ModuleNotFoundError("No module named 'mne'")),
+    )
+
+    def setUp(self):
+        import generate_zarr as gz
+
+        self.gz = gz
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = os.path.join(self._tmp.name, "repo")
+        self._write(self.REC)
+        # convert_one narrows RLIMIT_DATA for real; put it back (as
+        # TestMaxShieldWiringInConvertOne does). No usable RLIMIT_DATA on some
+        # platforms (Windows), where there is nothing to restore.
+        with contextlib.suppress(ImportError, ValueError, OSError):
+            import resource
+
+            saved = resource.getrlimit(resource.RLIMIT_DATA)
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_DATA, saved)
+        self.addCleanup(setattr, gz, "_CTX", gz._CTX)
+
+    def _write(self, rel: str, body: bytes = b"\0") -> None:
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(body)
+
+    def _convert(self, head_files) -> dict:
+        self.gz._CTX = {
+            "mem_budget": None,
+            "tmp": self._tmp.name,
+            "local": True,
+            "repo": self.repo,
+            "head_files": set(head_files),
+            "bucket": "b",
+            "dataset_id": "on000001",
+            "head": "0" * 40,
+        }
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.gz.convert_one(self.REC, 4 * 1024**3)
+
+    def _assert_host_outcome(self, res: dict, name: str, injected: BaseException) -> None:
+        self.assertFalse(res["ok"])
+        self.assertNotEqual(res["code"], self.gz.MaxShieldProbeFailed.code, name)
+        self.assertNotEqual(res["code"], self.gz.MaxShieldUncalibrated.code, name)
+        if name == "MemoryError":
+            # The outcome convert_one gives a MemoryError anywhere else: the
+            # retryable memory code, never a terminal verdict.
+            self.assertEqual(res["code"], self.gz.RecordingMemoryExceeded.code)
+            self.assertIn(res["code"], RETRYABLE_CODES)
+        else:
+            self.assertIsNone(res["code"], name)
+            # The injected condition is the failure, not some later, unrelated
+            # one (a probe skipped altogether fails on the missing biosigIO).
+            self.assertIn(str(injected), res["error"], name)
+
+    def test_a_host_condition_in_the_probe_is_uncoded(self):
+        for name, make in self.HOST_CONDITIONS:
+            injected = make()
+            with self.subTest(name), _standin_mne(injected):
+                res = self._convert([self.REC])
+                self._assert_host_outcome(res, name, injected)
+
+    def test_a_header_the_reader_refuses_is_still_the_probe_verdict(self):
+        with _standin_mne(ValueError("not a FIF file")):
+            res = self._convert([self.REC])
+        self.assertEqual(res["code"], self.gz.MaxShieldProbeFailed.code)
+        self.assertIn("not a FIF file", res["detail"])
+        self.assertNotIn(res["code"], RETRYABLE_CODES)
+
+    def test_a_bare_oserror_without_errno_is_still_the_probe_verdict(self):
+        # The predicate's lower bound: an OSError with no errno is a reader's
+        # statement about the file, not the host.
+        with _standin_mne(OSError("bad tag at offset 12")):
+            res = self._convert([self.REC])
+        self.assertEqual(res["code"], self.gz.MaxShieldProbeFailed.code)
+
+    def test_a_host_condition_in_signal_space_separation_is_uncoded(self):
+        # apply_sss's broad handler: a pair that does not fit is the terminal
+        # `maxshield_uncalibrated`, but a host condition while filtering is not.
+        self._write(self.CAL)
+        self._write(self.CTC)
+        head = [self.REC, self.CAL, self.CTC]
+        for name, make in self.HOST_CONDITIONS:
+            injected = make()
+            with self.subTest(name), _standin_mne(sss_raises=injected):
+                res = self._convert(head)
+                self._assert_host_outcome(res, name, injected)
+        with _standin_mne(sss_raises=ValueError("sensor set does not match")):
+            res = self._convert(head)
+        self.assertEqual(res["code"], self.gz.MaxShieldUncalibrated.code)
+        self.assertIn("sensor set does not match", res["error"])
+
+    def test_an_unreadable_fif_on_disk_is_uncoded_with_real_mne(self):
+        if not _have_mne():
+            self.skipTest("mne not installed")
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root reads a mode-0 file")
+        path = os.path.join(self.repo, self.REC)
+        with open(path, "wb") as fh:
+            fh.write(b"not a fif at all" * 16)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        res = self._convert([self.REC])
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["code"], res["error"])
+        self.assertIn("permission", res["error"].lower())
+
+
+class TestIsHostCondition(unittest.TestCase):
+    """The predicate's edges, alongside the entry-point tests above."""
+
+    def test_a_cause_is_read_through_the_chain(self):
+        try:
+            try:
+                raise OSError(errno.EIO, "Input/output error")
+            except OSError as inner:
+                raise RuntimeError("reader gave up") from inner
+        except RuntimeError as outer:
+            self.assertTrue(generate_zarr.is_host_condition(outer))
+
+    def test_a_context_is_not_a_cause(self):
+        # Only `__cause__` is followed, as `_exception_chain` documents.
+        try:
+            try:
+                raise OSError(errno.EIO, "Input/output error")
+            except OSError:
+                raise ValueError("bad header")  # implicit context: the point of the test
+        except ValueError as outer:
+            self.assertFalse(generate_zarr.is_host_condition(outer))
+
+    def test_file_refusals_are_not_host_conditions(self):
+        for exc in (ValueError("x"), OSError("no errno"), RuntimeError("x"), KeyError("x")):
+            with self.subTest(type(exc).__name__):
+                self.assertFalse(generate_zarr.is_host_condition(exc))
+
+
+# Handlers that catch broadly and raise a coded exception WITHOUT re-raising a
+# host condition first. Keyed by the enclosing function's name, each with a
+# one-line reason a host condition cannot reach it. Empty: every such handler
+# re-raises.
+HOST_CONDITION_GUARD_ALLOWLIST: dict[str, str] = {}
+
+
+def _coded_classes(tree: ast.Module) -> set[str]:
+    """Classes that assign a string `code` in their body, and their subclasses
+    defined in the same module."""
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    coded: set[str] = set()
+    for cls in classes:
+        for stmt in cls.body:
+            targets = (
+                stmt.targets if isinstance(stmt, ast.Assign)
+                else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+            )
+            value = getattr(stmt, "value", None)
+            if (
+                any(isinstance(t, ast.Name) and t.id == "code" for t in targets)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                coded.add(cls.name)
+    grew = True
+    while grew:
+        grew = False
+        for cls in classes:
+            if cls.name in coded:
+                continue
+            if any(_name_of(b) in coded for b in cls.bases):
+                coded.add(cls.name)
+                grew = True
+    return coded
+
+
+def _name_of(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+# A handler that catches any of these can catch a host condition
+# (`is_host_condition`): the broad bases, and the host types themselves.
+_HOST_CATCHING_TYPES = frozenset({
+    "Exception", "BaseException", "OSError", "IOError", "EnvironmentError",
+    "PermissionError", "ImportError", "MemoryError",
+})
+
+
+def _is_broad(handler: ast.ExceptHandler) -> bool:
+    """Whether `handler` can catch a host condition: a bare `except`, or one
+    whose caught types (tuple members included) name a `_HOST_CATCHING_TYPES`."""
+    if handler.type is None:
+        return True
+    types_ = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(_name_of(t) in _HOST_CATCHING_TYPES for t in types_)
+
+
+def _coded_locals(func: ast.AST, coded: set[str]) -> set[str]:
+    """Local names `func` binds to a coded instance (`err = Coded(...)`), so
+    `raise err` is read as raising `Coded`."""
+    names: set[str] = set()
+    for node in ast.walk(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and _name_of(node.value) in coded:
+            if not isinstance(node.value, ast.Call):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(t.id for t in targets if isinstance(t, ast.Name))
+    return names
+
+
+def _reraises_host_condition_first(handler: ast.ExceptHandler) -> bool:
+    first = handler.body[0]
+    return (
+        isinstance(first, ast.If)
+        and isinstance(first.test, ast.Call)
+        and _name_of(first.test.func) == "is_host_condition"
+        and len(first.test.args) == 1
+        and isinstance(first.test.args[0], ast.Name)
+        and first.test.args[0].id == handler.name
+        and len(first.body) == 1
+        and isinstance(first.body[0], ast.Raise)
+        and first.body[0].exc is None
+    )
+
+
+def host_condition_guard_report(source: str) -> tuple[list[str], list[str]]:
+    """`(violations, guarded)`: each broad handler that raises a coded class,
+    by `function:line`, split by whether its first statement re-raises on
+    `is_host_condition` or its function is allowlisted."""
+    tree = ast.parse(source)
+    coded = _coded_classes(tree)
+    violations: list[str] = []
+    guarded: list[str] = []
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        bound = _coded_locals(func, coded)
+        for handler in ast.walk(func):
+            if not isinstance(handler, ast.ExceptHandler) or not _is_broad(handler):
+                continue
+            raises_coded = any(
+                isinstance(n, ast.Raise)
+                and n.exc is not None
+                and (
+                    (isinstance(n.exc, ast.Name) and n.exc.id in bound)
+                    or _name_of(n.exc) in coded
+                )
+                for n in ast.walk(handler)
+            )
+            if not raises_coded:
+                continue
+            where = f"{func.name}:{handler.lineno}"
+            if _reraises_host_condition_first(handler) or func.name in (
+                HOST_CONDITION_GUARD_ALLOWLIST
+            ):
+                guarded.append(where)
+            else:
+                violations.append(where)
+    return sorted(set(violations)), sorted(set(guarded))
+
+
+class TestHostConditionClassGuard(unittest.TestCase):
+    """Class guard for #1833: no broad `except` in generate_zarr.py turns a host
+    condition into a coded verdict. A new handler that catches everything and
+    raises an exception with a `code` must re-raise on `is_host_condition` as
+    its first statement, or be allowlisted above with its reason."""
+
+    def test_no_broad_handler_codes_a_host_condition(self):
+        with open(generate_zarr.__file__, encoding="utf-8") as fh:
+            violations, guarded = host_condition_guard_report(fh.read())
+        self.assertEqual(violations, [], "re-raise on is_host_condition first, or allowlist")
+        # Not vacuous: the three known handlers are found and guarded.
+        names = {g.split(":")[0] for g in guarded}
+        self.assertTrue({"is_maxshield_fif", "apply_sss", "eeglab_fdt_layout"} <= names, guarded)
+
+    def test_the_allowlist_names_only_real_functions(self):
+        with open(generate_zarr.__file__, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        defined = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        self.assertEqual(set(HOST_CONDITION_GUARD_ALLOWLIST) - defined, set())
+
+    def test_the_guard_sees_a_violation_and_its_fix(self):
+        bad = (
+            "class Coded(Exception):\n    code = 'x'\n"
+            "class Sub(Coded):\n    pass\n"
+            "def f():\n    try:\n        g()\n    except Exception as exc:\n"
+            "        raise Sub('y') from exc\n"
+            "def h():\n    try:\n        g()\n    except:\n        raise mod.Coded('y')\n"
+        )
+        self.assertEqual(host_condition_guard_report(bad)[0], ["f:8", "h:13"])
+        good = bad.replace(
+            "    except Exception as exc:\n",
+            "    except Exception as exc:\n        if is_host_condition(exc):\n"
+            "            raise\n",
+        )
+        self.assertEqual(host_condition_guard_report(good)[0], ["h:15"])
+
+    def test_the_guard_sees_host_types_and_a_coded_local(self):
+        # A handler naming a host type (tuple members included) can catch a host
+        # condition just as `except Exception` can, and `err = Coded(...);
+        # raise err` raises a coded exception as surely as `raise Coded(...)`.
+        src = (
+            "class Coded(Exception):\n    code = 'x'\n"
+            "def f():\n    try:\n        g()\n    except (ValueError, OSError) as exc:\n"
+            "        err = Coded('y')\n        raise err from exc\n"
+            "def h():\n    try:\n        g()\n    except MemoryError:\n"
+            "        raise Coded('y')\n"
+            "def k():\n    try:\n        g()\n    except (ValueError, KeyError) as exc:\n"
+            "        raise Coded('y') from exc\n"
+        )
+        self.assertEqual(host_condition_guard_report(src)[0], ["f:6", "h:12"])
 
 
 class TestWorkerMemLimit(unittest.TestCase):
@@ -6286,7 +6821,8 @@ class TestScratchSettings(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["dataset_id"], "on000001")
         self.assertFalse(body["deterministic"], "a config typo must stay retryable")
-        self.assertIn("ZARR_SCRATCH_HEADROOM_BYTES='10G' is not a number", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INVALID_SCRATCH_SETTING)
+        self.assertIn("ZARR_SCRATCH_HEADROOM_BYTES='10G' is not a number", body["error_detail"])
         self.assertIn("::error::invalid scratch setting", done.stdout)
 
 
@@ -9716,6 +10252,23 @@ class TestIndexSchemaSelfCheck(unittest.TestCase):
         self.assertNotIn("events_row_count", index)
         validate_document(index, INDEX_SCHEMA_PATH, "index")
 
+    def test_empty_reason_is_optional_and_closed(self):
+        """`empty_reason` (#1802) is additive within v3: absent from an index that
+        discovered anything (every document published before it existed
+        included), present only as `no_raw_recordings`, and nothing else."""
+        self.assertNotIn("empty_reason", self.index())
+        empty = merge_index(
+            None, "on007763", self.HEAD, [], [], "2026-09-02T00:00:00Z", [], [],
+            discovered=[],
+        )
+        self.assertEqual(empty["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
+        validate_document(empty, INDEX_SCHEMA_PATH, "index")
+        import jsonschema
+
+        for bad in ("", "no_recordings", None, 0):
+            with self.subTest(bad=bad), self.assertRaises(jsonschema.ValidationError):
+                validate_document({**empty, "empty_reason": bad}, INDEX_SCHEMA_PATH, "index")
+
     def test_the_events_file_is_in_the_layout_recipe(self):
         # Same reason as the rest of the layout block: an MCP recipe (ADR 0025)
         # is computable from index.json alone. Whether the file EXISTS is said by
@@ -10113,6 +10666,28 @@ class TestRealRecordingV3Fields(unittest.TestCase):
             convert_recording(self.recording, None, store)
             self.assertNotIn("units_report", store_metadata(store))
 
+    def test_the_store_root_stays_strict_json_whatever_the_sidecar_says(self):
+        """#2192 end to end on a real store: the sidecar value is resolved by
+        `power_line_frequency_for` and embedded by `convert_recording`, and the
+        root `zarr.json` biosigIO and the converter wrote parses with a reader
+        that refuses non-finite constants."""
+        rec = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+        sidecar = "sub-01/eeg/sub-01_task-rest_eeg.json"
+        cases = [(lit, None) for lit in NON_FINITE_JSON_LITERALS]
+        cases += [("50", 50.0), ("60.0", 60.0)]
+        for literal, expected in cases:
+            with self.subTest(literal), tempfile.TemporaryDirectory() as d:
+                repo = os.path.join(d, "repo")
+                os.makedirs(os.path.join(repo, "sub-01", "eeg"))
+                with open(os.path.join(repo, sidecar), "w", encoding="utf-8") as fh:
+                    fh.write(f'{{"PowerLineFrequency": {literal}}}')
+                plf = power_line_frequency_for(repo, rec, {sidecar}, "HEAD")
+                store = os.path.join(d, "sub-01_task-rest_eeg.zarr")
+                convert_recording(self.recording, None, store, power_line_frequency=plf)
+                with open(os.path.join(store, "zarr.json"), encoding="utf-8") as fh:
+                    doc = json.loads(fh.read(), parse_constant=_refuse_constant)
+                self.assertEqual(doc["attributes"].get("power_line_frequency"), expected)
+
     def test_events_summary_matches_the_applied_events_tsv(self):
         with open(self.events) as fh:
             summary = events_summary(fh.read())
@@ -10379,7 +10954,8 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assert_failed_shape(body)
         # And it names the cause: a schema violation has no per-recording failure
         # to point at, so without this the callback says "failed" and no more.
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
+        self.assertTrue(body["error_detail"])
 
     def test_a_refused_manifest_writes_a_failed_callback(self):
         generate_zarr.MANIFEST_SCHEMA_PATH = self.reject_everything()
@@ -10387,7 +10963,8 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assertEqual(rc, 1)
         body = self.read_callback()
         self.assert_failed_shape(body)
-        self.assertIn("manifest refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.MANIFEST_REFUSED)
+        self.assertTrue(body["error_detail"])
 
     def test_a_clean_run_with_nothing_to_convert_publishes(self):
         """The control: with both schemas intact this run reaches the upload.
@@ -10409,9 +10986,9 @@ class TestMainRefusesToPublish(unittest.TestCase):
         self.assertEqual(rc, 1)
         body = self.read_callback()
         self.assert_failed_shape(body)
-        self.assertIn("index publish failed", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_PUBLISH_FAILED)
         # Not a schema guard: those are the other two tests' cause.
-        self.assertNotIn("refused", body["error"])
+        self.assertNotIn("refused", body["error_detail"])
 
 
 # A real `aws` stand-in for the converter's main()-level tests: a real
@@ -10538,6 +11115,12 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     The stub `aws` is a real executable backed by local files, so `s3_read_json`,
     `aws_cp` and the ETag read all execute.
+
+    The fixture tree has no raw recording, so every run here ends in the typed
+    `no_raw_recordings` state (#1802): it still publishes through the same path,
+    and reports `failed` with exit 1, never `ready`. The fields only a `ready`
+    callback carries (`index_etag`, `non_raw_dropped`, `manifest_upload_failed`)
+    are pinned by `TestMainKeepsTheServingCopy`'s run that has nothing to convert.
     """
 
     def setUp(self):
@@ -10609,7 +11192,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         doc.update(overrides)
         return doc
 
-    def run_main(self):
+    def run_main(self, *extra):
         argv = [
             "generate_zarr.py",
             "--dataset-id", "on008083",
@@ -10617,6 +11200,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
             "--bucket", "nemar-test",
             "--callback-out", self.callback,
             "--clean",
+            *extra,
         ]
         saved, sys.argv = sys.argv, argv
         try:
@@ -10631,6 +11215,14 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         with open(self.callback) as fh:
             return json.load(fh)
 
+    def assert_no_raw_recordings(self, rc):
+        """The run published, and still ended `failed` with the typed state."""
+        self.assertEqual(rc, 1, self.log)
+        body = self.callback_body()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertIs(body["deterministic"], True)
+
     def test_a_clean_run_over_a_v1_prior_index(self):
         # The realistic first re-conversion: what is on S3 today is v1.
         self.put("index.json", {
@@ -10641,10 +11233,13 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                         "source_key": "SHA256E-s1--a"}],
             "failure_count": 0, "failures": [],
         })
-        self.assertEqual(self.run_main(), 0)
+        # It serves a raw store and the tree has no raw recording, so without the
+        # acknowledgment the run refuses outright (#1802; TestMainKeepsTheServingCopy).
+        self.assert_no_raw_recordings(self.run_main("--ack-remove-all-stores"))
         index = self.published("index.json")
         self.assertEqual(index["format_version"], 3)
         self.assertEqual(index["source_commit"], self.head)
+        self.assertEqual(index["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
         # The v1 entry's recording is not at HEAD, so it does not carry -- and
         # its `source_key` is nowhere in the v3 document.
         self.assertEqual(index["store_count"], 0)
@@ -10655,7 +11250,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_a_clean_run_over_a_v3_prior_index(self):
         self.put("index.json", self.prior_v3())
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         index = self.published("index.json")
         self.assertEqual(index["format_version"], 3)
         self.assertEqual(index["engine_version"], ZARR_ENGINE_VERSION)
@@ -10671,7 +11266,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
             "stores": [{"zarr": "sub-01/eeg/a_eeg.zarr",
                         "source_key": "SHA256E-s1--a", "size_bytes": 1}],
         })
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         manifest = self.published("manifest.json")
         # Restricted to the rels the index publishes, so the two documents can
         # never disagree about which stores exist. Nothing is served here, so
@@ -10696,7 +11291,7 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                       "last_error": "RuntimeError: boom",
                       "last_attempt_utc": "2026-09-01T00:00:00Z"}],
         ))
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         # The recording is not at HEAD any more, so the entry drops rather than
         # aging -- what is asserted here is that `main` READ it: the attempt
         # history reached the merge, which is the wiring `--clean` breaks.
@@ -10727,9 +11322,10 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
                  "source_tree": "raw", "derived": False},
             ],
         ))
-        self.assertEqual(self.run_main(), 0)
-        body = self.callback_body()
-        self.assertEqual(body["non_raw_dropped"], 2)
+        # Non-raw stores are not served raw stores, so the zero-discovery guard
+        # does not hold the run; the callback's `non_raw_dropped` count is pinned
+        # on a `ready` run (TestMainKeepsTheServingCopy).
+        self.assert_no_raw_recordings(self.run_main())
         # Named in the log, with the tree, so the count has a cause attached.
         self.assertIn("derivatives/prep/a_eeg.set", self.log)
         self.assertIn("sourcedata", self.log)
@@ -10739,24 +11335,23 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_the_callback_reports_every_new_field(self):
         self.put("index.json", self.prior_v3())
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         body = self.callback_body()
         for key in (
             "pending_count", "discovered_count", "not_attempted_count",
-            "non_raw_dropped", "provenance_fetch_failed", "manifest_upload_failed",
+            "provenance_fetch_failed",
         ):
             self.assertIn(key, body, key)
-        self.assertEqual(body["status"], "ready")
-        self.assertIs(body["manifest_upload_failed"], False)
+        self.assertEqual((body["discovered_count"], body["store_count"]), (0, 0))
         # Nothing to convert, so the catalog was never read: not a failure.
         self.assertIs(body["provenance_fetch_failed"], False)
 
     def test_a_missing_prior_index_is_the_first_run_path(self):
         # No document at all: the stub reports NoSuchKey, which must read as
         # "first run" rather than raising.
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         self.assertEqual(self.published("index.json")["store_count"], 0)
-        self.assertEqual(self.callback_body()["non_raw_dropped"], 0)
+        self.assertEqual(self.callback_body()["discovered_count"], 0)
 
     # --- The index publish is a conditional write ------------------------
     #
@@ -10819,35 +11414,36 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
 
     def test_the_index_publish_is_conditional_on_the_etag_it_read(self):
         self.put("index.json", self.prior_v3())
+        read_etag = self.object_etag()
         calls = self.log_aws_calls()
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         puts = [c for c in calls() if c.startswith("s3api put-object") and "index.json" in c]
         self.assertEqual(len(puts), 1)
         # The read's ETag, sent back verbatim: an unconditional PUT is what this
         # replaces, and `--if-none-match "*"` here would 412 on every run over an
         # existing document.
-        self.assertIn("--if-match", puts[0])
+        words = puts[0].split()
+        self.assertEqual(words[words.index("--if-match") + 1].strip('"'), read_etag)
         self.assertNotIn("--if-none-match", puts[0])
-        # The callback reports the ETag the PUT itself returned, so it names the
-        # version this run wrote rather than whatever a follow-up read would see.
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
+        # And what it wrote is this run's document.
+        self.assertEqual(self.published("index.json")["source_commit"], self.head)
 
     def test_a_first_publish_is_conditional_on_there_being_no_document(self):
         calls = self.log_aws_calls()
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         puts = [c for c in calls() if c.startswith("s3api put-object") and "index.json" in c]
         self.assertEqual(len(puts), 1)
         # `if_match=None` is not "skip the check": it means the object was absent
         # at read time, so a first index published in the meantime is not
         # clobbered either.
         self.assertIn("--if-none-match", puts[0])
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
+        self.assertEqual(self.published("index.json")["source_commit"], self.head)
 
     def test_a_lost_race_is_re_read_re_merged_and_published(self):
         self.put("index.json", self.prior_v3())
         calls = self.log_aws_calls()
         seen = self.publish_competitor_before(reads=1)
-        self.assertEqual(self.run_main(), 0)
+        self.assert_no_raw_recordings(self.run_main())
         # Two reads and two writes: the first write 412'd, and the retry read the
         # NEWER document before recomputing. One read would mean it resent the
         # same body against a fresh ETag, which is the silent clobber wearing a
@@ -10858,12 +11454,12 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         self.assertEqual(len(gets), 2)
         self.assertEqual(len(puts), 2)
         self.assertIn("re-reading and re-merging once", self.log)
-        # This run's document is what ends up published, and the callback names
-        # the ETag of the retry's write.
+        # This run's document is what ends up published: the competitor served
+        # no raw store, so the re-merge is not abandoned (contrast
+        # TestMainKeepsTheServingCopy's competitor that serves one).
         published = self.published("index.json")
         self.assertEqual(published["source_commit"], self.head)
-        self.assertEqual(self.callback_body()["index_etag"], self.object_etag())
-        self.assertEqual(self.callback_body()["status"], "ready")
+        self.assertNotIn("competitor_round", published)
         check_index_invariant(published)
         validate_document(published, INDEX_SCHEMA_PATH, "index")
         # The manifest rides the same publish, so it is not left describing the
@@ -10885,7 +11481,8 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
         # nothing must not leave D1 at `converting` forever (#774).
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index publish conflict", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_PUBLISH_CONFLICT)
+        self.assertTrue(body["error_detail"])
         self.assertIn("::error::", self.log)
         # The manifest is not published either -- it would describe stores the
         # surviving index does not list.
@@ -11253,7 +11850,7 @@ class TestMainPublishesEventsParquet(unittest.TestCase):
             generate_zarr.INDEX_SCHEMA_PATH = saved
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
         self.assertIsNone(body["events_row_count"])
         self.assertIs(body["events_upload_failed"], False)
         # The object on S3 is untouched: same bytes as the good run left.
@@ -11280,7 +11877,7 @@ class TestMainPublishesEventsParquet(unittest.TestCase):
             generate_zarr.INDEX_SCHEMA_PATH = saved
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("index refused", body["error"])
+        self.assertEqual(body["error"], generate_zarr.INDEX_REFUSED)
         # The upload DID happen before the refusal, and the callback says so.
         self.assertEqual(body["events_row_count"], 5)
         self.assertIs(body["events_upload_failed"], False)
@@ -13431,26 +14028,36 @@ class TestMainRetryPendingRound(unittest.TestCase):
         # The provenance changed (a new license), so A's published store is stale.
         # A deferral must not leave it in the index claiming the new commit and a
         # complete dataset: it is pending, and the next round rebuilds it.
+        #
+        # B converts in the deferring run, so the index still serves a store. Were
+        # every served store deferred, the run would refuse to publish an index
+        # serving none of them (#1802; TestMainKeepsTheServingCopy), which is a
+        # different question from this one.
         self.first_round()
         self.row = {**self.row, "license": "CC-BY-4.0"}
-        restore = self._no_scratch()
+        self.materialize_b()
+        saved = (generate_zarr.STREAM_EDF_MIN_BYTES, generate_zarr.SCRATCH_STREAM_FACTOR)
+        self._bigger_a_streams_with_an_absurd_charge()  # A is deferred, B fits
         rc, log, body = self.run_main("--retry-pending")
         self.assertEqual(rc, 0, log)
         self.assertIn("provenance changed", log)
+        self.assertIn(f"converted {self.B}", log)
         index = self.published_index()
-        self.assertEqual(index["stores"], [], "the stale store left the index")
+        self.assertEqual(
+            [s["path"] for s in index["stores"]], [self.B], "the stale store left the index"
+        )
         self.assertEqual(
             sorted((p["path"], p["reason"]) for p in index["pending"]),
-            [(self.A, "not_attempted"), (self.B, "not_attempted")],
+            [(self.A, "not_attempted")],
         )
-        self.assertEqual((body["pending_count"], body["not_attempted_count"]), (2, 2))
+        self.assertEqual((body["pending_count"], body["not_attempted_count"]), (1, 1))
         check_index_invariant(index)
         validate_document(index, INDEX_SCHEMA_PATH, "index")
-        restore()
-        self.materialize_b()
+        generate_zarr.STREAM_EDF_MIN_BYTES, generate_zarr.SCRATCH_STREAM_FACTOR = saved
         rc, log, _ = self.run_main("--retry-pending")
         self.assertEqual(rc, 0, log)
-        self.assertIn("converting only 2 pending recording(s)", log)
+        self.assertIn("converting only 1 pending recording(s)", log)
+        self.assertIn(f"converted {self.A}", log)
         index = self.published_index()
         self.assertEqual(sorted(s["path"] for s in index["stores"]), [self.A, self.B])
         self.assertEqual(index["license"], "CC-BY-4.0")
@@ -13460,7 +14067,16 @@ class TestMainRetryPendingRound(unittest.TestCase):
         # Without --clean the worklist is a diff from the index's commit, so a
         # deferred recording has to leave that commit where it was or the next run
         # would diff from a commit the recording was never built at.
-        self.first_round()
+        #
+        # B converts in the first run, so its store stays served while A's is
+        # deferred. Were every served store deferred, the run would refuse to
+        # publish an index serving none of them (#1802; TestMainKeepsTheServingCopy).
+        self.materialize_b()
+        rc, log, _ = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(
+            sorted(s["path"] for s in self.published_index()["stores"]), [self.A, self.B]
+        )
         first_commit = self._git("rev-parse", "HEAD")
         build_real_edf(os.path.join(self.repo, "sub-01", "eeg"), "sub-01_task-rest_eeg", seconds=12)
         self._git("add", "-A")
@@ -13473,16 +14089,16 @@ class TestMainRetryPendingRound(unittest.TestCase):
         index = self.published_index()
         self.assertEqual(index["source_commit"], first_commit, "the commit is held back")
         self.assertNotEqual(index["source_commit"], second_commit)
-        self.assertEqual(index["stores"], [], "A's store predates the change")
         self.assertEqual(
-            sorted(p["path"] for p in index["pending"]), [self.A, self.B]
+            [s["path"] for s in index["stores"]], [self.B], "A's store predates the change"
         )
+        self.assertEqual(sorted(p["path"] for p in index["pending"]), [self.A])
         restore()
         rc, log, _ = self.run_main(clean=False)
         self.assertEqual(rc, 0, log)
         self.assertIn(f"converted {self.A}", log)
         index = self.published_index()
-        self.assertEqual([s["path"] for s in index["stores"]], [self.A])
+        self.assertEqual(sorted(s["path"] for s in index["stores"]), [self.A, self.B])
         self.assertEqual(index["source_commit"], second_commit)
 
     def _manifest(self) -> dict:
@@ -13915,6 +14531,76 @@ class TestDeferredRunsAgainstALiveIndex(TestMainRetryPendingRound):
         self.assertIn("left untouched", log)
         self.assertEqual(body["pending_count"], 1)
         self.assertEqual(body["retryable_failures"], 0)
+
+    # #1666, the class guard: every path in `main` that publishes an index and
+    # writes a `ready` body reports the failures that index lists, carried ones
+    # included, because the backend overwrites the dataset's row from the body.
+    # `errors` stays this run's own count.
+    def _assert_body_lists_the_index_failures(self, body: dict) -> dict:
+        index = self.published_index()
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
+        self.assertEqual([f["path"] for f in index["failures"]], [self.C])
+        return index
+
+    def _first_round_with_a_carried_failure(self) -> None:
+        """A converts, B is pending (its object is unreadable), C is a typed failure."""
+        index = self.first_round()
+        self.assertEqual([f["path"] for f in index["failures"]], [self.C])
+
+    def test_a_retry_round_reports_the_failure_its_index_carries(self):
+        self._first_round_with_a_carried_failure()
+        self.materialize_b()
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertIn("converting only 1 pending recording(s)", log)
+        self.assertIn(f"converted {self.B}", log)
+        # This run attempted only B, and B converted: nothing of its own failed.
+        self.assertEqual((body["errors"], body["failed"]), (0, []))
+        self._assert_body_lists_the_index_failures(body)
+        self.assertEqual(
+            [(f["path"], f["code"]) for f in body["data_failures"]],
+            [(self.C, "corrupt_or_truncated")],
+        )
+
+    def test_a_published_deferral_reports_the_failure_its_index_carries(self):
+        # B is pending as an infra failure; deferring it corrects that reason, so
+        # the run publishes (it is not the all-deferred run that leaves the index
+        # untouched) and attempts nothing that fails.
+        self._first_round_with_a_carried_failure()
+        self._no_scratch()
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertNotIn("left untouched", log)
+        self.assertEqual((body["errors"], body["failed"]), (0, []))
+        index = self._assert_body_lists_the_index_failures(body)
+        (entry,) = index["pending"]
+        self.assertEqual((entry["path"], entry["reason"]), (self.B, "not_attempted"))
+
+    def test_a_retry_round_with_a_failure_of_its_own_reports_the_whole_index(self):
+        # This run's failure and the carried one: the body lists both, as the
+        # index does, not only the one this run produced.
+        self._first_round_with_a_carried_failure()
+        os.chmod(self.b_object, 0o644)
+        with open(self.b_object, "wb") as fh:
+            fh.write(b"this is not an EDF file either\n" * 40)
+        rc, log, body = self.run_main("--retry-pending")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["errors"], 1)
+        index = self.published_index()
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
+        self.assertEqual({f["path"] for f in body["data_failures"]}, {self.B, self.C})
+
+    def test_a_full_run_reports_the_failures_its_index_lists(self):
+        self._first_round_with_a_carried_failure()
+        self.materialize_b()
+        rc, log, body = self.run_main()  # --clean, no --retry-pending
+        self.assertEqual(rc, 0, log)
+        self.assertIn(f"converted {self.A}", log)
+        self.assertEqual(body["errors"], 1)  # C, attempted again and failed again
+        self._assert_body_lists_the_index_failures(body)
 
     def test_a_companion_pointer_with_no_size_makes_the_recording_charged_the_floor(self):
         # B's primary pointer declares a small size, but a same-stem companion's
@@ -14475,6 +15161,33 @@ class TestDeclaredFdtConvertOne(unittest.TestCase):
         head = self.commit()
         self.assert_converted(self.convert({self.SET: self.decl()}, local=False, head=head))
 
+    def unfetch_fdt(self, shape: str) -> str:
+        """Replace the declared `.fdt` with an unfetched annex pointer, locked
+        (a dangling link) or unlocked (a pointer file); the key it names."""
+        path = os.path.join(self.repo, self.FDT)
+        os.remove(path)
+        if shape == "locked":
+            os.symlink(
+                f"../../../.git/annex/objects/Xx/Yy/{self.key}/{self.key}", path
+            )
+            self.assertFalse(os.path.exists(path), "the control: the link dangles")
+        else:
+            with open(path, "w") as fh:
+                fh.write(f"/annex/objects/{self.key}\n")
+        return self.key
+
+    def test_an_unfetched_declared_fdt_is_annex_object_missing_in_local_mode(self):
+        # Not `fdt_declaration_refused`: nothing is wrong with the declaration, the
+        # content is merely not in the working tree (#1812), as in remote mode.
+        for shape in ("locked", "unlocked"):
+            with self.subTest(shape):
+                key = self.unfetch_fdt(shape)
+                result = self.convert({self.SET: self.decl()})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], "annex_object_missing", result.get("error"))
+                self.assertEqual(result["annex_key"], key)
+                self.assertIn(self.FDT, result["detail"])
+
     def test_a_size_mismatch_is_refused_before_conversion(self):
         # The declaration agrees with itself and with the header; the FILE is short.
         with open(os.path.join(self.repo, self.FDT), "r+b") as fh:
@@ -14528,6 +15241,39 @@ class TestDeclaredFdtConvertOne(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["code"], "fdt_declaration_refused")
                 self.assertIn("could not be read", result["error"])
+
+    def test_a_host_condition_reading_the_set_is_not_a_refusal(self):
+        """#1833: the header read's handler catches `OSError`, so a host
+        condition raised by scipy's reader used to become the terminal
+        `fdt_declaration_refused`. Injected at the library boundary only
+        (`scipy.io.loadmat`, put back in a `finally`); `eeglab_fdt_layout`,
+        `stage_declared_fdt` and `convert_one` run for real."""
+        import scipy.io
+
+        cases = (
+            ("EIO", OSError(errno.EIO, "Input/output error"), None),
+            ("EACCES", OSError(errno.EACCES, "Permission denied"), None),
+            ("ENOMEM", OSError(errno.ENOMEM, "Cannot allocate memory"),
+             generate_zarr.RecordingMemoryExceeded.code),
+            ("parse error", ValueError("Unknown mat file type, version 0, 0"),
+             "fdt_declaration_refused"),
+        )
+        real = scipy.io.loadmat
+        for name, injected, expected in cases:
+
+            def loadmat(*_args, _exc=injected, **_kwargs):
+                raise _exc
+
+            with self.subTest(name):
+                scipy.io.loadmat = loadmat
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        result = self.convert({self.SET: self.decl()})
+                finally:
+                    scipy.io.loadmat = real
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], expected, result["error"])
+                self.assertIn(str(injected), result["error"])
 
     def test_the_remote_path_requires_bucket_and_dataset_id(self):
         head = self.commit()
@@ -15585,7 +16331,17 @@ class TestMainAnnexMissingVerdict(unittest.TestCase):
         self.assertEqual(cb["annex_missing_first_path"], self.RECS[0])
         self.assertEqual(cb["annex_missing_first_key"], keys[self.RECS[0]])
         self.assertIn("storage lacks the annex object(s) of 2 recording(s)", log)
-        self.assertIsNone(self.published_index(), "a total failure publishes nothing")
+        # No index served a raw store, so the total failure publishes its reasons
+        # (#1802), and the callback still says `failed`.
+        index = self.published_index()
+        if index is None:
+            self.fail("a total failure over a dataset that served nothing publishes its index")
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(rec, "annex_object_missing") for rec in self.RECS],
+        )
+        check_index_invariant(index)
 
     def test_a_genuine_data_failure_alongside_a_missing_object_is_deterministic(self):
         self.build({self.RECS[0]: "missing", self.RECS[1]: "truncated"})
@@ -15632,7 +16388,15 @@ class TestMainAnnexMissingVerdict(unittest.TestCase):
         self.assertEqual((entry["path"], entry["code"]), (self.BDF, "corrupt_or_truncated"))
         self.assertTrue(cb["deterministic"], log)
         self.assertEqual(cb["pending_count"], 0, "typed, so not pending")
-        self.assertIsNone(self.published_index(), "a total failure publishes nothing")
+        # Published with its reason (#1802): nothing was served to take away.
+        index = self.published_index()
+        if index is None:
+            self.fail("a total failure over a dataset that served nothing publishes its index")
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(self.BDF, "corrupt_or_truncated")],
+        )
+        self.assertEqual((index["store_count"], index["pending"]), (0, []))
 
     def test_a_streamed_refusal_beside_a_converting_recording_is_listed_as_a_failure(self):
         self.build({self.RECS[0]: "chunked", self.BDF: "refused_bdf"})
@@ -16133,6 +16897,118 @@ class TestRequireCompanionsSet(unittest.TestCase):
         generate_zarr.require_companions(
             "sub-01/eeg/sub-01_task-rest_eeg.edf", "/no/such/file", set(), self.HEAD, False
         )
+
+
+class TestRequireCompanionsUnfetched(unittest.TestCase):
+    """`require_companions` in local mode (`local_repo`): a file the header names
+    under another name than the recording's own stem is tracked but an unfetched
+    annex pointer, so it is `annex_object_missing` and not a reader's error
+    (#1812). The same-stem files are `refuse_unfetched_annex`'s."""
+
+    VHDR = "sub-01/eeg/sub-01_task-rest_eeg.vhdr"
+    SET = "sub-01/eeg/sub-01_task-x_eeg.set"
+    KEY = "SHA256E-s9--" + "ef" * 32
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = self._tmp.name
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+
+    def put(self, rel: str, shape: str) -> None:
+        """`rel` as content, a dangling locked link, or an unlocked pointer."""
+        path = os.path.join(self.repo, rel)
+        if shape == "content":
+            with open(path, "wb") as fh:
+                fh.write(b"\0" * 4096)
+        elif shape == "locked":
+            os.symlink(f"../../.git/annex/objects/Xx/Yy/{self.KEY}/{self.KEY}", path)
+        else:
+            with open(path, "w") as fh:
+                fh.write(f"/annex/objects/{self.KEY}\n")
+
+    def vhdr(self, data: str, marker: str) -> None:
+        with open(os.path.join(self.repo, self.VHDR), "w", encoding="utf-8") as fh:
+            fh.write(
+                "Brain Vision Data Exchange Header File Version 1.0\n"
+                f"[Common Infos]\nDataFile={data}\nMarkerFile={marker}\n"
+            )
+
+    def check(self, primary: str, tracked, *, declared: bool = False) -> None:
+        generate_zarr.require_companions(
+            primary, os.path.join(self.repo, primary), {primary, *tracked}, "0" * 40,
+            declared, local_repo=self.repo,
+        )
+
+    def test_a_named_brainvision_data_or_marker_file_that_is_unfetched_is_refused(self):
+        data, marker = "sub-01/eeg/orig_name.eeg", "sub-01/eeg/orig_name.vmrk"
+        self.vhdr("orig_name.eeg", "orig_name.vmrk")
+        for which in (data, marker):
+            for shape in ("locked", "unlocked"):
+                with self.subTest(which, shape=shape):
+                    self.put(data, "content")
+                    self.put(marker, "content")
+                    os.remove(os.path.join(self.repo, which))
+                    self.put(which, shape)
+                    with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+                        self.check(self.VHDR, {data, marker})
+                    self.assertEqual(cm.exception.key, self.KEY)
+                    self.assertIn(which, str(cm.exception))
+                    os.remove(os.path.join(self.repo, which))
+
+    def test_brainvision_files_with_content_or_outside_the_tree_are_not_refused(self):
+        data, marker = "sub-01/eeg/orig_name.eeg", "sub-01/eeg/orig_name.vmrk"
+        self.vhdr("orig_name.eeg", "orig_name.vmrk")
+        self.put(data, "content")
+        self.put(marker, "content")
+        self.check(self.VHDR, {data, marker})
+        # A stale marker name the tree does not track is biosigIO's recovery to
+        # make, not this rule's: only tracked files are judged.
+        os.remove(os.path.join(self.repo, marker))
+        self.check(self.VHDR, {data})
+
+    def test_a_windows_separator_in_a_header_name_resolves_like_a_slash(self):
+        data = "sub-01/eeg/sub/x.eeg"
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg", "sub"))
+        self.vhdr("sub\\x.eeg", "sub\\x.vmrk")
+        self.put(data, "locked")
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            self.check(self.VHDR, {data})
+        self.assertIn(data, str(cm.exception))
+
+    def test_a_tracked_same_stem_fdt_is_the_file_read_not_the_embedded_name(self):
+        same, embedded = "sub-01/eeg/sub-01_task-x_eeg.fdt", "sub-01/eeg/orig_name.fdt"
+        write_eeglab_set(
+            os.path.join(self.repo, self.SET), os.path.join(self.repo, embedded),
+            embedded="orig_name.fdt",
+        )
+        self.put(same, "content")
+        os.remove(os.path.join(self.repo, embedded))
+        self.put(embedded, "locked")
+        # The unfetched, differently named file is not the one biosigIO reads.
+        self.check(self.SET, {same, embedded})
+        # The control: without the same-stem file tracked, it is the one judged.
+        with self.assertRaises(generate_zarr.AnnexObjectMissing):
+            self.check(self.SET, {embedded})
+
+    def test_an_unfetched_embedded_eeglab_fdt_is_refused(self):
+        fdt = "sub-01/eeg/orig_name.fdt"
+        write_eeglab_set(
+            os.path.join(self.repo, self.SET), os.path.join(self.repo, fdt),
+            embedded="orig_name.fdt",
+        )
+        self.check(self.SET, {fdt})  # the control: the content is there
+        for shape in ("locked", "unlocked"):
+            with self.subTest(shape):
+                os.remove(os.path.join(self.repo, fdt))
+                self.put(fdt, shape)
+                with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+                    self.check(self.SET, {fdt})
+                self.assertEqual(cm.exception.key, self.KEY)
+                self.assertIn(fdt, str(cm.exception))
+                # A reviewed declaration supplies the `.fdt`: the embedded name is
+                # not the file read, and `stage_declared_fdt` judges the declared one.
+                self.check(self.SET, {fdt}, declared=True)
 
 
 class TestGitTreeNamesAreNotQuoted(unittest.TestCase):
@@ -17543,43 +18419,327 @@ class TestFallbackTruncationThroughConvertOne(ConvertOneLocalCase):
 
 
 class TestAbsentAnnexObjectThroughConvertOne(ConvertOneLocalCase):
-    """A git-annex pointer whose content was never fetched, in LOCAL mode.
+    """A git-annex pointer whose content was never fetched, in LOCAL mode (#1812).
 
-    The working tree holds a symlink to an object that is not there, so the
-    converter cannot stat the file, forces streaming, and a reader is asked to
-    open a path that does not exist. biosigIO 1.2.12 types that
-    `file_read_error` on the streaming source, as its in-memory source always
-    did; before, the streaming source raised a bare `FileNotFoundError`, which
-    reached `failure_verdict` uncoded and was retried as `pending`. Remote
-    mode never gets here: it types a missing object `annex_object_missing`
-    before any reader runs.
+    The working tree holds a symlink to an object that is not there, or an
+    unlocked pointer file. Remote mode fetches every file a recording needs
+    before a reader runs and types an absent one `annex_object_missing`; local
+    mode used to hand the dangling path to a reader and publish whatever the
+    reader said (`file_read_error` for EDF and BDF since #1811, a bare
+    `FileNotFoundError` before). It now classifies the pointer itself, before any
+    reader runs, so the two modes agree.
 
-    This pins what the pin does, so the change is visible; it is not a
-    statement that a typed, never-retried failure is the right verdict for
-    content that is merely unfetched."""
+    No dependency on the readers is needed to see that: the check runs before
+    the first read, so these tests need only `zarr`."""
 
-    REQUIRES = ("zarr", "pyedflib", "biosigio")
     PRIMARY = "sub-01/eeg/sub-01_task-rest_eeg.edf"
     PRIMARY_BDF = "sub-01/eeg/sub-01_task-rest_eeg.bdf"
+    KEY = "SHA256E-s1048576--{}.edf"
 
-    def assert_unfetched_is_a_typed_read_failure(self, primary: str) -> None:
-        link = os.path.join(self.repo, primary)
-        os.makedirs(os.path.dirname(link))
-        extension = os.path.splitext(primary)[1]
-        absent = os.path.join(self.repo, ".git", "annex", "objects", f"absent{extension}")
+    def key_for(self, primary: str) -> str:
+        return self.KEY.format("ab" * 32).replace(".edf", os.path.splitext(primary)[1])
+
+    def dangle(self, path: str) -> str:
+        """A locked annex symlink at `path` whose object is not in the tree."""
+        link = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        key = self.key_for(path)
+        absent = os.path.join(self.repo, ".git", "annex", "objects", "Xx", "Yy", key, key)
         os.symlink(os.path.relpath(absent, os.path.dirname(link)), link)
         self.assertFalse(os.path.exists(link), "the control: the link dangles")
+        return key
 
-        result = self.convert(primary, {primary})
+    def point(self, path: str) -> str:
+        """An unlocked annex pointer file at `path`."""
+        target = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        key = self.key_for(path)
+        with open(target, "w") as fh:
+            fh.write(f"/annex/objects/{key}\n")
+        return key
 
-        self.assert_refused_as_data(result, "file_read_error")
-        self.assertIn("no such file or directory", result["detail"])
+    def present(self, path: str, size: int = 4096) -> None:
+        """A file whose content IS in the working tree (the reader is never
+        reached in these tests, so its bytes need not be a valid recording)."""
+        target = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.write(b"\0" * size)
 
-    def test_an_unfetched_object_is_a_typed_read_failure(self):
-        self.assert_unfetched_is_a_typed_read_failure(self.PRIMARY)
+    def assert_annex_missing(self, result: dict, key: str, path: str) -> None:
+        # Not `assert_refused_as_data`: a missing object is a storage state, so a
+        # run made only of these is retryable, not `deterministic` (as in remote
+        # mode, `dataset_failure_is_deterministic`).
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["code"], "annex_object_missing", result.get("error"))
+        self.assertNotIn(result["code"], RETRYABLE_CODES)
+        entry = _failure_entry(result["primary"], result["code"], result["detail"], local=True)
+        self.assertEqual(count_infra_failures([result["primary"]], [entry]), 0)
+        self.assertFalse(
+            generate_zarr.dataset_failure_is_deterministic([result["primary"]], [entry])
+        )
+        self.assertEqual(result["annex_key"], key)
+        self.assertIn(key, result["detail"])
+        self.assertIn(path, result["detail"])
+        self.assertNotIn("no such file", result["detail"].lower())
 
-    def test_an_unfetched_bdf_object_is_a_typed_read_failure(self):
-        self.assert_unfetched_is_a_typed_read_failure(self.PRIMARY_BDF)
+    def test_an_unfetched_edf_is_annex_object_missing(self):
+        key = self.dangle(self.PRIMARY)
+        result = self.convert(self.PRIMARY, {self.PRIMARY})
+        self.assert_annex_missing(result, key, self.PRIMARY)
+
+    def test_an_unfetched_bdf_is_annex_object_missing(self):
+        key = self.dangle(self.PRIMARY_BDF)
+        result = self.convert(self.PRIMARY_BDF, {self.PRIMARY_BDF})
+        self.assert_annex_missing(result, key, self.PRIMARY_BDF)
+
+    def test_an_unfetched_pointer_file_is_annex_object_missing(self):
+        key = self.point(self.PRIMARY)
+        result = self.convert(self.PRIMARY, {self.PRIMARY})
+        self.assert_annex_missing(result, key, self.PRIMARY)
+
+    def test_a_format_that_was_already_typed_agrees_with_the_others(self):
+        # `.set` is read by a reader that always typed a missing file; the three
+        # now say the same thing, whatever the extension.
+        for primary in (
+            "sub-01/eeg/sub-01_task-rest_eeg.set",
+            "sub-01/eeg/sub-01_task-rest_eeg.vhdr",
+            "sub-01/meg/sub-01_task-rest_meg.fif",
+        ):
+            with self.subTest(primary):
+                key = self.dangle(primary)
+                result = self.convert(primary, {primary})
+                self.assert_annex_missing(result, key, primary)
+
+    def test_an_unfetched_companion_refuses_a_recording_whose_primary_is_present(self):
+        primary = "sub-01/eeg/sub-01_task-rest_eeg.vhdr"
+        vmrk = "sub-01/eeg/sub-01_task-rest_eeg.vmrk"
+        self.present(primary)
+        key = self.dangle(vmrk)
+        result = self.convert(primary, {primary, vmrk})
+        self.assert_annex_missing(result, key, vmrk)
+
+    def test_an_unfetched_events_sidecar_refuses_the_recording(self):
+        events = "sub-01/eeg/sub-01_task-rest_events.tsv"
+        self.present(self.PRIMARY)
+        key = self.dangle(events)
+        result = self.convert(self.PRIMARY, {self.PRIMARY, events})
+        self.assert_annex_missing(result, key, events)
+
+    def test_an_unfetched_split_member_refuses_the_recording(self):
+        head = "sub-01/meg/sub-01_task-rest_split-01_meg.fif"
+        tail = "sub-01/meg/sub-01_task-rest_split-02_meg.fif"
+        self.present(head)
+        key = self.dangle(tail)
+        result = self.convert(head, {head, tail})
+        self.assert_annex_missing(result, key, tail)
+
+    def test_an_unfetched_member_of_a_directory_recording_refuses_it(self):
+        directory = "sub-01/meg/sub-01_task-rest_meg.ds"
+        res4 = f"{directory}/sub-01_task-rest_meg.res4"
+        meg4 = f"{directory}/sub-01_task-rest_meg.meg4"
+        self.present(res4)
+        key = self.dangle(meg4)
+        result = self.convert(directory, {res4, meg4})
+        self.assert_annex_missing(result, key, meg4)
+
+    def test_the_first_absent_file_in_fetch_order_is_named(self):
+        primary = self.PRIMARY
+        events = "sub-01/eeg/sub-01_task-rest_events.tsv"
+        primary_key = self.dangle(primary)
+        self.dangle(events)
+        result = self.convert(primary, {primary, events})
+        self.assert_annex_missing(result, primary_key, primary)
+
+    def test_content_that_is_present_is_not_refused(self):
+        # The control: a resolving annex link, a plain file and a dangling link
+        # that is NOT an annex link are not pointers without content. The reader
+        # answers for them as before; here it refuses the zero bytes, which is
+        # all that distinguishes "reached the reader" from "refused earlier".
+        resolving = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+        stray = "sub-02/eeg/sub-02_task-rest_eeg.edf"
+        self.present(resolving, 4096)
+        dangling_plain = os.path.join(self.repo, stray)
+        os.makedirs(os.path.dirname(dangling_plain))
+        os.symlink("nowhere/at/all.edf", dangling_plain)
+        for primary in (resolving, stray):
+            with self.subTest(primary):
+                result = self.convert(primary, {primary})
+                self.assertFalse(result["ok"])
+                self.assertNotEqual(result["code"], "annex_object_missing")
+
+    def test_the_published_reason_is_about_the_working_tree_not_the_archive(self):
+        # The archive's storage was never asked, so its wording would be false.
+        local = _failure_entry("p.edf", "annex_object_missing", None, local=True)
+        remote = _failure_entry("p.edf", "annex_object_missing", None)
+        self.assertIn("working tree", local["reason"])
+        self.assertNotIn("archive", local["reason"])
+        self.assertIn("archive's storage", remote["reason"])
+        self.assertEqual(
+            generate_zarr.reason_for_code("annex_object_missing"), remote["reason"]
+        )
+        # Only that one code has its own local wording.
+        self.assertEqual(
+            generate_zarr.reason_for_code("corrupt_or_truncated", True),
+            generate_zarr.reason_for_code("corrupt_or_truncated"),
+        )
+
+
+@unittest.skipUnless(shutil.which("git-annex"), "git-annex is not installed")
+class TestRealGitAnnexLayout(unittest.TestCase):
+    """The check against what git-annex itself writes (#1812): a file added with
+    `git annex add` and dropped, locked (a symlink) and unlocked (a pointer
+    file), in a nested directory. A hand-built fixture only pins the layout its
+    author remembered. The throwaway repository lives in a fresh temporary
+    directory; nothing here changes a mode, so nothing can reach through a link
+    into the installed git-annex."""
+
+    REL = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = os.path.join(self._tmp.name, "repo")
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.org")
+        self.git("config", "user.name", "t")
+        self.git("annex", "init", "-q", "fixture")
+
+    def git(self, *args: str, config: tuple[str, ...] = ()) -> str:
+        flags = [x for pair in (("-c", c) for c in config) for x in pair]
+        return subprocess.run(
+            ["git", *flags, *args], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def annexed_then_dropped(self, *, unlocked: bool) -> str:
+        with open(os.path.join(self.repo, self.REL), "wb") as fh:
+            fh.write(os.urandom(3000))
+        self.git("annex", "add", "-q", self.REL, config=("annex.addunlocked=true",) if unlocked else ())
+        self.git("commit", "-q", "-m", "add")
+        key = self.git("annex", "lookupkey", self.REL)
+        self.git("annex", "drop", "-q", "--force", self.REL)
+        return key
+
+    def test_a_dropped_locked_file_is_refused(self):
+        key = self.annexed_then_dropped(unlocked=False)
+        path = os.path.join(self.repo, self.REL)
+        self.assertTrue(os.path.islink(path))
+        self.assertFalse(os.path.exists(path), "the control: the dropped link dangles")
+        self.assertIn(".git/annex/objects/", os.readlink(path))
+        self.assertEqual(generate_zarr.unfetched_annex_key(path), key)
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            generate_zarr.materialize_local(self.repo, self.REL, {self.REL})
+        self.assertEqual(cm.exception.key, key)
+
+    def test_a_dropped_unlocked_file_is_refused(self):
+        key = self.annexed_then_dropped(unlocked=True)
+        path = os.path.join(self.repo, self.REL)
+        self.assertFalse(os.path.islink(path))
+        with open(path) as fh:
+            self.assertEqual(fh.read().strip(), f"/annex/objects/{key}")
+        self.assertEqual(generate_zarr.unfetched_annex_key(path), key)
+        with self.assertRaises(generate_zarr.AnnexObjectMissing) as cm:
+            generate_zarr.materialize_local(self.repo, self.REL, {self.REL})
+        self.assertEqual(cm.exception.key, key)
+
+    def test_the_same_files_with_their_content_are_not_refused(self):
+        # The control, per shape: added and NOT dropped, so the content is in the
+        # annex (locked) or the working tree (unlocked).
+        for unlocked in (False, True):
+            with self.subTest(unlocked=unlocked):
+                rel = f"sub-01/eeg/sub-0{int(unlocked) + 2}_task-rest_eeg.edf"
+                with open(os.path.join(self.repo, rel), "wb") as fh:
+                    fh.write(os.urandom(3000))
+                self.git("annex", "add", "-q", rel,
+                         config=("annex.addunlocked=true",) if unlocked else ())
+                self.assertIsNone(
+                    generate_zarr.unfetched_annex_key(os.path.join(self.repo, rel))
+                )
+                generate_zarr.materialize_local(self.repo, rel, {rel})
+
+
+class TestLocalRunPublishesAnnexObjectMissing(unittest.TestCase):
+    """`main --local` over a committed repository whose recording was never
+    fetched (#1812): the failure entry the run publishes carries the code and
+    the working-tree reason, and the run is retryable, not `data_failed`, like
+    remote mode's."""
+
+    PRIMARY = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+    KEY = "SHA256E-s1048576--" + "ab" * 32 + ".edf"
+    REQUIRES = ("zarr", "biosigio")
+
+    @classmethod
+    def setUpClass(cls):
+        # `main` imports the conversion stack before it reads a recording.
+        for name in cls.REQUIRES:
+            try:
+                __import__(name)
+            except Exception as exc:  # noqa: BLE001
+                raise unittest.SkipTest(f"conversion deps unavailable: {exc}") from exc
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = self._tmp.name
+        self.repo = os.path.join(self.dir, "repo")
+        os.makedirs(os.path.join(self.repo, "sub-01", "eeg"))
+
+        def run(*args):
+            subprocess.run(args, cwd=self.repo, check=True, capture_output=True)
+
+        run("git", "init", "-q", "-b", "main")
+        run("git", "config", "user.email", "t@example.org")
+        run("git", "config", "user.name", "t")
+        with open(os.path.join(self.repo, "dataset_description.json"), "w") as fh:
+            json.dump({"Name": "local fixture", "BIDSVersion": "1.8.0"}, fh)
+        os.symlink(
+            f"../../.git/annex/objects/Xx/Yy/{self.KEY}/{self.KEY}",
+            os.path.join(self.repo, self.PRIMARY),
+        )
+        run("git", "add", "-A")
+        run("git", "commit", "-q", "-m", "init")
+        bindir = os.path.join(self.dir, "bin")
+        os.makedirs(bindir)
+        aws = os.path.join(bindir, "aws")
+        with open(aws, "w") as fh:
+            fh.write("#!/bin/sh\necho 'NoSuchKey' >&2\nexit 1\n")
+        os.chmod(aws, 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bindir + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.callback = os.path.join(self.dir, "cb.json")
+
+    def run_main(self, *extra: str) -> tuple[int, str]:
+        argv = [
+            "generate_zarr.py", "--dataset-id", "on008083", "--repo-dir", self.repo,
+            "--bucket", "nemar-test", "--callback-out", self.callback, "--clean",
+            "--jobs", "1", *extra,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+            return rc, out.getvalue()
+        finally:
+            sys.argv = saved
+
+    def callback_body(self) -> dict:
+        with open(self.callback) as fh:
+            return json.load(fh)
+
+    def test_the_local_run_publishes_the_code_and_the_working_tree_reason(self):
+        rc, log = self.run_main("--local")
+        self.assertEqual(rc, 1)
+        body = self.callback_body()
+        (entry,) = body["data_failures"]
+        self.assertEqual((entry["path"], entry["code"]), (self.PRIMARY, "annex_object_missing"))
+        self.assertIn("working tree", entry["reason"])
+        self.assertNotIn("archive", entry["reason"])
+        self.assertEqual(body["annex_missing_count"], 1)
+        self.assertEqual(body["annex_missing_first_key"], self.KEY)
+        self.assertFalse(body["deterministic"], "a storage-state failure stays retryable")
+        self.assertIn("the working tree lacks the annex object", log)
 
 
 class TestLateOnsetThroughConvertOne(ConvertOneKeepingStoreCase):
@@ -19512,6 +20672,47 @@ sys.exit(0)
 """
 
 
+def write_biosigio_standin(
+    root: str, *, version: str = "1.2.14", dist_version: str | None = None,
+    lacking: str | None = None, exporter_imports: bool = True, mode: str = "read_nothing",
+) -> str:
+    """Write a stand-in biosigIO package under `root` (emptied first) and return
+    `root`, for a `main` run in a subprocess with `PYTHONPATH=root`, so that
+    `import biosigio` really resolves to it. The boundary only: it passes or fails
+    the converter's subject-information floor as configured, and reads nothing
+    (`mode="read_nothing"`) or writes an unmarked root (`mode="unmarked"`).
+    `lacking` names the one writer that does not take the option, as biosigIO's
+    writers did before 1.2.11."""
+    shutil.rmtree(root, ignore_errors=True)
+    pkg = os.path.join(root, "biosigio")
+    os.makedirs(os.path.join(pkg, "exporters"))
+
+    def option(name):
+        return "" if name == lacking else "exclude_subject_info=False, "
+
+    with open(os.path.join(pkg, "__init__.py"), "w") as fh:
+        fh.write(
+            _STANDIN_INIT.replace("__VERSION__", repr(version))
+            .replace("__MODE__", repr(mode))
+            .replace("__TO_ZARR__", option("Recording.to_zarr"))
+            .replace("__STREAM__", option("stream_to_zarr"))
+        )
+    with open(os.path.join(pkg, "bids.py"), "w") as fh:
+        fh.write(_STANDIN_BIDS)
+    with open(os.path.join(pkg, "exporters", "__init__.py"), "w") as fh:
+        fh.write("")
+    with open(os.path.join(pkg, "exporters", "zarr.py"), "w") as fh:
+        fh.write(
+            _STANDIN_EXPORTER.replace("__EXPORT__", option("ZarrExporter.export"))
+            if exporter_imports else _STANDIN_BROKEN_EXPORTER
+        )
+    dist = os.path.join(root, f"biosigio-{dist_version or version}.dist-info")
+    os.makedirs(dist)
+    with open(os.path.join(dist, "METADATA"), "w") as fh:
+        fh.write(f"Metadata-Version: 2.1\nName: biosigio\nVersion: {dist_version or version}\n")
+    return root
+
+
 class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
     """`main` against a stand-in biosigIO, as a separate process so that
     `import biosigio` really resolves to it (PYTHONPATH, ahead of any installed
@@ -19569,37 +20770,11 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
     def standin(self, version: str = "1.2.14", dist_version: str | None = None,
                 lacking: str | None = None, exporter_imports: bool = True,
                 mode: str = "read_nothing") -> str:
-        """Write the stand-in package; `lacking` names the one writer that does
-        not take the option, as biosigIO's writers did before 1.2.11."""
-        root = os.path.join(self.dir, "standin")
-        shutil.rmtree(root, ignore_errors=True)
-        pkg = os.path.join(root, "biosigio")
-        os.makedirs(os.path.join(pkg, "exporters"))
-
-        def option(name):
-            return "" if name == lacking else "exclude_subject_info=False, "
-
-        with open(os.path.join(pkg, "__init__.py"), "w") as fh:
-            fh.write(
-                _STANDIN_INIT.replace("__VERSION__", repr(version))
-                .replace("__MODE__", repr(mode))
-                .replace("__TO_ZARR__", option("Recording.to_zarr"))
-                .replace("__STREAM__", option("stream_to_zarr"))
-            )
-        with open(os.path.join(pkg, "bids.py"), "w") as fh:
-            fh.write(_STANDIN_BIDS)
-        with open(os.path.join(pkg, "exporters", "__init__.py"), "w") as fh:
-            fh.write("")
-        with open(os.path.join(pkg, "exporters", "zarr.py"), "w") as fh:
-            fh.write(
-                _STANDIN_EXPORTER.replace("__EXPORT__", option("ZarrExporter.export"))
-                if exporter_imports else _STANDIN_BROKEN_EXPORTER
-            )
-        dist = os.path.join(root, f"biosigio-{dist_version or version}.dist-info")
-        os.makedirs(dist)
-        with open(os.path.join(dist, "METADATA"), "w") as fh:
-            fh.write(f"Metadata-Version: 2.1\nName: biosigio\nVersion: {dist_version or version}\n")
-        return root
+        """Write the stand-in package (`write_biosigio_standin`)."""
+        return write_biosigio_standin(
+            os.path.join(self.dir, "standin"), version=version, dist_version=dist_version,
+            lacking=lacking, exporter_imports=exporter_imports, mode=mode,
+        )
 
     def run_main(self, standin: str, *extra: str) -> tuple[int, str]:
         if os.path.exists(self.aws_log):
@@ -19631,7 +20806,8 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["converted"], [])
         self.assertFalse(body["deterministic"], "the node, not the dataset, is at fault")
-        self.assertIn("does not meet the converter's floor", body["error"])
+        self.assertEqual(body["error"], generate_zarr.BIOSIGIO_BELOW_FLOOR)
+        self.assertIn("does not meet the converter's floor", body["error_detail"])
         self.assertEqual(body["discovered_count"], 1)
         self.assertEqual(body["pending_count"], 0, "nothing was attempted")
         # The prior index was read first, and nothing in the bucket was synced,
@@ -19744,7 +20920,10 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         rc, log = self.run_main(self.standin(), "--wipe")
         self.assertEqual(rc, 1, log)  # the stand-in cannot convert; the wipe came first
         self.assertIn("--wipe: erasing s3://nemar-test/on008083/zarr/", log)
-        self.assertEqual(self._remaining(), sorted(keep))
+        # The total failure then publishes its own index and manifest, since no
+        # index served a raw store (#1802); everything else the wipe erased.
+        published = {"on008083/zarr/index.json", "on008083/zarr/manifest.json"}
+        self.assertEqual([k for k in self._remaining() if k not in published], sorted(keep))
         for key, data in keep.items():
             with open(os.path.join(self.s3, key), "rb") as fh:
                 self.assertEqual(fh.read(), data)
@@ -19783,7 +20962,8 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertIn("::error::1 recording(s) refused at write or upload", log)
         body = self.callback_body()
         self.assertEqual(body["status"], "failed")
-        self.assertIn("refused at write or upload", body["error"])
+        self.assertEqual(body["error"], generate_zarr.SUBJECT_INFO_REFUSED)
+        self.assertIn("refused at write or upload", body["error_detail"])
         self.assertEqual(body["pending_count"], 1)
         self.assertEqual(mutating_aws_calls(self.aws_calls()), [], "nothing uploaded")
 
@@ -19799,11 +20979,14 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertEqual(body["pending_count"], 2)
 
     def test_a_run_with_nothing_to_convert_is_not_held_up(self):
-        # Nothing is written, so a node's biosigIO is no reason to refuse.
+        # Nothing is written, so a node's biosigIO is no reason to refuse. The
+        # tree has no raw recording, so the run ends in that typed state (#1802),
+        # not in the refusal.
         self.commit(with_recording=False)
         rc, log = self.run_main(self.standin(lacking="stream_to_zarr"))
-        self.assertEqual(rc, 0, log)
+        self.assertEqual(rc, 1, log)
         self.assertNotIn("does not meet the converter's floor", log)
+        self.assertEqual(self.callback_body()["error"], generate_zarr.NO_RAW_RECORDINGS)
 
 
 class TestFailedCallbackBody(unittest.TestCase):
@@ -19833,7 +21016,10 @@ class TestFailedCallbackBody(unittest.TestCase):
                          for i in range(6)},
             "provenance_fetch_failed": True, "events_row_count": 11,
             "events_upload_failed": True, "events_stores_without_rows": 2,
-            "error": "index refused: test",
+            "error": generate_zarr.INDEX_REFUSED,
+            "error_detail": "boom /some/path",
+            "deterministic": None,
+            "published_failures": None,
         }
         fields.update(overrides)
         return generate_zarr.failed_callback_body(**fields)
@@ -19862,11 +21048,33 @@ class TestFailedCallbackBody(unittest.TestCase):
             "events_row_count": 11,
             "events_upload_failed": True,
             "events_stores_without_rows": 2,
-            "error": "index refused: test",
+            "error": "index_refused",
+            "error_detail": "boom /some/path",
         })
 
     def test_no_error_means_no_error_key(self):
-        self.assertNotIn("error", self.body(error=None))
+        self.assertNotIn("error", self.body(error=None, error_detail=None))
+        self.assertNotIn("error_detail", self.body(error=None, error_detail=None))
+
+    def test_deterministic_is_derived_unless_forced(self):
+        # Derived True above (a genuine data failure beside a missing object);
+        # forcing False is what the refusals to unpublish every store need.
+        self.assertIs(self.body()["deterministic"], True)
+        self.assertIs(self.body(deterministic=False)["deterministic"], False)
+        # Derived False with no failure at all; forcing True is the
+        # no-raw-recordings verdict.
+        nothing = {"failures": [], "failure_entries": [], "annex_missing": []}
+        self.assertIs(self.body(**nothing)["deterministic"], False)
+        self.assertIs(self.body(**nothing, deterministic=True)["deterministic"], True)
+
+    def test_a_published_index_s_failures_are_the_ones_listed(self):
+        # This run's own failures stay in `errors` and `failed`; the list and its
+        # count describe the index the run published (#1666).
+        carried = [*self.FAILURES, {"path": "sub-02/eeg/c_eeg.edf", "code": "maxshield"}]
+        body = self.body(published_failures=carried)
+        self.assertEqual((body["data_failures"], body["failure_count"]), (carried, 3))
+        self.assertEqual(body["errors"], 2)
+        self.assertIs(body["deterministic"], True)
 
     def test_a_clean_run_has_no_prior_store_count(self):
         self.assertEqual(self.body(prior=None)["store_count"], 0)
@@ -19880,7 +21088,9 @@ class TestFailedCallbackBody(unittest.TestCase):
             "failure_entries": [], "annex_missing": [], "pool_breaks": 0,
             "pending_entries": [], "deferred": {}, "provenance_fetch_failed": False,
             "events_row_count": None, "events_upload_failed": False,
-            "events_stores_without_rows": 0, "error": None,
+            "events_stores_without_rows": 0, "error": None, "error_detail": None,
+            "deterministic": None,
+            "published_failures": None,
         }
         generate_zarr.failed_callback_body(**complete)
         for name in complete:
@@ -19888,6 +21098,64 @@ class TestFailedCallbackBody(unittest.TestCase):
                 generate_zarr.failed_callback_body(
                     **{k: v for k, v in complete.items() if k != name}
                 )
+
+
+class TestEveryFailedRunErrorIsACode(unittest.TestCase):
+    """Every `error` a failed callback body can carry is a code the backend keeps
+    as itself: `ZARR_LAST_ERROR_PATTERN` in shared/contract/dataset.ts, which
+    stores anything else as `unclassified`. Read off the converter's source, so
+    a new exit that hands `write_failed_callback` or a body an f-string fails
+    here rather than reading `unclassified` on the dataset's row."""
+
+    CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    def test_each_code_is_a_bounded_code(self):
+        codes = generate_zarr.FAILED_RUN_ERRORS
+        self.assertEqual(len(codes), len(set(codes)))
+        for code in codes:
+            with self.subTest(code):
+                self.assertRegex(code, self.CODE)
+
+    def acceptable(self, node: ast.expr) -> bool:
+        """None, a module constant in FAILED_RUN_ERRORS, a conditional between
+        two such, or the parameter `error` passed straight on (its own callers
+        are checked here too)."""
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        if isinstance(node, ast.IfExp):
+            return self.acceptable(node.body) and self.acceptable(node.orelse)
+        if isinstance(node, ast.Name):
+            if node.id == "error":
+                return True
+            return getattr(generate_zarr, node.id, object()) in generate_zarr.FAILED_RUN_ERRORS
+        return False
+
+    def test_every_exit_passes_a_code(self):
+        with open(generate_zarr.__file__) as fh:
+            tree = ast.parse(fh.read())
+        seen: list[str] = []
+        for node in ast.walk(tree):
+            values: list[ast.expr] = []
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id == "write_failed_callback":
+                    values += node.args[:1]
+                if node.func.id in ("write_failed_callback", "failed_callback_body"):
+                    values += [k.value for k in node.keywords if k.arg == "error"]
+            elif isinstance(node, ast.Dict):
+                keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+                if "status" in keys and "error" in keys:
+                    values.append(node.values[keys.index("error")])
+            elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "publish_then_fail" for t in node.targets
+            ) and isinstance(node.value, ast.Tuple):
+                values.append(node.value.elts[0])
+            for value in values:
+                seen.append(ast.unparse(value))
+                with self.subTest(line=value.lineno, error=ast.unparse(value)):
+                    self.assertTrue(self.acceptable(value), "not a FAILED_RUN_ERRORS code")
+        # The scan found the exits at all: every write_failed_callback caller,
+        # both direct body builders, the scratch refusal and publish_then_fail.
+        self.assertGreaterEqual(len(seen), 14, seen)
 
 
 class TestSubjectInfoRefusedRun(unittest.TestCase):
@@ -19900,6 +21168,630 @@ class TestSubjectInfoRefusedRun(unittest.TestCase):
         self.assertTrue(verdict(["a", "b"], ["b", "a"]))
         self.assertFalse(verdict(["a", "b"], ["a"]), "one failure is something else")
         self.assertFalse(verdict(["a"], []))
+
+
+# --- No run unpublishes a serving copy by accident (#1802) ----------------------
+
+
+class TestMainKeepsTheServingCopy(unittest.TestCase):
+    """`main` against a serving prefix that already holds stores, through the
+    guards that stop a run from unpublishing them by accident, and the two runs
+    that publish an index and still end `failed` (#1802).
+
+    The bucket is `BucketStandIn`'s file-backed one, whose `aws` really removes
+    on `s3 rm` and really refuses a conditional `put-object`, so "nothing was
+    removed" and "the index is byte-identical" are read off real files. A run
+    that has to attempt a recording goes through `main` in a subprocess against
+    the stand-in biosigIO (`write_biosigio_standin`), which passes the
+    subject-information floor and then reads nothing; `--local` reads the
+    working tree. Two failures come from the converter's own code before any
+    reader runs: a BrainVision header naming a data file the tree lacks
+    (`companion_missing`, typed and not a storage state, so the derived verdict
+    is deterministic) and an EDF the stand-in cannot read (uncoded, so pending).
+    The subprocess gets an environment built from nothing: the stand-in `aws`
+    first on PATH, no credentials, and a bucket name no real bucket has.
+    """
+
+    DATASET = "on008083"
+    BUCKET = "nemar-test"
+    A = "sub-01/eeg/sub-01_task-rest_eeg.edf"
+    B = "sub-02/eeg/sub-02_task-rest_eeg.edf"
+    VHDR = "sub-03/eeg/sub-03_task-rest_eeg.vhdr"
+    DERIVED = "derivatives/prep/sub-01/eeg/sub-01_task-rest_eeg.edf"
+    # A typed failure the live index lists for a recording no longer at HEAD, so
+    # no run attempts it: a body that lists it can only have read it off the
+    # live index, never off this run's failures.
+    GONE = "sub-09/eeg/sub-09_task-rest_eeg.vhdr"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.stand_in = BucketStandIn(self, self.dir)
+        self.zarr = os.path.join(self.stand_in.root, self.BUCKET, self.DATASET, "zarr")
+        os.makedirs(self.zarr)
+        self.repo = os.path.join(self.dir, "repo")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.org")
+        self.git("config", "user.name", "t")
+        self.callback = os.path.join(self.dir, "cb.json")
+        self.biosigio = write_biosigio_standin(os.path.join(self.dir, "standin"))
+
+    # --- fixtures ---------------------------------------------------------
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self, *paths: str, changed: tuple[str, ...] = ()) -> str:
+        """Make the tree hold exactly `paths` (plus dataset_description.json),
+        commit it, and return the commit. A path in `changed` gets different
+        bytes, so an incremental diff sees it modified."""
+        for name in self.git("ls-files").splitlines():
+            if name != "dataset_description.json":
+                os.remove(os.path.join(self.repo, name))
+        with open(os.path.join(self.repo, "dataset_description.json"), "w") as fh:
+            json.dump({"Name": "serving-copy fixture", "BIDSVersion": "1.8.0"}, fh)
+        for path in paths:
+            target = os.path.join(self.repo, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as fh:
+                if path.endswith(".vhdr"):
+                    # Names a data file the tree does not hold: `companion_missing`.
+                    fh.write(b"Brain Vision Data Exchange Header File Version 1.0\n"
+                             b"[Common Infos]\nDataFile=absent.eeg\n")
+                else:
+                    # Never read: the stand-in reads nothing.
+                    fh.write((b"1" if path in changed else b"0") * 256)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", f"tree of {len(paths)}")
+        return self.git("rev-parse", "HEAD")
+
+    def serve(self, *paths: str, source_commit: str = "a" * 40,
+              failures: tuple[str, ...] = ()) -> bytes:
+        """Publish stores for `paths` (objects and all) and an index serving them,
+        listing `failures` as typed failures; return the index's bytes."""
+        for path in paths:
+            store = os.path.join(self.zarr, store_rel_for(path))
+            os.makedirs(os.path.join(store, "c"), exist_ok=True)
+            with open(os.path.join(store, "zarr.json"), "w") as fh:
+                json.dump({"zarr_format": 3, "node_type": "group"}, fh)
+            with open(os.path.join(store, "c", "0"), "wb") as fh:
+                fh.write(path.encode())
+        index = {
+            "format": "nemar-zarr-index", "format_version": 3, "dataset_id": self.DATASET,
+            "source_commit": source_commit,
+            "store_count": len(paths),
+            "stores": [self.store_entry(p) for p in paths],
+            "failure_count": len(failures),
+            "failures": [
+                generate_zarr._failure_entry(p, "companion_missing", "named file absent")
+                for p in failures
+            ],
+            "pending_count": 0, "pending": [],
+        }
+        data = json.dumps(index).encode()
+        with open(os.path.join(self.zarr, "index.json"), "wb") as fh:
+            fh.write(data)
+        return data
+
+    @staticmethod
+    def store_entry(path: str) -> dict:
+        """A served store entry in the full v3 shape, so an index that carries it
+        forward validates."""
+        return {
+            "zarr": store_rel_for(path), "path": path,
+            "updated_utc": "2026-09-02T00:00:00Z", "source_tree": "raw", "derived": False,
+            "modalities": ["eeg"],
+            "groups": [{"name": "eeg_200hz", "modality": "EEG", "rate": 200.0,
+                        "n_channels": 4, "n_samples": 12000, "duration_s": 60.0,
+                        "n_view_levels": 3, "view_chunk_columns": 1024,
+                        "source_rate_hz": 200.0, "chunk_samples": 800,
+                        "shard_samples": 12000}],
+            "n_events": 0, "trial_types": {},
+            "units_report": {"converted": 1, "relabelled": 0,
+                             "kept_importer_unit": 0, "units_column_present": True},
+        }
+
+    def index_bytes(self) -> bytes | None:
+        path = os.path.join(self.zarr, "index.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def published_index(self) -> dict:
+        data = self.index_bytes()
+        if data is None:
+            self.fail("no index.json was published")
+        return json.loads(data)
+
+    def store_objects(self) -> list[str]:
+        """Every object under the serving prefix except the run's two documents."""
+        return sorted(
+            os.path.relpath(os.path.join(base, name), self.zarr)
+            for base, _dirs, files in os.walk(self.zarr)
+            for name in files
+            if os.path.relpath(os.path.join(base, name), self.zarr)
+            not in ("index.json", "manifest.json")
+        )
+
+    def removals(self) -> list[str]:
+        return self.stand_in.calls("s3 rm")
+
+    def run_main(self, *extra: str, clean: bool = True,
+                 env_extra: dict[str, str] | None = None) -> tuple[int, str, dict]:
+        """`main` in a subprocess, `import biosigio` resolving to the stand-in."""
+        if os.path.exists(self.stand_in.log):
+            os.unlink(self.stand_in.log)
+        bindir = os.path.join(self.dir, "bin")
+        git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
+        env = {
+            "PATH": os.pathsep.join(
+                [bindir, os.path.dirname(sys.executable), git_dir, "/usr/bin", "/bin"]
+            ),
+            "HOME": self.dir,
+            "TMPDIR": self.dir,
+            "PYTHONPATH": self.biosigio,
+            "ZARR_TEST_BUCKET_ROOT": self.stand_in.root,
+            "ZARR_TEST_BUCKET_LOG": self.stand_in.log,
+            **(env_extra or {}),
+        }
+        proc = subprocess.run(
+            [sys.executable, generate_zarr.__file__,
+             "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+             "--bucket", self.BUCKET, "--callback-out", self.callback,
+             "--local", "--jobs", "1", "--api-base", "http://127.0.0.1:9",
+             *(["--clean"] if clean else []), *extra],
+            env=env, capture_output=True, text=True, timeout=300, check=False,
+        )
+        log = proc.stdout + proc.stderr
+        self.assertTrue(os.path.exists(self.callback), log)
+        with open(self.callback) as fh:
+            return proc.returncode, log, json.load(fh)
+
+    def assert_refused(self, rc: int, log: str, body: dict, error: str,
+                       index_before: bytes, objects_before: list[str],
+                       exit_code: int = 1) -> None:
+        """Removed nothing, published nothing, and said why, retryably."""
+        self.assertEqual(rc, exit_code, log)
+        self.assertEqual(self.index_bytes(), index_before, "the live index changed")
+        self.assertEqual(self.store_objects(), objects_before, "a store object changed")
+        self.assertEqual(self.removals(), [], "an `s3 rm` ran")
+        self.assertEqual(
+            [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c], []
+        )
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], error)
+        self.assertIs(body["deterministic"], False)
+        self.assertEqual(body["removed"], [])
+        self.assertIn("::error::", log)
+
+    def assert_restates(self, body: dict, index_bytes: bytes) -> None:
+        """The body describes the index the dataset still serves: its failures
+        and their count, not only this run's (the backend overwrites the row
+        from the body)."""
+        failures = json.loads(index_bytes)["failures"]
+        self.assertTrue(failures, "the fixture's live index lists no failure")
+        self.assertEqual(body["data_failures"], failures)
+        self.assertEqual(body["failure_count"], len(failures))
+
+    def run_main_in_process(self, *extra: str) -> tuple[int, str, dict]:
+        """`main` in this process, so a schema path can be swapped for one that
+        refuses every document (a producer bug is otherwise not reachable)."""
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback, *extra,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        with open(self.callback) as fh:
+            return rc, out.getvalue(), json.load(fh)
+
+    # --- zero discovery -----------------------------------------------------
+
+    def test_zero_discovery_under_clean_removes_and_publishes_nothing(self):
+        # The #1802 reproduction. Revert check: on the epic branch this run
+        # removes both stores and publishes a zero-store index as `ready`, exit 0.
+        self.commit()
+        before = self.serve(self.A, self.B, failures=(self.GONE,))
+        objects = self.store_objects()
+        self.assertEqual(len(objects), 4)
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                            before, objects)
+        self.assertEqual((body["discovered_count"], body["store_count"]), (0, 2))
+        # Revert check: on the epic branch `data_failures` is [] and
+        # `failure_count` 0 beside an index that lists one typed failure.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (0, []), "this run's own")
+
+    def test_zero_discovery_on_the_incremental_path_removes_and_publishes_nothing(self):
+        # Without --clean the diff deletes both recordings. Revert check: on the
+        # epic branch both stores are removed and the index drops them.
+        first = self.commit(self.A, self.B)
+        self.commit()
+        before = self.serve(self.A, self.B, source_commit=first)
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False)
+        self.assert_refused(rc, log, body, generate_zarr.ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                            before, objects)
+
+    def test_acknowledged_zero_discovery_takes_the_no_prior_branch(self):
+        self.commit()
+        self.serve(self.A, self.B)
+        rc, log, body = self.run_main("--ack-remove-all-stores")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(self.store_objects(), [], "the acknowledged orphans are removed")
+        index = self.published_index()
+        self.assertEqual(index["empty_reason"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+        self.assertIs(body["deterministic"], True)
+
+    def test_zero_discovery_with_no_prior_store_publishes_the_typed_empty_state(self):
+        # A live index serving only a non-raw store serves nothing raw, so it is
+        # "no prior store" as much as no index at all.
+        for live in ("none", "non-raw only"):
+            with self.subTest(live):
+                shutil.rmtree(self.zarr)
+                os.makedirs(self.zarr)
+                self.commit()
+                if live != "none":
+                    self.serve(self.DERIVED)
+                rc, log, body = self.run_main()
+                self.assertEqual(rc, 1, log)
+                index = self.published_index()
+                self.assertEqual(
+                    (index["store_count"], index["discovered_count"], index["empty_reason"]),
+                    (0, 0, generate_zarr.NO_RAW_RECORDINGS),
+                )
+                check_index_invariant(index)
+                validate_document(index, INDEX_SCHEMA_PATH, "index")
+                self.assertEqual(body["status"], "failed")
+                self.assertEqual(body["error"], generate_zarr.NO_RAW_RECORDINGS)
+                self.assertIs(body["deterministic"], True, "forced: nothing failed")
+
+    # --- remove every store -------------------------------------------------
+
+    def test_a_clean_run_that_would_remove_every_store_refuses(self):
+        # HEAD dropped the served recording and holds one new one, which fails
+        # with a typed data code. Revert check: on the epic branch the run
+        # removes A and publishes a zero-store index as `ready`, exit 0.
+        self.commit(self.VHDR)
+        before = self.serve(self.A, failures=(self.VHDR,))
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        # The live index's failure, as that index lists it: its reason is the
+        # fixture's, not the one this run's attempt wrote.
+        self.assert_restates(body, before)
+        self.assertEqual(body["failed"], [self.VHDR])
+        # The one attempted recording failed typed and not as a storage state, so
+        # the derived verdict would be deterministic; the refusal forces False.
+        self.assertEqual([e["code"] for e in body["data_failures"]], ["companion_missing"])
+        self.assertTrue(generate_zarr.dataset_failure_is_deterministic(body["failed"], body["data_failures"]))
+        self.assertEqual(body["store_count"], 1, "what the live index still serves")
+
+        # The same run, acknowledged, proceeds as before this guard existed.
+        rc, log, body = self.run_main("--ack-remove-all-stores")
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["removed"], [store_rel_for(self.A)])
+        self.assertEqual(self.store_objects(), [])
+        index = self.published_index()
+        self.assertEqual(index["store_count"], 0)
+        self.assertEqual([e["path"] for e in index["failures"]], [self.VHDR])
+
+    def test_half_the_recordings_gone_and_the_rest_failing_refuses(self):
+        # Revert check: on the epic branch A is removed as an orphan, B's store
+        # leaves the index, and a zero-store index is published `ready`, exit 0.
+        self.commit(self.B)
+        before = self.serve(self.A, self.B)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        self.assertEqual(body["failed"], [self.B])
+
+    def test_an_incremental_run_that_would_remove_every_store_refuses(self):
+        # Nothing attempted at all: the diff deletes A, and the only other
+        # recording is a typed failure already on record.
+        first = self.commit(self.A, self.VHDR)
+        self.commit(self.VHDR)
+        before = self.serve(self.A, source_commit=first, failures=(self.VHDR,))
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        # Revert check: on the epic branch `data_failures` is [] (nothing was
+        # attempted) and `failure_count` 0 beside an index that lists VHDR.
+        self.assert_restates(body, before)
+        self.assertEqual(body["errors"], 0)
+
+    def test_a_node_refusal_keeps_its_exit_and_still_removes_nothing(self):
+        # The stand-in in `unmarked` mode reads A and writes a root without the
+        # subject-information mark, so `write_store` refuses it: the node's fault.
+        self.biosigio = write_biosigio_standin(
+            os.path.join(self.dir, "standin"), mode="unmarked"
+        )
+        self.commit(self.A)
+        old = "sub-05/eeg/sub-05_task-rest_eeg.edf"
+        before = self.serve(old)
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects, exit_code=generate_zarr.EXIT_SUBJECT_INFO_UNAVAILABLE)
+        self.assertIn("refused at write or upload", log)
+
+    # --- total failure ------------------------------------------------------
+
+    def test_a_total_failure_that_publishes_lists_the_failures_its_index_carries(self):
+        # #1666: the index serves no raw store and lists VHDR as a typed failure
+        # from an earlier run. The incremental run attempts only B (modified),
+        # which fails, so it publishes and ends `failed`. Its body has to list
+        # what that index lists, VHDR included, not only this run's failures.
+        # Revert check: on the epic branch `data_failures` is [] (B is uncoded).
+        first = self.commit(self.B, self.VHDR)
+        self.serve(source_commit=first, failures=(self.VHDR,))
+        self.commit(self.B, self.VHDR, changed=(self.B,))
+        rc, log, body = self.run_main(clean=False)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("publishing the index with their failures", log)
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual((body["errors"], body["failed"]), (1, [self.B]))
+        index = self.published_index()
+        self.assertEqual([f["path"] for f in index["failures"]], [self.VHDR])
+        self.assertEqual(body["data_failures"], index["failures"])
+        self.assertEqual(body["failure_count"], len(index["failures"]))
+
+    def test_a_total_failure_with_no_prior_index_publishes_its_failures(self):
+        # Revert check: on the epic branch no index is published.
+        head = self.commit(self.A, self.VHDR)
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(body["status"], "failed")
+        self.assertNotIn("error", body)
+        self.assertIs(body["deterministic"], False, "A is an infra failure")
+        index = self.published_index()
+        self.assertEqual(index["store_count"], 0)
+        self.assertNotIn("empty_reason", index)
+        self.assertEqual(
+            [(e["path"], e["code"]) for e in index["failures"]],
+            [(self.VHDR, "companion_missing")],
+        )
+        self.assertEqual(
+            [(e["path"], e["reason"]) for e in index["pending"]], [(self.A, "infra_failure")]
+        )
+        self.assertEqual(index["discovered_count"], 2)
+        check_index_invariant(index)
+        validate_document(index, INDEX_SCHEMA_PATH, "index")
+        # The partial-run rule: an infra failure holds the commit back, and with
+        # no prior commit to hold it at, HEAD is what the stores (none) came from.
+        self.assertEqual(index["source_commit"], head)
+
+    def test_a_total_failure_over_a_serving_index_leaves_it_untouched(self):
+        self.commit(self.VHDR)
+        before = self.serve(self.VHDR, failures=(self.GONE,))
+        objects = self.store_objects()
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(self.index_bytes(), before, "the serving index was rewritten")
+        self.assertEqual(self.store_objects(), objects)
+        self.assertEqual(body["status"], "failed")
+        self.assertIn("index left untouched", log)
+        # The kept index's failures, not this run's VHDR failure. Revert check:
+        # on the epic branch `data_failures` lists VHDR and not GONE.
+        self.assert_restates(body, before)
+        self.assertEqual((body["errors"], body["failed"]), (1, [self.VHDR]))
+
+    def test_a_biosigio_refusal_over_a_serving_index_restates_it(self):
+        # A biosigIO below the floor refuses before anything is attempted.
+        self.biosigio = write_biosigio_standin(
+            os.path.join(self.dir, "old-standin"), version="1.0.0"
+        )
+        self.commit(self.A)
+        before = self.serve(self.A, failures=(self.GONE,))
+        rc, log, body = self.run_main()
+        self.assertEqual(rc, generate_zarr.EXIT_SUBJECT_INFO_UNAVAILABLE, log)
+        self.assertEqual(self.index_bytes(), before)
+        self.assertEqual(body["error"], generate_zarr.BIOSIGIO_BELOW_FLOOR)
+        self.assertIn("refusing to convert", body["error_detail"])
+        self.assert_restates(body, before)
+
+    def test_a_refused_publish_over_a_serving_index_restates_it(self):
+        # Nothing to convert, and the live index serves no raw store, so the run
+        # reaches the publish, where a schema that refuses every document stops
+        # it before the index or the manifest is written.
+        head = self.commit(self.VHDR)
+        before = self.serve(self.DERIVED, source_commit=head, failures=(self.VHDR,))
+        reject = os.path.join(self.dir, "reject.schema.json")
+        with open(reject, "w") as fh:
+            json.dump({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                       "not": {}}, fh)
+        for name, attr in (("index", "INDEX_SCHEMA_PATH"), ("manifest", "MANIFEST_SCHEMA_PATH")):
+            with self.subTest(name):
+                saved = getattr(generate_zarr, attr)
+                setattr(generate_zarr, attr, reject)
+                try:
+                    rc, log, body = self.run_main_in_process()
+                finally:
+                    setattr(generate_zarr, attr, saved)
+                self.assertEqual(rc, 1, log)
+                self.assertEqual(self.index_bytes(), before)
+                self.assertEqual(body["error"], f"{name}_refused")
+                self.assert_restates(body, before)
+
+    # --- a run with nothing to convert --------------------------------------
+
+    def test_a_run_with_nothing_to_convert_publishes_ready_with_what_it_wrote(self):
+        """The fields only a `ready` callback carries, on a run that reaches it
+        without converting: an incremental run over an unchanged tree, whose
+        index serves no raw store and lists its one recording as a failure."""
+        head = self.commit(self.VHDR)
+        self.serve(self.DERIVED, "sourcedata/sub-01/eeg/sub-01_task-rest_eeg.edf",
+                   source_commit=head, failures=(self.VHDR,))
+        rc, log, body = self.run_main(clean=False)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        # The ETag the PUT itself reported, unquoted: the version this run wrote.
+        self.assertEqual(body["index_etag"], hashlib.md5(self.index_bytes() or b"").hexdigest())
+        self.assertEqual(body["non_raw_dropped"], 2)
+        self.assertIs(body["manifest_upload_failed"], False)
+        index = self.published_index()
+        self.assertEqual((index["store_count"], index["failure_count"]), (0, 1))
+        self.assertNotIn("empty_reason", index)
+
+    # --- every served recording deferred --------------------------------------
+    #
+    # A deferral removes nothing, but at a HEAD the live index was not built from
+    # it unlists the store: `merge_index` lists the recording pending
+    # `not_attempted`. Every served recording deferred is the same loss of the
+    # serving copy as removing every store. Revert check for both refusals: at
+    # 398d8ba4 (this PR's first head) each publishes a zero-store index as
+    # `ready`, exit 0.
+
+    # No volume can keep this much free, so the gate defers every recording; and
+    # it defers at once, without re-sampling the volume.
+    NO_SCRATCH: ClassVar[dict[str, str]] = {
+        "ZARR_SCRATCH_HEADROOM_BYTES": str(10**18), "ZARR_SCRATCH_DEFER_RESAMPLES": "0",
+    }
+
+    def test_every_served_recording_deferred_at_a_new_head_refuses(self):
+        self.commit(self.A, self.B)
+        before = self.serve(self.A, self.B)  # built from another commit
+        objects = self.store_objects()
+        rc, log, body = self.run_main(env_extra=self.NO_SCRATCH)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+        self.assertIn("deferred", log)
+        self.assertEqual(body["not_attempted_count"], 2, "both were deferred")
+
+    def test_every_served_recording_modified_and_deferred_refuses_incrementally(self):
+        first = self.commit(self.A)
+        self.commit(self.A, changed=(self.A,))
+        before = self.serve(self.A, source_commit=first)
+        objects = self.store_objects()
+        rc, log, body = self.run_main(clean=False, env_extra=self.NO_SCRATCH)
+        self.assert_refused(rc, log, body, generate_zarr.WOULD_REMOVE_EVERY_STORE,
+                            before, objects)
+
+    def test_a_partial_deferral_still_publishes_what_it_serves(self):
+        # B is unchanged and stays served, so the guard has nothing to protect and
+        # the outcome is what it was before it existed.
+        first = self.commit(self.A, self.B)
+        self.commit(self.A, self.B, changed=(self.A,))
+        self.serve(self.A, self.B, source_commit=first)
+        rc, log, body = self.run_main(clean=False, env_extra=self.NO_SCRATCH)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(body["status"], "ready")
+        index = self.published_index()
+        self.assertEqual([e["path"] for e in index["stores"]], [self.B])
+        self.assertEqual(
+            [(e["path"], e["reason"]) for e in index["pending"]], [(self.A, "not_attempted")]
+        )
+        self.assertEqual(len(self.store_objects()), 4, "a deferral removes no object")
+
+    def test_a_lost_race_that_reaches_ready_reports_its_own_write(self):
+        """The retry's ETag in the callback is the one its own PUT returned, not
+        the competitor's. In process, the window opened by wrapping the real read
+        (the precedent `publish_competitor_before` uses); the competitor serves no
+        raw store, so the re-merge publishes."""
+        head = self.commit(self.VHDR)
+        self.serve(self.DERIVED, source_commit=head, failures=(self.VHDR,))
+        competitor: dict[str, bytes] = {}
+        original = generate_zarr.read_index_with_etag
+
+        def read_then_publish(bucket, dataset_id):
+            index, etag = original(bucket, dataset_id)
+            if not competitor:
+                doc = json.loads(self.index_bytes() or b"{}")
+                doc["competitor_round"] = 1
+                competitor["bytes"] = json.dumps(doc).encode()
+                with open(os.path.join(self.zarr, "index.json"), "wb") as fh:
+                    fh.write(competitor["bytes"])
+            return index, etag
+
+        generate_zarr.read_index_with_etag = read_then_publish
+        self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback,
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        log = out.getvalue()
+        self.assertEqual(rc, 0, log)
+        self.assertIn("re-reading and re-merging once", log)
+        with open(self.callback) as fh:
+            body = json.load(fh)
+        self.assertEqual(body["status"], "ready")
+        published = self.index_bytes() or b""
+        self.assertNotIn(b"competitor_round", published, "the retry's write is what survives")
+        self.assertEqual(body["index_etag"], hashlib.md5(published).hexdigest())
+        self.assertNotEqual(body["index_etag"], hashlib.md5(competitor["bytes"]).hexdigest())
+        puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
+        self.assertEqual(len(puts), 2)
+
+    # --- the publish retry --------------------------------------------------
+
+    def test_a_retry_against_a_newer_serving_index_is_abandoned(self):
+        """A newer index that serves a raw store appears between the read and the
+        conditional write of a run whose document serves none: the re-merge is
+        abandoned and the newer index survives byte for byte. In process, so the
+        window can be opened deterministically by wrapping the real read (the
+        precedent `publish_competitor_before` uses). Revert check: on the epic
+        branch the re-merged zero-store index replaces the newer one, exit 0."""
+        self.commit()
+        newer: dict[str, bytes] = {}
+        original = generate_zarr.read_index_with_etag
+
+        def read_then_publish(bucket, dataset_id):
+            index, etag = original(bucket, dataset_id)
+            if not newer:
+                newer["bytes"] = self.serve(
+                    self.A, source_commit="c" * 40, failures=(self.GONE,)
+                )
+            return index, etag
+
+        generate_zarr.read_index_with_etag = read_then_publish
+        self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
+        argv = [
+            "generate_zarr.py", "--dataset-id", self.DATASET, "--repo-dir", self.repo,
+            "--bucket", self.BUCKET, "--callback-out", self.callback, "--clean",
+        ]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        log = out.getvalue()
+        self.assertEqual(rc, 1, log)
+        self.assertIn("re-reading and re-merging once", log)
+        self.assertEqual(self.index_bytes(), newer["bytes"], "the newer index changed")
+        with open(self.callback) as fh:
+            body = json.load(fh)
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["error"], generate_zarr.WOULD_REMOVE_EVERY_STORE)
+        self.assertIs(body["deterministic"], False)
+        # The body describes the newer index, the one still served.
+        self.assert_restates(body, newer["bytes"])
+        self.assertEqual(body["store_count"], 1)
+        puts = [c for c in self.stand_in.calls("s3api put-object") if "index.json" in c]
+        self.assertEqual(len(puts), 1, "the first write 412'd and no second was made")
+
 
 if __name__ == "__main__":
     unittest.main()

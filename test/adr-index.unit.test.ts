@@ -34,8 +34,9 @@ function indexedFiles(readme: string): string[] {
  * directory is not responsible for. Add a number here only while a reserved ADR is on another
  * branch, and delete it in the first change that brings the file.
  */
-// 0127: reserved for PR #2210 (pull request review regardless of owner role); delete this entry when that ADR lands
-const TOLERATED_GAPS: ReadonlySet<number> = new Set([127]);
+// Delete each entry below in the change that brings that ADR file to this branch.
+// 0159: held by the OpenNeuro 24-hour epic's FIF scrub (#2799, Release B); 0156 to 0158 landed with the epic.
+const TOLERATED_GAPS: ReadonlySet<number> = new Set([159]);
 
 /** The numbers missing between 1 and the highest one present, ascending. */
 function findGaps(nums: number[]): number[] {

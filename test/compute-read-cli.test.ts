@@ -36,6 +36,7 @@ import {
 import { freshDb, realD1 } from "../backend/test/helpers/d1";
 import { ACCOUNT_COPY } from "../shared/contract/account-copy";
 import {
+  COMPUTE_SUBMISSIONS_PAUSED_SENTENCE,
   ComputeMeResponseSchema,
   ComputeUserJobResponseSchema,
   ComputeUserJobsResponseSchema,
@@ -232,7 +233,7 @@ describe("nemar compute balance", () => {
     const b = await compute(paused, "balance");
     expect(b.exitCode).toBe(0);
     expect(b.stdout).toContain("Compute access: Suspended");
-    expect(b.stdout).toContain("paused");
+    expect(b.stdout).toContain("Your compute access is paused.");
     // The pause already explains the freeze; a second line that offers a lift would only confuse.
     expect(b.stdout).not.toContain("frozen");
   });
@@ -252,6 +253,34 @@ describe("nemar compute balance", () => {
       expect([state, r.stdout.includes("frozen")]).toEqual([state, false]);
       expect([state, r.stdout.includes("lifts")]).toEqual([state, false]);
     }
+  });
+
+  test("with compute switched off it says new jobs are paused, and with it on it does not (#2080)", async () => {
+    await fundedLedger(me);
+    // The Worker's own answer, in production: the switch unset is off.
+    workerEnv = { ENVIRONMENT: "production" };
+    const off = await compute(me, "balance");
+    expect(off.exitCode).toBe(0);
+    expect(off.stdout).toContain(COMPUTE_SUBMISSIONS_PAUSED_SENTENCE);
+    expect(off.stdout).toMatch(/cpu\s+100\.000\s+20\.000\s+12\.500\s+67\.500/);
+    const offJson = jsonOf(await compute(me, "balance", "--json"));
+    expect(offJson.access.submissions_open).toBe(false);
+    // On: the switch, a bound records bucket (presence only) and a Tapis configuration (no request is made).
+    workerEnv = {
+      ENVIRONMENT: "production",
+      COMPUTE_ENABLED: "1",
+      COMPUTE_RECORDS: {},
+      TAPIS_AUTH_STRATEGY: "password",
+      TAPIS_BASE_URL: "https://tapis.invalid",
+      TAPIS_TENANT_ID: "tenant",
+      TAPIS_USERNAME: "nemar",
+      TAPIS_PASSWORD: "unused",
+    };
+    const on = await compute(me, "balance");
+    expect(on.exitCode).toBe(0);
+    expect(on.stdout).toContain("Compute access: Active");
+    expect(on.stdout).not.toContain(COMPUTE_SUBMISSIONS_PAUSED_SENTENCE);
+    expect(jsonOf(await compute(me, "balance", "--json")).access.submissions_open).toBe(true);
   });
 
   test("--json is exactly the Worker's answer, parses against the contract, and stderr is empty", async () => {

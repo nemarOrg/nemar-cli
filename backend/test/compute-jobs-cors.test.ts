@@ -1,6 +1,7 @@
 /**
  * CORS for the person's job routes (epic #2021 phase D3, #2024): the website's job page (website#496) sends
- * `Idempotency-Key` and reads `X-Nemar-Truncated` and `Idempotent-Replayed`, so the Worker's CORS middleware
+ * `Idempotency-Key` and reads `X-Nemar-Truncated`, `Idempotent-Replayed`, `X-Nemar-Log-Window` and
+ * `X-Nemar-Log-Copy-Cut` (#2094), so the Worker's CORS middleware
  * allows the first and exposes the others. Through the REAL Worker (`index.ts`), whose middleware is the
  * production one; the preflight is answered before authentication.
  */
@@ -54,6 +55,9 @@ describe("CORS on the job routes", () => {
     for (const name of [
       "x-nemar-truncated",
       "idempotent-replayed",
+      // #2094: which end of a log was served, and whether its stored copy was cut.
+      "x-nemar-log-window",
+      "x-nemar-log-copy-cut",
       "retry-after",
       "x-request-id",
     ]) {

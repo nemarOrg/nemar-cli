@@ -9,6 +9,7 @@ import chalk from "chalk";
 import type { NemarMetadataPayload } from "../api/datasets.js";
 import { clearStaleFlags } from "../git-annex/clone-push.js";
 import { restoreSuspendedFilterProcess } from "../git-annex/index-prime.js";
+import type { ExpectedRemotes } from "../git-annex/remote-verify.js";
 import type { UploadProgress } from "../upload-progress.js";
 import { saveDatasetStep, writeNemarMetadata } from "./finalize.js";
 import {
@@ -39,6 +40,8 @@ export interface DataStepsArgs {
  */
 export interface DataStepsDeps {
   openRemote?: OpenRemote;
+  /** TEST ONLY: the local S3 stand-in the production remote is pointed at. */
+  testEndpoint?: string;
   skipMinBytes?: number;
   /** Lets a small file reach the tracking step's index priming (ADR 0100). */
   primeMinBytes?: number;
@@ -49,10 +52,19 @@ export interface DataStepsDeps {
   saveSpinnerStream?: NodeJS.WritableStream;
 }
 
+/**
+ * What steps 9 to 11 hand to the push: the progress, and the remotes the push vouches for, which
+ * step 9 set only when it opened the remote in this invocation (`S3StepState.expectedRemotes`).
+ */
+export interface DataStepsResult {
+  progress: UploadProgress;
+  expectedRemotes: ExpectedRemotes;
+}
+
 export async function runDataSteps(
   args: DataStepsArgs,
   deps: DataStepsDeps = {},
-): Promise<Step<UploadProgress>> {
+): Promise<Step<DataStepsResult>> {
   // Before anything asks git to look at a file. A previous run killed inside the save
   // leaves assume-unchanged flags in the index; `git annex add` on a flagged file exits 0
   // and changes nothing, so an edit made since would be stamped as uploaded and never
@@ -99,12 +111,13 @@ export async function runDataSteps(
     args.datasetInfo,
     {
       openRemote: deps.openRemote,
+      ...(deps.testEndpoint ? { testEndpoint: deps.testEndpoint } : {}),
       ...(deps.primeMinBytes === undefined ? {} : { primeMinBytes: deps.primeMinBytes }),
       ...(deps.primeOnSuspended ? { primeOnSuspended: deps.primeOnSuspended } : {}),
     },
   );
   if (uploaded.status === "fail") return FAIL;
-  const { progress, annexedPaths } = uploaded.value;
+  const { progress, annexedPaths, expectedRemotes } = uploaded.value;
 
   // Step 10b: Ensure .nemar metadata is on disk and .bidsignore covers it
   writeNemarMetadata(args.absolutePath, args.coAuthorEnrichment, progress);
@@ -122,5 +135,5 @@ export async function runDataSteps(
     ...(deps.saveSpinnerStream === undefined ? {} : { spinnerStream: deps.saveSpinnerStream }),
   });
   if (saved.status === "fail") return FAIL;
-  return ok(progress);
+  return ok({ progress, expectedRemotes });
 }

@@ -19,6 +19,10 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { adminRoutes } from "../src/routes/admin";
 import { parseSqliteUtc } from "../src/services/auto-import";
+import {
+  IMPORT_RETRY_CANDIDATES_QUERY,
+  LEASED_SOURCE_IDS_QUERY,
+} from "../src/services/import-retry";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -155,5 +159,56 @@ describe("POST /admin/imports/dispatch-cooldown (#981)", () => {
     seedImportJob("on000001", "incomplete");
     const res = await postCooldown(["on000001"], USER_KEY);
     expect(res.status).toBe(403);
+  });
+});
+
+describe("POST /admin/imports/dispatch-lease (ADR 0158)", () => {
+  function postLease(sourceIds: unknown, apiKey = ADMIN_KEY): Promise<Response> {
+    return app.request(
+      "/admin/imports/dispatch-lease",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ source_ids: sourceIds }),
+      },
+      env(),
+    );
+  }
+  const leased = () => {
+    const now = new Date()
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.\d+Z$/, "");
+    return (db.query(LEASED_SOURCE_IDS_QUERY).all(now) as { resource_id: string }[]).map(
+      (r) => r.resource_id,
+    );
+  };
+
+  test("leases the operator's ids as the tick leases its own, and the retry lane leaves them", async () => {
+    seedImportJob("on000001", "failed");
+    db.run(
+      "UPDATE import_jobs SET workflow_run_url = 'https://github.com/x/runs/1' WHERE dataset_id = 'on000001'",
+    );
+    const res = await postLease(["ds000001", "ds000002"]);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ leased: 2 });
+    expect(leased().sort()).toEqual(["ds000001", "ds000002"]);
+    // The run URL is cleared, so only the operator's run's first callback ends the lease early.
+    expect(
+      db.query("SELECT workflow_run_url FROM import_jobs WHERE dataset_id = 'on000001'").get(),
+    ).toEqual({ workflow_run_url: null });
+    const now = new Date()
+      .toISOString()
+      .replace("T", " ")
+      .replace(/\.\d+Z$/, "");
+    expect(db.query(IMPORT_RETRY_CANDIDATES_QUERY).all(now, 25)).toEqual([]);
+  });
+
+  test("refuses anything that is not an OpenNeuro id, and a non-admin", async () => {
+    expect((await postLease(["on000001"])).status).toBe(400);
+    expect((await postLease([])).status).toBe(400);
+    await seedNonAdmin();
+    expect((await postLease(["ds000001"], USER_KEY)).status).toBe(403);
+    expect(leased()).toEqual([]);
   });
 });

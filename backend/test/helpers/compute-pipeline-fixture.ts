@@ -122,18 +122,35 @@ export function setTapisExit(fx: LifecycleFixture, uuid: string, exit: number): 
 }
 
 /**
+ * The registry's current `nemar-floor` tuple: its version and engine, and the engine split as a record states
+ * it (`eegprep@<version>` is `{package: "eegprep", version}`). Suites that mean "whatever the registry
+ * declares now" read it here rather than repeat the literals.
+ */
+export const FLOOR_TUPLE = (() => {
+  const floor = COMPUTE_RECIPES.find((r) => r.name === "nemar-floor");
+  if (!floor) throw new Error("the registry declares no nemar-floor");
+  const at = floor.engine.indexOf("@");
+  return Object.freeze({
+    version: floor.version,
+    engine: floor.engine,
+    enginePackage: floor.engine.slice(0, at),
+    engineVersion: floor.engine.slice(at + 1),
+  });
+})();
+
+/**
  * The record a `nemar-floor` run writes, in the shape `readRecipeRecord` reads: the version and the engine
- * the nemar-process image reports (its `RECIPE_VERSION`, and eegprep with the commit the lock pins). This
- * is a COPY of the image's record, so it catches the registry drifting from this copy (the suites that
- * finish a run then see a `tuple_mismatch`), not from nemar-process itself: that comparison is
- * `test/compute-recipes-process-drift.unit.test.ts`, against a nemar-process checkout.
+ * the nemar-process image reports (its `RECIPE_VERSION`, and eegprep with the commit the lock pins). The
+ * tuple is the registry's current one ({@link FLOOR_TUPLE}), so a run these suites finish matches its claim;
+ * the registry's own values are pinned by "the recipe registry" in `compute-runner-jobs.test.ts` and
+ * compared with nemar-process by `test/compute-recipes-process-drift.unit.test.ts`.
  */
 export function recipeRecord(over: Record<string, unknown> = {}): string {
   return JSON.stringify({
     extensions: {
       nemar: {
-        recipe: { id: "nemar-floor", version: "1.0.0-b2" },
-        engine: { package: "eegprep", version: "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4" },
+        recipe: { id: "nemar-floor", version: FLOOR_TUPLE.version },
+        engine: { package: FLOOR_TUPLE.enginePackage, version: FLOOR_TUPLE.engineVersion },
         counts: { discovered: 2, succeeded: 2, failed: 0, skipped: 0 },
         ...over,
       },

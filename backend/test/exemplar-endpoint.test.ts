@@ -19,8 +19,14 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { datasetSourceSchema } from "../../shared/contract/dataset.js";
 import { adminRoutes } from "../src/routes/admin";
-import { EXEMPLAR_ID_RE, exemplarSource } from "../src/routes/admin/exemplar";
+import {
+  EXEMPLAR_ID_RE,
+  EXEMPLAR_SOURCE_MISMATCH,
+  exemplarSource,
+  isSameExemplar,
+} from "../src/routes/admin/exemplar";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -98,12 +104,53 @@ describe("POST /admin/datasets/exemplar", () => {
   });
 
   test("409 when the dataset already exists (before any GitHub call)", async () => {
+    // An earlier attempt's row of this exemplar, which the CLI resumes (#955).
     db.query(
-      "INSERT INTO datasets (dataset_id, name, owner_user_id) VALUES (?, 'existing', 100)",
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, is_exemplar, source, source_id)
+       VALUES (?, 'existing', 100, 1, 'nemar', 'nm000132')`,
     ).run(EXEMPLAR);
     const res = await post("/admin/datasets/exemplar", body, "development");
     expect(res.status).toBe(409);
     expect((await res.json()).error).toBe(`Dataset ${EXEMPLAR} already exists`);
+  });
+
+  test("409 exemplar_source_mismatch when the row is another source's exemplar, or no exemplar (#955)", async () => {
+    db.query(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, is_exemplar, source, source_id)
+       VALUES (?, 'existing', 100, 1, 'nemar', 'nm000104')`,
+    ).run(EXEMPLAR);
+    const other = await post("/admin/datasets/exemplar", body, "development");
+    expect(other.status).toBe(409);
+    const json = await other.json();
+    expect(json.error).toBe(EXEMPLAR_SOURCE_MISMATCH);
+    expect(json.message).toContain("nm000104");
+
+    db.query(
+      "UPDATE datasets SET is_exemplar = 0, source_id = 'nm000132' WHERE dataset_id = ?",
+    ).run(EXEMPLAR);
+    const notExemplar = await post("/admin/datasets/exemplar", body, "development");
+    expect(notExemplar.status).toBe(409);
+    expect((await notExemplar.json()).error).toBe(EXEMPLAR_SOURCE_MISMATCH);
+  });
+
+  test("isSameExemplar: a mirror row matches its mirror request only, and NULL source columns do not count against a row", () => {
+    const mirror = { source: "openneuro", source_id: "ds004362" };
+    expect(isSameExemplar({ is_exemplar: 1, ...mirror }, mirror)).toBe(true);
+    expect(
+      isSameExemplar({ is_exemplar: 1, ...mirror }, { source: "nemar", source_id: "on004362" }),
+    ).toBe(false);
+    expect(
+      isSameExemplar(
+        { is_exemplar: 1, source: null, source_id: null },
+        { source: "nemar", source_id: "nm000132" },
+      ),
+    ).toBe(true);
+    expect(
+      isSameExemplar(
+        { is_exemplar: null, source: "nemar", source_id: "nm000132" },
+        { source: "nemar", source_id: "nm000132" },
+      ),
+    ).toBe(false);
   });
 
   test("400 on an out-of-band dataset_id", async () => {
@@ -166,11 +213,24 @@ describe("a mirror rehearsal fixture (mirror, ADR 0111)", () => {
       source: "openneuro",
       source_id: "ds004362",
     });
-    // An ordinary exemplar is unchanged.
+    // An ordinary exemplar records the NEMAR dataset it was cloned from.
     expect(exemplarSource({ source_id: "nm000132" })).toEqual({
-      source: "nemar-exemplar",
+      source: "nemar",
       source_id: "nm000132",
     });
+  });
+
+  test("every source an exemplar records is a declared source (#1441)", () => {
+    // The `source` facet's vocabulary is generated from datasetSourceSchema, so a value outside it
+    // is one no facet value can ever match.
+    for (const args of [
+      { source_id: "nm000132" },
+      { source_id: "on003805" },
+      { source_id: "on004362", mirror: "ds004362" },
+    ]) {
+      const recorded = exemplarSource(args);
+      expect([args, datasetSourceSchema.safeParse(recorded?.source).success]).toEqual([args, true]);
+    }
   });
 
   test("a pair that is not an on dataset and the ds it mirrors is refused", () => {
@@ -278,7 +338,7 @@ describe("a mirror rehearsal fixture (mirror, ADR 0111)", () => {
     });
   });
 
-  test("an ordinary exemplar's row records nemar-exemplar and the id it was cloned from", async () => {
+  test("an ordinary exemplar's row records nemar, a declared source, and the id it was cloned from", async () => {
     await withGitHub(async () => {
       const res = await post(
         "/admin/datasets/exemplar",
@@ -288,10 +348,11 @@ describe("a mirror rehearsal fixture (mirror, ADR 0111)", () => {
       expect(res.status).toBe(201);
     });
     expect(recordedRow()).toEqual({
-      source: "nemar-exemplar",
+      source: "nemar",
       source_id: "nm000132",
       is_exemplar: 1,
     });
+    expect(datasetSourceSchema.options).toContain(recordedRow()?.source as "nemar");
   });
 
   test("a mirror that is not an OpenNeuro id is refused by the schema", async () => {

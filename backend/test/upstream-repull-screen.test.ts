@@ -10,7 +10,8 @@
  * pattern of `identifier-sweep.test.ts`. The Resend capture is armed around every test and must
  * stay empty: nothing about a re-pull mails anyone.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - the dispatch screens the recorded head (`ref` = that commit), `request_id` 0, at the
  *    re-pull callback, and only while the pull request is open; outside production only `xx`
  *    reaches it and `xx` is exempt, so a non-production Worker dispatches nothing;
@@ -490,6 +491,38 @@ describe("the dispatch", () => {
     expect(gh.dispatches).toHaveLength(2);
   });
 
+  test("the deadline is fifty minutes, and only a screen still waiting reads unreported past it", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    expect((await dispatch(id)).status).toBe(202);
+    const readState = async (minutes: number) => {
+      db.run(
+        `UPDATE upstream_repull_screens SET dispatched_at = datetime('now', '-${minutes} minutes')`,
+      );
+      return (await call("GET", `/repulls/${id}/screens`)).body.screens[0];
+    };
+    expect(await readState(49)).toMatchObject({ state: "pending", gate: "wait", waiting: true });
+    expect(await readState(51)).toMatchObject({ state: "unreported", gate: "rerun" });
+    // A screen that already has its answer (here an error) keeps it, however old.
+    db.run("DELETE FROM upstream_repull_screens");
+    gh.dispatchStatus = 422;
+    await dispatch(id);
+    gh.dispatchStatus = 204;
+    expect(await readState(51)).toMatchObject({ state: "error", gate: "rerun" });
+  });
+
+  test("a screen stored as unreported is dispatched again, as one with no verdict", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    db.run(
+      "INSERT INTO upstream_repull_screens (repull_id, pr, sha, status) VALUES (?, 'n0', ?, 'unreported')",
+      [id, HEAD],
+    );
+    expect((await dispatch(id)).status).toBe(202);
+    expect(gh.dispatches).toHaveLength(1);
+    expect(screens(id)[0]).toMatchObject({ status: "pending" });
+  });
+
   test("a screen whose verdict lands between the read and the claim is not dispatched again", async () => {
     seedMirror(DS);
     const id = seedRepull("pr_open");
@@ -726,6 +759,31 @@ describe("the callback", () => {
     expect(screens(id)[0]?.status).toBe("clean");
   });
 
+  test("a replay that wins between the token check and the store is answered as a duplicate, and stores nothing", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    await dispatch(id);
+    const token = (gh.dispatches[0] as Dispatch).client_payload.callback_token;
+    const winner = JSON.stringify(parseScreenReport(scanReport(HEAD)));
+    const res = await callback(
+      REPULL_SCREEN_CALLBACK_PATH,
+      token,
+      { dataset_id: DS, request_id: 0, report: scanReport(HEAD, "direct-identifiers") },
+      {
+        DB: racingDb(
+          (sql) => sql.startsWith("UPDATE upstream_repull_screens\n  SET status = ?, report = ?"),
+          () =>
+            db.run(
+              "UPDATE upstream_repull_screens SET status = 'clean', report = ?, reported_at = datetime('now'), nonce = NULL",
+              [winner],
+            ),
+        ),
+      },
+    );
+    expect([res.status, res.body]).toEqual([200, { ok: true, dataset_id: DS, duplicate: true }]);
+    expect(screens(id)[0]).toMatchObject({ status: "clean", nonce: null });
+  });
+
   test("a report about another commit, or another dataset, is stored as an error", async () => {
     seedMirror(DS);
     const id = seedRepull("pr_open");
@@ -895,6 +953,21 @@ describe("the acknowledgment", () => {
     expect(screens(id)[0]).toMatchObject({ ack_by: otherId, ack_reason: "theirs" });
   });
 
+  test("is refused for a screen that asks for one but whose report does not name its commit", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    // A row edited by hand: the state asks for a person, the report names another commit.
+    const report = JSON.stringify(parseScreenReport(scanReport(NEXT, "review")));
+    db.run(
+      `INSERT INTO upstream_repull_screens (repull_id, pr, sha, status, report, reported_at)
+       VALUES (?, 'n0', ?, 'review', ?, datetime('now'))`,
+      [id, HEAD, report],
+    );
+    const res = await ack(id);
+    expect([res.status, res.body.code]).toEqual([409, "screen-not-acknowledgeable"]);
+    expect(screens(id)[0]?.ack_at).toBeNull();
+  });
+
   test("outside production an on dataset's screen is not acknowledged", async () => {
     seedMirror(DS);
     const id = seedRepull("pr_open");
@@ -970,6 +1043,15 @@ describe("the gates-clear edges read the screen", () => {
     await dispatch(id);
     expect((await clear(id)).body.error).toContain("gate: wait");
     expect(statusOf(id)).toBe("pr_open");
+  });
+
+  test("no screen at all reads as one to run again", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    const res = await clear(id);
+    expect([res.status, res.body.code]).toEqual([409, "screen-not-clear"]);
+    expect(res.body.error).toContain("gate: rerun");
+    expect(res.body.error).toContain("No identifier screen of commit");
   });
 
   test("an acknowledged screen opens it for the administrator who acknowledged, not for another", async () => {
@@ -1064,6 +1146,34 @@ describe("the gates-clear edges read the screen", () => {
     expect(
       db.query("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'repull_transition'").get(),
     ).toEqual({ n: 0 });
+  });
+
+  test("an acknowledgment that stops being this administrator's between the read and the write is not relied on", async () => {
+    seedMirror(DS);
+    const id = seedRepull("pr_open");
+    markScreen(id, "review");
+    db.run(
+      "UPDATE upstream_repull_screens SET ack_by = ?, ack_reason = 'mine', ack_at = datetime('now')",
+      [adminId],
+    );
+    const res = await app.request(
+      `/admin/repulls/${id}/transition`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: "pr_open", to: "gates_clear", fields: { gates_sha: HEAD } }),
+      },
+      {
+        ...env(),
+        DB: racingDb(
+          (sql) => sql.startsWith("UPDATE upstream_repulls SET"),
+          () => db.run("UPDATE upstream_repull_screens SET ack_by = ?", [otherId]),
+        ),
+      },
+    );
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as Json).code).toBe("screen-changed");
+    expect(statusOf(id)).toBe("pr_open");
   });
 
   test("N.0.1 is screened and gated the same way", async () => {

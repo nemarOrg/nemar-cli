@@ -7,6 +7,10 @@
 
 Completed by nemarOrg/nemar-cli#2412 on `dev`, nemarOrg/nemar-process#98 on nemar-process `dev`, nemarOrg/website#608 on website `staging` and nemarOrg/nemar-cli#2439 on `dev`.
 
+Partially superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) (accepted, 2026-12-03, #2586; nemar-floor and nemar-ica 1.0.0-b3):
+decision 5's line-noise method (a conditional band-stop, with ZapLine-plus to come as a GPL-3.0 extension package) is replaced by ZapLine-plus in eegprep's core, fitted by the floor and replayed by nemar-ica, and the decomposition gains a data gate.
+**The rest of decision 5 is NOT superseded and still governs:** the views it names, the spectrum's method, the Zarr input, ASR, the channel types and `decomposition_input`.
+
 Partially supersedes [ADR 0134](0134-pipelines-report-checkpoints-live-and-quality-metrics-are-reviewed-plugins.md) where it names figures or a floor value:
 its decisions 2, 6, 7 and 9 (the `figures` checkpoint, figure formats and caps, the first figure plugins, a plugin that re-reports a floor value, and the homes of figure rules), and its rejected alternative of array outputs;
 the word "figures" in its decision 1 now reads "views".
@@ -64,6 +68,7 @@ The map interpolates each value's deviation from the mean and adds the mean back
 eegprep's `topoplot` at commit `edf694c8` is the reference implementation; where the two differ, neuroschema's `docs/views/sensor-field.md` decides, and the amendment of 2026-11-24 lists the differences.
 Note (#2411): the reference is now eegprep `871bc7f8`, the recipes' engine; neuroschema 0.6.1 regenerated the vectors there, within the regeneration tolerance of the `edf694c8` ones.
 Note (#2547): the reference is now eegprep `4df5bbe8`, the recipes' engine since nemar-process #123; neuroschema 0.6.2 regenerated the vectors there, every number identical to the `871bc7f8` ones.
+Note (#2594): the recipes' engine moves to eegprep `172b4d48` (sccn/eegprep#1061, ZapLine-plus) for the `1.0.0-b3` recipes, and the reference and the vectors stay at `4df5bbe8`, not regenerated: `src/eegprep/functions/sigprocfunc/topoplot.py` (which holds `griddata_v4`, blob `b90a46f1`) and `src/eegprep/functions/miscfunc/linspace.py` (blob `20b7da6c`), the eegprep module its interpolation imports, are byte-identical at both commits; its one other eegprep import, `src/eegprep/functions/popfunc/plot_utils.py`, only gains an unrelated function and one import (`show_figures`, the one it calls, is unchanged), and eegprep's core dependencies are unchanged.
 The website's renderer and a Python reference renderer in neuroschema are held to the same vectors: every cell within 10⁻⁶ of the reference map's range plus 10⁻¹² of its magnitude (a map of zeros is compared exactly), and the same masked cells.
 Montages with duplicate positions and with rank-deficient interpolation matrices are among the vectors.
 `nemar.sensor-layout.v1` (positions to layout) and `nemar.ic-activity.v1` are specified and tested the same way.
@@ -297,6 +302,12 @@ because no value may be drawn at another sensor's place.
   activations are labeled `a.u.`, since an unmixed time course has no physical unit.
 - The spectrum's Welch estimate detrends each window by its mean, averages by the mean, is one-sided, and leaves out the 0 Hz row, which a mean detrend makes meaningless.
 - `nemar.ic-classes` labels a bar's variance "summed variance of components classed X", never "variance explained by X", because the components are not orthogonal.
+
+## Amendment 2026-12-01: decision 5's line-noise method and the data gate are ADR 0152's
+
+Decision 5's sentences on line-noise removal (a conditional band-stop at 50 or 60 Hz, then ZapLine-plus as the GPL-3.0 extension `eegprep-ext-zapline-plus`) are superseded by [ADR 0152](0152-line-noise-is-zapline-plus-in-eegprep-core-and-ica-runs-on-the-floors-data-only-when-there-is-enough.md) from the `1.0.0-b3` recipes on:
+line noise is ZapLine-plus in eegprep's core, with no notch and no GPL package, and `nemar-ica` decomposes a recording only when it has enough ZapLine-cleaned data.
+Decision 5 is left as it was written; the `1.0.0-b2` runs it describes keep its band-stops.
 
 ## Alternatives considered
 

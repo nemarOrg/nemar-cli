@@ -37,9 +37,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Subprocess, spawn } from "bun";
+import { logKey } from "../backend/src/services/compute-records";
 import { hashApiKey } from "../backend/src/services/token";
 import type { Bindings } from "../backend/src/types/bindings";
 import { makeComputeApp } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   MINUTE,
   playLauncher,
@@ -75,6 +77,9 @@ let beforeRequest:
   | ((method: string, path: string) => Promise<Bindings | undefined> | undefined)
   | null = null;
 
+/** An answer the server gives instead of the Worker's, to the next request that matches. One shot. */
+let answerInstead: ((method: string, path: string) => Response | undefined) | null = null;
+
 const adminApp = makeComputeApp();
 
 /** Every CLI child `start` spawned that has not exited yet; `afterEach` kills the survivors. */
@@ -96,6 +101,11 @@ beforeAll(async () => {
       const url = new URL(req.url);
       if (url.pathname === "/notices") return Response.json({ notices: [] });
       seen.push({ method: req.method, path: url.pathname });
+      const instead = answerInstead?.(req.method, url.pathname);
+      if (instead) {
+        answerInstead = null;
+        return instead;
+      }
       let env = workerEnv;
       if (beforeRequest) {
         const hook = beforeRequest;
@@ -111,16 +121,18 @@ beforeAll(async () => {
   API = `http://127.0.0.1:${server.port}`;
 }, 120_000);
 
+// `resetWorld` replaces a Miniflare that an abandoned test took down, which needs its own budget.
 beforeEach(async () => {
   await resetWorld(w);
   workerEnv = w.env({ API_BASE_URL: API });
   seen = [];
   beforeRequest = null;
+  answerInstead = null;
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-cfg-"));
   work = mkdtempSync(join(tmpdir(), "nemar-compute-e2e-work-"));
   w.fx.harness.standin.log.length = 0;
   testScope = new AbortController();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(async () => {
   testScope.abort(new Error("the test ended"));
@@ -600,6 +612,40 @@ describe("the upload hour and a storage fault", () => {
   }, 60_000);
 });
 
+describe("the wait's job read is sent once on a transient 503", () => {
+  test("the wait loop, not request(), waits out the 503 and its Retry-After", async () => {
+    const p = await grantedPerson();
+    script("analysis.py", HEADER);
+    const isJobRead = (method: string, path: string) =>
+      method === "GET" && /^\/compute\/me\/jobs\/[^/]+$/.test(path);
+    // Retry-After: 0, so a read that request() retried itself would be sent again at once and
+    // answered by the Worker, and the wait would print the job's state instead of its retry line.
+    answerInstead = (method, path) =>
+      isJobRead(method, path)
+        ? Response.json(
+            { error: "Service Unavailable", message: "briefly unavailable", retry_after: 0 },
+            { status: 503, headers: { "Retry-After": "0" } },
+          )
+        : undefined;
+    const proc = start(p, ["submit", "analysis.py", "--wait"]);
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const stop = Date.now() + 60_000;
+    while (!/retrying \(1\)|\d\d:\d\d:\d\d {2}submitted/.test(text)) {
+      if (Date.now() > stop) throw new Error("the CLI never read the job");
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value);
+    }
+    const jobReads = seen.filter((s) => isJobRead(s.method, s.path)).length;
+    proc.kill("SIGKILL");
+    await proc.exited;
+    expect(text).toContain("NEMAR answered with an error (HTTP 503); retrying (1)");
+    expect(jobReads).toBe(1);
+  }, 90_000);
+});
+
 describe("Ctrl-C while waiting", () => {
   test("detaches with exit 3 and does NOT cancel the job", async () => {
     const p = await grantedPerson();
@@ -719,7 +765,75 @@ describe("logs and cancel of a job that ended", () => {
     const tail = await cli(p, "logs", id, "--tail", "2");
     expect(tail.stdout).toBe("[31mred[0m\nline four\n");
     const asJson = await cli(p, "logs", id, "--json");
-    expect(Object.keys(jsonOf(asJson)).sort()).toEqual(["job_id", "text", "truncated"]);
+    expect(Object.keys(jsonOf(asJson)).sort()).toEqual([
+      "copy_cut",
+      "job_id",
+      "text",
+      "truncated",
+      "window",
+    ]);
+    expect(jsonOf(asJson)).toMatchObject({ window: "head", copy_cut: false, truncated: false });
+  }, 90_000);
+
+  test("--tail reads the END of a long stored log (#2094); a live log's end cannot be read and it says so", async () => {
+    const p = await grantedPerson();
+    script("analysis.py", HEADER);
+    await finish(start(p, ["submit", "analysis.py"]));
+    const { id, uuid } = await submittedJob(p.id);
+    const count = 200_000;
+    const lines: string[] = [];
+    for (let i = 0; i < count; i++) lines.push(`log line ${i}`);
+    const text = `${lines.join("\n")}\n`;
+    expect(text.length).toBeGreaterThan(2 * 1024 * 1024);
+    // Live: Tapis gives only the beginning, so --tail is of the first 1 MiB, and a note says so.
+    w.fx.tapis.advance(uuid, "RUNNING");
+    await w.fx.tapis.fireWebhook(uuid);
+    w.fx.tapis.setOutput(uuid, "tapisjob.out", text);
+    const live = await cli(p, "logs", id, "--tail", "1");
+    expect(live.exitCode).toBe(0);
+    expect(live.stdout).not.toContain(`log line ${count - 1}\n`);
+    expect(live.stderr).toContain("The end of this log cannot be read yet");
+    // Ended, its log stored (and cut at its limit when it was copied): --tail is the log's real end.
+    w.fx.harness.db
+      .query(
+        "UPDATE compute_jobs SET state = 'failed', failure_code = 'runtime_error', ended_at = datetime('now'), result_records_at = datetime('now') WHERE id = ?",
+      )
+      .run(id);
+    await w.fx.harness.records.put(logKey(id, "tapisjob.out"), text, {
+      customMetadata: { truncated: "1" },
+    });
+    const tail = await cli(p, "logs", id, "--tail", "3");
+    expect(tail.exitCode).toBe(0);
+    expect(tail.stdout).toBe(
+      `log line ${count - 3}\nlog line ${count - 2}\nlog line ${count - 1}\n`,
+    );
+    expect(tail.stderr).toContain("The stored copy of this log was cut");
+    // More lines than the last 1 MiB holds: whole lines only, the partial first one dropped.
+    const all = await cli(p, "logs", id, "--tail", String(count));
+    const shown = all.stdout.trimEnd().split("\n");
+    expect(shown.length).toBeLessThan(count);
+    expect(shown.every((l) => /^log line \d+$/.test(l))).toBe(true);
+    expect(shown[shown.length - 1]).toBe(`log line ${count - 1}`);
+    // Without --tail: the beginning, as before.
+    const head = await cli(p, "logs", id);
+    expect(head.stdout.startsWith("log line 0\nlog line 1\n")).toBe(true);
+    expect(head.stderr).toContain("The log was cut at 1 MiB");
+    // The copy-cut note is about an end; the beginning has its own note.
+    expect(head.stderr).not.toContain("The stored copy of this log was cut");
+    expect(jsonOf(await cli(p, "logs", id, "--json"))).toMatchObject({
+      window: "head",
+      copy_cut: true,
+    });
+    // --json: standard output is the one document; the notes stay on standard error.
+    const asJson = await cli(p, "logs", id, "--tail", "1", "--json");
+    expect(jsonOf(asJson)).toEqual({
+      job_id: id,
+      truncated: true,
+      window: "tail",
+      copy_cut: true,
+      text: `log line ${count - 1}\n`,
+    });
+    expect(asJson.stderr).toContain("The stored copy of this log was cut");
   }, 90_000);
 
   test("cancel of a job that already ended says so and changes nothing", async () => {

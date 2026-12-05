@@ -4,25 +4,16 @@
  * Tests CLI commands by spawning subprocesses.
  * Requires test users to be set up in the database.
  *
- * NOTE: These tests manipulate the user's real config file.
- * The config is backed up and restored after tests.
+ * Every attempt owns its CLI subprocesses and its config directory. Tests that need
+ * multiple accounts can create additional configs inside the attempt directory.
  */
 
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout } from "bun:test";
 
 // CLI tests spawn subprocesses that make network calls to Cloudflare Workers;
 // CI runners may experience cold starts and higher latency
 setDefaultTimeout(30000);
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,11 +22,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawn } from "bun";
 import { ABSENT_DATASET_ID } from "../backend/src/services/datasetId";
 import validatorPin from "../validator-version.json" with { type: "json" };
+import { createCliAttemptHarness } from "./helpers/cli-attempt";
 import { LIVE_TARGET_BLOCKED, TEST_CONFIG, sleep } from "./setup";
 
 /**
@@ -52,15 +42,8 @@ import { LIVE_TARGET_BLOCKED, TEST_CONFIG, sleep } from "./setup";
  * getting a real 401, a non-existent dataset getting a real 404. That is what this
  * annotation is really recording.
  */
-// Standardized config path: ~/.config/nemar/ on all platforms
-function getConfigDir(): string {
-  const home = process.env.HOME || "";
-  return join(home, ".config", "nemar");
-}
-
-const CONFIG_DIR = getConfigDir();
-const CONFIG_FILE = join(CONFIG_DIR, "config.json");
-const CONFIG_BACKUP = join(CONFIG_DIR, "config.json.backup");
+const attempt = createCliAttemptHarness();
+const { test } = attempt;
 
 // Test context - each test creates its own isolated config directory
 interface TestContext {
@@ -70,9 +53,7 @@ interface TestContext {
 
 // Create a unique test context with isolated config
 function createTestContext(): TestContext {
-  const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const configDir = join(import.meta.dir, ".test-configs", uniqueId);
-  mkdirSync(configDir, { recursive: true });
+  const configDir = mkdtempSync(join(attempt.directory(), "config-"));
   // Conf stores config in <cwd>/config.json when cwd is set
   const configFile = join(configDir, "config.json");
   return { configDir, configFile };
@@ -82,34 +63,17 @@ function createTestContext(): TestContext {
 async function runCli(
   args: string[],
   ctx?: TestContext,
-  options: { env?: Record<string, string>; input?: string } = {},
+  options: { input?: string } = {},
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const proc = spawn({
-    cmd: ["bun", "run", "src/index.ts", ...args],
-    cwd: join(import.meta.dir, ".."),
-    env: {
-      ...process.env,
-      // Use NEMAR_CONFIG_DIR for test isolation (cross-platform)
-      ...(ctx ? { NEMAR_CONFIG_DIR: ctx.configDir } : {}),
-      // Disable update check in test subprocesses (avoids 5s cold-start delay)
-      NEMAR_NO_UPDATE_CHECK: "1",
-      ...options.env,
+  const root = join(import.meta.dir, "..");
+  return attempt.run(
+    [process.execPath, "--no-env-file", "run", join(root, "src/index.ts"), ...args],
+    {
+      cwd: root,
+      configDir: ctx?.configDir,
+      input: options.input,
     },
-    stdin: options.input ? "pipe" : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  if (options.input) {
-    proc.stdin?.write(options.input);
-    proc.stdin?.end();
-  }
-
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-
-  return { stdout, stderr, exitCode };
+  );
 }
 
 // Helper to set config for a test context
@@ -137,33 +101,9 @@ function clearTestConfig(ctx: TestContext) {
   }
 }
 
-// Backup real config before all tests
-beforeAll(() => {
-  if (existsSync(CONFIG_FILE)) {
-    copyFileSync(CONFIG_FILE, CONFIG_BACKUP);
-  }
-});
-
 // Add delay between tests to avoid rate limiting
 beforeEach(async () => {
   await sleep(300);
-});
-
-// Restore real config and cleanup test directories after all tests
-afterAll(() => {
-  if (existsSync(CONFIG_BACKUP)) {
-    copyFileSync(CONFIG_BACKUP, CONFIG_FILE);
-    unlinkSync(CONFIG_BACKUP);
-  }
-  // Cleanup test config directories
-  const testConfigsDir = join(import.meta.dir, ".test-configs");
-  if (existsSync(testConfigsDir)) {
-    try {
-      rmSync(testConfigsDir, { recursive: true, force: true });
-    } catch {
-      console.log("[DEBUG] Could not cleanup test configs dir");
-    }
-  }
 });
 
 describe("CLI Help", () => {
@@ -238,7 +178,7 @@ describe("CLI Auth Commands", () => {
         apiUrl: TEST_CONFIG.apiUrl,
         username: "test-admin",
         email: "testAdmin@nemar.org",
-        githubUsername: "test-admin-gh",
+        githubUsername: "test-admin-",
       });
 
       const { stdout, exitCode } = await runCli(["auth", "status"], ctx);
@@ -534,12 +474,7 @@ describe("CLI Dataset Validate", () => {
   });
 
   test("nemar dataset validate accepts pass-through flags", async () => {
-    const testDir = "/tmp/test-bids-passthrough";
-    const { existsSync, rmSync } = await import("node:fs");
-
-    if (existsSync(testDir)) {
-      rmSync(testDir, { recursive: true, force: true });
-    }
+    const testDir = join(attempt.directory(), "bids-passthrough");
     // Valid fixture so exitCode 0 is stable across schema versions (#1010).
     writeValidBidsFixture(testDir);
 
@@ -567,12 +502,7 @@ describe("CLI Dataset Validate", () => {
   });
 
   test("nemar dataset validate passes unknown flags to validator", async () => {
-    const testDir = "/tmp/test-bids-unknown-flag";
-    const { existsSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
-
-    if (existsSync(testDir)) {
-      rmSync(testDir, { recursive: true, force: true });
-    }
+    const testDir = join(attempt.directory(), "bids-unknown-flag");
     mkdirSync(testDir, { recursive: true });
     writeFileSync(
       `${testDir}/dataset_description.json`,
@@ -605,15 +535,8 @@ describe("CLI Dataset Validate", () => {
 describe("CLI Dataset Validate with a report file", () => {
   const bidsMinimal = join(import.meta.dir, "fixtures/bids-minimal");
 
-  /** Every directory a test creates, removed when these tests finish. */
-  const created: string[] = [];
-  afterAll(() => {
-    for (const dir of created) rmSync(dir, { recursive: true, force: true });
-  });
   function freshDir(prefix: string): string {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-    created.push(dir);
-    return dir;
+    return mkdtempSync(join(attempt.directory(), prefix));
   }
 
   test("--json --outfile puts the report, with the release that produced it, in the file alone", async () => {

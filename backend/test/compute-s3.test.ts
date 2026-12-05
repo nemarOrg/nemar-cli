@@ -34,6 +34,7 @@ import {
   presignPut,
 } from "../src/services/compute-s3";
 import {
+  COMPUTE_RESET_BUDGET_MS,
   type ComputeHarness,
   HARNESS_BUCKETS,
   startComputeHarness,
@@ -58,7 +59,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await h.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await h?.dispose();

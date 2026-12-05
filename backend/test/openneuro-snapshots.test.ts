@@ -6,7 +6,8 @@
  * including the two per-alias failures (`DELETED_DATASET` and "does not exist"). The failure
  * modes a recording cannot hold (a 503, a hang, a body that is not JSON) are the stand-in's.
  *
- * The properties that matter, each with a test that fails when its line is changed:
+ * The properties that matter, each one mutated at the line that carries it and failed by a test
+ * below (the audit of #1973):
  *  - batches of at most 50, sent one after another, ids only in `variables`;
  *  - a per-alias failure is `deleted` or `absent`, anything not understood is `error`;
  *  - a transport failure makes the WHOLE batch `error`, never a verdict and never an empty list.
@@ -134,10 +135,15 @@ describe("parseUpstreamSnapshotBatch refuses what it does not understand", () =>
   });
 
   test("a null node is an error unless the error at its path says deleted or missing", () => {
-    expect(readOf({ data: { a0: null } })?.kind).toBe("error");
-    expect(readOf({ data: { a0: null }, errors: [{ message: "x", path: ["a1"] }] })?.kind).toBe(
-      "error",
-    );
+    // A null with no error at its path says so in its reason: a missing message is not the reason.
+    expect(readOf({ data: { a0: null } })).toEqual({
+      kind: "error",
+      reason: expect.stringContaining("without saying why"),
+    });
+    expect(readOf({ data: { a0: null }, errors: [{ message: "x", path: ["a1"] }] })).toEqual({
+      kind: "error",
+      reason: expect.stringContaining("without saying why"),
+    });
     expect(readOf({ data: { a0: null }, errors: [{ message: "boom", path: ["a0"] }] })).toEqual({
       kind: "error",
       reason: "boom",
@@ -453,6 +459,40 @@ describe("readUpstreamSnapshots against the stand-in", () => {
     expect(result.reads.size).toBe(120);
     for (const logged of standin.log) {
       for (const id of logged.ids) expect(logged.query).not.toContain(id);
+    }
+  });
+
+  test("the batches are sent one after another, never two in flight at once", async () => {
+    // A server of its own, because the recorded stand-in does not hold a request open: each answer
+    // waits, so a reader that sent its batches together would be seen with two in flight.
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const ids = Array.from({ length: 120 }, (_, i) => `ds${String(i + 1).padStart(6, "0")}`);
+    const slow = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        inFlight++;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        const { variables } = (await req.json()) as { variables: Record<string, string> };
+        await Bun.sleep(30);
+        inFlight--;
+        const data: Record<string, unknown> = {};
+        for (const [alias, id] of Object.entries(variables)) {
+          data[alias] = { id, latestSnapshot: null, snapshots: [] };
+        }
+        return Response.json({ data });
+      },
+    });
+    try {
+      const result = await readUpstreamSnapshots(
+        { OPENNEURO_GRAPHQL_URL: `http://127.0.0.1:${slow.port}/` },
+        ids,
+      );
+      expect(result.requests).toBe(3);
+      expect(result.reads.size).toBe(120);
+      expect(mostInFlight).toBe(1);
+    } finally {
+      slow.stop(true);
     }
   });
 

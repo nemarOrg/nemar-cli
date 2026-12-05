@@ -115,6 +115,8 @@ export const COMPUTE_PARTNER_ERROR_STATUS = {
   // The platform.
   partner_not_enabled: 503,
   compute_disabled: 503,
+  // A Tapis job while NEMAR cannot use Tapis (ADR 0118): the same word and status as the person's routes.
+  tapis_unconfigured: 503,
   policy_unavailable: 503,
   storage_unavailable: 503,
 } as const;
@@ -170,6 +172,9 @@ export const COMPUTE_PARTNER_SENTENCES = {
   bundle_too_large: "A declared file, or the files together, are over the size limit.",
   partner_not_enabled: "The partner contract is not enabled yet.",
   compute_disabled: "Compute is not available.",
+  // The same sentence as `COMPUTE_ROUTE_SENTENCES.tapis_unconfigured` (this contract imports nothing of NEMAR's).
+  tapis_unconfigured:
+    "Tapis is not configured on this Worker, so a Tapis job cannot be submitted; nothing was written.",
   policy_unavailable: "The platform could not read its limits just now; ask again shortly.",
   storage_unavailable: "Compute storage could not be reached just now; ask again shortly.",
 } as const satisfies Record<ComputePartnerErrorCode, string>;

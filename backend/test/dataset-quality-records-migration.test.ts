@@ -1,5 +1,5 @@
 /**
- * Migration 0169_dataset_quality_records.sql (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2), on two
+ * Migration 0186_dataset_quality_records.sql (ADR 0146 decisions 11 and 12, epic #2524 phase 1a.2), on two
  * engines: bun:sqlite and Miniflare's D1. bun:sqlite is more permissive than the SQLite D1 ships, so a CHECK
  * proven only on the first is not proven.
  *
@@ -10,14 +10,14 @@
  * no foreign key; every GLOB is within D1's 50 characters.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSERT_QUALITY_RECORD_SQL } from "../src/services/quality-records";
-import { type Engine, startEngines } from "./helpers/compute-engines";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 
-const FILE = "0169_dataset_quality_records.sql";
+const FILE = "0186_dataset_quality_records.sql";
 const SQL = readFileSync(join(MIGRATIONS_DIR, FILE), "utf-8");
 
 type Row = Record<string, unknown>;
@@ -25,18 +25,7 @@ type Row = Record<string, unknown>;
 let seq = 3000;
 const next = () => ++seq;
 
-const ENGINES: Engine[] = [];
-let dispose: () => Promise<void>;
-
-beforeAll(async () => {
-  const started = await startEngines();
-  ENGINES.push(...started.engines);
-  dispose = started.dispose;
-}, 60_000);
-
-afterAll(async () => {
-  await dispose?.();
-}, 30_000);
+const ENGINES = enginesForFile();
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   test(name, async () => {

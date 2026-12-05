@@ -33,6 +33,7 @@ import {
 } from "../lib/git-annex/github.js";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../lib/git-annex/init.js";
 import { checkPrerequisites } from "../lib/git-annex/prereq.js";
+import { type ExpectedRemotes, expectedFromS3Config } from "../lib/git-annex/remote-verify.js";
 import {
   clearAnnexCredentials,
   configureS3Remote,
@@ -91,15 +92,20 @@ export async function saveAndPush(
   datasetPath: string,
   message: string,
   author?: { name: string; email: string },
+  expectedRemotes: ExpectedRemotes = {},
 ): Promise<SaveAndPushResult> {
   const saved = await saveDataset(datasetPath, message, author);
   if (!saved.success) return { ok: false, step: "save", error: saved.error ?? "unknown error" };
-  const pushed = await pushToGitHub(datasetPath);
+  const pushed = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
   if (!pushed.success) return { ok: false, step: "push", error: pushed.error ?? "unknown error" };
   return { ok: true, ...(pushed.warning ? { warning: pushed.warning } : {}) };
 }
 
-async function sandboxAction(options: { verbose?: boolean } = {}): Promise<void> {
+async function sandboxAction(): Promise<void> {
+  // optsWithGlobals: `nemar sandbox -v` sets this command's own --verbose, and
+  // `nemar --verbose sandbox` sets the root's (the root reads its options only
+  // before the subcommand name, #1220); either one turns verbose on.
+  const options = sandboxCommand.optsWithGlobals() as { verbose?: boolean };
   if (options.verbose) {
     setVerbose(true);
   }
@@ -344,17 +350,14 @@ async function sandboxAction(options: { verbose?: boolean } = {}): Promise<void>
   const credentials = toS3Credentials(credsResponse.credentials);
 
   const remoteSpinner = ora("Configuring S3 remote...").start();
-  const remoteResult = await configureS3Remote(
-    datasetPath,
-    {
-      name: "nemar-s3",
-      bucket: credsResponse.s3.bucket,
-      prefix: `${s3Prefix}/objects`,
-      region: credsResponse.s3.region,
-      publicUrl: s3Config.public_url,
-    },
-    credentials,
-  );
+  const remoteConfig = {
+    name: "nemar-s3",
+    bucket: credsResponse.s3.bucket,
+    prefix: `${s3Prefix}/objects`,
+    region: credsResponse.s3.region,
+    publicUrl: s3Config.public_url,
+  };
+  const remoteResult = await configureS3Remote(datasetPath, remoteConfig, credentials);
   if (!remoteResult.success) {
     remoteSpinner.fail("Failed to configure S3 remote");
     console.log(chalk.red(`  ${remoteResult.error}`));
@@ -396,7 +399,14 @@ async function sandboxAction(options: { verbose?: boolean } = {}): Promise<void>
   const pushSpinner = ora("Saving and pushing...").start();
 
   try {
-    const published = await saveAndPush(datasetPath, "Initial sandbox training upload", author);
+    // The push vouches only for the nemar-s3 configured above, should git-annex 10.20261113 or
+    // later hold it unverified (#2675); one initialized here never is.
+    const published = await saveAndPush(
+      datasetPath,
+      "Initial sandbox training upload",
+      author,
+      expectedFromS3Config(remoteConfig),
+    );
     if (!published.ok) {
       pushSpinner.fail(
         published.step === "save" ? "Failed to save the dataset" : "Failed to push to GitHub",

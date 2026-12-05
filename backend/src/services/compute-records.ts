@@ -42,8 +42,9 @@
  *  - A bound the Worker relies on is read back through the binding: a presigned PUT can be checked by
  *    its checksum header only where R2 enforces it, which has not been verified, so the object's SIZE is
  *    what `finalizeBundle` compares.
- *  - A Worker invocation may make at most 1,000 subrequests, and a partner's per-file upload costs one
- *    `CopyObject` each, so it is bounded at `PARTNER_FILES_MAX` files whatever the owner's limit.
+ *  - A Worker invocation may make 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts),
+ *    and a partner's per-file upload costs one `CopyObject` each, so it is bounded at `PARTNER_FILES_MAX`
+ *    files whatever the owner's limit (set against a figure a tenth of that, so now conservative).
  */
 
 import { findRecipe } from "../../../shared/compute-recipes.js";
@@ -98,7 +99,10 @@ export const LOG_FILES = ["tapisjob.out", "launcher.log"] as const;
 
 export type LogFile = (typeof LOG_FILES)[number];
 
-/** The most files of one partner upload: one `CopyObject` each, and a Worker may make 1,000 subrequests. */
+/**
+ * The most files of one partner upload: one `CopyObject` each, against 10,000 subrequests
+ * (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts); set against a figure a tenth of that, so conservative.
+ */
 export const PARTNER_FILES_MAX = 500;
 
 /** The longest path of a submitted file, as the contract's output path. */
@@ -268,7 +272,10 @@ export class ComputeRecordError extends Error {
 const encoder = new TextEncoder();
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  // The combined Bun and Workers declarations narrow the digest input's backing buffer.
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>),
+  );
   let out = "";
   for (let i = 0; i < digest.length; i++)
     out += (digest[i] as number).toString(16).padStart(2, "0");

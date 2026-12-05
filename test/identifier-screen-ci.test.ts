@@ -890,6 +890,32 @@ describe("the screen: a history walk that failed", () => {
     T,
   );
 
+  test(
+    "BIDS photographs are counted over the tree and the history, and not at all when the history is unread",
+    async () => {
+      fresh();
+      const repo = cleanDataset();
+      const config = inProcessConfig(repo);
+      const none = await runScreen(config, { scannerRevision: "abcdef1" });
+      expect(none.report.scan?.bids_photo_files).toBe(0);
+      // A photograph committed and then removed: only the history holds it (ADR 0157).
+      repo.file("sub-01/eeg/sub-01_photo.jpg", "jpeg");
+      repo.commit("electrode photograph");
+      repo.remove("sub-01/eeg/sub-01_photo.jpg");
+      repo.commit("remove it");
+      const history = await runScreen(config, { scannerRevision: "abcdef1" });
+      expect(history.report.scan?.bids_photo_files).toBe(1);
+      // Not a finding: the path scan accepts a BIDS photograph.
+      expect(history.report.scan?.findings_by_kind?.["image-or-document-file"]).toBeUndefined();
+      const unread = await runScreen(config, {
+        scannerRevision: "abcdef1",
+        history: async () => null,
+      });
+      expect(unread.report.scan?.bids_photo_files).toBeUndefined();
+    },
+    T,
+  );
+
   const PATH = "sub-01/eeg/sub-01_task-rest_eeg.edf";
 
   /** Commit 1 holds `before`, commit 2 replaces it with `after`; returns the first key. */

@@ -13,6 +13,10 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join, resolve } from "node:path";
 import chalk from "chalk";
 import ora from "ora";
+import {
+  NEMAR_BIDSIGNORE_ENTRY,
+  withBidsignoreEntry,
+} from "../../../shared/standard-edits/bidsignore.js";
 import { addCi } from "../api/admin.js";
 import type { NemarMetadataPayload } from "../api/datasets.js";
 import { ApiError, errorDetail } from "../api/errors.js";
@@ -21,12 +25,13 @@ import { updateLastUpload } from "../dataset-config.js";
 import { displayNames } from "../display-name.js";
 import { type SkipContentCheckEntry, pushToGitHub, saveDataset } from "../git-annex/clone-push.js";
 import { shouldAnnex } from "../git-annex/policy.js";
+import type { ExpectedRemotes } from "../git-annex/remote-verify.js";
 import {
   type UploadProgress,
   clearStepCompleted,
-  clearUploadProgress,
   isStepCompleted,
   markStepCompleted,
+  retainTrackingAfterSuccess,
   writeUploadProgress,
 } from "../upload-progress.js";
 import { describeInactivityDuration, persistSpinnerWarning } from "./inactivity.js";
@@ -59,12 +64,8 @@ export function writeNemarMetadata(
         if (existsSync(bidsignorePath)) {
           bidsignoreContent = readFileSync(bidsignorePath, "utf-8");
         }
-        if (!bidsignoreContent.includes(".nemar/")) {
-          const newContent = bidsignoreContent
-            ? `${bidsignoreContent.trimEnd()}\n.nemar/\n`
-            : ".nemar/\n";
-          writeFileSync(bidsignorePath, newContent);
-        }
+        const bidsignore = withBidsignoreEntry(bidsignoreContent, NEMAR_BIDSIGNORE_ENTRY);
+        if (bidsignore.changed) writeFileSync(bidsignorePath, bidsignore.content);
         console.log(chalk.dim("  Updated .bidsignore for NEMAR metadata"));
       } catch (writeErr) {
         console.log(
@@ -289,12 +290,26 @@ export async function saveDatasetStep(
   return ok();
 }
 
-/** Step 12: Push metadata to GitHub (gated; partial-success warns). */
-export async function pushMetadata(absolutePath: string, progress: UploadProgress): Promise<Step> {
+/**
+ * Step 12: Push metadata to GitHub (gated; partial-success warns).
+ *
+ * The push vouches for an unverified special remote (git-annex 10.20261113 and later, #2675) only
+ * when it is in `expectedRemotes`, the `nemar-s3` the S3 step configured in this invocation from
+ * the backend's credentials response (`DataStepsResult.expectedRemotes`), or one of NEMAR's
+ * pinned defaults. It never takes a bucket from `.nemar/config.json`, which a resumed upload reads
+ * and its user can edit.
+ */
+export async function pushMetadata(
+  absolutePath: string,
+  progress: UploadProgress,
+  expectedRemotes: ExpectedRemotes = {},
+): Promise<Step> {
   if (!isStepCompleted(progress, "github_push")) {
     const spinner = ora("Pushing metadata to GitHub...").start();
 
-    const githubPushResult = await pushToGitHub(absolutePath);
+    const githubPushResult = await pushToGitHub(absolutePath, "origin", undefined, {
+      expectedRemotes,
+    });
     if (!githubPushResult.success) {
       writeUploadProgress(absolutePath, progress);
       printStepFailure(spinner, "Failed to push to GitHub", githubPushResult.error);
@@ -397,8 +412,10 @@ export function printUploadSuccess(
   // Protection is applied when creating a DOI (admin dataset doi create) or making public.
 
   // Step 13: Success!
-  // Clear progress file and update last upload timestamp
-  clearUploadProgress(absolutePath);
+  // #2141: keep the per-file records and the tracking stamp (every other
+  // step stamp is dropped), so a re-run with an unchanged file list does not re-track every
+  // data file; then update the last upload timestamp.
+  retainTrackingAfterSuccess(absolutePath);
   updateLastUpload(absolutePath);
 
   console.log();

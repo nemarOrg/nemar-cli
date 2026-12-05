@@ -57,16 +57,38 @@ import { isNonProductionEnv } from "./environment.js";
 // --- The statements ----------------------------------------------------------------------------------------
 
 /**
- * The newest stamp of the recipe for the dataset `d`, as the row's run: `?1` recipe, `?3` recipe version,
- * `?4` executor, `?5` runner (each null for any). Never `refused`, never a hold.
+ * The newest stamp of the recipe for the dataset `d`: `?1` recipe, `?3` recipe version, `?4` executor, `?5`
+ * runner (each null for any). Never `refused`, never a hold.
  */
-const NEWEST_STAMP_SQL = `SELECT x.id FROM compute_pipeline_stamps x
+const NEWEST_ANY_STAMP_SQL = `SELECT x.id FROM compute_pipeline_stamps x
      WHERE x.dataset_id = d.dataset_id AND x.recipe = ?1 AND x.state <> 'refused'
        AND ${NOT_HOLD_STAMP_SQL("x")}
        AND (?3 IS NULL OR x.recipe_version = ?3)
        AND (?4 IS NULL OR EXISTS (SELECT 1 FROM compute_jobs xj WHERE xj.id = x.job_id AND xj.executor = ?4))
        AND (?5 IS NULL OR EXISTS (SELECT 1 FROM compute_jobs xj WHERE xj.id = x.job_id AND xj.runner_id = ?5))
      ORDER BY x.id DESC LIMIT 1`;
+
+/**
+ * The row's run (ADR 0118, amendment of 2026-11-30): the newest stamp, unless it has ended and its tuple has a
+ * succeeded stamp, which an administrator's rerun can leave behind a newer attempt. Then the run is the tuple's
+ * succeeded stamp that holds a derivative (a rerun that read the same input adds none, `duplicate_key`), else its
+ * newest succeeded stamp. A live stamp is always the run. The run filters apply to the succeeded stamp too.
+ *
+ * Without reruns this changes the run in one case only: a success that a record rewrote into the tuple (claimed under
+ * an older registry tuple, so with a LOWER id than a newer attempt of this one that ended failed). The newest stamp is
+ * then that failed attempt, and the grid shows the success, which is what the tuple holds. Otherwise no ended stamp
+ * of a tuple follows its success, and the newest stamp is the run.
+ */
+const NEWEST_STAMP_SQL = `SELECT COALESCE((
+    SELECT y.id FROM compute_pipeline_stamps y
+     WHERE n.state <> 'dispatched' AND y.state = 'succeeded'
+       AND y.dataset_id = n.dataset_id AND y.version = n.version AND y.recipe = n.recipe
+       AND y.recipe_version = n.recipe_version AND y.engine = n.engine AND y.input = n.input
+       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM compute_jobs yj WHERE yj.id = y.job_id AND yj.executor = ?4))
+       AND (?5 IS NULL OR EXISTS (SELECT 1 FROM compute_jobs yj WHERE yj.id = y.job_id AND yj.runner_id = ?5))
+     ORDER BY EXISTS (SELECT 1 FROM compute_derivatives yd WHERE yd.stamp_id = y.id) DESC, y.id DESC
+     LIMIT 1), n.id)
+  FROM compute_pipeline_stamps n WHERE n.id = (${NEWEST_ANY_STAMP_SQL})`;
 
 /**
  * Every eligible dataset with its run, over a predicate: `?1` recipe, `?2` dataset (null for all), `?3` to

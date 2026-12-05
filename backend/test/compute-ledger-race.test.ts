@@ -18,7 +18,7 @@
  * against (the table says so), so a test that needs to know what is left sets it first.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import {
   type HoldResult,
   type PoolRow,
@@ -35,26 +35,21 @@ import {
 } from "../src/services/compute-ledger";
 import { getPolicy, putPolicy } from "../src/services/compute-policy";
 import {
-  type MiniflareD1,
   jobId,
   ledgerCount,
-  miniflareD1,
+  miniflareD1ForFile,
   poolTotals,
   seeded,
   totalsDisagreements,
 } from "./helpers/compute-ledger";
 
-let mf: MiniflareD1;
+// A test abandoned at its timeout takes workerd with it; the helper gives the next test a new D1.
+const ledger = miniflareD1ForFile();
 let d1: D1Database;
 
-beforeAll(async () => {
-  mf = await miniflareD1();
-  d1 = mf.d1;
-}, 60_000);
-
-afterAll(async () => {
-  await mf?.dispose();
-}, 30_000);
+beforeEach(() => {
+  d1 = ledger.d1;
+});
 
 let seq = 0;
 const next = () => ++seq;

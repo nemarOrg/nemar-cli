@@ -25,7 +25,11 @@ import { userMeResponseSchema, webUserSchema } from "../../shared/contract/user.
 import { authWebRoutes } from "../src/routes/auth-web";
 import { userRoutes } from "../src/routes/users";
 import { hashAuthCode } from "../src/services/auth-code";
-import { type ProfileGapRow, profileGapsForRow } from "../src/services/profile-gaps";
+import {
+  type ProfileGapRow,
+  orcidSignedInSql,
+  profileGapsForRow,
+} from "../src/services/profile-gaps";
 import { hashApiKey } from "../src/services/token";
 import { checkUploadAccessRequest } from "../src/services/upload-access";
 import { issueSession } from "../src/services/web-session";
@@ -104,7 +108,8 @@ interface Overrides {
 function rowFor(email: string): ProfileGapRow {
   const row = db
     .query<ProfileGapRow, [string]>(
-      `SELECT status, account_kind, email_verified, orcid_verified, username, given_name, family_name,
+      `SELECT status, account_kind, email_verified, orcid_verified,
+              ${orcidSignedInSql("users.id")} AS orcid_signed_in, username, given_name, family_name,
               github_username, city, country, affiliation FROM users WHERE email = ?`,
     )
     .get(email);
@@ -164,6 +169,13 @@ async function seedUser(overrides: Overrides = {}): Promise<number> {
     await hashApiKey(USER_KEY),
     USER_KEY.slice(0, 8),
   );
+  // A verified iD on a web account came from an ORCID sign-in, which writes this row; without it the
+  // published view would also raise the compute-access `orcid_signed_in` gap (#2098).
+  if (row.orcid_verified === 1) {
+    db.query(
+      "INSERT INTO oauth_identities (user_id, provider, provider_subject) VALUES (?, 'orcid', '0000-0002-1825-0097')",
+    ).run(u.id);
+  }
   return u.id;
 }
 
@@ -485,6 +497,7 @@ describe("one row, three answers", () => {
           account_kind: string;
           email_verified: number;
           orcid_verified: number;
+          orcid_signed_in: number;
           username: string | null;
           given_name: string | null;
           family_name: string | null;
@@ -495,7 +508,8 @@ describe("one row, three answers", () => {
         },
         [string]
       >(
-        `SELECT status, account_kind, email_verified, orcid_verified, username, given_name, family_name,
+        `SELECT status, account_kind, email_verified, orcid_verified,
+                ${orcidSignedInSql("users.id")} AS orcid_signed_in, username, given_name, family_name,
                 github_username, city, country, affiliation FROM users WHERE email = ?`,
       )
       .get(USER_EMAIL);
@@ -509,6 +523,7 @@ describe("one row, three answers", () => {
       account_kind: row.account_kind,
       email_verified: row.email_verified === 1,
       orcid_verified: row.orcid_verified === 1,
+      orcid_signed_in: row.orcid_signed_in === 1,
       username: row.username,
       given_name: row.given_name,
       family_name: row.family_name,

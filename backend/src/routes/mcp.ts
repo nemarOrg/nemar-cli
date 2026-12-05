@@ -33,6 +33,7 @@ import { Hono } from "hono";
 import type { ZarrRoutesLike } from "../mcp/index-reader.js";
 import { buildMcpServer } from "../mcp/server.js";
 import { rateLimiter } from "../middleware/rateLimit.js";
+import { exceptionReason, withErrorReason } from "../middleware/server-errors.js";
 import { GITHUB_RAW_ORIGIN } from "../services/github/shared.js";
 import type { Bindings } from "../types/bindings.js";
 import { type CacheLike, allowedOrigin, corsHeaders, zarrDataRoutes } from "./zarr-data.js";
@@ -131,7 +132,11 @@ export function createMcpRoutes(deps: McpRoutesDeps = defaultDeps): Hono<{ Bindi
   // CORS-less Workers 500 -- same rationale as zarr-data.ts's app.onError.
   app.onError((err, c) => {
     console.error("[mcp] unhandled", { path: c.req.path }, err);
-    return c.body(null, 500, mcpCorsHeaders(c.req.header("origin") ?? null));
+    // The entry point's `recordServerErrors` records `exception:<name>` and removes the header (#2634).
+    return withErrorReason(
+      c.body(null, 500, mcpCorsHeaders(c.req.header("origin") ?? null)),
+      exceptionReason(err),
+    );
   });
 
   // Rate limiter: the same double-cast bridge and OPTIONS exemption

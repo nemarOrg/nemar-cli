@@ -502,11 +502,11 @@ export const COMPUTE_PIPELINE_RUN_LIMIT_MAX = 100;
 /**
  * The most datasets ONE invocation dispatches, whoever asks and whatever the limit and the caps say. A
  * Worker request cannot be trusted to carry 100 dispatches: one dispatch is about 25 subrequests (the
- * dataset and version reads, the claim, the job's batch and records, the submit), so 100 are about 2,500
- * against an allowance of about 1,000 per invocation in this project's older model (ADR 0118 records
- * 10,000 for the compute crons and asks for a measurement; none has been taken for this route), and each
- * one waits on the job platform in turn. The count of about 25 treats every D1 and R2 binding call as a
- * subrequest, although whether they count is UNVERIFIED (the daily dispatcher's header says the same).
+ * dataset and version reads, the claim, the job's batch and records, the submit), so 100 are about 2,500,
+ * inside 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in backend/src/lib/invocation-budget.ts), but their
+ * D1 statements count against D1_QUERIES_PER_INVOCATION as well, and no measurement has been taken for this
+ * route; and each one waits on the job platform in turn. The count of about 25 treats every D1 and R2
+ * binding call as a subrequest, as Cloudflare's Workers limits page does.
  * It is also the daily dispatcher's bound per tick (`CRON_DISPATCH_PER_TICK` is this constant); a run
  * that wants more is asked again. Raising it needs a measurement first.
  */
@@ -563,6 +563,12 @@ export interface ComputePipelineRunRequest {
   eligible?: boolean;
   limit?: number;
   dry_run?: boolean;
+  /**
+   * An administrator's rerun of ONE named dataset (ADR 0118, amendment of 2026-11-30), never with `eligible` or
+   * `dry_run`: the run may claim a tuple whose last run finished (`succeeded` or `failed`), and is still refused
+   * `live_attempt_exists` while a run of the tuple is in flight. The daily dispatcher never sets it.
+   */
+  rerun?: boolean;
 }
 
 /**
@@ -570,15 +576,17 @@ export interface ComputePipelineRunRequest {
  * is refused with is one of the ledger's (`COMPUTE_REFUSAL_CODES`) and keeps the status
  * `COMPUTE_REFUSAL_STATUS` gives it, so no status is declared twice.
  *  - `runners_disabled`: a runner run while the runners switch is off (503, the runner protocol's status).
- *  - `tapis_unconfigured`: a Tapis-executor run while the Worker has no usable Tapis configuration (503).
- *    It is refused before anything is written, so no hold waits for a submit that cannot happen; it is
- *    the same for every dataset, recipe and pool, so it stops a run over the queue and ends the daily one.
  *  - `create_failed`: the job could not be written (502); `run_failed`: the run stopped on an
  *    unexpected error (500), a platform fault and not a refusal of the request.
  *  - `daily_cap_reached`: NEMAR's pipelines have made as many jobs today as the owner allows (409). It
  *    stops a run over the eligible datasets; a single named dataset is counted and never refused by it.
  *    No path answers it as an HTTP status today: it appears only as `stopped_by` of a 200 or 201 run, and
  *    the status is declared because every word a run can stop with has one.
+ *
+ * `tapis_unconfigured` (503) is not in this list: it is a ledger word, shared with a person's job and a
+ * partner's new reservation, and a Tapis-executor run while the Worker has no usable Tapis configuration is
+ * refused with it before any stamp, hold, ledger entry, job, record or audit row is written; it is the same
+ * for every dataset, recipe and pool, so it stops a run over the queue and ends the daily one.
  */
 export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   recipe_not_automatic: 422,
@@ -619,12 +627,6 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   version_tag_absent: 409,
   /** The runners switch is off (portable compute): the status is the runner protocol's, declared once. */
   runners_disabled: RUNNER_REFUSAL_STATUS.runners_disabled,
-  /**
-   * A Tapis-executor run (`nemar-floor`, one dataset or `eligible`, from an administrator, the daily
-   * dispatcher or any other caller) while the Worker has no usable Tapis configuration: refused before any
-   * stamp, hold, ledger entry, job, record or audit row is written, and nothing reaches a tenant.
-   */
-  tapis_unconfigured: 503,
   daily_cap_reached: 409,
   create_failed: 502,
   run_failed: 500,
@@ -654,6 +656,8 @@ export const ComputePipelineResultSchema = z
     job_id: z.string().optional(),
     stamp_id: z.number().int().optional(),
     attempt: z.number().int().optional(),
+    /** A rerun only: the id of the succeeded stamp it follows. */
+    rerun_of: z.number().int().optional(),
     submit: z.string().optional(),
     /** A runner job only: false when its records did not land (`submit` is then `records_not_written`). */
     records_written: z.boolean().optional(),
@@ -737,7 +741,18 @@ export const ComputePipelineRunResponseSchema = z
       .passthrough()
       .optional(),
     would_dispatch: z
-      .array(z.object({ dataset_id: z.string(), version: z.string() }).passthrough())
+      .array(
+        z
+          .object({
+            dataset_id: z.string(),
+            version: z.string(),
+            /** A runner run's dataset: the memory its job would be granted, in MiB (ADR 0163). */
+            memory_mb: z.number().int().positive().optional(),
+            /** `sized` from the serving index, or the registry's figure. */
+            memory_basis: z.enum(["sized", "registry"]).optional(),
+          })
+          .passthrough(),
+      )
       .optional(),
     blocked: z
       .object({
@@ -778,6 +793,8 @@ export const ComputePipelineStampViewSchema = z
     input_engine: nullableString.optional(),
     /** A succeeded stamp: `sha256:` and what a Zarr run read, or `git:` and the commit a BIDS run read. */
     input_digest: nullableString.optional(),
+    /** An administrator's rerun: the id of the succeeded stamp it follows; null for an ordinary run. */
+    rerun_of: z.number().int().nullable().optional(),
     created_at: z.string(),
     /** While `dispatched`: when the Worker last examined the stamp. Once ended: when it ended. */
     updated_at: z.string(),
@@ -1133,6 +1150,11 @@ export const ComputeRunQualityResponseSchema = z
         expires_at: nullableString,
         superseded_at: nullableString,
         serving_index: nullableString,
+        /**
+         * How many stores in scope the run left unread, for a partial derivative (ADR 0123, amendment
+         * 2026-12-04); null for one that lacks none. Absent from a Worker older than the field.
+         */
+        unread_stores: z.number().int().nullable().optional(),
       })
       .passthrough()
       .nullable(),

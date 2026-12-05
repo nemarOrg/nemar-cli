@@ -17,7 +17,9 @@
  * (ADR 0106), and an administrator's compute review is a judgement about a person, so the proof here is
  * an `oauth_identities` row for provider `orcid`, which only a real ORCID sign-in writes. The `service`
  * and `test` kinds are exempt (ADR 0048): a service account has no human to prove an identity, and a test
- * persona is a human's secondary account.
+ * persona is a human's secondary account. The status reads the same row, through the matrix's
+ * `orcid_signed_in` gap and `orcidSignedInSql` (services/profile-gaps.ts), so an attested account is told
+ * before it asks (ADR 0106, amendment of 2026-12-02).
  *
  * THE DECISIONS. Each is ONE batch built here and run by the route: the state flip with its from-state in
  * the WHERE (a lost race writes nothing), the audit row only if the flip landed, and the rest guarded on
@@ -60,10 +62,11 @@ import type { AccountKind } from "../../../shared/contract/user.js";
 import { OIDC_COMPUTE_SCOPE_PREFIX } from "../../../shared/oidc.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
-import { ACTIVE_ACCOUNT_STATUSES } from "./account-tier";
+import { ACTIVE_ACCOUNT_STATUSES, isActiveAccountStatus } from "./account-tier";
 import { GRANT_INSERT_SQL } from "./compute-ledger";
 import { type ComputeReleaseStatement, computeReleaseStatements } from "./compute-release";
 import { oidcEndStatements } from "./oidc-cascade";
+import { orcidSignedInSql } from "./profile-gaps";
 import { isExactProduction } from "./repull-switches";
 
 // --- The request -------------------------------------------------------------------------------
@@ -121,13 +124,16 @@ function refusal(
  *     profile problem either.
  *  3. `email_not_verified`: the account's own step, with its own endpoint; every message about this
  *     request goes to that address.
- *  4. `orcid_not_proven`: who they are, proven by a sign-in (`missing: ["orcid_verified"]`).
+ *  4. `orcid_not_proven`: who they are, proven by a sign-in (`missing: ["orcid_signed_in"]`).
  *  5. `profile_incomplete`: the remaining gaps that stop compute access, AT ONCE.
  *
  * The gap list is `profileGapFields(..., "compute_access")` over the same matrix `/users/me` reports, so a
- * refusal and a status nudge cannot name different fields (ADR 0045). It is split at `email_verified`
- * because the inbox has its own code; the ORCID flag is not in the compute list at all (the proof is the
- * row above).
+ * refusal and a status nudge cannot name different fields (ADR 0045). The ORCID proof is the matrix's
+ * `orcid_signed_in` row, which blocks compute access alone and reads the `oauth_identities` row
+ * (`orcid_proven`), not the `users.orcid_verified` flag (#2098; ADR 0106, amendment of 2026-12-02). The
+ * exemption of the `service` and `test` kinds is that row's, so the account's kind goes in with the
+ * proof. The list is split at `email_verified` and at `orcid_signed_in` because each has its own code, so
+ * neither reaches `profile_incomplete`.
  */
 export function checkComputeAccessRequest(
   profile: ComputeAccessProfile,
@@ -161,6 +167,11 @@ export function checkComputeAccessRequest(
   const gaps = profileGapFields(
     {
       email_verified: profile.email_verified === 1,
+      // Both REQUIRED here: the row reads an absent proof as unproven and an absent kind as not
+      // exempt (ADR 0048, fails closed), so leaving either out refuses every account. The flag
+      // (`orcid_verified`) is not passed: its row blocks upload access only.
+      orcid_signed_in: profile.orcid_proven,
+      account_kind: profile.account_kind,
       given_name: profile.given_name,
       family_name: profile.family_name,
       affiliation: profile.affiliation,
@@ -178,15 +189,15 @@ export function checkComputeAccessRequest(
     );
   }
 
-  const exempt = profile.account_kind === "service" || profile.account_kind === "test";
-  if (!profile.orcid_proven && !exempt) {
+  if (gaps.includes("orcid_signed_in")) {
     return refusal(
       "orcid_not_proven",
       "Prove your ORCID iD by signing in with ORCID before requesting compute access",
-      ["orcid_verified"],
+      ["orcid_signed_in"],
     );
   }
 
+  // The two checks above returned on their own fields, so `gaps` here names neither: it is the profile.
   if (gaps.length > 0) {
     return refusal(
       "profile_incomplete",
@@ -247,8 +258,7 @@ export function termsUnpublished(env: Pick<Bindings, "ENVIRONMENT">): boolean {
 export const COMPUTE_ACCESS_REQUEST_ROW_SQL = `SELECT id, username, email, given_name, family_name, github_username,
          city, country, affiliation, orcid, account_kind, email_verified,
          compute_access, compute_access_requested_at, compute_access_notified_at, compute_purpose, compute_terms_version,
-         EXISTS (SELECT 1 FROM oauth_identities oi
-                  WHERE oi.user_id = users.id AND oi.provider = 'orcid') AS orcid_proven
+         ${orcidSignedInSql("users.id")} AS orcid_proven
     FROM users
    WHERE id = ? AND deleted_at IS NULL`;
 
@@ -288,6 +298,17 @@ export const DECISION_AUDIT_ACTION: Readonly<Record<ComputeAccessDecision, strin
   suspend: "compute_access_suspended",
   revoke: "compute_access_revoked",
 };
+
+/**
+ * THE ONE GOOD-STANDING RULE of a grant, over an account row read back: not deleted, and a status in
+ * `ACTIVE_ACCOUNT_STATUSES` (verified or approved). The grant route's checks and the administrator's
+ * listing (`in_good_standing`) both call it, so the listing cannot call an account fit for a grant the
+ * grant then refuses. {@link GOOD_STANDING} is the same rule as a WHERE term, built from the same list,
+ * for the statements that must say it again inside the batch.
+ */
+export function inGoodStanding(account: { deleted_at: string | null; status: string }): boolean {
+  return account.deleted_at === null && isActiveAccountStatus(account.status);
+}
 
 /** The account's standing, as a WHERE term over `users` with no alias: not deleted, status verified or approved. */
 const GOOD_STANDING = `deleted_at IS NULL AND status IN (${ACTIVE_ACCOUNT_STATUSES.map((s) => `'${s}'`).join(", ")})`;

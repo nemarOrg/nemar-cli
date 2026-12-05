@@ -1,0 +1,22 @@
+{
+  "GMT_offset": -21600,
+  "anonymized_name": "",
+  "byte_order_code": 1,
+  "channel_description": "ask avery.marlow@example.org",
+  "channel_name": "state_ImplantStimulation",
+  "end_time": 1712354430600000,
+  "file_type_string": "tmet",
+  "mef_version_major": 3,
+  "mef_version_minor": 0,
+  "recording_location": "Ward 4, phone +1 555 010 0123",
+  "recording_time_offset": 0,
+  "reference_description": "None",
+  "section_2_encryption": -1,
+  "section_3_encryption": -2,
+  "session_description": "copied from /Users/amarlow/mef",
+  "session_name": "sub-c02_ses-Longterm_task-Stimulation_acq-Stim612001_run-72_ieeg",
+  "start_time": 1712354402000000,
+  "subject_ID": "None",
+  "subject_name_1": "none",
+  "subject_name_2": "none"
+}

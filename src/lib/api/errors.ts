@@ -56,6 +56,12 @@ export class ApiError extends Error {
   public rawBody?: unknown;
   /** The `Retry-After` of the response, in seconds, when it sent a number (a 429, a 503). */
   public retryAfterSeconds?: number;
+  /**
+   * The headers of the response that refused, when there was one (absent for a network failure).
+   * A caller that logs a 5xx reads `cf-ray` from them, which ties the line to the server's own
+   * record of the failure (ADR 0151).
+   */
+  public responseHeaders?: Headers;
 
   constructor(
     public statusCode: number,

@@ -25,6 +25,7 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   finishAtTapis,
@@ -44,7 +45,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await fx.reset();
   await seedComputeUsers(fx.harness.db);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();
@@ -147,6 +148,12 @@ describe("the body is strict", () => {
       "a dry_run that is not a boolean",
       { recipe: "nemar-floor", dataset: "nm000104", dry_run: "yes" },
     ],
+    ["a rerun over the eligible datasets", { recipe: "nemar-floor", eligible: true, rerun: true }],
+    [
+      "a rerun that is a dry run",
+      { recipe: "nemar-floor", dataset: "nm000104", rerun: true, dry_run: true },
+    ],
+    ["a rerun that is not a boolean", { recipe: "nemar-floor", dataset: "nm000104", rerun: 1 }],
   ];
   for (const [name, body] of bad) {
     test(`${name} is invalid_body, and nothing is written`, async () => {
@@ -498,5 +505,91 @@ describe("the status", () => {
     await finishAtTapis(fx, env, jobId, { outputs: floorOutputs() });
     const read = await status("admin", "", env);
     expect(read.body.stamps[0]).toMatchObject({ state: "succeeded", job_id: jobId });
+  });
+});
+
+describe("an administrator's rerun (ADR 0118, amendment of 2026-11-30)", () => {
+  test("a deferred rerun says that nothing retries it; an ordinary deferral says a later dispatch does (MUTATION: drop the rerun sentence)", async () => {
+    const env = await world(["nm000104", "nm000105"]);
+    const made = await run("admin", { recipe: "nemar-floor", dataset: "nm000104" }, env);
+    await finishAtTapis(fx, env, made.body.results[0].job_id, { outputs: floorOutputs() });
+    await status("admin", "", env);
+    const bare = fx.env({ GITHUB_APP_ID: undefined, GITHUB_APP_PRIVATE_KEY: undefined });
+    const rerun = await run(
+      "admin",
+      { recipe: "nemar-floor", dataset: "nm000104", rerun: true },
+      bare,
+    );
+    expect([rerun.status, rerun.body.code, rerun.body.reason]).toEqual([
+      503,
+      "source_commit_deferred",
+      "no_github_credentials",
+    ]);
+    expect(rerun.body.error).toContain("Nothing retries a rerun");
+    expect(rerun.body.error).not.toContain("a later dispatch tries again");
+    const plain = await run("admin", { recipe: "nemar-floor", dataset: "nm000105" }, bare);
+    expect(plain.body.code).toBe("source_commit_deferred");
+    expect(plain.body.error).toContain("a later dispatch tries again");
+  });
+
+  test("passes a succeeded run, names it, and is audited as a rerun; a live run still refuses it (MUTATION: drop rerun from the dispatch call; drop rerun from the audit)", async () => {
+    const env = await world(["nm000104"]);
+    const body = { recipe: "nemar-floor", dataset: "nm000104" };
+    const first = await run("admin", body, env);
+    expect(first.status).toBe(201);
+    await finishAtTapis(fx, env, first.body.results[0].job_id, { outputs: floorOutputs() });
+    expect((await status("admin", "", env)).body.stamps[0]).toMatchObject({
+      state: "succeeded",
+      rerun_of: null,
+    });
+
+    // The default stands: without the flag the finished tuple is refused.
+    const plain = await run("admin", body, env);
+    expect([plain.status, plain.body.code]).toEqual([409, "live_attempt_exists"]);
+
+    const rerun = await run("admin", { ...body, rerun: true }, env);
+    expect(rerun.status).toBe(201);
+    expect(ComputePipelineRunResponseSchema.safeParse(rerun.body).success).toBe(true);
+    const firstStamp = first.body.results[0].stamp_id as number;
+    expect(rerun.body.results[0]).toMatchObject({ ok: true, attempt: 2, rerun_of: firstStamp });
+    const read = await status("admin", "", env);
+    expect(ComputePipelineStatusResponseSchema.safeParse(read.body).success).toBe(true);
+    expect(read.body.stamps[0]).toMatchObject({
+      attempt: 2,
+      state: "dispatched",
+      rerun_of: firstStamp,
+    });
+
+    // The rerun is live now: a second rerun is refused, so two jobs never race on one tuple.
+    const racing = await run("admin", { ...body, rerun: true }, env);
+    expect([racing.status, racing.body.code]).toEqual([409, "live_attempt_exists"]);
+
+    const details = (await audits(env)).map((a) => JSON.parse(a.details));
+    expect(details).toEqual([
+      { mode: "dataset", executor: "tapis", dispatched: 1, refused: 0, stopped_by: null },
+      {
+        mode: "dataset",
+        executor: "tapis",
+        dispatched: 0,
+        refused: 1,
+        stopped_by: "live_attempt_exists",
+      },
+      {
+        mode: "dataset",
+        executor: "tapis",
+        dispatched: 1,
+        refused: 0,
+        stopped_by: null,
+        rerun: true,
+      },
+      {
+        mode: "dataset",
+        executor: "tapis",
+        dispatched: 0,
+        refused: 1,
+        stopped_by: "live_attempt_exists",
+        rerun: true,
+      },
+    ]);
   });
 });

@@ -19,11 +19,12 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import pkg from "../../../package.json" with { type: "json" };
 import { type McpToolName, SEARCH_DATASETS_MAX_FILTERS } from "../../../shared/contract/mcp.js";
 import { FACETS } from "../../../shared/facets.js";
+import { MODALITY_VOCABULARY_NOTE } from "../../../shared/modality-filter.js";
 import type { CacheLike } from "../routes/zarr-data.js";
 import { GITHUB_RAW_ORIGIN } from "../services/github/shared.js";
 import { recordMcpToolCall } from "../services/mcp-metrics.js";
 import type { Bindings } from "../types/bindings.js";
-import type { ZarrRoutesLike } from "./index-reader.js";
+import { type ZarrRoutesLike, indexReadLimitNote } from "./index-reader.js";
 import {
   describeDatasetInputSchema4,
   describeDatasetOutputSchema4,
@@ -165,7 +166,7 @@ export function buildMcpServer(deps: BuildMcpServerDeps): McpServer {
     "search_datasets",
     {
       title: "Search datasets",
-      description: `Search or browse the public NEMAR dataset catalog. A free-text query runs the exact-id, full-text and semantic tiers in that order. A phrase of several words is then judged for relevance and returns only the datasets judged to answer it, so a short list is a real answer, not a gap; a single word lists the datasets that mention it (up to 300). A modality named in the query ("sleep eeg") puts datasets with that modality first. Every other parameter narrows the result set, and they compose. Beyond modality, task, HED presence and Zarr status you can filter by author, license tier, DOI presence, fidelity-verified Zarr, data completeness and recency, plus these declared facets: ${FACET_LABELS}. Each parameter's own description gives the value syntax it accepts. Pass ONLY the names this schema declares: an undeclared name is accepted and silently ignored, which returns unfiltered results that look filtered. At most ${SEARCH_DATASETS_MAX_FILTERS} narrowing filters may be combined in one call; a call setting more is refused rather than truncated. Several facet columns are only partly populated, so a filter can exclude rows whose value is simply unknown; pass include_unknown: true to admit those. A count of 0 is not an error -- an unrecognized modality/task value simply matches nothing; call describe_dataset on a hit to see the catalog's actual vocabulary.`,
+      description: `Search or browse the public NEMAR dataset catalog. A free-text query runs the exact-id, full-text and semantic tiers in that order. A phrase of several words is then judged for relevance and returns only the datasets judged to answer it, so a short list is a real answer, not a gap; a single word lists the datasets that mention it (up to 300). A modality named in the query ("sleep eeg") puts datasets with that modality first. Every other parameter narrows the result set, and they compose. Beyond modality, task, HED presence and Zarr status you can filter by author, license tier, DOI presence, fidelity-verified Zarr, data completeness and recency, plus these declared facets: ${FACET_LABELS}. Each parameter's own description gives the value syntax it accepts. Pass ONLY the names this schema declares: an undeclared name is accepted and silently ignored, which returns unfiltered results that look filtered. At most ${SEARCH_DATASETS_MAX_FILTERS} narrowing filters may be combined in one call; a call setting more is refused rather than truncated. Several facet columns are only partly populated, so a filter can exclude rows whose value is simply unknown; pass include_unknown: true to admit those. A count of 0 is not an error -- an unrecognized modality/task value simply matches nothing. ${MODALITY_VOCABULARY_NOTE}`,
       inputSchema: searchDatasetsInputSchema4,
       outputSchema: searchDatasetsOutputSchema4,
     },
@@ -182,10 +183,7 @@ export function buildMcpServer(deps: BuildMcpServerDeps): McpServer {
     "describe_dataset",
     {
       title: "Describe dataset",
-      description:
-        "Get a dataset's descriptive metadata (name, DOI, license, citation, modalities, " +
-        "tasks, subject count, HED and Zarr status) plus a cost_hint naming the cheapest next " +
-        "tool to call. Never reads index.json -- the largest index in the catalog is 12.8 MB.",
+      description: `Get a dataset's descriptive metadata (name, DOI, license, citation, modalities, tasks, subject count, HED and Zarr status) plus a cost_hint naming the cheapest next tool to call. Never reads index.json; ${indexReadLimitNote()}.`,
       inputSchema: describeDatasetInputSchema4,
       outputSchema: describeDatasetOutputSchema4,
     },

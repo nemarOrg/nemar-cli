@@ -4,8 +4,8 @@
  * here in phase 3, issue #1295) -- NOT `ZARR_CATALOG_CANDIDATE_SQL`
  * (`services/zarr-catalog.ts`), whose WHERE hardcodes `zarr_status = 'ready'`:
  * this tool must describe a PENDING dataset too, so only that query's column
- * list is borrowed. Never `index.json` -- the largest index in the catalog is
- * 12.8 MB, and this tool answers a question `catalog.json` already answers
+ * list is borrowed. Never `index.json` -- see `INDEX_SIZE_SURVEY` in
+ * `mcp/index-reader.ts` for how large one gets -- and this tool answers a question `catalog.json` already answers
  * per dataset (see the compute-minimization rules in
  * `.context/mcp-server-design.md` section 1). `latest_version` is not a
  * stored column; the SAME correlated subquery `GET /datasets` uses

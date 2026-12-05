@@ -13,6 +13,12 @@
  * #1272 phase 4, #1284; ADR 0048) needs no such narrowing here -- migration
  * 0082's CHECK constraint closes its vocabulary at the database, unlike the
  * `role`-based exemption this replaced.
+ *
+ * `orcid_signed_in` is not a column at all but a fact about another table (an
+ * `oauth_identities` row for ORCID), so the SQL that reads it is declared here
+ * too, once, as {@link orcidSignedInSql}: the two payloads and the compute
+ * access request select it with the same text, and so cannot disagree about
+ * which accounts have signed in (#2098; ADR 0106, amendment of 2026-12-02).
  */
 
 import {
@@ -22,6 +28,35 @@ import {
 } from "../../../shared/contract/profile-gaps.js";
 import type { AccountKind, AccountStatus } from "../../../shared/contract/user.js";
 import { flag } from "../db/flag";
+
+/**
+ * A SELECT expression that is 1 when the account has signed in with ORCID, else 0: an
+ * `oauth_identities` row for provider `orcid`, which only a real ORCID sign-in writes (ADR 0106; an
+ * owner's attestation sets `users.orcid_verified` and writes no such row). `userIdColumn` names the
+ * account's id in the caller's FROM clause.
+ *
+ * This is the compute-access request's proof, unchanged (`orcid_proven` in services/compute-access.ts),
+ * and the fact the `orcid_signed_in` gap reads: one expression, so a status and a refusal cannot name
+ * different accounts. Deliberately not `ORCID_PROVEN_SQL` (services/oidc-identity.ts), which also asks
+ * that the row's subject equal `users.orcid`; moving the request to it would change whom it refuses.
+ */
+export function orcidSignedInSql(userIdColumn: "users.id" | "u.id"): string {
+  return `EXISTS (SELECT 1 FROM oauth_identities oi
+                  WHERE oi.user_id = ${userIdColumn} AND oi.provider = 'orcid')`;
+}
+
+/**
+ * The `orcid_signed_in` column as the four payload rows select it ({@link orcidSignedInSql} named for
+ * {@link ProfileGapRow}). `GET /users/me` (`USERS_ME_ROW_SQL`), `POST /auth/code/verify`
+ * (`PUBLIC_USER_BY_EMAIL_SQL`), the by-id re-read behind `publicUser` (`PUBLIC_USER_BY_ID_SQL`) and the
+ * `/auth/me` session lookup (`SESSION_LOOKUP_SQL`) all use it, and
+ * `backend/test/compute-access-orcid-gap.test.ts` runs each of the four against a real database, so a
+ * query that drops it fails there rather than compiling and raising the gap for everyone once the
+ * compute terms are published.
+ */
+export function orcidSignedInColumn(userIdColumn: "users.id" | "u.id"): string {
+  return `${orcidSignedInSql(userIdColumn)} AS orcid_signed_in`;
+}
 
 /**
  * The columns the gap rules read, as SQLite hands them over.
@@ -42,6 +77,10 @@ export interface ProfileGapRow {
   account_kind: AccountKind;
   email_verified: number | boolean;
   orcid_verified: number | boolean;
+  /** {@link orcidSignedInSql}, selected beside the columns. REQUIRED like every field here: an absent
+   *  value reads as not signed in, so a SELECT that forgot it would raise the compute-access gap for
+   *  every person once the compute terms are published; required makes that a compile error. */
+  orcid_signed_in: number | boolean;
   username: string | null;
   given_name: string | null;
   family_name: string | null;
@@ -70,6 +109,7 @@ export function profileGapsForRow(
       account_kind: row.account_kind,
       email_verified: flag(row.email_verified),
       orcid_verified: flag(row.orcid_verified),
+      orcid_signed_in: flag(row.orcid_signed_in),
       username: row.username,
       given_name: row.given_name,
       family_name: row.family_name,

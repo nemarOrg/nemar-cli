@@ -23,6 +23,13 @@
  * is the note `companion-name-mismatch`: counted and printed with its remedy, never a gap, since
  * the header was read in full and the `.eeg` is never read. Marker files are read up to 16 MiB,
  * headers up to 1 MiB.
+ *
+ * Coverage: a file past its byte limit, a `[Comment]` line or a marker description past the
+ * free-text rules' 4,096 characters is `partial` (`person-field-unread`), which no acknowledgment
+ * credits (ADR 0157): each can name a person, and an unread rest can hold either. A `DataFile` or
+ * `MarkerFile` past that bound is `partial` (`limit`). A file the reader could not place is
+ * `partial` (`person-field-unread`): outside `[Comment]` its lines go through the free-text rules,
+ * never a name rule.
  */
 
 import type { FormatReader, RangeSource, ReaderResult } from "../identifier-readers";
@@ -477,10 +484,13 @@ export function scanBrainVisionText(
     if (isAnotherFormat(binaryStart, text, BRAINVISION_SECTIONS)) {
       return { findings, coverage: "not-applicable" };
     }
+    // Outside `[Comment]`, no name rule reads its lines (a `[Patient]` name, a comment marker),
+    // and any line may hold a name: a person field unread (ADR 0157), never the credited
+    // `unsupported-version`.
     return {
       findings: unplacedFindings(text, sections),
       coverage: "partial",
-      incomplete: "unsupported-version",
+      incomplete: "person-field-unread",
     };
   }
   const { name } = splitPath(path);
@@ -496,7 +506,9 @@ export function scanBrainVisionText(
       ]
     : [["DataFile", `${base}${EEG}`]];
   let pathFlagged = false;
+  // A companion name cut (no person's field), and a comment or marker description cut.
   let cut = false;
+  let personCut = false;
   for (const [field, expected] of references) {
     const raw = entryValue(common, field);
     if (raw === undefined || raw === "") {
@@ -518,7 +530,7 @@ export function scanBrainVisionText(
 
   if (isHeader) {
     const comment = commentNameTokens(sections);
-    cut ||= comment.cut;
+    personCut ||= comment.cut;
     const token = comment.tokens[0];
     if (token !== undefined) {
       findings.push({
@@ -531,7 +543,7 @@ export function scanBrainVisionText(
   } else {
     const markers = sections.get("marker infos");
     const text = markerText(markers);
-    cut ||= text.cut;
+    personCut ||= text.cut;
     for (const f of text.findings) {
       if (f.kind === "local-user-path" && pathFlagged) continue;
       findings.push(f);
@@ -548,8 +560,13 @@ export function scanBrainVisionText(
   }
 
   const notes = unmatched ? { notes: ["companion-name-mismatch" as const] } : {};
-  // A file past the byte limit, or a value past the free-text cap, was read only in part.
-  if (!whole || cut) return { findings, coverage: "partial", incomplete: "limit", ...notes };
+  // A `[Comment]` line or a marker description past the free-text cap, or a file past the byte
+  // limit (whose rest can hold either), leaves a field that can name a person unread, which no
+  // acknowledgment credits (ADR 0157). A `DataFile` or `MarkerFile` past the cap is `limit`.
+  if (!whole || personCut) {
+    return { findings, coverage: "partial", incomplete: "person-field-unread", ...notes };
+  }
+  if (cut) return { findings, coverage: "partial", incomplete: "limit", ...notes };
   return { findings, coverage: "complete", ...notes };
 }
 
