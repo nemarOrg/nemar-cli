@@ -167,7 +167,7 @@ export type StartResponse =
  * with the review; a request that cannot be started as it stands is 409 and a closed code; a
  * hand-over that failed is 502 with the row that records it (not a refusal of the request, and not
  * a start, so no 2xx); and any other word is a fault of this route, a 500. `duplicate` and
- * `depositor_limit` are those other words: they belong to a screen result's start, and an
+ * `repository_limit` are those other words: they belong to a screen result's start, and an
  * administrator's start never answers them.
  */
 export function startResponseOf(

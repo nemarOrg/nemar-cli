@@ -45,9 +45,11 @@
  * cap reads add about 10. The sync then reconciles live progress (ADR 0134): at most 10 ended runs at about 4
  * reads and one batch each, and at most 10 pending `stored` rows at about 3 each, with the candidate and
  * pending reads, so about 80 more. The bound is therefore about 590 in the usual case and 790 at the worst,
- * counting
- * every D1 and R2 binding call as a subrequest although whether they count is UNVERIFIED, against an
- * allowance of 1,000 that the other daily jobs share. The cap is a ceiling and not a rate, and the pilot of
+ * counting every D1 and R2 binding call as a subrequest (Cloudflare's limits page says D1 and R2 calls are
+ * subrequests), against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts) that the
+ * other daily jobs share. The D1 statements among them count against 1,000 D1 queries
+ * (D1_QUERIES_PER_INVOCATION), a batch as one, also shared with the other daily jobs; that share is not
+ * separated here. The cap is a ceiling and not a rate, and the pilot of
  * twenty datasets takes two days. Raising the bound needs a measurement first.
  *
  * GITHUB (ADR 0143). Every run of the archive reads the commit of its version's tag before its claim: one

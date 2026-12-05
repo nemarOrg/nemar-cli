@@ -483,7 +483,7 @@ describe("nemar admin users kind-check", () => {
     const server = startAdminUserServer(users);
     try {
       const result = await runCli(["admin", "users", "kind-check"], server.url);
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).toBe(1);
       const combined = `${result.stdout}${result.stderr}`;
       expect(combined).toContain("kind mismatch");
       expect(combined).toContain("nemarOwner: expected 'service', found 'person'");
@@ -506,6 +506,90 @@ describe("nemar admin users kind-check", () => {
       expect(combined).not.toContain("test-owner: expected");
     } finally {
       server.stop();
+    }
+  });
+
+  test("absent accounts alone are informational: no finding, no fix sentence, exit 0 (#1298)", async () => {
+    seedAuthenticatedConfig();
+    const { nemarOwner: _o, nemarAdmin: _a, ...users } = allExpectedKinds();
+    const server = startAdminUserServer(users);
+    try {
+      const result = await runCli(["admin", "users", "kind-check"], server.url);
+      expect(result.exitCode).toBe(0);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("account absent");
+      expect(combined).toContain("nemarOwner");
+      expect(combined).toContain("nemarAdmin");
+      expect(combined).toContain("informational");
+      expect(combined).not.toContain("finding(s)");
+      expect(combined).not.toContain("nemar admin users kind <username> <kind>");
+      expect(combined).toContain("carry their expected kind");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a mismatch beside an absent account counts only the mismatch (#1298)", async () => {
+    seedAuthenticatedConfig();
+    const { nemarAdmin: _a, ...users } = allExpectedKinds();
+    users.nemarOwner = "person";
+    const server = startAdminUserServer(users);
+    try {
+      const result = await runCli(["admin", "users", "kind-check"], server.url);
+      expect(result.exitCode).toBe(1);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("nemarOwner: expected 'service', found 'person'");
+      expect(combined).toContain("account absent");
+      expect(combined).toContain("1 finding(s)");
+      expect(combined).not.toContain("2 finding(s)");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("every account absent means the wrong API, not a clean check: exit 1", async () => {
+    seedAuthenticatedConfig();
+    const server = startAdminUserServer({});
+    try {
+      const result = await runCli(["admin", "users", "kind-check"], server.url);
+      expect(result.exitCode).toBe(1);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("No operational account found; check the API URL.");
+      expect(combined).not.toContain("carry their expected kind");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a non-404 lookup error fails the check: exit 1, no clean summary", async () => {
+    seedAuthenticatedConfig();
+    const users = allExpectedKinds();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/notices") return Response.json({ notices: [] });
+        if (url.pathname === "/datasets/facets") return Response.json({});
+        const match = url.pathname.match(/^\/admin\/users\/([^/]+)$/);
+        if (!match) return Response.json({ error: "not found" }, { status: 404 });
+        const username = decodeURIComponent(match[1]);
+        if (username === "nemarAdmin") {
+          return Response.json({ error: "internal error" }, { status: 500 });
+        }
+        return Response.json({ user: { username, account_kind: users[username] } });
+      },
+    });
+    try {
+      const result = await runCli(
+        ["admin", "users", "kind-check"],
+        `http://localhost:${server.port}`,
+      );
+      expect(result.exitCode).toBe(1);
+      const combined = `${result.stdout}${result.stderr}`;
+      expect(combined).toContain("Account kind check failed");
+      expect(combined).not.toContain("carry their expected kind");
+    } finally {
+      server.stop(true);
     }
   });
 });

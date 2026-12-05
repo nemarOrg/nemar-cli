@@ -11,6 +11,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  confirmingCallOf,
   fetchPublicationReviewInputs,
   runPublicationReview,
 } from "../scripts/ci/publication-review";
@@ -312,7 +313,7 @@ describe("the input digest", () => {
     expect(report.v).toBe(PUBLICATION_REPORT_VERSION);
     expect(report.record).toEqual({
       prompt_version: "publication-review-prompt/5",
-      models: [{ model: "claude-haiku-5-5", effort: "max" }],
+      models: [{ model: "claude-opus-5-5", effort: "medium" }],
       input_digest: d,
       resolver_version: body.lineage.resolver_version,
       enrichment_source: null,
@@ -716,5 +717,28 @@ describe("a LICENSE leftover goes through the same pre-send as the file (ADR 014
     const { user } = buildPublicationReviewMessages({ facts, cleared, license, nonce: NONCE });
     expect(user).toContain("Added term number 0 of this file.");
     expect(user).not.toContain("Added term number 199 of this file.");
+  });
+});
+
+// Since 2026-11-29 (owner; ADR 0139 as amended) the confirming call is Opus 5.5 at medium, the
+// review's own call. The job takes exactly that pair from the inputs; the retired Sonnet 5.5 at max,
+// which an old Worker would still ask for across the release, is refused, so the run fails safe.
+describe("the confirming call the job accepts", () => {
+  test("Opus 5.5 at medium, with the review's budget; none for the review's own run", () => {
+    expect(confirmingCallOf(undefined)).toBeNull();
+    expect(confirmingCallOf({ model: "claude-opus-5-5", effort: "medium" })).toMatchObject({
+      model: "claude-opus-5-5",
+      shape: { effort: "medium", maxTokens: 128_000 },
+    });
+  });
+
+  test("the retired Sonnet 5.5 at max, or Opus at another effort, is refused", () => {
+    for (const confirm of [
+      { model: "claude-sonnet-5-5", effort: "max" },
+      { model: "claude-opus-5-5", effort: "max" },
+      { model: "claude-haiku-5-5", effort: "medium" },
+    ] as const) {
+      expect(() => confirmingCallOf(confirm)).toThrow(ReviewInputsError);
+    }
   });
 });

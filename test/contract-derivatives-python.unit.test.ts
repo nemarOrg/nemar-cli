@@ -28,10 +28,13 @@ import {
   DerivativeContractError,
   type DerivativeKeyFields,
   type StoreRowV2,
+  type StoreUnreadRow,
   derivativeKey,
   derivativeKeyText,
   inputDigestV2,
   inputDigestV2Text,
+  inputDigestV3,
+  inputDigestV3Text,
   storeLocationsSha256,
   storeLocationsText,
 } from "../shared/contract/derivatives.js";
@@ -50,6 +53,13 @@ const FILE = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as {
     also_with?: Array<{ labels?: unknown; attributes?: unknown }>;
   }>;
   input_digest_v2: Array<{ name: string; rows: unknown; text: string; digest: string }>;
+  input_digest_v3: Array<{
+    name: string;
+    read: unknown;
+    unread: unknown;
+    text: string;
+    digest: string;
+  }>;
   derivative_key: Array<{
     name: string;
     fields: Record<string, string>;
@@ -60,6 +70,7 @@ const FILE = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as {
     derivative_key: Array<{ name: string; fields: Record<string, unknown> }>;
     store_locations: Array<{ name: string; labels: unknown; attributes: unknown }>;
     input_digest_v2: Array<{ name: string; field: string; rows: unknown }>;
+    input_digest_v3: Array<{ name: string; field: string; read: unknown; unread: unknown }>;
   };
 };
 
@@ -167,6 +178,54 @@ def digest_text(rows):
             raise Refused("a path appears in two rows", "path")
     return "nemar.input-digest.v2\n" + "".join("\t".join(entry[1:]) + "\n" for entry in entries)
 
+CODE = re.compile(r"[a-z0-9_]{1,40}")
+
+def read_row_fields(row):
+    path = row_text(row.get("path"), "path")
+    group = row_text(row.get("group"), "group")
+    content = row.get("content_sha256")
+    if not isinstance(content, str) or DIGEST.fullmatch(content) is None:
+        raise Refused("content_sha256 must be 64 lowercase hexadecimal digits", "content_sha256")
+    locations = row.get("locations")
+    if not isinstance(locations, str) or not (locations == "none" or DIGEST.fullmatch(locations)):
+        raise Refused("locations must be none or 64 lowercase hexadecimal digits", "locations")
+    return path, group, content, locations
+
+def digest_v3_text(read, unread):
+    """nemar.input-digest.v3: read rows as v2's, unread rows path TAB group TAB unread TAB code."""
+    if not isinstance(read, list):
+        raise Refused("the read rows must be a list", "stores_content")
+    if not isinstance(unread, list):
+        raise Refused("the unread rows must be a list", "stores_unread_rows")
+    entries = []
+    for row in read:
+        if not isinstance(row, dict):
+            raise Refused("a read row is not an object", "stores_content")
+        entries.append(read_row_fields(row))
+    for row in unread:
+        if not isinstance(row, dict):
+            raise Refused("an unread row is not an object", "stores_unread_rows")
+        path = row_text(row.get("path"), "path")
+        group = row_text(row.get("group"), "group")
+        code = row.get("code")
+        if not isinstance(code, str) or CODE.fullmatch(code) is None:
+            raise Refused("code must be 1 to 40 of a-z, 0-9 and _", "code")
+        entries.append((path, group, "unread", code))
+    entries.sort(key=lambda entry: entry[0].encode("utf-8"))
+    for first, second in zip(entries, entries[1:]):
+        if first[0] == second[0]:
+            raise Refused("a path appears in two rows", "path")
+    return "nemar.input-digest.v3\n" + "".join("\t".join(entry) + "\n" for entry in entries)
+
+def answer_digest_v3(case):
+    try:
+        text = digest_v3_text(case.get("read"), case.get("unread"))
+    except Refused as error:
+        return {"refused": True, "field": error.field}
+    except Exception as error:
+        return {"crash": type(error).__name__ + ": " + str(error)}
+    return {"text": text, "digest": "sha256:" + sha256_of(text)}
+
 def sha256_of(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -244,6 +303,9 @@ out = {
     "refused_digests": [answer_digest(v["rows"]) for v in vectors["refused"]["input_digest_v2"]],
     "extra_locations": [answer_locations(c) for c in extra["locations"]],
     "extra_digests": [answer_digest(c["rows"]) for c in extra["digests"]],
+    "digests_v3": [answer_digest_v3(v) for v in vectors["input_digest_v3"]],
+    "refused_digests_v3": [answer_digest_v3(v) for v in vectors["refused"]["input_digest_v3"]],
+    "extra_digests_v3": [answer_digest_v3(c) for c in extra["digests_v3"]],
     "keys": [answer_key(v["fields"]) for v in vectors["derivative_key"]],
     "refused_keys": [answer_key(v["fields"]) for v in vectors["refused"]["derivative_key"]],
 }
@@ -480,16 +542,108 @@ const EXTRA_DIGESTS: string[] = [
   ),
 ];
 
-const EXTRA_JSON = `{"locations": [${EXTRA_LOCATIONS.join(",\n")}], "digests": [${EXTRA_DIGESTS.join(",\n")}]}`;
+/** One extra version 3 case as JSON text: the read rows and the unread rows, each as JSON text. */
+function v3Case(name: string, read: string, unread: string): string {
+  return `{"name": ${JSON.stringify(name)}, "read": ${read}, "unread": ${unread}}`;
+}
+
+/** An unread row as JSON text, with the code as JSON text or left out when `undefined`. */
+function unreadRow(path: string, code: string | undefined, group = '"eeg"'): string {
+  const items = [`"path": ${path}`, `"group": ${group}`];
+  if (code !== undefined) items.push(`"code": ${code}`);
+  return `{${items.join(", ")}}`;
+}
+
+const EXTRA_DIGESTS_V3: string[] = [
+  v3Case(
+    "one read and one unread",
+    `[${row('"a"', '"none"')}]`,
+    `[${unreadRow('"b"', '"read_failed"')}]`,
+  ),
+  v3Case(
+    "a code of 40 characters",
+    `[${row('"a"', '"none"')}]`,
+    `[${unreadRow('"b"', JSON.stringify("z".repeat(40)))}]`,
+  ),
+  v3Case("a code of digits and underscores", "[]", `[${unreadRow('"b"', '"0_9"')}]`),
+  v3Case("a code that is the unread mark", "[]", `[${unreadRow('"b"', '"unread"')}]`),
+  v3Case("no rows", "[]", "[]"),
+  v3Case(
+    "kinds mixed in code point order, given out of order",
+    `[${row('"ab"', '"none"', '"eeg"', HEX_B)}, ${row('"\\ud83d\\ude00"', '"none"')}, ${row('"a"', JSON.stringify(HEX_A))}]`,
+    `[${unreadRow('"\\uff61"', '"read_failed"')}, ${unreadRow('"a b"', '"convert_failed"', '"ieeg"')}, ${unreadRow('"\\ue000"', '"x"')}, ${unreadRow('"a\\u00e9"', '"time_budget"')}]`,
+  ),
+  v3Case("a code with a carriage return", "[]", `[${unreadRow('"b"', '"read_failed\\r"')}]`),
+  v3Case("a code with a leading space", "[]", `[${unreadRow('"b"', '" read_failed"')}]`),
+  v3Case("a code of 41 characters", "[]", `[${unreadRow('"b"', JSON.stringify("z".repeat(41)))}]`),
+  v3Case("a code null", "[]", `[${unreadRow('"b"', "null")}]`),
+  v3Case("a code a list", "[]", `[${unreadRow('"b"', '["read_failed"]')}]`),
+  v3Case("a code with a non-ASCII letter", "[]", `[${unreadRow('"b"', '"read_f\\u00e4iled"')}]`),
+  v3Case("an unread path missing", "[]", `[{"group": "eeg", "code": "read_failed"}]`),
+  v3Case("an unread group missing", "[]", `[{"path": "b", "code": "read_failed"}]`),
+  v3Case(
+    "an unread path with a carriage return",
+    "[]",
+    `[${unreadRow('"b\\r"', '"read_failed"')}]`,
+  ),
+  v3Case("an unread group with a tab", "[]", `[${unreadRow('"b"', '"read_failed"', '"e\\teg"')}]`),
+  v3Case(
+    "an unread group with a lone surrogate",
+    "[]",
+    `[${unreadRow('"b"', '"read_failed"', '"\\udc00"')}]`,
+  ),
+  v3Case("an unread row null", "[]", "[null]"),
+  v3Case("an unread row a string", "[]", '["b"]'),
+  v3Case("unread rows null", "[]", "null"),
+  v3Case("unread rows an object", "[]", "{}"),
+  v3Case("read rows null", "null", "[]"),
+  v3Case("read rows an object", "{}", "[]"),
+  v3Case("both lists wrong: read is named", "5", "5"),
+  v3Case(
+    "a read row wrong and an unread row wrong: read is named",
+    `[${row('"a"', '"NONE"')}]`,
+    `[${unreadRow('"b"', '"BAD"')}]`,
+  ),
+  v3Case(
+    "a read row with the unread mark as content",
+    `[${row('"a"', '"none"', '"eeg"', "unread")}]`,
+    "[]",
+  ),
+  v3Case("a read row with locations missing", `[${row('"a"', undefined)}]`, "[]"),
+  v3Case(
+    "a read row with a code and no content",
+    `[{"path": "a", "group": "eeg", "code": "read_failed"}]`,
+    "[]",
+  ),
+  v3Case("an unread row with content and no code", "[]", `[${row('"a"', '"none"')}]`),
+  v3Case(
+    "one path read and unread",
+    `[${row('"a"', '"none"')}]`,
+    `[${unreadRow('"a"', '"read_failed"')}]`,
+  ),
+  v3Case(
+    "one path unread twice",
+    "[]",
+    `[${unreadRow('"a"', '"read_failed"')}, ${unreadRow('"a"', '"read_failed"')}]`,
+  ),
+];
+
+const EXTRA_JSON = `{"locations": [${EXTRA_LOCATIONS.join(",\n")}], "digests": [${EXTRA_DIGESTS.join(",\n")}], "digests_v3": [${EXTRA_DIGESTS_V3.join(",\n")}]}`;
 
 interface ExtraCase {
   name: string;
   labels?: unknown;
   attributes?: unknown;
   rows?: unknown;
+  read?: unknown;
+  unread?: unknown;
 }
 
-const EXTRA = JSON.parse(EXTRA_JSON) as { locations: ExtraCase[]; digests: ExtraCase[] };
+const EXTRA = JSON.parse(EXTRA_JSON) as {
+  locations: ExtraCase[];
+  digests: ExtraCase[];
+  digests_v3: ExtraCase[];
+};
 
 type LocationsAnswer = { text: string; sha256: string } | { refused: true } | { crash: string };
 
@@ -506,6 +660,9 @@ interface Answers {
   refused_digests: DigestAnswer[];
   extra_locations: LocationsAnswer[];
   extra_digests: DigestAnswer[];
+  digests_v3: DigestAnswer[];
+  refused_digests_v3: DigestAnswer[];
+  extra_digests_v3: DigestAnswer[];
   keys: KeyAnswer[];
   refused_keys: KeyAnswer[];
 }
@@ -542,6 +699,18 @@ async function moduleDigest(rows: unknown): Promise<DigestAnswer> {
   try {
     const text = inputDigestV2Text(given);
     return { text, digest: await inputDigestV2(given) };
+  } catch (error) {
+    if (error instanceof DerivativeContractError) return { refused: true, field: error.field };
+    throw error;
+  }
+}
+
+async function moduleDigestV3(read: unknown, unread: unknown): Promise<DigestAnswer> {
+  const givenRead = read as StoreRowV2[];
+  const givenUnread = unread as StoreUnreadRow[];
+  try {
+    const text = inputDigestV3Text(givenRead, givenUnread);
+    return { text, digest: await inputDigestV3(givenRead, givenUnread) };
   } catch (error) {
     if (error instanceof DerivativeContractError) return { refused: true, field: error.field };
     throw error;
@@ -622,6 +791,79 @@ describe.skipIf(!uvAvailable)(
         expect(python.refused_digests[index]).toEqual({ refused: true, field: vector.field });
         expect(await moduleDigest(vector.rows)).toEqual({ refused: true, field: vector.field });
       });
+    });
+
+    FILE.input_digest_v3.forEach((vector, index) => {
+      test(`input digest v3 ${vector.name}: Python, the module and the file give one text and digest`, async () => {
+        expect(python.digests_v3[index]).toEqual({ text: vector.text, digest: vector.digest });
+        expect(python.digests_v3[index]).toEqual(await moduleDigestV3(vector.read, vector.unread));
+      });
+    });
+
+    FILE.refused.input_digest_v3.forEach((vector, index) => {
+      test(`input digest v3 refused, ${vector.name}: both refuse with the field ${vector.field}`, async () => {
+        expect(python.refused_digests_v3[index]).toEqual({ refused: true, field: vector.field });
+        expect(await moduleDigestV3(vector.read, vector.unread)).toEqual({
+          refused: true,
+          field: vector.field,
+        });
+      });
+    });
+
+    EXTRA.digests_v3.forEach((extra, index) => {
+      test(`extra input digest v3 case, ${extra.name}: Python and the module answer alike`, async () => {
+        const answer = python.extra_digests_v3[index];
+        expect(answer).not.toHaveProperty("crash");
+        expect(answer).toEqual(await moduleDigestV3(extra.read, extra.unread));
+      });
+    });
+
+    test("the version 3 cases are not vacuous: what must be accepted is, and every refusal names its field", () => {
+      const accepted = EXTRA.digests_v3
+        .filter((_, index) => "text" in python.extra_digests_v3[index])
+        .map((extra) => extra.name);
+      expect(accepted).toEqual([
+        "one read and one unread",
+        "a code of 40 characters",
+        "a code of digits and underscores",
+        "a code that is the unread mark",
+        "no rows",
+        "kinds mixed in code point order, given out of order",
+      ]);
+      const fields = Object.fromEntries(
+        EXTRA.digests_v3.map((extra, index) => {
+          const answer = python.extra_digests_v3[index];
+          return [extra.name, "field" in answer ? answer.field : null];
+        }),
+      );
+      expect(fields).toMatchObject({
+        "both lists wrong: read is named": "stores_content",
+        "a read row wrong and an unread row wrong: read is named": "locations",
+        "unread rows null": "stores_unread_rows",
+        "an unread row null": "stores_unread_rows",
+        "a read row with a code and no content": "content_sha256",
+        "an unread row with content and no code": "code",
+        "one path read and unread": "path",
+      });
+      const mixed =
+        python.extra_digests_v3[
+          EXTRA.digests_v3.findIndex(
+            (extra) => extra.name === "kinds mixed in code point order, given out of order",
+          )
+        ];
+      expect("text" in mixed && mixed.text.split("\n").map((l) => l.split("\t")[0])).toEqual([
+        "nemar.input-digest.v3",
+        "a",
+        "a b",
+        "ab",
+        "a\u00e9",
+        "\ue000",
+        "\uff61",
+        "\ud83d\ude00",
+        "",
+      ]);
+      expect(FILE.input_digest_v3.length).toBeGreaterThanOrEqual(6);
+      expect(FILE.refused.input_digest_v3.length).toBeGreaterThanOrEqual(10);
     });
 
     EXTRA.locations.forEach((extra, index) => {

@@ -626,7 +626,9 @@ export const JOB_RUNTIMES = ["python", "matlab", "image"] as const;
 export type JobRuntime = (typeof JOB_RUNTIMES)[number];
 
 const JOB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/;
-const RECIPE_NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
+/** A recipe's name, as the registry and a job's `recipe` write it. */
+export const COMPUTE_RECIPE_NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const RECIPE_NAME_RE = COMPUTE_RECIPE_NAME_RE;
 
 /**
  * An image pinned by digest: `[docker://]registry[:port]/path@sha256:<64 hex>`, lowercase. A tag
@@ -752,6 +754,62 @@ const servingIndexRefSchema = z.union([
     .strict(),
   z.object({ reason: z.enum(SERVING_INDEX_ABSENT_REASONS) }).strict(),
 ]);
+
+/**
+ * The most bytes of one stored derivative file the Worker stages for a job and the launcher fetches
+ * (ADR 0148): 256 MiB. The file the first consumer reads, `nemar-floor`'s `desc-nemarfloor_decisions.json`,
+ * is about 8 MB for 240 recordings.
+ */
+export const COMPUTE_DERIVATIVE_INPUT_MAX_BYTES = 256 * 1024 * 1024;
+
+/** The most stored derivative files one job is handed (ADR 0148). */
+export const COMPUTE_DERIVATIVE_INPUTS_MAX = 4;
+
+/**
+ * The name of a staged derivative file: one path segment at the root of the parent's product, ASCII letters,
+ * digits, `.`, `_` and `-`, starting with a letter or digit (so never `.` or `..`), at most 128 characters. It is
+ * also the file's name inside the container (`/data/derived/<recipe>/<path>`), so it is kept to characters no
+ * shell, argument or bind treats as special.
+ */
+export const COMPUTE_DERIVATIVE_INPUT_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** A derivative key: the SHA-256 of its key text (ADR 0123), 64 lowercase hexadecimal digits. */
+export const COMPUTE_DERIVATIVE_KEY_RE = COMPUTE_SHA256_RE;
+
+/**
+ * One stored derivative file a recipe job starts from (ADR 0148): the recipe that made it, the parent
+ * derivative's key, the file's path at the root of that product, and the SHA-256 and size of the bytes the
+ * Worker staged. The job's specification is the platform's statement of the parent, which the stamp's and the
+ * derivative's `parent_key` read; the launch specification carries the same five members.
+ */
+export const DerivativeInputSchema = z
+  .object({
+    recipe: z.string().regex(RECIPE_NAME_RE),
+    key: z.string().regex(COMPUTE_DERIVATIVE_KEY_RE),
+    path: z.string().regex(COMPUTE_DERIVATIVE_INPUT_PATH_RE),
+    sha256: sha256Schema,
+    size: safeInt(1, COMPUTE_DERIVATIVE_INPUT_MAX_BYTES),
+  })
+  .strict();
+
+export type DerivativeInput = z.infer<typeof DerivativeInputSchema>;
+
+/**
+ * The rule a list of derivative inputs keeps beyond its members' shapes, declared once for the job's and the
+ * launch specification (ADR 0148): no two entries name one container file (the same recipe and path), so every
+ * staged file has one place. Returns the index of the first entry that repeats one, or -1.
+ */
+export function repeatedDerivativeInput(
+  inputs: ReadonlyArray<Pick<DerivativeInput, "recipe" | "path">>,
+): number {
+  const seen = new Set<string>();
+  for (let i = 0; i < inputs.length; i++) {
+    const place = `${inputs[i].recipe}/${inputs[i].path}`;
+    if (seen.has(place)) return i;
+    seen.add(place);
+  }
+  return -1;
+}
 
 const datasetRefSchema = z
   .object({
@@ -884,6 +942,11 @@ export const JobSpecSchema = z
     args: z.array(argSchema).max(64).default([]).describe(COMPUTE_ARGS_DESCRIPTION),
     bundle: bundleRefSchema.optional(),
     serving_index: servingIndexRefSchema.optional(),
+    derivative_inputs: z
+      .array(DerivativeInputSchema)
+      .min(1)
+      .max(COMPUTE_DERIVATIVE_INPUTS_MAX)
+      .optional(),
     datasets: z.array(datasetRefSchema).max(20).default([]),
     partition: z.enum(PARTITION_NAMES),
     nodes: safeInt(1, 64).default(1),
@@ -917,6 +980,22 @@ export const JobSpecSchema = z
     }
     if (spec.serving_index !== undefined && spec.recipe === undefined) {
       refuse("serving_index", "only a recipe job is handed a serving index");
+    }
+    if (spec.derivative_inputs !== undefined) {
+      if (spec.recipe === undefined) {
+        refuse("derivative_inputs", "only a recipe job starts from a stored derivative");
+      } else if (spec.derivative_inputs.some((d) => d.recipe === spec.recipe)) {
+        refuse("derivative_inputs", "a recipe does not start from its own derivative");
+      }
+      if (repeatedDerivativeInput(spec.derivative_inputs) >= 0) {
+        refuse("derivative_inputs", "two derivative inputs name one file");
+      }
+      // One parent per job (ADR 0148 decision 5): the stamp's and the derivative's `parent_key` is its key.
+      // The launch specification stays general.
+      const [first] = spec.derivative_inputs;
+      if (spec.derivative_inputs.some((d) => d.recipe !== first.recipe || d.key !== first.key)) {
+        refuse("derivative_inputs", "every derivative input names one parent recipe and key");
+      }
     }
     if (launchVariableBytes(spec) > LAUNCH_VARIABLE_BYTES_MAX) {
       ctx.addIssue({
@@ -1243,9 +1322,58 @@ const stagingRecordSchema = z
   })
   .strict();
 
+/** The one reason a runner's `cuda` decision has (nemar-process `DEVICE_REASON_CUDA`). */
+export const LAUNCHER_DEVICE_CUDA_REASON = "gpu_idle";
+
+/**
+ * The reasons a runner's `cpu` decision may give, for a job that asked for a GPU and got the CPU
+ * (nemar-process `DEVICE_REASONS_CPU`, in its order).
+ */
+export const LAUNCHER_DEVICE_CPU_REASONS = [
+  "gpu_disabled",
+  "gpu_unsupported_runtime",
+  "gpu_reserved",
+  "gpu_check_failed",
+  "gpu_busy",
+  "gpu_memory_short",
+  "gpu_in_use",
+] as const;
+
+/** The largest GPU index the launcher accepts in `NEMAR_GPU_INDEX` (`0|[1-9][0-9]{0,2}`). */
+export const LAUNCHER_GPU_INDEX_MAX = 999;
+/** The largest allocator limit the launcher accepts in `NEMAR_GPU_MEMORY_MB` (`[1-9][0-9]{0,8}`). */
+export const LAUNCHER_GPU_MEMORY_MB_MAX = 999_999_999;
+
+/**
+ * Provenance `device`: what a runner decided for a job that asked for a GPU, recorded by the launcher
+ * only when a decision was made and the container was about to start (nemar-process
+ * `settings.Device.record`). A `cuda` decision names the GPU's index and the limit of the job's
+ * allocator in MB; a `cpu` decision names neither (both null). The GPU's identifier is never in it.
+ */
+export const LauncherDeviceSchema = z.discriminatedUnion("device", [
+  z
+    .object({
+      device: z.literal("cuda"),
+      reason: z.literal(LAUNCHER_DEVICE_CUDA_REASON),
+      gpu_index: z.number().int().min(0).max(LAUNCHER_GPU_INDEX_MAX),
+      memory_mb: z.number().int().min(1).max(LAUNCHER_GPU_MEMORY_MB_MAX),
+    })
+    .strict(),
+  z
+    .object({
+      device: z.literal("cpu"),
+      reason: z.enum(LAUNCHER_DEVICE_CPU_REASONS),
+      gpu_index: z.null(),
+      memory_mb: z.null(),
+    })
+    .strict(),
+]);
+
 /**
  * `launcher/provenance.json`, written from outside the container: what ran and how. Nothing the
- * container wrote is in it.
+ * container wrote is in it. `device` is there only when a runner decided the device
+ * ({@link LauncherDeviceSchema}); a Tapis or SLURM launch, and a runner job that asked for no GPU,
+ * has none.
  *
  * `launch_spec_digest` is the SHA-256, in lowercase hex, of the exact bytes of the launch
  * specification's JSON TEXT: what the `NEMAR_LAUNCH_SPEC` environment value (base64url, see
@@ -1276,5 +1404,6 @@ export const LauncherProvenanceSchema = z
       .regex(/^[0-9A-Za-z_+.-]{1,64}$/)
       .nullable(),
     entry_exit_code: entryExitCodeSchema,
+    device: LauncherDeviceSchema.optional(),
   })
   .strict();

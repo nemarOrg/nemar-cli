@@ -50,6 +50,27 @@ let server: ReturnType<typeof Bun.serve>;
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
 
+/**
+ * Every send of this file goes to a local Resend (helpers/resend.ts), the ones a test does not
+ * assert on included; a test that reads mail opens its own `withFakeResend` inside this one, which
+ * takes its sends while it runs. Nothing leaves loopback: without this, those sends went to the
+ * real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
+
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
@@ -563,7 +584,9 @@ describe("upload-access request: asking twice", () => {
     const res = await requestWithToken();
     expect(res.status).toBe(200);
     expect((await res.json()).already_requested).toBe(true);
-  });
+    // 10 s, not the 5 s default: #1885 saw this take 5,055 ms in a starved
+    // shared test process against about 250 ms when quiet.
+  }, 10_000);
 });
 
 describe("upload-access request: the GitHub handle on the card", () => {

@@ -31,11 +31,17 @@ import { join } from "node:path";
 
 const MODULE_EXPORTS: Record<string, string[]> = {
   errors: ["ApiError", "MaintenanceError", "errorDetail", "isRouteNotFound"],
-  client: ["API_URL_OVERRIDE_ENV", "IS_DEV_BUILD", "checkHealth", "getApiUrl", "request"],
+  client: [
+    "API_URL_OVERRIDE_ENV",
+    "IS_DEV_BUILD",
+    "checkHealth",
+    "getApiUrl",
+    "request",
+    "setTransientRetrySleepForTests",
+  ],
   auth: [
     "checkGitHubUsername",
     "checkOrcidName",
-    "checkSSHKeyStatus",
     "checkUsername",
     "completeSandbox",
     "createApiKey",
@@ -46,7 +52,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "login",
     "mintDocsSession",
     "pollDeviceToken",
-    "registerSSHKey",
     "requestEmailChange",
     "requestKeyRegeneration",
     "requestUploadAccess",
@@ -115,7 +120,6 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "lockS3Objects",
     "requestDownloadCredentials",
     "requestUploadCredentials",
-    "requestUploadUrls",
   ],
   admin: [
     "addCi",
@@ -129,6 +133,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "availabilityReport",
     "availabilityReportSweep",
     "availabilityReportSweepReset",
+    "availabilitySummarySweep",
     "backfillUsernames",
     "bulkDeleteDatasets",
     "changeUserRole",
@@ -159,6 +164,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "getLicenseLineage",
     "getMailAvailability",
     "getMailTicket",
+    "getMeshStatus",
     "getNeurobagelStatus",
     "getPrReview",
     "getPrReviewAuthor",
@@ -181,10 +187,12 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "metadataQualitySweep",
     "neurobagelRegenerate",
     "neurobagelVerify",
+    "postMeshSyncStep",
     "publishVersionDoi",
     "publishZarrCatalog",
     "putMailAvailability",
     "putMailQueue",
+    "recordDispatchLease",
     "recordingStatsSweep",
     "recordingStatsSweepReset",
     "reindexBulk",
@@ -319,7 +327,9 @@ const MODULE_EXPORTS: Record<string, string[]> = {
 };
 
 /** Exported only for sibling api/* modules; never part of the CLI surface. */
-const INTERNAL_WIRING = ["request"];
+// `setTransientRetrySleepForTests` is a test seam (#1995): the wait before request() retries a
+// transient 503, replaced so no test sleeps on the wall clock. Not CLI surface.
+const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
 
 /**
  * CLI-facing symbols added to lib/api/* AFTER the #908 split.
@@ -336,6 +346,7 @@ const INTERNAL_WIRING = ["request"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "recordDispatchLease", // epic #2713, ADR 0158: POST /admin/imports/dispatch-lease
   "restorePublication", // epic #2182 card B5: POST /admin/publish/:id/restore (ADR 0139)
   "recordLicensePermission", // epic #2182 card B6: POST /admin/publish/:id/license-permission (ADR 0139)
   "recordDepositAttestation", // epic #1610 phase 3, ADR 0087: PUT /datasets/:id/attestation
@@ -511,9 +522,16 @@ const POST_SPLIT_ADDITIONS = [
   "lockS3Objects", // #1912 phase 6f: POST /admin/datasets/:id/s3-lock with an explicit list
   "OBJECTS_PER_EXPLICIT_LOCK", // #1912 phase 6f: the explicit lock's batch size
   "API_URL_OVERRIDE_ENV", // #2144: the API URL override variable, named once for the Zarr engine's allowlist
+  "getMeshStatus", // epic #2731: GET /admin/mesh, `nemar admin mesh status`
+  "postMeshSyncStep", // epic #2731: POST /admin/mesh/sync, `nemar admin mesh sync`
+  "availabilitySummarySweep", // epic #2713 seam review: ?summary-passes=N, `nemar admin fleet sweep availability --all --summaries`
 ];
 
-/** The api.ts monolith's runtime surface, captured at #908 commit 1. */
+/**
+ * The api.ts monolith's runtime surface, captured at #908 commit 1, minus the
+ * dead exports removed in #921 (requestUploadUrls, registerSSHKey,
+ * checkSSHKeyStatus).
+ */
 const MONOLITH_EXPORTS = [
   "ApiError",
   "IS_DEV_BUILD",
@@ -532,7 +550,6 @@ const MONOLITH_EXPORTS = [
   "changeUserRole",
   "checkGitHubUsername",
   "checkHealth",
-  "checkSSHKeyStatus",
   "checkUsername",
   "completeSandbox",
   "createConceptDoi",
@@ -580,7 +597,6 @@ const MONOLITH_EXPORTS = [
   "listUsers",
   "login",
   "publishVersionDoi",
-  "registerSSHKey",
   "reindexBulk",
   "reindexDataset",
   "remintExemplarDois",
@@ -589,7 +605,6 @@ const MONOLITH_EXPORTS = [
   "requestKeyRegeneration",
   "requestPublication",
   "requestUploadCredentials",
-  "requestUploadUrls",
   "rerunIdentifierScreen", // epic #1610 phase 4: POST /admin/publish/:id/identifier-screen
   "resendPublishNotification",
   "resendVerification",

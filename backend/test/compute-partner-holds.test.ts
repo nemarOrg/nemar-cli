@@ -29,6 +29,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { COMPUTE_ROUTE_SENTENCES } from "../../shared/compute-state";
 import { DEFAULT_COMPUTE_POLICY, PARTITION_NAMES } from "../../shared/contract/compute";
 import {
   COMPUTE_PARTNER_ERROR_STATUS,
@@ -197,6 +198,50 @@ describe("a reservation", () => {
       COMPUTE_ENABLED: undefined,
     });
     expect([replay.status, replay.json?.code]).toEqual([503, "compute_disabled"]);
+    expect(snapshot()).toEqual(after);
+  });
+
+  // ADR 0118, amendment of 2026-11-14 item 2 (amended 2026-11-30): a reservation is a Tapis job NEMAR must
+  // watch, so with compute on and no Tapis a NEW one is refused before the hold and writes nothing.
+  // MUTATION: drop the `tapis_unconfigured` guard of `reserveHold` and these go red (201 and a hold).
+  const NO_TAPIS = {
+    TAPIS_USERNAME: undefined,
+    TAPIS_PASSWORD: undefined,
+    TAPIS_SERVICE_TOKEN: undefined,
+  };
+
+  test("with compute on and Tapis unconfigured a new reservation is tapis_unconfigured (503) and writes nothing", async () => {
+    const person = await newPartnerPerson(w);
+    const before = snapshot();
+    const res = await post(person, holdBody(), undefined, NO_TAPIS);
+    expect([res.status, res.json?.code, res.json?.error]).toEqual([
+      503,
+      "tapis_unconfigured",
+      COMPUTE_PARTNER_SENTENCES.tapis_unconfigured,
+    ]);
+    expect(COMPUTE_PARTNER_ERROR_STATUS.tapis_unconfigured).toBe(503);
+    // One sentence for the word on every route (the partner contract imports nothing of NEMAR's).
+    expect(COMPUTE_PARTNER_SENTENCES.tapis_unconfigured).toBe(
+      COMPUTE_ROUTE_SENTENCES.tapis_unconfigured,
+    );
+    expect(snapshot()).toEqual(before);
+    // With compute off the switch's word comes first, as on the pipeline route.
+    const off = await post(person, holdBody(), undefined, {
+      ...NO_TAPIS,
+      COMPUTE_ENABLED: undefined,
+    });
+    expect([off.status, off.json?.code]).toEqual([503, "compute_disabled"]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test("with Tapis unconfigured a repeated key answers the reservation it already made and writes nothing", async () => {
+    const person = await newPartnerPerson(w);
+    const held = await post(person, holdBody(), "tapis-unset-replay-1");
+    expect(held.status).toBe(201);
+    const after = snapshot();
+    const replay = await post(person, holdBody(), "tapis-unset-replay-1", NO_TAPIS);
+    expect(replay.json?.job_id).toBe(held.json?.job_id);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
     expect(snapshot()).toEqual(after);
   });
 

@@ -6,14 +6,13 @@
  *
  * Real throughout: `remote.log` comes from real git-annex repositories whose `nemar-s3` is a
  * `type=directory` special remote (the branch side does not care what type it is), and the bucket
- * is the local S3 stand-in reached by the real `aws` CLI, isolated from the developer's own AWS
- * setup. Skipped when `aws` is not on PATH.
+ * is the local S3 stand-in, whose marker the CLI reads natively with signed requests (no `aws`
+ * CLI, PR #2697), so nothing here is skipped for want of one.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { which } from "bun";
 import { classifyImportFailure } from "../backend/src/services/import-failure-cause";
 import { decideRetryAction } from "../backend/src/services/import-retry";
 import { NEMAR_ANNEX_UUID_CONFLICT_MARKER } from "../shared/import-markers";
@@ -32,7 +31,6 @@ import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
 const BUCKET = "nemar";
 const REGION = "us-east-2";
-const awsInstalled = which("aws") !== null;
 const scratch = makeScratch("annex-uuid-preflight");
 let standin: S3Standin;
 let awsEnv: Record<string, string>;
@@ -40,24 +38,12 @@ let n = 0;
 
 beforeAll(() => {
   standin = startS3Standin({ region: REGION });
-  const home = join(scratch.root, "aws-home");
-  mkdirSync(home, { recursive: true });
-  // A profile of this test's own, named in AWS_PROFILE: the variables below are added on top of
-  // the test's environment (as prepare adds its credentials), so a developer's own AWS_PROFILE
-  // would otherwise survive, and an empty one is an error.
-  writeFileSync(join(home, "config"), "[profile preflight-test]\nregion = us-east-2\n");
-  writeFileSync(join(home, "credentials"), "");
-  // The endpoint moves to the stand-in and nothing of the developer's AWS setup is read.
+  // The credentials the marker is read with (as prepare passes its own), and the stand-in as
+  // its endpoint; nothing of the developer's AWS setup is read.
   awsEnv = {
-    HOME: home,
     AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
     AWS_SECRET_ACCESS_KEY: "dummySecretAccessKeyForPreflightTest",
-    AWS_CONFIG_FILE: join(home, "config"),
-    AWS_SHARED_CREDENTIALS_FILE: join(home, "credentials"),
-    AWS_EC2_METADATA_DISABLED: "true",
-    AWS_MAX_ATTEMPTS: "1",
-    AWS_ENDPOINT_URL_S3: standin.url,
-    AWS_PROFILE: "preflight-test",
+    NEMAR_TEST_S3_ENDPOINT: standin.url,
   };
 });
 
@@ -121,12 +107,7 @@ async function bareOriginOf(repo: string): Promise<string> {
 
 const OTHER_UUID = "0e6c1f3a-9b1d-4c2e-8f00-000000000001";
 
-// CI has the aws CLI; a skip there would hide the preflight's coverage, so it is a failure instead.
-test.if(process.env.CI === "true")("the aws CLI is present in CI", () => {
-  expect(awsInstalled).toBe(true);
-});
-
-describe.skipIf(!awsInstalled)("the bucket's annex-uuid against the git-annex branch", () => {
+describe("the bucket's annex-uuid against the git-annex branch", () => {
   test("no marker in the bucket: clear, whatever the branch says", async () => {
     const { repo } = await repoWithRemote();
     expect(await preflight(repo, "on001001")).toEqual({ kind: "clear", bucketUuid: null });

@@ -12,10 +12,10 @@
  * file's GLOB patterns are within D1's 50 characters.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Engine, startEngines } from "./helpers/compute-engines";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
 import { MIGRATIONS_DIR } from "./helpers/miniflare-d1";
 
 const FILE = "0116_compute_lifecycle.sql";
@@ -28,18 +28,7 @@ const next = () => ++seq;
 const jobId = () => `job_${next().toString(16).padStart(24, "0")}`;
 const hex64 = (n: number) => n.toString(16).padStart(64, "0");
 
-const ENGINES: Engine[] = [];
-let dispose: () => Promise<void>;
-
-beforeAll(async () => {
-  const started = await startEngines();
-  ENGINES.push(...started.engines);
-  dispose = started.dispose;
-}, 60_000);
-
-afterAll(async () => {
-  await dispose?.();
-}, 30_000);
+const ENGINES = enginesForFile();
 
 function onEveryEngine(name: string, body: (e: Engine) => Promise<void>) {
   test(name, async () => {

@@ -9,28 +9,6 @@
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
-export interface UploadUrlsResponse {
-  upload_urls: Record<string, string>;
-}
-
-/**
- * Request presigned upload URLs for files (requires authentication)
- * Used for uploading additional files to an existing dataset
- */
-export async function requestUploadUrls(
-  datasetId: string,
-  files: string[],
-): Promise<UploadUrlsResponse> {
-  return request<UploadUrlsResponse>(
-    `/datasets/${datasetId}/upload-urls`,
-    {
-      method: "POST",
-      body: JSON.stringify({ files }),
-    },
-    true,
-  );
-}
-
 export interface UploadCredentialsResponse {
   credentials: {
     access_key_id: string;

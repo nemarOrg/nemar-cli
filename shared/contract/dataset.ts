@@ -244,6 +244,23 @@ export const catalogItemSchema = catalogItemObjectSchema.superRefine((val, ctx) 
 export type CatalogItem = z.infer<typeof catalogItemObjectSchema>;
 
 /**
+ * Most codes the failure-code summary inside `zarr_data_failures` carries
+ * (#1805). The writer (`zarrFailureColumns`) enforces it; the contract below
+ * documents it and does not check it.
+ */
+export const ZARR_FAILURE_CODES_MAX = 20;
+
+/**
+ * The shape of `last_error` inside `zarr_data_failures`: a short snake_case
+ * code. The writer (`zarrFailureColumns`) stores a `failed` callback's `error`
+ * only when it matches, and ZARR_LAST_ERROR_UNCLASSIFIED otherwise, so free
+ * text (an exception message, a path) never reaches the row; the projection
+ * (`parseZarrDataFailures`) serves only a stored value that matches.
+ */
+export const ZARR_LAST_ERROR_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+export const ZARR_LAST_ERROR_UNCLASSIFIED = "unclassified";
+
+/**
  * GET /datasets/:id detail. Backend returns `SELECT d.* , participants,
  * latest_version, owner_username, owner_github` — a superset of the catalog row
  * (#853/#864 parity). Unlike the list query, the detail query does NOT COALESCE
@@ -324,6 +341,23 @@ export const datasetDetailSchema = catalogItemObjectSchema
          */
         events_upload_failed: z.literal(true).optional(),
         manifest_upload_failed: z.literal(true).optional(),
+        /**
+         * Failures per code over the published index's `failures` list (#1805):
+         * at most ZARR_FAILURE_CODES_MAX codes, highest count first, ties by code; an entry with no
+         * code counts under "uncoded". Present only when the list has an entry.
+         */
+        codes: z.record(z.string(), z.number().int().nonnegative()).optional(),
+        /** More codes existed than `codes` carries. Present only when true. */
+        codes_truncated: z.literal(true).optional(),
+        /**
+         * Why the last run ended `failed`, as a code matching
+         * ZARR_LAST_ERROR_PATTERN (for example `would_remove_every_store`), or
+         * `unclassified` when the converter gave a reason that is not one.
+         * Present only after a `failed` run that gave a reason; a `ready` run
+         * clears it. After a refusal, `count` and `codes` describe the index
+         * still served, while `pending` and `discovered` are the refused run's.
+         */
+        last_error: z.string().optional(),
       })
       .passthrough()
       .nullable()

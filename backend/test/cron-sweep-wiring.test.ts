@@ -51,6 +51,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
+import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
 
 const SERVICES_DIR = join(import.meta.dir, "../src/services");
 const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
@@ -90,6 +93,10 @@ const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
  *                   never from `scheduled()`: a sweep decided to have no cron at all
  *                   (its recurrence is an administrator's call). Pinned by the
  *                   dedicated block after the generic loops.
+ *  - `own-cron-prod-only` driven from a branch of `scheduled()` keyed on the job's OWN cron
+ *                   string (named in {@link OWN_CRON_BRANCH}), inside that branch's own
+ *                   `if (!isNonProductionEnv(env)) {` guard; the branch returns before the daily
+ *                   section, so the job gets an invocation (and a subrequest budget) to itself
  */
 const SWEEP_WIRING: Record<
   string,
@@ -101,6 +108,7 @@ const SWEEP_WIRING: Record<
   | "nonprod-only"
   | "tick-and-daily-prod-only"
   | "admin-only"
+  | "own-cron-prod-only"
 > = {
   archiveRetrySweep: "prod-only",
   manifestIntegritySweep: "prod-only",
@@ -180,6 +188,7 @@ const SWEEP_WIRING: Record<
   // 30-minute tick's production guard and is absent from DEV_CRON_ALLOWLIST; it also refuses outside
   // exact production on its own, and reads no switch (a job that ran is owed its report).
   runAccessReportCron: "tick-prod-only",
+  runHeartbeatCheckCron: "tick-prod-only",
   // Epic #2021 phase D3 (#2024, ADR 0118): the release of abandoned uploads. It fails a person's job
   // whose code bundle was never finalized within the hour (`upload_expired`) and releases its hold, so
   // it moves the allocation ledger: it rides the 30-minute tick's production guard and is absent from
@@ -209,7 +218,17 @@ const SWEEP_WIRING: Record<
   // private bucket, so it is production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact
   // production; with the bucket unbound it does nothing, and it reads no switch.
   runComputeDerivativesCron: "prod-only",
+  // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing tick, a
+  // smaller keying-and-copy pass every 30 minutes so a large product is stored in hours. It copies into and
+  // deletes from the same private bucket, so it rides the 30-minute tick's production guard, is absent from
+  // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
+  runComputeDerivativesTickCron: "tick-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
+  // The MeSH mirror's sync: its download and parse run in an invocation of their own
+  // (production's "20 5 * * *"), not in the daily or 30-minute tick, whose subrequest budgets
+  // other jobs depend on. Its alert mails the admins, so it is production-only there and absent
+  // from DEV_CRON_ALLOWLIST; it also refuses outside production on its own.
+  runMeshSyncCron: "own-cron-prod-only",
   // #1789: tombstones the live integration tests' accounts. It runs ONLY outside production,
   // from a section of scheduledCleanup (`cleanUpLiveTestAccounts`); the dedicated block at the
   // foot of this file pins the call site, the section function and the sweep's own guard.
@@ -218,6 +237,12 @@ const SWEEP_WIRING: Record<
   // minutes, so it rides the 30-minute tick; it mails admins, so it is
   // production-only there and absent from DEV_CRON_ALLOWLIST.
   sweepIdentifierScreens: "tick-prod-only",
+  // ADR 0156: held OpenNeuro mirror imports, released through the approve-dispatch path. Its
+  // releases, CI re-checks and re-dispatches run in an invocation of their own (production's
+  // "15,45 * * * *"), off the 30-minute tick, whose allowances other jobs depend on. It dispatches
+  // approvals against the shared nemarDatasets org, so it is production-only there and absent from
+  // DEV_CRON_ALLOWLIST; it also refuses outside production on its own.
+  sweepHeldImports: "own-cron-prod-only",
   // Epic #1610 phase 5 (ADR 0088): the scheduled identifier sweep and its weekly
   // report. Both ride the 30-minute tick: the sweep's deadline is the screen's 50
   // minutes, and the report retries on a later tick when a send reached nobody. The
@@ -252,6 +277,26 @@ const SWEEP_WIRING: Record<
   // owner's METADATA_QUALITY_DISPATCH switch, and an administrator runs it
   // (`nemar admin fleet sweep metadata-quality`, POST /admin/datasets/metadata-quality-sweep).
   runMetadataQualitySweep: "admin-only",
+};
+
+/** For each `own-cron-prod-only` job, the constant its branch of `scheduled()` compares `event.cron` to. */
+const OWN_CRON_BRANCH: Record<string, string> = {
+  runMeshSyncCron: "MESH_SYNC_CRON",
+  sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
+};
+
+/** Each own-cron constant's value, imported from its module, for the trigger tests below. */
+const OWN_CRON_VALUE: Record<string, string> = {
+  MESH_SYNC_CRON,
+  HELD_IMPORT_SWEEP_CRON,
+};
+
+/** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
+const WRANGLER = Bun.TOML.parse(
+  readFileSync(join(import.meta.dir, "../wrangler-sccn.toml"), "utf8"),
+) as {
+  triggers?: { crons?: string[] };
+  env?: { dev?: { triggers?: { crons?: string[] } } };
 };
 
 /**
@@ -372,17 +417,39 @@ function tickProdOnlyBlockLines(lines: string[]): string[] {
   return blockAfter(branch.body, "if (!isNonProductionEnv(env)) {").body;
 }
 
+/**
+ * A job's own cron branch, `if (event.cron === <constant>) {`: its body, the code inside its
+ * production guard, and where it opens.
+ */
+function ownCronBranch(
+  lines: string[],
+  constant: string,
+): { body: string[]; guarded: string[]; start: number } {
+  const branch = blockAfter(lines, `if (event.cron === ${constant}) {`);
+  return {
+    body: branch.body,
+    guarded: blockAfter(branch.body, "if (!isNonProductionEnv(env)) {").body,
+    start: branch.start,
+  };
+}
+
 const indexLines = readFileSync(INDEX_PATH, "utf-8").split("\n");
 const allCode = codeLines(indexLines).join("\n");
+// DEV_CRON_ALLOWLIST lives in services/cron-safety.ts: index.ts exports only its default handler (#1324).
+const allowlistCode = codeLines(
+  readFileSync(join(SERVICES_DIR, "cron-safety.ts"), "utf-8").split("\n"),
+).join("\n");
 const prodOnlyCode = codeLines(prodOnlyBlockLines(indexLines)).join("\n");
 const tickProdOnlyCode = codeLines(tickProdOnlyBlockLines(indexLines)).join("\n");
+
+const OPTIONAL_BEAT = /(?:beat\("[a-z0-9-]+",\s*\(\)\s*=>\s*)?/.source;
 
 /** A call that is actually scheduled: `ctx.waitUntil(` wrapping it, possibly
  *  across a line break. An async call in `scheduled()` that is NOT handed to
  *  `ctx.waitUntil` can be cancelled when the handler returns, so a bare
  *  statement is not a wired sweep even though the name is present. */
 function isScheduled(code: string, name: string): boolean {
-  return new RegExp(`ctx\\.waitUntil\\(\\s*${name}\\(env[),]`).test(code);
+  return new RegExp(`ctx\\.waitUntil\\(\\s*${OPTIONAL_BEAT}${name}\\(env[),]`).test(code);
 }
 
 /**
@@ -443,6 +510,58 @@ describe("every sweep service is declared and driven", () => {
       continue;
     }
 
+    if (kind === "own-cron-prod-only") {
+      const constant = OWN_CRON_BRANCH[name];
+
+      test(`${name} names the cron constant its own branch is keyed on`, () => {
+        expect(constant).toBeDefined();
+      });
+
+      test(`${name} is wrapped in ctx.waitUntil inside its own cron branch's production guard`, () => {
+        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        expect(isScheduled(guarded, name)).toBe(true);
+      });
+
+      test(`${name} is called ONLY inside its own cron branch's production guard`, () => {
+        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        expect(callCount(guarded, name)).toBe(1);
+        expect(callCount(allCode, name)).toBe(1);
+      });
+
+      test(`${name}'s branch returns before the daily section, which every other cron string reaches`, () => {
+        const branch = ownCronBranch(indexLines, constant);
+        const indent = " ".repeat(
+          indexLines[branch.start].length - indexLines[branch.start].trimStart().length + 2,
+        );
+        expect(branch.body.at(-1)).toBe(`${indent}return;`);
+        const daily = indexLines.findIndex(
+          (l) => l.trim() === "const prodOnlyJobs = !isNonProductionEnv(env);",
+        );
+        expect(daily).toBeGreaterThan(branch.start);
+      });
+
+      test(`${name} is NOT in DEV_CRON_ALLOWLIST`, () => {
+        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
+        expect(allowlist).toContain("DEV_CRON_ALLOWLIST");
+        expect(allowlist).not.toContain(`"${name}"`);
+      });
+
+      test(`${name} is not called on the 30-minute tick or in the daily block`, () => {
+        expect(callCount(tickProdOnlyCode, name)).toBe(0);
+        expect(callCount(prodOnlyCode, name)).toBe(0);
+      });
+
+      test(`${name}'s cron fires in production only, and is neither the tick's nor the daily one`, () => {
+        const value = OWN_CRON_VALUE[constant];
+        expect(value).toBeDefined();
+        expect(WRANGLER.triggers?.crons?.filter((cron) => cron === value)).toEqual([value]);
+        expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(value);
+        expect(value).not.toBe(AUTO_IMPORT_CRON);
+        expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(AUTO_IMPORT_CRON);
+      });
+      continue;
+    }
+
     if (kind === "tick-and-daily-prod-only") {
       test(`${name} is wrapped in ctx.waitUntil in BOTH the tick's guard and the prod-only block`, () => {
         expect(isScheduled(tickProdOnlyCode, name)).toBe(true);
@@ -456,7 +575,7 @@ describe("every sweep service is declared and driven", () => {
       });
 
       test(`${name} is NOT in DEV_CRON_ALLOWLIST`, () => {
-        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
         expect(allowlist).not.toContain(`"${name}"`);
       });
 
@@ -487,7 +606,7 @@ describe("every sweep service is declared and driven", () => {
       });
 
       test(`${name} is NOT in DEV_CRON_ALLOWLIST`, () => {
-        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
         expect(allowlist).not.toContain(name);
       });
     }
@@ -519,7 +638,7 @@ describe("every sweep service is declared and driven", () => {
       test(`${name} is NOT in DEV_CRON_ALLOWLIST`, () => {
         // The allowlist is the declared set of daily jobs safe on the dev worker; a prod-only
         // job named there would be a declaration that contradicts its call site (#1913).
-        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+        const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
         expect(allowlist).toContain("DEV_CRON_ALLOWLIST");
         expect(allowlist).not.toContain(`"${name}"`);
       });
@@ -614,12 +733,12 @@ describe("the prod-only gate keeps its polarity", () => {
 describe("publishZarrCatalog is wired into the daily cron (outside the sweep framework)", () => {
   const NAME = "publishZarrCatalog";
 
-  test("is declared in the DEV_CRON_ALLOWLIST named constant in index.ts", () => {
+  test("is declared in the DEV_CRON_ALLOWLIST named constant in cron-safety.ts", () => {
     // The constant is the greppable, human-visible form of the dev-cron
     // decision (PR #1201 review, item 6); this pins that the decision was
     // actually recorded, not just made in someone's head.
-    expect(allCode).toContain("DEV_CRON_ALLOWLIST");
-    expect(allCode).toContain(`"${NAME}"`);
+    expect(allowlistCode).toContain("DEV_CRON_ALLOWLIST");
+    expect(allowlistCode).toContain(`"${NAME}"`);
   });
 
   test("is called at least once in scheduled()", () => {
@@ -661,9 +780,9 @@ describe("publishZarrCatalog is wired into the daily cron (outside the sweep fra
 describe("runZarrFidelitySweep is wired into the daily cron (outside the sweep framework)", () => {
   const NAME = "runZarrFidelitySweep";
 
-  test("is declared in the DEV_CRON_ALLOWLIST named constant in index.ts", () => {
-    expect(allCode).toContain("DEV_CRON_ALLOWLIST");
-    expect(allCode).toContain(`"${NAME}"`);
+  test("is declared in the DEV_CRON_ALLOWLIST named constant in cron-safety.ts", () => {
+    expect(allowlistCode).toContain("DEV_CRON_ALLOWLIST");
+    expect(allowlistCode).toContain(`"${NAME}"`);
   });
 
   test("is called at least once in scheduled()", () => {
@@ -721,7 +840,7 @@ describe("the weekly summary's UNGUARDED entry point is never called from schedu
   });
 
   test("it is NOT in DEV_CRON_ALLOWLIST", () => {
-    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
     expect(allowlist).not.toContain("WeeklyImportSummary");
   });
 
@@ -751,8 +870,8 @@ describe("the weekly summary's UNGUARDED entry point is never called from schedu
 describe("fetchAndSyncDataPapers is wired into the daily cron (outside the sweep framework)", () => {
   const NAME = "fetchAndSyncDataPapers";
 
-  test("is declared in the DEV_CRON_ALLOWLIST named constant in index.ts", () => {
-    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+  test("is declared in the DEV_CRON_ALLOWLIST named constant in cron-safety.ts", () => {
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
     expect(allowlist).toContain(`"${NAME}"`);
   });
 
@@ -796,8 +915,8 @@ describe("fetchAndSyncDataPapers is wired into the daily cron (outside the sweep
 describe("purgeExpiredTickets is wired into the daily cron (outside the sweep framework)", () => {
   const NAME = "purgeExpiredTickets";
 
-  test("is declared in the DEV_CRON_ALLOWLIST named constant in index.ts", () => {
-    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+  test("is declared in the DEV_CRON_ALLOWLIST named constant in cron-safety.ts", () => {
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
     expect(allowlist).toContain(`"${NAME}"`);
   });
 
@@ -839,18 +958,18 @@ describe("purgeExpiredTickets is wired into the daily cron (outside the sweep fr
 });
 
 /**
- * The text inside the `ctx.waitUntil( ... )` call that directly wraps `call`,
- * found by matching parentheses (string and template literals skipped), so an
- * assertion about a chain cannot be satisfied by code that belongs to the next
- * job. Throws if `call` is not the direct argument of a `ctx.waitUntil(`.
+ * The text inside the `ctx.waitUntil( ... )` call that hands off `call` directly or
+ * through `beat`, found by matching parentheses (string and template literals
+ * skipped). An assertion about a chain cannot be satisfied by the next job.
  */
 function waitUntilBody(code: string, call: string): string {
   const idx = code.indexOf(call);
   if (idx < 0) throw new Error(`${call} not found`);
   const opener = "ctx.waitUntil(";
   const start = code.lastIndexOf(opener, idx);
-  if (start < 0 || code.slice(start + opener.length, idx).trim() !== "") {
-    throw new Error(`${call} is not the direct argument of ctx.waitUntil(`);
+  const workPrefix = new RegExp(`^\\s*${OPTIONAL_BEAT}$`);
+  if (start < 0 || !workPrefix.test(code.slice(start + opener.length, idx))) {
+    throw new Error(`${call} is not the work handed to ctx.waitUntil(`);
   }
   const open = start + opener.length - 1;
   let depth = 0;
@@ -923,7 +1042,7 @@ describe("sweepCiTestAccounts is wired non-production only", () => {
   });
 
   test("it is not in the daily-job allowlist, which names jobs driven directly", () => {
-    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allCode)?.[0] ?? "";
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
     expect(allowlist).not.toContain(NAME);
     expect(allowlist).not.toContain(SECTION);
   });

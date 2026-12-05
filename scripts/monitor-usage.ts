@@ -11,7 +11,7 @@
  * After switching to Cache API, KV operations for nemar-api should be 0.
  */
 
-import { execSync } from "child_process";
+import { execSync } from "node:child_process";
 
 const ACCOUNT_ID = "10f166f3ec8395ff4a219f581c5f359d";
 
@@ -124,7 +124,7 @@ async function main() {
     console.log("  No invocations recorded");
   } else {
     console.log("  Worker                    Requests    Subrequests    Errors");
-    console.log("  " + "─".repeat(56));
+    console.log(`  ${"─".repeat(56)}`);
     for (const inv of invocations.sort((a, b) => b.sum.requests - a.sum.requests)) {
       const name = inv.dimensions.scriptName.padEnd(24);
       const reqs = inv.sum.requests.toString().padStart(8);
@@ -182,7 +182,7 @@ async function main() {
   console.log(
     `  Before: ${nemarRequests} requests × 2 KV ops = ${nemarRequests * 2} KV operations`,
   );
-  console.log(`  After:  0 KV operations (using Cache API)`);
+  console.log("  After:  0 KV operations (using Cache API)");
   console.log();
   console.log("  Free tier limits:");
   console.log("    - KV reads:  100,000/day");

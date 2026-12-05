@@ -25,6 +25,7 @@ import { createJob } from "../src/services/compute-jobs";
 import { submitComputeJob } from "../src/services/compute-lifecycle";
 import { COMPUTE_ACCESS_READ_SQL } from "../src/services/compute-submit";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { seedEegDataset } from "./helpers/compute-pipeline-fixture";
 import { fundAccount, setPolicy, trace } from "./helpers/compute-seed";
 import {
@@ -53,7 +54,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetWorld(w);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await w?.fx.dispose();
@@ -194,6 +195,73 @@ describe("compute off", () => {
       env: w.env({ COMPUTE_ENABLED: undefined }),
     });
     expect([replay.status, replay.body.code]).toEqual([503, "compute_disabled"]);
+    expect(counts()).toEqual(held);
+  });
+
+  // ADR 0118, amendment of 2026-11-14 item 2 (amended 2026-11-30): with compute on and no Tapis, a person's
+  // job is a Tapis job the submitter can never send, so it is refused before the hold and writes nothing.
+  // MUTATION: drop the `tapis_unconfigured` guard of `submitPersonJob` and these go red (201 and a hold).
+  const NO_TAPIS = {
+    TAPIS_USERNAME: undefined,
+    TAPIS_PASSWORD: undefined,
+    TAPIS_SERVICE_TOKEN: undefined,
+  } satisfies Partial<Bindings>;
+
+  test("with compute on and Tapis unconfigured POST /compute/jobs is tapis_unconfigured (503) and writes no job, no ledger row and no upload", async () => {
+    await allowRegistry(w);
+    const p = await newPerson(w);
+    const before = counts();
+    const recordsBefore = await w.fx.harness.keys(w.fx.harness.records);
+    const unset = w.env(NO_TAPIS);
+    for (const json of [imageRequest(), bundleRequest(makeBundle())]) {
+      const r = await call(w, "POST", "/compute/jobs", { key: p.key, json, env: unset });
+      expect([r.status, r.body.code, r.body.error]).toEqual([
+        503,
+        "tapis_unconfigured",
+        COMPUTE_SUBMIT_SENTENCES.tapis_unconfigured,
+      ]);
+      expect(COMPUTE_REFUSAL_STATUS.tapis_unconfigured).toBe(503);
+      expect(ComputeSubmitErrorSchema.safeParse(r.body).success).toBe(true);
+      expect(r.body.upload).toBeUndefined();
+      expect(r.body.job_id).toBeUndefined();
+    }
+    expect(counts()).toEqual(before);
+    expect(await w.fx.harness.keys(w.fx.harness.records)).toEqual(recordsBefore);
+    expect(w.fx.tapis.jobs.size).toBe(0);
+  });
+
+  test("with Tapis unconfigured the earlier words keep their order: compute off is compute_disabled, a bad body is invalid_spec", async () => {
+    await allowRegistry(w);
+    const p = await newPerson(w);
+    const before = counts();
+    const off = await call(w, "POST", "/compute/jobs", {
+      key: p.key,
+      json: imageRequest(),
+      env: w.env({ ...NO_TAPIS, COMPUTE_ENABLED: undefined }),
+    });
+    expect([off.status, off.body.code]).toEqual([503, "compute_disabled"]);
+    const bad = await call(w, "POST", "/compute/jobs", {
+      key: p.key,
+      json: { spec: { name: "x" } },
+      env: w.env(NO_TAPIS),
+    });
+    expect(bad.body.code).toBe("invalid_spec");
+    expect(counts()).toEqual(before);
+  });
+
+  test("with Tapis unconfigured a repeated key answers the job it already made and writes nothing", async () => {
+    await allowRegistry(w);
+    const p = await newPerson(w);
+    const first = await submit(p, imageRequest(), { "Idempotency-Key": "tapis-unset-replay-1" });
+    expect(first.status).toBe(201);
+    const held = counts();
+    const again = await call(w, "POST", "/compute/jobs", {
+      key: p.key,
+      json: imageRequest(),
+      headers: { "Idempotency-Key": "tapis-unset-replay-1" },
+      env: w.env(NO_TAPIS),
+    });
+    expect([again.body.job_id, again.body.replayed]).toEqual([first.body.job_id, true]);
     expect(counts()).toEqual(held);
   });
 

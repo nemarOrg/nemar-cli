@@ -24,6 +24,7 @@ import {
   AVAILABILITY_REPORT_SWEEP_MAX,
   AvailabilityReportError,
   runAvailabilityReportSweep,
+  runAvailabilitySummaryPasses,
   writeAvailabilityReport,
 } from "../../services/availability-report";
 import { stampDatasetIntegrity, writeVersionHed } from "../../services/dataset-metadata-columns";
@@ -166,7 +167,7 @@ export const HED_SWEEP_STAMP_ONLY_SQL =
  * -- a caller can request more per call via `limit` in the body, but never
  * an unbounded one. 100 findings at missing-manifest's ~3 subrequests each
  * (S3 head-check, GitHub generateManifest, S3 upload) stays a small
- * fraction of the Workers Paid plan's 1,000-subrequest cap.
+ * fraction of the 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts).
  *
  * A dataset_id-narrowed call is UNAFFECTED (no cap, no `remaining`): its
  * findings are already scoped to one dataset and stay small -- this is
@@ -1050,6 +1051,12 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * this handler and its test share one source of truth instead of a
    * hand-copied duplicate that can drift.
    *
+   * After its candidates, every call also runs the summary backfill
+   * (`backfillAvailabilitySummaries`, epic #2713): up to 50 authenticated raw
+   * reads of committed reports, for stamped datasets with no
+   * `dataset_availability` row. Raw reads spend no REST quota; the result is
+   * under `summaries`.
+   *
    * Unlike data-integrity-sweep this WRITES to GitHub (writeAvailabilityReport
    * -> createOrUpdateFile), so it is a separate, GitHub-writing sweep on
    * purpose: data-integrity-sweep's "no GitHub side-effects" property (safe to
@@ -1083,6 +1090,14 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    * once GitHub's limit window has passed. Run repeatedly until `remaining`
    * reaches 0. Idempotent: only rows never stamped (availability_report_at IS
    * NULL) are candidates.
+   *
+   * `?summary-passes=N` runs ONLY the summary backfill, N passes of 50 in this
+   * one invocation (clamped to AVAILABILITY_SUMMARY_PASSES_MAX, 8, which the
+   * invocation's D1 allowance bounds), and answers `{ summaries }` with the
+   * count still without a summary: the availability sweep over every mirror
+   * after a deploy, which the daily cron's one pass a day would take weeks to
+   * finish. It writes only D1 (no GitHub write), and reads committed reports
+   * through the raw host.
    */
   admin.post("/datasets/availability-report-sweep", async (c) => {
     const db = c.env.DB;
@@ -1098,6 +1113,15 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
         )
         .run();
       return c.json({ reset: res.meta?.changes ?? 0 });
+    }
+
+    const passesRaw = c.req.query("summary-passes");
+    if (passesRaw !== undefined) {
+      const passes = Number.parseInt(passesRaw, 10);
+      if (!Number.isFinite(passes) || passes < 1) {
+        return c.json({ error: "summary-passes must be a positive integer" }, 400);
+      }
+      return c.json({ summaries: await runAvailabilitySummaryPasses(c.env, { passes }) });
     }
 
     const limitRaw = Number.parseInt(c.req.query("limit") || "10", 10);
@@ -1862,9 +1886,22 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     return c.json(result);
   });
 
+  /** Datasets one bulk reindex request takes on by default, and at most (#1555). */
+  const REINDEX_BULK_DEFAULT_LIMIT = 5;
+  const REINDEX_BULK_MAX_LIMIT = 10;
+
   /**
    * POST /admin/datasets/reindex/bulk - Run reindex across a filtered set of
    * datasets. Sequential to respect upstream rate limits (epic #417 phase 3).
+   *
+   * Keyset-paginated like /admin/vectorize/reindex-all (#1555): one request
+   * takes on at most `limit` datasets, because each enriched dataset spends
+   * roughly 60 to 100 subrequests (GitHub, S3, Claude, MeSH, EZID, DataCite,
+   * Crossref) against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+   * lib/invocation-budget.ts); the cap of 10 was set against a figure a tenth of
+   * that, so it is now conservative. Pass `after` = the
+   * previous response's `last_id` and repeat until `has_more` is false. A dry
+   * run stays unpaged: it only runs the D1 query.
    *
    * Body: {
    *   filter: "all" | "missing-metadata" | "stale",
@@ -1872,7 +1909,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
    *   skip_enrichment?: boolean,
    *   skip_sync?: boolean,
    *   dry_run?: boolean,
+   *   limit?: number (truncated, clamped to 1..10, default 5),
+   *   after?: string,
    * }
+   *
+   * A non-dry-run body with neither `limit` nor `after` comes from a CLI that
+   * predates paging: it is served when at most 5 datasets match and refused
+   * with 409 otherwise, never run unbounded.
    */
   admin.post("/datasets/reindex/bulk", async (c) => {
     let body: {
@@ -1881,11 +1924,18 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       skip_enrichment?: boolean;
       skip_sync?: boolean;
       dry_run?: boolean;
+      limit?: number;
+      after?: string;
     } = {};
     try {
       body = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON in request body" }, 400);
+    }
+    // A malformed cursor must not silently restart the sweep from the first
+    // dataset, so it is refused rather than defaulted.
+    if (body.after !== undefined && typeof body.after !== "string") {
+      return c.json({ error: "after must be a dataset id string" }, 400);
     }
 
     const validFilters: ReindexFilter[] = ["all", "missing-metadata", "stale"];
@@ -1913,9 +1963,30 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     // message instead of a generic 500 so operators know what to do.
     let datasetIds: string[];
     const startedAt = Date.now();
+    const dryRun = body.dry_run === true;
+    // `limit` is the paging opt-in: a CLI from before paging sends neither
+    // `limit` nor `after` and reads one response as the whole sweep. Such a
+    // request is served only when the whole match fits in one default page;
+    // otherwise it is refused (409) below rather than silently truncated.
+    const legacy = !dryRun && body.limit === undefined && body.after === undefined;
+    const requested = Math.trunc(Number(body.limit));
+    const limit = Number.isFinite(requested)
+      ? Math.min(Math.max(requested, 1), REINDEX_BULK_MAX_LIMIT)
+      : REINDEX_BULK_DEFAULT_LIMIT;
+    const after = body.after ?? "";
+    // The filter query is wrapped rather than edited so the keyset clause
+    // applies to every filter alike; the dry run lists the whole match. The
+    // legacy probe reads one row past the default page to see whether the
+    // match fits.
+    const pageSql = dryRun
+      ? query.sql
+      : `SELECT dataset_id FROM (${query.sql}) WHERE dataset_id > ? ORDER BY dataset_id LIMIT ?`;
+    const pageParams = dryRun
+      ? query.params
+      : [...query.params, after, legacy ? REINDEX_BULK_DEFAULT_LIMIT + 1 : limit];
     try {
-      const rows = await c.env.DB.prepare(query.sql)
-        .bind(...query.params)
+      const rows = await c.env.DB.prepare(pageSql)
+        .bind(...pageParams)
         .all<{ dataset_id: string }>();
       datasetIds = (rows.results ?? []).map((r) => r.dataset_id);
     } catch (err) {
@@ -1938,7 +2009,16 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       return c.json({ error: msg }, 500);
     }
 
-    if (body.dry_run === true) {
+    if (legacy && datasetIds.length > REINDEX_BULK_DEFAULT_LIMIT) {
+      return c.json(
+        {
+          error: `This server reindexes at most ${REINDEX_BULK_MAX_LIMIT} datasets per request; update the CLI (bun update -g nemar-cli) and rerun`,
+        },
+        409,
+      );
+    }
+
+    if (dryRun) {
       return c.json({
         filter,
         dry_run: true,
@@ -1975,9 +2055,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     };
 
     // Sequential to keep per-dataset failures isolated and respect upstream
-    // rate limits (Claude API, GitHub). The runtime budget for a
-    // Cloudflare Worker request is the limiting factor for very large batches;
-    // operators should narrow the filter or split into multiple runs.
+    // rate limits (Claude API, GitHub). The page limit above keeps one request
+    // inside the Worker's subrequest budget.
     for (const datasetId of datasetIds) {
       const entry: PerDataset = {
         dataset_id: datasetId,
@@ -2037,6 +2116,8 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       total: results.length,
       results,
       llm_usage_total: usageTotal,
+      last_id: datasetIds.at(-1) ?? after,
+      has_more: !legacy && datasetIds.length === limit,
       elapsed_ms: Date.now() - startedAt,
     });
   });

@@ -14,6 +14,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { roundTripD1, setPolicy, trace } from "./helpers/compute-seed";
 import {
   type World,
@@ -33,7 +34,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetWorld(w);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await w?.fx.dispose();

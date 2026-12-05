@@ -34,6 +34,9 @@
  * so is a runner run over `eligible`; a live runner run is refused `runners_disabled` unless the runners
  * switch is on. An input the recipe does not list, or one the executor does not run (`bids` on a runner,
  * `zarr` on Tapis), is `invalid_spec` naming `input`, before anything is read or written.
+ * `rerun` (one named dataset, never a dry run; ADR 0118, amendment of 2026-11-30) lets the run claim a tuple whose
+ * last run finished (`succeeded` or `failed`); a live stamp still refuses it `live_attempt_exists`, the stamp
+ * records the succeeded stamp it follows (`rerun_of`) and the audit row says `rerun: true`.
  * A runner run makes a job with no hold that waits for a runner and is never submitted. It names nothing else: the dataset row (and with it eligibility, ADR 0065), the version
  * row, the service account, the pool and the runtime image are the Worker's own. A request with any other
  * key is refused, so a field a caller believes it can set is never silently dropped.
@@ -97,6 +100,7 @@ import {
   dispatchPipelineJob,
   listPipelineStamps,
   pipelineDryRun,
+  rerunOfView,
   syncPipelineStamps,
 } from "../../services/compute-pipeline.js";
 import { fieldPath } from "../../services/compute-policy.js";
@@ -117,8 +121,7 @@ const SENTENCES = {
   recipe_not_automatic: "That recipe is not run automatically.",
   recipe_placeholder: "That recipe is a placeholder and cannot be run.",
   runners_disabled: "Runners are not switched on.",
-  tapis_unconfigured:
-    "Tapis is not configured on this Worker, so a Tapis job cannot be submitted; nothing was written.",
+  tapis_unconfigured: COMPUTE_ROUTE_SENTENCES.tapis_unconfigured,
   registry_drift:
     "A finished run reported another recipe version, engine or input than the registry names, so the recipe is held for that input.",
   dataset_not_eligible: "That dataset is not eligible for processing.",
@@ -141,7 +144,8 @@ const SENTENCES = {
   runtime_unavailable: "NEMAR's runtime image is not configured.",
   pipelines_account_missing: "The pipelines account is not set up.",
   compute_disabled: COMPUTE_ROUTE_SENTENCES.compute_disabled,
-  live_attempt_exists: "That recipe is already running or finished on that dataset version.",
+  live_attempt_exists:
+    "That recipe is already running or finished on that dataset version (an administrator's rerun passes a finished run, never a live one).",
   insufficient_balance: "The pipelines pool cannot cover the job.",
   platform_budget_exhausted: "The platform budget is exhausted.",
   suspended: "The pipelines pool is suspended.",
@@ -171,11 +175,32 @@ const everyWordHasAStatus: [Exclude<PipelineRefusal, ComputePipelineRefusal>] ex
   : Exclude<PipelineRefusal, ComputePipelineRefusal> = true;
 void everyWordHasAStatus;
 
-const refuse = (c: Ctx, code: SentencedRefusal, extra: object = {}) =>
-  c.json(
-    { error: SENTENCES[code], code, ...extra },
-    COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode,
-  );
+const refuse = (
+  c: Ctx,
+  code: SentencedRefusal,
+  extra: object = {},
+  error: string = SENTENCES[code],
+) =>
+  c.json({ error, code, ...extra }, COMPUTE_PIPELINE_REFUSAL_STATUS[code] as ContentfulStatusCode);
+
+/**
+ * A deferred RERUN (ADR 0118, amendment of 2026-11-30) is not retried by anything: the daily dispatcher and the
+ * queue never rerun a finished tuple, so the sentence says the administrator issues the rerun again. The word,
+ * the status and the stamp that records the deferral are the ordinary deferral's.
+ */
+const RERUN_DEFERRAL_SENTENCES: Readonly<
+  Record<"serving_index_deferred" | "source_commit_deferred", string>
+> = {
+  serving_index_deferred:
+    "The serving index could not be staged because of a temporary fault, so the rerun is deferred, not failed: its stamp records the deferral. Nothing retries a rerun; run it again with rerun once the fault has passed (24 hours after the first deferral a rerun goes ahead without the index).",
+  source_commit_deferred:
+    "GitHub could not give the commit of that version's tag, so the rerun is deferred, not failed: its stamp records the deferral. Nothing retries a rerun; run it again with rerun once the fault has passed.",
+};
+
+const rerunSentence = (code: PipelineRefusal): string | undefined =>
+  code === "serving_index_deferred" || code === "source_commit_deferred"
+    ? RERUN_DEFERRAL_SENTENCES[code]
+    : undefined;
 
 /**
  * An input the recipe does not read, or one the executor does not run, in `invalid_spec`'s own status and
@@ -222,6 +247,7 @@ const runBody = z
     eligible: z.boolean().optional(),
     limit: z.number().int().min(1).max(COMPUTE_PIPELINE_RUN_LIMIT_MAX).optional(),
     dry_run: z.boolean().optional(),
+    rerun: z.boolean().optional(),
   })
   .strict()
   .superRefine((body, ctx) => {
@@ -239,6 +265,20 @@ const runBody = z
         code: z.ZodIssueCode.custom,
         path: ["version"],
         message: "a version belongs to a named dataset",
+      });
+    }
+    if (body.rerun === true && !one) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["rerun"],
+        message: "a rerun names one dataset",
+      });
+    }
+    if (body.rerun === true && body.dry_run === true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["rerun"],
+        message: "a rerun is a live run, not a dry run",
       });
     }
     if (body.limit !== undefined && !queue) {
@@ -312,6 +352,7 @@ function resultView(r: DispatchResult): ComputePipelineResult {
       job_id: r.jobId,
       stamp_id: r.stampId,
       attempt: r.attempt,
+      ...(r.rerunOf === null ? {} : { rerun_of: r.rerunOf }),
       submit: r.submit,
       ...(r.recordsWritten === undefined ? {} : { records_written: r.recordsWritten }),
     };
@@ -347,6 +388,7 @@ function stampView(row: StampRow): ComputePipelineStampView {
     reader: row.reader,
     input_engine: row.input_engine,
     input_digest: row.input_digest,
+    rerun_of: rerunOfView(row.rerun_of),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -360,6 +402,7 @@ async function audit(
   counts: { dispatched: number; refused: number },
   stoppedBy: string | null,
   executor: "tapis" | "runner",
+  rerun = false,
 ): Promise<boolean> {
   // The run has happened by now: jobs are made and holds taken. A failed audit write must not turn that
   // into a 500 that hides the job ids, so it is logged and the answer says the audit row is pending.
@@ -370,7 +413,14 @@ async function audit(
         PIPELINE_RUN_AUDIT_ACTION,
         "compute_pipeline",
         recipe,
-        JSON.stringify({ mode, executor, ...counts, stopped_by: stoppedBy }),
+        JSON.stringify({
+          mode,
+          executor,
+          ...counts,
+          stopped_by: stoppedBy,
+          // An administrator's rerun past a finished tuple (ADR 0118, amendment of 2026-11-30).
+          ...(rerun ? { rerun: true } : {}),
+        }),
       )
       .run();
     return true;
@@ -483,6 +533,7 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
           actor,
           executor,
           input,
+          rerun: body.rerun === true,
         });
         const audited = await audit(
           c,
@@ -491,9 +542,13 @@ export function registerComputePipelineAdminRoutes(admin: AdminRouter): void {
           { dispatched: result.ok ? 1 : 0, refused: result.ok ? 0 : 1 },
           result.ok ? null : result.code,
           executor,
+          body.rerun === true,
         );
         const pending = audited ? {} : { audit_pending: true };
-        if (!result.ok) return refuse(c, result.code, { ...resultView(result), ...pending });
+        if (!result.ok) {
+          const sentence = body.rerun === true ? rerunSentence(result.code) : undefined;
+          return refuse(c, result.code, { ...resultView(result), ...pending }, sentence);
+        }
         return c.json(
           {
             ok: true,

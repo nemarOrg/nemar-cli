@@ -182,6 +182,12 @@ describe("host policy", () => {
       zarrBase: "https://zarr-test.nemar.org",
       dataPlaneBase: "https://api-test.nemar.org/data",
     });
+    // The staging Worker's own name is staging too: CI aims at it, and production Zarr is
+    // unreachable there (the CI deny step).
+    expect(resolveBases({}, "https://nemar-api-dev.sccn-org.workers.dev")).toEqual({
+      zarrBase: "https://zarr-test.nemar.org",
+      dataPlaneBase: "https://nemar-api-dev.sccn-org.workers.dev/data",
+    });
   });
 
   test("any other API host falls back to the production zarr base", () => {

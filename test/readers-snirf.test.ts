@@ -15,6 +15,7 @@ import {
   type FormatReader,
   LimitExceeded,
   READERS,
+  READER_INCOMPLETE_REASONS,
   type RangeSource,
   ReadFailure,
   type ReaderLimits,
@@ -24,6 +25,7 @@ import {
 } from "../shared/identifier-readers";
 import { DATE_KINDS, DIRECT_KINDS, type Finding } from "../shared/identifier-scan";
 import { INCOMPLETE_COPY, KIND_COPY } from "../shared/identifier-screen-copy";
+import { HDF5_GENERIC_READER } from "../shared/readers/hdf5-generic";
 import {
   HDF5_INCOMPLETE_REASON,
   walkForReader,
@@ -35,6 +37,7 @@ import {
   readSubjectId,
   scanSnirfEntries,
   scanSubjectId,
+  snirfIncomplete,
 } from "../shared/readers/snirf";
 
 const DIR = join(import.meta.dir, "fixtures", "hdf5");
@@ -178,7 +181,7 @@ describe("partial, never clean", () => {
     expect(result).toEqual({ findings: [], coverage: "partial", incomplete: "corrupt" });
   });
 
-  test("a byte budget too small is partial (limit) and keeps the findings made before it", async () => {
+  test("a byte budget too small is partial (person-field-unread) and keeps the findings made before it", async () => {
     const bytes = load("snirf-two-groups.snirf");
     const full = await scan(bytes);
     const fetched = full.tally.bytes;
@@ -188,7 +191,8 @@ describe("partial, never clean", () => {
       const { result, limited } = await scan(bytes, { limits });
       expect(limited).toBe(true);
       expect(result.coverage).toBe("partial");
-      expect(result.incomplete).toBe("limit");
+      // A cut walk can leave a metaDataTags group unread (ADR 0157): never `limit`, never credited.
+      expect(result.incomplete).toBe("person-field-unread");
       if (result.findings.length > 0) sawFindings = true;
     }
     expect(sawFindings).toBe(true);
@@ -207,6 +211,36 @@ describe("partial, never clean", () => {
       },
     };
     await expect(scan(bytes, { src: failing })).rejects.toBeInstanceOf(ReadFailure);
+  });
+});
+
+describe("a metaDataTags entry left unread is person-field-unread (ADR 0157)", () => {
+  // Each file is a minimal SNIRF with one change in /nirs/metaDataTags (fixtures README). Read as
+  // generic HDF5, the same bytes keep the walker's reason: only the SNIRF reader, a date reader,
+  // says a person field went unread.
+  const cases: ReadonlyArray<readonly [file: string, generic: string]> = [
+    ["snirf-tag-mrn-unread.snirf", "limit"],
+    ["snirf-tag-long-comment.snirf", "limit"],
+    ["snirf-tag-filtered.snirf", "unsupported-filter"],
+    ["snirf-tag-external.snirf", "external-link"],
+  ];
+  for (const [file, generic] of cases) {
+    test(`${file}: person-field-unread, its date still found; as generic HDF5, ${generic}`, async () => {
+      const bytes = load(file);
+      const { result } = await scan(bytes);
+      expect(result).toMatchObject({ coverage: "partial", incomplete: "person-field-unread" });
+      expect(kinds(result.findings)).toEqual(["snirf-measurement-date"]);
+      const asHdf5 = await scan(bytes, { reader: HDF5_GENERIC_READER, path: "x.h5" });
+      expect(asHdf5.result).toMatchObject({ coverage: "partial", incomplete: generic });
+    });
+  }
+
+  test("every registry reason but corrupt and time is person-field-unread; complete stays complete", () => {
+    expect(snirfIncomplete(undefined)).toBeUndefined();
+    for (const reason of READER_INCOMPLETE_REASONS) {
+      const kept = reason === "corrupt" || reason === "time";
+      expect(snirfIncomplete(reason)).toBe(kept ? reason : "person-field-unread");
+    }
   });
 });
 

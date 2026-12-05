@@ -1985,6 +1985,8 @@ export function registerUsersRoutes(admin: AdminRouter): void {
     compute_requests: z.boolean().optional(),
     /** #2497 (ADR 0145): bucket-policy near-cap, full and incomplete-rollback alerts. */
     storage_alerts: z.boolean().optional(),
+    /** The local MeSH mirror is empty, stale, cannot check NLM, or refused NLM's newest file. */
+    mesh_alerts: z.boolean().optional(),
     /** Epic #2260 (ADR 0132): the community categories a person may turn off. */
     news: z.boolean().optional(),
     rfcs: z.boolean().optional(),

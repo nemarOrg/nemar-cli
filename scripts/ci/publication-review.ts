@@ -113,15 +113,15 @@ export type Environment = keyof typeof CALLBACK_ORIGINS;
 const DATASET_ID = /^(nm|xx|on)\d{6}$/;
 
 /**
- * Output budget: Haiku 5.5's whole 128,000 tokens. Adaptive thinking at `max` counts toward it, and
- * 64,000 cut a real review off before it answered (2026-11-27). A call this large streams.
+ * Output budget: 128,000 tokens. Adaptive thinking counts toward it, and 64,000 cut a real review
+ * off before it answered (Haiku 5.5 at `max`, 2026-11-27). A call this large streams.
  */
 export const MAX_TOKENS = 128_000;
 
 /**
  * The confirming run's budget (ADR 0139, decision 1): the same 128,000 tokens as the first run,
- * because both think at `max` and thinking counts toward the budget (64,000 cut a real review off,
- * 2026-11-27). Both stream (the SDK refuses a request this large that does not).
+ * because both are the same call (Opus 5.5 at `medium` since 2026-11-29) and thinking counts toward
+ * the budget. Both stream (the SDK refuses a request this large that does not).
  */
 export const CONFIRM_MAX_TOKENS = 128_000;
 
@@ -137,7 +137,7 @@ export const CONFIRM_DEADLINE_MS = 12 * 60_000;
 
 /** How one call is made: the review's own effort and budget, or the confirming run's. */
 export interface ModelCallShape {
-  effort: "high" | "max";
+  effort: "medium" | "high" | "max";
   maxTokens: number;
   /** Set for a streamed call: abort it after this long. */
   deadlineMs?: number;
@@ -263,7 +263,7 @@ export interface ModelUsage {
 }
 
 /**
- * One call to the model: Haiku 5.5 at max effort, streamed, no tools, a schema-constrained answer. The
+ * One call to the model: Opus 5.5 at medium effort, streamed, no tools, a schema-constrained answer. The
  * model can read the prompt and write a JSON object; it cannot do anything else. `model` and
  * `onUsage` are for the offline calibration only; the review never passes them. `onUsage` is told
  * the call's token counts as soon as the answer arrives, before the answer is judged, so a call the

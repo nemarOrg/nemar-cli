@@ -41,7 +41,11 @@ import { type ComputeJobRow, createJob, getJob } from "../../src/services/comput
 import { declaredKey, declaredText } from "../../src/services/compute-verify";
 import { __resetTapisTokenCacheForTests } from "../../src/services/tapis/auth";
 import type { Bindings } from "../../src/types/bindings";
-import { type ComputeHarness, startComputeHarness } from "./compute-harness";
+import {
+  type ComputeHarness,
+  type ComputeHarnessOptions,
+  startComputeHarness,
+} from "./compute-harness";
 import { fundAccount, fundPlatform, seedUser, setPolicy, sha256Hex } from "./compute-seed";
 import { GITHUB_TAGS_ENV, type GithubTags, startGithubTags } from "./github-tags";
 import { type TapisStandin, startTapisStandin } from "./tapis-standin";
@@ -143,10 +147,15 @@ export function startMailCapture(): MailCapture {
   });
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const req = input instanceof Request ? input : new Request(input, init);
+    const req =
+      input instanceof Request
+        ? input
+        : new Request(input instanceof URL ? input.href : input, init);
     const url = new URL(req.url);
     if (url.hostname === "api.resend.com") {
-      return realFetch(new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`), req));
+      return realFetch(
+        new Request(new URL(url.pathname, `http://127.0.0.1:${server.port}`).href, req),
+      );
     }
     return realFetch(input as RequestInfo, init);
   }) as typeof fetch;
@@ -180,13 +189,12 @@ export interface LifecycleFixture {
 }
 
 export async function startLifecycleFixture(
-  options: {
-    withD1?: boolean;
+  options: ComputeHarnessOptions & {
     /** Answer every dataset version's tag commit (`startGithubTags`), for a suite that dispatches a BIDS run. */
     githubTags?: boolean;
   } = {},
 ): Promise<LifecycleFixture> {
-  const harness = await startComputeHarness({ withD1: options.withD1 });
+  const harness = await startComputeHarness(options);
   const tags = options.githubTags === true ? startGithubTags() : null;
   const tapis = startTapisStandin();
   // The stand-in's `up()` listens unconditionally, so a case that left it down must be brought back
@@ -375,6 +383,8 @@ export interface LauncherPlan {
   bundleDigest?: string | null;
   imageDigest?: string;
   exitNumber?: number;
+  /** The entry's own exit code the launcher records (default 0 with no failure code, else 1). */
+  entryExitCode?: number | null;
   /** Do not upload this launcher file, or this output. */
   omit?: Array<"result" | "provenance" | "manifest" | "log" | "declared">;
   /** The declared size of an output that differs from the bytes uploaded. */
@@ -430,13 +440,15 @@ export async function playLauncher(
           "time_limit",
           "result_upload_failed",
         ].indexOf(code));
+  const entryExitCode =
+    plan.entryExitCode !== undefined ? plan.entryExitCode : code === null ? 0 : 1;
   const docs = {
     result: {
       job_id: jobId,
       failure_code: code,
       detail: plan.detail ?? null,
       exit_number: exit,
-      entry_exit_code: code === null ? 0 : 1,
+      entry_exit_code: entryExitCode,
     },
     provenance: {
       job_id: jobId,
@@ -447,7 +459,7 @@ export async function playLauncher(
       staging: [],
       timings: { run: 1 },
       slurm_job_id: null,
-      entry_exit_code: code === null ? 0 : 1,
+      entry_exit_code: entryExitCode,
     },
     manifest: { job_id: jobId, files },
   };

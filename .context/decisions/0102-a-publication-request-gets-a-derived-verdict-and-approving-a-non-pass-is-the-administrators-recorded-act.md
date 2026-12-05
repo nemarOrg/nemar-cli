@@ -387,7 +387,7 @@ the authors half of its question is answered by the fact that ADR 0065's inverte
   `attempts` is one slot per attempt, and a restart of an attempt that reached a model adds one,
   so nothing that happens to an attempt (a decline, a failed dispatch, the watchdog giving up) lowers what the calls before it cost.
   An attempt counts when it is still `dispatched`, has reported, or took its claim and did not end in a word that says no model was reached;
-  one nobody claimed (the workflow undeployed, Actions down) held no model, because the claim precedes any model spend, and does not count.
+  one nobody claimed (the workflow undeployed, Actions down) held no model, because the claim precedes any model spend, and does not count (since the amendment of 2026-11-29, #2554, a claimed run counts only once its inputs were served).
   Over a cap the row is `declined`, with the detail `depositor_limit` or `platform_limit`, both shown as `review_limit_reached`.
   An administrator's `start` is held by the platform's cap only; the call still counts toward the depositor's tally,
   because it costs the platform and bounds the depositor's own next request.
@@ -1154,6 +1154,8 @@ The review still calls Haiku 5.5 at high effort (the first entry of `PUBLICATION
 The Worker now also accepts a first run's report made on Sonnet 5.5 or Opus 5.5, at any recorded effort, so the owner can compare models and efforts on the real queue without a release: a branch of the review script that calls another model, checked out by the workflow in `nemarDatasets/.github`, reports results the Worker accepts.
 A first run in the confirming run's exact shape (ADR 0139: Sonnet 5.5 at `max`) is still refused, so a confirming report cannot pass as a first run.
 A first run made on Sonnet 5.5, at any effort, never starts a confirming run: the automatic denial rests on two different models agreeing, and the depositor's mail says so.
+
+*Superseded in part by ADR 0139's amendment of 2026-11-29:* both runs are Opus 5.5 at `medium`, Haiku 5.5 and Sonnet 5.5 are retired for new reports, a first run in the confirming run's shape is stored as a first run, and a first run on the confirming model is confirmed.
 Every record names its model and effort, so the comparison is readable from the stored reviews.
 
 ## Amendment 2026-11-27 (owner): the platform cap is 500
@@ -1205,3 +1207,29 @@ The job computes it with `nameFollowsUpstream` from the whole raw `Name` and the
 As with ADR 0142's version 3, the Worker accepts the key one release before the job emits it: the release carrying the parser, the reasons and the card comes first (#2495), and the job's one line that passes the sources comes in a later release (#2495's follow-up, merged after that release); until then every report reads as today.
 It is never sent to the model and never lowers `name_adequate`, so the model's answer about the name stays its own (ADR 0139's amendment of this date depends on that).
 Publications and README candidates are not upstream datasets: only a declared source (SourceDatasets, the enrichment's relations, the attestation) can make a `matches`, a `differs` or an `unknown`, and a Name that follows only a README candidate is `not_applicable`.
+
+## Amendment 2026-11-29 (owner, #2554): a run counts once its inputs are served
+
+The allowances count a model call from the point one can be made: a claimed run counts against the depositor's and the platform's allowance only once the Worker has served it its inputs (`inputs_served_at`), because the job builds the prompt from them and calls no model before (ADR 0139, decision 6).
+A run that stopped after its claim and before its inputs (a `main` that moved since the dispatch, a checkout that failed) is free, as an unclaimed one is; a `stale_head` from such a run is stored as `stale_head`, and after a serve it is stored as `workflow_failed` and counts, as before.
+On 2026-11-29 the earlier rule (the claim as the point of spend) let 87 moved branches spend 87 of the platform's 500 daily reviews.
+`inputs_served_at` keeps the first serve, so a restarted row that was once served counts, which over-counts and never under-counts.
+
+## Amendment 2026-11-30 (owner): the platform cap is 1,000
+
+`PLATFORM_DAILY_CAP` is 1,000 model calls in any 24 hours (it was 500 from 2026-11-27), so the Opus 5.5 re-review of the whole waiting queue (about 320 requests, with their confirming runs) finishes in one night.
+The depositor's allowance stays 5.
+
+## Amendment 2026-12-01 (#2574): the depositor's allowance becomes the dataset's, 5 in any 7 days
+
+The automatic review's second allowance is no longer the depositor's (5 model calls in 24 hours, `depositor_limit`) but the dataset's: the screen-started reviews of one `dataset_id` may cost 5 model calls in any rolling 7 days (`REPOSITORY_REVIEW_CAP`, `REPOSITORY_WINDOW_DAYS`, `REPOSITORY_RANK_SQL`), and one over it is `declined` / `repository_limit`, shown as `review_limit_reached`.
+`dataset_id` names the dataset's one repository (`nemarDatasets/<dataset_id>`), and the tally binds the request's stored `dataset_id`, never a caller's: every request, commit, release kind and depositor of the dataset shares it, and a depositor's other datasets do not.
+The per-account rule let one repository whose branch kept moving spend a slot for every screened commit each day, and held a depositor with several datasets by the others' reviews.
+
+Unchanged: the platform's allowance (`PLATFORM_DAILY_CAP`, 1,000 in any 24 hours) and its accounting; the ranking after the insert, so concurrent starts cannot all slip under; what counts as a call (the amendment of 2026-11-29: a run counts once its inputs are served); the duplicate rule; an administrator's start by name is held by the platform's allowance only and still counts in the dataset's tally; a confirming run (ADR 0139) is left out of the dataset's tally and counted by the platform's.
+
+The window is read on `created_at`, to the second, and inclusive; a restart re-stamps `created_at` and keeps its earlier calls in `attempts`, so a restarted row's earlier calls count from the restart (an over-count, never an under-count).
+
+Migration 0170 rebuilds `publication_reviews` to admit the word (a CHECK cannot be widened in place) and adds `idx_publication_reviews_dataset (dataset_id, created_at)`.
+`depositor_limit` stays a valid stored word that nothing writes: rows declined under it are copied verbatim, read and worded as the earlier rule, and not started again; a screen result never restarts a declined row, and an administrator's `start` may, as before.
+Where this ADR says "a depositor's requests may cost 5 model calls in any 24 hours", "the depositor's tally" or `depositor_limit` for a new decline, this is the later text.

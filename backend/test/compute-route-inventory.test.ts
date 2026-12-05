@@ -8,7 +8,8 @@
  * account: a session middleware there would refuse every launcher).
  *
  * THE TRUST MODEL of each route is stated beside it: the three callbacks carry a per-job token and no
- * session, and each route that has a person behind it declares its own authentication on the route.
+ * session, each route that has a person behind it declares its own authentication on the route, and
+ * `GET /open` (#2090) is public: no credential, two booleans.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -24,6 +25,7 @@ import {
   computePersonCredential,
   computeStatsCredential,
 } from "../src/routes/compute/auth";
+import { COMPUTE_OPEN_CACHE_CONTROL } from "../src/routes/compute/read";
 
 const EXPECTED_ENTRIES: Record<string, number> = {
   // The launcher's callbacks: one handler each, authenticated inline by the `X-Compute-Job-Token`
@@ -52,6 +54,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /me/jobs": 2,
   "GET /me/jobs/:id": 2,
   "GET /stats": 2,
+  // Whether compute is open (#2090): public, no credential, two booleans. One handler and nothing in
+  // front of it: no credential rule, no session, no cookie, no key.
+  "GET /open": 1,
   // The person's submission, log and results (epic #2021 phase D3, #2024): a CLI key or the session
   // cookie through `authMiddleware` (an OpenID Connect token is refused there: `compute.submit` is
   // granted to no client yet), then, for a write, `cookieOriginGuard`, then the handler. Any account that
@@ -84,7 +89,7 @@ describe("compute route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(computeRoutes.routes.length).toBe(41);
+    expect(computeRoutes.routes.length).toBe(42);
   });
 
   test("no router-level middleware exists: the launcher's callbacks have no session", () => {
@@ -151,6 +156,7 @@ describe("compute route inventory", () => {
         "GET /me/jobs",
         "GET /me/jobs/:id",
         "GET /me/usage",
+        "GET /open",
         "GET /stats",
         "GET /jobs/:id/logs",
         "GET /jobs/:id/results",
@@ -180,6 +186,23 @@ describe("compute route inventory", () => {
     expect(rest).toEqual([]);
   });
 
+  test("GET /open is public: one handler, no credential rule, and no person's authentication in front", () => {
+    const open = computeRoutes.routes.filter((r) => r.method === "GET" && r.path === "/open");
+    expect(open).toHaveLength(1);
+    const [only] = open.map((r) => r.handler);
+    for (const guard of [
+      computePersonCredential,
+      computeStatsCredential,
+      computePartnerCredential,
+    ]) {
+      expect(only).not.toBe(guard);
+    }
+    expect(["authMiddleware", "cookieOriginGuard", "optionalAuthMiddleware"]).not.toContain(
+      only?.name,
+    );
+    expect(COMPUTE_OPEN_CACHE_CONTROL).toBe("public, max-age=60");
+  });
+
   test("the credential kinds and scopes each read route accepts are the ones pinned (ADR 0119 addendum)", () => {
     expect(COMPUTE_OIDC_ROUTES).toEqual({
       "GET /me": "compute.read",
@@ -197,8 +220,9 @@ describe("compute route inventory", () => {
     // The table lists exactly the `/me*` and `/stats` reads, so a route cannot accept an OIDC token
     // without a row here. The job log and results are reads too, and are NOT in it: a key or the
     // cookie only.
+    // `GET /open` is public and accepts no credential of any kind, so it is not in the OIDC table either.
     const reads = Object.keys(EXPECTED_ENTRIES).filter(
-      (k) => k.startsWith("GET ") && !k.startsWith("GET /jobs/"),
+      (k) => k.startsWith("GET ") && !k.startsWith("GET /jobs/") && k !== "GET /open",
     );
     const partner = ["POST /holds", "POST /jobs/:id/report", "DELETE /holds/:id"];
     expect(Object.keys(COMPUTE_OIDC_ROUTES).sort()).toEqual([...reads, ...partner].sort());

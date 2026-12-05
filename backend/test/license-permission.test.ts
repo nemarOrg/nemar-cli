@@ -12,7 +12,7 @@
  * CI TIER: unit-pure. Hermetic: an in-process Worker over a local database and local stand-ins.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 import {
   LICENSE_PERMISSION_AUDIT_ACTION,
@@ -40,6 +40,27 @@ import { PROD_DATASET, createHarness, hookedD1 } from "./helpers/publication-rev
 import { type CapturedEmail, asSend, withFakeResend } from "./helpers/resend";
 
 const h = createHarness();
+
+/**
+ * Every send of this file goes to a local Resend, the publication request mail the routes send to
+ * the administrators beside what a test asserts included; a test that reads mail opens its own
+ * `withFakeResend` inside this one, which takes its sends while it runs. Nothing leaves loopback:
+ * without this, those administrator sends went to the real api.resend.com (#2724).
+ */
+let releaseFileResend: () => void = () => {};
+let fileResend: Promise<void> = Promise.resolve();
+beforeAll(() => {
+  fileResend = withFakeResend(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseFileResend = resolve;
+      }),
+  );
+});
+afterAll(async () => {
+  releaseFileResend();
+  await fileResend;
+});
 
 const ADMIN_KEY = "licperm-admin-key-0123456789abcdef0123";
 const DEPOSITOR_KEY = "licperm-depositor-key-0123456789abcdef";
@@ -109,7 +130,7 @@ function reportBody(lineage: string | null, o: { fail?: boolean } = {}): Record<
     note_answer: "not_asked",
     record: {
       prompt_version: PUBLICATION_PROMPT_VERSION,
-      models: [{ model: "claude-haiku-5-5", effort: "high" }],
+      models: [{ model: "claude-opus-5-5", effort: "medium" }],
       input_digest: "cd".repeat(32),
       resolver_version: null,
       enrichment_source: null,

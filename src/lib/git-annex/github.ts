@@ -5,9 +5,13 @@
  * verbatim. getGitHubToken is exported for sibling modules (internal
  * wiring, pinned separately in test/git-annex-export-surface.unit.test.ts).
  *
- * Known duplication, deliberately NOT unified in the behavior-preserving
- * split: prereq.ts's checkGitHubSSH and this module's private testGitHubSsh
- * both probe `ssh -T git@github.com` with different flags/return shapes.
+ * Known duplication, kept deliberately (#921 triage): prereq.ts's
+ * checkGitHubSSH and this module's private testGitHubSsh both probe
+ * `ssh -T git@github.com`, but not identically. checkGitHubSSH short-circuits
+ * on GH_TOKEN, accepts a new host key, waits 10 s and reads the "Hi <user>!"
+ * greeting; testGitHubSsh keeps strict host-key checking, waits 5 s and
+ * returns the stderr text that the configure-remote error message quotes.
+ * One shared probe would change one caller's behavior, so they stay apart.
  */
 
 import { runCommand } from "./run-command.js";

@@ -27,7 +27,7 @@ ADR 0102 §2's ban on data content, header values, `.tsv` files, identifier find
    - that review reported a derived verdict of `fail`, with at least one reason that the reason table marks `auto_deny_eligible`;
      eligible reasons are about metadata only, and none is derived from screen coverage, an `acknowledge` gate, license lineage, or infrastructure;
    - the run completed: the model output parsed against its schema, and it was not refused, truncated or timed out;
-   - a second, confirming run on `claude-sonnet-5-5` at effort max, over the same inputs, also derived `fail` with at least one eligible reason in common;
+   - a second, confirming run on `claude-sonnet-5-5` at effort max, over the same inputs, also derived `fail` with at least one eligible reason in common (since the amendment of 2026-11-29, on Opus 5.5 at `medium`, the review's own call);
    - the request is not anonymous (ADR 0065), and the dataset has fewer than two earlier automatic denials.
      A third failing request goes to an administrator.
 
@@ -435,3 +435,22 @@ The owner rules that it no longer does by default: NEMAR denies it when the 24-h
 - **An acknowledgment is an administrator's act.** An identifier-screen acknowledgment recorded after the row was capped ends it as `administrator_decided`.
 - A request the resume did not deny names no mail reason on the decision card or in `publish show`: nothing was mailed.
 - Migration 0168 replaces `auto_deny_resume_why` with the same column under a wider CHECK (0167 shipped and is not edited), keeping every value.
+
+## Amendment 2026-11-29 (owner): both runs are Opus 5.5 at medium
+
+- **Decision 1's confirming run is the review's own call.**
+  The first run is Opus 5.5 at `medium` (it was Haiku 5.5 at `max` since 2026-11-27), and the confirming run is the same Opus 5.5 at `medium` (it was `claude-sonnet-5-5` at `max`): a second, independent run over the same input digest, not a second model.
+  On the 2026-11-29 queue the two different models mostly disagreed on how serious the same finding was (Sonnet filed the CHANGES inconsistency Haiku called a blocker as a concern and passed the question), not on what the documents say; the owner chose one model for both runs.
+  The confirmation still requires both runs to fail a question themselves and to share an eligible code; it now checks a run's consistency, not a second model's independence, and the cap and the switch bound it as before.
+- **Haiku 5.5 and Sonnet 5.5 are retired.**
+  A new report on either is refused at the store (`reportFitsRow`, `report_invalid`); a stored report on either still reads back (`STORED_REVIEW_MODELS` for a first run, `STORED_CONFIRMING_MODELS` for a confirming run), so the decisions made on them stand.
+- **What a report is follows from its row.**
+  With one call shape for both runs, the store no longer refuses a first run in the confirming run's shape; the callback's nonce binds a report to its row, and the row says which run it is.
+  A first run on the confirming model is confirmed (the "a model cannot confirm itself" refusal is removed).
+- The depositor's mail says "Two independent automated reviews found the following", not "on two different models".
+- The owner re-reviews the whole queue on the new model after the release; denials already sent stand, and a depositor resubmits.
+
+## Amendment 2026-11-30 (owner): at most 400 automatic denials in 24 hours
+
+Production's `PUBLICATION_AUTO_DENY_DAILY_CAP` is 400 (it was 100 from 2026-11-28), within `AUTO_DENY_MAX_DAILY_CAP` (1,000), so the Opus re-review of the queue is decided in one night; a request over it still waits as `capped` and is resumed when the window has room.
+The owner changes it in a reviewed change that edits `backend/test/auto-deny-switch-flag.test.ts`, as before.

@@ -209,6 +209,7 @@ describe("zarrFailureColumns carries the coverage counts", () => {
       detail_ref: "zarr/index.json",
       pending: 5,
       discovered: 43,
+      codes: { uncoded: 36 },
     });
   });
 
@@ -230,9 +231,12 @@ describe("zarrFailureColumns carries the coverage counts", () => {
 
   test("an old converter sending neither count keeps the #1191 shape", () => {
     const f = zarrFailureColumns({ errors: 1, data_failures: [{ path: "a" }] });
+    // Plus the #1805 per-code counts, where an entry without a code counts as
+    // "uncoded"; no coverage key appears.
     expect(JSON.parse(f.dataFailuresJson as string)).toEqual({
       count: 1,
       detail_ref: "zarr/index.json",
+      codes: { uncoded: 1 },
     });
   });
 
@@ -250,15 +254,20 @@ describe("zarrFailureColumns carries the coverage counts", () => {
 
   test("the summary stays bounded no matter how many recordings failed", () => {
     // #1188/#1189: an 877-entry array was 178 KB in one row and made the D1
-    // backup unrestorable. Row size must not scale with the failure count.
-    const big = zarrFailureColumns({
-      errors: 900,
-      failure_count: 877,
-      data_failures: Array.from({ length: 877 }, (_, i) => ({ path: `p${i}`, code: "x" })),
-      pending_count: 23,
-      discovered_count: 900,
-    });
-    expect((big.dataFailuresJson as string).length).toBeLessThan(120);
+    // backup unrestorable. Row size must not scale with the failure count: it
+    // holds counts and a pointer (#1805 adds per-code counts), nothing per file.
+    const summary = (n: number) =>
+      zarrFailureColumns({
+        errors: 900,
+        failure_count: n,
+        data_failures: Array.from({ length: n }, (_, i) => ({ path: `p${i}`, code: "x" })),
+        pending_count: 23,
+        discovered_count: 900,
+      }).dataFailuresJson as string;
+    const big = summary(877);
+    expect(big.length).toBeLessThan(150);
+    // Two more digits in `count` and two in `codes.x` ("877" vs "5"), nothing else.
+    expect(big.length).toBe(summary(5).length + 4);
   });
 });
 
@@ -734,6 +743,11 @@ describe("getZarrIndex reads raw v1 and v3 JSON off the wire", () => {
     expect(info?.recordingStats.recordingCount).toBe(5);
     expect(info?.recordingStats.recordingsUnavailable).toBe(3);
     expect(info?.recordingStats.totalRecordingDuration).toBe(372);
+    // The stores a floor run would run, by their EEG group's size: what its memory is sized from (ADR 0163).
+    expect(info?.eegStoreSizes).toEqual([
+      { channels: 129, samples: 43_000 },
+      { channels: 64, samples: 50_000 },
+    ]);
   });
 
   test("a non-string engine_version is rejected rather than coerced", async () => {

@@ -14,6 +14,8 @@ Every other part of this record stands, and its text below is unchanged.
 
 Amended 2026-11-26 (below, after decision 9): what a public page shows of `processing` and `signalJourney`, at both levels, is the promoted run, built on read.
 
+Refined by [ADR 0148](0148-a-recipe-may-start-from-a-stored-derivative-of-the-same-dataset-version.md) (2026-12-01), a pointer only, with no text below changed: a recipe that requires a stored parent derivative is not dispatched until the parent is `stored`, and the grid shows `waiting_on` for its row, derived on read; the progress contract and the checkpoints are unchanged.
+
 ## Context
 
 nemar-process runs NEMAR's own processing in containers, on workstation runners (ADR 0121) and on the supercomputer through Tapis (ADR 0118).

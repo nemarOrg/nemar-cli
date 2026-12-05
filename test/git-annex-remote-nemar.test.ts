@@ -39,12 +39,20 @@ const BIG = patternBytes(5000, 2);
 let root: string;
 let configDir: string;
 let signedOutDir: string;
+/** Signed in to the production API, so the production data host is on the list. */
+let productionApiDir: string;
+/** Signed in to the staging Worker, so only the staging data host is. */
+let stagingApiDir: string;
 let host: DataHostStandin;
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "nemar-remote-test-"));
   configDir = makeConfigDir(API_KEY);
   signedOutDir = makeConfigDir(null);
+  // Neither API is asked anything: INITREMOTE makes no request, and the list is derived from
+  // the stored API URL.
+  productionApiDir = makeConfigDir(API_KEY, "https://api.nemar.org");
+  stagingApiDir = makeConfigDir(API_KEY, "https://nemar-api-dev.sccn-org.workers.dev");
   host = standin();
 });
 
@@ -53,6 +61,8 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
   rmSync(configDir, { recursive: true, force: true });
   rmSync(signedOutDir, { recursive: true, force: true });
+  rmSync(productionApiDir, { recursive: true, force: true });
+  rmSync(stagingApiDir, { recursive: true, force: true });
 });
 
 function standin(extra: Partial<StandinOptions> = {}): DataHostStandin {
@@ -178,13 +188,39 @@ describe("the protocol", () => {
 describe("what the repository's configuration may name", () => {
   test("a host on the CLI's list and a well-formed dataset id initialize without a request", async () => {
     const before = host.dataSeen.length;
-    const s = open({ hosts: host.origin, config: configDir });
+    const s = open({ hosts: host.origin, config: productionApiDir });
     expect(await s.next()).toBe("VERSION 1");
     expect(await s.configure("INITREMOTE", "https://private.nemar.org", DATASET)).toBe(
       "INITREMOTE-SUCCESS",
     );
     await s.close();
     expect(host.dataSeen.length).toBe(before);
+  });
+
+  test("an account on the staging API may name the staging data host and never the production one", async () => {
+    // #2822: the list follows the API the key belongs to, not the build, so a staging key is
+    // refused for the production host however the remote was declared.
+    const s = open({ hosts: host.origin, config: stagingApiDir });
+    expect(await s.next()).toBe("VERSION 1");
+    expect(await s.configure("INITREMOTE", "https://private-test.nemar.org", DATASET)).toBe(
+      "INITREMOTE-SUCCESS",
+    );
+    expect(
+      (await s.configure("INITREMOTE", "https://private.nemar.org", DATASET)).startsWith(
+        "INITREMOTE-FAILURE ",
+      ),
+    ).toBe(true);
+    await s.close();
+  });
+
+  test("an account on any other API has no default data host", async () => {
+    const s = open({ hosts: host.origin, config: configDir });
+    expect(await s.next()).toBe("VERSION 1");
+    for (const value of ["https://private.nemar.org", "https://private-test.nemar.org"]) {
+      const reply = await s.configure("INITREMOTE", value, DATASET);
+      expect([value, reply.startsWith("INITREMOTE-FAILURE ")]).toEqual([value, true]);
+    }
+    await s.close();
   });
 
   test("the list's own exact spelling is required: path, userinfo, a lookalike or another scheme", async () => {
@@ -201,7 +237,7 @@ describe("what the repository's configuration may name", () => {
       "not a url",
     ];
     // The one spelling with a trailing slash is the same origin, so it is the exception.
-    const s = open({ hosts: host.origin, config: configDir });
+    const s = open({ hosts: host.origin, config: productionApiDir });
     expect(await s.next()).toBe("VERSION 1");
     for (const value of refused.filter((v) => v !== "https://private.nemar.org/")) {
       const reply = await s.configure("INITREMOTE", value, DATASET);
@@ -1014,7 +1050,7 @@ describe("a caller that hands over an origin the list does not have", () => {
   const forged = (origin: string) => ({
     origin: origin as VettedOrigin,
     dataset: DATASET,
-    options: { env: {}, isDevBuild: false },
+    options: { env: {}, apiUrl: "https://api.nemar.org" },
   });
 
   test("a transfer and a check refuse it and make no request", async () => {
@@ -1186,7 +1222,7 @@ describe("the timeout comes from the environment the settings carry", () => {
           NEMAR_DATA_HOSTS_ONLY: "1",
           NEMAR_DATA_HOST_TIMEOUT_MS: "300",
         },
-        isDevBuild: false,
+        apiUrl: "https://api.nemar.org",
       };
       const [vetted] = allowedDataHosts(options);
       const settings = { origin: vetted, dataset: DATASET, options };

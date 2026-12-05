@@ -6,10 +6,10 @@
  * index). Nothing of NEMAR is stood in for.
  *
  * There is ONE runtime image for every recipe, the CUDA image `COMPUTE_RUNTIME_IMAGE` pins (owner, 2026-11-27):
- * here it holds the reference of nemar-process v0.1.2's CUDA image, the one `test/fixtures/nemar-recipe-version.json`
- * describes (an assembled version output, whose `provenance` says how it was made). What is pinned, each with the
+ * here it holds the reference of nemar-process v0.1.6's CUDA image, the one `test/fixtures/nemar-recipe-version.json`
+ * describes (the image's own version output, whose `provenance` says how it was made). What is pinned, each with the
  * mutation that kills it named in its test:
- *  - a runner dispatch of `nemar-ica` over `zarr` records a job of that image, one GPU as a ceiling, 16384 MB, the
+ *  - a runner dispatch of `nemar-ica` over `zarr` records a job of that image, one GPU as a ceiling, 13312 MB, the
  *    command `nemar-recipe run nemar-ica --input zarr` and no `--ica-*` argument, so the recipe's own defaults hold;
  *  - with no image configured it is refused `runtime_unavailable` and nothing is written;
  *  - `bids` on a runner and `zarr` on Tapis are still refused `invalid_spec` naming `input`, writing nothing;
@@ -24,6 +24,7 @@ import { submitMemoryForQueue } from "../src/services/compute-queues";
 import { recordKey } from "../src/services/compute-records";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   fundPipelines,
@@ -55,7 +56,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   // The service account a pipeline job is made under; a runner job needs no funding.
   await seedPipelinesAccount(envOf());
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();
@@ -148,7 +149,7 @@ interface JobSize {
 }
 
 describe("nemar-ica on a runner over the Zarr serving copy", () => {
-  test("a runner dispatch records a job of the CUDA image, one GPU, 16384 MB and the recipe's own defaults (MUTATION: gpus 0; memoryMb removed; an --ica-max-iter argument)", async () => {
+  test("a runner dispatch records a job of the CUDA image, one GPU, 13312 MB and the recipe's own defaults (MUTATION: gpus 0; memoryMb removed; an --ica-max-iter argument)", async () => {
     const id = await dataset();
     const r = await route(envOf(), {
       recipe: "nemar-ica",
@@ -171,7 +172,7 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
       partition: "gpu-shared",
       pool: "gpu",
       gpus: 1,
-      memory_mb: 16384,
+      memory_mb: 13312,
       image_digest: CUDA_DIGEST,
     });
     const spec = await recordedSpec(stamp.job_id as string);
@@ -181,7 +182,7 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
       command: ["nemar-recipe", "run", "nemar-ica", "--input", "zarr"],
       datasets: [],
       gpus: 1,
-      memory_mb: 16384,
+      memory_mb: 13312,
     });
     const args = spec.args as string[];
     // No ICA option: pAMICA, 4000 iterations with AMICA's stops, device auto and one thread are the recipe's.
@@ -226,7 +227,7 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  test("its registry memory is recipe-wide: a BIDS job on Tapis is submitted to gpu-shared with 16384 MB, not the gpus x 94208 default (MUTATION: memoryMb removed)", async () => {
+  test("its registry memory is recipe-wide: a BIDS job on Tapis is submitted to gpu-shared with 13312 MB, not the gpus x 94208 default (MUTATION: memoryMb removed)", async () => {
     await fundPipelines(envOf(), 100_000_000, true);
     const id = await dataset();
     const r = await route(envOf(), { recipe: "nemar-ica", dataset: id });
@@ -242,8 +243,8 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
     expect(job).toEqual({
       executor: "tapis",
       partition: "gpu-shared",
-      cores_per_node: 10,
-      memory_mb: 16384,
+      cores_per_node: 6,
+      memory_mb: 13312,
       gpus: 1,
     });
     expect(
@@ -252,7 +253,7 @@ describe("nemar-ica on a runner over the Zarr serving copy", () => {
         memory_mb: job.memory_mb,
         gpus: job.gpus,
       }),
-    ).toBe(16384);
+    ).toBe(13312);
   });
 
   test("nemar-floor's runner dispatch is unchanged: no GPU, its own memory and command, on the same image", async () => {

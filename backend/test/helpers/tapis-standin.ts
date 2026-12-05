@@ -659,7 +659,7 @@ export function startTapisStandin(options: TapisStandinOptions = {}): TapisStand
           return typeof body === "string" ||
             body instanceof ReadableStream ||
             body instanceof Uint8Array
-            ? new Response(body as BodyInit, {
+            ? new Response(body, {
                 status: forced.status,
                 headers: forced.headers,
               })
@@ -896,10 +896,10 @@ export function startTapisStandin(options: TapisStandinOptions = {}): TapisStand
     return response;
   }
 
-  let server: Server;
+  let server: Server<undefined>;
   let port = options.port ?? 0;
 
-  function listen(): Server {
+  function listen(): Server<undefined> {
     return Bun.serve({ port, hostname: "127.0.0.1", fetch: handle });
   }
 

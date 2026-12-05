@@ -1251,7 +1251,7 @@ describe("GET /admin/publish/:id/review", () => {
       state: "reported",
       detail: null,
       stored_verdict: "fail",
-      model: "claude-haiku-5-5",
+      model: "claude-opus-5-5",
       version: "1.0.0",
       started_by: null,
       override: null,

@@ -7,6 +7,7 @@
  * Designed for server-side use in Cloudflare Workers webhooks.
  */
 
+import type { D1Database } from "@cloudflare/workers-types";
 import {
   type AuthorEnrichmentV2,
   type FundingReferenceEntry,
@@ -31,6 +32,10 @@ import {
   EMPTY_DOI_RESOLUTION,
   formatResolvedDoiBlock,
 } from "./doi-metadata.js";
+import { meshResourceUri } from "./mesh/constants.js";
+import { type MeshLiveResult, lookupNlm, lookupOls } from "./mesh/live-sources.js";
+import { type MirrorLookup, lookupMeshInMirror } from "./mesh/lookup.js";
+import { type MeshMirrorState, meshMirrorFreshness, readMeshMirrorState } from "./mesh/store.js";
 
 /** Result of LLM enrichment (v2 format fields only). */
 export interface LlmEnrichmentResultV2 {
@@ -889,71 +894,63 @@ export function mergeWithExisting(
   return merged;
 }
 
-// ---- Stage 2b: MeSH term validation (NLM API) ----
-
-const MESH_LOOKUP_URL = "https://id.nlm.nih.gov/mesh/lookup/descriptor";
-
-interface MeshLookupResult {
-  resource: string;
-  label: string;
-}
-
-/**
- * Query the NLM MeSH API with a given match strategy.
- * Returns the first result or null. API failures are non-fatal but logged.
- */
-async function queryMesh(
-  term: string,
-  matchType: "exact" | "contains",
-): Promise<{ label: string; uri: string } | null> {
-  const url = `${MESH_LOOKUP_URL}?label=${encodeURIComponent(term)}&match=${matchType}&limit=1`;
-  try {
-    const resp = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!resp.ok) {
-      console.warn(`[mesh] ${matchType} lookup for "${term}" returned HTTP ${resp.status}`);
-      return null;
-    }
-    const results = (await resp.json()) as MeshLookupResult[];
-    if (results.length > 0) {
-      return { label: results[0].label, uri: results[0].resource };
-    }
-  } catch (err) {
-    console.warn(
-      `[mesh] ${matchType} lookup failed for "${term}": ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  return null;
-}
-
-/**
- * Validate a single term against the NLM MeSH API.
- * Tries exact match first, then falls back to contains match.
- * Returns the canonical MeSH label and URI if found, null otherwise.
- */
-async function lookupMeshTerm(term: string): Promise<{ label: string; uri: string } | null> {
-  return (await queryMesh(term, "exact")) ?? (await queryMesh(term, "contains"));
-}
+// ---- Stage 2b: MeSH term validation (local mirror, then NLM, then OLS4) ----
 
 export interface MeshValidationLog {
   term: string;
   original_scheme: string;
-  action: "confirmed" | "corrected" | "scheme_removed";
+  action: "confirmed" | "corrected" | "scheme_removed" | "unchecked";
   mesh_label?: string;
   mesh_uri?: string;
+  /** Which source decided a MeSH keyword; absent for the non-MeSH strip and for `unchecked`. */
+  source?: "mirror" | "nlm" | "ols4";
+  /**
+   * For `unchecked`: why each source could not decide, e.g.
+   * "mirror: mirror_empty; nlm: HTTP 503; ols4: timeout".
+   */
+  reason?: string;
 }
 
+export interface MeshValidationOptions {
+  /** The database holding the MeSH mirror; without it only the live sources are asked. */
+  db?: D1Database;
+  nlmBaseUrl?: string;
+  olsBaseUrl?: string;
+  timeoutMs?: number;
+  /** The clock the mirror's freshness is judged by. */
+  now?: Date;
+}
+
+type MeshLiveSource = "nlm" | "ols4";
+
 /**
- * Stage 2b: Validate keywords tagged with subject_scheme "MeSH" against the NLM API.
+ * Stage 2b: Validate keywords tagged with subject_scheme "MeSH".
  *
- * For each keyword with subject_scheme "MeSH":
- * - If exact match found: keep scheme, add value_uri, use canonical label
- * - If contains match found: correct to the canonical MeSH term
- * - If no match: strip the subject_scheme (keep as plain keyword)
+ * The local MeSH mirror is asked first:
+ * - found under its preferred label: keep scheme, add value_uri, use the label (`confirmed`)
+ * - found through an entry term or a label containing the term as whole words: correct to the
+ *   preferred label (`corrected`)
+ * - an entry term of several descriptors: keep the keyword as given (`unchecked`), asking no
+ *   live source, since none could say which descriptor was meant
+ * - not found while the mirror is current: strip the subject_scheme, keep the term
+ *   (`scheme_removed`); a current mirror holds the descriptor set NLM serves, so asking NLM would
+ *   only add latency and outage exposure
+ *
+ * When the mirror is empty or failing, or is stale and misses, NLM is asked:
+ * - found with the same label: `confirmed`; with another label: `corrected`
+ * - not found: `scheme_removed`
+ * - unavailable: ask OLS4, which may confirm or correct but never strips; when OLS4 cannot
+ *   confirm either, the keyword is kept exactly as given (`unchecked`). A source outage is not
+ *   evidence that a term is not MeSH.
+ *
+ * A live source that has an outage is not asked again for the rest of this call, so a run over
+ * many keywords does not wait out one timeout per keyword.
  *
  * Returns the updated metadata and a log of actions taken.
  */
 export async function validateMeshTerms(
   metadata: NemarMetadataV2,
+  opts: MeshValidationOptions = {},
 ): Promise<{ metadata: NemarMetadataV2; log: MeshValidationLog[] }> {
   if (!metadata.keywords || metadata.keywords.length === 0) {
     return { metadata, log: [] };
@@ -961,6 +958,51 @@ export async function validateMeshTerms(
 
   const log: MeshValidationLog[] = [];
   const updatedKeywords: StructuredKeyword[] = [];
+  const tripped = new Set<MeshLiveSource>();
+
+  const ask = async (source: MeshLiveSource, term: string): Promise<MeshLiveResult> => {
+    if (tripped.has(source)) {
+      return {
+        status: "unavailable",
+        reason: "skipped after an outage in this run",
+        outage: true,
+      };
+    }
+    const result =
+      source === "nlm"
+        ? await lookupNlm(term, { baseUrl: opts.nlmBaseUrl, timeoutMs: opts.timeoutMs })
+        : await lookupOls(term, { baseUrl: opts.olsBaseUrl, timeoutMs: opts.timeoutMs });
+    if (result.status === "unavailable" && result.outage) {
+      tripped.add(source);
+      // Without this line an NLM outage that OLS4 covers would leave no trace in the logs.
+      console.warn(
+        `[mesh] ${source} outage (${result.reason}); skipping it for the rest of this run`,
+      );
+    }
+    return result;
+  };
+
+  // The mirror's state is read once per call, and only when a keyword needs it, so every keyword
+  // of one run is judged against the same release and the same freshness.
+  let mirror: { state: MeshMirrorState; stale: boolean } | { unavailable: string } | undefined;
+  const mirrorLookup = async (term: string): Promise<MirrorLookup & { stale?: boolean }> => {
+    const db = opts.db;
+    if (!db) return { status: "unavailable", reason: "no_database" };
+    if (mirror === undefined) {
+      try {
+        const state = await readMeshMirrorState(db);
+        const freshness = meshMirrorFreshness(state, opts.now ?? new Date());
+        mirror = { state, stale: freshness.status !== "current" };
+      } catch (err) {
+        mirror = {
+          unavailable: `mirror_error: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+    if ("unavailable" in mirror) return { status: "unavailable", reason: mirror.unavailable };
+    const found = await lookupMeshInMirror(db, term, mirror.state);
+    return { ...found, stale: mirror.stale };
+  };
 
   for (const kw of metadata.keywords) {
     // Strip any non-MeSH scheme (e.g. LCSH)
@@ -978,9 +1020,69 @@ export async function validateMeshTerms(
       continue;
     }
 
-    const result = await lookupMeshTerm(kw.term);
+    const fromMirror = await mirrorLookup(kw.term);
+    if (fromMirror.status === "found") {
+      const uri = meshResourceUri(fromMirror.ui);
+      if (fromMirror.matched === "label") {
+        updatedKeywords.push({ ...kw, term: fromMirror.label, value_uri: uri });
+      } else {
+        updatedKeywords.push({
+          term: fromMirror.label,
+          subject_scheme: "MeSH",
+          scheme_uri: "https://id.nlm.nih.gov/mesh/",
+          value_uri: uri,
+        });
+      }
+      log.push({
+        term: kw.term,
+        original_scheme: "MeSH",
+        action: fromMirror.matched === "label" ? "confirmed" : "corrected",
+        mesh_label: fromMirror.label,
+        mesh_uri: uri,
+        source: "mirror",
+      });
+      continue;
+    }
+    if (fromMirror.status === "ambiguous") {
+      // The term names several descriptors; no source can say which one was meant, so the
+      // keyword is kept as given and no live source is asked.
+      updatedKeywords.push(kw);
+      log.push({
+        term: kw.term,
+        original_scheme: "MeSH",
+        action: "unchecked",
+        reason: "mirror: ambiguous_entry",
+      });
+      continue;
+    }
+    if (fromMirror.status === "not_found" && !fromMirror.stale) {
+      // A current mirror's miss is the verdict.
+      updatedKeywords.push({ term: kw.term });
+      log.push({
+        term: kw.term,
+        original_scheme: "MeSH",
+        action: "scheme_removed",
+        source: "mirror",
+      });
+      continue;
+    }
 
-    if (result && result.label.toLowerCase() === kw.term.toLowerCase()) {
+    const reasons: string[] = [];
+    // Without a database the mirror was never in play, so it has nothing to report.
+    if (fromMirror.status === "unavailable" && fromMirror.reason !== "no_database") {
+      reasons.push(`mirror: ${fromMirror.reason}`);
+    }
+    let source: MeshLiveSource = "nlm";
+    let result = await ask("nlm", kw.term);
+    if (result.status === "unavailable") {
+      reasons.push(`nlm: ${result.reason}`);
+      source = "ols4";
+      result = await ask("ols4", kw.term);
+      if (result.status === "unavailable") reasons.push(`ols4: ${result.reason}`);
+      else if (result.status === "not_found") reasons.push("ols4: not found");
+    }
+
+    if (result.status === "found" && result.label.toLowerCase() === kw.term.toLowerCase()) {
       // Exact match: confirm and add URI
       updatedKeywords.push({
         ...kw,
@@ -993,8 +1095,9 @@ export async function validateMeshTerms(
         action: "confirmed",
         mesh_label: result.label,
         mesh_uri: result.uri,
+        source,
       });
-    } else if (result) {
+    } else if (result.status === "found") {
       // Close match: correct to canonical MeSH term
       updatedKeywords.push({
         term: result.label,
@@ -1008,14 +1111,25 @@ export async function validateMeshTerms(
         action: "corrected",
         mesh_label: result.label,
         mesh_uri: result.uri,
+        source,
       });
-    } else {
-      // No match: strip scheme, keep as plain keyword
+    } else if (source === "nlm") {
+      // NLM, the registry itself, says there is no such descriptor: strip scheme, keep the term
       updatedKeywords.push({ term: kw.term });
       log.push({
         term: kw.term,
         original_scheme: "MeSH",
         action: "scheme_removed",
+        source: "nlm",
+      });
+    } else {
+      // Neither source could decide; OLS4 is a secondary index, so its miss never strips
+      updatedKeywords.push(kw);
+      log.push({
+        term: kw.term,
+        original_scheme: "MeSH",
+        action: "unchecked",
+        reason: reasons.join("; "),
       });
     }
   }

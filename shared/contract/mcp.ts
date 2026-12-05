@@ -737,7 +737,8 @@ export const searchDatasetsOutputSchema = z
 export type SearchDatasetsOutput = z.infer<typeof searchDatasetsOutputSchema>;
 
 /** Served from the D1 row plus catalog.json (compute-minimization rule,
- *  never from index.json -- the largest index is 12.8 MB). No signal bytes. */
+ *  never from index.json, whose recorded sizes are `INDEX_SIZE_SURVEY` in
+ *  backend/src/mcp/index-reader.ts). No signal bytes. */
 export const describeDatasetInputSchema = z
   .object({ dataset_id: z.string().regex(DATASET_ID_RE) })
   .passthrough();

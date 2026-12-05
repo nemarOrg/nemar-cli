@@ -4,7 +4,8 @@
  *
  *   POST /compute/jobs                     submit (`Idempotency-Key` optional): 201, an upload address for a bundle
  *   POST /compute/jobs/:id/finalize        the bundle is uploaded: record it and submit: 200
- *   GET  /compute/jobs/:id/logs            plain text, at most 1 MiB (`X-Nemar-Truncated: true` when cut)
+ *   GET  /compute/jobs/:id/logs            plain text, at most 1 MiB (`X-Nemar-Truncated: true` when cut);
+ *                                          `?tail_bytes=` asks for the end (`X-Nemar-Log-Window` says which)
  *   GET  /compute/jobs/:id/results         seven-day links to a finished job's outputs (bearer links)
  *   POST /compute/jobs/:id/results/renew   the same links, made again while the objects exist
  *
@@ -34,6 +35,10 @@ import { BUNDLE_BODY_MAX_BYTES } from "../../../../shared/contract/compute-bundl
 import {
   COMPUTE_BEARER_NOTICE,
   COMPUTE_IDEMPOTENCY_HEADER,
+  COMPUTE_LOG_COPY_CUT_HEADER,
+  COMPUTE_LOG_MAX_BYTES,
+  COMPUTE_LOG_TAIL_QUERY,
+  COMPUTE_LOG_WINDOW_HEADER,
   COMPUTE_REPLAYED_HEADER,
   COMPUTE_SUBMIT_KEY_RE,
   COMPUTE_TRUNCATED_HEADER,
@@ -56,6 +61,17 @@ type Env = { Bindings: Bindings; Variables: Variables };
 
 /** The longest `after` cursor of a results page: a path, as the links route bounds it. */
 const CURSOR_MAX = 512;
+
+/**
+ * The `tail_bytes` of a log request: null when absent, the number when it is a whole number from 1 to
+ * {@link COMPUTE_LOG_MAX_BYTES}, else undefined (refused; the value is never echoed).
+ */
+function parseTailBytes(raw: string | undefined): number | null | undefined {
+  if (raw === undefined) return null;
+  if (!/^[1-9][0-9]{0,7}$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return n <= COMPUTE_LOG_MAX_BYTES ? n : undefined;
+}
 
 /** True when the request carries a body worth reading (a declared zero length, or none, is no body). */
 const hasBody = (c: ComputeCtx): boolean =>
@@ -105,7 +121,11 @@ async function finalize(c: ComputeCtx): Promise<Response> {
 async function logs(c: ComputeCtx): Promise<Response> {
   const job = await ownJob(c.env, c.req.param("id") ?? "", c.get("user").id);
   if (!job) return refuseWith(c, "job_not_found");
-  const log = await readJobLog(c.env, job);
+  // One value or none: a repeated `tail_bytes` is as ambiguous as a malformed one, and is refused the same way.
+  const tailValues = c.req.queries(COMPUTE_LOG_TAIL_QUERY) ?? [];
+  const tailBytes = tailValues.length > 1 ? undefined : parseTailBytes(tailValues[0]);
+  if (tailBytes === undefined) return refuseWith(c, "invalid_spec", COMPUTE_LOG_TAIL_QUERY);
+  const log = await readJobLog(c.env, job, tailBytes);
   if (!log.ok) return refuseWith(c, log.code);
   // The job's own bytes, as they are: plain text, never sniffed, never cached, never logged.
   return new Response(log.bytes, {
@@ -114,7 +134,9 @@ async function logs(c: ComputeCtx): Promise<Response> {
       "Content-Type": "text/plain; charset=utf-8",
       "X-Content-Type-Options": "nosniff",
       ...NO_STORE,
+      [COMPUTE_LOG_WINDOW_HEADER]: log.window,
       ...(log.truncated ? { [COMPUTE_TRUNCATED_HEADER]: "true" } : {}),
+      ...(log.copyCut ? { [COMPUTE_LOG_COPY_CUT_HEADER]: "true" } : {}),
     },
   });
 }

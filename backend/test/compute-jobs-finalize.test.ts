@@ -27,6 +27,7 @@ import {
   UPLOAD_EXPIRY_ROWS_PER_TICK,
   runUploadExpiryCron,
 } from "../src/services/compute-uploads";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { roundTripD1, setPolicy, trace } from "./helpers/compute-seed";
 import {
   type Bundle,
@@ -52,7 +53,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await resetWorld(w);
   w.fx.harness.standin.log.length = 0;
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await w?.fx.dispose();

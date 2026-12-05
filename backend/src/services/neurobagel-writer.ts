@@ -129,8 +129,11 @@ export const REMOVAL_LIMIT = 50;
 
 /**
  * Operations (D1 statements, R2 calls, HTTP requests) one run may spend. A Worker
- * invocation has 1000 subrequests in all, and the daily reconcile shares its tick with
- * every other job (ADR 0054), so a run takes well under half.
+ * invocation has 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in lib/invocation-budget.ts)
+ * and 1,000 D1 queries (D1_QUERIES_PER_INVOCATION) in all, and the daily reconcile shares its
+ * tick with every other job (ADR 0054), so a run takes at most 400 (`OP_BUDGET`), 40% of the D1
+ * queries. The subrequest figure once written here was a tenth of the real one, so it is
+ * conservative there.
  *
  * Before chunk serving, a REWRITTEN dataset measured about 22 operations (9 D1 statements,
  * 4 R2 calls, the manifest HEAD and the data plane allowance); the current conservative

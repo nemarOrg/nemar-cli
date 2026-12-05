@@ -2,7 +2,7 @@
  * `nemar admin compute pipeline`: an administrator runs NEMAR's own processing recipes through the compute
  * gateway and reads their progress grid, failures and stamps (epic #2005 phase A6, #2011; ADR 0118; design section 10).
  *
- *   nemar admin compute pipeline run <recipe> --dataset <id>[@version] [--executor tapis|runner] [--input bids|zarr] [--dry-run]
+ *   nemar admin compute pipeline run <recipe> --dataset <id>[@version] [--executor tapis|runner] [--input bids|zarr] [--rerun] [--dry-run]
  *   nemar admin compute pipeline run <recipe> --eligible [--limit <n>] [--dry-run]
  *   nemar admin compute pipeline status [--recipe <name>] [--status <word>] [--dataset <id>] [--limit <n>] [--no-sync]
  *   nemar admin compute pipeline failures <stamp-id>
@@ -53,6 +53,7 @@ import {
   COMPUTE_DATASET_VERSION_RE,
   formatSu,
 } from "../../shared/contract/compute.js";
+import { partialDerivativeText } from "../../shared/contract/derivatives.js";
 import { QUALITY_RECORDING_PATH_MAX } from "../../shared/contract/quality-route.js";
 import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import {
@@ -77,7 +78,8 @@ function resultLine(r: ComputePipelineResult): string {
   if (r.ok) {
     const line =
       `  ${word(r.dataset_id)} ${word(r.version ?? "")}: dispatched` +
-      ` (attempt ${r.attempt ?? "?"}, job ${word(r.job_id ?? "?")}, submit ${word(r.submit ?? "?")})`;
+      ` (attempt ${r.attempt ?? "?"}${r.rerun_of === undefined ? "" : `, rerun of stamp ${r.rerun_of}`}` +
+      `, job ${word(r.job_id ?? "?")}, submit ${word(r.submit ?? "?")})`;
     return r.records_written === false
       ? `${line}; its records were NOT written: the job waits until they are (records_not_written)`
       : line;
@@ -137,7 +139,13 @@ function printRun(res: ComputePipelineRunResponse): void {
     if (res.runner_room) say(runnerRoomLine(res.runner_room, "now"));
     const would = res.would_dispatch ?? [];
     say(`  would dispatch ${would.length}:`);
-    for (const d of would) say(`    ${word(d.dataset_id)} ${word(d.version)}`);
+    for (const d of would) {
+      const memory =
+        d.memory_mb === undefined
+          ? ""
+          : `, memory ${d.memory_mb} MiB (${d.memory_basis === "sized" ? "sized from the serving index" : "the registry's figure"})`;
+      say(`    ${word(d.dataset_id)} ${word(d.version)}${memory}`);
+    }
     if (res.blocked) {
       const terms =
         res.blocked.blocked_by.length > 0
@@ -169,7 +177,8 @@ function stampLine(s: ComputePipelineStampView): string {
   return (
     `${String(s.id).padStart(5)}  ${word(s.dataset_id)} ${word(s.version).padEnd(8)} ` +
     `${word(s.recipe)} ${word(s.recipe_version)} ${word(s.engine)} ${word(s.input ?? "bids")} ` +
-    `attempt ${s.attempt}  ${word(s.state)}${tail}${job}`
+    `attempt ${s.attempt}${typeof s.rerun_of === "number" ? ` (rerun of ${s.rerun_of})` : ""}` +
+    `  ${word(s.state)}${tail}${job}`
   );
 }
 
@@ -230,6 +239,11 @@ Runs a processing recipe on NEMAR's own datasets through the compute gateway, or
                             zarr on tapis), is refused as invalid_spec naming input, before anything is
                             written. A dataset's bids run and its zarr run are separate runs of the same
                             version and do not block each other
+  --rerun                   with --dataset, never --dry-run: run the tuple again although its last run
+                            finished (succeeded or failed); a run still in flight refuses it as
+                            live_attempt_exists. The new stamp says which succeeded stamp it follows,
+                            and the audit row records the rerun. A rerun of the same input adds no
+                            second derivative: the first one stands
   --dry-run                 read only: the datasets it would run, the estimated SU (none for a runner),
                             the room (for a runner, the runners' live cap), what a real run lacks, and what
                             blocks the rest; works against every Worker
@@ -245,7 +259,7 @@ that the tenant ceiling bounded the run), and a dry run of one named dataset rep
 Only a public, non-anonymous, first-published, non-withdrawn dataset with EEG data and at least one
 version is eligible; the Worker decides that from its own record, never from this command. A dataset
 that has a run in flight or finished for the same recipe version and engine is refused as
-live_attempt_exists. A live run is refused as compute_disabled unless compute is switched on.
+live_attempt_exists, unless --rerun is given and the run finished. A live run is refused as compute_disabled unless compute is switched on.
 
 Admin or owner. --json prints the Worker's answer as it is.
 
@@ -276,6 +290,7 @@ pipelineCommand
   .option("--input <kind>", "What the run reads: bids (on tapis) or zarr (on a runner)")
   .option("--eligible", "The next eligible datasets the recipe has not been run over")
   .option("--limit <n>", "With --eligible: how many datasets at most")
+  .option("--rerun", "With --dataset: run again although the last run finished")
   .option("--dry-run", "Say what would happen; write nothing")
   .option("--json", "Print the Worker's answer as JSON")
   .addHelpText("after", RUN_HELP)
@@ -288,6 +303,7 @@ pipelineCommand
         input?: string;
         eligible?: boolean;
         limit?: string;
+        rerun?: boolean;
         dryRun?: boolean;
         json?: boolean;
       },
@@ -346,6 +362,16 @@ pipelineCommand
           if (limit === null) return;
           request.limit = limit;
         }
+      }
+      if (o.rerun === true) {
+        if (o.dataset === undefined || o.dryRun === true) {
+          failMessage("--rerun goes with --dataset, and not with --dry-run.", {
+            json,
+            answered: true,
+          });
+          return;
+        }
+        request.rerun = true;
       }
       if (o.dryRun === true) request.dry_run = true;
       try {
@@ -785,6 +811,9 @@ function printRunQuality(res: ComputeRunQualityResponse): void {
     say(
       `  derivative ${word(d.key.slice(0, 12))} ${word(d.state)} ${word(d.retention)}${d.failure ? ` (${word(d.failure)})` : ""}; stored ${word(d.stored_at ?? "never")}, expires ${word(d.expires_at ?? "never")}${d.superseded_at ? `, superseded ${word(d.superseded_at)}` : ""}`,
     );
+    if (typeof d.unread_stores === "number" && d.unread_stores > 0) {
+      say(`  ${partialDerivativeText(d.unread_stores)}`);
+    }
   }
   const r = res.recordings;
   if (r.state !== "listed") {

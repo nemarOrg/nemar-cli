@@ -23,11 +23,14 @@ import { join } from "node:path";
 // The publication gate's own predicate, imported rather than restated: the
 // clone writes a placeholder and the gate decides whether it counts, so a test
 // that spelled the rule twice could pass while the two disagreed.
+import { EXEMPLAR_SOURCE_MISMATCH as ROUTE_EXEMPLAR_SOURCE_MISMATCH } from "../backend/src/routes/admin/exemplar";
 import { isPlaceholderAuthor } from "../backend/src/services/submission-minimums";
 import {
+  EXEMPLAR_SOURCE_MISMATCH,
   type ExemplarFleetEntry,
   INHERITED_REMOTE,
   type PrepareExemplarResult,
+  checkRecordedDevRemote,
   copyExemplarData,
   findMissingCopiedKeys,
   isAnnexContentKey,
@@ -40,6 +43,7 @@ import {
   rewriteObjectKeyPrefix,
   scrubDatasetDescription,
 } from "../src/lib/exemplar-clone";
+import { remoteLogFields, s3RemoteFields } from "../src/lib/git-annex/remote-verify";
 import { runCommand } from "../src/lib/git-annex/run-command";
 import { uuidsNamedInRemoteLog } from "../src/lib/git-annex/s3-remote";
 import type { CopyItem } from "../src/lib/s3-server-copy";
@@ -55,6 +59,12 @@ describe("scrubDatasetDescription", () => {
     expect(scrubbed.Name).toBe("[TEST COPY] My Real Dataset");
     expect(scrubbed.DatasetDOI).toBeUndefined();
     expect(scrubbed.BIDSVersion).toBe("1.8.0");
+  });
+
+  test("is idempotent: a resumed main's scrubbed description scrubs to itself (#955)", () => {
+    const once = scrubDatasetDescription({ Name: "Real", DatasetDOI: "doi:10.82901/x" });
+    expect(scrubDatasetDescription(once)).toEqual(once);
+    expect(once.Name).toBe("[TEST COPY] Real");
   });
 
   test("missing Name still gets prefixed (empty original)", () => {
@@ -688,4 +698,53 @@ describe("a mirror rehearsal fixture (--mirror, ADR 0111)", () => {
       );
     });
   }, 60_000);
+});
+
+describe("resuming an earlier attempt (#955)", () => {
+  test("the CLI refuses a mismatched row on the code the route sends", () => {
+    expect(EXEMPLAR_SOURCE_MISMATCH).toBe(ROUTE_EXEMPLAR_SOURCE_MISMATCH);
+  });
+
+  test("remoteLogFields reads the uuid's latest line, and null for a uuid it does not record", () => {
+    const log = [
+      "u1 bucket=nemar-dev fileprefix=xx099907/objects/ name=nemar-s3-dev type=S3 timestamp=10s",
+      "u2 bucket=nemar name=nemar-s3 type=S3 timestamp=5s",
+      "u1 bucket=elsewhere fileprefix=other/ name=nemar-s3-dev type=S3 timestamp=20s",
+    ].join("\n");
+    expect(remoteLogFields(log, "u1")?.get("bucket")).toBe("elsewhere");
+    expect(remoteLogFields(log, "u2")?.get("name")).toBe("nemar-s3");
+    expect(remoteLogFields(log, "u3")).toBeNull();
+  });
+
+  test("checkRecordedDevRemote accepts exactly the expected S3 configuration and nothing else", () => {
+    const expect3 = s3RemoteFields({
+      name: "nemar-s3-dev",
+      bucket: "nemar-dev",
+      prefix: "xx099907/objects",
+      region: "us-east-2",
+    });
+    const line = (extra: string) =>
+      `u1 ${Object.entries(expect3)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(" ")} name=nemar-s3-dev${extra} timestamp=1s`;
+    expect(checkRecordedDevRemote("", "nemar-s3-dev", expect3)).toBeNull();
+    expect(checkRecordedDevRemote(line(""), "nemar-s3-dev", expect3)).toBe("u1");
+    expect(() =>
+      checkRecordedDevRemote(
+        line("").replace("fileprefix=xx099907/objects/", "fileprefix=xx099906/objects/"),
+        "nemar-s3-dev",
+        expect3,
+      ),
+    ).toThrow("fileprefix is xx099906/objects/, expected xx099907/objects/");
+    expect(() => checkRecordedDevRemote(line(" chunk=1MiB"), "nemar-s3-dev", expect3)).toThrow(
+      "chunk=1MiB is not expected",
+    );
+    expect(() =>
+      checkRecordedDevRemote(
+        `${line("")}\n${line("").replace("u1", "u2")}`,
+        "nemar-s3-dev",
+        expect3,
+      ),
+    ).toThrow("names 2 remotes nemar-s3-dev");
+  });
 });

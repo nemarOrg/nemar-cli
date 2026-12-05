@@ -168,7 +168,8 @@ describe("the launch specification carries a staged index and nothing of an abse
   };
 
   test("version 2 adds the member after the bundle, and a document without it keeps its bytes", () => {
-    expect(LAUNCH_SPEC_VERSION).toBe("nemar.launch-spec.v2");
+    // Version 3 (ADR 0148) adds derivative_inputs and nothing else, so version 2's rules stand.
+    expect(LAUNCH_SPEC_VERSION).toBe("nemar.launch-spec.v3");
     const without = encodeLaunchSpec(launch);
     expect(without).not.toContain("serving_index");
     const withIndex = encodeLaunchSpec({ ...launch, serving_index: { sha256: HEX, size: 812 } });

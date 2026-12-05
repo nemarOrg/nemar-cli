@@ -1,0 +1,27 @@
+{
+ "dicom": [
+  [
+   "0008,0022",
+   "0008,1070",
+   "0010,0010",
+   "0010,0020",
+   "0010,0030"
+  ]
+ ],
+ "endian": "little",
+ "extensions": [
+  {
+   "code": 2,
+   "size": 112
+  }
+ ],
+ "fields": {
+  "aux_file": "",
+  "data_type": "",
+  "db_name": "",
+  "descrip": "spm - 3D normalized",
+  "intent_name": ""
+ },
+ "format": "nifti1",
+ "vox_offset": 464.0
+}
