@@ -12,20 +12,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitAnnexAdd, initDataset } from "../src/lib/git-annex/init";
 import { runCommand } from "../src/lib/git-annex/run-command";
 import { findUnannexedData } from "../src/lib/import-openneuro";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 /** OpenNeuro's rule: size alone, ~1 MB, no notion of extension. */
 const UPSTREAM_LARGEFILES = "largerthan=1mb";
@@ -47,29 +40,6 @@ const FIXTURES: Array<{ path: string; size: number }> = [
 ];
 
 let repoDir: string;
-
-// git-annex marks object files read-only; rm needs write+execute on dirs.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 beforeAll(async () => {
   repoDir = mkdtempSync(join(tmpdir(), "nemar-upstream-clone-"));

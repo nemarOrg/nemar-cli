@@ -11,16 +11,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configureLargefiles, gitAnnexAdd, initDataset } from "../src/lib/git-annex/init";
@@ -33,6 +24,7 @@ import {
   shouldAnnex,
 } from "../src/lib/git-annex/policy";
 import { runCommand } from "../src/lib/git-annex/run-command";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 /**
  * Files spanning every branch of the policy. `size` is the real byte count
@@ -149,29 +141,6 @@ beforeAll(async () => {
     }
   }
 }, 120_000);
-
-// git-annex marks object files read-only; rm needs write+execute on dirs.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
-}
 
 afterAll(() => {
   if (!repoDir) return;

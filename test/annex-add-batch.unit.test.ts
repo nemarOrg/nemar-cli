@@ -14,9 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +28,7 @@ import {
   parseAddOutput,
 } from "../src/lib/git-annex/init";
 import { runCommand } from "../src/lib/git-annex/run-command";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 describe("parseAddFailures", () => {
   test("returns only failed records, with their messages", () => {
@@ -50,28 +49,6 @@ async function runCmd(cmd: string[], cwd?: string) {
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { stdout, stderr, exitCode: await proc.exited };
-}
-
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
 }
 
 async function newDatasetRepo(name: string): Promise<string> {

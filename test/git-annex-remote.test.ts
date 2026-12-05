@@ -12,15 +12,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "bun";
 import {
@@ -40,6 +32,7 @@ import {
 import { extractWhereisKeyUrl } from "../src/lib/git-annex/transfer";
 import { baseOnOriginMain } from "../src/lib/import-openneuro";
 import { setVerbose } from "../src/lib/verbose";
+import { chmodTreeWritable } from "./helpers/annex-repo";
 
 describe("extractWhereisKeyUrl (#808 streaming whereis mapping)", () => {
   const run = (line: string): Map<string, string> => {
@@ -142,29 +135,6 @@ async function runCmd(
   const stderr = await new Response(proc.stderr).text();
   const exitCode = await proc.exited;
   return { stdout, stderr, exitCode };
-}
-
-// git-annex marks object files read-only; rm needs write+execute on dirs.
-function chmodTreeWritable(dir: string): void {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      try {
-        chmodSync(full, 0o755);
-      } catch {}
-      chmodTreeWritable(full);
-    } else {
-      try {
-        chmodSync(full, 0o644);
-      } catch {}
-    }
-  }
 }
 
 async function newAnnexRepo(name: string): Promise<string> {
