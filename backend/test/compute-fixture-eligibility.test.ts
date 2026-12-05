@@ -82,6 +82,7 @@ import {
 } from "../src/services/datasetId";
 import type { Bindings } from "../src/types/bindings";
 import { seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -480,7 +481,7 @@ describe("a real dispatch, listing and claim", () => {
     ids = await seedComputeUsers(fx.harness.db);
     env = fx.env({ ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1" });
     await seedPipelinesAccount(env);
-  });
+  }, COMPUTE_RESET_BUDGET_MS);
 
   afterAll(async () => {
     github?.stop();

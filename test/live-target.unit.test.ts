@@ -53,9 +53,9 @@ describe("an undeclared target is blocked, never silently production", () => {
   });
 
   test("the declared url survives so a suite can still see it is production", () => {
-    // Load-bearing: six live suites skip on their own POINTS_AT_PROD check,
-    // derived from TEST_CONFIG.apiUrl. Rewriting that to loopback would un-skip
-    // them and turn six clean skips into six failures.
+    // Load-bearing: IS_PRODUCTION_TARGET (test/setup.ts) and the live suites read
+    // TEST_CONFIG.apiUrl. Rewriting that to loopback would make a blocked production
+    // run look like a non-production target to them.
     const d = decide(undefined);
     expect(d.declaredApiUrl).toBe(PROD);
     expect(d.effectiveApiUrl).not.toBe(d.declaredApiUrl);

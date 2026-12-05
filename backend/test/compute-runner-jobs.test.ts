@@ -120,6 +120,7 @@ import {
   seedComputeUsers,
 } from "./helpers/compute-app";
 import { endedJob } from "./helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -167,7 +168,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   // Miniflare's D1 is never reset; this file empties the jobs table so every case reads absolute numbers.
   await (fx.harness.d1 as D1Database).prepare("DELETE FROM compute_jobs").run();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

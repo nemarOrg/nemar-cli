@@ -5,19 +5,19 @@
  * Uses real git-annex operations in temporary directories.
  */
 
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect } from "bun:test";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "bun";
+import { createCliAttemptHarness } from "./helpers/cli-attempt";
 import { LIVE_TARGET_BLOCKED, sleep } from "./setup";
 
 /**
@@ -34,63 +34,30 @@ import { LIVE_TARGET_BLOCKED, sleep } from "./setup";
  * getting a real 401, a non-existent dataset getting a real 404. That is what this
  * annotation is really recording.
  */
-const TMP_DIR = join(import.meta.dir, ".test-datalad");
+const attempt = createCliAttemptHarness(chmodTreeWritable);
+const { test } = attempt;
 
-function createTestContext() {
-  const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const configDir = join(import.meta.dir, ".test-configs", uniqueId);
-  mkdirSync(configDir, { recursive: true });
-  const configFile = join(configDir, "config.json");
-  return { configDir, configFile };
+function createConfigDir(): string {
+  return mkdtempSync(join(attempt.directory(), "config-"));
 }
 
-async function runCli(
-  args: string[],
-  options: { cwd?: string; env?: Record<string, string>; configDir?: string } = {},
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const proc = spawn({
-    cmd: ["bun", "run", join(import.meta.dir, "..", "src", "index.ts"), ...args],
-    cwd: options.cwd || join(import.meta.dir, ".."),
-    env: {
-      ...process.env,
-      ...(options.configDir ? { NEMAR_CONFIG_DIR: options.configDir } : {}),
-      ...options.env,
+function runCli(args: string[], options: { cwd?: string; configDir?: string } = {}) {
+  const root = join(import.meta.dir, "..");
+  return attempt.run(
+    [process.execPath, "--no-env-file", "run", join(root, "src", "index.ts"), ...args],
+    {
+      cwd: options.cwd ?? root,
+      configDir: options.configDir,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-
-  return { stdout, stderr, exitCode };
+  );
 }
 
-async function runCmd(
-  cmd: string[],
-  cwd: string,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const proc = spawn({
-    cmd,
-    cwd,
-    env: process.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-
-  return { stdout, stderr, exitCode };
+function runCmd(cmd: string[], cwd: string) {
+  return attempt.run(cmd, { cwd });
 }
 
 async function createTempAnnexRepo(): Promise<string> {
-  const dir = join(TMP_DIR, `repo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  mkdirSync(dir, { recursive: true });
+  const dir = mkdtempSync(join(attempt.directory(), "repo-"));
 
   await runCmd(["git", "init"], dir);
   await runCmd(["git", "config", "user.email", "test@test.com"], dir);
@@ -134,13 +101,6 @@ function chmodTreeWritable(dir: string): void {
     }
   }
 }
-
-afterAll(() => {
-  if (existsSync(TMP_DIR)) {
-    chmodTreeWritable(TMP_DIR);
-    rmSync(TMP_DIR, { recursive: true, force: true });
-  }
-});
 
 // ============================================================================
 // Help output and command existence
@@ -198,7 +158,7 @@ describe("datalad commands - help output", () => {
 
 describe("datalad commands - non-dataset directory errors", () => {
   test("get fails outside dataset directory", async () => {
-    const tmpDir = join(TMP_DIR, "empty-dir");
+    const tmpDir = join(attempt.directory(), "empty-dir");
     mkdirSync(tmpDir, { recursive: true });
 
     const { stdout, exitCode } = await runCli(["dataset", "get"], { cwd: tmpDir });
@@ -207,7 +167,7 @@ describe("datalad commands - non-dataset directory errors", () => {
   });
 
   test("save fails outside dataset directory", async () => {
-    const tmpDir = join(TMP_DIR, "empty-dir-2");
+    const tmpDir = join(attempt.directory(), "empty-dir-2");
     mkdirSync(tmpDir, { recursive: true });
 
     const { stdout, exitCode } = await runCli(["dataset", "save"], { cwd: tmpDir });
@@ -216,7 +176,7 @@ describe("datalad commands - non-dataset directory errors", () => {
   });
 
   test("push fails outside dataset directory", async () => {
-    const tmpDir = join(TMP_DIR, "empty-dir-3");
+    const tmpDir = join(attempt.directory(), "empty-dir-3");
     mkdirSync(tmpDir, { recursive: true });
 
     const { stdout, exitCode } = await runCli(["dataset", "push"], { cwd: tmpDir });
@@ -225,7 +185,7 @@ describe("datalad commands - non-dataset directory errors", () => {
   });
 
   test("drop fails outside dataset directory", async () => {
-    const tmpDir = join(TMP_DIR, "empty-dir-4");
+    const tmpDir = join(attempt.directory(), "empty-dir-4");
     mkdirSync(tmpDir, { recursive: true });
 
     const { stdout, exitCode } = await runCli(["dataset", "drop"], { cwd: tmpDir });
@@ -239,20 +199,27 @@ describe("datalad commands - non-dataset directory errors", () => {
 // ============================================================================
 
 describe("datalad commands - clone errors", () => {
+  // Each clone runs signed out in a config directory of its own. With the process-wide one, a
+  // key another file left there made the CLI ask a data host about the id the API lacked, and
+  // a source run's data host was production (#2822).
   test.skipIf(LIVE_TARGET_BLOCKED)("clone fails for non-existent dataset", async () => {
-    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm999999"]);
+    const configDir = createConfigDir();
+    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm999999"], { configDir });
     expect(exitCode).toBe(1);
     // Error message appears via console.log fallback after spinner
     expect(stdout.includes("not found") || stdout.includes("404")).toBe(true);
   });
 
   test("clone fails if output path exists", async () => {
-    const existingDir = join(TMP_DIR, "existing-dir");
+    const existingDir = join(attempt.directory(), "existing-dir");
     mkdirSync(existingDir, { recursive: true });
 
     // Use a dataset that resolves but path exists
     // This test just verifies the path-exists check works
-    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm000104", "-o", existingDir]);
+    const configDir = createConfigDir();
+    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm000104", "-o", existingDir], {
+      configDir,
+    });
     // It might fail at path check (exit 1) or at dataset resolution (exit 1)
     expect(exitCode).toBe(1);
   });
@@ -420,11 +387,7 @@ describe("datalad commands - get --no-verify (#1523)", () => {
     await runCmd(["git", "annex", "add", "data.bin"], repoDir);
     await runCmd(["git", "commit", "-m", "Add data"], repoDir);
 
-    const remoteDir = join(
-      TMP_DIR,
-      `${name}-store-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    );
-    mkdirSync(remoteDir, { recursive: true });
+    const remoteDir = mkdtempSync(join(attempt.directory(), `${name}-store-`));
     const init = await runCmd(
       [
         "git",

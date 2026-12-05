@@ -115,7 +115,7 @@ export const WEEKLY_SUMMARY_GATE_QUERY = `SELECT timestamp FROM audit_log WHERE 
  */
 export const IMPORTED_THIS_WEEK_QUERY = `SELECT COUNT(*) AS n FROM datasets
    WHERE source = 'openneuro' AND source_id IS NOT NULL AND owner_user_id != ${SYSTEM_USER_ID}
-     AND created_at >= datetime('now', ?)`;
+     AND created_at >= ?`;
 
 /** Same predicate, no window: the `on*` total. */
 export const IMPORTED_TOTAL_QUERY = `SELECT COUNT(*) AS n FROM datasets
@@ -351,7 +351,6 @@ function toSqliteUtc(d: Date): string {
 }
 
 const WINDOW_DAYS = 7;
-const WINDOW_MODIFIER = `-${WINDOW_DAYS} days`;
 const WINDOW_MS = WINDOW_DAYS * 86_400_000;
 
 export async function runWeeklyImportSummary(
@@ -797,7 +796,7 @@ function errText(err: unknown): string {
 async function gatherImports(env: Bindings, facts: WeeklySummaryFacts): Promise<void> {
   try {
     const week = await env.DB.prepare(IMPORTED_THIS_WEEK_QUERY)
-      .bind(WINDOW_MODIFIER)
+      .bind(toSqliteUtc(new Date(facts.windowStart)))
       .first<{ n: number }>();
     facts.importedThisWeek = week?.n ?? null;
     const total = await env.DB.prepare(IMPORTED_TOTAL_QUERY).first<{ n: number }>();
