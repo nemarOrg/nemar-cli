@@ -13,6 +13,14 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
+## Unreleased
+
+### Fixed
+
+- **An OpenNeuro copy that upstream refuses is quarantined as `upstream_inaccessible` and retried, instead of being rolled back (#2641, ADR 0158 amendment of 2026-12-05).**
+  The copy phase prints the `[openneuro-upstream-inaccessible]` marker only when every failed object of a shard was refused (an anonymous HTTP 403, or a 404 after a signed 403); a 5xx, a timeout or a destination `AccessDenied` gets the plain failure line and the ordinary retry path.
+  A refused copy is left to the daily retry engine, never the fast first retry, and a finalize finding of a later attempt replaces an earlier attempt's marker.
+
 ## 0.10.71 - 2026-12-05
 
 **Deploy note.**
