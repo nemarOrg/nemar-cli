@@ -19,6 +19,12 @@ earlier releases are described only by their generated notes.
 Five migrations, applied before the Worker deploys: `0181_import_jobs_data_verified.sql`, `0182_publication_requests_held_cause.sql`, `0183_publish_metrics.sql`, `0184_job_heartbeats.sql` and `0185_compute_derivatives_unread_stores.sql`.
 One new production cron trigger, `"15,45 * * * *"` (the held-import release sweep), and one new Worker secret, `HEARTBEAT_PUSH_SECRET` (set by the owner on 2026-12-04), with the `HEARTBEAT_TOKEN` repository secret; `AUTO_IMPORT_MIN_INTERVAL_MIN` is removed from `[vars]`; no new binding.
 This is the first release deployed once, from auto-tag's strip commit (#2845): expect one production deploy, and `/health` answering 0.10.71.
+One compute change ships (#2866): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b4`, which makes every eligible dataset a floor candidate again, so a corpus-wide floor re-run starts under the existing daily caps once production runs it.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` secret to the nemar-process v0.1.8 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4`) right after the production deploy, with no job dispatched between the deploy and the repin: no administrator `queue` run, no registered-runner dispatch, and not the daily 03:00 UTC pipeline dispatch.
+A stamp's tuple and its job's image are both fixed at dispatch, so a job dispatched in that window claims the b4 tuple on the b3 image and holds the b4 tuple: every later dispatch of that recipe on that input is skipped until the hold's stamp rows are deleted by hand (repinning before the deploy does the same to the b3 tuple).
+If nemar-process v0.1.9 (a width fix for `nemar-ica`, with the same `1.0.0-b4` recipe versions) is published before the deploy, the repin may go straight to that image's digest instead.
+A b3 `nemar-floor` or `nemar-ica` job dispatched before the deploy is unaffected, queued or running: it runs on the b3 image with the b3 tuple, and because `1.0.0-b3` is retired with its checkpoint map, its derivative is stored with its own checkpoint map and quality plugins.
+Staging was repinned to the v0.1.8 image on 2026-12-05.
 Right after auto-tag creates `v0.10.71`, the owner signs and pushes `deploy/v0.10.71` and confirms it with `hallu-zarr.sh --verify-deploy`; `scripts/ops/heartbeat-run.sh` first exists at this tag.
 An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `release-gate` with the detail `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize --trust-upstream` records the check so the next sweep releases each.
 After the deploy: re-screen the held mirrors with `nemar admin dataset publish screen-batch`, run `nemar admin fleet sweep availability --all --summaries`, and wrap the processing host's Zarr and sync cron lines with `heartbeat-run.sh`.
@@ -48,6 +54,10 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
 - **CI isolation and reliability (#2871, G1b, #2813; #2872).**
   Every CI job that holds a test secret first points the production hosts at loopback; a test process may not leave an API key in the shared config; a timed-out test no longer takes Miniflare down for the rest of its file (the compute harness, the ledger, publication-review and MeSH store suites); the nightly run is sharded and alerts on a cancel; live jobs on a dev push wait for the dev deploy (#1798); a release deploys to production once (#2420); flake fixes for #2207, #2431, #2823, #2837 and #2849.
   CI's nemar-process checkout is pinned to the commit before its 1.0.0-b4 recipes until #2866 moves the registry to b4.
+- **nemar-floor and nemar-ica 1.0.0-b4 in the registry (#2866; nemarOrg/nemar-process#164; see #2864).**
+  Both recipes write input digest v3 and a per-store `inputstores` file, and a Zarr store that cannot be read is recorded as `read_unavailable`, so one unreadable store no longer costs the whole dataset.
+  `1.0.0-b3` is retired with its checkpoint map: a b3 run stamped or keyed after the move keeps its own checkpoint map and quality plugins.
+  CI's nemar-process checkout is back on `dev`, and `test/fixtures/nemar-recipe-version.json` is regenerated from the v0.1.8 image.
 
 ### Documentation
 
