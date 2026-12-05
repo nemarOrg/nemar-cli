@@ -6,7 +6,7 @@
  * index). Nothing of NEMAR is stood in for.
  *
  * There is ONE runtime image for every recipe, the CUDA image `COMPUTE_RUNTIME_IMAGE` pins (owner, 2026-11-27):
- * here it holds the reference of nemar-process v0.1.6's CUDA image, the one `test/fixtures/nemar-recipe-version.json`
+ * here it holds the reference of nemar-process v0.1.8's CUDA image, the one `test/fixtures/nemar-recipe-version.json`
  * describes (the image's own version output, whose `provenance` says how it was made). What is pinned, each with the
  * mutation that kills it named in its test:
  *  - a runner dispatch of `nemar-ica` over `zarr` records a job of that image, one GPU as a ceiling, 13312 MB, the
@@ -24,6 +24,7 @@ import { submitMemoryForQueue } from "../src/services/compute-queues";
 import { recordKey } from "../src/services/compute-records";
 import type { Bindings } from "../src/types/bindings";
 import { COMPUTE_KEYS, makeComputeApp, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import { type LifecycleFixture, startLifecycleFixture } from "./helpers/compute-lifecycle-fixture";
 import {
   fundPipelines,
@@ -55,7 +56,7 @@ beforeEach(async () => {
   await seedComputeUsers(fx.harness.db);
   // The service account a pipeline job is made under; a runner job needs no funding.
   await seedPipelinesAccount(envOf());
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   github?.stop();

@@ -6,6 +6,7 @@
  * intentional changes are import paths.
  */
 
+import { readResponseJson } from "../../lib/response-json";
 import { GITHUB_API, ORG_NAME, ghHeaders } from "./shared";
 import { githubFetchWithRetry } from "./transport";
 
@@ -156,7 +157,7 @@ export async function listOrgRepos(pat: string): Promise<GitHubRepo[]> {
       throw new Error(`Failed to list repos: ${response.status}`);
     }
 
-    const pageRepos = await response.json<GitHubRepo[]>();
+    const pageRepos = await readResponseJson<GitHubRepo[]>(response);
     if (pageRepos.length === 0) break;
 
     repos.push(...pageRepos);
@@ -214,7 +215,7 @@ export async function createRepository(
     throw new Error(`Failed to create repo: ${error}`);
   }
 
-  return response.json();
+  return readResponseJson<GitHubRepo>(response);
 }
 
 /**

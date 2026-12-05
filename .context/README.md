@@ -54,6 +54,7 @@ Trust these for how things work today.
 | [brainlife-indexing.md](brainlife-indexing.md) | Plan and handoff for making NEMAR an indexed source on Brainlife (#2195): decisions, verified findings, eligibility rule, next actions. Waiting on the Brainlife maintainers. | public |
 | [ideas.md](ideas.md) | Exploratory design notes. Frequently rewritten; promote settled items to an ADR. | public |
 | [research.md](research.md) | Prior art from the `nemar-tools` scripts. Describes the **pre-NEMAR** Zenodo flow; DOIs are EZID now (ADR 0007). | public |
+| [flake-quarantine.md](flake-quarantine.md) | The known flaky checks, each with its run evidence and the issue that fixes its class; `test/flake-quarantine.unit.test.ts` checks every row. | public |
 
 ## Design notes
 

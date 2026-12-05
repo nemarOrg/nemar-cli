@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import {
   asksForDataHost,
   credentialAnswer,
@@ -25,7 +26,9 @@ setDefaultTimeout(60_000);
 
 const CLI = join(import.meta.dir, "..", "src", "index.ts");
 const API_KEY = fakeApiKey();
-const PROD = { env: {}, isDevBuild: false };
+const PRODUCTION_API = "https://api.nemar.org";
+const STAGING_API = "https://nemar-api-dev.sccn-org.workers.dev";
+const PROD = { env: {}, apiUrl: PRODUCTION_API };
 
 describe("parseCredentialInput", () => {
   test("reads key=value lines up to the blank line", () => {
@@ -76,10 +79,16 @@ describe("credentialAnswer", () => {
   test("a loopback http host is answered only when the environment lists it", () => {
     const env = { NEMAR_DATA_HOSTS: "http://127.0.0.1:8787" };
     expect(
-      credentialAnswer("get", get("http", "127.0.0.1:8787"), API_KEY, { env, isDevBuild: false }),
+      credentialAnswer("get", get("http", "127.0.0.1:8787"), API_KEY, {
+        env,
+        apiUrl: "https://api.nemar.org",
+      }),
     ).toBe(`username=nemar\npassword=${API_KEY}\n`);
     expect(
-      credentialAnswer("get", get("http", "127.0.0.1:8788"), API_KEY, { env, isDevBuild: false }),
+      credentialAnswer("get", get("http", "127.0.0.1:8788"), API_KEY, {
+        env,
+        apiUrl: "https://api.nemar.org",
+      }),
     ).toBe("");
     expect(credentialAnswer("get", get("http", "127.0.0.1:8787"), API_KEY, PROD)).toBe("");
   });
@@ -145,10 +154,13 @@ describe("as git runs it", () => {
     rmSync(signedOutDir, { recursive: true, force: true });
   });
 
-  function env(config: string, hosts = ""): Record<string, string> {
+  /** `apiUrl` is the API the CLI believes it uses (the API URL override), which decides the default
+   *  data host; the helper sends that API nothing. null: the stored account's stand-in. */
+  function env(config: string, hosts = "", apiUrl: string | null = null): Record<string, string> {
     return {
       ...cliBaseEnv(),
       ...spy.env,
+      ...(apiUrl === null ? {} : { [API_URL_OVERRIDE_ENV]: apiUrl }),
       NEMAR_CONFIG_DIR: config,
       NEMAR_DATA_HOSTS: hosts,
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -162,12 +174,13 @@ describe("as git runs it", () => {
     input: string,
     config = configDir,
     hosts = "",
+    apiUrl: string | null = PRODUCTION_API,
   ): Promise<{ stdout: string; stderr: string; code: number }> {
     const proc = Bun.spawn(["bun", "run", CLI, "auth", "git-credential", operation], {
       stdin: new TextEncoder().encode(input),
       stdout: "pipe",
       stderr: "pipe",
-      env: env(config, hosts),
+      env: env(config, hosts, apiUrl),
     });
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -189,6 +202,43 @@ describe("as git runs it", () => {
     }
     const http = await helper("get", "protocol=http\nhost=private.nemar.org\n\n");
     expect(http.stdout).toBe("");
+  });
+
+  test("a key for the staging API is answered for the staging data host and never the production one", async () => {
+    // #2822: the list follows the API the key belongs to, not the build. A source run is a
+    // production build, so the build default handed this key to private.nemar.org.
+    const prod = await helper(
+      "get",
+      "protocol=https\nhost=private.nemar.org\n\n",
+      configDir,
+      "",
+      STAGING_API,
+    );
+    expect(prod.stdout).toBe("");
+    const staging = await helper(
+      "get",
+      "protocol=https\nhost=private-test.nemar.org\n\n",
+      configDir,
+      "",
+      STAGING_API,
+    );
+    expect(staging.stdout).toBe(`username=nemar\npassword=${API_KEY}\n`);
+    // NEMAR_DATA_HOSTS cannot put the production host back.
+    const listed = await helper(
+      "get",
+      "protocol=https\nhost=private.nemar.org\n\n",
+      configDir,
+      "https://private.nemar.org",
+      STAGING_API,
+    );
+    expect(listed.stdout).toBe("");
+  });
+
+  test("a key for any other API (a stand-in) is answered for no default data host", async () => {
+    for (const host of ["private.nemar.org", "private-test.nemar.org"]) {
+      const out = await helper("get", `protocol=https\nhost=${host}\n\n`, configDir, "", null);
+      expect([host, out.stdout]).toEqual([host, ""]);
+    }
   });
 
   test("a loopback test host is answered when NEMAR_DATA_HOSTS lists it", async () => {
@@ -274,7 +324,7 @@ describe("as git runs it", () => {
           stdin: new TextEncoder().encode(`protocol=https\nhost=${host}\n\n`),
           stdout: "pipe",
           stderr: "pipe",
-          env: env(configDir),
+          env: env(configDir, "", PRODUCTION_API),
         },
       );
       const [stdout] = await Promise.all([

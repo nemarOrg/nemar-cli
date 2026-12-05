@@ -749,7 +749,7 @@ export const ComputePipelineRunResponseSchema = z
             /** A runner run's dataset: the memory its job would be granted, in MiB (ADR 0163). */
             memory_mb: z.number().int().positive().optional(),
             /** `sized` from the serving index, or the registry's figure. */
-            memory_basis: z.string().optional(),
+            memory_basis: z.enum(["sized", "registry"]).optional(),
           })
           .passthrough(),
       )
@@ -1150,6 +1150,11 @@ export const ComputeRunQualityResponseSchema = z
         expires_at: nullableString,
         superseded_at: nullableString,
         serving_index: nullableString,
+        /**
+         * How many stores in scope the run left unread, for a partial derivative (ADR 0123, amendment
+         * 2026-12-04); null for one that lacks none. Absent from a Worker older than the field.
+         */
+        unread_stores: z.number().int().nullable().optional(),
       })
       .passthrough()
       .nullable(),

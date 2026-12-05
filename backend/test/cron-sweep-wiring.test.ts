@@ -183,6 +183,7 @@ const SWEEP_WIRING: Record<
   // 30-minute tick's production guard and is absent from DEV_CRON_ALLOWLIST; it also refuses outside
   // exact production on its own, and reads no switch (a job that ran is owed its report).
   runAccessReportCron: "tick-prod-only",
+  runHeartbeatCheckCron: "tick-prod-only",
   // Epic #2021 phase D3 (#2024, ADR 0118): the release of abandoned uploads. It fails a person's job
   // whose code bundle was never finalized within the hour (`upload_expired`) and releases its hold, so
   // it moves the allocation ledger: it rides the 30-minute tick's production guard and is absent from
@@ -431,12 +432,14 @@ const allowlistCode = codeLines(
 const prodOnlyCode = codeLines(prodOnlyBlockLines(indexLines)).join("\n");
 const tickProdOnlyCode = codeLines(tickProdOnlyBlockLines(indexLines)).join("\n");
 
+const OPTIONAL_BEAT = /(?:beat\("[a-z0-9-]+",\s*\(\)\s*=>\s*)?/.source;
+
 /** A call that is actually scheduled: `ctx.waitUntil(` wrapping it, possibly
  *  across a line break. An async call in `scheduled()` that is NOT handed to
  *  `ctx.waitUntil` can be cancelled when the handler returns, so a bare
  *  statement is not a wired sweep even though the name is present. */
 function isScheduled(code: string, name: string): boolean {
-  return new RegExp(`ctx\\.waitUntil\\(\\s*${name}\\(env[),]`).test(code);
+  return new RegExp(`ctx\\.waitUntil\\(\\s*${OPTIONAL_BEAT}${name}\\(env[),]`).test(code);
 }
 
 /**
@@ -534,7 +537,7 @@ describe("every sweep service is declared and driven", () => {
       test(`${name}'s cron fires in production only, and is neither the tick's nor the daily one`, () => {
         const value = OWN_CRON_VALUE[constant];
         expect(value).toBeDefined();
-        expect(WRANGLER.triggers?.crons).toContain(value);
+        expect(WRANGLER.triggers?.crons?.filter((cron) => cron === value)).toEqual([value]);
         expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(value);
         expect(value).not.toBe(AUTO_IMPORT_CRON);
         expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(AUTO_IMPORT_CRON);
@@ -914,18 +917,18 @@ describe("purgeExpiredTickets is wired into the daily cron (outside the sweep fr
 });
 
 /**
- * The text inside the `ctx.waitUntil( ... )` call that directly wraps `call`,
- * found by matching parentheses (string and template literals skipped), so an
- * assertion about a chain cannot be satisfied by code that belongs to the next
- * job. Throws if `call` is not the direct argument of a `ctx.waitUntil(`.
+ * The text inside the `ctx.waitUntil( ... )` call that hands off `call` directly or
+ * through `beat`, found by matching parentheses (string and template literals
+ * skipped). An assertion about a chain cannot be satisfied by the next job.
  */
 function waitUntilBody(code: string, call: string): string {
   const idx = code.indexOf(call);
   if (idx < 0) throw new Error(`${call} not found`);
   const opener = "ctx.waitUntil(";
   const start = code.lastIndexOf(opener, idx);
-  if (start < 0 || code.slice(start + opener.length, idx).trim() !== "") {
-    throw new Error(`${call} is not the direct argument of ctx.waitUntil(`);
+  const workPrefix = new RegExp(`^\\s*${OPTIONAL_BEAT}$`);
+  if (start < 0 || !workPrefix.test(code.slice(start + opener.length, idx))) {
+    throw new Error(`${call} is not the work handed to ctx.waitUntil(`);
   }
   const open = start + opener.length - 1;
   let depth = 0;

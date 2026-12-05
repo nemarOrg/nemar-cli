@@ -7,6 +7,7 @@
  */
 
 import { withBidsignoreEntry } from "../../../../shared/standard-edits/bidsignore";
+import { readResponseJson } from "../../lib/response-json";
 import { HttpError } from "../retry";
 import { GITHUB_API, ORG_NAME, ghHeaders } from "./shared";
 import { githubFetchWithRetry } from "./transport";
@@ -101,7 +102,7 @@ export async function createOrUpdateFile(
     }
 
     if (getResponse.ok) {
-      const existing = await getResponse.json<{ sha: string }>();
+      const existing = await readResponseJson<{ sha: string }>(getResponse);
       sha = existing.sha;
     } else if (getResponse.status !== 404) {
       const body = await getResponse.text().catch(() => "");
@@ -286,7 +287,9 @@ export async function getTreeAtRef(
     );
   }
 
-  const commit = await refResponse.json<{ sha: string; commit: { tree: { sha: string } } }>();
+  const commit = await readResponseJson<{ sha: string; commit: { tree: { sha: string } } }>(
+    refResponse,
+  );
   const treeSha = commit.commit.tree.sha;
 
   // Get the tree recursively
@@ -306,7 +309,7 @@ export async function getTreeAtRef(
     throw new HttpError(`Failed to get tree: HTTP ${treeResponse.status}`, treeResponse.status);
   }
 
-  const tree = await treeResponse.json<{ tree: TreeEntry[]; truncated: boolean }>();
+  const tree = await readResponseJson<{ tree: TreeEntry[]; truncated: boolean }>(treeResponse);
   if (tree.truncated) {
     console.warn(`[manifest] Tree for ${repo}@${ref} was truncated (very large repo)`);
   }
@@ -341,7 +344,7 @@ export async function getRootEntries(
       refResponse.status,
     );
   }
-  const commit = await refResponse.json<{ commit: { tree: { sha: string } } }>();
+  const commit = await readResponseJson<{ commit: { tree: { sha: string } } }>(refResponse);
   const treeResponse = await githubFetchWithRetry(
     `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/git/trees/${commit.commit.tree.sha}`,
     { headers },
@@ -349,7 +352,7 @@ export async function getRootEntries(
   if (!treeResponse.ok) {
     throw new HttpError(`Failed to get tree: HTTP ${treeResponse.status}`, treeResponse.status);
   }
-  const tree = await treeResponse.json<{ tree: TreeEntry[]; truncated?: boolean }>();
+  const tree = await readResponseJson<{ tree: TreeEntry[]; truncated?: boolean }>(treeResponse);
   return {
     entries: tree.tree.filter((e) => e.type === "blob"),
     truncated: tree.truncated === true,
@@ -388,7 +391,7 @@ export async function getBlobContent(
     throw new HttpError(`Failed to get blob ${blobSha}: HTTP ${response.status}`, response.status);
   }
 
-  const blob = await response.json<{ content: string; encoding: string }>();
+  const blob = await readResponseJson<{ content: string; encoding: string }>(response);
   if (blob.encoding === "base64") {
     const binary = atob(blob.content.replace(/\n/g, ""));
     const bytes = new Uint8Array(binary.length);
@@ -433,7 +436,7 @@ export async function getFileContent(
     );
   }
 
-  const data = await response.json<{ content: string; encoding: string }>();
+  const data = await readResponseJson<{ content: string; encoding: string }>(response);
   // A zero-byte file comes back as base64 with `content: ""`. That is a file
   // that exists and is empty, which is an answer; only a response with no
   // content field at all is not one.

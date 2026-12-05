@@ -21,6 +21,7 @@ import { advanceComputeJob, submitComputeJob } from "../src/services/compute-lif
 import { declaredKey, declaredText } from "../src/services/compute-verify";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -44,7 +45,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

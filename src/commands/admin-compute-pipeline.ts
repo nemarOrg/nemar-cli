@@ -53,6 +53,7 @@ import {
   COMPUTE_DATASET_VERSION_RE,
   formatSu,
 } from "../../shared/contract/compute.js";
+import { partialDerivativeText } from "../../shared/contract/derivatives.js";
 import { QUALITY_RECORDING_PATH_MAX } from "../../shared/contract/quality-route.js";
 import { failMessage, failWith, requireSignedIn } from "../lib/admin-command.js";
 import {
@@ -810,6 +811,9 @@ function printRunQuality(res: ComputeRunQualityResponse): void {
     say(
       `  derivative ${word(d.key.slice(0, 12))} ${word(d.state)} ${word(d.retention)}${d.failure ? ` (${word(d.failure)})` : ""}; stored ${word(d.stored_at ?? "never")}, expires ${word(d.expires_at ?? "never")}${d.superseded_at ? `, superseded ${word(d.superseded_at)}` : ""}`,
     );
+    if (typeof d.unread_stores === "number" && d.unread_stores > 0) {
+      say(`  ${partialDerivativeText(d.unread_stores)}`);
+    }
   }
   const r = res.recordings;
   if (r.state !== "listed") {

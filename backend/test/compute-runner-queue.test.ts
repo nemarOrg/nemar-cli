@@ -71,6 +71,7 @@ import {
 } from "../src/services/compute-runners";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { COMPUTE_KEYS, seedComputeUsers } from "./helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   RUNTIME_IMAGE_DIGEST,
@@ -140,7 +141,7 @@ beforeEach(async () => {
   ids = await seedComputeUsers(fx.harness.db);
   env = fx.env({ ENVIRONMENT: "development", COMPUTE_RUNNERS_ENABLED: "1", API_BASE_URL: base });
   await seedPipelinesAccount(env);
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   server?.stop(true);

@@ -20,6 +20,7 @@ import { submitComputeJob } from "../src/services/compute-lifecycle";
 import { signComputeToken } from "../src/services/compute-tokens";
 import type { Bindings } from "../src/types/bindings";
 import { recordAbortTimeouts } from "./helpers/abort-timeouts";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   CALLBACK_SECRET,
   type LifecycleFixture,
@@ -48,7 +49,7 @@ beforeEach(async () => {
   await fx.reset();
   server = serveRoutes(handle, () => workerEnv);
   workerEnv = fx.env({ API_BASE_URL: `http://127.0.0.1:${server.port}` });
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   server.stop(true);

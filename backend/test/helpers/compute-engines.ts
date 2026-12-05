@@ -6,7 +6,8 @@
  * not proven. Both carry every real migration; nothing is stood in for.
  */
 
-import { type MiniflareD1, miniflareD1 } from "./compute-ledger";
+import { afterAll, beforeAll } from "bun:test";
+import { miniflareD1ForFile } from "./compute-ledger";
 import { freshDb, realD1 } from "./d1";
 
 export interface Engine {
@@ -17,18 +18,22 @@ export interface Engine {
   all<T>(sql: string, ...binds: unknown[]): Promise<T[]>;
 }
 
-export interface Engines {
-  engines: Engine[];
-  dispose(): Promise<void>;
-}
-
-export async function startEngines(): Promise<Engines> {
-  const db = freshDb();
-  const sqlite = realD1(db);
-  const engines: Engine[] = [
+/** Register recovery in the calling suite and resolve D1 afresh for each operation. */
+export function enginesForFile(): Engine[] {
+  const ledger = miniflareD1ForFile();
+  let db: ReturnType<typeof freshDb>;
+  let sqlite: D1Database;
+  beforeAll(() => {
+    db = freshDb();
+    sqlite = realD1(db);
+  });
+  afterAll(() => db?.close());
+  return [
     {
       name: "bun:sqlite",
-      d1: sqlite,
+      get d1() {
+        return sqlite;
+      },
       async run(sql, ...binds) {
         try {
           db.prepare(sql).run(...(binds as never[]));
@@ -41,30 +46,30 @@ export async function startEngines(): Promise<Engines> {
         return db.prepare(sql).all(...(binds as never[])) as T[];
       },
     },
+    {
+      name: "Miniflare D1",
+      get d1() {
+        return ledger.d1;
+      },
+      async run(sql, ...binds) {
+        try {
+          await ledger.d1
+            .prepare(sql)
+            .bind(...binds)
+            .run();
+          return null;
+        } catch (err) {
+          return String(err);
+        }
+      },
+      async all<T>(sql: string, ...binds: unknown[]) {
+        return (
+          await ledger.d1
+            .prepare(sql)
+            .bind(...binds)
+            .all<T>()
+        ).results;
+      },
+    },
   ];
-  const mf: MiniflareD1 = await miniflareD1();
-  engines.push({
-    name: "Miniflare D1",
-    d1: mf.d1,
-    async run(sql, ...binds) {
-      try {
-        await mf.d1
-          .prepare(sql)
-          .bind(...binds)
-          .run();
-        return null;
-      } catch (err) {
-        return String(err);
-      }
-    },
-    async all<T>(sql: string, ...binds: unknown[]) {
-      return (
-        await mf.d1
-          .prepare(sql)
-          .bind(...binds)
-          .all<T>()
-      ).results;
-    },
-  });
-  return { engines, dispose: () => mf.dispose() };
 }

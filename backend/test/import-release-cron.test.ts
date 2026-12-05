@@ -11,14 +11,14 @@
  * answers every other host 503 and records it, so a job of the tick reaches nothing real.
  *
  * `scheduled()` receives a recording `ctx` whose `waitUntil` collects the promises it is handed:
- * the daily section hands it many, so exactly one call proves the sweep's branch returned before
- * it, and none outside production proves its production guard.
+ * the ledger finalizer hands it one, and the sweep adds one in production. The daily section hands
+ * it many, so these counts pin the early return and production guard.
  *
  * MUTATIONS (each fails a test below): move the `sweepHeldImports` call back into the tick's
  * branch (the production test finds no stamp and the tick test finds one); drop the production
- * guard of the sweep's branch (the staging test counts one `waitUntil`); drop the branch's early
- * `return` (more than one `waitUntil`). The wiring and the committed triggers are pinned in
- * `cron-sweep-wiring.test.ts`.
+ * guard of the sweep's branch (the staging test counts an extra `waitUntil`); drop the branch's early
+ * `return` (extra `waitUntil` calls); drop either heartbeat (missing ledger row). The wiring and
+ * committed triggers are pinned in `cron-sweep-wiring.test.ts`.
  *
  * CI TIER: unit-pure. bun:sqlite in memory and a loopback stand-in; nothing is spawned.
  */
@@ -179,28 +179,52 @@ function releaseRows(): number {
   );
 }
 
+function releaseHeartbeats() {
+  return db
+    .query(
+      `SELECT job_id, last_outcome FROM job_heartbeats
+       WHERE job_id IN ('import-release-sweep', 'tick-import-release') AND last_outcome IS NOT NULL
+       ORDER BY job_id`,
+    )
+    .all();
+}
+
+function releaseTicks() {
+  return db
+    .query("SELECT jobs, jobs_failed FROM scheduled_tick_runs WHERE cron = ?")
+    .all(HELD_IMPORT_SWEEP_CRON);
+}
+
 describe("scheduled() and the release sweep's own cron", () => {
   test("the sweep's cron is not the tick's", () => {
     expect(HELD_IMPORT_SWEEP_CRON).toBe("15,45 * * * *");
     expect(HELD_IMPORT_SWEEP_CRON).not.toBe(AUTO_IMPORT_CRON);
   });
 
-  test("in production, its cron hands one job, which tries and releases the held mirror", async () => {
+  test("in production, releases the held mirror and records exactly one trigger and job", async () => {
     const handed = await fire(HELD_IMPORT_SWEEP_CRON, "production");
-    expect(handed).toHaveLength(1);
+    expect(handed).toHaveLength(2);
     expect(triedAt()).not.toBeNull();
     expect(releaseRows()).toBe(1);
     expect(dispatches).toEqual(["approve-publication"]);
     expect(offHost).toEqual([]);
+    expect(releaseHeartbeats()).toEqual([
+      { job_id: "import-release-sweep", last_outcome: "ok" },
+      { job_id: "tick-import-release", last_outcome: "ok" },
+    ]);
+    expect(releaseTicks()).toEqual([{ jobs: 1, jobs_failed: 0 }]);
   });
 
   for (const environment of ["staging", "development", "test"]) {
     test(`in ${environment}, its cron hands no job and leaves the request alone`, async () => {
       const handed = await fire(HELD_IMPORT_SWEEP_CRON, environment);
-      expect(handed).toHaveLength(0);
+      expect(handed).toHaveLength(1);
       expect(triedAt()).toBeNull();
       expect(releaseRows()).toBe(0);
       expect(dispatches).toEqual([]);
+      // These fixtures invoke a production-only trigger directly. Only the ledger finalizer runs.
+      expect(releaseHeartbeats()).toEqual([{ job_id: "tick-import-release", last_outcome: "ok" }]);
+      expect(releaseTicks()).toEqual([{ jobs: 0, jobs_failed: 0 }]);
     });
   }
 
@@ -211,5 +235,8 @@ describe("scheduled() and the release sweep's own cron", () => {
     expect(triedAt()).toBeNull();
     expect(releaseRows()).toBe(0);
     expect(dispatches).not.toContain("approve-publication");
+    // The registry check may seed first-seen rows, but it cannot report a release invocation.
+    expect(releaseHeartbeats()).toEqual([]);
+    expect(releaseTicks()).toEqual([]);
   }, 30_000);
 });

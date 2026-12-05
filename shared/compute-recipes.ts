@@ -116,6 +116,12 @@ export function recipeRunsInput(
   return recipe.inputs.includes(input) && RECIPE_INPUT_EXECUTOR[input].includes(executor);
 }
 
+/** A recipe version the registry has moved past, and the checkpoint map it declared. */
+export interface RetiredRecipeVersion {
+  version: string;
+  checkpoints: readonly RecipeCheckpoint[];
+}
+
 export interface ComputeRecipe {
   /** The recipe's name, as `nemar-recipe run <name>` takes it. */
   name: string;
@@ -155,6 +161,14 @@ export interface ComputeRecipe {
    * the same map, and a recipe version that changes it changes this entry.
    */
   checkpoints: readonly RecipeCheckpoint[];
+  /**
+   * Earlier versions of this recipe whose runs may still be stamped, keyed or read after the registry moved
+   * on, each with the checkpoint map it declared: a stamp of a retired version is read with its own map (and
+   * its quality plugins, which come from the map), never with the current one and never with none. Only the
+   * map is kept: a retired version is never dispatched, and its record's tuple is checked against its stamp.
+   * The move that retires a version adds it here, with the map it had (nemar-cli #2864).
+   */
+  retired?: readonly RetiredRecipeVersion[];
   /**
    * The result limits of this recipe's pipeline jobs (owner decision of 2026-11-23): a NEMAR pipeline job,
    * the one a pipeline stamp names, is held to these instead of the owner's policy `resultLimits`; a
@@ -321,6 +335,30 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  */
 const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
+/** nemar-floor's checkpoint map, declared once for its current version and the retired ones that share it. */
+const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
+  checkpoint("quality", ["qc"]),
+]);
+
+/** nemar-ica's checkpoint map, declared once for its current version and the retired ones that share it. */
+const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", [
+    "floor_decisions",
+    ...FLOOR_PREPROCESS_STEPS,
+    "qc",
+    "ica_eligibility",
+    "iclabel_locations",
+    "asr",
+    "reref",
+  ]),
+  checkpoint("ica", ["ica"]),
+  checkpoint("iclabel", ["iclabel"]),
+  checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
+]);
+
 /**
  * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on
  * Tapis over the dataset's files (`bids`) and on a runner over its Zarr serving copy (`zarr`), one entry for
@@ -328,20 +366,41 @@ const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
  * ceilings apply, nothing is submitted to it and no service unit is estimated. `nemar-ica` reads both inputs
  * the same way, on a GPU partition, and stays out of the daily dispatcher until the 20-dataset pilot has run.
  *
+ * 1.0.0-b4, of both recipes, writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
+ * amendment 2026-12-04; nemarOrg/nemar-process#164).
+ *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
  * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
  * eegprep pin described at {@link RECIPE_ENGINE}. These values must match the image `COMPUTE_RUNTIME_IMAGE`
  * pins: a record that differs holds the tuple (`tuple_mismatch`, then `registry_drift`), and a hold of a
- * tuple the registry still declares never clears. For a future move, repin the image first, then change
- * these values. `nemar-ica`'s version moves on its own pins (pamica, torch, `amica15`), independently of
- * the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them with a nemar-process
- * checkout.
+ * tuple the registry still declares never clears. `nemar-ica`'s version moves on its own pins (pamica, torch,
+ * `amica15`), independently of the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them
+ * with a nemar-process checkout.
+ *
+ * MOVING A VERSION OR THE ENGINE. A stamp claims the registry's tuple when its job is dispatched, and the same
+ * dispatch records the image `COMPUTE_RUNTIME_IMAGE` names then in the job's specification: the job runs on
+ * that image whenever it starts, and its record names that image's tuple. Both are fixed at dispatch, so a job
+ * must never be DISPATCHED while the deployed registry and the pinned image disagree. Staging and production
+ * each have their own Worker and their own `COMPUTE_RUNTIME_IMAGE` secret, so the procedure runs once in each
+ * environment (merging to `dev` deploys staging's Worker; the release deploys production's):
+ *  1. Before anything moves: the new image is released and `nemar-recipe version` on its digest prints these
+ *     values.
+ *  2. Deploy the Worker that carries the new values.
+ *  3. Right after, repin that environment's `COMPUTE_RUNTIME_IMAGE` to the new image's digest.
+ * Between 2 and 3, in that environment: no administrator `queue` run, no registered-runner dispatch, and, in
+ * production, not the daily pipeline dispatch (03:00 UTC; compute crons are production-only). A job
+ * dispatched in that window claims the new tuple and runs on the old image, which holds the NEW tuple: every
+ * later dispatch of the recipe on that input is skipped until the hold's stamp rows are deleted by hand.
+ * Repinning before the deploy is not a safe order either: a job dispatched in between claims the old tuple
+ * on the new image, so its run is a mismatch too, and the old tuple is held until the deploy declares the new
+ * one. A job dispatched before the move is unaffected, whether it is queued or running: it runs on the image
+ * and with the tuple it was dispatched with, and `retired` keeps that version's checkpoint map.
  */
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b3",
+    version: "1.0.0-b4",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -362,11 +421,10 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     executors: Object.freeze(["tapis", "runner"] as const),
     autoDispatch: true,
     eligibility: "eeg",
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
-      checkpoint("quality", ["qc"]),
-    ]),
+    checkpoints: FLOOR_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3 run stamped
+    // or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS }]),
     // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
@@ -375,9 +433,9 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   }),
   Object.freeze({
     name: "nemar-ica",
-    // 1.0.0-b3 starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
+    // From 1.0.0-b3 on it starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    version: "1.0.0-b3",
+    version: "1.0.0-b4",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -419,21 +477,10 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     eligibility: "eeg",
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", [
-        "floor_decisions",
-        ...FLOOR_PREPROCESS_STEPS,
-        "qc",
-        "ica_eligibility",
-        "iclabel_locations",
-        "asr",
-        "reref",
-      ]),
-      checkpoint("ica", ["ica"]),
-      checkpoint("iclabel", ["iclabel"]),
-      checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
-    ]),
+    checkpoints: ICA_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3 run stamped
+    // or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS }]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
     // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data
@@ -472,16 +519,27 @@ export function checkpointOfStep(
 }
 
 /**
- * The checkpoint map of a recipe at a version, or null when the recipe is unknown or the version is not
- * the registry entry's (the map belongs to the version the registry names).
+ * The checkpoint map of a recipe entry at a version: the entry's own for its current version, a retired
+ * version's for that version ({@link ComputeRecipe.retired}), or null for any other version.
+ */
+export function checkpointMapAt(
+  recipe: Pick<ComputeRecipe, "version" | "checkpoints" | "retired">,
+  version: unknown,
+): readonly RecipeCheckpoint[] | null {
+  if (recipe.version === version) return recipe.checkpoints;
+  return recipe.retired?.find((r) => r.version === version)?.checkpoints ?? null;
+}
+
+/**
+ * The checkpoint map of a recipe at a version, or null when the recipe is unknown or the registry holds no
+ * map for that version (the current version's, or a retired one's: {@link checkpointMapAt}).
  */
 export function recipeCheckpointMap(
   name: unknown,
   version: unknown,
 ): readonly RecipeCheckpoint[] | null {
   const recipe = findRecipe(name);
-  if (!recipe || recipe.version !== version) return null;
-  return recipe.checkpoints;
+  return recipe ? checkpointMapAt(recipe, version) : null;
 }
 
 /** The label a recipe puts in its product file names: its name without hyphens (`nemarfloor`). */
@@ -503,6 +561,69 @@ export function recipeRequiredOutputs(recipe: Pick<ComputeRecipe, "name">): {
     record: `${RECIPE_PRODUCT_OUTPUT_PREFIX}desc-${label}_signalJourney.json`,
     table: `${RECIPE_PRODUCT_OUTPUT_PREFIX}desc-${label}_recordings.tsv`,
   };
+}
+
+/**
+ * Where a finished Zarr run of the recipe writes its per-store lists when its record states the version 3 input
+ * digest (ADR 0123, amendment 2026-12-04), relative to the job's outputs directory: beside its dataset record,
+ * the one name the backend derives from the recipe and never from data. One JSON object holding `stores`,
+ * `stores_content`, `stores_unread`, `stores_unread_rows` and `reader_locations`; the record keeps only scalars
+ * and names this file's size and SHA-256 in `extensions.nemar.input.stores_file`. Lists of 700 stores overflow
+ * a dataset record's cap, which is why they live here. Required for a version 3 record: without it the run is
+ * not keyed.
+ */
+export function recipeInputStoresPath(recipe: Pick<ComputeRecipe, "name">): string {
+  return `${RECIPE_PRODUCT_OUTPUT_PREFIX}desc-${recipeLabel(recipe)}_inputstores.json`;
+}
+
+/**
+ * The largest per-store lists file the backend reads: 16 MiB. A store costs about 700 bytes of lists (its path
+ * in `stores`, a read row with two 64-digit digests, its locations), so 16 MiB holds about 23,000 stores, far
+ * above any dataset NEMAR serves (700 stores wrote about 495 KB), while one parse of it stays a small share of a
+ * Worker's 128 MB of memory. A file above it is `stores_file_unreadable`, never read in part.
+ */
+export const INPUT_STORES_READ_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The lists the per-store file carries, by name; nothing else of it is read. */
+export const INPUT_STORES_FILE_LISTS = [
+  "stores",
+  "stores_content",
+  "stores_unread",
+  "stores_unread_rows",
+] as const;
+
+/**
+ * The per-store lists of a version 3 record as the backend read them, or why they could not be used:
+ * `stores_file_mismatch` (the record names no `stores_file` of the shape `{sha256, bytes}`, or the file's size or
+ * SHA-256 differs from what it names) and `stores_file_unreadable` (the file is absent, larger than
+ * {@link INPUT_STORES_READ_MAX_BYTES}, not JSON, or not one object). The size and digest are checked before any
+ * of its content is used.
+ */
+export type InputStoresRead =
+  | { kind: "ok"; lists: Record<string, unknown> }
+  | { kind: "refused"; word: "stores_file_unreadable" | "stores_file_mismatch" };
+
+/**
+ * Whether a Zarr record's input block states a scheme: a record that does is version 3 (or refused), one that
+ * does not is version 2. The KEY decides, so `"input_digest_scheme": null` is a stated scheme.
+ */
+export function statesDigestScheme(block: Record<string, unknown> | null): boolean {
+  return block !== null && Object.hasOwn(block, "input_digest_scheme");
+}
+
+/**
+ * A version 3 input block as the coverage and the digest read it: the record's scalars, and the four lists from
+ * the per-store file only (any list the record itself still carries is ignored).
+ */
+export function inputBlockWithStores(
+  block: Record<string, unknown>,
+  lists: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...block };
+  for (const name of INPUT_STORES_FILE_LISTS) {
+    merged[name] = Object.hasOwn(lists, name) ? lists[name] : undefined;
+  }
+  return merged;
 }
 
 /**
@@ -948,16 +1069,24 @@ export const STAMP_GIT_DIGEST_RE = /^git:[0-9a-f]{40}$/;
 
 /**
  * Why a value the record states was not stored, a fixed word for the log: `bad_shape` (it is not in the shape of
- * its column), and, for a Zarr input digest that is well formed, the three ways the record does not show that
- * the digest covers everything the run was given: `stores_unread` (the record's `stores_unread` is not an empty
- * list), `no_stores_content` (`stores_content` is not a non-empty list of rows with a path) and `stores_differ`
- * (the paths of its rows are not exactly `input.stores`).
+ * its column), and, for a Zarr input digest that is well formed, the ways the record does not show that the
+ * digest covers everything the run was given: `stores_unread` (a version 2 record's `stores_unread` is not an
+ * empty list), `no_stores_content` (`stores_content` is not a non-empty list of rows with a path),
+ * `stores_differ` (the paths of its rows, with a version 3 record's unread rows, are not exactly
+ * `input.stores`), and for a record that states a scheme (ADR 0123, amendment 2026-12-04)
+ * `digest_scheme_unknown` (the scheme is not {@link INPUT_DIGEST_SCHEME_V3}), `unread_rows_differ`
+ * (`stores_unread_rows` is not a list of rows with a path, or its paths are not exactly `stores_unread`), and
+ * the per-store file's `stores_file_unreadable` and `stores_file_mismatch` ({@link InputStoresRead}).
  */
 export const STAMP_REFUSAL_REASONS = [
   "bad_shape",
   "stores_unread",
   "no_stores_content",
   "stores_differ",
+  "digest_scheme_unknown",
+  "unread_rows_differ",
+  "stores_file_unreadable",
+  "stores_file_mismatch",
 ] as const;
 
 export type StampRefusalReason = (typeof STAMP_REFUSAL_REASONS)[number];
@@ -976,8 +1105,81 @@ export interface StampInputFields {
 }
 
 /**
+ * The `input_digest_scheme` a Zarr record states when its `input_digest` is version 3 (ADR 0123, amendment
+ * 2026-12-04): `INPUT_DIGEST_V3_FORMAT` of `./contract/derivatives.ts`, written again here because this file
+ * imports nothing (a test holds the two equal). A record that states no scheme is version 2.
+ */
+export const INPUT_DIGEST_SCHEME_V3 = "nemar.input-digest.v3";
+
+/** The words {@link zarrInputV3Refusal} answers, each in both the stamp's and the store's fixed lists. */
+export type ZarrInputV3Refusal =
+  | "digest_scheme_unknown"
+  | "stores_file_unreadable"
+  | "stores_file_mismatch"
+  | "no_stores_content"
+  | "unread_rows_differ"
+  | "stores_differ";
+
+/** The `path` of each entry when every entry is an object with a text path, or null. */
+function rowPaths(rows: unknown): string[] | null {
+  if (!Array.isArray(rows)) return null;
+  const paths: string[] = [];
+  for (const row of rows) {
+    const path = object(row)?.path;
+    if (typeof path !== "string") return null;
+    paths.push(path);
+  }
+  return paths;
+}
+
+/** Whether two lists of paths hold the same paths, each as often, in any order. */
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const x = [...a].sort();
+  const y = [...b].sort();
+  return x.every((p, i) => p === y[i]);
+}
+
+/**
+ * The coverage of a Zarr record that states an `input_digest_scheme` (ADR 0123, amendment 2026-12-04), or null
+ * when it holds. The scheme is {@link INPUT_DIGEST_SCHEME_V3} (`digest_scheme_unknown` otherwise);
+ * `stores_content` is a non-empty list of rows with a text path (`no_stores_content`: a run with no read store
+ * has nothing to key); `stores_unread_rows` is a list of rows with a text path and their paths are exactly
+ * `stores_unread`, a list of text (`unread_rows_differ`); and the read paths and the unread paths together are
+ * exactly `input.stores`, each once, so no store is both (`stores_differ`). The order of either list is not
+ * read: the digest sorts its rows. What this does NOT check is a row's other fields, its code, or that the
+ * stated digest is `inputDigestV3` of the rows: the derivative store recomputes it (`keyStamp`), and a
+ * transient code is its `transient_failure`. A record without a scheme is version 2, which this never reads.
+ */
+export function zarrInputV3Refusal(
+  block: Record<string, unknown> | null,
+): ZarrInputV3Refusal | null {
+  if (block?.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) return "digest_scheme_unknown";
+  const read = rowPaths(block.stores_content);
+  if (read === null || read.length === 0) return "no_stores_content";
+  const unread = rowPaths(block.stores_unread_rows);
+  const listed = block.stores_unread;
+  if (
+    unread === null ||
+    !Array.isArray(listed) ||
+    listed.some((p) => typeof p !== "string") ||
+    !samePaths(listed as string[], unread)
+  ) {
+    return "unread_rows_differ";
+  }
+  const stores = block.stores;
+  if (!Array.isArray(stores) || stores.some((p) => typeof p !== "string")) return "stores_differ";
+  const covered = [...read, ...unread];
+  if (!samePaths(stores as string[], covered) || new Set(covered).size !== covered.length) {
+    return "stores_differ";
+  }
+  return null;
+}
+
+/**
  * Whether a Zarr dataset record shows that its input digest covers every store the run was given, or the word
- * of what it does not show. The digest names only the stores whose content was read in full
+ * of what it does not show. A record that states `input_digest_scheme` is read by {@link zarrInputV3Refusal};
+ * one that does not is version 2, and the rule below is version 2's, unchanged. The digest names only the stores whose content was read in full
  * (`stores_content`); it is the key of a derivative (plan D14), so it is stored only when nothing the run was
  * given is missing from it: `stores_unread` is an empty list (a run that left stores unread, or that does not
  * say, has a digest of less than its input), `stores_content` is a non-empty list, and the paths of its rows
@@ -987,7 +1189,16 @@ export interface StampInputFields {
  * to the derivative store (card V1b), which holds the one shared definition of the input digest
  * (`nemar.store-content.v1`); this file does not carry a second copy of it.
  */
-function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusalReason | null {
+function zarrCoverageRefusal(
+  block: Record<string, unknown> | null,
+  storesFile: InputStoresRead | undefined,
+): StampRefusalReason | null {
+  if (block !== null && statesDigestScheme(block)) {
+    if (block.input_digest_scheme !== INPUT_DIGEST_SCHEME_V3) return "digest_scheme_unknown";
+    if (storesFile === undefined) return "stores_file_unreadable";
+    if (storesFile.kind === "refused") return storesFile.word;
+    return zarrInputV3Refusal(inputBlockWithStores(block, storesFile.lists));
+  }
   const unread = block?.stores_unread;
   if (!Array.isArray(unread) || unread.length !== 0) return "stores_unread";
   const rows = block?.stores_content;
@@ -1013,7 +1224,8 @@ function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusa
  *  - `zarr`: the reader (`extensions.nemar.reader`, `eegprep-lean@<version>+<commit>`), the Zarr engine
  *    (`extensions.nemar.input.zarr_engine_version`) and the input digest (`extensions.nemar.input.input_digest`,
  *    `sha256:` and 64 hexadecimal digits), the digest only when the record shows it covers every store of the
- *    run ({@link zarrCoverageRefusal});
+ *    run ({@link zarrCoverageRefusal}); for a version 3 record the per-store lists are `stores`, the file the
+ *    caller read at {@link recipeInputStoresPath} and checked against the record's `stores_file`;
  *  - `bids`: the input digest `git:` and `extensions.nemar.dataset.source_commit`, when that is a full commit
  *    (40 lowercase hexadecimal digits); no reader and no Zarr engine. The record states the commit the run was
  *    handed (`--source-commit`), and every Worker-dispatched BIDS run is handed the commit of its version's tag,
@@ -1024,7 +1236,11 @@ function zarrCoverageRefusal(block: Record<string, unknown> | null): StampRefusa
  * not state is null and named in `absent`. Nothing the record says is stored as it came: the record is the
  * job's own statement and the columns hold fixed shapes only.
  */
-export function stampInputFields(value: unknown, input: RecipeInput): StampInputFields {
+export function stampInputFields(
+  value: unknown,
+  input: RecipeInput,
+  stores?: InputStoresRead,
+): StampInputFields {
   const nemar = object(object(object(value)?.extensions)?.nemar);
   const out: StampInputFields = {
     reader: null,
@@ -1059,7 +1275,7 @@ export function stampInputFields(value: unknown, input: RecipeInput): StampInput
     take("input_engine", block?.zarr_engine_version, (t) => STAMP_WORD_RE.test(t));
     take("input_digest", block?.input_digest, (t) => STAMP_ZARR_DIGEST_RE.test(t));
     if (out.input_digest !== null) {
-      const reason = zarrCoverageRefusal(block);
+      const reason = zarrCoverageRefusal(block, stores);
       if (reason !== null) {
         out.input_digest = null;
         refuse("input_digest", reason);
