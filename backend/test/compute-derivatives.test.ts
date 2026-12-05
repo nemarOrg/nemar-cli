@@ -2090,6 +2090,27 @@ describe("a version 3 run that left stores unread is keyed, and marked partial (
   });
 });
 
+describe("a run of a retired recipe version keyed after the registry moved on (nemar-cli #2864)", () => {
+  test("keeps its own version's checkpoint map and quality plugins, never none (MUTATION: drop nemar-floor's retired b3)", async () => {
+    const env = envOf();
+    const made = await zarrJob();
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b3' WHERE id = ?1",
+      made.stampId,
+    );
+    expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
+    const row = await one(env);
+    expect(row.recipe_version).toBe("1.0.0-b3");
+    const floor = findRecipe("nemar-floor") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(floor.version).not.toBe("1.0.0-b3");
+    expect(JSON.parse(row.checkpoint_map as string)).toEqual(
+      floor.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
+    );
+    expect(row.quality_plugins).toBe("[]");
+  });
+});
+
 // --- Reading ------------------------------------------------------------------------------------------------------------
 
 describe("what an administrator reads", () => {
@@ -2976,6 +2997,32 @@ async function icaBidsJob(
   }
   return made;
 }
+
+describe("a nemar-ica run of a retired version keyed after the registry moved on (nemar-cli #2864)", () => {
+  test("keeps its own version's checkpoint map and its two quality plugins, never none (MUTATION: drop nemar-ica's retired b3)", async () => {
+    const env = envOf();
+    const made = await icaBidsJob();
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = '1.0.0-b3' WHERE id = ?1",
+      made.stampId,
+    );
+    expect(await syncAll(env)).toMatchObject({ created: 1, derivative_unkeyable: {} });
+    const row = (await one(env)) as Der & {
+      quality_plugins: string | null;
+      checkpoint_map: string | null;
+    };
+    expect(row.recipe).toBe("nemar-ica");
+    expect(row.recipe_version).toBe("1.0.0-b3");
+    const ica = findRecipe("nemar-ica") as NonNullable<ReturnType<typeof findRecipe>>;
+    expect(ica.version).not.toBe("1.0.0-b3");
+    expect(row.checkpoint_map).not.toBeNull();
+    expect(JSON.parse(row.checkpoint_map as string)).toEqual(
+      ica.checkpoints.map((c) => ({ checkpoint: c.checkpoint, steps: [...c.steps] })),
+    );
+    expect(row.quality_plugins).toBe(JSON.stringify(["nemar-quality", "nemar-spectrum"]));
+  });
+});
 
 describe("nemar-ica on the archive input: the key names the serving index (ADR 0140)", () => {
   test("a run given no serving index is keyed under version 2 with serving_index none, never the eight-line key, and its quality plugins and checkpoint map recorded (MUTATION: leave serving_index out of the key; record no plugins; record no map)", async () => {

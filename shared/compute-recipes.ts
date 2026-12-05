@@ -335,6 +335,30 @@ const checkpoint = (name: DeclarableCheckpoint, steps: readonly string[]): Recip
  */
 const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
 
+/** nemar-floor's checkpoint map, declared once for its current version and the retired ones that share it. */
+const FLOOR_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
+  checkpoint("quality", ["qc"]),
+]);
+
+/** nemar-ica's checkpoint map, declared once for its current version and the retired ones that share it. */
+const ICA_CHECKPOINTS: readonly RecipeCheckpoint[] = Object.freeze([
+  checkpoint("import", ["load", "signal_channels"]),
+  checkpoint("preprocess", [
+    "floor_decisions",
+    ...FLOOR_PREPROCESS_STEPS,
+    "qc",
+    "ica_eligibility",
+    "iclabel_locations",
+    "asr",
+    "reref",
+  ]),
+  checkpoint("ica", ["ica"]),
+  checkpoint("iclabel", ["iclabel"]),
+  checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
+]);
+
 /**
  * The recipes. `nemar-floor` annotates every EEG recording of a dataset and runs on a CPU partition: on
  * Tapis over the dataset's files (`bids`) and on a runner over its Zarr serving copy (`zarr`), one entry for
@@ -342,20 +366,41 @@ const RECIPE_ENGINE = "eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7";
  * ceilings apply, nothing is submitted to it and no service unit is estimated. `nemar-ica` reads both inputs
  * the same way, on a GPU partition, and stays out of the daily dispatcher until the 20-dataset pilot has run.
  *
+ * 1.0.0-b4, of both recipes, writes a Zarr record's unread stores as rows of `nemar.input-digest.v3` (ADR 0123,
+ * amendment 2026-12-04; nemarOrg/nemar-process#164).
+ *
  * THE VERSIONS AND THE ENGINE ARE COPIES. Their authoritative sources are in nemarOrg/nemar-process:
  * each recipe's `RECIPE_VERSION` in `recipes/nemar_process/{nemar_floor,nemar_ica}/steps.py` (a
  * pre-release `1.0.0-b<N>` until that layer's first release, `docs/recipes.md`), and for the engine the
  * eegprep pin described at {@link RECIPE_ENGINE}. These values must match the image `COMPUTE_RUNTIME_IMAGE`
  * pins: a record that differs holds the tuple (`tuple_mismatch`, then `registry_drift`), and a hold of a
- * tuple the registry still declares never clears. For a future move, repin the image first, then change
- * these values. `nemar-ica`'s version moves on its own pins (pamica, torch, `amica15`), independently of
- * the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them with a nemar-process
- * checkout.
+ * tuple the registry still declares never clears. `nemar-ica`'s version moves on its own pins (pamica, torch,
+ * `amica15`), independently of the floor's. `test/compute-recipes-process-drift.unit.test.ts` compares them
+ * with a nemar-process checkout.
+ *
+ * MOVING A VERSION OR THE ENGINE. A stamp claims the registry's tuple when its job is dispatched, and the same
+ * dispatch records the image `COMPUTE_RUNTIME_IMAGE` names then in the job's specification: the job runs on
+ * that image whenever it starts, and its record names that image's tuple. Both are fixed at dispatch, so a job
+ * must never be DISPATCHED while the deployed registry and the pinned image disagree. Staging and production
+ * each have their own Worker and their own `COMPUTE_RUNTIME_IMAGE` secret, so the procedure runs once in each
+ * environment (merging to `dev` deploys staging's Worker; the release deploys production's):
+ *  1. Before anything moves: the new image is released and `nemar-recipe version` on its digest prints these
+ *     values.
+ *  2. Deploy the Worker that carries the new values.
+ *  3. Right after, repin that environment's `COMPUTE_RUNTIME_IMAGE` to the new image's digest.
+ * Between 2 and 3, in that environment: no administrator `queue` run, no registered-runner dispatch, and, in
+ * production, not the daily pipeline dispatch (03:00 UTC; compute crons are production-only). A job
+ * dispatched in that window claims the new tuple and runs on the old image, which holds the NEW tuple: every
+ * later dispatch of the recipe on that input is skipped until the hold's stamp rows are deleted by hand.
+ * Repinning before the deploy is not a safe order either: a job dispatched in between claims the old tuple
+ * on the new image, so its run is a mismatch too, and the old tuple is held until the deploy declares the new
+ * one. A job dispatched before the move is unaffected, whether it is queued or running: it runs on the image
+ * and with the tuple it was dispatched with, and `retired` keeps that version's checkpoint map.
  */
 export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
   Object.freeze({
     name: "nemar-floor",
-    version: "1.0.0-b3",
+    version: "1.0.0-b4",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -376,11 +421,10 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     executors: Object.freeze(["tapis", "runner"] as const),
     autoDispatch: true,
     eligibility: "eeg",
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", FLOOR_PREPROCESS_STEPS),
-      checkpoint("quality", ["qc"]),
-    ]),
+    checkpoints: FLOOR_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3 run stamped
+    // or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: FLOOR_CHECKPOINTS }]),
     // Six files per recording (record, channels, bad segments, sample mask, filters, qc) and four for the
     // dataset (table, record, dataQuality, decisions): the policy's 5,000 stops at about 830 recordings, and an
     // auto-dispatched dataset can hold more. 25,000 admits about 4,160.
@@ -391,7 +435,7 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     name: "nemar-ica",
     // 1.0.0-b3 starts from the floor as it is (floor-then-ica, #2584): the floor's own values, run in the job
     // or replayed from the stored floor's decisions file (`--floor-decisions`), in place of legacy NEMAR's.
-    version: "1.0.0-b3",
+    version: "1.0.0-b4",
     appId: "nemar-launch",
     appVersion: "1.0.0",
     engine: RECIPE_ENGINE,
@@ -433,21 +477,10 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     eligibility: "eeg",
     // The floor steps it re-runs as preparation map as in the floor, except its re-run `qc` (ADR 0134); its
     // quality plugins follow the decomposition at `quality` (ADR 0137).
-    checkpoints: Object.freeze([
-      checkpoint("import", ["load", "signal_channels"]),
-      checkpoint("preprocess", [
-        "floor_decisions",
-        ...FLOOR_PREPROCESS_STEPS,
-        "qc",
-        "ica_eligibility",
-        "iclabel_locations",
-        "asr",
-        "reref",
-      ]),
-      checkpoint("ica", ["ica"]),
-      checkpoint("iclabel", ["iclabel"]),
-      checkpoint("quality", ["nemar-quality", "nemar-spectrum"]),
-    ]),
+    checkpoints: ICA_CHECKPOINTS,
+    // 1.0.0-b3 declared the same map, kept under `retired` (the mechanism of nemar-cli #2864): a b3 run stamped
+    // or keyed after the move reads it.
+    retired: Object.freeze([{ version: "1.0.0-b3", checkpoints: ICA_CHECKPOINTS }]),
     // 17 files per recording with its views, the record included (the floor's five, the recipe's nine, the
     // two plugin views `_icclasses.json` and `_spectrum.tsv`, and the record; ADR 0137, nemar-process P7),
     // plus the dataset's four (the recordings table, the dataset record, the dataQuality document and the data
