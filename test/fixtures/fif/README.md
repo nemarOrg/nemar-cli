@@ -46,6 +46,32 @@ The edited copy fires `fif-subject-name` (three fields), `fif-subject-id`, `fif-
 The anonymized copy fires nothing: its shifted birthday is still a full date, but a file with MNE-Python's anonymize marks does not fire `fif-birthday` (the owner's ruling of 2026-12-03).
 The edited gzip file fires `fif-freetext` for `FNAME` and `FCOMMENT`.
 
+### Split edited copies (card F1)
+
+`sub-A0523_task-edited_split-01_meg.fif` (167,360 bytes) and `sub-A0523_task-edited_split-02_meg.fif` (167,408 bytes) are a split raw recording made by MNE-Python 1.13.2 from the real split part above: its first 16 channels, all 1,000 samples, given a made-up subject block (`id` 7, `his_id` `Marlowee`, first name `Quillfeather`, middle name `Ann`, last name `Marlow`, birthday 1987-06-14, sex 2, hand 1) and saved with `split_naming="bids"`, `buffer_size_sec=0.1` and a split size of 1,216,710 bytes, so each part carries its own measurement info and subject block:
+
+```python
+raw = mne.io.read_raw_fif("sub-A0523_ses-02_task-lexicaldecision_split-02_meg.fif", preload=True)
+raw.pick(raw.ch_names[:16])
+raw.info["subject_info"] = dict(id=7, his_id="Marlowee", last_name="Marlow", first_name="Quillfeather",
+    middle_name="Ann", birthday=datetime.date(1987, 6, 14), sex=2, hand=1)
+raw.save("sub-A0523_task-edited_meg.fif", split_size=1048576 + 135054 + 6416 * 5 + 2000,
+    split_naming="bids", buffer_size_sec=0.1)
+```
+
+They fire `fif-subject-name` (three fields), `fif-subject-id` (identifier: `his_id` reads as a name), `fif-birthday` and `fif-meas-date`.
+
+## What MNE-Python reads from the patched files (card F1)
+
+`scrub/<file>.original.json` and `scrub/<file>.patched.json` are the oracle's output with `--data-checksum` (the file's SHA-256, its data tags' bytes and its decoded samples), for `sub-A0523_edited_meg.fif` and both split parts, before and after the FIF header scrub (`shared/scrub/fif-patch.ts`) patched them at `sub-A0523/meg/<file>`.
+The patched files are not committed: `test/fif-patch.test.ts` makes them again and checks their SHA-256 against `file_sha256`.
+To make them, write each patched file under its own name into one directory (both split parts together, so MNE-Python follows the split) and run:
+
+```sh
+uv run --no-project --with 'biosigio==1.2.14' --with 'mne==1.13.2' \
+  python scripts/dev/fif-oracle.py --data-checksum <dir>/<file> > test/fixtures/fif/scrub/<file>.patched.json
+```
+
 ## SHA-256
 
 Regenerating the edited copies is not byte-stable across library versions; update these with the files.
@@ -56,6 +82,8 @@ Regenerating the edited copies is not byte-stable across library versions; updat
 - `sub-A0523_edited_meg.fif`: `bf3f96ea8854257a606a795631ae5b5fae874a21ccd2e1c3da0f45a920961de4`
 - `sub-A0523_edited-anonymized_meg.fif`: `0715ea90e1459d1ec3dffe2ebf95ca99a1aa295aa7980f639b7c989d774cf5d2`
 - `sub-003_edited-gzip-header_proc-ICA.fif.gz`: `b5202bf0e40ca6fd56eb06adf1cea1bc6fa3ad2adaadd9f43620e235ed7c4149`
+- `sub-A0523_task-edited_split-01_meg.fif`: `7090d0a7e52ec3d33f3bf011a7824a593a9e73078bdc9f09d58c0c4fc1023911`
+- `sub-A0523_task-edited_split-02_meg.fif`: `19c14abd57821cdd9a046a2976cb6e4fa40c00273cc54de01a65d98b3dc95100`
 
 ## Oracle notes
 

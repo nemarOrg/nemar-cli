@@ -41,6 +41,7 @@
  */
 
 import { parseArgs } from "node:util";
+import { FIF_READER_LIMITS } from "../../../shared/readers/fif";
 import { ContractError } from "../contract";
 import { dropArchivesStage } from "./archives-stage";
 import { rawVerifyStage } from "./raw-copies";
@@ -73,6 +74,7 @@ import { DEFAULT_MAX_ZARR_JSON, zarrStage } from "./zarr-stage";
 
 const USAGE = `usage: s3-scrub.ts <plan|assemble|verify|raw-verify|delete-old|zarr|drop-archives|zarr-public|canary> [options]
   plan       --dataset ID --out DIR [--tags v1,v2] [--bucket nemar] [--concurrency 8]
+             [--fif-read-ms N]   (one FIF read's time bound; default the screen's, 60000)
              also records every RAW copy under ID/objects/ (a name that is not an annex key and
              not annex-uuid) with every version and delete marker; the line ends with
              rawCopies=N versions=V markers=M.
@@ -164,6 +166,7 @@ const OPTIONS = {
   "confirm-dataset": { type: "string" },
   "public-base": { type: "string" },
   "max-part-bytes": { type: "string" },
+  "fif-read-ms": { type: "string" },
   "prune-noncurrent": { type: "string", multiple: true },
   "allow-member": { type: "string", multiple: true },
   "max-zarr-json": { type: "string" },
@@ -258,6 +261,10 @@ export async function run(argv: string[], log: (line: string) => void): Promise<
         bucket: v.bucket ?? "nemar",
         tags: v.tags ? v.tags.split(",").filter((t) => t !== "") : undefined,
         concurrency: concurrency(8),
+        fifReadMs:
+          v["fif-read-ms"] === undefined
+            ? undefined
+            : intFlag(v["fif-read-ms"], "fif-read-ms", FIF_READER_LIMITS.timeMs, 1),
       });
     case "assemble": {
       const maxCopyPart = intFlag(v["max-part-bytes"], "max-part-bytes", MAX_COPY_PART_BYTES);

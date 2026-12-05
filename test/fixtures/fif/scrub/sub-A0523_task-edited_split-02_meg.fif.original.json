@@ -1,0 +1,69 @@
+{
+ "data_sha256": "94f76b96d30f13cfd8884d4621cc15e5bacc6c468af4aa99a345c31d3fc83cd1",
+ "data_tags": [
+  [
+   135272,
+   6400
+  ],
+  [
+   141688,
+   6400
+  ],
+  [
+   148104,
+   6400
+  ],
+  [
+   154520,
+   6400
+  ],
+  [
+   160936,
+   6400
+  ]
+ ],
+ "data_tags_sha256": "737e0fcd1944a48313396047d623afdf734181dafbb690315a242cd66a87b6a4",
+ "description": "New York University Abu Dhabi/224-channel MEG System (442) V2R004 PQ1128R",
+ "experimenter": null,
+ "file_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "file_sha256": "19c14abd57821cdd9a046a2976cb6e4fa40c00273cc54de01a65d98b3dc95100",
+ "meas_date": [
+  1686140661,
+  0
+ ],
+ "meas_id": {
+  "machid": [
+   808661043,
+   808661043
+  ],
+  "secs": 0,
+  "usecs": 2147483647,
+  "version": 65540
+ },
+ "proj_id": null,
+ "proj_name": null,
+ "subject_info": {
+  "birthday": "1987-06-14",
+  "birthday_julian": 2446961,
+  "first_name": "Quillfeather",
+  "hand": 1,
+  "his_id": "Marlowee",
+  "id": 7,
+  "last_name": "Marlow",
+  "middle_name": "Ann",
+  "sex": 2
+ },
+ "versions": {
+  "biosigio": "1.2.14",
+  "mne": "1.13.2"
+ },
+ "via": "biosigio.MEGImporter"
+}
