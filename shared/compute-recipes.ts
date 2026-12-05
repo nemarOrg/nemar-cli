@@ -453,10 +453,13 @@ export const COMPUTE_RECIPES: readonly ComputeRecipe[] = Object.freeze([
     // The container's memory limit under Apptainer, so a runner job never runs unbounded on a shared workstation,
     // and what a claim checks against the registration. Sized by card SZ (2026-11) from P, the larger of a staging
     // job's largest sampled memory.current (7680 MiB, five fits at once) and the summed resident peak of five fits
-    // at once on the same GPU (8240 MiB): max(4096, ceil(1.5 * 8240 / 1024) * 1024) = 13312. It is recipe-wide, so
-    // it is also what a BIDS job on Tapis asks `gpu-shared` for (`submitMemoryForQueue`), in place of the
-    // gpus x 94208 MB default; Tapis is parked (card S3c).
-    memoryMb: 13312,
+    // at once on the same GPU (8240 MiB): max(4096, ceil(1.5 * 8240 / 1024) * 1024) = 13312. Raised to 16384 on
+    // 2026-12-05 (ADR 0147, amendment): the recipe now takes its width from this limit (nemarOrg/nemar-process#170),
+    // at H = ceil(1.25 * (1521 + 88 * channel_samples / 2^20)) MiB a fit plus 256 for the job. The canary's largest
+    // recording (8,654,250 channel-samples) gives H = 2810, so width 5 needs 14306: 13312 gave width 4, about 980
+    // minutes against the 840 below. It is recipe-wide, so it is also what a BIDS job on Tapis asks `gpu-shared`
+    // for (`submitMemoryForQueue`), in place of the gpus x 94208 MB default; Tapis is parked (card S3c).
+    memoryMb: 16384,
     // On a runner one GPU is a ceiling the runner may leave unused (the recipe's device is `auto`). The K fits
     // share that one GPU inside the job; a registration still counts whole GPUs (ADR 0147).
     gpus: 1,
