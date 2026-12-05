@@ -32,6 +32,7 @@ import {
 import type { Bindings } from "../src/types/bindings";
 import { SCREENED_HEAD } from "./helpers/identifier-screen";
 import { applyMigrations, migrationFiles } from "./helpers/miniflare-d1";
+import { keepMiniflareForFile, selectOne } from "./helpers/miniflare-lifecycle";
 import {
   evidenceFor,
   goodPublicationReport,
@@ -42,14 +43,37 @@ import { sendsTo, withFakeResend } from "./helpers/resend";
 const DATASET = "nm000490";
 const OTHER_HEAD = "d".repeat(40);
 
-let mf: Miniflare;
+/**
+ * One instance with 24 databases, each test seeding the next one. A test abandoned at its timeout takes
+ * workerd with it; the helper replaces the instance before the next test, whose database starts empty.
+ */
+const kept = keepMiniflareForFile({
+  start: async () => {
+    const mf = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
+      compatibilityDate: "2024-12-01",
+      d1Databases: Object.fromEntries(
+        Array.from({ length: 24 }, (_, i) => [`DB${i + 1}`, `DB${i + 1}`]),
+      ),
+    });
+    try {
+      await mf.ready;
+      return { mf };
+    } catch (err) {
+      await mf.dispose().catch(() => {});
+      throw err;
+    }
+  },
+  probe: async ({ mf }) => selectOne(await mf.getD1Database("DB24")),
+});
 let server: Server;
 let dispatches: Record<string, unknown>[] = [];
 let counter = 0;
 
 async function seededD1(): Promise<D1Database> {
   counter += 1;
-  const d1 = (await mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
+  const d1 = (await kept.current.mf.getD1Database(`DB${counter}`)) as unknown as D1Database;
   await applyMigrations(d1, migrationFiles());
   await d1
     .prepare(
@@ -150,20 +174,11 @@ beforeAll(() => {
   });
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
     `http://127.0.0.1:${server.port}`;
-  mf = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response(null, { status: 204 }); } };",
-    compatibilityDate: "2024-12-01",
-    d1Databases: Object.fromEntries(
-      Array.from({ length: 24 }, (_, i) => [`DB${i + 1}`, `DB${i + 1}`]),
-    ),
-  });
 });
 
 afterAll(async () => {
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
   server.stop(true);
-  await mf?.dispose();
 });
 
 describe("the review's statements on D1", () => {

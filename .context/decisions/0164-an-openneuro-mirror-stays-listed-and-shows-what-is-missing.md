@@ -1,0 +1,54 @@
+# ADR 0164: An OpenNeuro mirror stays listed and shows what is missing
+
+**Status:** proposed
+**Date:** 2026-12-04
+**Owner:** Seyed Yahya Shirazi
+
+Partially supersedes [ADR 0064](0064-a-dataset-missing-more-than-a-tenth-of-its-data-is-withdrawn.md) for OpenNeuro mirrors.
+ADR 0064 still governs every other dataset.
+Proposed until the import gate change (#2868) and the up-front display (nemarOrg/website#646) are merged; accepted then.
+
+## Context
+
+ADR 0064 withdraws a dataset when more than a tenth of its distinct annexed data keys cannot be served, after recovery has been tried and a notice period has passed.
+NEMAR now mirrors every OpenNeuro dataset (epic #2713), and a reader expects to find on NEMAR every dataset OpenNeuro lists.
+Some of those datasets are incomplete upstream, not on our side.
+For ds006159 1.0.0 (on006159), the snapshot's annex keys describe about 122.9 GB, `s3://openneuro.org/ds006159/` holds 37.0 GB, and the read-only content-recovery report of 2026-12-04 found 0 of its 222 missing keys (86.9 GB) recoverable (#1396).
+Withdrawing such a mirror hides a dataset that still has usable content and tells the reader nothing about why.
+The import tree gate is stricter still: it refuses any import with a single missing key (#2868), so an incomplete mirror is never listed in the first place.
+
+## Decision
+
+**An OpenNeuro mirror stays listed whatever share of its data keys is available, 0% included, and its availability is shown up front.**
+A mirror is a dataset imported from OpenNeuro: `source = 'openneuro'`, which is the same set as the `on` id band (ADR 0156, ADR 0157).
+Availability is the share of distinct annexed data keys present in `s3://nemar` at their declared size, computed exactly as ADR 0064 defines it, and it is NEMAR's first data-quality metric.
+
+- **Import.** Once content recovery has been attempted and has reported what it cannot get, a mirror passes the import tree gate and is registered and published with its availability recorded (#2868). A mirror whose recovery has not run is still refused, and every non-mirror deposit keeps the full gate.
+- **Display.** The dataset page, the API record and the catalog show a dataset's availability whenever it is below 100%, before the reader reaches the file list: the share of data keys present, what is missing, and when it was measured (nemarOrg/website#646). A mirror with no data present says that no data is available from the source.
+- **Missing files** are listed as missing, never hidden and never faked (ADR 0005).
+- **Recovery comes first** (ADR 0064, ADR 0063), and the upstream source is told what is missing; restored content is re-copied.
+- **Withdrawal** of a mirror is reserved for reasons that are not availability: a legal, privacy or identifier problem.
+- **Restore.** Mirrors withdrawn or made private under ADR 0064 for availability are restored with their availability shown once the gate change and the display are live; a dataset withdrawn for an identifier, privacy or legal reason stays withdrawn (#2869).
+- **DOI.** A mirror's DOI is minted and kept as for any listed dataset; for a mirror with no data present, the record it resolves to states that no data is available from the source.
+
+ADR 0064's 90% threshold, its notice period and its withdrawal remain the rule for every dataset that is not an OpenNeuro mirror.
+
+## Consequences
+
+- on006159 stays public: 258 of its 480 data keys are present (53.8%), and by bytes 36.0 of 122.9 GB. #1396 closes on this ADR.
+- The import gate changes (#2868) and the cohort of availability withdrawals is restored (#2869).
+- The website and API gain the up-front availability statement (nemarOrg/website#646), which does not exist yet.
+- A reader can find a mirror that is mostly or entirely missing; the up-front availability figure is what keeps that honest, and a DOI may resolve to a record that holds no data.
+- The fleet availability sweep and the publish metrics (epic #2713) become the source of the shown figure; a stale figure says when it was measured.
+
+## Alternatives considered
+
+- **Keep ADR 0064 for mirrors:** withdraw below 90% after the notice period. It lost because it hides usable content and breaks the expectation that NEMAR lists every OpenNeuro dataset.
+- **List mirrors but hide the gap:** show only what is present. It lost because it misstates the dataset; ADR 0005 already forbids faking content.
+- **Require some data:** list a mirror only when at least one data key is present. It lost because a reader looking for an OpenNeuro dataset should find it on NEMAR and learn there that the source holds no data.
+
+## Receipts
+
+- #1396, the read-only `nemar admin rework annex content-recovery` report of 2026-12-04 posted there: on006159 222 data keys missing (86.9 GB), on008465 24 (4.1 GB), none recoverable.
+- The owner's decisions of 2026-12-04: every OpenNeuro entry stays listed, 0% included, with what is not available made obvious up front; availability is the first data-quality metric; incomplete mirrors pass the import gate after recovery; mirrors withdrawn for availability are restored.
+- The note to OpenNeuro about ds006159 of 2026-12-04, copied to support@nemar.org (a support desk ticket).

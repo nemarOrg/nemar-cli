@@ -375,6 +375,9 @@ export async function readRecordings<E extends RecordingEntry>(
     "homer-nirs": make(),
     mat: make(),
     zip: make(),
+    fif: make(),
+    nifti: make(),
+    mef3: make(),
   });
   const out: RecordingsOutcome = {
     findings: [],

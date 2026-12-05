@@ -29,11 +29,13 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   startLifecycleFixture,
 } from "../backend/test/helpers/compute-lifecycle-fixture";
 import {
+  FLOOR_TUPLE,
   drive,
   finishAtTapis,
   floorOutputs,
@@ -46,6 +48,7 @@ import {
   type GithubCompareStandin,
   startGithubCompareStandin,
 } from "../backend/test/helpers/github-compare-standin";
+import { keepMiniflareForFile } from "../backend/test/helpers/miniflare-lifecycle";
 import { newJobId, seedDerivative, seedIcaStamp } from "../backend/test/helpers/quality-fixture";
 import { DEFAULT_COMPUTE_POLICY } from "../shared/contract/compute";
 import {
@@ -60,6 +63,10 @@ import { cellText } from "../src/commands/admin-compute-pipeline";
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const REPO_ROOT = join(import.meta.dir, "..");
 const handle = makeComputeApp();
+/** The registry's current nemar-floor version and engine, escaped for a pattern. */
+const reText = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const FLOOR_VERSION_RE = reText(FLOOR_TUPLE.version);
+const FLOOR_ENGINE_RE = reText(FLOOR_TUPLE.engine);
 
 let fx: LifecycleFixture;
 let configDir: string;
@@ -105,7 +112,7 @@ beforeEach(async () => {
   augment = false;
   workerEnv = {};
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-pipeline-cli-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });
@@ -535,7 +542,9 @@ describe("stamps", () => {
     const lines = r.stdout.trim().split("\n");
     expect(lines).toHaveLength(3);
     expect(lines[0]).toMatch(
-      /nm000106 v1\.0\.0\s+nemar-floor 1\.0\.0-b2 eegprep@0\.5\.0\+4df5bbe8cd4adcdcc9e1235b59d05854338778f4 bids attempt 1\s+dispatched job job_[0-9a-f]{24}/,
+      new RegExp(
+        `nm000106 v1\\.0\\.0\\s+nemar-floor ${FLOOR_VERSION_RE} ${FLOOR_ENGINE_RE} bids attempt 1\\s+dispatched job job_[0-9a-f]{24}`,
+      ),
     );
     expect(lines[2]).toContain("nm000104");
   });
@@ -663,7 +672,9 @@ describe("status: the grid (ADR 0134 decision 5, epic #2324 phase 4a)", () => {
     expect(r.exitCode).toBe(0);
     const lines = r.stdout.trim().split("\n");
     expect(lines[0]).toMatch(
-      /^nemar-floor 1\.0\.0-b2: covered 1 of 2 eligible \(50%\), complete [01], at any recipe version 1$/,
+      new RegExp(
+        `^nemar-floor ${FLOOR_VERSION_RE}: covered 1 of 2 eligible \\(50%\\), complete [01], at any recipe version 1$`,
+      ),
     );
     expect(r.stdout).toContain("cells: passed/total; F<n> n failed");
     const header = lines.find((l) => l.startsWith("dataset")) as string;
@@ -737,27 +748,30 @@ describe("status: the grid (ADR 0134 decision 5, epic #2324 phase 4a)", () => {
 });
 
 describe("quality <stamp-id>", () => {
-  let host: Miniflare;
-  let derivatives: R2Bucket;
-
-  beforeAll(async () => {
-    host = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    derivatives = (await host.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-  }, 120_000);
-
-  afterAll(async () => {
-    await host?.dispose();
-  }, 30_000);
+  const derivativesHost = keepMiniflareForFile({
+    start: async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["COMPUTE_DERIVATIVES"],
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        return { mf, bucket };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    },
+    probe: ({ bucket }) => bucket.list({ limit: 1 }),
+  });
 
   /** A stored canary derivative of a nemar-ica run, with a recordings table of `n` succeeded rows. */
   async function canary(n: number): Promise<number> {
     workerEnv = {
-      COMPUTE_DERIVATIVES: derivatives,
+      COMPUTE_DERIVATIVES: derivativesHost.current.bucket,
       COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
     };
     const db = fx.env().DB;
@@ -769,7 +783,10 @@ describe("quality <stamp-id>", () => {
       const sub = `sub-${String(i).padStart(3, "0")}`;
       rows.push(`${sub}/eeg/${sub}_task-rest_eeg.edf\tsucceeded\tn/a\tn/a`);
     }
-    await derivatives.put(`d/${key}/desc-nemarica_recordings.tsv`, `${rows.join("\n")}\n`);
+    await derivativesHost.current.bucket.put(
+      `d/${key}/desc-nemarica_recordings.tsv`,
+      `${rows.join("\n")}\n`,
+    );
     return stampId;
   }
 
@@ -799,6 +816,24 @@ describe("quality <stamp-id>", () => {
     expect(next.stdout).toContain("    sub-100/eeg/sub-100_task-rest_eeg.edf");
     expect(next.stdout).toContain("    sub-119/eeg/sub-119_task-rest_eeg.edf");
     expect(next.stdout).not.toContain("more:");
+  });
+
+  test("a partial derivative says how many stores it lacks (ADR 0123, amendment 2026-12-04)", async () => {
+    const stamp = await canary(1);
+    const before = await runCli("admin", ["quality", String(stamp)]);
+    expect(before.stdout).not.toContain("partial");
+    // The fixture's row is an archive one; a partial derivative is a Zarr one, so the row becomes one.
+    await fx
+      .env()
+      .DB.prepare(
+        `UPDATE compute_derivatives SET input = 'zarr', profile = 'serving', input_digest = ?1,
+           unread_stores = 1 WHERE stamp_id = ?2`,
+      )
+      .bind(`sha256:${"d".repeat(64)}`, stamp)
+      .run();
+    const after = await runCli("admin", ["quality", String(stamp)]);
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout).toContain("  partial: 1 store in scope not read");
   });
 
   test("--json prints the Worker's answer; a run with no derivative prints its word", async () => {
@@ -977,6 +1012,47 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
       executor: "runner",
       runner_room: { live_left: 64 },
     });
+    // The world's index lists no stores: the job would be granted the registry's figure, and the line says so.
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory 16384 MiB (the registry's figure)");
+  });
+
+  test("a runner dry run prints the memory sized from the serving index (ADR 0163; MUTATION: drop the memory from the dataset line)", async () => {
+    workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
+    await zarrWorld();
+    // Three stores of 64 channels by 75,000 samples: one worker needs 824 MiB, three at once 256 + 3 * 824 = 2728,
+    // rounded up to 3072.
+    const group = {
+      name: "eeg_250hz",
+      modality: "EEG",
+      rate: 250,
+      n_channels: 64,
+      n_samples: 75_000,
+    };
+    github.index("nm000104", {
+      source_commit: COMMIT,
+      store_count: 3,
+      stores: [1, 2, 3].map((n) => ({
+        path: `sub-0${n}/eeg/sub-0${n}_task-rest_eeg.set`,
+        zarr: `sub-0${n}/eeg/sub-0${n}_task-rest_eeg.zarr`,
+        groups: [group],
+      })),
+    });
+    const args = [
+      "run",
+      "nemar-floor",
+      "--dataset",
+      "nm000104",
+      "--executor",
+      "runner",
+      "--dry-run",
+    ];
+    const r = await runCli("admin", args);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory 3072 MiB (sized from the serving index)");
+    const json = JSON.parse((await runCli("admin", [...args, "--json"])).stdout);
+    expect(json.would_dispatch).toEqual([
+      { dataset_id: "nm000104", version: "v1.0.0", memory_mb: 3072, memory_basis: "sized" },
+    ]);
   });
 
   test("a live run makes a runner job that waits: no hold, no ledger entry, and says so (MUTATION: drop the (runner) label)", async () => {
@@ -1144,7 +1220,7 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     expect(await count(env, "compute_pipeline_stamps")).toBe(1);
     const status = await runCli("admin", ["stamps", "--dataset", "nm000104"]);
     expect(status.stdout).toMatch(
-      /nemar-floor 1\.0\.0-b2 eegprep@0\.5\.0\+4df5bbe8cd4adcdcc9e1235b59d05854338778f4 zarr attempt 1\s+dispatched/,
+      new RegExp(`nemar-floor ${FLOOR_VERSION_RE} ${FLOOR_ENGINE_RE} zarr attempt 1\\s+dispatched`),
     );
   });
 

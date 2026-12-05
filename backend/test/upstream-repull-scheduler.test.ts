@@ -14,7 +14,8 @@
  * "ten days ago" are seeded as past timestamps, never by moving a clock. The Resend capture is armed
  * around every test and must stay empty.
  *
- * The properties, each with a test that fails when its line is changed:
+ * The properties, each one mutated at the line that carries it, and failed by a test below (audit
+ * of #1973):
  *  - outside ENVIRONMENT exactly `production` nothing is read, written or sent;
  *  - with the open switch not exactly "1" the tick asks OpenNeuro nothing and dispatches nothing;
  *  - only `stale_ready` mirrors are dispatched, to the latest tag, lowest ids after the cursor, and
@@ -323,7 +324,15 @@ const tables = () => ({
 // ----------------------------------------------------------------------------
 
 describe("outside exact production nothing is read, written or sent", () => {
-  for (const value of ["development", "staging", "test", undefined, "Production", " production"]) {
+  for (const value of [
+    "development",
+    "staging",
+    "test",
+    undefined,
+    "Production",
+    " production",
+    "prod",
+  ]) {
     test(`ENVIRONMENT ${JSON.stringify(value)}, both switches "1"`, async () => {
       fleet();
       const before = tables();
@@ -451,6 +460,35 @@ describe("which mirrors are dispatched", () => {
     const r = await tick();
     expect(sentFor()).toEqual(["on099903"]);
     expect(r.skipped).toEqual({ recent: 2 });
+  });
+
+  test("the thirty days end between 29.5 and 30.5: a pull either side of them", async () => {
+    manualRunDone();
+    for (const id of ["on099901", "on099902", "on099903", "on099904"]) mirror(id);
+    pastDispatch("on099901", 29.5);
+    pastDispatch("on099902", 30.5);
+    repull("on099903", "abandoned", { created_at: "2026-01-01 00:00:00" });
+    db.run(
+      "UPDATE upstream_repulls SET created_at = datetime('now', '-29.5 days') WHERE dataset_id = 'on099903'",
+    );
+    repull("on099904", "abandoned", { created_at: "2026-01-01 00:00:00" });
+    db.run(
+      "UPDATE upstream_repulls SET created_at = datetime('now', '-30.5 days') WHERE dataset_id = 'on099904'",
+    );
+    const r = await tick();
+    expect(sentFor()).toEqual(["on099902", "on099904"]);
+    expect(r.skipped).toEqual({ recent: 2 });
+  });
+
+  test("a run that failed with a content code is not a refusal: only a refused dispatch ends the path for a tag", async () => {
+    manualRunDone();
+    mirror("on099901");
+    mirror("on099902");
+    pastDispatch("on099901", 40, { status: "failed", code: "auto-not-clean-plan" });
+    pastDispatch("on099902", 40, { status: "refused", code: "auto-not-clean-plan" });
+    const r = await tick();
+    expect(sentFor()).toEqual(["on099901"]);
+    expect(r.skipped).toEqual({ "final-refusal": 1 });
   });
 
   test("a mirror with a live dispatch is skipped, and nothing is claimed or sent for it", async () => {
@@ -633,6 +671,17 @@ describe("the open cap is the dispatch record's", () => {
     // Past the first (its unit freed), before the second.
     expect(scheduler().scan_after).toBe("on099905");
     expect(dispatches().filter((d) => d.status === "dispatch_failed")).toHaveLength(2);
+  });
+
+  test("the first refusal of two adjacent mirrors moves the cursor past it, and only it", async () => {
+    manualRunDone();
+    mirror("on099901");
+    mirror("on099902");
+    answers = [422, 422];
+    const r = await tick();
+    expect(r).toMatchObject({ outcome: "send-refused", sendFailed: 2 });
+    expect(sentFor()).toEqual(["on099901", "on099902"]);
+    expect(scheduler().scan_after).toBe("on099901");
   });
 
   test("a dispatch whose answer was lost keeps its unit and stays dispatched (a 5xx, and a hang)", async () => {
@@ -911,6 +960,47 @@ describe("what keeps a tick from dispatching", () => {
     ).toEqual({ n: 2 });
   });
 
+  const heldAudit = (action: string, type: string, resource: string, daysAgo: number) =>
+    db.run(
+      `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details, timestamp)
+       VALUES (NULL, ?, ?, ?, '{}', datetime('now', ?))`,
+      [action, type, resource, `-${daysAgo} days`],
+    );
+
+  for (const [daysAgo, passed] of [
+    [5, true],
+    [40, false],
+  ] as const) {
+    test(`a candidate's two holds ${daysAgo} days ago ${passed ? "are in the window: it is passed by" : "are not: it is held again"}`, async () => {
+      manualRunDone();
+      mirror("on099901");
+      mirror("on099902");
+      for (let n = 0; n < 2; n++)
+        heldAudit("repull_scheduler_held", "dataset", "on099901", daysAgo);
+      const d1 = wrapD1(realD1(db), (sql, binds) => {
+        if (sql === CANDIDATE_BLOCKERS_SQL && binds[0] === "on099901") throw new Error("D1_ERROR");
+      });
+      const r = await tick(env({}, d1));
+      expect(r.outcome).toBe(passed ? "ran" : "error");
+      expect(r.skipped).toEqual(passed ? { "candidate-error": 1 } : {});
+      expect(sentFor()).toEqual(passed ? ["on099902"] : []);
+    });
+
+    test(`two ticks held by failing probes ${daysAgo} days ago ${passed ? "are in the window: the cursor passes on" : "are not: the tick is held again"}`, async () => {
+      manualRunDone();
+      for (const id of ["on099901", "on099902", "on099903", "on099904"]) {
+        mirror(id, { mirror: "error" });
+      }
+      setCursor("on099900");
+      for (let n = 0; n < 2; n++) {
+        heldAudit("repull_scheduler_probes_held", "scheduler_cursor", "on099900", daysAgo);
+      }
+      const r = await tick();
+      expect(r.outcome).toBe(passed ? "ran" : "blind");
+      expect(scheduler().scan_after).toBe(passed ? "" : "on099900");
+    });
+  }
+
   test("a failure outside any candidate is the outcome error, stamped, and never a throw", async () => {
     fleet();
     const d1 = wrapD1(realD1(db), (sql) => {
@@ -983,6 +1073,22 @@ describe("the cursor and the probe budget", () => {
     expect(r.skipped).toEqual({ anonymous: 10 });
     expect(openneuro.log).toHaveLength(4);
     expect(scheduler().scan_after).toBe(ids[199]);
+  });
+
+  test("what a page leaves of the probe budget is all the next page gets", async () => {
+    manualRunDone();
+    const ids = Array.from({ length: 200 }, (_, i) => `on09${String(9000 + i).padStart(4, "0")}`);
+    for (const [i, id] of ids.entries()) {
+      // Eight stale mirrors on the first page, five on the second, none eligible; the rest current.
+      const stale = i < 8 || (i >= 100 && i < 105);
+      mirror(id, stale ? { anonymous: 1 } : { tag: "1.0.0" });
+    }
+    const r = await tick();
+    const probes = raw.log.filter((l) => l.path.endsWith("/1.0.0/dataset_description.json"));
+    expect(probes).toHaveLength(REPULL_SCAN_PROBE_BUDGET);
+    expect(r).toMatchObject({ outcome: "ran", probed: 10, deferred: true });
+    // The cursor stops before the first stale mirror the budget did not reach.
+    expect(scheduler().scan_after).toBe(ids[101]);
   });
 
   test("the heaviest tick the suite builds: three pages, ten probes, ten dispatches, 79 calls", async () => {

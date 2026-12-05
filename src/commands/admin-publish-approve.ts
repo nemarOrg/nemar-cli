@@ -21,6 +21,10 @@ import {
   type PublicationReviewOverride,
 } from "../../shared/contract/publication-review-admin.js";
 import {
+  ANONYMOUS_DEPOSIT_FIXTURE_ID,
+  DEV_OWNED_FIXTURE_IDS,
+} from "../../shared/dev-owned-fixtures.js";
+import {
   ACKNOWLEDGMENT_MAX_LENGTH,
   ACKNOWLEDGMENT_MIN_LENGTH,
   PUBLICATION_DATASET_ID_RE,
@@ -116,6 +120,46 @@ function isDispatchTokenRefusal(error: unknown): boolean {
   );
 }
 
+/**
+ * What an operator is told before approving a standing fixture as a NAMED release (#1474): a
+ * warning, not a gate, because the Worker deliberately has no guard (ADR 0065: the fixture exists to
+ * exercise the path real depositors use), and the cost of the mistake is weeks of rebuilding.
+ * Empty for any other dataset and for an anonymous release, which is the fixture's purpose. When
+ * the release's kind could not be read it still warns and says so, because the warning is cheap and
+ * the step is irreversible.
+ */
+export function fixtureApprovalWarning(
+  datasetId: string,
+  release: { anonymous: boolean; kindKnown: boolean },
+): string[] {
+  if (release.anonymous || !DEV_OWNED_FIXTURE_IDS.has(datasetId)) return [];
+  const id = plain(datasetId);
+  const kind = release.kindKnown
+    ? "This is a NAMED (non-anonymous) release."
+    : "Whether this release is anonymous could not be read, so assume it is NAMED.";
+  const lines =
+    datasetId === ANONYMOUS_DEPOSIT_FIXTURE_ID
+      ? [
+          `${id} is the standing anonymous deposit, the fixture every anonymity test runs against.`,
+          kind,
+          "A named publication de-anonymizes it and permanently retires it as a fixture: the first",
+          "publication stamps it, the database then refuses anonymous = 1 on it forever, and the only",
+          "repair is a new anonymous deposit that sits for weeks (ADR 0065). Its DOIs stay too.",
+          "An ANONYMOUS release of it is fine.",
+        ]
+      : [
+          `${id} is a standing test fixture owned by the dev worker (ADR 0068).`,
+          kind,
+          "A named publication mints DOIs that cannot be deleted and makes the repository public;",
+          "a fixture so published is rebuilt, not repaired.",
+        ];
+  return [
+    chalk.yellow.bold("WARNING: a standing fixture"),
+    ...lines.map((l) => chalk.yellow(`  ${l}`)),
+    "",
+  ];
+}
+
 export function registerApproveCommand(group: Command): void {
   group
     .command("approve")
@@ -171,6 +215,11 @@ Description:
 
   --yes answers the confirmation and nothing else. It never stands in for
   --force or for --acknowledge-identifier-screen.
+
+  Approving a standing fixture (an id declared dev-owned, such as nm099998, the
+  standing anonymous deposit) as a named release first prints what it destroys
+  and asks again in its own words; --yes still proceeds. It is a warning, not a
+  refusal: an anonymous release of a fixture is what it is for.
 
   The approval is for the request shown: its number is sent with every approval
   call of the run, and the API refuses it when that request was denied or filed
@@ -424,7 +473,13 @@ After Approval:
           anonymousRelease = read.detail.anonymous;
         } else {
           try {
-            anonymousRelease = (await getPublishStatus(datasetId)).anonymous === true;
+            const status = await getPublishStatus(datasetId);
+            anonymousRelease = status.anonymous === true;
+            // A status without the field (an older Worker) does not say the release is named:
+            // the kind is unknown, as when the read failed.
+            if (typeof status.anonymous !== "boolean") {
+              planUnknownReason = "the status did not say whether the release is anonymous";
+            }
           } catch (err) {
             // Unreadable state is not a reason to refuse an approval the admin can
             // still make, but it IS a reason to stop asserting what will happen --
@@ -513,7 +568,21 @@ After Approval:
           console.log();
         }
 
-        const confirmResult = await confirm(`${action}?`, options);
+        // A standing fixture published under a name is destroyed, and nothing in the Worker says so
+        // (#1474): say it here, where a person is present, and ask the question in its own words.
+        // `--yes` still proceeds, as for every other approval.
+        const fixtureWarning = fixtureApprovalWarning(datasetId, {
+          anonymous: anonymousRelease,
+          kindKnown: planUnknownReason === null,
+        });
+        for (const line of fixtureWarning) console.log(line);
+
+        const confirmResult = await confirm(
+          fixtureWarning.length > 0
+            ? `${action}, a standing fixture, as a named publication anyway?`
+            : `${action}?`,
+          options,
+        );
         if (confirmResult !== "confirmed") {
           console.log(chalk.dim(confirmResult === "declined" ? "Skipped" : "Cancelled"));
           // Nothing was approved, and a script that asked for an approval has to be able to tell.

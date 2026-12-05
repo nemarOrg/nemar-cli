@@ -108,6 +108,98 @@ export interface RfcWeekFacts {
   attention: string[];
 }
 
+// The support tickets' week (#1967; ADR 0112, "Inbound mail becomes support tickets"). Declared
+// here, with no imports, because the Worker writes it and `nemar admin import weekly` reads it.
+
+/**
+ * Days an escalated ticket may go without a staff action before the week asks for attention. A
+ * ticket handed to its escalation owner and then left alone for a week is the one ticket the
+ * report names as a reason to look; the rest of the section is reported, not attention.
+ */
+export const TICKET_ESCALATED_IDLE_DAYS = 7;
+
+/** The kinds `mail_tickets.filtered` holds (migration 0111), in the order the report lists them. */
+export const TICKET_FILTERED_KINDS = ["bulk", "auto_reply", "bounce", "rate_limited"] as const;
+export type TicketFilteredKind = (typeof TICKET_FILTERED_KINDS)[number];
+
+/**
+ * The support tickets' week, as COUNTS ONLY, over the tickets every administrator may see: not
+ * restricted (neither by its row nor by its queue's tag) and with no excluded account. The report
+ * is filed on a public-facing repository, so no reference, subject, address, assignee or queue is
+ * carried, and a ticket an administrator may not know exists is not counted at all, not even as a
+ * number. Every count is measured; the whole value is `null` when the read failed.
+ */
+export interface TicketWeekFacts {
+  /** Tickets in each working status now. */
+  open: number;
+  pending: number;
+  escalated: number;
+  /** Of those three statuses, the tickets nobody holds. */
+  unassigned: number;
+  /** Tickets created in the window that are neither spam nor filtered. */
+  arrived: number;
+  /** Whole days since the oldest ticket in a working status was created; `null` when there is none. */
+  oldestOpenDays: number | null;
+  /**
+   * Escalated tickets with no staff action (an event an administrator made) for more than
+   * {@link TICKET_ESCALATED_IDLE_DAYS} days; a requester's message does not count as one.
+   */
+  escalatedIdle: number;
+  /** Tickets created in the window, not spam, filed quietly, by why. */
+  filtered: Record<TicketFilteredKind, number>;
+  /** Tickets created in the window that are spam now. */
+  spam: number;
+}
+
+/** The reasons the ticket week asks for attention: an unknown week, and an escalation left idle. */
+export function ticketAttention(t: TicketWeekFacts | null | undefined): string[] {
+  if (t === null || t === undefined) return ["support ticket counts could not be determined"];
+  if (t.escalatedIdle > 0) {
+    return [
+      `${t.escalatedIdle} escalated ticket(s) with no staff action for ${TICKET_ESCALATED_IDLE_DAYS} days`,
+    ];
+  }
+  return [];
+}
+
+export interface HeartbeatWeekFacts {
+  rows: {
+    id: string;
+    source: string;
+    status: "on_time" | "late" | "failing" | "not_wired" | "unreadable";
+    lastOkAt: string | null;
+    lastOutcome: string | null;
+  }[];
+  late: number;
+  failing: number;
+  notWired: number;
+}
+
+export interface D1TickWeekFacts {
+  cron: string;
+  ticks: number;
+  medianCalls: number | null;
+  maxCalls: number | null;
+  medianStatements: number | null;
+  maxStatements: number | null;
+  overThreshold: number;
+  unmeasured?: number;
+}
+
+/** Public counts only. Credential labels and probe dates belong to the admin ledger. */
+export interface CredentialWeekFacts {
+  ok: number;
+  expiring: number;
+  expired: number;
+  rejected: number;
+  noExpiry: number;
+  stale: number;
+}
+
+export function hasRecordedCredentialState(f: CredentialWeekFacts): boolean {
+  return f.ok + f.expiring + f.expired + f.rejected + f.noExpiry > 0;
+}
+
 /** The facts the verdict reads. Every field a consumer may lack is allowed to be absent or null. */
 export interface WeeklyAttentionFacts {
   week: string;
@@ -153,6 +245,17 @@ export interface WeeklyAttentionFacts {
    * none.
    */
   rfcs?: { attention: readonly string[] } | null;
+  /**
+   * The support tickets' week (#1967): null when it could not be read, absent when the consumer
+   * predates it, which is also unknown. Only an escalated ticket idle for a week asks for
+   * attention; the other counts are reported, not attention (ADR 0053).
+   */
+  tickets?: TicketWeekFacts | null;
+  heartbeats?: HeartbeatWeekFacts | null;
+  d1Ticks?: D1TickWeekFacts[] | null;
+  /** Production triggers expected in this report, including any with no rows at all. */
+  expectedD1Triggers?: readonly string[];
+  credentials?: CredentialWeekFacts | null;
   errors: { stage: string; error: string }[];
 }
 
@@ -233,6 +336,42 @@ export function weeklyAttention(f: WeeklyAttentionFacts): WeeklyAttention {
     problems.push("the RFC clock could not be determined");
   } else {
     problems.push(...f.rfcs.attention);
+  }
+  // Unknown is a reason of its own, as every other unknown is (ADR 0054).
+  problems.push(...ticketAttention(f.tickets));
+  if (f.heartbeats == null) {
+    problems.push("scheduled job states could not be determined");
+  } else {
+    if (f.heartbeats.late > 0) problems.push(`${f.heartbeats.late} scheduled job(s) late`);
+    if (f.heartbeats.failing > 0) problems.push(`${f.heartbeats.failing} failing`);
+    if (f.heartbeats.rows.some((row) => row.status === "unreadable")) {
+      problems.push("some scheduled job states could not be determined");
+    }
+  }
+  if (f.d1Ticks == null) {
+    problems.push("D1 statements per tick could not be determined");
+  } else {
+    const recorded = new Set(f.d1Ticks.filter((tick) => tick.ticks > 0).map((tick) => tick.cron));
+    if (f.d1Ticks.some((tick) => tick.overThreshold > 0)) {
+      problems.push("a tick used more than 800 D1 statements");
+    }
+    for (const cron of f.expectedD1Triggers ?? []) {
+      if (!recorded.has(cron)) problems.push(`no tick was recorded for \`${cron}\``);
+    }
+    const unmeasured = f.d1Ticks.reduce((total, tick) => total + (tick.unmeasured ?? 0), 0);
+    if (unmeasured > 0) problems.push(`${unmeasured} tick(s) were not measured`);
+    if (f.d1Ticks.some((tick) => tick.ticks > 0 && tick.unmeasured === undefined)) {
+      problems.push("some D1 tick measurements could not be determined");
+    }
+  }
+  if (f.credentials == null) {
+    problems.push("credential states could not be determined");
+  } else if (!hasRecordedCredentialState(f.credentials)) {
+    problems.push("no credential state was recorded");
+  } else {
+    const { expiring, expired, rejected, stale } = f.credentials;
+    if (expiring + expired + rejected + stale > 0)
+      problems.push("credential states need attention");
   }
   if (f.errors.length > 0) problems.push(`${f.errors.length} part(s) of this report failed`);
   return { attention: problems.length > 0, problems, notChecked };

@@ -16,6 +16,7 @@ import {
   chunkAddTargets,
   isDefaultAnnexDescription,
 } from "./init.js";
+import { type ExpectedRemotes, verifyExpectedRemotes } from "./remote-verify.js";
 import { getCurrentBranch } from "./repo-state.js";
 import { runCommand } from "./run-command.js";
 
@@ -1373,12 +1374,24 @@ export function describeIntegrationFailure(result: {
   return `${result.error}. Conflicting path(s): ${shown}${more}. Resolve them on the remote or in this tree (commit), then re-run; nothing was force-pushed`;
 }
 
+/**
+ * Push the current branch, then the git-annex branch, to `remoteName`.
+ *
+ * First, each special remote git-annex has not verified (git-annex 10.20261113 and later refuses
+ * every push while one is enabled, #2675) is vouched for when it is one `options.expectedRemotes`
+ * names and matches, or one NEMAR expects of the dataset `origin` names (`defaultExpectedRemotes`:
+ * nemar-s3, and an on dataset's s3-PUBLIC), and otherwise the push is refused before anything is
+ * sent, naming the remote and the mismatch (`verifyExpectedRemotes`).
+ */
 export async function pushToGitHub(
   path: string,
   remoteName = "origin",
   branch?: string,
+  options: { expectedRemotes?: ExpectedRemotes } = {},
 ): Promise<{ success: boolean; error?: string; warning?: string }> {
   try {
+    const remotes = await verifyExpectedRemotes(path, options.expectedRemotes);
+    if (!remotes.ok) return { success: false, error: remotes.error };
     // Detect current branch if not specified
     let branchToPush = branch;
     if (!branchToPush) {
@@ -1593,6 +1606,12 @@ export async function cloneDataset(
      * moves, with `git reset --hard` to the tag's commit.
      */
     tag?: string;
+    /**
+     * Whether `git annex init` enables the remotes the source's branch marks autoenable. Default
+     * true, a user's clone. A pipeline clone (import, exemplar) passes false and enables what it
+     * needs itself, so no remote another repository set up is left unverified beside it (#2675).
+     */
+    autoenable?: boolean;
   } = {},
 ): Promise<{ success: boolean; error?: string; missingTag?: boolean; commit?: string }> {
   try {
@@ -1696,8 +1715,19 @@ export async function cloneDataset(
     // Initialize git-annex in the cloned repo
     // A fixed description, never git-annex's default user@host:/path: the
     // clone's uuid.log entry is pushed by any later sync (#1399).
+    // A user's clone autoenables the source's remotes (nemar-s3, and an on
+    // dataset's s3-PUBLIC), which downloads rely on; git-annex 10.20261113 and
+    // later leaves them unverified, and getDatasetData and pushToGitHub vouch
+    // for the ones NEMAR expects (#2675). A NEMAR pipeline clone that enables
+    // what it needs itself passes autoenable: false.
     const { stderr: initStderr, exitCode: initExitCode } = await runCommand(
-      ["git", "annex", "init", ANNEX_CLONE_DESCRIPTION],
+      [
+        "git",
+        "annex",
+        "init",
+        ...(options.autoenable === false ? ["--no-autoenable"] : []),
+        ANNEX_CLONE_DESCRIPTION,
+      ],
       { cwd: outputPath },
     );
 
@@ -1814,8 +1844,12 @@ export async function pushBranch(
   datasetPath: string,
   branchName: string,
   remoteName = "origin",
+  options: { expectedRemotes?: ExpectedRemotes } = {},
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    // As in pushToGitHub: git-annex's pre-push hook refuses while a remote is unverified (#2675).
+    const remotes = await verifyExpectedRemotes(datasetPath, options.expectedRemotes);
+    if (!remotes.ok) return { success: false, error: remotes.error };
     const { stderr, exitCode } = await runCommand(["git", "push", "-u", remoteName, branchName], {
       cwd: datasetPath,
     });

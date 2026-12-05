@@ -178,6 +178,31 @@ INDEX_FORMAT = "nemar-zarr-index"
 # website read it and it was 18 percent of nm000281's 12.8 MB index. v2 was never
 # published; the number is skipped so "v3" means one thing everywhere.
 INDEX_FORMAT_VERSION = 3
+# The run outcomes that stop a dataset from losing its serving copy by accident,
+# or that say why an index serves nothing (#1802). Each is the callback's `error`;
+# `NO_RAW_RECORDINGS` is also the index's optional `empty_reason`.
+NO_RAW_RECORDINGS = "no_raw_recordings"
+ZERO_DISCOVERY_WITH_PRIOR_STORES = "zero_discovery_with_prior_stores"
+WOULD_REMOVE_EVERY_STORE = "would_remove_every_store"
+# Every other reason a run ends `failed` with no per-recording cause, also the
+# callback's `error`. Codes, never text: the backend keeps the code on the
+# dataset's row (`last_error`) and stores anything else as `unclassified`. The
+# human text, which can quote an exception or name a path, goes to the
+# `::error::` log line and the body's `error_detail`, which the backend does not
+# store.
+BIOSIGIO_BELOW_FLOOR = "biosigio_below_floor"
+SUBJECT_INFO_REFUSED = "subject_info_refused"
+INDEX_REFUSED = "index_refused"
+MANIFEST_REFUSED = "manifest_refused"
+INDEX_PUBLISH_CONFLICT = "index_publish_conflict"
+INDEX_PUBLISH_FAILED = "index_publish_failed"
+INVALID_SCRATCH_SETTING = "invalid_scratch_setting"
+# Every `error` a failed callback body can carry.
+FAILED_RUN_ERRORS = (
+    NO_RAW_RECORDINGS, ZERO_DISCOVERY_WITH_PRIOR_STORES, WOULD_REMOVE_EVERY_STORE,
+    BIOSIGIO_BELOW_FLOOR, SUBJECT_INFO_REFUSED, INDEX_REFUSED, MANIFEST_REFUSED,
+    INDEX_PUBLISH_CONFLICT, INDEX_PUBLISH_FAILED, INVALID_SCRATCH_SETTING,
+)
 MANIFEST_FORMAT = "nemar-zarr-manifest"
 MANIFEST_FORMAT_VERSION = 1
 
@@ -988,6 +1013,34 @@ def is_memory_exhaustion(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and exc.errno == errno.ENOMEM
 
 
+def is_host_condition(exc: BaseException) -> bool:
+    """Whether `exc`, or a cause it was raised `from`, is the HOST saying no
+    rather than the recording: a condition that is never wrapped in an exception
+    that carries a `code` (a recording verdict). It propagates, and `convert_one`
+    gives it the outcome it gives that condition anywhere else (uncoded, or
+    `recording_memory_exceeded` for a memory exhaustion), so it keeps its retry
+    (#1833).
+
+    True when any link of `_exception_chain(exc)` is a memory exhaustion
+    (`is_memory_exhaustion`), an `ImportError` (a reader or library missing on
+    the node), a `PermissionError`, or an `OSError` that carries an errno (EIO,
+    ENOSPC, EROFS, EDQUOT, EMFILE, ENFILE, an OS-raised `FileNotFoundError`).
+    `PermissionError` counts without an errno because MNE raises its own
+    ("fname does not have read permissions") with none when the file is not
+    readable. A bare `OSError` with no errno is not a host condition: biosigIO
+    types its own refusals, and a reader's bare one is about the file.
+
+    Every broad `except` in this module that re-raises as a coded exception
+    calls this first; `TestHostConditionClassGuard` fails on the next one that
+    does not."""
+    for link in _exception_chain(exc):
+        if is_memory_exhaustion(link) or isinstance(link, (ImportError, PermissionError)):
+            return True
+        if isinstance(link, OSError) and link.errno is not None:
+            return True
+    return False
+
+
 class RecordingMemoryExceeded(Exception):
     """A recording hit its RLIMIT_DATA backstop (or the allocator failed) WHILE
     converting. Deliberately distinct from `RecordingTooLarge`, which is a static
@@ -1177,6 +1230,22 @@ def annex_missing_summary(missing: list[tuple[str, str | None]]) -> dict:
     }
 
 
+def served_failures(index: dict | None) -> list | None:
+    """The `failures` list of the index a `failed` run leaves served, as
+    `failed_callback_body`'s `published_failures`; None when no index is served.
+
+    A run that publishes nothing (a refusal, or a total failure that keeps the
+    index) leaves the live index in place, and the backend overwrites the
+    dataset's row from the body: without this the row would show this run's
+    failures only, none at all for a refusal, beside an index that lists some.
+    A live index without a `failures` list lists none.
+    """
+    if index is None:
+        return None
+    failures = index.get("failures")
+    return list(failures) if isinstance(failures, list) else []
+
+
 def failed_callback_body(
     *,
     dataset_id: str,
@@ -1194,8 +1263,11 @@ def failed_callback_body(
     events_upload_failed: bool,
     events_stores_without_rows: int,
     error: str | None,
+    error_detail: str | None,
+    deterministic: bool | None,
+    published_failures: list | None,
 ) -> dict:
-    """The `status: "failed"` callback body for a run that publishes nothing.
+    """The `status: "failed"` callback body for a run that ends `failed`.
 
     One builder for every such exit once the dataset has been measured, so they
     cannot drift apart: `main`'s `write_failed_callback`, and the refusal to
@@ -1211,7 +1283,30 @@ def failed_callback_body(
     `last_error` the index carries for it. Those recordings are pending and
     were never attempted, and they are not in `pending_entries` (`merge_index`
     derives their entries from `deferred`), so both counts add them.
+
+    Most such runs publish nothing; two publish an index and still end
+    `failed` (#1802): a total failure over a dataset that serves no raw store,
+    and a run that discovers no raw recording. `prior` is whichever index the
+    caller says is served after the run (its `store_count` is reported).
+
+    `deterministic` is None for the verdict `dataset_failure_is_deterministic`
+    derives from the failures. A run refused for a reason that is not a
+    per-recording failure forces it: True for `no_raw_recordings` (a tree with
+    no raw recording is a property of the dataset, and the derived value is
+    False when nothing failed), False for the refusals to unpublish every store
+    (an empty or shrunken tree is more often the host's checkout than the
+    dataset, so the queue must retry rather than bury it as `data_failed`).
+
+    `published_failures` is the `failures` list of the index the dataset serves
+    after this run: the one this run published, or the live index a run that
+    publishes nothing leaves in place (`served_failures`). It is None only when
+    no index is served. When given, `data_failures` and `failure_count` restate
+    it, failures carried from earlier runs included, as the `ready` body does
+    (#1666): the backend overwrites the dataset's row from this body, and the
+    row has to describe the index that is served. `errors`, `failed` and the
+    derived `deterministic` stay this run's.
     """
+    listed = failure_entries if published_failures is None else published_failures
     return {
         "dataset_id": dataset_id,
         "status": "failed",
@@ -1221,9 +1316,13 @@ def failed_callback_body(
         "removed": [],
         "errors": len(failures),
         "failed": failures,
-        "failure_count": len(failure_entries),
-        "data_failures": failure_entries,
-        "deterministic": dataset_failure_is_deterministic(failures, failure_entries),
+        "failure_count": len(listed),
+        "data_failures": listed,
+        "deterministic": (
+            dataset_failure_is_deterministic(failures, failure_entries)
+            if deterministic is None
+            else deterministic
+        ),
         **annex_missing_summary(annex_missing),
         "pool_breaks": pool_breaks,
         # Coverage (#1197). Reported even here, where the index was NOT
@@ -1247,8 +1346,10 @@ def failed_callback_body(
         # recordings: a schema violation, an unbalanced index or a biosigIO that
         # cannot exclude subject information has no per-recording failure to
         # point at, so without this the callback would say "failed" and name no
-        # cause.
+        # cause. `error` is one of FAILED_RUN_ERRORS, the code the backend keeps;
+        # `error_detail` is the text, for whoever reads the callback file.
         **({"error": error} if error else {}),
+        **({"error_detail": error_detail} if error_detail else {}),
     }
 
 
@@ -1979,11 +2080,25 @@ def failure_detail(exc: BaseException | str | None) -> str | None:
     return detail[:_DETAIL_MAX_CHARS]
 
 
-def reason_for_code(code: str | None) -> str:
+# `annex_object_missing` as a LOCAL run (`--local`) reports it (#1812). The
+# archive's storage was never asked: the working tree holds a git-annex pointer
+# whose content was not fetched, so the archive-storage wording would be false.
+LOCAL_ANNEX_OBJECT_MISSING_REASON = (
+    "A data file this recording needs has not been fetched into the working tree "
+    "(its git-annex content is absent), so the viewer could not be generated."
+)
+
+
+def reason_for_code(code: str | None, local: bool = False) -> str:
     """User-facing reason for a biosigIO failure code, preferring biosigIO's own
-    REASONS (single source of truth) and falling back to a local copy."""
+    REASONS (single source of truth) and falling back to a local copy.
+
+    `local` is a `--local` run: `annex_object_missing` then says the working tree
+    lacks the content, not the archive's storage (#1812). No other code differs."""
     if not code:
         return _GENERIC_REASON
+    if local and code == "annex_object_missing":
+        return LOCAL_ANNEX_OBJECT_MISSING_REASON
     try:
         from biosigio.exceptions import REASONS  # type: ignore[import-not-found]
 
@@ -2297,6 +2412,14 @@ def is_maxshield_fif(path: str) -> bool:
     MaxShield probe itself could not read this FIF" from any other read
     failure. `convert_one` classifies the raised exception the same way it
     classifies every other typed failure, via `.code` and `failure_detail`.
+
+    A host condition raised by the read (`is_host_condition`: no space, an I/O
+    error, a permission refused, memory exhausted, MNE not installed) is NOT a
+    property of the file and is not wrapped in a recording verdict. It
+    propagates, and `convert_one` gives it the outcome it gives that condition
+    anywhere else (uncoded, or `recording_memory_exceeded` for a memory
+    exhaustion), so it keeps its retry (#1833). Only a header the reader
+    refuses becomes the verdict.
     """
     if lower_ext(path) != ".fif":
         return False
@@ -2308,6 +2431,8 @@ def is_maxshield_fif(path: str) -> bool:
         ).info
         return bool(info.get("maxshield"))
     except Exception as exc:  # reclassified as MaxShieldProbeFailed below
+        if is_host_condition(exc):
+            raise
         raise MaxShieldProbeFailed(
             f"could not read the FIF header to test for Internal Active "
             f"Shielding: {type(exc).__name__}: {exc}"
@@ -2341,6 +2466,14 @@ def apply_sss(raw_path: str, calibration: str, cross_talk: str, out_path: str) -
         # the retryable `recording_memory_exceeded` verdict.
         raise
     except Exception as exc:  # noqa: BLE001 - see below
+        if is_host_condition(exc):
+            raise
+        # A host condition (the calibration pair is read from disk here, so an
+        # EIO or EACCES can surface, and a thread refused at the memory limit) is
+        # not a property of the pair and is not wrapped in a recording verdict.
+        # It propagates, and convert_one gives it the outcome it gives that
+        # condition anywhere else (uncoded, or `recording_memory_exceeded` for a
+        # memory exhaustion), so it keeps its retry.
         # A calibration pair that is PRESENT but does not fit this recording (wrong
         # sensor set, wrong site, malformed file) is just as permanent a property of
         # what the dataset ships as a missing pair, so it gets the same terminal
@@ -3249,7 +3382,15 @@ def power_line_frequency_for(
         if not isinstance(data, dict):
             continue
         v = data.get("PowerLineFrequency")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        # Finite only: Python's JSON parser accepts `Infinity`, `-Infinity`, `NaN`
+        # and an overflowing `1e999`, and a non-finite value in the store root is
+        # not JSON a strict reader can parse (#2192).
+        if (
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+            and v > 0
+        ):
             plf = float(v)
     return plf
 
@@ -4783,14 +4924,28 @@ def compute_clean_orphans(prior_index: dict | None, convert: list[str]) -> set[s
     is separate, explicitly-authorized follow-up work
     (nemarOrg/nemar-cli#1095 / nemarOrg/nemar-cli#1097).
     """
-    prior_rels = {
-        e["zarr"]
-        for e in (prior_index or {}).get("stores", [])
-        if isinstance(e, dict) and isinstance(e.get("zarr"), str)
-    }
-    convert_rels = {store_rel_for(p) for p in convert}
+    return live_raw_store_rels(prior_index) - {store_rel_for(p) for p in convert}
+
+
+def live_raw_store_rels(index: dict | None) -> set[str]:
+    """The raw stores a published index serves: every `stores[].zarr` rel that
+    `is_excluded_from_discovery` does not exclude.
+
+    The one answer to "does this dataset serve anything a run could take away",
+    shared by every guard that must not unpublish a serving copy by accident
+    (#1802): the `--clean` orphan set above, the refusal of a run that
+    discovers no raw recording while stores are served, the refusal of a run
+    that would remove every store, the total-failure branch (which publishes
+    its failures only over an index that serves none), and the publish retry's
+    re-merge against a newer document. A non-raw store does not count: it is
+    being purged (`purge_non_raw_stores.py`), not served.
+    """
     return {
-        rel for rel in prior_rels - convert_rels if not is_excluded_from_discovery(rel)
+        e["zarr"]
+        for e in (index or {}).get("stores", [])
+        if isinstance(e, dict)
+        and isinstance(e.get("zarr"), str)
+        and not is_excluded_from_discovery(e["zarr"])
     }
 
 
@@ -4950,6 +5105,7 @@ def _failure_entry(
     code: str,
     detail: str | None = None,
     attempts: int = 0,
+    local: bool = False,
 ) -> FailureEntry:
     """A `failures[]` entry, built in ONE place.
 
@@ -4959,12 +5115,13 @@ def _failure_entry(
     exhaustion promotion in `merge_index`, and the retry-exhausted path. A fourth
     would have been written the same way, and a hand-built entry that skipped
     `reason_for_code` would publish a code with no explanation for the viewer.
+    `local` is a `--local` run, whose `annex_object_missing` has its own wording.
     """
     return {
         "path": path,
         "zarr": store_rel_for(path),
         "code": code,
-        "reason": reason_for_code(code),
+        "reason": reason_for_code(code, local),
         "detail": detail,
         "attempts": attempts,
     }
@@ -5430,6 +5587,15 @@ def merge_index(
         "stores": ordered,
         "failures": ordered_fails,
         "pending": ordered_pending,
+        # Why an index serves nothing when the reason is the tree, not a failure
+        # (#1802): no raw recording at `source_commit`, so `discovered_count` is 0
+        # and there is no failure to list. Absent otherwise, which is what lets a
+        # zero-store index that does list failures read differently.
+        **(
+            {"empty_reason": NO_RAW_RECORDINGS}
+            if discovered is not None and not discovered
+            else {}
+        ),
     }
 
 
@@ -6506,6 +6672,11 @@ class AnnexObjectMissing(Exception):
     Every recording missing its object at once is what an upload still landing
     looks like, and the queue's bounded backoff is the right answer to that.
 
+    Local mode (`--local`) raises it too (#1812), for an annex pointer whose
+    content was never fetched into the working tree (`refuse_unfetched_annex`);
+    there the bucket was not asked, and the reason published for it says so
+    (`LOCAL_ANNEX_OBJECT_MISSING_REASON`).
+
     `key` is carried separately from the message so the run can name the first
     missing object to the operator without parsing text."""
 
@@ -6771,6 +6942,20 @@ class IndexPreconditionFailed(Exception):
     published a whole document, and replaying a merge computed from the old one
     would silently roll it back.
     """
+
+
+class RemergeWouldServeNothing(Exception):
+    """The publish retry's re-merge against a NEWER live `index.json` produced a
+    document that serves no store while the newer one serves raw stores. The
+    write is abandoned: this run judged its removals against the document it
+    read, and publishing over one it never judged could unpublish a serving copy
+    another writer had just put up (#1802). `newer` is that document: it is what
+    the dataset still serves, so the failed callback describes it.
+    """
+
+    def __init__(self, message: str, newer: dict | None) -> None:
+        super().__init__(message)
+        self.newer = newer
 
 
 def read_index_with_etag(bucket: str, dataset_id: str) -> tuple[dict | None, str | None]:
@@ -7369,6 +7554,84 @@ def store_metadata(store_path: str) -> dict:
         return {"_error": str(exc)}
 
 
+# A git-annex pointer file is tiny (`/annex/objects/<key>`); a larger file is
+# content, whatever it starts with. The same bound `_fetch_blob` applies.
+_ANNEX_POINTER_MAX_BYTES = 1024
+
+
+def unfetched_annex_key(path: str) -> str | None:
+    """The annex key of `path` when it is a git-annex pointer whose content is
+    not in the working tree, else None.
+
+    Two shapes, the two `_fetch_blob` fetches from S3: a locked symlink into
+    `.git/annex/objects` whose target is missing, and an unlocked pointer file
+    (`/annex/objects/<key>`). A symlink that resolves, a file holding content, a
+    dangling link that is not an annex link and a path that is not there at all
+    are all None: the readers answer for those as they always did."""
+    try:
+        if os.path.islink(path):
+            if os.path.exists(path):
+                return None
+            return parse_annex_key(os.readlink(path))
+        if os.path.isfile(path) and os.path.getsize(path) < _ANNEX_POINTER_MAX_BYTES:
+            with open(path, "rb") as fh:
+                return parse_annex_key(fh.read(_ANNEX_POINTER_MAX_BYTES).decode("utf-8", "replace"))
+    except OSError:
+        return None
+    return None
+
+
+def local_recording_files(primary_path: str, head_files: set[str]) -> list[str]:
+    """Every tracked path `materialize_recording` would fetch for this recording,
+    in its order: the primary, its same-stem siblings, a split FIF's members and
+    the BIDS events sidecar; for a directory recording (CTF `.ds`, MEF3 `.mefd`,
+    4D/BTi) every member plus the sidecar."""
+    events_path = events_sibling_for(primary_path)
+    if is_dir_recording(primary_path):
+        wanted = sorted(p for p in head_files if dir_recording_of(p) == primary_path)
+    elif is_bti_dir(primary_path):
+        wanted = sorted(p for p in head_files if os.path.dirname(p) == primary_path)
+    else:
+        d = os.path.dirname(primary_path)
+        stem = filename_stem(primary_path)
+        siblings = [
+            p for p in head_files if os.path.dirname(p) == d and filename_stem(p) == stem
+        ]
+        wanted = [primary_path, *siblings, *split_members_for(primary_path, head_files)]
+    if events_path in head_files:
+        wanted.append(events_path)
+    return list(dict.fromkeys(wanted))
+
+
+def refuse_if_unfetched(repo_dir: str, path: str) -> None:
+    """Raise `AnnexObjectMissing` when the tracked `path` is an annex pointer
+    without content in the working tree (`unfetched_annex_key`). The one place the
+    local-mode refusal is worded, so the recording's own files, a declared `.fdt`,
+    the MaxShield calibration pair and a header's named companions say the same."""
+    key = unfetched_annex_key(os.path.join(repo_dir, path))
+    if key:
+        raise AnnexObjectMissing(
+            key,
+            f"{path} is a git-annex pointer whose content is not in the working "
+            "tree (run `git annex get`)",
+        )
+
+
+def refuse_unfetched_annex(repo_dir: str, primary_path: str, head_files: set[str]) -> None:
+    """Raise `AnnexObjectMissing` when any file this recording needs is an annex
+    pointer without content in the working tree (#1812).
+
+    Remote mode fetches every such file before a reader runs and types an absent
+    one `annex_object_missing`; local mode reads the working tree in place, so
+    without this the reader classifies the dangling link by its own error
+    (`file_read_error`, or none). Checking the whole file set up front also
+    refuses a recording whose primary is present but whose companion is not,
+    which a reader would only trip over later or not at all. The first absent
+    file in `local_recording_files` order is the one named, by its BIDS path."""
+    for path in local_recording_files(primary_path, head_files):
+        refuse_if_unfetched(repo_dir, path)
+
+
 def materialize_local(
     repo_dir: str, primary_path: str, head_files: set[str]
 ) -> tuple[str, str | None, str | None]:
@@ -7379,7 +7642,12 @@ def materialize_local(
     working-tree paths directly and companions resolve beside the primary --
     no S3 download. Returns (primary_local, events_local|None, annex_key|None);
     the key is read from the symlink target for index provenance, best-effort.
+
+    Raises `AnnexObjectMissing` for an annex pointer whose content was never
+    fetched, as remote mode does for an object the bucket lacks
+    (`refuse_unfetched_annex`).
     """
+    refuse_unfetched_annex(repo_dir, primary_path, head_files)
     primary_local = os.path.join(repo_dir, primary_path)
     events_rel = events_sibling_for(primary_path)
     events_local = os.path.join(repo_dir, events_rel) if events_rel in head_files else None
@@ -7592,12 +7860,17 @@ def eeglab_fdt_layout(set_local: str) -> tuple[int, int, int] | None:
     # The `.set` was fetched successfully by this same attempt, so a header scipy
     # cannot parse is a property of the file, not of the node: refuse it typed
     # rather than let it escape uncoded and retry forever. MemoryError is not in
-    # this tuple on purpose; convert_one types that one itself.
+    # this tuple on purpose; convert_one types that one itself. An OSError that is
+    # the host saying no (EIO, EACCES, ENOMEM: `is_host_condition`) is not a
+    # property of the file either, so it is not wrapped in a refusal and keeps
+    # its retry.
     try:
         mat = loadmat(set_local, squeeze_me=True, struct_as_record=False)
     except (
         MatReadError, ValueError, OSError, TypeError, EOFError, struct.error, zlib.error,
     ) as exc:
+        if is_host_condition(exc):
+            raise
         raise FdtDeclarationRefused(
             f"the .set header could not be read to verify the declaration ({exc})"
         ) from exc
@@ -7685,6 +7958,10 @@ def stage_declared_fdt(
     key: str | None
     if local:
         src = os.path.join(repo, fdt)
+        # Before the existence test: an unlocked pointer file exists, and a dangling
+        # locked link does not, and both are an unfetched object (#1812), which is
+        # a storage-state code and not a refused declaration.
+        refuse_if_unfetched(repo, fdt)
         if not os.path.exists(src):
             raise FdtDeclarationRefused(f"declared .fdt {fdt!r} has no local content (run `git annex get`)")
         # The working tree, not HEAD: local mode converts what is checked out
@@ -7749,12 +8026,25 @@ def stage_declared_fdt(
 _VHDR_DATA_EXTS = (".eeg", ".dat")
 
 
+def _header_named_path(directory: str, name: str) -> str:
+    """The tree path of a file a BrainVision header names, beside the header. A
+    header written on Windows separates with backslashes, so `sub\\x.eeg` is
+    `sub/x.eeg`."""
+    return os.path.normpath(os.path.join(directory, name.replace("\\", "/")))
+
+
 def _vhdr_data_file(path: str) -> str | None:
     """The `DataFile=` a BrainVision header names in its `[Common Infos]`
     section, or None when it names none or cannot be read (then the reader
     decides, not this rule). Decoded as UTF-8, else Latin-1, which is what an
     ANSI header written by a Windows tool is; the key is read without regard to
     case, as `NumberOfChannels` is (`_vhdr_common_infos`)."""
+    return _vhdr_file_ref(path, "DataFile")
+
+
+def _vhdr_file_ref(path: str, key: str) -> str | None:
+    """The file name a BrainVision header gives for `key` (`DataFile` or
+    `MarkerFile`) in `[Common Infos]`; see `_vhdr_data_file`."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
@@ -7766,7 +8056,7 @@ def _vhdr_data_file(path: str) -> str | None:
         text = raw.decode("latin-1")
     section = _vhdr_common_infos(text)
     m = section and re.search(
-        r"^[ \t]*DataFile[ \t]*=[ \t]*(.*?)[ \t]*\r?$", section, re.MULTILINE | re.IGNORECASE
+        rf"^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*\r?$", section, re.MULTILINE | re.IGNORECASE
     )
     return (m.group(1) or None) if m else None
 
@@ -7858,6 +8148,54 @@ def _eeglab_fdt_reference(path: str) -> str | None:
 
 
 def require_companions(
+    primary: str, primary_local: str, head_files: set[str], head: str, fdt_declared: bool,
+    local_repo: str | None = None,
+) -> None:
+    """Refuse a recording whose header names a data file the tree lacks
+    (`_require_tracked_companions`), and, in local mode (`local_repo` is the
+    working tree), one whose named companion is tracked but unfetched
+    (`_refuse_unfetched_companions`)."""
+    _require_tracked_companions(primary, primary_local, head_files, head, fdt_declared)
+    if local_repo is not None:
+        _refuse_unfetched_companions(
+            local_repo, primary, primary_local, head_files, fdt_declared
+        )
+
+
+def _refuse_unfetched_companions(
+    repo_dir: str, primary: str, primary_local: str, head_files: set[str], fdt_declared: bool
+) -> None:
+    """Local mode: `AnnexObjectMissing` for a file the header names that is
+    tracked and an unfetched annex pointer (#1812). `refuse_unfetched_annex` has
+    already covered the same-stem files; these are the ones a header can name
+    under another name: a BrainVision `DataFile=` or `MarkerFile=` (the reader
+    opens both), and the `.fdt` an EEGLAB `.set` embeds, unless a reviewed
+    declaration supplies the `.fdt` (`stage_declared_fdt` checks that one)."""
+    directory = os.path.dirname(primary)
+    ext = lower_ext(primary)
+    if ext == ".vhdr":
+        for key in ("DataFile", "MarkerFile"):
+            name = _vhdr_file_ref(primary_local, key)
+            if name:
+                named = _header_named_path(directory, name)
+                if named in head_files:
+                    refuse_if_unfetched(repo_dir, named)
+    elif (
+        ext == ".set"
+        and not fdt_declared
+        # biosigIO reads the same-stem `.fdt` first, so a tracked one is the file
+        # read, whatever name the `.set` embeds; `refuse_unfetched_annex` judged it.
+        and os.path.splitext(primary)[0] + ".fdt" not in head_files
+        and _eeglab_names_an_fdt(primary_local)
+    ):
+        embedded = _eeglab_fdt_reference(primary_local)
+        if embedded:
+            beside = os.path.join(directory, os.path.basename(embedded.replace("\\", "/")))
+            if beside in head_files:
+                refuse_if_unfetched(repo_dir, beside)
+
+
+def _require_tracked_companions(
     primary: str, primary_local: str, head_files: set[str], head: str, fdt_declared: bool
 ) -> None:
     """Refuse, as `CompanionMissing`, a recording whose header says its samples
@@ -7885,7 +8223,7 @@ def require_companions(
         name = _vhdr_data_file(primary_local)
         if name is None:
             return
-        wanted = os.path.normpath(os.path.join(directory, name))
+        wanted = _header_named_path(directory, name)
         if wanted in head_files or _tracked_same_stem(primary, head_files, _VHDR_DATA_EXTS):
             return
         raise CompanionMissing(
@@ -7916,7 +8254,16 @@ def embed_attr(meta_path: str, key: str, value: object) -> None:
 
     Reads `meta_path`, sets `attributes[key] = value`, and writes back in place.
     Preserves all other fields. Use `embed_root_attr` for the store-root shorthand.
+
+    Refuses, with a `ValueError` naming `key` and before the file is touched, a
+    `value` that is not strict JSON (a NaN or an infinity anywhere in it): a
+    strict reader could not parse the document it would produce (#2192). Only
+    the embedded value is checked, never what biosigIO already wrote.
     """
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError as exc:
+        raise ValueError(f"attribute {key!r} is not strict JSON: {exc}") from exc
     with open(meta_path, encoding="utf-8") as fh:
         doc = json.load(fh)
     doc.setdefault("attributes", {})[key] = value
@@ -9178,7 +9525,8 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
         # reviewed declaration has already been verified, before the MaxShield
         # probe, which reads the file.
         require_companions(
-            primary, primary_local, c["head_files"], c["head"], fdt_decl is not None
+            primary, primary_local, c["head_files"], c["head"], fdt_decl is not None,
+            local_repo=c["repo"] if c["local"] else None,
         )
         # ADR 0028. Substituted HERE rather than inside convert_recording, which
         # derives modality, size and the streaming decision from the path it is given
@@ -9206,6 +9554,11 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
                 # `os.path.exists` is False for a dangling symlink -- so this catches
                 # the realistic case rather than letting apply_sss fail uncoded and
                 # retry the filter on every future run.
+                # An unfetched pointer is `annex_object_missing`, as for the
+                # recording's own files (#1812); a file absent for any other
+                # reason is still the uncalibrated refusal below.
+                refuse_if_unfetched(c["repo"], cal_rel)
+                refuse_if_unfetched(c["repo"], ctc_rel)
                 missing = [r for r, p in ((cal_rel, cal_local), (ctc_rel, ctc_local))
                            if not os.path.exists(p)]
                 if missing:
@@ -10352,7 +10705,19 @@ def main() -> int:
         "prefix (subject surfaces, not a Zarr store). Recovery only (a "
         "corrupt prefix, or an index that no longer describes what is on S3): it "
         "destroys the serving copy before the replacement exists, so the dataset "
-        "has no viewer for the length of the run. Use with --clean.",
+        "has no viewer for the length of the run. Use with --clean. It also "
+        "bypasses the refusal to remove every store the dataset serves (see "
+        "--ack-remove-all-stores): erasing them is what it is for.",
+    )
+    ap.add_argument(
+        "--ack-remove-all-stores",
+        action="store_true",
+        help="acknowledge that this run may leave the dataset serving no store. "
+        "Without it a run refuses, removing and publishing nothing, when it "
+        "discovers no raw recording while the published index serves raw stores, "
+        "or when it would remove stores and publish an index that serves none "
+        "(#1802). hallu-zarr.sh never passes it: an empty or shrunken tree is more "
+        "often the host's checkout than the dataset.",
     )
     ap.add_argument(
         "--local",
@@ -10412,7 +10777,8 @@ def main() -> int:
                     "errors": 1,
                     "failed": [],
                     "deterministic": False,
-                    "error": message,
+                    "error": INVALID_SCRATCH_SETTING,
+                    "error_detail": message,
                 },
                 fh,
             )
@@ -10545,16 +10911,60 @@ def main() -> int:
         # Stays a sorted LIST: `remove` is JSON-serialized into the callback and
         # the index, and a set would blow up json.dump.
         remove = sorted(set(remove) | orphans)
+    # What the published index serves now, read once for every guard below.
+    live_raw = live_raw_store_rels(live_index)
+    # No raw recording at HEAD while the published index serves raw stores (#1802).
+    # Under `--clean` every one of those stores is an orphan of an empty `convert`,
+    # and before this guard the run removed them all and published a zero-store
+    # index as `ready`: the shape of the zero-store datasets converted 2026-09-06 to
+    # 09-08. An incremental run would drop them from the index the same way. An
+    # empty tree is more often the host's checkout than the dataset, so the run
+    # removes and publishes nothing, and the failure is retryable. Checked before
+    # `--wipe` can erase anything. `--ack-remove-all-stores` lifts it, and the run
+    # then publishes the typed empty state below like a dataset that never served.
+    if not discovered and live_raw and not args.ack_remove_all_stores:
+        print(
+            f"::error::no raw recording discovered at {head[:8]} while "
+            f"{dataset_id}/zarr/index.json serves {len(live_raw)} raw store(s); "
+            "removing and publishing nothing (--ack-remove-all-stores to proceed)",
+            flush=True,
+        )
+        with open(args.callback_out, "w") as fh:
+            json.dump(
+                failed_callback_body(
+                    dataset_id=dataset_id,
+                    head=head,
+                    prior=live_index,
+                    discovered=discovered,
+                    failures=[],
+                    failure_entries=[],
+                    annex_missing=[],
+                    pool_breaks=0,
+                    pending_entries=[],
+                    deferred={},
+                    provenance_fetch_failed=bool(early_row and early_row[1]),
+                    events_row_count=None,
+                    events_upload_failed=False,
+                    events_stores_without_rows=0,
+                    error=ZERO_DISCOVERY_WITH_PRIOR_STORES,
+                    error_detail=None,
+                    deterministic=False,
+                    published_failures=served_failures(live_index),
+                ),
+                fh,
+            )
+        return 1
     # Fail closed before anything is converted, and before `--wipe` erases the
     # serving prefix: a biosigIO that cannot leave subject information out of a
     # store must not write one (#1626), and there is no fallback to writing it
     # in. A run with nothing to convert never writes a store, so it is not held
     # up by this. The failed callback supersedes the `converting` signal (see
-    # `write_failed_callback` for why a refusal writes one). Its `error` names
-    # the node as the cause for whoever reads the callback file; the backend
-    # parses the body but does not store `error`, so the operator-facing signal
-    # is the `::error::` lines here and hallu-zarr.sh's FATAL on this exit code,
-    # which stops the drain rather than fail every queued dataset in turn.
+    # `write_failed_callback` for why a refusal writes one). Its `error` is the
+    # code `biosigio_below_floor`, which the backend keeps on the dataset's row,
+    # and `error_detail` names what the node lacks for whoever reads the callback
+    # file; the operator-facing signal is the `::error::` lines here and
+    # hallu-zarr.sh's FATAL on this exit code, which stops the drain rather than
+    # fail every queued dataset in turn.
     if convert:
         problems = biosigio_subject_info_problems()
         if problems:
@@ -10586,7 +10996,10 @@ def main() -> int:
                         events_row_count=None,
                         events_upload_failed=False,
                         events_stores_without_rows=0,
-                        error=reason,
+                        error=BIOSIGIO_BELOW_FLOOR,
+                        error_detail=reason,
+                        deterministic=None,
+                        published_failures=served_failures(live_index),
                     ),
                     fh,
                 )
@@ -10695,7 +11108,9 @@ def main() -> int:
             if code == AnnexObjectMissing.code:
                 annex_missing.append((r["primary"], r.get("annex_key")))
             if code and code not in RETRYABLE_CODES:
-                failure_entries.append(_failure_entry(r["primary"], code, detail))
+                failure_entries.append(
+                    _failure_entry(r["primary"], code, detail, local=args.local)
+                )
             else:
                 pending_entries.append({
                     "path": r["primary"],
@@ -10907,10 +11322,6 @@ def main() -> int:
             flush=True,
         )
 
-    for rel_store in remove:
-        _rm_recursive(safe_store_prefix(bucket, dataset_id, rel_store))
-        print(f"[zarr] removed store {rel_store}", flush=True)
-
     # `deterministic` = every failure is a typed DATA failure (biosigIO carries a
     # `.code`); none are infra (crashed worker / transient S3), and not all of
     # them are a storage-state code like `annex_object_missing`. The driver uses
@@ -10948,30 +11359,49 @@ def main() -> int:
     if node_refusal_reason:
         print(f"::error::{node_refusal_reason}", flush=True)
 
-    def write_failed_callback(error: str | None = None) -> None:
-        """Write the `status: "failed"` callback body for a run that publishes
-        nothing.
+    def write_failed_callback(
+        error: str | None = None,
+        *,
+        detail: str | None = None,
+        deterministic: bool | None = None,
+        served: dict | None = None,
+        published: dict | None = None,
+        kept: dict | None = None,
+    ) -> None:
+        """Write the `status: "failed"` callback body for a run that ends
+        `failed`: one that publishes nothing, or one of the two that publish an
+        index and still fail (see `failed_callback_body`). `served` is the index
+        the dataset serves afterwards when that is not `prior`; `deterministic`
+        overrides the derived verdict. The body lists the failures of the index
+        the dataset serves afterwards (#1666): `published`, the index this run
+        published, given only by a run that published one; or `kept`, the live
+        index a run that publishes nothing leaves in place. An exit that knows
+        neither (a publish that lost a race to an index it never read) gives
+        neither, and the body lists this run's failures. `error` is one of
+        FAILED_RUN_ERRORS; `detail` is its human text (`error_detail`).
 
-        Every exit that returns 1 goes through here, and that is the point (the
-        one exception, an invalid scratch setting, is refused before the
-        repository is read and writes its own minimal body). The
-        driver POSTs whatever this file contains; if a failure path writes NO
+        Every exit that returns 1 (or the node-refusal exit) writes a
+        `failed_callback_body`, and that is the point. Most go through here; two
+        run before this closure exists and write the body directly: the refusal
+        of a run that discovers no raw recording while stores are served, and
+        the refusal to convert on a biosigIO that cannot exclude subject
+        information. The one exit that writes no `failed_callback_body`, an
+        invalid scratch setting, is refused before the repository is read and
+        writes its own minimal body. The driver POSTs whatever this file contains; if a failure path writes NO
         file, `hallu-zarr.sh` posts nothing, the `converting` signal it sent at
         the start is never superseded, and D1 sits at `zarr_status='pending'`
         forever -- the dataset reads as "still converting" on the dashboard with
         nothing running. That is exactly the invisible-failure shape #774 fixed
         for the total-failure branch, and the two refuse-to-publish guards below
         (a bad index, a bad manifest) reintroduced it: they were added later and
-        returned 1 directly. The body itself is `failed_callback_body`, shared
-        with the refusal to convert on a biosigIO that cannot exclude subject
-        information.
+        returned 1 directly.
         """
         with open(args.callback_out, "w") as fh:
             json.dump(
                 failed_callback_body(
                     dataset_id=dataset_id,
                     head=head,
-                    prior=prior,
+                    prior=prior if served is None else served,
                     discovered=discovered,
                     failures=failures,
                     failure_entries=failure_entries,
@@ -10984,23 +11414,16 @@ def main() -> int:
                     events_upload_failed=events_upload_failed,
                     events_stores_without_rows=events_stores_without_rows,
                     error=error,
+                    error_detail=detail,
+                    deterministic=deterministic,
+                    published_failures=(
+                        published["failures"] if published is not None
+                        else served_failures(kept)
+                    ),
                 ),
                 fh,
             )
 
-    # Hard fail: every attempted conversion errored and nothing was removed. Do
-    # NOT advance the checkpoint or rewrite the index (that would strand the
-    # failed recordings); return non-zero. Still write the callback (status
-    # "failed") so the driver can classify data-vs-infra and the backend records
-    # WHAT failed even on a total failure (#774 — previously no callback was
-    # written here, so total failures were invisible).
-    #
-    # Not for a retry round (#1483). Its worklist is only the recordings already
-    # pending, so "none converted" is the ordinary outcome of a round that did
-    # not help, not a failed dataset: the index still serves everything else, and
-    # it has to be rewritten so the pending attempt counts advance, or those
-    # recordings could never reach `retry_exhausted` and the queue row would go
-    # `failed` instead of backing off.
     deferred_set = set(deferred)
     attempted = [p for p in convert if p not in deferred_set]
 
@@ -11012,6 +11435,35 @@ def main() -> int:
             doc, head, dataset_row, provenance_fetch_failed, biosigio_version,
             provenance_unknown_ok=True,
         ) is None
+
+    def merged_document(
+        commit: str, merge_prior: dict | None, merge_pending: list | None,
+        seed_doc: dict | None,
+    ) -> dict:
+        """This run's results merged onto ``merge_prior``, as ``commit``. Pure, like
+        `merge_index`, so the remove-all guard below can ask what the publish would
+        serve before anything is removed."""
+        return merge_index(
+            merge_prior,
+            dataset_id,
+            commit,
+            converted_entries,
+            remove,
+            updated,
+            failure_entries,
+            pending_entries,
+            discovered=discovered,
+            errors=len(failures),
+            contract_base=args.contract_base,
+            bucket=bucket,
+            region=args.region,
+            biosigio_version=biosigio_version,
+            prior_pending=merge_pending,
+            dataset_row=dataset_row,
+            deferred=deferred,
+            seed=seed_doc,
+            seed_current=store_is_keepable(seed_doc),
+        )
 
     # Every recording was deferred and the published index already says so: there is
     # nothing to publish, and republishing is the one way a --clean run could drop
@@ -11037,21 +11489,119 @@ def main() -> int:
                 fh,
             )
         return 0
-    if attempted and not converted_entries and not remove and retry_paths is None:
+
+    # A run that publishes its index and still ends `failed`: (callback error,
+    # forced `deterministic`, exit code), written after the publish below.
+    publish_then_fail: tuple[str | None, bool | None, int] | None = None
+    if not discovered:
+        # No raw recording at HEAD, and nothing served that this could take away
+        # (the guard above refused that case unless acknowledged). Publish the
+        # typed empty state, `empty_reason: no_raw_recordings` with zero stores,
+        # but never `ready`: a dataset with nothing to serve is a property of the
+        # dataset, so the verdict is deterministic, which the derived value (no
+        # failures, so False) would not say.
         print(
-            f"::error::all {len(attempted)} conversion(s) failed; index left untouched",
+            f"::error::no raw recording discovered at {head[:8]}; publishing an index "
+            f"that serves nothing, with empty_reason {NO_RAW_RECORDINGS}",
+            flush=True,
+        )
+        publish_then_fail = (NO_RAW_RECORDINGS, True, 1)
+    # Total failure: every attempted conversion errored and nothing was removed.
+    # Still write the callback (status "failed") so the driver can classify
+    # data-vs-infra and the backend records WHAT failed (#774 -- previously no
+    # callback was written here, so total failures were invisible).
+    #
+    # Over an index that serves raw stores, do NOT advance the checkpoint or
+    # rewrite the index (that would strand the failed recordings and take the
+    # served stores out of it); the reasons travel in the callback. Over one that
+    # serves none (a first run, or a dataset that never converted), there is
+    # nothing to take away and every reason to publish: the index lists every
+    # typed failure and every pending recording, so the reasons are public rather
+    # than only in a callback (#1802). A node refusal is the node's fault, not the
+    # dataset's, and keeps the index as it is either way.
+    #
+    # Not for a retry round (#1483). Its worklist is only the recordings already
+    # pending, so "none converted" is the ordinary outcome of a round that did
+    # not help, not a failed dataset: the index still serves everything else, and
+    # it has to be rewritten so the pending attempt counts advance, or those
+    # recordings could never reach `retry_exhausted` and the queue row would go
+    # `failed` instead of backing off.
+    elif attempted and not converted_entries and not remove and retry_paths is None:
+        keep_index = node_refused or bool(live_raw)
+        print(
+            f"::error::all {len(attempted)} conversion(s) failed; "
+            + (
+                "index left untouched"
+                if keep_index
+                else "publishing the index with their failures (it serves no raw store)"
+            ),
             flush=True,
         )
         if annex_missing and not deterministic:
             print(
-                f"::error::storage lacks the annex object(s) of {len(annex_missing)} "
+                f"::error::{'the working tree' if args.local else 'storage'} lacks the "
+                f"annex object(s) of {len(annex_missing)} "
                 f"recording(s) (first: {annex_missing_fields['annex_missing_first_key']} "
                 f"for {annex_missing_fields['annex_missing_first_path']}); the dataset "
                 "is retryable, not data_failed, in case an upload is still landing",
                 flush=True,
             )
-        write_failed_callback(node_refusal_reason)
-        return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+        if keep_index:
+            write_failed_callback(
+                SUBJECT_INFO_REFUSED if node_refused else None,
+                detail=node_refusal_reason, kept=live_index,
+            )
+            return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+        publish_then_fail = (None, None, 1)
+
+    # Refuse to unpublish every store the dataset serves (#1802), whether by
+    # removing them or only by publishing an index that no longer lists them. The
+    # removal below runs before the index is published, so a run whose new index
+    # would serve nothing used to delete the whole serving copy first: under
+    # `--clean` a HEAD that lost half its recordings while the rest failed removed
+    # the orphans, and with them every store, and published a zero-store index as
+    # `ready`. A run that removes nothing can unlist them all the same: one whose
+    # every served recording was deferred for scratch at a HEAD, engine or
+    # biosigIO the live index was not built from lists each of them pending. The
+    # count comes from a dry merge with the arguments the publish uses (HEAD
+    # stands in for the index commit, which moves no store), so the guard judges
+    # the document the run would actually publish. Checked here, after the
+    # total-failure branch has decided whether the index is kept at all, so that
+    # branch keeps its own callback. Nothing is removed or published; the failure
+    # is retryable, because a shrunken tree is more often the host's checkout than
+    # the dataset, and a deferral is a condition of the node. `--wipe` has already
+    # erased the prefix, so there is nothing left for this to protect.
+    if live_raw and not args.wipe and not args.ack_remove_all_stores:
+        try:
+            # The dry merge logs the non-raw stores it drops; the publish logs them.
+            with contextlib.redirect_stdout(io.StringIO()):
+                would_serve = merged_document(
+                    head, prior, prior_pending, None if args.wipe else prior_index_doc
+                )["store_count"]
+        except Exception as exc:  # noqa: BLE001 - the publish would refuse it too
+            print(
+                f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
+                flush=True,
+            )
+            write_failed_callback(INDEX_REFUSED, detail=str(exc), kept=live_index)
+            return 1
+        if would_serve == 0:
+            print(
+                f"::error::this run would remove {len(remove)} store(s) and publish an "
+                f"index serving none of the {len(live_raw)} raw store(s) "
+                f"{dataset_id}/zarr/index.json serves; removing and publishing nothing "
+                "(--ack-remove-all-stores to proceed)",
+                flush=True,
+            )
+            write_failed_callback(
+                WOULD_REMOVE_EVERY_STORE, deterministic=False, served=live_index,
+                kept=live_index,
+            )
+            return EXIT_SUBJECT_INFO_UNAVAILABLE if node_refused else 1
+
+    for rel_store in remove:
+        _rm_recursive(safe_store_prefix(bucket, dataset_id, rel_store))
+        print(f"[zarr] removed store {rel_store}", flush=True)
 
     # Advance source_commit to HEAD unless there are INFRA failures to retry. A
     # typed data failure (a derivative, a corrupt file) is permanent -- retrying it
@@ -11093,27 +11643,7 @@ def main() -> int:
         below re-runs it against a NEWER live document when the conditional write
         loses a race -- re-merging is the only way to keep both writers' work.
         """
-        merged = merge_index(
-            merge_prior,
-            dataset_id,
-            index_commit,
-            converted_entries,
-            remove,
-            updated,
-            failure_entries,
-            pending_entries,
-            discovered=discovered,
-            errors=len(failures),
-            contract_base=args.contract_base,
-            bucket=bucket,
-            region=args.region,
-            biosigio_version=biosigio_version,
-            prior_pending=merge_pending,
-            dataset_row=dataset_row,
-            deferred=deferred,
-            seed=seed_doc,
-            seed_current=store_is_keepable(seed_doc),
-        )
+        merged = merged_document(index_commit, merge_prior, merge_pending, seed_doc)
         check_index_invariant(merged)
         return merged
 
@@ -11160,7 +11690,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index refused: {exc}")
+        write_failed_callback(INDEX_REFUSED, detail=str(exc), kept=live_index)
         return 1
 
     def manifest_prior_for(index_doc: dict) -> dict | None:
@@ -11201,7 +11731,7 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/manifest.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"manifest refused: {exc}")
+        write_failed_callback(MANIFEST_REFUSED, detail=str(exc), kept=live_index)
         return 1
 
     # The index publish is a CONDITIONAL write, and its own temp-file handling
@@ -11244,6 +11774,16 @@ def main() -> int:
             None if clean else newer, (newer or {}).get("pending"),
             None if args.wipe else newer,
         )
+        # The remove-all guard judged the document this run read; a newer one
+        # that serves raw stores was never judged, so a re-merge that would serve
+        # none of them is abandoned rather than published (#1802).
+        newer_raw = live_raw_store_rels(newer)
+        if remerged["store_count"] == 0 and newer_raw and not args.ack_remove_all_stores:
+            raise RemergeWouldServeNothing(
+                f"the newer {dataset_id}/zarr/index.json serves {len(newer_raw)} raw "
+                "store(s) and this run's re-merged index would serve none",
+                newer,
+            )
         if events_file:
             remerged["events_parquet"] = f"{remerged['data_base']}{EVENTS_PARQUET_NAME}"
             remerged["events_row_count"] = events_file["row_count"]
@@ -11269,7 +11809,17 @@ def main() -> int:
             f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index publish conflict: {exc}")
+        write_failed_callback(INDEX_PUBLISH_CONFLICT, detail=str(exc))
+        return 1
+    except RemergeWouldServeNothing as exc:
+        print(
+            f"::error::refusing to publish {dataset_id}/zarr/index.json: {exc}; "
+            "the newer index is left as it is (--ack-remove-all-stores to proceed)",
+            flush=True,
+        )
+        write_failed_callback(
+            WOULD_REMOVE_EVERY_STORE, deterministic=False, served=exc.newer, kept=exc.newer
+        )
         return 1
     except Exception as exc:  # noqa: BLE001 - the run has nothing to serve without this
         # Includes an `aws` too old to know `--if-match` on put-object (S3 gained
@@ -11279,7 +11829,7 @@ def main() -> int:
             f"::error::publishing {dataset_id}/zarr/index.json failed: {exc}",
             flush=True,
         )
-        write_failed_callback(f"index publish failed: {exc}")
+        write_failed_callback(INDEX_PUBLISH_FAILED, detail=str(exc))
         return 1
     # The ETag the PUT itself reported, not a follow-up read: a `head-object`
     # here could hand the backend a version this run did not write.
@@ -11310,6 +11860,15 @@ def main() -> int:
         with contextlib.suppress(OSError):
             os.unlink(manifest_local)
 
+    # Published, and still `failed` (#1802): a total failure over a dataset that
+    # served nothing, or a tree with no raw recording. The callback's `status` and
+    # the exit code are what they would be had nothing been published; only the
+    # index is new, and `served` makes the callback's `store_count` describe it.
+    if publish_then_fail is not None:
+        error, forced, code = publish_then_fail
+        write_failed_callback(error, deterministic=forced, served=index, published=index)
+        return code
+
     # status stays "ready": the stores that converted + the index are on S3, so
     # the latest-only state is real and worth recording even on a partial run.
     # `errors`/`failed` carry the per-recording skips; the workflow flags the run
@@ -11324,9 +11883,15 @@ def main() -> int:
         "removed": remove,
         "errors": len(failures),
         "failed": failures,
-        # Typed data failures (recordings the viewer should explain, not retry).
-        "failure_count": index["failure_count"],
-        "data_failures": failure_entries,
+        # Typed data failures (recordings the viewer should explain, not retry):
+        # the ones the PUBLISHED index lists, not only this run's. A retry round
+        # or a published deferral attempts only some recordings, and the
+        # backend overwrites its row from this body, so reporting only this
+        # run's failures would clear the count and `zarr_failed_at` while the
+        # index still lists failures carried from an earlier run (#1666).
+        # `errors` and `failed` above stay this run's.
+        "failure_count": len(index["failures"]),
+        "data_failures": index["failures"],
         # On a partial run the dataset is still `done` (the index has what
         # converted); `deterministic` only tells the backend whether the skipped
         # recordings are data (won't retry) vs infra. See #774.

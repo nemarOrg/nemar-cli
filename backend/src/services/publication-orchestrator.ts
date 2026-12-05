@@ -94,6 +94,7 @@ import {
 } from "./github";
 import { getDatasetsToken } from "./github-auth";
 import { checkApprovalScreenGate } from "./identifier-screen";
+import { DATA_UNVERIFIED, DATA_UNVERIFIED_MESSAGE, importDataUnverified } from "./import-release";
 import { generateManifest } from "./manifest";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
@@ -2039,9 +2040,11 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
       //
       // Subrequest budget note: the counting sweep uses ceil(N/1000) LIST
       // subrequests; for a 6500-object dataset that is ~7 LISTs on top of
-      // the 1 LIST + 100 PUTs from applyObjectLockBatch. The Workers Paid
-      // cap is 1000 subrequests, so we cap the sweep at 20 LISTs (20 000
-      // objects). If the dataset is larger the count is skipped and the CLI
+      // the 1 LIST + 100 PUTs from applyObjectLockBatch. The cap of 20 LISTs
+      // (20 000 objects) was set against a figure a tenth of the real allowance,
+      // 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+      // lib/invocation-budget.ts), so the cap is now conservative. If the
+      // dataset is larger the count is skipped and the CLI
       // falls back to a running count without a denominator — better than
       // risking a "Too many subrequests" failure on the first invocation.
       const MAX_COUNT_LISTS = 20;
@@ -3124,6 +3127,14 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   // half way is a run that started: it is continued, not gated.
   const startedPublishing = resume && standing === "publishing";
   if (!startedPublishing) {
+    // The data gate (ADR 0156): an OpenNeuro mirror whose import attempt began after migration 0181
+    // is approved only with finalize's size-checked tree check on record, because no publication
+    // step checks that the data is in the bucket. Refused before the screen gate records anything.
+    // Shaped `{ error: <sentence>, code: <word> }`, so every client prints the sentence.
+    if (await importDataUnverified(db, datasetId)) {
+      console.warn(`[publish] ${datasetId}: approval refused, the import's data is not verified`);
+      return c.json({ error: DATA_UNVERIFIED_MESSAGE, code: DATA_UNVERIFIED }, 409);
+    }
     const gate = await checkApprovalScreenGate(env, {
       requestId: request.id,
       datasetId,

@@ -2,6 +2,7 @@
 
 **Status:** accepted
 **Date:** 2026-11-14
+**Accepted:** 2026-12-02
 **Owner:** Seyed Yahya Shirazi
 
 Supersedes the owner/administrator exemption in [ADR 0107](0107-dataset-pull-requests-are-screened-on-content-owners-and-administrators-are-exempt-and-the-review-check-is-required.md). The exact re-pull waiver in [ADR 0117](0117-an-upstream-re-pulls-own-pull-request-is-waived-from-the-review-by-nemars-record.md) remains.

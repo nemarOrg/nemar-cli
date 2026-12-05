@@ -28,6 +28,7 @@ import {
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
 import { endedJob } from "../backend/test/helpers/compute-ended";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -88,7 +89,7 @@ beforeEach(async () => {
   seen = [];
   augment = false;
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-jobs-cli-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });

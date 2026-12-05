@@ -70,6 +70,7 @@ import {
   failMessage,
   failWith,
   handleCommandError,
+  isBoundedDatasetId,
   requireSignedIn,
   say,
 } from "../lib/admin-command.js";
@@ -115,6 +116,7 @@ import {
   type ReindexBulkOptions,
   type ReindexBulkResponse,
   type ReindexFilter,
+  type ReindexLlmUsage,
   type ReindexOptions,
   type ReindexResponse,
   type ReviewAppIds,
@@ -134,6 +136,7 @@ import {
   availabilityReport,
   availabilityReportSweep,
   availabilityReportSweepReset,
+  availabilitySummarySweep,
   backfillUsernames,
   bulkDeleteDatasets,
   changeUserRole,
@@ -258,7 +261,10 @@ import {
   stillWithdrawn,
 } from "../lib/withdrawn-datasets.js";
 import { computeCommand } from "./admin-compute.js";
+import { importHeldCommand } from "./admin-import-held.js";
+import { importMetricsCommand } from "./admin-import-metrics.js";
 import { mailCommand } from "./admin-mail.js";
+import { meshCommand } from "./admin-mesh.js";
 import { oidcCommand } from "./admin-oidc.js";
 import { prReviewsCommand } from "./admin-pr-reviews.js";
 import { publishCommand } from "./admin-publish.js";
@@ -3190,7 +3196,9 @@ reworkCommand
       if (needsClone) {
         const cloneSpinner = ora(`Cloning ${datasetId}...`).start();
         const cloneUrl = `https://github.com/${dataset.github_repo}.git`;
-        const cloneResult = await cloneDataset(cloneUrl, workDir);
+        // A NEMAR working clone: the revert commits and pushes and never transfers, so it enables
+        // no special remote (#2675).
+        const cloneResult = await cloneDataset(cloneUrl, workDir, { autoenable: false });
         if (!cloneResult.success) {
           cloneSpinner.fail(`Clone failed: ${cloneResult.error}`);
           return;
@@ -3955,32 +3963,6 @@ addApplyOption(
 // ============================================================================
 
 /**
- * The onboard-openneuro.yml copy phase fans each dataset out into 8 shard
- * jobs, and GitHub caps a workflow's job matrix at 256 entries. Above 32
- * datasets in one dispatch, the matrix silently instantiates 0 copy jobs
- * instead of erroring, so a batch must be split before it reaches that cap.
- * 256 / 8 = 32; this stays a bit under that for headroom.
- */
-export const MAX_DATASETS_PER_DISPATCH = 30;
-
-/**
- * Split `ids` into chunks of at most `size`, preserving order. Pure so the
- * batching logic is unit-testable without a live `gh` call.
- */
-export function chunkDatasetIds(
-  ids: string[],
-  size: number = MAX_DATASETS_PER_DISPATCH,
-): string[][] {
-  if (ids.length === 0) return [];
-  if (ids.length <= size) return [ids];
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += size) {
-    chunks.push(ids.slice(i, i + size));
-  }
-  return chunks;
-}
-
-/**
  * The `--field` arguments of one `gh workflow run onboard-openneuro.yml`. `openneuro_tag` only when
  * a tag is given: a workflow older than the tag pin has no such input and GitHub answers 422 for an
  * unknown one, so a dispatch without `--tag` keeps its old shape. Exported for the test.
@@ -4013,33 +3995,130 @@ export function importTagOptionError(
 }
 
 /**
- * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for a
- * batch of OpenNeuro `ds######` ids -- the prepare/copy/finalize matrix
- * hardened in epic #967 Phases 1-3. Shared by `import openneuro`'s default
- * (non---local) branch, a brand-new import, and `rework recover --apply` (Phase
- * 5, #972), a re-copy of an existing import whose S3 content was found
- * empty; both dispatch the SAME workflow, one gh run per batch.
- *
- * Chunks `dsIds` to stay under the 256-job matrix cap (see
- * MAX_DATASETS_PER_DISPATCH), issuing one `gh workflow run` per chunk. Fails
- * fast on the first chunk that doesn't dispatch, naming which chunk so the
- * operator can resume from there instead of re-running the whole batch.
+ * The concurrency group the org copy of onboard-openneuro.yml carries once it runs each dataset in
+ * its own group (ADR 0158). The Worker reads the same line (`PER_DATASET_CONCURRENCY_GROUP` in
+ * backend/src/services/auto-import.ts); both are pinned to the authoring copy by tests.
  */
-async function dispatchOpenNeuroImportWorkflow(
+export const PER_DATASET_CONCURRENCY_GROUP =
+  "onboard-openneuro-${{ github.event.client_payload.openneuro_ids || inputs.openneuro_ids }}";
+
+/** The org's onboard workflow, read on `main` (ADR 0158). */
+const ORG_WORKFLOW_CONTENTS =
+  "repos/nemarDatasets/.github/contents/.github/workflows/onboard-openneuro.yml?ref=main";
+
+/** More queued runs than this is a rate signal for the server, and the CLI's ceiling per call. */
+export const ONBOARD_QUEUE_LIMIT = 40;
+
+/**
+ * Under the old org copy (one concurrency group for every run), a batch goes as one comma-joined
+ * run, in chunks: the copy phase fans each dataset into 8 shard jobs and GitHub caps a job matrix
+ * at 256 entries, so a run of more than 32 datasets silently starts no copy jobs. 30 leaves room.
+ */
+export const MAX_DATASETS_PER_DISPATCH = 30;
+
+/** Split `ids` into chunks of at most `size`, preserving order. */
+export function chunkDatasetIds(
+  ids: string[],
+  size: number = MAX_DATASETS_PER_DISPATCH,
+): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
+  return chunks;
+}
+
+/** What a dispatch of OpenNeuro ids did. `notSent` are ids left for later (the queue was full). */
+export type OpenNeuroDispatchResult =
+  | { ok: true; sent: string[]; notSent: string[]; perDataset: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Dispatch the onboard-openneuro.yml workflow (nemarDatasets/.github) for OpenNeuro `ds######`
+ * ids (ADR 0158). Shared by `import openneuro`'s default (non---local) branch and
+ * `rework recover --apply`. It first reads the org copy of the workflow on `main` (`gh api`):
+ *   - the per-dataset group is live: ONE RUN PER ID, so each run waits only for runs of its own
+ *     dataset, the server's included. At most the queue's headroom goes (40 minus the queued runs,
+ *     read with `gh api`); the rest come back in `notSent`. More than 40 ids are refused unless
+ *     `force`, which also sends past the headroom;
+ *   - the group is absent or unreadable: the old shape, one comma-joined run per chunk of 30,
+ *     since under the old group every run queues behind every other anyway.
+ * Before sending, it leases the ids it will send through `POST /admin/imports/dispatch-lease`
+ * (the lease the server's tick writes), so the server never sends one of them meanwhile; a lease
+ * that cannot be written sends nothing. Stops at the first run that does not dispatch, naming it and
+ * the ids not sent. Exported for the test, which runs it against a stand-in `gh` and a stand-in of
+ * the admin API.
+ */
+export async function dispatchOpenNeuroImportWorkflow(
   dsIds: string[],
   tag?: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  opts: { force?: boolean } = {},
+): Promise<OpenNeuroDispatchResult> {
   const { runCommand } = await import("../lib/git-annex/run-command.js");
-  const chunks = chunkDatasetIds(dsIds);
-  if (chunks.length > 1) {
+  const { recordDispatchLease } = await import("../lib/api/admin.js");
+
+  const workflow = await runCommand([
+    "gh",
+    "api",
+    "-H",
+    "Accept: application/vnd.github.raw+json",
+    ORG_WORKFLOW_CONTENTS,
+  ]);
+  const perDataset =
+    workflow.exitCode === 0 &&
+    workflow.stdout.split("\n").some((l) => l.trim() === `group: ${PER_DATASET_CONCURRENCY_GROUP}`);
+
+  let toSend = dsIds;
+  let notSent: string[] = [];
+  if (perDataset) {
+    if (dsIds.length > ONBOARD_QUEUE_LIMIT && !opts.force) {
+      return {
+        ok: false,
+        error: `${dsIds.length} datasets is more than ${ONBOARD_QUEUE_LIMIT} at once; send fewer, or pass --force to send them all past the queue's headroom`,
+      };
+    }
+    if (!opts.force) {
+      const queue = await runCommand([
+        "gh",
+        "api",
+        "repos/nemarDatasets/.github/actions/runs?status=queued&per_page=1",
+        "--jq",
+        ".total_count",
+      ]);
+      const queued = Number(queue.stdout.trim());
+      if (queue.exitCode !== 0 || queue.stdout.trim() === "" || !Number.isFinite(queued)) {
+        return {
+          ok: false,
+          error: `could not read the queued runs of nemarDatasets/.github, so nothing was sent: ${queue.stderr.trim() || queue.stdout.trim()}`,
+        };
+      }
+      const headroom = Math.max(0, ONBOARD_QUEUE_LIMIT - queued);
+      toSend = dsIds.slice(0, headroom);
+      notSent = dsIds.slice(headroom);
+    }
+  } else {
     console.log(
-      chalk.dim(
-        `  Splitting ${dsIds.length} datasets into ${chunks.length} dispatches (matrix job cap).`,
+      chalk.yellow(
+        "  The org copy of onboard-openneuro.yml does not run each dataset in its own group yet; sending the batch the old way, one run per 30 datasets.",
       ),
     );
   }
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
+  if (toSend.length === 0) return { ok: true, sent: [], notSent, perDataset };
+
+  try {
+    await recordDispatchLease(toSend);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `could not lease the datasets on the server, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const runs = perDataset ? toSend.map((id) => [id]) : chunkDatasetIds(toSend);
+  if (perDataset && runs.length > 1) {
+    console.log(chalk.dim(`  Dispatching ${runs.length} runs, one per dataset.`));
+  }
+  const sent: string[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i] as string[];
     const result = await runCommand([
       "gh",
       "workflow",
@@ -4047,16 +4126,18 @@ async function dispatchOpenNeuroImportWorkflow(
       "onboard-openneuro.yml",
       "--repo",
       "nemarDatasets/.github",
-      ...openNeuroDispatchFields(chunk, tag),
+      ...openNeuroDispatchFields(run, tag),
     ]);
     if (result.exitCode !== 0) {
+      const rest = [...runs.slice(i + 1).flat(), ...notSent];
       return {
         ok: false,
-        error: `chunk ${i + 1}/${chunks.length} (${chunk.join(",")}): ${result.stderr.trim()}`,
+        error: `${run.join(",")} (run ${i + 1} of ${runs.length}): ${result.stderr.trim()}${rest.length > 0 ? `; not sent: ${rest.join(",")}` : ""}`,
       };
     }
+    sent.push(...run);
   }
-  return { ok: true };
+  return { ok: true, sent, notSent, perDataset };
 }
 
 // Dry run by default since the admin tree restructure (ADR 0135): it commits to the dataset and
@@ -4273,12 +4354,12 @@ const importOpenneuroCommand = new Command("openneuro")
     "Raise the ceiling on how much data the prepare phase will move from this host (default 5 GiB): data git holds, and recordings the identifier scrub downloads to rewrite their headers. The import aborts rather than silently spending hours on it (ADR 0060, ADR 0089). Recordings whose only change would be their acquisition date are downloaded only if they all fit, and otherwise keep the date (ADR 0091).",
   )
   .option(
-    "--screen-wait-minutes <n>",
-    "How long finalize waits for the identifier screen's verdict before leaving the publication for an admin (default: what the finalize job's 90-minute timeout leaves, at most 45; ADR 0089).",
-  )
-  .option(
     "--tag <tag>",
     "Import this upstream snapshot tag (e.g. 1.0.1) instead of OpenNeuro's latest. One dataset only; with --phase, prepare only. Without it, prepare asks OpenNeuro for the latest tag; it never imports the mirror's default HEAD (ADR 0111). A tag not yet on the GitHub mirror is refused as a mirror lag. When dispatching the workflow, nemarDatasets/.github must carry the onboard-openneuro.yml that takes openneuro_tag (GitHub answers 422 otherwise).",
+  )
+  .option(
+    "--force",
+    "Dispatch more than 40 datasets at once, and skip the queue's headroom: every dataset is sent, however many runs nemarDatasets/.github already has queued. Without it, at most the room left under 40 queued runs is sent and the rest are listed to send later (ADR 0158).",
   )
   .action(
     async (
@@ -4291,8 +4372,8 @@ const importOpenneuroCommand = new Command("openneuro")
         phase?: string;
         shard?: string;
         normalizeMaxGb?: string;
-        screenWaitMinutes?: string;
         tag?: string;
+        force?: boolean;
       },
     ) => {
       if (!requireAuth()) return;
@@ -4337,20 +4418,6 @@ const importOpenneuroCommand = new Command("openneuro")
         normalizeMaxBytes = Math.floor(gb * 1024 ** 3);
       }
 
-      let screenWaitMs: number | undefined;
-      if (options.screenWaitMinutes !== undefined) {
-        const minutes = Number(options.screenWaitMinutes);
-        if (!Number.isFinite(minutes) || minutes <= 0) {
-          console.error(
-            chalk.red(
-              `Invalid --screen-wait-minutes "${options.screenWaitMinutes}". Expected a positive number of minutes.`,
-            ),
-          );
-          process.exit(1);
-        }
-        screenWaitMs = Math.floor(minutes * 60_000);
-      }
-
       // Single-phase execution for the sharded CI workflow (prepare/copy/finalize).
       if (options.phase) {
         const validPhases = ["prepare", "copy", "finalize"];
@@ -4383,7 +4450,6 @@ const importOpenneuroCommand = new Command("openneuro")
           trustUpstream: options.trustUpstream,
           persistStaging: true,
           normalizeMaxBytes,
-          screenWaitMs,
           tag: options.tag,
         };
         try {
@@ -4415,7 +4481,6 @@ const importOpenneuroCommand = new Command("openneuro")
             skipData: options.skipData,
             trustUpstream: options.trustUpstream,
             normalizeMaxBytes,
-            screenWaitMs,
             tag: options.tag,
           });
         } catch (error) {
@@ -4434,7 +4499,9 @@ const importOpenneuroCommand = new Command("openneuro")
         ),
       );
 
-      const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag);
+      const dispatch = await dispatchOpenNeuroImportWorkflow(ids, options.tag, {
+        force: options.force,
+      });
       if (!dispatch.ok) {
         console.error(chalk.red(`Failed to dispatch workflow: ${dispatch.error}`));
         console.error(
@@ -4442,7 +4509,22 @@ const importOpenneuroCommand = new Command("openneuro")
         );
         process.exit(1);
       }
-      console.log(chalk.green("Workflow dispatched successfully"));
+      if (dispatch.notSent.length > 0) {
+        console.log(
+          chalk.yellow(
+            `\nThe queue of nemarDatasets/.github has no room for ${dispatch.notSent.length} dataset(s); not sent: ${dispatch.notSent.join(", ")}`,
+          ),
+        );
+        console.log(
+          chalk.dim(
+            `  Send them later with: nemar admin import openneuro ${dispatch.notSent.join(",")}`,
+          ),
+        );
+      }
+      if (dispatch.sent.length === 0) return;
+      console.log(
+        chalk.green(`Workflow dispatched successfully (${dispatch.sent.length} dataset(s))`),
+      );
       console.log(
         chalk.dim(
           "  Monitor at: https://github.com/nemarDatasets/.github/actions/workflows/onboard-openneuro.yml",
@@ -4950,15 +5032,15 @@ Description:
       // recovery itself, only warn.
       //
       // Runs BEFORE the dispatch.ok check below, and unconditionally on
-      // verifiedTargets (not just the ids of chunks that actually fired):
+      // verifiedTargets (not just the ids whose run actually fired):
       // verifyImport already reclassified every one of verifiedTargets to
       // 'incomplete' with next_retry_at=now before we got here, so if a LATER
-      // chunk fails after an EARLIER chunk already ran `gh workflow run`, the
-      // already-dispatched datasets still need cooling down -- otherwise the
-      // cron re-dispatches exactly the datasets this whole mechanism exists to
-      // protect (the #981 bug, in the partial-failure case). Cooling down the
-      // ids whose dispatch never fired is harmless: the operator resumes the
-      // failed chunk manually, and any re-run of `recover` re-verifies first
+      // id fails after an EARLIER one already ran `gh workflow run` (one run
+      // per id, ADR 0158), the already-dispatched datasets still need cooling
+      // down -- otherwise the cron re-dispatches exactly the datasets this whole
+      // mechanism exists to protect (the #981 bug, in the partial-failure case).
+      // Cooling down the ids whose dispatch never fired is harmless: the operator
+      // resumes the ids not sent manually, and any re-run of `recover` re-verifies first
       // (resetting next_retry_at=now again), so this is overwritten either way.
       let cooldown: { updated: number } | { error: string };
       try {
@@ -4985,6 +5067,14 @@ Description:
           chalk.dim("Make sure gh CLI is authenticated with access to nemarDatasets org"),
         );
         process.exit(1);
+      }
+
+      if (!options.json && dispatch.notSent.length > 0) {
+        console.log(
+          chalk.yellow(
+            `\nThe queue of nemarDatasets/.github has no room for ${dispatch.notSent.length} dataset(s); not sent: ${dispatch.notSent.join(", ")}. Run this command again for them later.`,
+          ),
+        );
       }
 
       if (!options.json) {
@@ -6786,6 +6876,9 @@ const fleetSweepCommand = new Command("sweep").description(
 fleetCommand.addCommand(fleetSweepCommand);
 fleetCommand.addCommand(e2eTestCommand);
 
+/** Datasets per bulk reindex request; the server's default page (#1555). */
+const REINDEX_BULK_PAGE_SIZE = 5;
+
 const reindexCommand = new Command("reindex").description(
   "Refresh dataset metadata: enrichment + first-class D1 columns",
 );
@@ -6803,6 +6896,10 @@ reindexCommand
   .option("--skip-sync", "Skip the D1 metadata-column refresh step")
   .option("--ref <ref>", "Ref to enrich from (single-dataset only; default: main)")
   .option("--dry-run", "List matched datasets without firing the reindex (bulk only)")
+  .option(
+    "--after <dataset-id>",
+    "Bulk only: start after this dataset id, to resume a sweep that stopped (#1555)",
+  )
   .option("--json", "Print the raw JSON response instead of the summary")
   .action(
     async (
@@ -6816,6 +6913,7 @@ reindexCommand
         skipSync?: boolean;
         ref?: string;
         dryRun?: boolean;
+        after?: string;
         json?: boolean;
       },
     ) => {
@@ -6844,6 +6942,18 @@ reindexCommand
       }
       if (options.skipEnrichment && options.skipSync) {
         console.error(chalk.red("--skip-enrichment and --skip-sync cannot both be set"));
+        process.exit(1);
+      }
+      if (options.after !== undefined && (datasetIdArg || options.dryRun)) {
+        console.error(chalk.red("--after resumes a bulk reindex; it does not apply here"));
+        process.exit(1);
+      }
+      if (options.after !== undefined && !isBoundedDatasetId(options.after)) {
+        console.error(
+          chalk.red(
+            `"${options.after}" is not a dataset id (like nm000312). --after takes the id the stopped sweep named.`,
+          ),
+        );
         process.exit(1);
       }
 
@@ -6890,6 +7000,9 @@ reindexCommand
         skip_enrichment: options.skipEnrichment === true,
         skip_sync: options.skipSync === true,
         dry_run: options.dryRun === true,
+        // Always explicit: the server treats `limit` as the paging opt-in and
+        // refuses an unpaged request that matches more than one page.
+        limit: REINDEX_BULK_PAGE_SIZE,
       };
       // --older-than default depends on the filter chosen.  Without an
       // explicit value, --stale uses 30 days (the historical default)
@@ -6911,56 +7024,135 @@ reindexCommand
         bulkOpts.older_than_days = 30;
       }
 
-      const label = options.dryRun
-        ? `Listing ${filter} datasets...`
-        : `Reindexing ${filter} datasets...`;
-      const spinner = ora(label).start();
-      let response: ReindexBulkResponse;
-      try {
-        response = await reindexBulk(filter, bulkOpts);
-      } catch (err) {
-        spinner.fail("Bulk reindex failed");
-        console.error(chalk.red(errorDetail(err)));
-        process.exit(1);
-      }
-
-      if (options.json) {
-        spinner.stop();
-        console.log(JSON.stringify(response, null, 2));
-        const anyFailed = (response.results ?? []).some(
-          (r) => r.enrichment.status === "failed" || r.sync.status === "failed",
-        );
-        if (anyFailed) process.exit(1);
-        return;
-      }
-
-      if (response.dry_run) {
+      if (options.dryRun) {
+        const spinner = ora(`Listing ${filter} datasets...`).start();
+        let response: ReindexBulkResponse;
+        try {
+          response = await reindexBulk(filter, bulkOpts);
+        } catch (err) {
+          spinner.fail("Bulk reindex failed");
+          console.error(chalk.red(errorDetail(err)));
+          process.exit(1);
+        }
+        if (options.json) {
+          spinner.stop();
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
         spinner.succeed(`${response.total} datasets match filter=${filter} (dry run, no changes)`);
-        if (response.datasets) {
-          for (const id of response.datasets) {
-            console.log(chalk.dim(`  - ${id}`));
-          }
+        for (const id of response.datasets ?? []) {
+          console.log(chalk.dim(`  - ${id}`));
         }
         return;
       }
 
-      const results = response.results ?? [];
+      // The server takes on at most 10 datasets per request (#1555), so the
+      // sweep walks its keyset cursor page by page. Each page prints as it
+      // arrives; a page that fails stops the walk and names the cursor to
+      // resume from with --after.
+      const results: ReindexResponse[] = [];
+      const usageTotal: ReindexLlmUsage = {
+        calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        est_cost_usd: 0,
+      };
+      const startedAt = Date.now();
+      let after = options.after;
+      /** Set when the walk stops early; `resumeAfter` is the cursor of the page not done. */
+      let stopped: { error: string; resumeAfter: string | null } | null = null;
+      const spinner = options.json ? null : ora(`Reindexing ${filter} datasets...`).start();
+      for (;;) {
+        let page: ReindexBulkResponse;
+        try {
+          page = await reindexBulk(filter, { ...bulkOpts, ...(after !== undefined && { after }) });
+        } catch (err) {
+          stopped = { error: errorDetail(err), resumeAfter: after ?? null };
+          break;
+        }
+        const pageResults = page.results ?? [];
+        results.push(...pageResults);
+        if (page.llm_usage_total) {
+          usageTotal.calls += page.llm_usage_total.calls;
+          usageTotal.input_tokens += page.llm_usage_total.input_tokens;
+          usageTotal.output_tokens += page.llm_usage_total.output_tokens;
+          usageTotal.est_cost_usd =
+            Math.round((usageTotal.est_cost_usd + page.llm_usage_total.est_cost_usd) * 10000) /
+            10000;
+        }
+        if (spinner) {
+          spinner.stop();
+          for (const r of pageResults) printReindexLine(r);
+        }
+        // A server without paging sends neither field and answers in one
+        // response.
+        if (page.has_more !== true || page.last_id === undefined) break;
+        // Keyset ids only ascend; a cursor that does not move past the last
+        // one would ask for the same page forever.
+        if (after !== undefined && page.last_id <= after) {
+          stopped = {
+            error: `The server returned cursor ${page.last_id}, which does not advance past ${after}`,
+            resumeAfter: after,
+          };
+          break;
+        }
+        after = page.last_id;
+        if (spinner) spinner.start(`Reindexing ${filter} datasets after ${after}...`);
+      }
+
+      const elapsedMs = Date.now() - startedAt;
       const okCount = results.filter(
         (r) => r.enrichment.status !== "failed" && r.sync.status !== "failed",
       ).length;
       const failed = results.length - okCount;
+
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              filter,
+              total: results.length,
+              results,
+              llm_usage_total: usageTotal,
+              elapsed_ms: elapsedMs,
+              ...(stopped && { error: stopped.error, resume_after: stopped.resumeAfter }),
+            },
+            null,
+            2,
+          ),
+        );
+        if (stopped || failed > 0) process.exit(1);
+        return;
+      }
+
+      if (stopped) {
+        if (spinner) spinner.fail("Bulk reindex stopped");
+        console.error(chalk.red(stopped.error));
+        const resume =
+          stopped.resumeAfter === null
+            ? "Rerun the same command to start over."
+            : `Resume with --after ${stopped.resumeAfter}`;
+        console.error(`${results.length} datasets were reindexed before the stop. ${resume}`);
+        process.exit(1);
+      }
+
+      console.log();
+      const seconds = (elapsedMs / 1000).toFixed(1);
       if (failed === 0) {
-        spinner.succeed(
-          `${results.length}/${results.length} datasets reindexed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.green(`${results.length}/${results.length} datasets reindexed in ${seconds}s`),
         );
       } else {
-        spinner.warn(
-          `${okCount}/${results.length} ok; ${failed} failed in ${(response.elapsed_ms / 1000).toFixed(1)}s`,
+        console.log(
+          chalk.yellow(`${okCount}/${results.length} ok; ${failed} failed in ${seconds}s`),
         );
       }
-      console.log();
-      for (const r of results) {
-        printReindexLine(r);
+      if (usageTotal.calls > 0) {
+        console.log(
+          chalk.dim(
+            `LLM usage: ${usageTotal.calls} calls, ${usageTotal.input_tokens} input + ${usageTotal.output_tokens} output tokens, about $${usageTotal.est_cost_usd.toFixed(4)}`,
+          ),
+        );
       }
       // Non-zero exit on partial bulk failure so shell scripts can chain
       // safely (`nemar admin dataset reindex --missing-metadata && do_next_step`).
@@ -6989,6 +7181,10 @@ const availabilityReportCommand = addApplyOption(
   )
   .option("--limit <n>", "With --all, datasets per batch (server clamps to [1,30])", "10")
   .option("--reset", "With --all, clear every stamped sweep row so it re-sweeps from scratch")
+  .option(
+    "--summaries",
+    "With --all, store the summary of every committed report that has none (the availability sweep over every mirror after a deploy): 8 passes of 50 a call, until none is left; writes D1 only",
+  )
   .option("--verbose", "With --all, print per-batch progress")
   .option("--json", "Output raw JSON")
   .action(
@@ -7000,6 +7196,7 @@ const availabilityReportCommand = addApplyOption(
         missingOnly?: boolean;
         limit?: string;
         reset?: boolean;
+        summaries?: boolean;
         verbose?: boolean;
         json?: boolean;
       },
@@ -7010,10 +7207,16 @@ const availabilityReportCommand = addApplyOption(
         console.error(chalk.red("Provide a dataset-id or --all"));
         process.exit(1);
       }
-      if (datasetId && (options.all || options.reset || options.missingOnly)) {
+      if (datasetId && (options.all || options.reset || options.missingOnly || options.summaries)) {
         console.error(
-          chalk.red("--all/--reset/--missing-only cannot be combined with a dataset id"),
+          chalk.red(
+            "--all/--reset/--missing-only/--summaries cannot be combined with a dataset id",
+          ),
         );
+        process.exit(1);
+      }
+      if (options.summaries && (options.reset || options.missingOnly)) {
+        console.error(chalk.red("--summaries cannot be combined with --reset or --missing-only"));
         process.exit(1);
       }
 
@@ -7076,6 +7279,54 @@ const availabilityReportCommand = addApplyOption(
             console.log(chalk.dim(`    - ${m.path} [${m.reason}]`));
           }
         }
+        return;
+      }
+
+      // The summary sweep (epic #2713): calls of several passes each, each bounded by the server's
+      // invocation budget, until no stamped dataset lacks a summary. Stops when a call stores none
+      // (the rest failed to read; a later run tries them again) or the count does not fall.
+      if (options.summaries) {
+        const spinner = ora("Storing availability summaries...").start();
+        const totals = { calls: 0, passes: 0, examined: 0, written: 0, failed: 0 };
+        let remaining: number | null = null;
+        try {
+          for (;;) {
+            const { summaries: s } = await availabilitySummarySweep();
+            totals.calls++;
+            totals.passes += s.passes;
+            totals.examined += s.examined;
+            totals.written += s.written;
+            totals.failed += s.failed;
+            const before = remaining;
+            remaining = s.remaining;
+            if (options.verbose) {
+              spinner.stop();
+              console.log(
+                `  [call ${totals.calls}] passes=${s.passes} written=${s.written} failed=${s.failed} remaining=${remaining ?? "?"}`,
+              );
+              spinner.start("Storing availability summaries...");
+            } else {
+              spinner.text = `Storing availability summaries... ${totals.written} stored, ${remaining ?? "?"} remaining`;
+            }
+            if (remaining === null || remaining === 0 || s.written === 0) break;
+            if (before !== null && remaining >= before) break;
+          }
+          spinner.stop();
+        } catch (err) {
+          spinner.fail("Availability summary sweep failed");
+          console.error(chalk.red(errorDetail(err)));
+          process.exit(1);
+        }
+        if (options.json) {
+          console.log(JSON.stringify({ ...totals, remaining }, null, 2));
+        } else {
+          console.log(
+            chalk.cyan(
+              `Done in ${totals.calls} call(s), ${totals.passes} pass(es): stored=${totals.written} failed=${totals.failed} remaining=${remaining ?? "unknown"}`,
+            ),
+          );
+        }
+        if (remaining !== 0) process.exit(1);
         return;
       }
 
@@ -8283,23 +8534,40 @@ adminUsersCommand
       }
       spinner.stop();
 
-      if (mismatches.length === 0 && absent.length === 0) {
-        console.log(
-          chalk.green(`All ${entries.length} operational account(s) carry their expected kind.`),
-        );
-        return;
-      }
+      // An absent account is informational, not a finding (#1298): some operational
+      // accounts exist only in production, so their absence elsewhere is expected and
+      // `admin users kind` cannot fix it. Only a kind mismatch is counted.
       for (const m of mismatches) {
         console.log(`  ${chalk.yellow("kind mismatch")}  ${m}`);
       }
       for (const u of absent) {
-        console.log(`  ${chalk.yellow("account absent")} ${u}`);
+        console.log(chalk.dim(`  account absent ${u} (informational, not a finding)`));
+      }
+      const present = entries.length - absent.length;
+      if (present === 0) {
+        // Every lookup answered 404: the API is almost certainly the wrong one, not a
+        // deployment that lacks every operational account.
+        console.log(chalk.red("\nNo operational account found; check the API URL."));
+        process.exitCode = 1;
+        return;
+      }
+      if (mismatches.length === 0) {
+        console.log(
+          chalk.green(
+            absent.length === 0
+              ? `All ${entries.length} operational account(s) carry their expected kind.`
+              : `\nAll ${present} present operational account(s) carry their expected kind.`,
+          ),
+        );
+        return;
       }
       console.log(
         chalk.yellow(
-          `\n${mismatches.length + absent.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
+          `\n${mismatches.length} finding(s). Fix a mismatch with \`nemar admin users kind <username> <kind>\`.`,
         ),
       );
+      // A mismatch is a real finding: exit 1, through exitCode so the output still flushes.
+      process.exitCode = 1;
     } catch (err) {
       spinner.fail("Account kind check failed");
       console.error(chalk.red(errorDetail(err)));
@@ -8326,6 +8594,7 @@ const ADMIN_ALERT_ROWS: Array<{ key: keyof AdminAlertPreferences; label: string 
   { key: "support_tickets", label: "Support tickets assigned to you" },
   { key: "compute_requests", label: "Compute access requests" },
   { key: "storage_alerts", label: "Storage policy alerts" },
+  { key: "mesh_alerts", label: "MeSH mirror alerts" },
 ];
 
 emailPrefsCommand
@@ -8394,6 +8663,7 @@ emailPrefsCommand
   .option("--support-tickets <bool>", "Enable/disable support ticket notifications")
   .option("--compute-requests <bool>", "Enable/disable compute access request notifications")
   .option("--storage-alerts <bool>", "Enable/disable storage policy alerts")
+  .option("--mesh-alerts <bool>", "Enable/disable MeSH mirror alerts")
   .option("--all <bool>", "Enable/disable all notifications (recalls are always on)")
   .option(
     "--user <username>",
@@ -8412,6 +8682,7 @@ emailPrefsCommand
       supportTickets?: string;
       computeRequests?: string;
       storageAlerts?: string;
+      meshAlerts?: string;
       all?: string;
       user?: string;
     }) => {
@@ -8451,6 +8722,7 @@ emailPrefsCommand
         updates.support_tickets = val;
         updates.compute_requests = val;
         updates.storage_alerts = val;
+        updates.mesh_alerts = val;
         for (const category of COMMUNITY_MAIL_CATEGORIES) updates[category] = val;
       } else {
         const chosen: Partial<EmailPreferences> = {
@@ -8464,6 +8736,7 @@ emailPrefsCommand
           support_tickets: parseBool(options.supportTickets),
           compute_requests: parseBool(options.computeRequests),
           storage_alerts: parseBool(options.storageAlerts),
+          mesh_alerts: parseBool(options.meshAlerts),
         };
 
         if (Object.values(chosen).every((value) => value === undefined)) {
@@ -8478,6 +8751,7 @@ emailPrefsCommand
           console.log("  --support-tickets <bool>       Support ticket notifications");
           console.log("  --compute-requests <bool>      Compute access request notifications");
           console.log("  --storage-alerts <bool>        Storage policy alerts");
+          console.log("  --mesh-alerts <bool>           MeSH mirror alerts");
           console.log("  --all <bool>                   All notifications");
           process.exit(1);
         }
@@ -8503,6 +8777,7 @@ emailPrefsCommand
           support_tickets: "Support tickets:      ",
           compute_requests: "Compute requests:     ",
           storage_alerts: "Storage alerts:       ",
+          mesh_alerts: "MeSH alerts:          ",
         };
         for (const row of ADMIN_ALERT_ROWS) {
           const enabled = result[row.key];
@@ -9103,6 +9378,20 @@ adminCommand
  */
 const DISPATCH_THROTTLE_MS = 1500;
 
+/** How much of a corrupt summary.json's first bytes one table row shows (the report keeps 200). */
+const CORRUPT_PREVIEW_COLUMNS = 60;
+
+/**
+ * A corrupt summary.json's reason and preview come from bytes an S3 object held, and a V8
+ * `JSON.parse` message quotes them: an ESC or a C1 control could reach the terminal. Replace
+ * every C0, DEL and C1 control character before printing.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+function printableText(text: string): string {
+  return text.replace(TERMINAL_CONTROLS, "\uFFFD");
+}
+
 function formatState(state: SummaryVersionCoverage["state"]): string {
   switch (state.kind) {
     case "ok":
@@ -9111,6 +9400,10 @@ function formatState(state: SummaryVersionCoverage["state"]): string {
       return chalk.yellow(`stale ${state.schema_version}`);
     case "missing":
       return chalk.red("missing");
+    case "corrupt":
+      return chalk.red.bold(
+        `corrupt ${printableText(state.reason)} (starts: ${JSON.stringify(printableText(state.preview.slice(0, CORRUPT_PREVIEW_COLUMNS)))})`,
+      );
     case "error":
       return chalk.red(`error ${state.status || "?"}: ${state.message}`);
   }
@@ -9238,8 +9531,15 @@ addApplyOption(
       console.log(
         `  Total: ${totals.versions}  ${chalk.green(`ok=${totals.ok}`)}  ` +
           `${chalk.yellow(`stale=${totals.stale}`)}  ${chalk.red(`missing=${totals.missing}`)}  ` +
-          `${chalk.red(`error=${totals.error}`)}`,
+          `${chalk.red.bold(`corrupt=${totals.corrupt ?? 0}`)}  ${chalk.red(`error=${totals.error}`)}`,
       );
+      if ((totals.corrupt ?? 0) > 0) {
+        console.log(
+          chalk.red(
+            `  ${totals.corrupt} corrupt summary.json (unparseable JSON): --apply does not dispatch these, a re-run will not clear them; investigate the writer.`,
+          ),
+        );
+      }
 
       if (!options.apply) {
         if (totals.stale + totals.missing > 0) {
@@ -9310,6 +9610,7 @@ function recomputeTotals(rows: SummaryVersionCoverage[]) {
     ok: rows.filter((r) => r.state.kind === "ok").length,
     stale: rows.filter((r) => r.state.kind === "stale").length,
     missing: rows.filter((r) => r.state.kind === "missing").length,
+    corrupt: rows.filter((r) => r.state.kind === "corrupt").length,
     error: rows.filter((r) => r.state.kind === "error").length,
   };
 }
@@ -10027,6 +10328,10 @@ importWeeklyCommand
   });
 
 importCommand.addCommand(importWeeklyCommand.name("weekly"));
+// Time to publish and availability (epic #2713, #2717): src/commands/admin-import-metrics.ts.
+importCommand.addCommand(importMetricsCommand);
+// The held mirror imports and their causes (epic #2713, #2715, ADR 0157): admin-import-held.ts.
+importCommand.addCommand(importHeldCommand);
 
 // ============================================================================
 // Username backfill (ADR 0042, #1253, epic #1250)
@@ -10680,6 +10985,7 @@ adminCommand.addCommand(prReviewsCommand);
 adminCommand.addCommand(repullCommand);
 adminCommand.addCommand(oidcCommand);
 adminCommand.addCommand(mailCommand);
+adminCommand.addCommand(meshCommand);
 adminCommand.addCommand(computeCommand);
 
 // Last, so every live command is registered before the moved-command stubs are checked

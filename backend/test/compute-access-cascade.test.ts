@@ -33,6 +33,7 @@ import { type ComputeJobRow, createJob } from "../src/services/compute-jobs";
 import { advanceComputeJob, submitComputeJob } from "../src/services/compute-lifecycle";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   MINUTE,
@@ -69,7 +70,7 @@ beforeEach(async () => {
       .run(id, await hashApiKey(key), key.slice(0, 8));
   }
   await setPolicy(fx.env().DB, fx.ownerId, { maxLiveJobsPerPerson: 10 });
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();

@@ -142,7 +142,7 @@ async function consume(h: Harness, bodies: unknown[] = h.queue.bodies, attempts 
   console.error = () => {};
   console.warn = () => {};
   try {
-    await handleOutboxBatch(batch.messages as never, h.env as unknown as OutboxEnv);
+    await handleOutboxBatch(batch.messages as never, h.env as unknown as OutboxEnv, batch.queue);
   } finally {
     console.error = quiet.e;
     console.warn = quiet.w;

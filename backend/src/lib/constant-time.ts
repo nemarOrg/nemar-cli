@@ -30,8 +30,10 @@ export function timingSafeEqual(a: string, b: string): boolean {
   // 500 instead of the intended negative comparison.
   if (bufA.byteLength !== bufB.byteLength) return false;
 
-  const subtle = (crypto as { subtle: { timingSafeEqual?: typeof crypto.subtle.timingSafeEqual } })
-    .subtle;
+  // Bun's SubtleCrypto declaration omits this optional Workers extension.
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?(a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>): boolean;
+  };
   if (typeof subtle.timingSafeEqual === "function") {
     return subtle.timingSafeEqual(bufA, bufB);
   }

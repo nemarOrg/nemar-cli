@@ -41,18 +41,26 @@
  *    that is missing, unreadable, or names another recipe ends the stamp `failed`; the job is untouched. A
  *    record that names another input than the stamp claimed ends the stamp `failed` with `tuple_mismatch`, which
  *    holds the claimed tuple (a stamp that says what ran never says "read zarr" of a run that read another input).
+ *  - NOTHING TO PROCESS IS AN OUTCOME (#2065; ADR 0118, amendment of 2026-12-02). A failed job whose launcher
+ *    said `runtime_error` / `entry_failed` and whose trusted `result.json` names an entry exit the recipe
+ *    declares terminal (`terminalEntryExits`) ends its stamp `failed` with `nothing_to_process`: that tuple is
+ *    not a candidate again (as a succeeded one is not), and the word never counts toward the cooldown or the
+ *    cap, charged or not. A recipe-version bump is a new tuple and reopens it.
  *  - NOTHING HERE TOUCHES GITHUB OR MAIL. A run reaches D1, the compute buckets and Tapis, all through
  *    the gateway's own services.
  */
 
 import {
   type ComputeRecipe,
+  INPUT_DIGEST_SCHEME_V3,
+  NOTHING_TO_PROCESS_WORD,
   type RecipeExecutor,
   type RecipeInput,
   type RecipeRecord,
   type ZarrCommitAttestation,
   defaultInput,
   findRecipe,
+  isNothingToProcess,
   placeholderRefusal,
   readRecipeRecord,
   recipeArguments,
@@ -90,6 +98,8 @@ import {
   runnersPolicyOf,
 } from "../../../shared/contract/compute.js";
 import type { Bindings } from "../types/bindings.js";
+import { type FloorStoreSize, recipeMemory } from "./compute-floor-memory.js";
+import { readInputStores } from "./compute-input-stores.js";
 import {
   ComputeJobError,
   type ComputeJobRow,
@@ -210,12 +220,14 @@ const NON_DATASET_FAILURE_SQL = NON_DATASET_FAILURE_WORDS.map((w) => `'${w}'`).j
 
 /**
  * A failed stamp counts (cooldown and cap) when its word is the dataset's, or when its linked job failed
- * after being charged. `x` is the stamp alias; the job is read by the stamp's `job_id`.
+ * after being charged; a `nothing_to_process` stamp never counts, charged or not (it is an outcome, which
+ * {@link candidatesSql} treats like a success). `x` is the stamp alias; the job is read by the stamp's `job_id`.
  */
-const COUNTS_AS_FAILURE_SQL = (x: string): string =>
-  `(${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
-    OR EXISTS (SELECT 1 FROM compute_jobs cj
-                WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))`;
+export const COUNTS_AS_FAILURE_SQL = (x: string): string =>
+  `(${x}.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
+    AND (${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
+      OR EXISTS (SELECT 1 FROM compute_jobs cj
+                  WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0)))`;
 
 /** Stamps one sync examines at most. */
 export const SYNC_STAMPS_PER_CALL = 50;
@@ -520,6 +532,12 @@ export function recipeJobSpec(
     image: { ref: string; digest: string };
     /** Required for a `zarr` input, never read for a `bids` one. */
     zarrSource?: ZarrCommitAttestation | null;
+    /**
+     * From the same index read as `zarrSource` (`checkZarrSource`): the stores a floor run would run, by size. A
+     * `nemar-floor` job on the Zarr input is granted memory sized from them (ADR 0163, `recipeMemory`); absent or
+     * null, and for every other recipe and input, the registry's figure.
+     */
+    storeSizes?: readonly FloorStoreSize[] | null;
     /** The commit of the version's tag (`versionTagCommit`): required for a `bids` input, never read for a `zarr` one. */
     sourceCommit?: string;
     /** The Worker's bindings the Zarr origin is read from; only a `zarr` input reads them. */
@@ -544,6 +562,8 @@ export function recipeJobSpec(
     throw new RangeError("a run of the archive is handed the commit of its version's tag");
   }
   const ahead = staged?.staged === true ? staged.ahead : undefined;
+  // A floor job on the Zarr input is granted memory sized from its dataset (ADR 0163); every other, the registry's.
+  const { memoryMb } = recipeMemory(recipe, input.input, input.storeSizes);
   if (ahead !== undefined) {
     // The admission was decided against the commit the run is handed, and names a commit ahead of it.
     if (ahead.tagCommit !== input.sourceCommit) {
@@ -616,7 +636,7 @@ export function recipeJobSpec(
     partition: recipe.partition,
     nodes: recipe.nodes,
     cores: recipe.cores,
-    ...(recipe.memoryMb === undefined ? {} : { memory_mb: recipe.memoryMb }),
+    ...(memoryMb === undefined ? {} : { memory_mb: memoryMb }),
     gpus: recipe.gpus,
     minutes: recipe.minutes,
   });
@@ -646,6 +666,11 @@ export type ResolvedRun =
        * paths between them); null for a `bids` recipe.
        */
       zarrSource: ZarrCommitAttestation | null;
+      /**
+       * From the same index read: the stores a floor run would run, by size (`checkZarrSource`'s `storeSizes`);
+       * null for a `bids` recipe and for an index that lists no stores.
+       */
+      storeSizes: FloorStoreSize[] | null;
     }
   | {
       ok: false;
@@ -712,7 +737,7 @@ export async function resolveRun(
   ) {
     return { ok: false, code: "too_many_files", extra: { version: picked.tag } };
   }
-  if (!zarr) return { ok: true, tag: picked.tag, zarrSource: null };
+  if (!zarr) return { ok: true, tag: picked.tag, zarrSource: null, storeSizes: null };
   if (picked.version.version !== versions[0]?.version) {
     return { ok: false, code: "zarr_version_not_newest", extra: { version: picked.tag } };
   }
@@ -744,6 +769,7 @@ export async function resolveRun(
       equivalence: checked.equivalence,
       deltaPaths: checked.deltaPaths,
     },
+    storeSizes: checked.storeSizes,
   };
 }
 
@@ -1128,6 +1154,7 @@ export async function dispatchPipelineJob(
       input: recipeInput,
       image,
       zarrSource: resolved.zarrSource,
+      storeSizes: resolved.storeSizes,
       env,
       ...(sourceCommit === undefined ? {} : { sourceCommit }),
       ...(servingIndex === undefined ? {} : { servingIndex }),
@@ -1314,19 +1341,42 @@ interface JobEnd {
   id: string;
   state: string;
   failure_code: string | null;
+  failure_detail: string | null;
+  /** Written only from a trusted `result.json` (migration 0175). */
+  entry_exit_code: number | null;
 }
 
 const TOUCH_STAMP_SQL = `UPDATE compute_pipeline_stamps SET updated_at = datetime('now')
  WHERE id = ?1 AND state = 'dispatched'`;
 
-const JOB_END_SQL = "SELECT id, state, failure_code FROM compute_jobs WHERE id = ?1";
+const JOB_END_SQL =
+  "SELECT id, state, failure_code, failure_detail, entry_exit_code FROM compute_jobs WHERE id = ?1";
 
-/** A job's failure word, or `job_failed`; the shape is checked because the stamp's column is. */
-function failureWord(job: JobEnd): string {
+/**
+ * A job's failure word, or `job_failed`; the shape is checked because the stamp's column is. A failed job whose
+ * entry exited with one of the stamp's recipe's terminal exits is `nothing_to_process` (#2065); a recipe the
+ * registry no longer names has no terminal exits.
+ */
+function failureWord(job: JobEnd, recipeName: string): string {
   if (job.state === "cancelled") return "job_cancelled";
+  const recipe = findRecipe(recipeName);
+  if (
+    job.state === "failed" &&
+    recipe !== null &&
+    isNothingToProcess(recipe, job.failure_code, job.failure_detail, job.entry_exit_code)
+  ) {
+    return NOTHING_TO_PROCESS_WORD;
+  }
   return job.failure_code !== null && /^[a-z0-9_]{1,64}$/.test(job.failure_code)
     ? job.failure_code
     : "job_failed";
+}
+
+/** An object a JSON reader made, or null. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 /** The largest dataset record the sync reads: the recipe caps it at 256 KB. */
@@ -1375,12 +1425,22 @@ async function readFinishedRecord(
     const record: RecipeRecord | null = readRecipeRecord(value);
     if (record === null) return { kind: "failed", word: "record_unreadable" };
     if (record.recipe !== recipe.name) return { kind: "failed", word: "record_mismatch" };
+    // A version 3 Zarr record keeps its per-store lists in a file of their own (ADR 0123, amendment
+    // 2026-12-04), read here by its fixed name and checked against the record before the coverage uses it.
+    const block = asRecord(asRecord(asRecord(value)?.extensions)?.nemar)?.input;
+    const inputBlock = asRecord(block);
+    const stores =
+      input === "zarr" &&
+      inputBlock !== null &&
+      inputBlock.input_digest_scheme === INPUT_DIGEST_SCHEME_V3
+        ? await readInputStores(bucket, recipe, jobId, inputBlock)
+        : undefined;
     return {
       kind: "ok",
       version: record.version,
       engine: record.engine,
       inputKind: record.inputKind,
-      fields: stampInputFields(value, input),
+      fields: stampInputFields(value, input, stores),
     };
   } catch {
     return { kind: "later", reason: "read_failed" };
@@ -1452,7 +1512,7 @@ export async function syncPipelineStamps(
         continue;
       }
       if (job.state === "failed" || job.state === "cancelled") {
-        await finishStamp(db, stamp.id, "failed", failureWord(job));
+        await finishStamp(db, stamp.id, "failed", failureWord(job, stamp.recipe));
         result.failed++;
         continue;
       }
@@ -1630,7 +1690,8 @@ export interface Candidate {
 
 /**
  * The candidate statement, over a predicate (`eligible`): the eligible datasets whose newest version has no live
- * or succeeded stamp for the tuple and whose failures are inside the cooldown and the cap. `?1` the cursor,
+ * or succeeded stamp for the tuple, no `nothing_to_process` stamp for it (#2065), and whose failures are inside
+ * the cooldown and the cap. `?1` the cursor,
  * `?2` recipe, `?3` recipe version, `?4` engine, `?5` page size, `?6` the cooldown, `?7` the cap, `?8` the
  * input (a dataset a Zarr run has stamped is still a candidate of the BIDS run, and the other way round).
  * Built twice at module load, once per predicate, and never at call time: a call picks one with
@@ -1647,6 +1708,12 @@ const candidatesSql = (eligible: string): string => `SELECT ${PIPELINE_ROW_COLUM
                  WHERE s.dataset_id = d.dataset_id AND s.recipe = ?2 AND s.recipe_version = ?3
                    AND s.engine = ?4 AND s.input = ?8 AND s.state IN ('dispatched', 'succeeded')
                    AND s.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("s")})`)})
+              AND NOT EXISTS (
+                SELECT 1 FROM compute_pipeline_stamps n
+                 WHERE n.dataset_id = d.dataset_id AND n.recipe = ?2 AND n.recipe_version = ?3
+                   AND n.engine = ?4 AND n.input = ?8 AND n.state = 'failed'
+                   AND n.refusal_code = '${NOTHING_TO_PROCESS_WORD}'
+                   AND n.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("n")})`)})
               AND NOT EXISTS (
                 SELECT 1 FROM compute_pipeline_stamps f
                  WHERE f.dataset_id = d.dataset_id AND f.recipe = ?2 AND f.recipe_version = ?3
@@ -1789,8 +1856,17 @@ export type DryRunResult =
       /** The same for every dataset listed. */
       estimate_milli_total: number;
       config: DryRunConfig;
-      /** The datasets a run would dispatch (a named dataset that would be refused is not here). */
-      would_dispatch: Array<{ dataset_id: string; version: string }>;
+      /**
+       * The datasets a run would dispatch (a named dataset that would be refused is not here). A runner run's one
+       * dataset carries the memory its job would be granted (`memory_mb`, MiB) and whether it was sized from the
+       * dataset's serving index or is the registry's figure (`memory_basis`, ADR 0163).
+       */
+      would_dispatch: Array<{
+        dataset_id: string;
+        version: string;
+        memory_mb?: number;
+        memory_basis?: "sized" | "registry";
+      }>;
       /**
        * The room a run would have in the recipe's pool and what would bound it, as a live run reads it
        * (`clampRun`); `would_dispatch` of the queue is trimmed to it. Absent only when the recipe's tuple
@@ -1872,7 +1948,20 @@ async function runnerDryRun(
     return blocked("live_attempt_exists");
   }
   if (room.live_left <= 0) return blocked("over_concurrency");
-  return { ...shown, would_dispatch: [{ dataset_id: datasetId, version: resolved.tag }] };
+  // The memory the job would be granted and held against a registration: the run's own figure (ADR 0163).
+  const memory = recipeMemory(recipe, base.input, resolved.storeSizes);
+  return {
+    ...shown,
+    would_dispatch: [
+      {
+        dataset_id: datasetId,
+        version: resolved.tag,
+        ...(memory.memoryMb === undefined
+          ? {}
+          : { memory_mb: memory.memoryMb, memory_basis: memory.basis }),
+      },
+    ],
+  };
 }
 
 /** The most dataset rows the dry run reads to count what blocks each term. */
@@ -2140,8 +2229,10 @@ export interface RunRoom extends PipelineRoom {
 /**
  * The number of datasets a run over the eligible ones may try: the smallest of what was asked for, the
  * per-invocation bound (`COMPUTE_PIPELINE_RUN_PER_INVOCATION`: a Worker request cannot carry 100
- * dispatches, about 25 subrequests each against an allowance of about 1,000), what is left of the daily
- * cap, what is left of the pool's live cap and what is left of the tenant ceiling for the pipelines' class.
+ * dispatches, about 25 subrequests each, against 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+ * lib/invocation-budget.ts); set against a figure a tenth of that, the bound is now conservative), what is
+ * left of the daily cap, what is left of the pool's live cap and what is left of the tenant ceiling for the
+ * pipelines' class.
  * The same clamp serves the live run and the dry run, so a preview is what a run would do (the hold's own
  * guard still decides what is made, so a run that races another is refused there). On a tie the first of
  * `COMPUTE_PIPELINE_LIMITED_BY` is named (limit, per_invocation, daily_cap, live_cap, tenant), so a run that

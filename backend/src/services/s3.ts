@@ -19,6 +19,7 @@ import {
   policyByteSize,
   removePrivateDataset,
 } from "./bucket-policy.js";
+import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js";
 import { isValidDatasetId } from "./datasetId.js";
 
 export interface PresignedUrlOptions {
@@ -593,9 +594,50 @@ export async function listObjectSizesBounded(
 }
 
 /**
+ * Send a request aws4fetch signed with `cache: "no-store"`, so it bypasses
+ * Cloudflare's cache (#2656). Without it, a Worker's request for an extension
+ * Cloudflare caches by default (`.gz`, `.jpg`, `.zip`) goes through that
+ * cache, and a cacheable HEAD that misses may reach S3 as a GET, which a SigV4
+ * signature made for HEAD does not cover: S3 answers 403 (the suspected cause
+ * of #2656, not yet confirmed). A cached answer is also wrong for a caller
+ * that reads a per-request header, such as the `x-amz-version-id`
+ * {@link lockObjectKeys} locks.
+ *
+ * The option is applied after signing and changes nothing that is signed
+ * (method, URL, signed headers). Cloudflare's documentation says the runtime
+ * then sets `Pragma: no-cache` and `Cache-Control: no-cache` on the request;
+ * both are outside `SignedHeaders`, which S3 allows. So only GET and HEAD are
+ * accepted, and any other method is refused before anything is sent: a PUT
+ * that stores an object would have S3 keep that `Cache-Control` as the
+ * object's metadata.
+ *
+ * Workers accept the option from compatibility date 2024-11-11
+ * (`cache_option_enabled`) and throw below it; `wrangler-sccn.toml` is on
+ * 2024-12-01, and `test/s3-fetch-no-cache.test.ts` pins that.
+ *
+ * Exported for that test only.
+ */
+export async function fetchSignedNoStore(signed: Request): Promise<Response> {
+  if (signed.method !== "GET" && signed.method !== "HEAD") {
+    throw new Error(
+      `fetchSignedNoStore sends only GET and HEAD, not ${signed.method}: the Cache-Control header no-store adds would be stored with an object`,
+    );
+  }
+  // The workers-types entrypoint this backend compiles against predates the
+  // `cache` field, so the init declares it.
+  const noStore: RequestInit & { cache: "no-store" } = { cache: "no-store" };
+  return fetch(new Request(signed, noStore));
+}
+
+/**
  * Authenticated object request used by the data plane after its visibility,
  * version and manifest-path gates. `Range` is sent to S3 for chunk slices;
  * callers construct it only from parsed, bounded byte offsets.
+ *
+ * Sent past Cloudflare's cache through {@link fetchSignedNoStore} (#2656): a
+ * signed HEAD for an extension Cloudflare caches by default could otherwise
+ * reach S3 as a GET its signature does not cover, which the data plane
+ * answers with a 503.
  */
 export async function fetchS3Object(
   options: PresignedUrlOptions,
@@ -614,7 +656,7 @@ export async function fetchS3Object(
     method: request.method,
     headers,
   });
-  return fetch(signed);
+  return fetchSignedNoStore(signed);
 }
 
 // ---------------------------------------------------------------------------
@@ -823,6 +865,33 @@ export function versionArtifactKey(
 }
 
 /**
+ * What failed when a per-version JSON artifact could not be read (#632). The coverage report
+ * needs the kind, because an IAM or credentials problem needs a different operator action than
+ * an S3 outage or a network blip: a permission failure across most versions is the one that
+ * pages. The message is exactly the text `loadVersionJson` always threw, so the data routes'
+ * logs do not change.
+ *
+ * - `permission`: the signed request could not be built, or S3 answered 403 after the signed
+ *   fallback, or any other 4xx except 404, 408 and 429.
+ * - `upstream_5xx`: S3 answered 408 (request timeout), 429 (slow down) or a 5xx: S3 is busy or
+ *   failing, not refusing (anything not ok that is not one of the permission 4xx counts here).
+ * - `transport`: the signed fetch itself threw (DNS, connection refused, reset).
+ *
+ * `status` is the HTTP status S3 answered, 0 when there is none.
+ */
+export class S3ReadError extends Error {
+  readonly kind: "permission" | "upstream_5xx" | "transport";
+  readonly status: number;
+
+  constructor(message: string, kind: S3ReadError["kind"], status: number) {
+    super(message);
+    this.name = "S3ReadError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+/**
  * Shared loader for a per-version JSON sibling artifact (summary/records).
  * Same public-read strategy as getManifest(): unsigned-fetch-first so the
  * route survives a Worker-credentials outage; signed 403 fallback for
@@ -847,29 +916,48 @@ async function loadVersionJson(
   );
   const url = `${origin}/${encodedKey}`;
 
+  // A throw from this first, unsigned fetch propagates unchanged (a plain Error, not an
+  // S3ReadError), as it always has.
   let response = await fetch(url);
   if (response.status === 403) {
-    try {
-      const aws = createS3Client(options);
-      const signed = await aws.sign(url, { method: "GET" });
-      response = await fetch(signed);
-    } catch (err) {
-      throw new Error(
+    const fallbackFailed = (err: unknown, kind: S3ReadError["kind"]) =>
+      new S3ReadError(
         `${label} signed-fallback failed dataset=${datasetId} version=${version}: ${
           err instanceof Error ? err.message : String(err)
         }`,
+        kind,
+        0,
       );
+    // Signing and sending are separate steps so the error says which failed: a request that
+    // cannot be signed is a credentials problem, a signed request that cannot be sent is not.
+    let signed: Request;
+    try {
+      const aws = createS3Client(options);
+      signed = await aws.sign(url, { method: "GET" });
+    } catch (err) {
+      throw fallbackFailed(err, "permission");
+    }
+    try {
+      response = await fetch(signed);
+    } catch (err) {
+      throw fallbackFailed(err, "transport");
     }
   }
 
   if (response.status === 404) return null;
   if (response.status === 403) {
-    throw new Error(
+    throw new S3ReadError(
       `${label} 403 after fallback (credentials/permissions) for dataset=${datasetId} version=${version}`,
+      "permission",
+      403,
     );
   }
   if (!response.ok) {
-    throw new Error(`Failed to get ${label}: HTTP ${response.status}`);
+    const status = response.status;
+    // 408 and 429 are S3 being slow or throttling, not refusing: they must never page as IAM.
+    const refused = status >= 400 && status < 500 && status !== 408 && status !== 429;
+    const kind = refused ? "permission" : "upstream_5xx";
+    throw new S3ReadError(`Failed to get ${label}: HTTP ${status}`, kind, status);
   }
 
   return response.text();
@@ -1242,6 +1330,11 @@ export interface ZarrIndexInfo {
    * getZarrIndex already fetched and parsed the whole index for storeCount.
    */
   recordingStats: RecordingStats;
+  /**
+   * The stores a `nemar-floor` run of the Zarr input would run, each by its one EEG group's size (null when the
+   * index does not state one), or null when the index has no list of stores (`floorStoreSizes`, ADR 0163).
+   */
+  eegStoreSizes: FloorStoreSize[] | null;
 }
 
 /**
@@ -1313,6 +1406,7 @@ export async function getZarrIndex(
     engineVersion: typeof parsed.engine_version === "string" ? parsed.engine_version : null,
     etag,
     recordingStats: aggregateRecordingStats(parsed),
+    eegStoreSizes: floorStoreSizes(parsed),
   };
 }
 
@@ -1378,10 +1472,11 @@ export interface ObjectLockFailure {
 }
 
 /**
- * Objects one `applyObjectLockBatch` call locks by default. Sized for Cloudflare Workers Paid plan
- * (1,000 subrequests per invocation). Per-invocation cost: ~7 D1 + 1 LIST + 100 PUTs + ~15 hidden
- * runtime overhead = ~123 subrequests, leaving 8× headroom before the cap. Halves CLI round-trips
- * from the previous 25-batch value (e.g. nm000103: 36 batches instead of 141) and lets most
+ * Objects one `applyObjectLockBatch` call locks by default. Sized for Cloudflare Workers Paid plan,
+ * against a figure a tenth of the real allowance, 10,000 subrequests (SUBREQUESTS_PER_INVOCATION in
+ * lib/invocation-budget.ts), so the size is now conservative. Per-invocation cost: ~7 D1 + 1 LIST +
+ * 100 PUTs + ~15 hidden runtime overhead = ~123 subrequests, far below the allowance. Halves CLI
+ * round-trips from the previous 25-batch value (e.g. nm000103: 36 batches instead of 141) and lets most
  * approvals complete in a single invocation without using the retry loop. Note: this requires the
  * deployed worker to be on Workers Paid (Free plan caps at 50 subrequests, which doesn't fit 100
  * PUTs). The CLI quotes it as `OBJECTS_PER_LOCK_CALL` (`src/lib/publication-review-next.ts`),
@@ -1624,8 +1719,9 @@ export async function lockObjectKeys(
     keys.map(async (key) => {
       const encodedKey = encodeKeyPath(`${datasetId}/objects/${key}`);
       try {
+        // Past Cloudflare's cache: the version id read below must be the current one (#2656).
         const signed = await aws.sign(`${origin}/${encodedKey}`, { method: "HEAD" });
-        const head = await fetch(signed);
+        const head = await fetchSignedNoStore(signed);
         if (!head.ok) {
           return {
             key,
@@ -1940,8 +2036,9 @@ async function headArchiveKey(options: PresignedUrlOptions, key: string): Promis
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let status: number;
     try {
+      // Past Cloudflare's cache, which holds `.zip` by default (#2656).
       const signed = await aws.sign(url, { method: "HEAD" });
-      status = (await fetch(signed)).status;
+      status = (await fetchSignedNoStore(signed)).status;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       continue; // network error: retry
@@ -2104,7 +2201,8 @@ export interface DeleteResult {
  * Uses Web Crypto API available in Cloudflare Workers.
  */
 async function computeMd5Base64(data: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("MD5", data);
+  // The combined Bun and Workers declarations narrow the digest input's backing buffer.
+  const digest = await crypto.subtle.digest("MD5", data as Uint8Array<ArrayBuffer>);
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 

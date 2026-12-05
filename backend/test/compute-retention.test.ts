@@ -35,7 +35,8 @@ import {
   runComputeRetentionSweep,
 } from "../src/services/compute-retention";
 import type { Bindings } from "../src/types/bindings";
-import { type Engine, startEngines } from "./helpers/compute-engines";
+import { type Engine, enginesForFile } from "./helpers/compute-engines";
+import { COMPUTE_RESET_BUDGET_MS } from "./helpers/compute-harness";
 import {
   type LifecycleFixture,
   type MadeJob,
@@ -53,7 +54,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.reset();
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterAll(async () => {
   await fx?.dispose();
@@ -838,16 +839,7 @@ describe("the window of deleted accounts' ledger actors", () => {
 });
 
 describe("migration 0130, on both engines", () => {
-  let engines: Engine[] = [];
-  let dispose: () => Promise<void>;
-  beforeAll(async () => {
-    const started = await startEngines();
-    engines = started.engines;
-    dispose = started.dispose;
-  }, 60_000);
-  afterAll(async () => {
-    await dispose?.();
-  }, 30_000);
+  const engines = enginesForFile();
 
   let n = 0;
   async function user(e: Engine, deleted: boolean): Promise<number> {

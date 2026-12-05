@@ -177,6 +177,8 @@ describe("the compute switch is read in one place that gates", () => {
   // The review of #2578 adds `submitPersonJob` and `reserveHold`: each reads it only to ORDER its refusals,
   // so a new Tapis job on a Worker with no Tapis is `tapis_unconfigured` while compute is on and still
   // `compute_disabled` (from `createJob`) while it is off. Neither moves or writes anything on either word.
+  // #2080 and #2090 add `computeOpenState`, a non-gating reader: it only REPORTS the switch as
+  // `submissions_open` on `GET /compute/me` and the public `GET /compute/open`, and refuses nothing.
   test("only submitLeased gates the lifecycle on it; createJob refuses new holds, the pipeline dispatch and its route refuse new work, the progress route refuses new reports, the tenant sweep acts only while it is on, the two reports only report it, the person submit and the partner reserve read it only to order their refusals, and nothing else reads it", () => {
     expect(switchFindings(real)).toEqual({
       calls: [
@@ -190,6 +192,7 @@ describe("the compute switch is read in one place that gates", () => {
         "services/compute-status.ts:computeStatus",
         "services/compute-submit.ts:submitPersonJob",
         "services/compute-tenant-sweep.ts:sweepTenantJobs",
+        "services/compute-user-reads.ts:computeOpenState",
       ],
       otherMentions: [],
     });

@@ -1,0 +1,21 @@
+{
+ "endian": "little",
+ "extensions": [
+  {
+   "code": 4,
+   "size": 7872
+  }
+ ],
+ "fields": {
+  "aux_file": "",
+  "data_type": "",
+  "db_name": "",
+  "descrip": "",
+  "intent_name": ""
+ },
+ "format": "nifti1",
+ "gzip": {
+  "fname": "sub-p00ac_ses-1_T1w.nii"
+ },
+ "vox_offset": 8224.0
+}

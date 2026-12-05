@@ -67,7 +67,7 @@ import {
 export const RUN_QUALITY_SQL = `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.input,
        s.state AS stamp_state, k.word AS skip,
        cd.key, cd.state, cd.retention, cd.failure, cd.created_at, cd.stored_at, cd.expires_at,
-       cd.superseded_at, cd.serving_index,
+       cd.superseded_at, cd.serving_index, cd.unread_stores,
        CASE WHEN cd.key IS NOT NULL AND ${CURRENT_PUBLIC_DERIVATIVE_SQL("cd")} THEN 1 ELSE 0 END AS current,
        CASE WHEN cd.key IS NOT NULL AND (cd.state = 'expired'
               OR (cd.expires_at IS NOT NULL AND cd.expires_at <= datetime('now'))) THEN 1 ELSE 0 END AS past,
@@ -96,6 +96,7 @@ interface RunQualityRow {
   expires_at: string | null;
   superseded_at: string | null;
   serving_index: string | null;
+  unread_stores: number | null;
   current: number;
   past: number;
   dataset_public: number;
@@ -337,6 +338,7 @@ export async function runQuality(
             expires_at: row.expires_at,
             superseded_at: row.superseded_at,
             serving_index: row.serving_index,
+            unread_stores: row.unread_stores,
           },
     recordings,
   };

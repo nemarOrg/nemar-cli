@@ -6,34 +6,73 @@ name: Nightly Tests
 # tests) is required, and the Tier 2 live-backend integration tests run with
 # --retry=2 / non-blocking so a transient AWS/D1/network flake can't block a PR.
 # This nightly job is the backstop: it runs the FULL suite against the dev
-# backend once a day and opens (or refreshes) a tracking issue on failure, so a
-# real regression that slipped past the light gate is caught before dev -> main.
+# backend once a day and opens (or refreshes) a tracking issue when the night does
+# not finish green, so a real regression that slipped past the light gate is caught
+# before dev -> main. Silence means a green night: a failed, cancelled (a shard that
+# hit its time limit) or skipped shard files the issue too (#1438).
 #
 # NOTE: scheduled workflows only fire from the repository's DEFAULT branch
 # (main), so the daily cron activates once this file reaches main. Until then
 # (and any time), trigger it by hand with the "Run workflow" button
 # (workflow_dispatch). It always checks out and tests `dev`.
+#
+# test/nightly-workflow.unit.test.ts pins the matrix, the file selection, the gate and its
+# alert condition, and runs the gate's scripts in bash.
 
 on:
   schedule:
     - cron: "0 10 * * *" # 10:00 UTC daily (~03:00 PT, off-hours)
   workflow_dispatch: {}
 
+# Read-only by default. Only the gate, which runs no tests and checks nothing out, may file the
+# issue and list the run's jobs; the shards check out the repository and run every test file
+# with their token in .git/config, so they get no more than read access to the contents.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: nightly-tests
   cancel-in-progress: false
 
 jobs:
-  nightly:
-    name: Full suite against dev
+  # WHY THIS IS SHARDED (#1438). One job ran every file in one bun process under a 50-minute
+  # limit, and from 2026-10-28 nearly every night hit that limit and was cancelled, which filed
+  # nothing (the issue step ran only on failure()). The 2026-12-03 run (47082032277) got through
+  # 379 of 1305 files in 49 minutes; summed per-file durations (test/integration-timings.json,
+  # test/unit-pure-timings.json, and the nightly logs for the rest) put the whole suite at about
+  # 92 minutes serial, and those tables predicted the 379 files to within 1 percent.
+  #
+  # SIX SHARDS AND 33 MINUTES. bun cuts the path-sorted file list into contiguous slices of about
+  # equal duration (`--timings`). On the seeded table the slowest slice is about 19.4 minutes with
+  # 5 shards and 15.8 with 6, so 6 keeps the expected shard at most 20 minutes with room for the
+  # suite to grow (it went from 935 to 1305 files in three weeks). Limit: 16 expected x 1.5 = 24
+  # (1440 s), plus a normal setup with a warm git-annex cache that waits the full 390 s for the
+  # German locale (53 + 18 + 390 + 17 + 10 = 488 s; a normal setup is under a minute), is 1928 s,
+  # just over 32 minutes, so 33 (1980 s). A cold-cache mirror stall in the git-annex
+  # install can take about 28 minutes on its own (.github/actions/install-git-annex); that shard
+  # is then cut at its limit, and it surfaces as a cancelled shard and the issue.
+  #
+  # Each file runs in exactly one shard, so sharding adds no sign-ins against the auth email
+  # budget of auth-passwordless.test.ts; a shard rerun does.
+  #
+  # TO REFRESH test/nightly-timings.json: every shard uploads the durations it measured as the
+  # artifact `nightly-shard-<n>`. From a green run:
+  #   gh run download <run-id> --pattern 'nightly-shard-*' --dir /tmp/nightly-shards
+  #   jq -S -s '{version: 1, files: (map(.files) | add)}' /tmp/nightly-shards/*/timings.json \
+  #     > test/nightly-timings.json
+  # A file the table does not name weighs almost nothing, so new files pile into one slice
+  # until the next refresh.
+  # TO ADD A SHARD, add the next number to `matrix.shard` AND raise SHARD_TOTAL in the gate.
+  nightly-shard:
+    name: Full suite shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    # p95 24.5 min and the slowest green run 29.5 (50 green runs to 2026-10-13), so a
-    # 30-minute limit was cutting it close; twice the p95.
-    timeout-minutes: 50
+    timeout-minutes: 33
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       TEST_API_URL: https://nemar-api-dev.sccn-org.workers.dev
       TEST_ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
@@ -50,6 +89,13 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
+
+      # Every production host resolves to loopback from here on, so no key this job holds can
+      # reach one; the step proves it in its log or fails (scripts/ci/deny-production-hosts.sh,
+      # #2822). The script comes from the dev checkout above, so a run whose dev lacks it fails
+      # here, before any test.
+      - name: Deny production hosts
+        run: scripts/ci/deny-production-hosts.sh
 
       - name: Setup Deno
         uses: denoland/setup-deno@v2
@@ -104,9 +150,22 @@ jobs:
           aws --version
           locale -a | grep -ix 'de_DE.utf8'
 
-
-      - name: Run full suite against dev
+      - name: Run full suite against dev (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+          SHARD_LABEL: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
+          shard=$((SHARD_INDEX + 1))
+          if [ "$shard" != "$SHARD_LABEL" ]; then
+            echo "::error::matrix.shard must be 1..N in order: job $SHARD_INDEX is labeled $SHARD_LABEL, so a slice of the suite would run twice or never"
+            exit 1
+          fi
+          # Each shard starts one second after the one before it, so the runners do not open
+          # their first requests, token mints and CLI spawns against the shared dev backend in
+          # the same instant.
+          sleep "$SHARD_INDEX"
           # Everything (pure + integration + sandbox e2e) against the dev
           # backend, with --retry=2 so the issue only opens on PERSISTENT
           # failures, not a single transient flake. e2e-upload is excluded: it
@@ -129,19 +188,111 @@ jobs:
             files+=("$f")
           done
           if [ ${#files[@]} -eq 0 ]; then echo "No test files matched" >&2; exit 1; fi
-          echo "Running ${#files[@]} test files against dev"
+          echo "Shard $shard/$SHARD_TOTAL of ${#files[@]} test files against dev"
           # --timeout 30000 (vs Bun's 5000ms default): the full-suite run is the
-          # heaviest load, and two things spike past 5s under that contention —
+          # heaviest load, and two things spike past 5s under that contention:
           # live dev-backend requests on a cold D1 read replica, and the CLI
           # tests that spawn `bun run src/index.ts` (a full transpile of the
           # module graph per invocation). At 5s those surfaced as "timed out
           # after 5000ms" and exit-143 SIGTERMs (#672); the endpoints/CLI are
           # actually fast (sub-second to a few seconds), so 30s asserts
           # correctness without tripping on cold-start latency.
-          bun test --retry=2 --timeout 30000 "${files[@]}"
+          out="$RUNNER_TEMP/nightly-shard-out"
+          mkdir -p "$out"
+          cp test/nightly-timings.json "$out/timings.json"
+          log="$RUNNER_TEMP/nightly-shard.log"
+          # pipefail keeps bun's own exit status: a failing test fails this step.
+          bun test --retry=2 --timeout 30000 --timings "$out/timings.json" --update-timings \
+            --shard="$shard/$SHARD_TOTAL" "${files[@]}" 2>&1 | tee "$log"
+
+          # An empty shard is not an error to bun ("Ran 0 tests across 0 files", exit 0), so
+          # read the run's own header and summary, as integration-dev-shard in test.yml does.
+          esc=$(printf '\033')
+          plain=$(sed -E "s/${esc}\[[0-9;]*m//g" "$log")
+          header=$(grep -E -m1 '^--shard=[0-9]+/[0-9]+: running [0-9]+/[0-9]+ test files' <<<"$plain" || true)
+          summary=$(grep -E '^Ran [0-9]+ tests? across [0-9]+ files?' <<<"$plain" | tail -1 || true)
+          if [ -z "$header" ] || [ -z "$summary" ]; then
+            echo "::error::bun printed no shard header or run summary, so what this shard ran is unknown"
+            exit 1
+          fi
+          read -r planned discovered < <(sed -E 's#^--shard=[0-9]+/[0-9]+: running ([0-9]+)/([0-9]+) test files.*#\1 \2#' <<<"$header")
+          read -r tests ran < <(sed -E 's#^Ran ([0-9]+) tests? across ([0-9]+) files?.*#\1 \2#' <<<"$summary")
+          if [ "$ran" -lt 1 ] || [ "$tests" -lt 1 ] || [ "$ran" != "$planned" ] || [ "$discovered" != "${#files[@]}" ]; then
+            echo "::error::shard $shard/$SHARD_TOTAL planned $planned of $discovered files, ran $ran files and $tests tests; the list had ${#files[@]}"
+            exit 1
+          fi
+          echo "shard $shard/$SHARD_TOTAL: $tests tests across $ran of $discovered files" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload how long each file took
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/nightly-shard-out/timings.json
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+
+  # The check named "Full suite against dev", which the single job had. `if: always()` so a
+  # failed, cancelled or skipped shard still reaches it: it names each shard's result, files or
+  # refreshes the issue when the matrix did not succeed, and then fails. The issue step comes
+  # BEFORE the failing step and keys on the matrix's result, not on failure(), so a cancelled
+  # shard (a time limit) files the issue too.
+  nightly:
+    name: Full suite against dev
+    needs: nightly-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The issue it files and the run's job list it reads; it checks nothing out.
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    env:
+      # The number of entries in nightly-shard's `matrix.shard`; the test pins the two together.
+      SHARD_TOTAL: "6"
+      SHARDS_RESULT: ${{ needs.nightly-shard.result }}
+    steps:
+      # Best-effort: when the job list cannot be read, the table says so for every shard and the
+      # matrix result alone still decides the issue and the check.
+      - name: List the shard jobs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHARD_JOBS="$RUNNER_TEMP/shard-jobs.tsv"
+          if ! gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | [.name, (.conclusion // .status)] | @tsv' > "$SHARD_JOBS"; then
+            echo "::warning::Could not list this run's jobs; the issue names no per-shard result."
+            : > "$SHARD_JOBS"
+          fi
+
+      - name: Name each shard's result
+        if: always()
+        run: |
+          set -euo pipefail
+          SHARD_JOBS="$RUNNER_TEMP/shard-jobs.tsv"
+          SHARD_RESULTS="$RUNNER_TEMP/shard-results.md"
+          [ -f "$SHARD_JOBS" ] || : > "$SHARD_JOBS"
+          {
+            echo "| Shard | Result |"
+            echo "| --- | --- |"
+            for i in $(seq 1 "$SHARD_TOTAL"); do
+              name="Full suite shard $i/$SHARD_TOTAL"
+              result=$(awk -F'\t' -v n="$name" '$1 == n { r = $2 } END { print r }' "$SHARD_JOBS")
+              echo "| $i/$SHARD_TOTAL | ${result:-not listed (never ran, or the job list could not be read)} |"
+            done
+          } > "$SHARD_RESULTS"
+          echo "The shard matrix finished as '$SHARDS_RESULT'."
+          cat "$SHARD_RESULTS"
+          {
+            echo "Shard matrix: \`$SHARDS_RESULT\`"
+            echo
+            cat "$SHARD_RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or refresh dev-health issue on failure
-        if: failure()
+        if: always() && needs.nightly-shard.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -168,6 +319,13 @@ jobs:
           TITLE="Nightly tests failing on dev"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           TODAY="$(date -u +%F)"
+          # The per-shard table from the step before; if that step did not write it, say so.
+          SHARD_RESULTS="$RUNNER_TEMP/shard-results.md"
+          if [ -s "$SHARD_RESULTS" ]; then
+            SHARD_TABLE="$(cat "$SHARD_RESULTS")"
+          else
+            SHARD_TABLE="(no per-shard results were recorded)"
+          fi
           # Best-effort label: if it cannot be made, the issue below is still filed, without
           # it. Best-effort is not silent, though. This used to be `2>/dev/null || true`,
           # which also hid a real failure (a revoked permission, an API outage) behind the
@@ -187,24 +345,37 @@ jobs:
             --search "$TITLE in:title" --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then
             {
-              echo "Still failing on ${TODAY}."
+              echo "Still failing on ${TODAY}: the shard matrix finished as \`${SHARDS_RESULT}\`."
               echo
               echo "Run: ${RUN_URL}"
+              echo
+              echo "$SHARD_TABLE"
             } | gh issue comment "$EXISTING" --repo "${{ github.repository }}" --body-file -
             echo "Refreshed issue #${EXISTING}"
           else
             {
-              echo "The nightly full-suite run against the **dev** backend failed."
+              echo "The nightly full-suite run against the **dev** backend did not finish green: the shard matrix finished as \`${SHARDS_RESULT}\`."
               echo "This blocks a clean \`dev\` -> \`main\` integration; please triage."
               echo
               echo "- Date (UTC): ${TODAY}"
               echo "- Run: ${RUN_URL}"
               echo
-              echo "Note: the run uses \`--retry=2\`, so a failure here means a test failed all 3 attempts (a persistent regression or a hard-down dependency), not a single transient flake."
+              echo "$SHARD_TABLE"
+              echo
+              echo "Note: the run uses \`--retry=2\`, so a \`failure\` means a test failed all 3 attempts (a persistent regression or a hard-down dependency), not a single transient flake. A \`cancelled\` shard hit its time limit (or the run was cancelled), and a \`skipped\` one never ran."
             } | gh issue create --repo "${{ github.repository }}" \
                   --title "$TITLE" --label ci-nightly --body-file - || \
             {
-              echo "The nightly full-suite run against the dev backend failed. Run: ${RUN_URL}" \
+              echo "The nightly full-suite run against the dev backend did not finish green. Run: ${RUN_URL}" \
                 | gh issue create --repo "${{ github.repository }}" --title "$TITLE" --body-file -
             }
           fi
+
+      - name: Every shard must have succeeded
+        if: always()
+        run: |
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "::error::nightly-shard finished as '$SHARDS_RESULT', not 'success'"
+            exit 1
+          fi
+          echo "Every shard succeeded."

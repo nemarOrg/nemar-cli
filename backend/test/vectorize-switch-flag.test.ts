@@ -60,7 +60,7 @@ describe("backend/wrangler-sccn.toml and the vector visibility filter switch", (
     ]);
   });
 
-  test("both values are exactly \"1\" (the only value the Worker reads as on)", () => {
+  test('both values are exactly "1" (the only value the Worker reads as on)', () => {
     expect(config.vars?.VECTORIZE_VISIBILITY_FILTER).toBe("1");
     expect(config.env?.dev?.vars?.VECTORIZE_VISIBILITY_FILTER).toBe("1");
   });

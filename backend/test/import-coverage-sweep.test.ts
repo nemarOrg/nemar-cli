@@ -504,13 +504,13 @@ describe("a fresh dispatch row is not proof the hand-off landed", () => {
   });
 
   /**
-   * THE case, and the one the first version could not see. A wedged dataset is
-   * re-picked every ~30 minutes -- `pickNextDataset` treats an id with no
-   * `import_jobs` row as always "fresh", and the audit row is written BEFORE the
-   * GitHub hand-off -- so the LATEST row for it is always minutes old. Aging the
-   * latest row therefore made `dispatch-lost` unreachable in the deployed
-   * configuration (30-minute tick, 25-minute gate): the two conditions
-   * "age >= 6h" and "the id is still untracked" excluded each other.
+   * THE case, and the one the first version could not see. A dataset whose
+   * hand-off keeps failing is re-picked every tick (a 4xx refusal ends its lease)
+   * or every time its 3-hour lease runs out (ADR 0158) -- `pickEligibleDatasets`
+   * treats an id with no `import_jobs` row as "fresh", and the audit row is written
+   * BEFORE the GitHub hand-off -- so the LATEST row for it is younger than six
+   * hours. Aging the latest row therefore made `dispatch-lost` unreachable: the two
+   * conditions "age >= 6h" and "the id is still untracked" excluded each other.
    *
    * With the old predicate this test reports dispatchLost === false and a healthy
    * verdict, which is exactly the seven-week silence the epic exists to end.
@@ -862,6 +862,46 @@ describe("one issue, updated in place", () => {
     expect(deps.created[0]?.title).toBe(importCoverageIssueTitle());
     expect(deps.created[0]?.labels).toContain(IMPORT_COVERAGE_ISSUE_LABEL);
     expect(deps.created[0]?.labels).toContain(IMPORT_COVERAGE_KIND_LABELS.silence);
+  });
+
+  test("metrics are computed only for a body that is written, and a failure is listed", async () => {
+    const db = alarmingDb();
+    // The metrics read this table; without it they fail.
+    db.run("DROP TABLE openneuro_snapshot_times");
+
+    const dry = await runImportCoverageSweep(
+      envFor(db),
+      { apply: false },
+      recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []),
+    );
+    // A dry run writes no body, so it never computed the metrics.
+    expect(dry.errors.filter((e) => e.stage === "publish-metrics")).toEqual([]);
+
+    const deps = recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []);
+    const applied = await runImportCoverageSweep(envFor(db), { apply: true }, deps);
+    expect(applied.errors.filter((e) => e.stage === "publish-metrics")).toHaveLength(1);
+    // The verdict and the issue stand; the section says unknown.
+    expect(applied.issue?.action).toBe("created");
+    expect(deps.created[0]?.body).toContain("Time to publish could not be computed");
+  });
+
+  test("the body carries the time-to-publish section, computed from D1", async () => {
+    const db = alarmingDb();
+    // One snapshot seen three days ago and never imported: an open miss of the 24-hour target.
+    const seen = new Date(Date.now() - 72 * 3_600_000).toISOString();
+    db.query(
+      "INSERT INTO openneuro_snapshot_times (source_id, tag, created_at, first_seen_at) VALUES ('ds000777', '1.0.0', ?, ?)",
+    ).run(seen, seen);
+    const deps = recordingDeps(discovered(COVERAGE_BACKLOG_ALARM), []);
+
+    await runImportCoverageSweep(envFor(db), { apply: true }, deps);
+
+    const body = deps.created[0]?.body ?? "";
+    expect(body).toContain("## Time to publish");
+    expect(body).toContain("Not public 24 hours after the snapshot: **1**");
+    expect(body).toContain("| `not-yet-dispatched` | 1 |");
+    // Counts only: the miss is not named in the section.
+    expect(body).not.toContain("ds000777");
   });
 
   /**

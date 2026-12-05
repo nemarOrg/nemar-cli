@@ -292,7 +292,10 @@ export async function githubFetchWithRetry(
         // Rebuild headers with the new bearer. Preserve every other header
         // the caller set (Accept, User-Agent, Content-Type, X-GitHub-Api-
         // Version, etc.) so retry semantics stay identical apart from auth.
-        const refreshedHeaders = new Headers(currentInit.headers);
+        // Bun's Headers declaration omits iterable initializers accepted by Workers.
+        const refreshedHeaders = new Headers(
+          currentInit.headers as ConstructorParameters<typeof Headers>[0],
+        );
         refreshedHeaders.set("Authorization", `Bearer ${freshToken}`);
         currentInit = { ...currentInit, headers: refreshedHeaders };
         console.warn(

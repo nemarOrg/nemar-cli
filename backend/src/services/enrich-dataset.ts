@@ -18,6 +18,7 @@
 import { formatFileSize } from "../../../shared/bytes.js";
 import { accountCopy } from "../../../shared/contract/account-copy.js";
 import { type NemarMetadataV2, datasetLandingUrl } from "../../../shared/datacite-constants.js";
+import { findReadmePath } from "../../../shared/readme-candidates.js";
 import type { Bindings } from "../types/bindings.js";
 import { ANONYMOUS_DEPOSIT_REASON, blindEnrichmentMetadata, isAnonymous } from "./anonymity.js";
 import { countSessionDirs } from "./bids-tree.js";
@@ -463,7 +464,7 @@ export function decideSkipEnrichment(args: {
  *   1b. Discover author ORCIDs from referenced DOIs
  *   1c. Read participants.tsv for the metadata-columns writer
  *   2.  LLM enrichment (description, keywords, methods, ...)
- *   2b. MeSH term validation via NLM API
+ *   2b. MeSH term validation via the local mirror, then NLM, then OLS4
  *   2c. Second ORCID discovery pass on LLM-extracted DOIs
  *   3.  LLM validation with up to 3 correction attempts
  *
@@ -622,9 +623,10 @@ export async function enrichDataset(
   try {
     const tree = await getTreeAtRef(repoName, ref, pat, refreshGitHubToken);
 
-    const readmeFile = tree.find(
-      (f) => f.path === "README.md" || f.path === "README" || f.path === "readme.md",
-    );
+    // The one README name list (shared/readme-candidates.ts): a `.rst` or `.txt` README is a README,
+    // and a lowercase `readme.md` still is one for enrichment, as it always was.
+    const readmeName = findReadmePath(tree.map((f) => f.path));
+    const readmeFile = readmeName ? tree.find((f) => f.path === readmeName) : undefined;
     if (!readmeFile) {
       return {
         ok: true,
@@ -973,23 +975,35 @@ export async function enrichDataset(
       `[llm-enrich] Stage 2 (enrich): ${datasetId} - extracted: ${enrichedFields.join(", ")}`,
     );
 
-    // Stage 2b: MeSH term validation (NLM API, deterministic)
+    // Stage 2b: MeSH term validation (local mirror, then NLM, then OLS4; deterministic)
     let meshValidated = enriched;
     try {
-      const meshResult = await validateMeshTerms(enriched);
+      const meshResult = await validateMeshTerms(enriched, {
+        db: env.DB,
+        nlmBaseUrl: env.MESH_NLM_BASE_URL,
+        olsBaseUrl: env.MESH_OLS_BASE_URL,
+      });
       meshValidated = meshResult.metadata;
       if (meshResult.log.length > 0) {
-        const counts = { confirmed: 0, corrected: 0, scheme_removed: 0 };
+        const counts = { confirmed: 0, corrected: 0, scheme_removed: 0, unchecked: 0 };
+        let viaOls = 0;
         for (const entry of meshResult.log) {
           counts[entry.action]++;
+          if (entry.source === "ols4") viaOls++;
           if (entry.action === "corrected") {
-            console.log(`[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}"`);
+            console.log(
+              `[llm-enrich]   MeSH corrected: "${entry.term}" -> "${entry.mesh_label}" (${entry.source})`,
+            );
           } else if (entry.action === "scheme_removed") {
-            console.log(`[llm-enrich]   MeSH not found: "${entry.term}" (scheme stripped)`);
+            console.log(
+              `[llm-enrich]   MeSH not found: "${entry.term}" (scheme stripped, ${entry.source})`,
+            );
+          } else if (entry.action === "unchecked") {
+            console.log(`[llm-enrich]   MeSH unchecked: "${entry.term}" (${entry.reason})`);
           }
         }
         console.log(
-          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed`,
+          `[llm-enrich] Stage 2b (MeSH): ${datasetId} - ${counts.confirmed} confirmed, ${counts.corrected} corrected, ${counts.scheme_removed} scheme removed, ${counts.unchecked} unchecked, ${viaOls} via OLS4`,
         );
       }
     } catch (meshErr) {

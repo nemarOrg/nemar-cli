@@ -28,11 +28,13 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
+import { COMPUTE_RESET_BUDGET_MS } from "../backend/test/helpers/compute-harness";
 import {
   type LifecycleFixture,
   startLifecycleFixture,
 } from "../backend/test/helpers/compute-lifecycle-fixture";
 import { seedEegDataset } from "../backend/test/helpers/compute-pipeline-fixture";
+import { keepMiniflareForFile } from "../backend/test/helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "../backend/test/helpers/neurobagel-harness";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
@@ -40,8 +42,6 @@ const REPO_ROOT = join(import.meta.dir, "..");
 const handle = makeComputeApp();
 
 let fx: LifecycleFixture;
-let host: Miniflare;
-let derivatives: R2Bucket;
 let configDir: string;
 /** Requests the server saw (the `/notices` call of the CLI is not counted). */
 let seen: string[] = [];
@@ -58,7 +58,7 @@ const server = Bun.serve({
       req,
       fx.env({
         ENVIRONMENT: "development",
-        COMPUTE_DERIVATIVES: derivatives,
+        COMPUTE_DERIVATIVES: derivativesHost.current.bucket,
         COMPUTE_DERIVATIVES_BUCKET_NAME: "nemar-compute-derivatives",
         ...workerEnv,
       }),
@@ -67,31 +67,33 @@ const server = Bun.serve({
 });
 const API = `http://127.0.0.1:${server.port}`;
 
+const derivativesHost = keepMiniflareForFile({
+  start: () =>
+    retryInfrastructure("miniflare", async () => {
+      const mf = new Miniflare({
+        modules: true,
+        script: "export default { fetch() { return new Response('ok') } }",
+        compatibilityDate: "2024-12-01",
+        r2Buckets: ["COMPUTE_DERIVATIVES"],
+      });
+      try {
+        const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
+        await bucket.list({ limit: 1 });
+        return { mf, bucket };
+      } catch (err) {
+        await mf.dispose().catch(() => {});
+        throw err;
+      }
+    }),
+  probe: ({ bucket }) => bucket.list({ limit: 1 }),
+});
+
 beforeAll(async () => {
   fx = await startLifecycleFixture();
-  const infra = await retryInfrastructure("miniflare", async () => {
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default { fetch() { return new Response('ok') } }",
-      compatibilityDate: "2024-12-01",
-      r2Buckets: ["COMPUTE_DERIVATIVES"],
-    });
-    try {
-      const bucket = (await mf.getR2Bucket("COMPUTE_DERIVATIVES")) as unknown as R2Bucket;
-      await bucket.list({ limit: 1 });
-      return { mf, bucket };
-    } catch (err) {
-      await mf.dispose().catch(() => {});
-      throw err;
-    }
-  });
-  host = infra.mf;
-  derivatives = infra.bucket;
 }, 120_000);
 
 afterAll(async () => {
   server.stop(true);
-  await host?.dispose();
   await fx?.dispose();
 }, 30_000);
 
@@ -101,7 +103,7 @@ beforeEach(async () => {
   seen = [];
   workerEnv = {};
   configDir = mkdtempSync(join(tmpdir(), "nemar-compute-derivatives-cli-"));
-});
+}, COMPUTE_RESET_BUDGET_MS);
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });
@@ -217,7 +219,7 @@ describe("list and show", () => {
     expect(r.stdout).toContain(KEY);
     expect(r.stdout).toContain("canary");
     expect(r.stdout).toContain("no description yet");
-    await derivatives.put(
+    await derivativesHost.current.bucket.put(
       `d/${KEY}/derivative.json`,
       JSON.stringify({
         Citation: "Derived from nm000104 version v1.0.0 by NEMAR's nemar-floor 1.0.0.",
@@ -235,7 +237,60 @@ describe("list and show", () => {
   });
 });
 
+describe("a partial derivative (ADR 0123, amendment 2026-12-04)", () => {
+  test("list and show say it is partial and how many stores it lacks; a whole one says nothing", async () => {
+    await seedStored();
+    await seedStored("b7".repeat(32), "nm000105");
+    await fx
+      .env()
+      .DB.prepare("UPDATE compute_derivatives SET unread_stores = 2 WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    const list = await runCli("admin", ["list"]);
+    expect(list.exitCode).toBe(0);
+    const lines = list.stdout.split("\n");
+    expect(lines.find((l) => l.startsWith(KEY))).toContain("partial: 2 stores in scope not read");
+    expect(lines.find((l) => l.startsWith("b7".repeat(32)))).not.toContain("partial");
+    const shown = await runCli("admin", ["show", KEY]);
+    expect(shown.stdout).toContain("partial: 2 stores in scope not read");
+    const json = await runCli("admin", ["show", KEY, "--json"]);
+    expect(
+      (JSON.parse(json.stdout) as { derivative: { unread_stores: number } }).derivative
+        .unread_stores,
+    ).toBe(2);
+  });
+});
+
 describe("promote", () => {
+  test("a partial derivative is refused over a whole catalog one, and --allow-partial raises it", async () => {
+    const WHOLE = "c4".repeat(32);
+    await seedStored();
+    const db = fx.env().DB;
+    // A second derivative of the same dataset, recipe and input, made by another run.
+    await db
+      .prepare(
+        `INSERT INTO compute_derivatives
+           (key, dataset_id, version, recipe, recipe_version, engine, input, profile, input_digest,
+            image_digest, job_id, stamp_id, state, copied, object_count, bytes, stored_at, expires_at)
+         SELECT ?1, dataset_id, version, recipe, recipe_version, engine, input, profile, ?2, image_digest,
+                ?3, stamp_id + 1, state, copied, object_count, bytes, stored_at, expires_at
+           FROM compute_derivatives WHERE key = ?4`,
+      )
+      .bind(WHOLE, `sha256:${"d5".repeat(32)}`, `job_${WHOLE.slice(0, 24)}`, KEY)
+      .run();
+    await db
+      .prepare("UPDATE compute_derivatives SET unread_stores = 1 WHERE key = ?1")
+      .bind(KEY)
+      .run();
+    expect((await runCli("admin", ["promote", WHOLE])).exitCode).toBe(0);
+    const refused = await runCli("admin", ["promote", KEY]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout + refused.stderr).toContain("partial_supersedes_whole");
+    const allowed = await runCli("admin", ["promote", KEY, "--allow-partial"]);
+    expect(allowed.exitCode).toBe(0);
+    expect(allowed.stdout).toContain("raised to catalog");
+  });
+
   test("an administrator raises to catalog, is refused published, and the owner is not", async () => {
     await seedStored();
     const catalog = await runCli("admin", ["promote", KEY]);

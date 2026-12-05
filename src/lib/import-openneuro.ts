@@ -32,6 +32,7 @@ import {
 import { isOwnSourceEntry, sourceSnapshotOf } from "../../shared/source-snapshot.js";
 import { decideReadme, readmeProvenanceStub } from "../../shared/standard-edits/readme.js";
 import { addCi, importDataset, reindexDataset } from "./api/admin.js";
+import { getApiUrl } from "./api/client.js";
 import { getDataset, getUserCiStatus, hasReleasedVersion } from "./api/datasets.js";
 import { ApiError } from "./api/errors.js";
 import { requestPublication } from "./api/publish.js";
@@ -40,10 +41,17 @@ import { LEDGER_REPO_PATH } from "../../scripts/scrub/ledger.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
 import { configureGitHubRemote } from "./git-annex/github.js";
 import { isNeverAnnexedMetadata, shouldAnnex } from "./git-annex/policy.js";
+import {
+  type ExpectedRemotes,
+  disableSpecialRemote,
+  expectedS3Remote,
+  verifyExpectedRemotes,
+} from "./git-annex/remote-verify.js";
 import { ensureLocalMainBranch } from "./git-annex/repo-state.js";
 import { runCommand } from "./git-annex/run-command.js";
 import {
   type S3Credentials,
+  type S3RemoteConfig,
   annexUuidPreflightAction,
   awsCredentialEnv,
   configureS3Remote,
@@ -68,9 +76,9 @@ import {
 import { annexCopyUpload } from "./import-normalize.js";
 import {
   type PublicationDecision,
-  awaitScreenAndApprove,
   describePublicationDecision,
-  screenWaitBudget,
+  recordImporterHold,
+  requestImportPublication,
 } from "./import-publication.js";
 import { httpUpstreamReader, prepareImportedTreeForCopy } from "./import-scrub.js";
 import { fetchOpenNeuroLatestTag } from "./openneuro.js";
@@ -94,6 +102,17 @@ import { listAnnexedPaths, listTrackedPaths } from "./upload/transfer.js";
 const OPENNEURO_ORG = "OpenNeuroDatasets";
 const S3_BUCKET = "nemar";
 const S3_REGION = "us-east-2";
+
+/** The dataset's `nemar-s3` remote, as prepare and finalize configure it. */
+function nemarS3RemoteConfig(nemarId: string, testEndpoint?: string): S3RemoteConfig {
+  return {
+    name: "nemar-s3",
+    bucket: S3_BUCKET,
+    prefix: `${nemarId}/objects`,
+    region: S3_REGION,
+    ...(testEndpoint ? { testEndpoint } : {}),
+  };
+}
 /** Default parallel server-side copies per shard. Higher than the old 8 because
  *  the runner is no longer the byte bottleneck (copies stay on AWS's backbone). */
 const COPY_CONCURRENCY = 16;
@@ -123,14 +142,6 @@ interface ImportOptions {
    */
   persistStaging?: boolean;
   /**
-   * How long finalize waits for the identifier screen's verdict, and how often it
-   * reads the request's status meanwhile (ADR 0089). Defaults: what the finalize
-   * job's timeout leaves, at most `SCREEN_WAIT_MS` (`screenWaitBudget`), and
-   * `SCREEN_POLL_MS`.
-   */
-  screenWaitMs?: number;
-  screenPollMs?: number;
-  /**
    * The upstream snapshot tag to import (ADR 0111 decision 10). The auto-import passes the tag
    * discovery found; with none, prepare asks OpenNeuro for its latest at run time. Never the
    * mirror's default HEAD.
@@ -141,7 +152,23 @@ interface ImportOptions {
    * For tests; a run leaves it unset and asks openneuro.org.
    */
   openNeuroLookup?: Parameters<typeof fetchOpenNeuroLatestTag>[1];
+  /**
+   * TEST ONLY: the URL of a local S3 stand-in finalize points `nemar-s3` at
+   * (`S3RemoteConfig.testEndpoint`). Never set by the CLI.
+   */
+  s3TestEndpoint?: string;
+  /**
+   * How long finalize waits for the enrichment (the reindex) before it goes on without it.
+   * Defaults to {@link FINALIZE_ENRICHMENT_TIMEOUT_MS}; tests shorten it.
+   */
+  enrichmentTimeoutMs?: number;
 }
+
+/**
+ * Finalize's bound on the enrichment request (the reindex): it runs before the publication request
+ * (ADR 0156), so a stalled one must not hold the import; past this it is abandoned, non-fatally.
+ */
+export const FINALIZE_ENRICHMENT_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Outcome of `waitForBidsValidationRun`. Distinguishes three states an
@@ -1328,7 +1355,7 @@ export async function cloneOpenNeuroAtTag(
       `${openneuroId}: the upstream tag to import could not be resolved (${lookup.reason}). Nothing was created; the retry engine retries it.`,
     );
   }
-  const cloned = await cloneDataset(repoUrl, datasetPath, { tag });
+  const cloned = await cloneDataset(repoUrl, datasetPath, { tag, autoenable: false });
   if (cloned.missingTag) {
     throw new ImportRefused(
       OPENNEURO_MIRROR_LAG_MARKER,
@@ -1605,6 +1632,16 @@ async function prepareImportSteps(
 
     const whereis = await getAnnexWhereisAll(datasetPath);
     keyUrlMap = whereis.urlMap;
+    // Read from, never written to, and not needed again: disabled before anything is pushed.
+    // git-annex 10.20261113 and later leaves a remote enabled from another repository's branch
+    // unverified and refuses every push while it is (#2675); NEMAR does not vouch for OpenNeuro's
+    // configuration, so the remote goes. Its record in the git-annex branch stays.
+    try {
+      await disableSpecialRemote(datasetPath, "s3-PUBLIC");
+    } catch (err) {
+      whereisSpinner.fail(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
 
     if (keyUrlMap.size === 0) {
       // Empty-manifest publish guard (#828): if the dataset HAS annexed files
@@ -1767,6 +1804,8 @@ async function prepareImportSteps(
   let nemarUuid = "";
   let items: ImportManifestItem[] = [];
   let s3Creds: S3Credentials | null = null;
+  // What the push may vouch for: the nemar-s3 configured below, when it is.
+  let expectedRemotes: ExpectedRemotes = {};
   // The remote is needed whenever bytes have to reach S3, which is no longer only
   // when upstream keys exist: a dataset whose only data is un-annexed (every
   // `_motion.tsv` under upstream's 1 MB bar) has an empty keyUrlMap and still
@@ -1791,13 +1830,18 @@ async function prepareImportSteps(
       throw new ImportRefused(NEMAR_ANNEX_UUID_CONFLICT_MARKER, preflight.refuse);
     }
     if ("warn" in preflight) console.log(chalk.yellow(`  ${preflight.warn}`));
-    const s3Result = await configureS3Remote(
-      datasetPath,
-      { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION },
-      s3Creds,
-    );
+    const nemarS3 = nemarS3RemoteConfig(nemarId);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       s3Spinner.fail(`Failed to configure S3 remote: ${s3Result.error}`);
+      process.exit(1);
+    }
+    // A retry enabled the nemar-s3 an earlier attempt recorded: vouched for (#2675) only as the
+    // remote NEMAR configures, before the upload below and the push need it.
+    expectedRemotes = { [nemarS3.name]: expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)) };
+    const vouched = await verifyExpectedRemotes(datasetPath, expectedRemotes);
+    if (!vouched.ok) {
+      s3Spinner.fail(vouched.error);
       process.exit(1);
     }
     const uuid = await getRemoteUuid(datasetPath, "nemar-s3");
@@ -2023,7 +2067,7 @@ async function prepareImportSteps(
   // git-annex branch once keys are registered. A `warning` (main landed but the
   // git-annex branch did not) is a hard fail — the dataset would be uncloneable.
   const pushSpinner = ora("Pushing to nemarDatasets...").start();
-  const pushResult = await pushToGitHub(datasetPath, "origin");
+  const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
   if (!pushResult.success) {
     pushSpinner.fail(`Failed to push: ${pushResult.error}`);
     process.exit(1);
@@ -2147,6 +2191,106 @@ export async function copyShard(
   spinner.succeed(`[${tag}] copied ${result.copied}, skipped ${skipped.length}`);
 }
 
+/** The commit a clone's working tree is at, in full. */
+async function headCommit(datasetPath: string): Promise<string> {
+  const r = await runCommand(["git", "rev-parse", "HEAD"], { cwd: datasetPath });
+  const sha = r.stdout.trim();
+  if (r.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+    throw new Error(`could not read the finalize clone's HEAD (${r.stderr.trim()})`);
+  }
+  return sha;
+}
+
+/**
+ * The import-state body that carries the tree check: the callback's ordinary fields, which every
+ * Worker validates, and the two data fields, which a Worker that predates them ignores. `finalizing`
+ * at `finalize` is the status the workflow posted before this step, so it moves nothing.
+ */
+export function dataVerifiedPayload(
+  openneuroId: string,
+  nemarId: string,
+  verified: { commit: string; keys: number },
+): Record<string, string | number> {
+  return {
+    dataset_id: nemarId,
+    source: "openneuro",
+    source_id: openneuroId,
+    stage: "finalize",
+    status: "finalizing",
+    data_verified_commit: verified.commit,
+    data_verified_keys: verified.keys,
+  };
+}
+
+/** Attempts at reporting the data check, and the first pause between them (doubled each time). */
+export const REPORT_ATTEMPTS = 3;
+const REPORT_RETRY_MS = 2_000;
+
+/** The words of a failed attempt: the status, or the error's class and message with its cause. */
+function reportFailureWords(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = err.cause instanceof Error ? `; cause: ${err.cause.message}` : "";
+  return `${err.name}: ${err.message}${cause}`;
+}
+
+/**
+ * Report finalize's size-checked tree check to the server (ADR 0156) through the import-state
+ * callback, which takes the onboard workflow's webhook token. Tried {@link REPORT_ATTEMPTS} times
+ * with a doubling pause; each failure is logged with its cause. A check that cannot be recorded
+ * THROWS: without it the server never publishes the import and an approval is refused as
+ * `data_unverified`, so finalize must fail and be run again. A Worker that predates the fields
+ * ignores them.
+ */
+export async function reportDataVerified(
+  openneuroId: string,
+  nemarId: string,
+  verified: { commit: string; keys: number },
+  opts: { sleep?: (ms: number) => Promise<void>; retryMs?: number } = {},
+): Promise<void> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const rerun = `Run finalize again: nemar admin import openneuro ${openneuroId} --phase finalize`;
+  const spinner = ora("Reporting the data check...").start();
+  const token = process.env.NEMAR_WEBHOOK_TOKEN;
+  if (!token) {
+    spinner.fail(
+      "The data check could not be recorded: no NEMAR_WEBHOOK_TOKEN in this environment.",
+    );
+    throw new Error(
+      `the data check could not be recorded (no NEMAR_WEBHOOK_TOKEN). ${rerun} with the token set.`,
+    );
+  }
+  let last = "";
+  for (let attempt = 1; attempt <= REPORT_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(`${getApiUrl()}/webhooks/import-state`, {
+        method: "POST",
+        headers: { "X-Webhook-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify(dataVerifiedPayload(openneuroId, nemarId, verified)),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.ok) {
+        spinner.succeed(
+          `Reported the data check: ${verified.keys} annexed key(s) present at commit ${verified.commit.slice(0, 12)}`,
+        );
+        return;
+      }
+      const body = (await res.text().catch(() => "")).slice(0, 300);
+      last = `HTTP ${res.status}${body ? ` ${body}` : ""}`;
+    } catch (err) {
+      last = reportFailureWords(err);
+    }
+    console.error(
+      chalk.yellow(
+        `  Reporting the data check failed (attempt ${attempt}/${REPORT_ATTEMPTS}): ${last}`,
+      ),
+    );
+    if (attempt < REPORT_ATTEMPTS)
+      await sleep((opts.retryMs ?? REPORT_RETRY_MS) * 2 ** (attempt - 1));
+  }
+  spinner.fail(`The data check could not be recorded after ${REPORT_ATTEMPTS} attempts.`);
+  throw new Error(`the data check could not be recorded (${last}). ${rerun}.`);
+}
+
 /**
  * Phase 3 (finalize): verify every manifest object landed at the destination
  * (re-listing catches a missing/cancelled copy shard), re-clone, register the
@@ -2158,9 +2302,6 @@ export async function finalizeImport(
   options: ImportOptions = {},
   inMemoryManifest?: ImportManifest,
 ): Promise<PublicationDecision> {
-  // When this run started, so the wait for the identifier screen can be cut to what
-  // the job's timeout leaves (`screenWaitBudget`).
-  const finalizeStartedAt = Date.now();
   const nemarId = mapDatasetId(openneuroId);
   const manifest = inMemoryManifest ?? (await readManifestFromS3(nemarId, S3_BUCKET, S3_REGION));
   const workDir = options.workDir || mkdtempSync(join(tmpdir(), `nemar-finalize-${nemarId}-`));
@@ -2168,6 +2309,46 @@ export async function finalizeImport(
   const datasetPath = join(workDir, `${nemarId}-finalize`);
 
   console.log(chalk.cyan(`\n[finalize] ${openneuroId} -> ${nemarId}\n`));
+
+  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
+  // for the freshly imported dataset. Without this, on* datasets stay with
+  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
+  // post-version-DOI sync skips on* because it can't push to nemar.org).
+  //
+  // It runs FIRST (ADR 0156), before the tree check and before the publication
+  // request. Enrichment commits `.nemar/metadata.json`, and a placeholder
+  // `participants.tsv` for a dataset that has none. Before the tree check, so the
+  // clone the check reads (`data_verified_commit`) already holds both: a commit
+  // after it that adds `participants.tsv` is not one NEMAR's text writes may move
+  // the screened head past, and the release would hold the import as
+  // `data-moved`. Before the request, so the identifier screen the request starts
+  // reads the final head and the release does not spend its one re-screen on a
+  // `stale` verdict. Failure here, a timeout included, is logged but non-fatal:
+  // the import goes on. Operators can re-run with `nemar admin dataset reindex
+  // <id>` afterward.
+  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
+  try {
+    const result = await reindexDataset(nemarId, undefined, {
+      timeoutMs: options.enrichmentTimeoutMs ?? FINALIZE_ENRICHMENT_TIMEOUT_MS,
+    });
+    const enrichmentOk = result.enrichment?.status === "ok";
+    const colsOk = result.sync?.metadata_columns_written === true;
+    if (enrichmentOk && colsOk) {
+      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
+    } else {
+      const parts: string[] = [];
+      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
+      if (!colsOk) parts.push("metadata columns not written");
+      reindexSpinner.warn(
+        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    reindexSpinner.warn(
+      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
+    );
+  }
 
   const hasData = !options.skipData && manifest.items.length > 0;
   // Empty-manifest publish guard (#828, defense-in-depth for the prepare guard):
@@ -2177,12 +2358,16 @@ export async function finalizeImport(
   // published empty pre-fix). Catches a manual finalize re-run against a stale
   // pre-guard empty manifest. A truly metadata-only dataset (0 annexed files)
   // passes through and publishes with no data, as intended.
+  // The size-checked tree check this run made (ADR 0156): the commit whose tree it read and how
+  // many annexed keys it proved present. Reported to the server below; it is what lets the server
+  // publish the import by itself. `--skip-data` copies nothing and proves nothing.
+  let dataVerified: { commit: string; keys: number } | null = null;
   if (!options.skipData && manifest.items.length === 0) {
     const guardSpinner = ora("Confirming dataset has no annexed data...").start();
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       guardSpinner.fail(
@@ -2198,6 +2383,8 @@ export async function finalizeImport(
       );
     }
     guardSpinner.succeed("Confirmed metadata-only dataset (no annexed data)");
+    // The tree check, for a tree that holds no annexed key: nothing is missing from the bucket.
+    dataVerified = { commit: await headCommit(datasetPath), keys: 0 };
   }
   if (hasData) {
     // Verify all data landed at its correct size by re-listing the destination
@@ -2221,7 +2408,7 @@ export async function finalizeImport(
     const cloneResult = await cloneDataset(
       `git@github.com:nemarDatasets/${nemarId}.git`,
       datasetPath,
-      { useGitHubToken: true },
+      { useGitHubToken: true, autoenable: false },
     );
     if (!cloneResult.success) {
       cloneSpinner.fail(`Failed to clone ${nemarId}: ${cloneResult.error}`);
@@ -2230,13 +2417,23 @@ export async function finalizeImport(
     cloneSpinner.succeed(`Cloned ${nemarId}`);
 
     const s3Creds = resolveS3Credentials();
-    const s3Result = await configureS3Remote(
-      datasetPath,
-      { name: "nemar-s3", bucket: S3_BUCKET, prefix: `${nemarId}/objects`, region: S3_REGION },
-      s3Creds,
-    );
+    const nemarS3 = nemarS3RemoteConfig(nemarId, options.s3TestEndpoint);
+    const s3Result = await configureS3Remote(datasetPath, nemarS3, s3Creds);
     if (!s3Result.success) {
       console.error(chalk.red(`Failed to enable S3 remote: ${s3Result.error}`));
+      process.exit(1);
+    }
+    // Enabled from the branch prepare pushed: vouched for (#2675) only as the remote NEMAR
+    // configures, under the uuid prepare recorded, before the push below.
+    const expectedRemotes: ExpectedRemotes = {
+      [nemarS3.name]: {
+        ...expectedS3Remote(nemarS3, awsCredentialEnv(s3Creds)),
+        ...(manifest.nemarUuid ? { uuid: manifest.nemarUuid } : {}),
+      },
+    };
+    const vouched = await verifyExpectedRemotes(datasetPath, expectedRemotes);
+    if (!vouched.ok) {
+      console.error(chalk.red(vouched.error));
       process.exit(1);
     }
     const nemarUuid = await getRemoteUuid(datasetPath, "nemar-s3");
@@ -2285,7 +2482,7 @@ export async function finalizeImport(
     registerSpinner.succeed(registered.message);
 
     const pushSpinner = ora("Pushing git-annex branch...").start();
-    const pushResult = await pushToGitHub(datasetPath, "origin");
+    const pushResult = await pushToGitHub(datasetPath, "origin", undefined, { expectedRemotes });
     if (!pushResult.success) {
       pushSpinner.fail(`Failed to push git-annex branch: ${pushResult.error}`);
       process.exit(1);
@@ -2297,6 +2494,8 @@ export async function finalizeImport(
       process.exit(1);
     }
     pushSpinner.succeed("Pushed git-annex branch");
+    // Proven present and now cloneable: the tree check holds for the commit the clone read.
+    dataVerified = { commit: await headCommit(datasetPath), keys: treeKeys.size };
   }
 
   // Step 8: Deploy CI workflows now that remote main exists.
@@ -2350,172 +2549,69 @@ export async function finalizeImport(
     console.error(chalk.red(decision.abortReason));
     process.exit(1);
   }
-  const skipCiCheck = decision.skipCiCheck;
-
-  // Step 10: Request and approve publication.
+  // Step 10: Request publication (ADR 0156). Finalize never approves a mirror: the server
+  // publishes it when its data is verified (reported below), BIDS validation is green and the
+  // identifier screen is clear or acknowledged.
   //
   // Idempotency (#985, epic #967 recover): finalize also runs as the last
   // leg of the recover workflow, which re-runs prepare -> copy -> finalize
   // against a dataset that is ALREADY published, to repair data the first
-  // import silently under-delivered (the #967 bug the per-key size check
-  // above just re-verified). That re-copy must not attempt to
-  // (re-)request/approve publication -- doing so is at best a guaranteed
-  // 409 and at worst re-runs approve's DOI-mint/S3-lock side effects
-  // against a dataset that must stay untouched. Decide via a live read of
-  // the dataset's visibility (decidePublicationRequestAction), not by
-  // waiting to catch the request's own 409 -- a positive check that also
-  // skips the approve call the 409-catch alone could not prevent.
+  // import silently under-delivered. That re-copy must not request
+  // publication again. Decide via a live read of the dataset's visibility
+  // (decidePublicationRequestAction); the request's own 409 is the fallback
+  // when the read fails.
   let currentVisibility: "public" | "private" | null = null;
   try {
     currentVisibility = (await getDataset(nemarId)).visibility;
   } catch {
-    // Status read failed (e.g. transient network blip) -- fall through to
-    // the normal request/approve flow below, which has its own fatal-error
-    // handling if the backend is genuinely unreachable. The exact-message
-    // catch in the request loop below remains a fallback safety net for
-    // this specific case.
+    // Status read failed (e.g. transient network blip) -- the request below
+    // answers "already published" itself if it is.
   }
-  // Mutable: the primary signal is the live status read above, but a 409
-  // caught below (status read failed, or the dataset was published by
-  // something else between the read and the request) sets this too, so
-  // every gate downstream (approve, spinner text) sees the same answer.
-  let alreadyPublished =
+  const alreadyPublished =
     currentVisibility !== null &&
     decidePublicationRequestAction(currentVisibility) === "skip-already-published";
 
-  const PUBLICATION_REQUEST_MAX_ATTEMPTS = 5;
-  const PUBLICATION_REQUEST_WAIT_MS = 5 * 60_000;
   const pubSpinner = ora("Requesting publication...").start();
-  let publicationRequested = false;
-  // Set when the dataset already has an open request: an earlier run left it for an admin.
-  let requestInPlace: "requested" | "approving" | null = null;
-  if (alreadyPublished) {
-    publicationRequested = true;
-    pubSpinner.succeed(
-      `${nemarId} is already published; skipping publish/request (data re-copy only)`,
-    );
-  }
-  for (
-    let attempt = 1;
-    !alreadyPublished && attempt <= PUBLICATION_REQUEST_MAX_ATTEMPTS;
-    attempt++
-  ) {
-    try {
-      await requestPublication(nemarId);
-      publicationRequested = true;
-      break;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Exact match against routes/datasets/publication.ts's 409 body --
-      // the fallback safety net for when the live status read above
-      // couldn't run (see the try/catch); a genuinely already-published
-      // dataset is success here, not a fatal error (#985).
-      if (msg === "Dataset is already published") {
-        alreadyPublished = true;
-        publicationRequested = true;
-        pubSpinner.succeed(
-          `${nemarId} is already published; skipping publish/request (data re-copy only)`,
-        );
-        break;
-      }
-      // An open request is the normal end state of an import an earlier run left for an admin
-      // (ADR 0089), so a re-run of finalize meets it. Its screen is waited on like a fresh one's;
-      // an approval already in progress is not started a second time.
-      if (
-        err instanceof ApiError &&
-        err.statusCode === 409 &&
-        msg === "A publication request already exists"
-      ) {
-        const status = (err.rawBody as { status?: unknown } | undefined)?.status;
-        requestInPlace = status === "approving" ? "approving" : "requested";
-        publicationRequested = true;
-        pubSpinner.succeed(`${nemarId} already has an open publication request; using it`);
-        break;
-      }
-      const isValidationInProgress = msg.includes("BIDS validation is currently running");
-      if (!isValidationInProgress) {
-        pubSpinner.fail(`Failed to request publication: ${msg}`);
-        process.exit(1);
-      }
-      if (attempt === PUBLICATION_REQUEST_MAX_ATTEMPTS) {
-        pubSpinner.fail(
-          `BIDS validation still in progress after ${PUBLICATION_REQUEST_MAX_ATTEMPTS} attempts (~${Math.round((PUBLICATION_REQUEST_MAX_ATTEMPTS * PUBLICATION_REQUEST_WAIT_MS) / 60000)}min). Re-run 'nemar admin dataset publish request/approve ${nemarId}' once validation completes.`,
-        );
-        process.exit(1);
-      }
-      pubSpinner.text = `Waiting for BIDS validation to complete... (attempt ${attempt}/${PUBLICATION_REQUEST_MAX_ATTEMPTS}, next retry in 5min)`;
-      await new Promise((r) => setTimeout(r, PUBLICATION_REQUEST_WAIT_MS));
-    }
-  }
-  if (publicationRequested && !alreadyPublished && requestInPlace === null) {
-    pubSpinner.succeed("Publication requested");
-  }
-
-  // Step 11: wait for the identifier screen's verdict and approve only a clear one
-  // (ADR 0089). Requesting publication started the screen (ADR 0086); approving in
-  // the same breath is what the gate refuses. A verdict that is not clear leaves the
-  // request open for an admin, whom Phase 4 mails, and is NOT an import failure: the
-  // data is copied and registered, so this run still completes.
-  const approveSpinner = ora("Waiting for the identifier screen...").start();
   let publication: PublicationDecision;
   if (alreadyPublished) {
     publication = { outcome: "already-published" };
-  } else if (requestInPlace === "approving") {
-    publication = { outcome: "unchecked", reason: "approval-in-progress" };
   } else {
     try {
-      publication = await awaitScreenAndApprove({
-        nemarId,
-        skipCiCheck,
-        privacy: manifest.privacy,
-        waitMs: options.screenWaitMs ?? screenWaitBudget(Date.now() - finalizeStartedAt),
-        pollMs: options.screenPollMs,
-        onProgress: (text) => {
-          approveSpinner.text = text;
-        },
+      // A request in force is success, whatever answered: a fresh request, one an earlier run
+      // left open, one held while BIDS validation runs, and one the server recorded behind a 5xx.
+      publication = await requestImportPublication(nemarId, {
+        log: (line) => console.error(chalk.yellow(`  ${line}`)),
       });
+      // The importer's own holds, which the screen cannot see, go on the request before the
+      // server could release it (ADR 0089).
+      if (publication.outcome === "requested") {
+        const held = await recordImporterHold(nemarId, manifest.privacy);
+        if (held) publication = held;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      approveSpinner.fail(`Failed to approve publication: ${msg}`);
+      pubSpinner.fail(`Failed to request publication: ${msg}`);
+      process.exit(1);
+    }
+  }
+  // The data check is reported LAST, after the request and after the importer's hold: a run that
+  // dies before its hold leaves nothing the server could publish. A held import reports it too, so a
+  // person can approve it by hand (the approval refuses a mirror without it); the server never
+  // releases a held one (`import-release.ts` reads the hold). A check that cannot be recorded fails
+  // the run.
+  if ((publication.outcome === "requested" || publication.outcome === "review") && dataVerified) {
+    pubSpinner.stop();
+    try {
+      await reportDataVerified(openneuroId, nemarId, dataVerified);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(chalk.red(`✖ ${msg}`));
       process.exit(1);
     }
   }
   const outcomeLine = describePublicationDecision(nemarId, publication);
-  if (publication.outcome === "published" || publication.outcome === "already-published") {
-    approveSpinner.succeed(outcomeLine);
-  } else {
-    approveSpinner.warn(outcomeLine);
-  }
-
-  // Phase 2 of #512: trigger LLM enrichment + D1 metadata-column population
-  // for the freshly imported dataset. Without this, on* datasets stay with
-  // NULL modalities/subject_count/tasks/etc in the catalog (the existing
-  // post-version-DOI sync skips on* because it can't push to nemar.org).
-  //
-  // Failure here is logged but non-fatal: the import itself is complete (and the
-  // dataset published, when the screen was clear). Operators can re-run with
-  // `nemar admin dataset reindex <id>` afterward.
-  const reindexSpinner = ora("Refreshing metadata + LLM enrichment...").start();
-  try {
-    const result = await reindexDataset(nemarId);
-    const enrichmentOk = result.enrichment?.status === "ok";
-    const colsOk = result.sync?.metadata_columns_written === true;
-    if (enrichmentOk && colsOk) {
-      reindexSpinner.succeed("Refreshed enrichment + metadata columns");
-    } else {
-      const parts: string[] = [];
-      if (!enrichmentOk) parts.push(`enrichment ${result.enrichment?.status ?? "missing"}`);
-      if (!colsOk) parts.push("metadata columns not written");
-      reindexSpinner.warn(
-        `Partial reindex: ${parts.join(", ")} (run 'nemar admin dataset reindex ${nemarId}' to retry)`,
-      );
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    reindexSpinner.warn(
-      `Reindex failed (non-fatal): ${msg}. Run 'nemar admin dataset reindex ${nemarId}' to retry.`,
-    );
-  }
+  if (publication.outcome === "review") pubSpinner.warn(outcomeLine);
+  else pubSpinner.succeed(outcomeLine);
 
   if (options.persistStaging) {
     await cleanupStaging(nemarId, S3_BUCKET, S3_REGION);

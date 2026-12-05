@@ -1,0 +1,22 @@
+{
+  "GMT_offset": 0,
+  "anonymized_name": "",
+  "byte_order_code": 1,
+  "channel_description": "recorded channel DigitalInput10",
+  "channel_name": "DigitalInput10",
+  "end_time": 381050000,
+  "file_type_string": "tmet",
+  "mef_version_major": 3,
+  "mef_version_minor": 0,
+  "recording_location": "not_entered",
+  "recording_time_offset": 0,
+  "reference_description": "unknown",
+  "section_2_encryption": 0,
+  "section_3_encryption": 0,
+  "session_description": "",
+  "session_name": "sub-MSEL01896_ses-ieeg01_task-ccep_run-12_ieeg_censored",
+  "start_time": 0,
+  "subject_ID": "not_entered",
+  "subject_name_1": "not_entered",
+  "subject_name_2": "not_entered"
+}

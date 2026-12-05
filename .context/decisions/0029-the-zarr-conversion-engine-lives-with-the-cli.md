@@ -10,6 +10,7 @@ same `git reset --hard` that redeploys the Python driver redeploys `hallu-zarr.s
 Hand-placement is only for bootstrapping a node that has no clone yet. See
 `https://docs.nemar.org/admin/operations/systems-inventory/` §3.3 for the corrected, current description;
 the decision text below is left as originally written.
+**Note 2026-12-03:** the self-deploy below (the host tracks a branch of its checkout) is amended by ADR 0154, "The processing host deploys only owner-signed tags": the host checks out only an owner-signed `deploy/vX.Y.Z` tag.
 **Date:** 2026-08-22
 **Owner:** Seyed Yahya Shirazi
 

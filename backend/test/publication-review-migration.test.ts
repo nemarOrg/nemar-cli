@@ -866,12 +866,23 @@ describe("the stored-screen readers moved without changing who can import them",
           /from "([^"]+)"/g,
         ),
       ].map((m) => m[1]);
-    // The leaf is `datasetId.ts`, for the sandbox exemption; it imports nothing itself, so the
-    // review can import this module without importing `identifier-screen.ts`.
+    // The leaf is `datasetId.ts`, for the sandbox exemption; it imports only a constant leaf
+    // (below), so the review can import this module without importing `identifier-screen.ts`.
     expect(importsOf("identifier-screen-stored.ts")).toEqual([
       "../../../shared/identifier-screen-report.js",
       "./datasetId.js",
     ]);
-    expect(importsOf("datasetId.ts")).toEqual([]);
+    // `datasetId.ts` takes one edge, to `shared/dev-owned-fixtures.ts` (the fixture declaration the
+    // CLI shares, #1474). That file is a constant leaf with no imports of its own, so it cannot
+    // reach `identifier-screen.ts` or close a cycle; the second assertion keeps it so.
+    expect(importsOf("datasetId.ts")).toEqual(["../../../shared/dev-owned-fixtures.js"]);
+    expect(
+      [
+        ...readFileSync(
+          join(import.meta.dir, "../../shared/dev-owned-fixtures.ts"),
+          "utf8",
+        ).matchAll(/^(?:import|export)\b[^\n]*\bfrom "([^"]+)"/gm),
+      ].map((m) => m[1]),
+    ).toEqual([]);
   });
 });

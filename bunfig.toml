@@ -8,4 +8,6 @@
 pathIgnorePatterns = ["test/scrub/**"]
 # Every Bun.serve() in a suite listens on loopback unless it says otherwise: a wildcard bind
 # can be answered by another process's listener on the same port (the file says how).
-preload = ["./test/helpers/loopback-serve-preload.ts"]
+# And every test process gets a temporary NEMAR_CONFIG_DIR unless it set one, so no test touches
+# the real ~/.config/nemar (test/helpers/config-dir-preload.ts, #1349).
+preload = ["./test/helpers/loopback-serve-preload.ts", "./test/helpers/config-dir-preload.ts"]
