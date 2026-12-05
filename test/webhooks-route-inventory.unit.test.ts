@@ -92,7 +92,7 @@ describe("webhooks route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(webhooks.routes.length).toBe(24);
+    expect(webhooks.routes.length).toBe(26);
   });
 
   // The webhooks router has NO router-level middleware: every route does its
