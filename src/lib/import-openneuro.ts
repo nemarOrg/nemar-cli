@@ -72,6 +72,7 @@ import {
   OPENNEURO_MIRROR_LAG_MARKER,
   OPENNEURO_UPSTREAM_MARKER,
   OPENNEURO_UPSTREAM_MOVED_MARKER,
+  UPSTREAM_REFUSAL_PHRASE,
 } from "./import-markers.js";
 import { annexCopyUpload } from "./import-normalize.js";
 import {
@@ -2099,11 +2100,12 @@ async function prepareImportSteps(
  * Format the `✖` failure line `copyShard` prints when objects fail to copy.
  *
  * All or nothing (ADR 0158, amendment of 2026-12-05): only when EVERY failed object was refused by
- * OpenNeuro (`upstreamDenied`) does the line start with {@link OPENNEURO_UPSTREAM_MARKER}. The
- * workflow's copy reporter forwards it, and the Worker classifies `upstream_inaccessible` and
- * quarantines (retryable) instead of rolling back. One failure of any other kind (a destination
- * `AccessDenied`, a 5xx, a size mismatch) is ours or transient, so the shard gets the plain line,
- * with the count of refused objects as information only.
+ * OpenNeuro (`upstreamDenied`, see `isUpstreamRefusal`) does the line start with
+ * {@link OPENNEURO_UPSTREAM_MARKER} and carry {@link UPSTREAM_REFUSAL_PHRASE}. The workflow's copy
+ * reporter forwards it, the Worker classifies `upstream_inaccessible` and quarantines (retryable)
+ * instead of rolling back, and the phrase keeps the job out of the fast first retry. One failure
+ * of any other kind (a destination `AccessDenied`, a 5xx, a size mismatch) is ours or transient,
+ * so the shard gets the plain line, with the count of refused objects as information only.
  */
 export function formatCopyFailureMessage(
   tag: string,
@@ -2114,9 +2116,9 @@ export function formatCopyFailureMessage(
   const plain = `[${tag}] ${failed.length} of ${total} files failed`;
   if (denied === 0) return plain;
   if (denied === failed.length) {
-    return `${OPENNEURO_UPSTREAM_MARKER} ${plain} (${denied} returned HTTP 403 from OpenNeuro; objects not anonymously readable)`;
+    return `${OPENNEURO_UPSTREAM_MARKER} ${plain} (${UPSTREAM_REFUSAL_PHRASE}: an anonymous read of each returned HTTP 403, or 404 after a signed 403)`;
   }
-  return `${plain} (${denied} of them refused by OpenNeuro with HTTP 403; the others failed for another reason)`;
+  return `${plain} (${denied} of them refused by OpenNeuro with HTTP 403 or 404; the others failed for another reason)`;
 }
 
 /**

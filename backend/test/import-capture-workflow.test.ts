@@ -27,6 +27,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyImportFailure } from "../src/services/import-failure-cause";
 import { classifyRecovery } from "../src/services/import-recovery";
+import {
+  FAST_FIRST_RETRY_QUERY,
+  IMPORT_RETRY_CANDIDATES_QUERY,
+} from "../src/services/import-retry";
+import { freshDb } from "./helpers/d1";
 
 /**
  * Every temporary directory a test makes comes from here, so `afterEach` can remove it. A bare
@@ -423,5 +428,31 @@ describe("the reporters survive a log with no failure marker", () => {
         importReachedComplete: false,
       }),
     ).toEqual({ action: "quarantine", reason: "upstream_inaccessible" });
+
+    // One refusal lane (ADR 0158): the exact line the CLI printed carries the refusal phrase, so
+    // the retry lanes' real SQL keeps the job in the daily engine and out of the fast first
+    // retry. The control row is the same job with a marker line that lacks the phrase.
+    const db = freshDb();
+    const quarantine = db.prepare(
+      `INSERT INTO import_jobs
+         (dataset_id, source, source_id, stage, status, last_error, completed_at, updated_at)
+       VALUES (?, 'openneuro', ?, 'copy', 'quarantined', ?, '2026-12-01 00:00:00',
+               '2026-12-01 00:00:00')`,
+    );
+    quarantine.run("on008798", "ds008798", msg);
+    quarantine.run(
+      "on008799",
+      "ds008799",
+      "[openneuro-upstream-inaccessible] [copy 0/1] 1 of 1 files failed",
+    );
+    const ids = (rows: unknown[]) => (rows as { dataset_id: string }[]).map((r) => r.dataset_id);
+    const now = "2026-12-05 00:00:00";
+    expect(ids(db.prepare(IMPORT_RETRY_CANDIDATES_QUERY).all(now, 25)).sort()).toEqual([
+      "on008798",
+      "on008799",
+    ]);
+    expect(ids(db.prepare(FAST_FIRST_RETRY_QUERY).all(now, 25, "2026-12-04 23:30:00"))).toEqual([
+      "on008799",
+    ]);
   });
 });

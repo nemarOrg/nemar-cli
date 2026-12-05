@@ -10,6 +10,11 @@
  */
 
 import { OPENNEURO_MIRROR_LAG_MARKER } from "../../../shared/import-markers.js";
+import {
+  UPSTREAM_OBJECT_REFUSAL,
+  UPSTREAM_OBJECT_REFUSAL_TEXTS,
+  isUpstreamObjectRefusal,
+} from "../../../shared/upstream-refusal.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
@@ -291,38 +296,9 @@ export function notFoundUpstreamNote(at: Date): string {
   return `${NOT_FOUND_UPSTREAM_NOTE} ${at.toISOString().slice(0, 10)})`;
 }
 
-/**
- * One failed object of a copy shard whose source OpenNeuro refuses (ADR 0158): the signed
- * server-side read of the current key answers 403 at HeadObject, and the anonymous read of the
- * versioned whereis URL fails too (`curl -sf` exits 22 on an HTTP error). The text is what
- * `batchServerSideCopy` (src/lib/s3-server-copy.ts) throws for such an object.
- */
-export const UPSTREAM_OBJECT_REFUSAL =
-  "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden); fallback failed (curl exit 22)";
-
-/**
- * True when a copy shard's failure line names only objects OpenNeuro refuses (ADR 0158): the
- * message is a copy shard's (`[copy i/n] k of m files failed ...`), every failed object in it
- * carries {@link UPSTREAM_OBJECT_REFUSAL}, and at least one does. The reporter cuts the message at
- * 600 characters, so a last object whose text is a prefix of the refusal counts as one; any other
- * failure (another status, another fallback error, no S3 source) makes it false.
- */
-export function isUpstreamObjectRefusal(lastError: string | null | undefined): boolean {
-  const msg = lastError ?? "";
-  if (!/^\[copy \d+\/\d+\] \d+ of \d+ files failed /.test(msg)) return false;
-  const opener = "server-side failed (";
-  let refused = 0;
-  for (let at = msg.indexOf(opener); at !== -1; at = msg.indexOf(opener, at + opener.length)) {
-    const rest = msg.slice(at);
-    if (rest.startsWith(UPSTREAM_OBJECT_REFUSAL)) {
-      refused++;
-      continue;
-    }
-    // A cut tail is a prefix of the refusal and reaches the end of the message.
-    if (!UPSTREAM_OBJECT_REFUSAL.startsWith(rest)) return false;
-  }
-  return refused > 0;
-}
+// The refused-object texts and the rule that reads them (ADR 0158) live in
+// `shared/upstream-refusal.ts`, beside the CLI code that writes the texts.
+export { UPSTREAM_OBJECT_REFUSAL, UPSTREAM_OBJECT_REFUSAL_TEXTS, isUpstreamObjectRefusal };
 
 /**
  * What the quarantine-recovery pass does with a quarantined job (ADR 0158), by its cause:

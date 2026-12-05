@@ -20,6 +20,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize } from "../../shared/annex-key.js";
+import { SIGNED_READ_REFUSAL } from "../../shared/upstream-refusal.js";
 import { runCommand } from "./git-annex/run-command.js";
 
 // Re-exported from shared/annex-key.ts so existing importers keep their path.
@@ -262,7 +263,15 @@ export async function curlStreamCopy(
   sourceUrl: string,
   destUri: string,
   region: string,
-): Promise<{ success: boolean; error?: string; upstreamDenied?: boolean }> {
+): Promise<{
+  success: boolean;
+  error?: string;
+  /** The anonymous upstream read answered HTTP 403. */
+  upstreamDenied?: boolean;
+  /** The HTTP status of the anonymous upstream read, when it answered with an error status. A
+   *  timeout or a connection error has none. */
+  upstreamStatus?: number;
+}> {
   const declaredSize = annexKeyDeclaredSize(destUri);
   if (declaredSize !== null && declaredSize > MAX_FALLBACK_BUFFER_BYTES) {
     // shortcut: oversize objects refuse before curl runs, so they do not probe
@@ -279,16 +288,20 @@ export async function curlStreamCopy(
     // -S prints the HTTP status on stderr (instead of silent exit 22) while -s
     // suppresses the progress bar; -w %{http_code} gives the exact status code
     // on stdout independent of curl wording. Only the unauthenticated upstream
-    // download sets upstreamDenied, never the authenticated destination upload.
+    // download sets upstreamDenied and upstreamStatus, never the authenticated
+    // destination upload. curl reports 000 when no HTTP answer arrived.
     const curlResult = await runCommand(
       ["curl", "-sfSL", "-w", "%{http_code}", "-o", tempFile, sourceUrl],
       {},
     );
     if (curlResult.exitCode !== 0) {
+      const code = curlResult.stdout.trim();
+      const status = /^[1-5]\d\d$/.test(code) ? Number(code) : undefined;
       return {
         success: false,
         error: curlResult.stderr.trim() || `curl exit ${curlResult.exitCode}`,
-        ...(curlResult.stdout.trim() === "403" ? { upstreamDenied: true } : {}),
+        ...(status === 403 ? { upstreamDenied: true } : {}),
+        ...(status !== undefined ? { upstreamStatus: status } : {}),
       };
     }
     const actualSize = existsSync(tempFile) ? statSync(tempFile).size : 0;
@@ -329,6 +342,23 @@ export function isAccessDeniedError(stderr: string): boolean {
   // `Access ?Denied` covers both the parenthesized error code (`AccessDenied`)
   // and the human-readable message (`Access Denied`) the AWS CLI emits.
   return /Access ?Denied|\bForbidden\b|\b403\b/i.test(stderr);
+}
+
+/**
+ * True when one object's copy failed because OpenNeuro refuses it (ADR 0158, amendment of
+ * 2026-12-05), from the two reads `batchServerSideCopy` made: the anonymous read answered 403, or
+ * it answered 404 after the signed read was refused at HeadObject with 403. Either way the object
+ * cannot be had from upstream. A 5xx, a timeout or a connection error on the anonymous read is
+ * not a refusal, whatever the signed read said: it may clear on its own, so it takes the ordinary
+ * retry path. The Worker reads the same rule from the error text (`isUpstreamObjectRefusal`
+ * in shared/upstream-refusal.ts).
+ */
+export function isUpstreamRefusal(
+  signedError: string,
+  anonymous: { upstreamDenied?: boolean; upstreamStatus?: number },
+): boolean {
+  if (anonymous.upstreamDenied) return true;
+  return anonymous.upstreamStatus === 404 && signedError.includes(SIGNED_READ_REFUSAL);
 }
 
 /**
@@ -385,7 +415,7 @@ export async function batchServerSideCopy(
         return {
           outcome: "failed",
           error: `server-side failed (${lastError}); fallback failed (${fb.error})`,
-          ...(fb.upstreamDenied ? { upstreamDenied: true } : {}),
+          ...(isUpstreamRefusal(lastError, fb) ? { upstreamDenied: true } : {}),
         };
       } finally {
         fallbackLimiter.release();

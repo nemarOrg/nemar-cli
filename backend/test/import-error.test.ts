@@ -263,7 +263,7 @@ describe("POST /webhooks/import-state preserves copy diagnosis across cascading 
   const TOKEN = "test-import-state-token-0123456789";
   const FINALIZE_MISSING =
     "108 of 108 objects missing or wrong size at the destination. 108 copied from upstream: re-run the copy phase (a shard likely failed or was cancelled).";
-  const COPY_UPSTREAM_403 = `${OPENNEURO_UPSTREAM_MARKER} [copy 0/8] 10 of 10 files failed (10 returned HTTP 403 from OpenNeuro; objects not anonymously readable)`;
+  const COPY_UPSTREAM_403 = `${OPENNEURO_UPSTREAM_MARKER} [copy 0/8] 10 of 10 files failed (OpenNeuro refuses these objects: an anonymous read of each returned HTTP 403, or 404 after a signed 403)`;
 
   function makeApp() {
     const app = new Hono<{ Bindings: Bindings }>();

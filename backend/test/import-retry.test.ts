@@ -33,9 +33,11 @@ import {
   IMPORT_RETRY_CANDIDATES_QUERY,
   MAX_RECOVERY_DISPATCHES_PER_TICK,
   QUARANTINE_RECOVERED_ACTION,
+  QUARANTINE_RECOVERY_CANDIDATES_QUERY,
   RECLASSIFY_CANDIDATES_QUERY,
   RETRY_WINDOW_MS,
   type RetryCandidateInput,
+  UPSTREAM_OBJECT_REFUSAL_NOTE,
   decideMaintainerNotification,
   decideRetryAction,
   planRetryTick,
@@ -938,6 +940,55 @@ describe("recoverQuarantinedImports: every quarantine retried, reclassified as r
     );
     expect(daily("2026-12-04 00:00:00")).toEqual(["on009133"]);
     expect(fast("2026-12-04 00:00:00", "2026-12-03 23:30:00")).toEqual([]);
+  });
+
+  test("the refused-copy read takes the legacy text and the status-naming texts, and marks no 5xx", async () => {
+    // `curl -sfS` (CLI 0.10.72 on) names the anonymous status where `curl -sf` wrote
+    // "curl exit 22". Rows of either text must reach the pass through the SQL read and be
+    // decided by the text rule; a 503 on the anonymous read is not a refusal.
+    const signed =
+      "server-side failed (fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden)";
+    const copyLine = (fallback: string) =>
+      `[copy 1/8] 1 of 9 files failed SHA256E-s1--a.edf: ${signed}; fallback failed (${fallback})`;
+    const db = freshDb();
+    quarantined(db, "on000021", "copy", copyLine("curl exit 22"));
+    quarantined(
+      db,
+      "on000022",
+      "copy",
+      copyLine("curl: (22) The requested URL returned error: 403"),
+    );
+    quarantined(
+      db,
+      "on000023",
+      "copy",
+      copyLine("curl: (22) The requested URL returned error: 404"),
+    );
+    quarantined(
+      db,
+      "on000024",
+      "copy",
+      copyLine("curl: (22) The requested URL returned error: 503"),
+    );
+    const read = (
+      db.prepare(QUARANTINE_RECOVERY_CANDIDATES_QUERY).all() as { dataset_id: string }[]
+    ).map((c) => c.dataset_id);
+    expect(read).toEqual(["on000021", "on000022", "on000023", "on000024"]);
+
+    const r = await recoverQuarantinedImports(realD1(db), { now: NOW, discovered: null });
+    expect(r).toEqual({ toVerify: 0, toRetry: 0, notFoundUpstream: 0, upstreamRefused: 3 });
+    for (const id of ["on000021", "on000022", "on000023"]) {
+      const after = row(db, id);
+      expect(after.status).toBe("quarantined");
+      expect(after.last_error).toContain(`; ${UPSTREAM_OBJECT_REFUSAL_NOTE}`);
+      expect(after.next_retry_at).toBe("2026-12-03 18:00:00");
+    }
+    // The 503 row is untouched: no marker, no refusal phrase, listed for a person.
+    expect(row(db, "on000024")).toMatchObject({
+      status: "quarantined",
+      last_error: copyLine("curl: (22) The requested URL returned error: 503"),
+      next_retry_at: null,
+    });
   });
 
   test("not_found_dataset waits for discovery; then listed -> retried, absent -> noted", async () => {
