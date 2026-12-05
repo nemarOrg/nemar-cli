@@ -21,8 +21,10 @@ One new production cron trigger, `"15,45 * * * *"` (the held-import release swee
 This is the first release deployed once, from auto-tag's strip commit (#2845): expect one production deploy, and `/health` answering 0.10.71.
 Right after auto-tag creates `v0.10.71`, the owner signs and pushes `deploy/v0.10.71` and confirms it with `hallu-zarr.sh --verify-deploy`; `scripts/ops/heartbeat-run.sh` first exists at this tag.
 An OpenNeuro finalize that starts between the Worker deploy and the npm publish of 0.10.71 runs the 0.10.70 CLI, which records no tree check, so its import is held as `release-gate` with the detail `data-unverified`: after the publish, `nemar admin import held` lists them, and `nemar admin import openneuro <id> --phase finalize --trust-upstream` records the check so the next sweep releases each.
-One compute change ships (#2866): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b4`, and a new recipe version makes each eligible dataset a floor candidate again under the existing daily caps, as b3 did in 0.10.69.
-The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.8 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4`) right after the deploy and before the next 03:00 UTC pipeline dispatch, with no admin `queue` run or registered-runner dispatch in between: a job dispatched in that window claims the b4 tuple on the b3 image, and its `tuple_mismatch` hold does not clear by time (repinning before the deploy does the same to b3 jobs).
+One compute change ships (#2866): the recipe registry moves `nemar-floor` and `nemar-ica` to `1.0.0-b4`.
+A stamp is keyed by recipe version, so no dataset holds a b4 floor stamp and a b3 floor does not stand in for one: each eligible dataset can be run again by hand on a runner, bounded by the runner pool's live-job cap.
+Nothing re-runs on its own, because the daily dispatcher stays off in production (`COMPUTE_PIPELINES_DISPATCH_ENABLED` is absent) and its queue reads the BIDS input on Tapis, for which production has no credential.
+The owner repins production's `COMPUTE_RUNTIME_IMAGE` to the nemar-process v0.1.8 CUDA image (`ghcr.io/nemarorg/nemar-python@sha256:37826055986a844a4ebd9dcaaafb3a47a362851f1bd38f97da723e1ecce2f8e4`) right after the deploy, with no registered-runner dispatch or admin `queue` run in between (and before the 03:00 UTC pipeline dispatch, which is off in production today and is the bound if that switch is ever on): a job dispatched in that window claims the b4 tuple on the b3 image, and its `tuple_mismatch` hold does not clear by time (repinning before the deploy does the same to b3 jobs).
 Staging has its own Worker and its own secret, and needs the same repin after the `dev` deploy of #2866; a job dispatched before the move is unaffected.
 After the deploy: re-screen the held mirrors with `nemar admin dataset publish screen-batch`, run `nemar admin fleet sweep availability --all --summaries`, and wrap the processing host's Zarr and sync cron lines with `heartbeat-run.sh`.
 The daily heartbeat check runs on the first half-hour tick at or after 12:00 UTC once 0.10.71 is deployed, so the outside watcher at 15:00 UTC may file one issue if the release reaches main but the deploy lands after about 14:30 UTC (the watcher then reads the 0.10.70 Worker or a check that has not run yet); it closes the issue itself on the next healthy run.
@@ -30,7 +32,7 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
 
 ### Changed
 
-- **OpenNeuro mirrors go public within 24 hours, with no person in the default path (#2838; ADRs 0156, 0157, 0158; part of #2713).**
+- **OpenNeuro mirrors go public within 24 hours, with no person in the default path (#2838, #2851; ADRs 0156, 0157, 0158; part of #2713).**
   The server publishes a held mirror import when its verdict arrives, behind a data gate that needs finalize's recorded tree check (`data-unverified` otherwise), and a production-only sweep at `15,45 * * * *` releases what is still held.
   It acknowledges a mirror's identifier screen itself only for formats NEMAR cannot read and for recording dates, never for a name, a person field it did not read, a read stopped on time, or an unread recording.
   Every held mirror names one cause (`nemar admin import held`); the importer has no pace cap and backs off only on rate signals, and quarantined imports recover by cause.
@@ -57,7 +59,7 @@ The CLI adds `nemar admin import held` and `nemar admin import metrics`, and fin
 
 ### Documentation
 
-- ADR 0064 and ADR 0005 now say that ADR 0164 (mirrors stay listed) is proposed and does not yet apply: until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
+- ADR 0164 (mirrors stay listed, with their availability) is recorded as proposed (#2867), and ADR 0064 and ADR 0005 now say that it does not yet apply (#2874): until #2868 and nemarOrg/website#646 land, a mirror under 90% available is withdrawn as before.
 
 ## 0.10.70 - 2026-12-04
 
